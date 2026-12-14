@@ -56,8 +56,8 @@ void variableRows(QStandardItem *parent, const quesail::DebugVariable &v,
         return;
     auto *name = cell(v.name);
     auto *type = cell(v.type);
-    auto *value = cell(v.stale              ? "执行后未更新：" + v.value
-                       : !v.error.isEmpty() ? "不可用：" + v.error
+    auto *value = cell(v.stale              ? quesail::trText(QStringLiteral("执行后未更新：%1")).arg(v.value)
+                       : !v.error.isEmpty() ? quesail::trText(QStringLiteral("不可用：%1")).arg(v.error)
                                             : v.value);
     if (v.changed)
         for (auto *item : {name, type, value})
@@ -368,8 +368,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     connect(newRun, &QToolButton::clicked, this, [this] {
         runId_ = QUuid::createUuid().toString(QUuid::Id128);
         trace_->removeRows(0, trace_->rowCount());
-        appendOutput("新的追踪批次：" + runId_ +
-                     "。请重新插入日志写入语句后运行例程。");
+        appendOutput(quesail::trText(QStringLiteral("新的追踪批次：%1。请重新插入日志写入语句后运行例程。")).arg(runId_));
         emit changed();
     });
     splitter_->addWidget(panels_);
@@ -427,7 +426,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
             for (int row = 0; row < model->rowCount(); ++row) {
                 auto *value = model->item(row, 2);
                 if (value) {
-                    value->setText("执行后未更新：" + value->text());
+                    value->setText(quesail::trText(QStringLiteral("执行后未更新：%1")).arg(value->text()));
                     value->setForeground(QColor("#9b6e17"));
                 }
             }
@@ -718,12 +717,10 @@ void DebugPane::updateKeymap() {
         connect(shortcut, &QShortcut::activated, pair.first,
                 &QToolButton::click);
     }
-    startButton_->setToolTip("启动 / 继续（" + continueKey +
-                             "）：运行到断点或结束");
-    over_->setToolTip("逐过程（" + overKey + "）：完整执行当前调用");
-    into_->setToolTip("逐语句（" + intoKey + "）：进入被调用例程");
-    out_->setToolTip("跳出（" + outKey +
-                     "）：返回调用者；PostgreSQL 通过逐过程推进实现");
+    startButton_->setToolTip(quesail::trText(QStringLiteral("启动 / 继续（%1）：运行到断点或结束")).arg(continueKey));
+    over_->setToolTip(quesail::trText(QStringLiteral("逐过程（%1）：完整执行当前调用")).arg(overKey));
+    into_->setToolTip(quesail::trText(QStringLiteral("逐语句（%1）：进入被调用例程")).arg(intoKey));
+    out_->setToolTip(quesail::trText(QStringLiteral("跳出（%1）：返回调用者；PostgreSQL 通过逐过程推进实现")).arg(outKey));
     stop_->setToolTip("停止（Shift+F5）：终止会话，不可恢复");
 }
 void DebugPane::start() {
@@ -1011,8 +1008,8 @@ void DebugPane::startMySqlTestCopy() {
     dialog.setObjectName("mysqlTestCopyStart");
     dialog.setWindowTitle("启动测试副本");
     auto *layout = new QVBoxLayout(&dialog);
-    auto *target = new QLabel("测试库 " + mysqlTestProfile_->name + " / " +
-                              mysqlTestProfile_->database);
+    auto *target = new QLabel(quesail::trText(QStringLiteral("测试库 %1 / %2"))
+                                  .arg(mysqlTestProfile_->name, mysqlTestProfile_->database));
     target->setTextFormat(Qt::PlainText);
     layout->addWidget(target);
     auto *help = new QLabel(
@@ -1060,8 +1057,8 @@ void DebugPane::startMySqlTestCopy() {
         return;
     start_ = {};
     start_.definition = definition_;
-    start_.invocation = "测试库 " + mysqlTestProfile_->name + " / " +
-                        mysqlTestProfile_->database;
+    start_.invocation = quesail::trText(QStringLiteral("测试库 %1 / %2"))
+                            .arg(mysqlTestProfile_->name, mysqlTestProfile_->database);
     for (int i = 0; i < params->rowCount(); ++i) {
         const bool isNull = params->item(i, 3)->checkState() == Qt::Checked;
         const auto value = params->item(i, 2)->text();
@@ -1171,8 +1168,8 @@ void DebugPane::renderBreakpoints() {
                 b.enabled,
                 b.condition +
                     (b.hitCount
-                         ? "\n第 " + QString::number(b.hitCount) + " 次命中暂停"
-                         : "")};
+                         ? quesail::trText(QStringLiteral("\n第 %1 次命中暂停")).arg(b.hitCount)
+                         : QString{})};
     }
     code_->setDebugBreakpoints(markers);
     updating_ = false;
@@ -1330,8 +1327,8 @@ void DebugPane::insertOutput(bool log) {
             insertSplTraceSql(sql);
         else {
             emit sourceInsertionRequested(sql);
-            appendOutput("已插入到定义光标位置；请核对并保存例程。" +
-                         (log ? "本次追踪批次：" + runId_ : QString{}));
+            appendOutput(log ? quesail::trText(QStringLiteral("已插入到定义光标位置；请核对并保存例程。本次追踪批次：%1")).arg(runId_)
+                             : quesail::trText(QStringLiteral("已插入到定义光标位置；请核对并保存例程。")));
         }
     } catch (const std::exception &e) {
         appendOutput(QString::fromUtf8(e.what()));
@@ -1421,8 +1418,8 @@ void DebugPane::openSplTrace() {
         panels_->setCurrentWidget(splTraceOutput_);
         appendOutput("已载入本地 SPL 追踪文件。");
     } catch (const std::exception &error) {
-        const auto message = "无法打开追踪文件。对于其他编码，请先转成 UTF-8。\n" +
-            QString::fromUtf8(error.what());
+        const auto message = quesail::trText(QStringLiteral("无法打开追踪文件。对于其他编码，请先转成 UTF-8。\n%1"))
+            .arg(QString::fromUtf8(error.what()));
         inlineError_->setText(message);
         inlineError_->show();
         appendOutput(message);

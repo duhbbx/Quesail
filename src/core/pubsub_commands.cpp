@@ -1,4 +1,5 @@
 #include "quesail/pubsub_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -13,7 +14,7 @@ QString text(const QJsonObject& object,const QString& field,int maximum,bool req
     const auto value=object.value(field);
     if (!required && value.isUndefined()) return {};
     if (!value.isString() || value.toString().toUtf8().size()>maximum || value.toString().contains(QChar(0)) ||
-        (required && value.toString().isEmpty())) fail(field+" 格式无效。");
+        (required && value.toString().isEmpty())) fail(quesail::trText(QStringLiteral("%1 格式无效。")).arg(field));
     return value.toString();
 }
 
@@ -21,7 +22,7 @@ int bounded(const QJsonObject& object,const QString& field,int fallback,int maxi
     const auto value=object.value(field);
     if (value.isUndefined()) return fallback;
     const int n=value.toInt(-1);
-    if (n<1 || n>maximum || value.toDouble()!=n) fail(field+" 超出允许范围。");
+    if (n<1 || n>maximum || value.toDouble()!=n) fail(quesail::trText(QStringLiteral("%1 超出允许范围。")).arg(field));
     return n;
 }
 }
@@ -90,7 +91,7 @@ PubSubCommand parsePubSubCommand(const ConnectionProfile& profile,const QJsonObj
         command.body["maxMessages"]=command.count;
     }
     for (auto it=input.constBegin();it!=input.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("Pub/Sub 消息操作不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("Pub/Sub 消息操作不支持参数 %1。")).arg(it.key()));
     return command;
 }
 

@@ -1,4 +1,5 @@
 #include "quesail/solr.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 
 #include <QCryptographicHash>
@@ -25,7 +26,7 @@ QByteArray adminPath(SolrMode mode, QUrlQuery query) {
 int integerOption(const QJsonObject& object, const char* key, int initial, int minimum, int maximum) {
     const auto value=object.value(QLatin1String(key));
     const auto number=value.isUndefined() ? initial : value.toInt(-1);
-    if (number<minimum || number>maximum) fail(QString("Solr 参数 %1 超出取值范围。").arg(key));
+    if (number<minimum || number>maximum) fail(quesail::trText(QString("Solr 参数 %1 超出取值范围。")).arg(key));
     return number;
 }
 }

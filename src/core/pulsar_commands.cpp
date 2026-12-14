@@ -1,4 +1,5 @@
 #include "quesail/pulsar_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -23,14 +24,14 @@ QString scopePart(const QJsonObject& request,const QString& name) {
     static const QRegularExpression valid(R"(\A[A-Za-z0-9_.=:\-]{1,255}\z)");
     const auto value=request.value(name).toString();
     if (value=="." || value==".." || !valid.match(value).hasMatch())
-        fail("请填写有效的 Pulsar "+name+"。");
+        fail(quesail::trText(QStringLiteral("请填写有效的 Pulsar %1。")).arg(name));
     return value;
 }
 
 QByteArray base64(const QString& text,const QString& field) {
     const auto bytes=QByteArray::fromBase64Encoding(text.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
     if (!bytes || QString::fromLatin1(bytes.decoded.toBase64())!=text)
-        fail(field+" 必须是标准 Base64。");
+        fail(quesail::trText(QStringLiteral("%1 必须是标准 Base64。")).arg(field));
     return bytes.decoded;
 }
 
@@ -135,7 +136,7 @@ PulsarCommand parsePulsarCommand(const ConnectionProfile& profile,const QJsonObj
         }
     }
     for (auto it=request.constBegin();it!=request.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("Pulsar 命令不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("Pulsar 命令不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

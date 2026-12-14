@@ -1,4 +1,5 @@
 #include "quesail/zookeeper_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,7 +13,7 @@ using native::fail;
 int integer(const QJsonValue& value,const QString& field,int low,int high) {
     const auto number=value.toDouble(-1);
     if (number<low || number>high || std::floor(number)!=number)
-        fail(field + " 超出允许的整数范围。");
+        fail(quesail::trText(QStringLiteral("%1 超出允许的整数范围。")).arg(field));
     return int(number);
 }
 
@@ -119,7 +120,7 @@ ZooKeeperCommand parseZooKeeperCommand(const ConnectionProfile& profile,const QS
         if (out.data.size()>1024*1024) fail("节点数据不能超过 1 MiB。");
     }
     for (auto it=request.constBegin(); it!=request.constEnd(); ++it)
-        if (!allowed.contains(it.key())) fail("ZooKeeper 命令不支持参数 " + it.key() + "。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("ZooKeeper 命令不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

@@ -102,7 +102,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   const bool production = environment == quesail::SshEnvironment::Production;
   const auto environmentName = quesail::sshEnvironmentLabel(environment);
   QString scope = environmentName;
-  if (redis && (p.readOnly || production)) scope += (scope.isEmpty() ? "" : " · ") + QStringLiteral("只读");
+  if (redis && (p.readOnly || production))
+    scope = scope.isEmpty() ? quesail::trText(QStringLiteral("只读"))
+                            : quesail::trText(QStringLiteral("%1 · 只读")).arg(scope);
   if (!scope.isEmpty() && !redisScope) {
     auto *row = dynamic_cast<QHBoxLayout *>(pane->connection->parentWidget()->layout());
     if (row) {

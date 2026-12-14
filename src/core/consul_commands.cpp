@@ -1,4 +1,5 @@
 #include "quesail/consul_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,7 +15,7 @@ QString decimal(const QJsonValue& value,const QString& field,bool allowZero) {
     bool valid=false;
     const auto number=text.toULongLong(&valid);
     if (!valid || (!allowZero && !number) || QString::number(number)!=text)
-        fail(field+" 需要无符号十进制整数字符串。");
+        fail(quesail::trText(QStringLiteral("%1 需要无符号十进制整数字符串。")).arg(field));
     return text;
 }
 
@@ -125,7 +126,8 @@ ConsulKvRequest consulKvRequest(const ConnectionProfile& profile,const QJsonObje
         }
     }
     for (auto it=command.constBegin(); it!=command.constEnd(); ++it)
-        if (!allowed.contains(it.key()) || !it.value().isString()) fail("Consul KV 命令不支持参数 " + it.key() + "。");
+        if (!allowed.contains(it.key()) || !it.value().isString())
+            fail(quesail::trText(QStringLiteral("Consul KV 命令不支持参数 %1。")).arg(it.key()));
     if (!query.isEmpty()) path+='?'+query.join('&').toLatin1();
     return {method,path,body,operation,key,write,explicitScope};
 }

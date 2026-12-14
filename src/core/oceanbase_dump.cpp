@@ -26,10 +26,10 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel) {
 QString viewDefinition(Database& db, const QString& relation, bool materialized, const Cancellation& cancel) {
     const auto rows = read(db, (materialized ? QString("SHOW CREATE TABLE ") : "SHOW CREATE VIEW ") + relation, cancel);
     const auto column = rows.columns.indexOf("Create View");
-    if (rows.rows.size() != 1 || column < 0) fail("无法读取 OceanBase 视图定义：" + relation);
+    if (rows.rows.size() != 1 || column < 0) fail(quesail::trText(QStringLiteral("无法读取 OceanBase 视图定义：%1")).arg(relation));
     const auto ddl = rows.rows.front().value(column).toString().trimmed();
     if (ddl.isEmpty() || (materialized && !ddl.startsWith("CREATE MATERIALIZED VIEW ", Qt::CaseInsensitive)))
-        fail("无法确认 OceanBase 物化视图定义：" + relation);
+        fail(quesail::trText(QStringLiteral("无法确认 OceanBase 物化视图定义：%1")).arg(relation));
     return ddl.endsWith(';') ? ddl : ddl + ';';
 }
 } // namespace
@@ -82,7 +82,7 @@ OceanBaseDumpObjects readOceanBaseDumpObjects(Database& db, const ConnectionProf
         const auto flag = [&](int i) { return row.value(i).toString() == "YES"; };
         if (master.isEmpty() || log.isEmpty() || flag(2) || !flag(3) || flag(4) || flag(5) ||
             !flag(6) || !flag(7) || flag(8) || flag(9) || !flag(10) || flag(11) || row.value(12).toInt() != 1)
-            fail("无法完整转储自定义物化视图日志：" + master);
+            fail(quesail::trText(QStringLiteral("无法完整转储自定义物化视图日志：%1")).arg(master));
         ignore(log);
         viewLogs.insert(normalized(master), "CREATE MATERIALIZED VIEW LOG ON " + qualified(master) + ";\n");
     }

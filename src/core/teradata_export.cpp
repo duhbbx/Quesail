@@ -1,4 +1,5 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/i18n.hpp"
 #include "teradata_source.hpp"
 #include "table_design_internal.hpp"
 
@@ -52,13 +53,15 @@ void writeOrdered(QIODevice& file,const QMap<QString,Object>& objects,const Canc
     const auto visit=[&](const auto& self,const QString& key)->void {
         if (cancel->load()) fail("Teradata 导出已停止。");
         if (state.value(key)==State::Written) return;
-        if (state.value(key)==State::Visiting) fail("Teradata 导出发现循环依赖："+objects.value(key).name);
+        if (state.value(key)==State::Visiting)
+            fail(quesail::trText(QStringLiteral("Teradata 导出发现循环依赖：%1")).arg(objects.value(key).name));
         state[key]=State::Visiting;
         const auto& item=objects.find(key).value();
         auto dependencies=item.dependencies.values();
         dependencies.sort();
         for (const auto& dependency:dependencies) {
-            if (!objects.contains(dependency)) fail("目录未返回所需对象："+dependency);
+            if (!objects.contains(dependency))
+                fail(quesail::trText(QStringLiteral("目录未返回所需对象：%1")).arg(dependency));
             if (dependency!=key) self(self,dependency);
         }
         writeStatement(file,item.statement);
@@ -89,14 +92,15 @@ void readViewDependencies(Database& db,const QString& database,const QString& sc
                 else it->dependencies.insert(key);
             }
         }
-        if (!foundView) fail("无法确认 Teradata 视图依赖："+it->name);
+        if (!foundView) fail(quesail::trText(QStringLiteral("无法确认 Teradata 视图依赖：%1")).arg(it->name));
     }
 }
 
 void loadDefinitions(Database& db,const QString& scope,QMap<QString,Object>& objects,const Cancellation& cancel) {
     for (auto& object:objects) {
         const auto result=read(db,"SHOW "+object.show+" "+scope+"."+quoted(object.name),cancel);
-        if (!result.moreResults.isEmpty()) fail("对象返回了多组 DDL，无法确认完整定义："+object.name);
+        if (!result.moreResults.isEmpty())
+            fail(quesail::trText(QStringLiteral("对象返回了多组 DDL，无法确认完整定义：%1")).arg(object.name));
         object.statement=ddlText(result);
     }
 }
@@ -133,13 +137,13 @@ void writeTeradataStructure(Database& db,const CatalogNode& node,QIODevice& file
         else if (code=="M") other["1"+key]={name,"MACRO",{},{}};
         else if (code=="I" || code=="N") other["2"+key]={name,code=="I"?"JOIN INDEX":"HASH INDEX",{},{}};
         else if (!QStringList{"F","G","P"}.contains(code))
-            fail("Teradata 目录包含需要专用迁移的对象："+name+" ("+code+")。");
+            fail(quesail::trText(QStringLiteral("Teradata 目录包含需要专用迁移的对象：%1 (%2)。")).arg(name, code));
     }
     const auto functions=read(db,"SELECT FunctionName,SpecificName,ExternalName,FunctionType "
         "FROM DBC.FunctionsVX WHERE DatabaseName=? ORDER BY 1,2",task.cancel,{node.database});
     for (const auto& row:functions.rows) {
         if (row.value(2).toString().trimmed()!="SQLUDF" || row.value(3).toString()!="F")
-            fail("Teradata 函数需要专用迁移："+row.value(0).toString());
+            fail(quesail::trText(QStringLiteral("Teradata 函数需要专用迁移：%1")).arg(row.value(0).toString()));
         auto function=node;
         function.kind="function";
         function.name=function.object=row.value(0).toString();

@@ -26,14 +26,14 @@ QByteArray encode(const Form& fields) {
 QString component(const QJsonValue& value,const QString& label,const QString& fallback = {}) {
     const auto text=value.toString(fallback);
     if (text.isEmpty() || text.size()>255 || text.trimmed()!=text || text.contains(QRegularExpression("[\\x00-\\x1F\\x7F]")))
-        fail("Nacos "+label+" 无效。");
+        fail(quesail::trText(QStringLiteral("Nacos %1 无效。")).arg(label));
     return text;
 }
 
 int positive(const QJsonObject& command,const QString& field,int fallback,int max=500) {
     if (!command.contains(field)) return fallback;
     const auto value=command.value(field).toInt(-1);
-    if (value<1 || value>max) fail("Nacos "+field+" 超出范围。");
+    if (value<1 || value>max) fail(quesail::trText(QStringLiteral("Nacos %1 超出范围。")).arg(field));
     return value;
 }
 
@@ -184,7 +184,7 @@ NacosRequest nacosRequest(const ConnectionProfile& profile,const QJsonObject& co
         }
     }
     for (auto it=command.constBegin();it!=command.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("不支持 Nacos 参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("不支持 Nacos 参数 %1。")).arg(it.key()));
     if (out.method=="POST" || out.method=="PUT") out.body=encode(fields);
     else if (!fields.isEmpty()) out.path+='?'+encode(fields);
     return out;

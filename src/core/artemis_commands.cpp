@@ -1,4 +1,5 @@
 #include "quesail/artemis_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -29,7 +30,7 @@ QString quoted(QString value) {
 QString text(const QJsonObject& object,const QString& field,bool required=false) {
     const auto value=object.value(field);
     if (!required && value.isUndefined()) return {};
-    if (!value.isString()) fail(field+" 须为字符串。");
+    if (!value.isString()) fail(quesail::trText(QStringLiteral("%1 须为字符串。")).arg(field));
     return name(value.toString());
 }
 
@@ -38,7 +39,7 @@ int bounded(const QJsonObject& object,const QString& field,int fallback,int maxi
     if (value.isUndefined()) return fallback;
     const auto number=value.toInt();
     if (number<1 || number>maximum || value.toDouble()!=number)
-        fail(field+" 超出允许的整数范围。");
+        fail(quesail::trText(QStringLiteral("%1 超出允许的整数范围。")).arg(field));
     return number;
 }
 
@@ -118,7 +119,7 @@ ArtemisCommand parseArtemisCommand(bool readOnly,const QJsonObject& object,Query
         if (object.contains("selector")) command.filter=text(object,"selector");
     }
     for (auto it=object.constBegin();it!=object.constEnd();++it)
-        if (!fields.contains(it.key())) fail("Artemis 消息操作不支持参数 "+it.key()+"。");
+        if (!fields.contains(it.key())) fail(quesail::trText(QStringLiteral("Artemis 消息操作不支持参数 %1。")).arg(it.key()));
     return command;
 }
 

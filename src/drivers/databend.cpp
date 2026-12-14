@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QDeadlineTimer>
@@ -54,7 +55,7 @@ class DatabendDatabase final : public Database {
         if (response.cancelled) return {};
         const auto json = QJsonDocument::fromJson(response.body);
         if (response.status < 200 || response.status >= 300)
-            fail(QString("Databend 查询接口返回 HTTP %1").arg(response.status));
+            fail(quesail::trText(QString("Databend 查询接口返回 HTTP %1")).arg(response.status));
         if (!json.isObject()) fail("Databend 查询接口未返回有效 JSON");
         const auto result = json.object();
         if (result.value("session").isObject()) session_ = result.value("session").toObject();

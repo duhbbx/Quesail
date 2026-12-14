@@ -12,7 +12,7 @@ constexpr int maximumLength = 8192;
 constexpr int ceiling = maximumLength + 1;
 
 [[noreturn]] void invalid(const QString& reason) {
-    throw std::runtime_error(("正则生成规则：" + reason).toStdString());
+    throw std::runtime_error(quesail::trText(QStringLiteral("正则生成规则：%1")).arg(reason).toStdString());
 }
 
 int choose(std::mt19937_64& engine, int low, int high) {

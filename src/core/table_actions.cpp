@@ -609,14 +609,14 @@ QVector<DataRowChange> readKeyedCsv(const TableTask& task, const TableDefinition
         const auto it=std::find_if(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& column) {
             return column.name==name;
         });
-        if (it==schema.columns.cend()) fail("CSV 字段不存在："+name);
+        if (it==schema.columns.cend()) fail(quesail::trText(QStringLiteral("CSV 字段不存在：%1")).arg(name));
         const auto index=int(it-schema.columns.cbegin());
-        if (positions.contains(index)) fail("CSV 字段重复："+name);
-        if (!it->protectedReason.isEmpty()) fail("CSV 含有只读或需要原生导入的字段："+name);
+        if (positions.contains(index)) fail(quesail::trText(QStringLiteral("CSV 字段重复：%1")).arg(name));
+        if (!it->protectedReason.isEmpty()) fail(quesail::trText(QStringLiteral("CSV 含有只读或需要原生导入的字段：%1")).arg(name));
         positions << index;
     }
     for (const auto key:primaryKeyColumns(schema))
-        if (!positions.contains(key)) fail("CSV 缺少主键字段 "+schema.columns[key].name+"。");
+        if (!positions.contains(key)) fail(quesail::trText(QStringLiteral("CSV 缺少主键字段 %1。")).arg(schema.columns[key].name));
     QVector<DataRowChange> rows;
     while (csvRow(file,fields,cancel)) {
         if (cancel->load()) fail("操作已停止。");
@@ -801,11 +801,13 @@ TableTaskResult runGenericJdbcTableTask(const ConnectionProfile& p,const TableTa
             const auto bytes=text.toUtf8();
             if (file.write(bytes)!=bytes.size()) fail(file.errorString());
         };
-        write("# "+escape(table.node.object)+"\n\n| 字段 | 类型 | 可空 | 主键顺序 | 默认值 | 注释 |\n"
-              "| --- | --- | --- | --- | --- | --- |\n");
+        write(quesail::trText(QStringLiteral("# %1\n\n| 字段 | 类型 | 可空 | 主键顺序 | 默认值 | 注释 |\n"
+                                             "| --- | --- | --- | --- | --- | --- |\n")).arg(escape(table.node.object)));
         for (const auto& column:table.columns)
-            write("| "+escape(column.name)+" | "+escape(column.type)+" | "+(column.nullable?"是":"否")+" | "+
-                QString::number(column.primaryKey)+" | "+escape(column.defaultExpression)+" | "+escape(column.comment)+" |\n");
+            write(QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 |\n")
+                      .arg(escape(column.name), escape(column.type),
+                           column.nullable ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否")),
+                           QString::number(column.primaryKey), escape(column.defaultExpression), escape(column.comment)));
         if (cancel->load() || !file.commit()) fail(cancel->load()?QString("导出已停止。"):file.errorString());
         out.applied=true;
         out.report="已导出 JDBC 数据字典。";
@@ -996,9 +998,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 fail("请选择明确的用户表。");
             if (task.action==A::Analyze) {
                 if (p.readOnly) fail("只读连接不能分析表统计信息。");
-                return k==K::Iris ? "TUNE TABLE "+table : "-- 通过 Caché TuneTable 接口更新统计信息 "+table;
+                return k==K::Iris ? "TUNE TABLE "+table : quesail::trText(QStringLiteral("-- 通过 Caché TuneTable 接口更新统计信息 %1")).arg(table);
             }
-            return "-- 通过 InterSystems 原生索引校验接口检查 "+table;
+            return quesail::trText(QStringLiteral("-- 通过 InterSystems 原生索引校验接口检查 %1")).arg(table);
         }
         if (task.action==A::TablePrivileges)
             return "SELECT GRANTOR,GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES "
@@ -1036,7 +1038,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::CopyStructure || task.action==A::CopyData) {
             validName(task.targetName,k);
             if (task.targetName==task.node.object) fail("请输入不同的目标表名。");
-            return "-- 将读取 Materialize 原生表定义并创建 "+quoteIdentifier(task.targetName,k);
+            return quesail::trText(QStringLiteral("-- 将读取 Materialize 原生表定义并创建 %1")).arg(quoteIdentifier(task.targetName,k));
         }
     }
     if (k==K::RisingWave) {
@@ -1062,7 +1064,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::CopyStructure || task.action==A::CopyData) {
             validName(task.targetName,k);
             if (task.targetName==task.node.object) fail("请输入不同的 RisingWave 目标表名。");
-            return "-- 将从当前目录读取表结构，并以 "+quoteIdentifier(task.targetName,k)+" 为目标创建新表";
+            return quesail::trText(QStringLiteral("-- 将从当前目录读取表结构，并以 %1 为目标创建新表")).arg(quoteIdentifier(task.targetName,k));
         }
     }
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
@@ -1084,7 +1086,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::CopyStructure || task.action==A::CopyData) {
             validName(task.targetName,k);
             if (task.targetName==task.node.object) fail("请输入不同的 Ignite 2 目标表名。");
-            return "-- 在核对缓存、字段、主键与索引后创建 "+quoteIdentifier(task.targetName,k);
+            return quesail::trText(QStringLiteral("-- 在核对缓存、字段、主键与索引后创建 %1")).arg(quoteIdentifier(task.targetName,k));
         }
         if (task.action==A::Analyze) return "ANALYZE "+table;
     }
@@ -1320,7 +1322,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             const auto name=tableQualifiedName(p,target);
-            if (k==K::Phoenix) return "-- 读取源表和索引的 Phoenix 原生建表语句以复制到 "+name;
+            if (k==K::Phoenix) return quesail::trText(QStringLiteral("-- 读取源表和索引的 Phoenix 原生建表语句以复制到 %1")).arg(name);
             if (k==K::GBase8a) return "CREATE TABLE "+name+" LIKE "+table;
             if (k==K::Exasol) return "CREATE TABLE "+name+" (LIKE "+table+" INCLUDING DEFAULTS INCLUDING COMMENTS)";
             if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
@@ -1339,7 +1341,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             if (target.object.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入 CnosDB 新表名");
-            return "-- 读取原生目录后复制到 "+cnosDbName(target);
+            return quesail::trText(QStringLiteral("-- 读取原生目录后复制到 %1")).arg(cnosDbName(target));
         }
         return {};
     }
@@ -1351,7 +1353,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             if (target.object.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入 IoTDB 新表名");
-            return "-- 读取原生表定义并复制到 "+iotdbObjectName(p,target);
+            return quesail::trText(QStringLiteral("-- 读取原生表定义并复制到 %1")).arg(iotdbObjectName(p,target));
         }
         if (task.action==A::Rename && p.iotdbTable) {
             validName(task.targetName,k);
@@ -1370,7 +1372,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             if (task.targetName.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请选择不同的 TDengine 表名");
-            return "-- 读取源表定义后复制到 " + tdengineName(target);
+            return quesail::trText(QStringLiteral("-- 读取源表定义后复制到 %1")).arg(tdengineName(target));
         }
         if (task.action==A::Drop)
             return QString(type=="SUPER_TABLE"?"DROP STABLE ":"DROP TABLE ")+table;
@@ -2024,7 +2026,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),
                     [&](const auto& candidate){return candidate.name==name;});
                 if (field==table.columns.cend() || !field->protectedReason.isEmpty() || selected.contains(name))
-                    fail("CSV 含未知、重复或受保护的字段："+name);
+                    fail(quesail::trText(QStringLiteral("CSV 含未知、重复或受保护的字段：%1")).arg(name));
                 selected.insert(name);
                 names<<(field->attributes.isEmpty()?QString{}:quoteIdentifier(field->attributes,p.driver)+".")+
                     quoteIdentifier(name,p.driver);
@@ -2080,7 +2082,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto field=std::find_if(schema.columns.cbegin(),schema.columns.cend(),
                     [&](const auto& candidate){return candidate.name==name;});
                 if (field==schema.columns.cend() || !field->protectedReason.isEmpty() || columns.contains(quoteIdentifier(name,p.driver)))
-                    fail("CSV 含未知、重复或存储引擎专用字段："+name);
+                    fail(quesail::trText(QStringLiteral("CSV 含未知、重复或存储引擎专用字段：%1")).arg(name));
                 columns<<quoteIdentifier(name,p.driver);
                 fields<<*field;
             }
@@ -2128,7 +2130,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         ") SELECT "+columns+" FROM "+relation,cancel).affectedRows;
                 }
                 out.applied=true;
-                out.report="已复制为 "+task.targetName+"。";
+                out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
                 return out;
             }
             if (task.path.isEmpty()) fail("请选择输出文件。");
@@ -2174,7 +2176,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (a==A::ExportSql && !output.commit()) fail(output.errorString());
             out.applied=true;
-            out.report="已保存 "+task.path;
+            out.report=quesail::trText(QStringLiteral("已保存 %1")).arg(task.path);
             return out;
         }
         const bool databend=p.driver==K::Databend;
@@ -2203,7 +2205,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     const auto name=tableQualifiedName(connection,target);
                     checked(*db,"CREATE TABLE "+name+(a==A::CopyData?" CLONE ":" LIKE ")+relation,cancel);
                     out.applied=true;
-                    out.report="已复制为 "+target.object+"。";
+                    out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(target.object);
                     return out;
                 }
                 QStringList fields;
@@ -2219,7 +2221,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     checked(*db,"INSERT INTO "+name+" ("+columns+") SELECT "+columns+" FROM "+relation,cancel);
                 }
                 out.applied=true;
-                out.report="已复制为 "+target.object+"。";
+                out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(target.object);
                 return out;
             }
             if (task.path.isEmpty()) fail("请选择文件。");
@@ -2240,7 +2242,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     });
                     if (field==source.columns.cend() || !clickHouseStoredField(*field) ||
                         (olap ? field->attributes.contains("GENERATED",Qt::CaseInsensitive) : databend ? !field->protectedReason.isEmpty() : !clickHouseCachedScalar(field->type)) || names.contains(name))
-                        fail("CSV 表头包含未知、重复或不可无损导入的字段："+name);
+                        fail(quesail::trText(QStringLiteral("CSV 表头包含未知、重复或不可无损导入的字段：%1")).arg(name));
                     fields<<*field;
                     names<<name;
                 }
@@ -2292,7 +2294,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 for (const auto& field:source.columns) {
                     if (a==A::ExportSql && (!clickHouseStoredField(field) || (databend && !field.protectedReason.isEmpty()) || (olap && field.attributes.contains("GENERATED",Qt::CaseInsensitive)))) continue;
                     if (!databend && !olap && !clickHouseCachedScalar(field.type))
-                        fail("此字段需要使用 ClickHouse 原生导出格式："+field.name);
+                        fail(quesail::trText(QStringLiteral("此字段需要使用 ClickHouse 原生导出格式：%1")).arg(field.name));
                     fields<<quoteIdentifier(field.name,p.driver);
                 }
                 if (fields.isEmpty()) fail("没有可导出的字段。");
@@ -2359,9 +2361,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         return column.name==name;
                     });
                     if (field==table.columns.cend() || !bigQueryScalarColumn(*field))
-                        fail("CSV 列不是可写 BigQuery 标量字段："+name);
+                        fail(quesail::trText(QStringLiteral("CSV 列不是可写 BigQuery 标量字段：%1")).arg(name));
                     const auto index=int(std::distance(table.columns.cbegin(),field));
-                    if (fields.contains(index)) fail("CSV 含重复列："+name);
+                    if (fields.contains(index)) fail(quesail::trText(QStringLiteral("CSV 含重复列：%1")).arg(name));
                     fields<<index;
                 }
                 QVector<QVector<QVariant>> rows;
@@ -2446,7 +2448,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 irreversibleStarted=true;
                 out.result=checked(*db,sql,cancel);
                 out.applied=true;
-                out.report="已复制查询字段结构"+QString(a==A::CopyData ? "和数据。" : "。");
+                out.report = a==A::CopyData ? quesail::trText(QStringLiteral("已复制查询字段结构和数据。")) : quesail::trText(QStringLiteral("已复制查询字段结构。"));
                 return out;
             }
         }
@@ -2564,7 +2566,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 writeSqlServerSchemaSql(*db, connection, task.node, output, context, task.withData);
                 if (cancel->load()) fail("导出已停止。");
                 if (!output.commit()) fail(output.errorString());
-                out.report = "已保存 SQL 文件 " + task.path;
+                out.report = quesail::trText(QStringLiteral("已保存 SQL 文件 %1")).arg(task.path);
             } else {
                 out.rows = copySqlServerTable(*db, connection, task.node, task.targetName, context, a == A::CopyData);
                 out.report = quesail::trText(QString("已复制为 %1，复制 %2 行。")).arg(task.targetName).arg(out.rows);
@@ -2787,7 +2789,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.error=out.result.error;
             out.rows=out.result.affectedRows;
             out.applied=out.error.isEmpty() && !out.cancelled && !out.commitUnknown;
-            if (out.applied) out.report=tableActionName(a)+"完成。";
+            if (out.applied) out.report=quesail::trText(QStringLiteral("%1完成。")).arg(tableActionName(a));
             return out;
         }
         if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) && a==A::ImportCsv) {
@@ -2812,9 +2814,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),
                     [&](const auto& item) { return item.name.compare(name,Qt::CaseInsensitive)==0; });
                 if (field==table.columns.cend() || !(dremio ? dremioScalarType(field->type) : trinoScalarType(field->type)))
-                    fail("目标表没有此标量字段："+name);
+                    fail(quesail::trText(QStringLiteral("目标表没有此标量字段：%1")).arg(name));
                 const auto target=quoteIdentifier(field->name,p.driver);
-                if (targets.contains(target)) fail("CSV 表头重复："+name);
+                if (targets.contains(target)) fail(quesail::trText(QStringLiteral("CSV 表头重复：%1")).arg(name));
                 targets << target;
                 columns << *field;
             }
@@ -2887,7 +2889,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto indexes = loadCqlIndexes(*db, table.node, cancel);
             if (indexes.cancelled || cancel->load()) fail("操作已停止。");
             if (!indexes.error.isEmpty() || indexes.truncated)
-                fail("未能完整读取索引目录："+indexes.error);
+                fail(quesail::trText(QStringLiteral("未能完整读取索引目录：%1")).arg(indexes.error));
             const auto& keys = table.node.tableProperties;
             out.result.columns = QStringList{"检查项", "结果"};
             out.result.rows = {
@@ -2924,7 +2926,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             for (const auto& index:plan.indexes) run(index);
             out.applied=true;
-            out.report="已复制 Phoenix 表 "+destination.object+"。";
+            out.report=quesail::trText(QStringLiteral("已复制 Phoenix 表 %1。")).arg(destination.object);
         } else if (p.driver==K::Phoenix && a==A::ExportSql) {
             QSaveFile output(task.path);
             if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
@@ -2937,7 +2939,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto schema=readCqlDataSchema(*db,connection,task.node,cancel);
             const auto details=readCatalogObjectDetails(*db,connection,schema.node,cancel);
             if (!details.error.isEmpty() || !details.warning.isEmpty() || details.sql.trimmed().isEmpty())
-                fail(details.error.isEmpty() ? "未能读取完整 CQL 建表语句。"+details.warning : details.error);
+                fail(details.error.isEmpty() ? quesail::trText(QStringLiteral("未能读取完整 CQL 建表语句。%1")).arg(details.warning) : details.error);
             const bool dump=a==A::ExportSql;
             const bool data=a==A::CopyData || (dump && task.withData);
             if (data && std::any_of(schema.columns.cbegin(),schema.columns.cend(),[](const auto& column) {
@@ -3056,7 +3058,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run("CREATE TABLE "+target+(a==A::CopyData ? " DEEP CLONE " : " LIKE ")+from);
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+"。";
+            out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
         } else if ((a==A::CopyStructure || a==A::CopyData) && p.driver==K::Snowflake) {
             const auto source=readSnowflakeObject(*db,connection,task.node,cancel);
             const bool hybrid=source.tableProperties.value("snowflakeHybrid").toBool();
@@ -3082,7 +3084,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 commit();
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+"。";
+            out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
         } else if (p.driver==K::CnosDb && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readCnosDbTable(*db,connection,task.node,cancel,false);
             if (source.engine!="TSKV") fail("只能复制 CnosDB 普通时序表");
@@ -3096,10 +3098,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto projection=fields.join(", ");
                 try { out.rows=run("INSERT INTO "+cnosDbName(destination)+" ("+projection+") SELECT "+
                     projection+" FROM "+cnosDbName(source.node)).affectedRows; }
-                catch (const std::exception& error) { fail("目标表已创建，请检查复制结果。"+QString::fromUtf8(error.what())); }
+                catch (const std::exception& error) { fail(quesail::trText(QStringLiteral("目标表已创建，请检查复制结果。%1")).arg(QString::fromUtf8(error.what()))); }
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+"。";
+            out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
         } else if (p.driver==K::IoTDb && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readIoTDbTable(*db,connection,task.node,cancel,true);
             const auto destinationName=iotdbObjectName(connection,destination);
@@ -3113,11 +3115,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 try { out.rows=run("INSERT INTO "+destinationName+" ("+projection+") SELECT "+projection+
                     " FROM "+iotdbObjectName(connection,source.node)).affectedRows; }
                 catch (const std::exception& error) {
-                    fail("目标表已创建，请核对复制结果。"+QString::fromUtf8(error.what()));
+                    fail(quesail::trText(QStringLiteral("目标表已创建，请核对复制结果。%1")).arg(QString::fromUtf8(error.what())));
                 }
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+"。";
+            out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
         } else if (p.driver==K::Tdengine && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readTdengineTable(*db,task.node,cancel,true);
             if (source.engine!="NORMAL_TABLE" && source.engine!="CHILD_TABLE" && source.engine!="SUPER_TABLE")
@@ -3134,7 +3136,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     " FROM "+tdengineName(source.node)).affectedRows;
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+"。";
+            out.report=quesail::trText(QStringLiteral("已复制为 %1。")).arg(task.targetName);
         } else if(a==A::ReverseModel) {
             const bool analytical=hasAnalyticalJdbcWorkbench(p.driver);
             auto schema=readTableDefinition(*db,p,task.node,cancel,analytical);QJsonArray columns,refs,indexes;
@@ -3167,7 +3169,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 refs<<QJsonObject{{"table",schema.node.database+'.'+schema.node.tableProperties.value("tdengineStable").toString()},
                                   {"detail","继承超级表字段和标签"}};
             if (!refSql.isEmpty()) for(auto row:run(refSql).rows)refs<<QJsonObject{{"table",row[0].toString()},{"detail",row[1].toString()}};
-            auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail("索引元数据未完整读取："+catalog.error);for(auto n:catalog.nodes)indexes<<n.name;
+            auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail(quesail::trText(QStringLiteral("索引元数据未完整读取：%1")).arg(catalog.error));for(auto n:catalog.nodes)indexes<<n.name;
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
             const bool kwdbSeries=p.driver==K::KwDb && kwdbTimeSeries(readKwDbTable(*db,connection,task.node,cancel,false).node);
@@ -3341,7 +3343,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 commit();
             }
             out.applied=true;
-            out.report="已复制为 "+task.targetName+quesail::trText(QString("，复制 %1 行。")).arg(out.rows);
+            out.report=quesail::trText(QStringLiteral("已复制为 %1，复制 %2 行。")).arg(task.targetName).arg(out.rows);
         } else if (p.driver==K::KwDb && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readKwDbTable(*db,connection,task.node,cancel,true);
             if (!source.exists || isSystemCatalogNode(p.driver,source.node))
@@ -3362,7 +3364,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (!timeSeries) commit();
             out.applied=true;
-            out.report="已复制为 "+task.targetName+quesail::trText(QString("，复制 %1 行。")).arg(out.rows);
+            out.report=quesail::trText(QStringLiteral("已复制为 %1，复制 %2 行。")).arg(task.targetName).arg(out.rows);
         } else if (p.driver==K::QuestDb && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source = readQuestDbTable(*db,task.node,cancel,true);
             const auto restoreDedup = questDbDedupRestoreSql(source,destination);
@@ -3376,7 +3378,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (!restoreDedup.isEmpty()) run(restoreDedup);
             }
             out.applied = true;
-            out.report = "已复制为 " + task.targetName + quesail::trText(QString("，复制 %1 行。")).arg(out.rows);
+            out.report = quesail::trText(QStringLiteral("已复制为 %1，复制 %2 行。")).arg(task.targetName).arg(out.rows);
         } else if (p.driver==K::Derby && (a==A::CopyStructure || a==A::CopyData)) {
             begin();
             const auto raw=sql.toUtf8();
@@ -3480,7 +3482,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (p.driver==K::YugabyteDb) commit();
             for (const auto& statement:foreignKeys) run(statement);
             commit();
-            out.applied=true;out.report="已复制为 "+task.targetName+quesail::trText(QString("，复制 %1 行。")).arg(out.rows);
+            out.applied=true;out.report=quesail::trText(QStringLiteral("已复制为 %1，复制 %2 行。")).arg(task.targetName).arg(out.rows);
         } else if (p.driver==K::Db2 && a==A::ExportSql && !task.withData) {
             if (task.path.isEmpty()) fail("请选择输出文件。");
             const auto ddl = db->readDb2TableDdl(task.node.schema,task.node.object,cancel);
@@ -3740,10 +3742,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(mysql(p.driver) && !exactMySqlFiles)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
                 auto escape=[](QString s){s.replace("|","\\|");s.replace('\n'," ");return s;};
-                write(("# "+task.node.object+"\n\n| 字段 | 类型 | 允许 NULL | 主键顺序 | 默认值 |\n| --- | --- | --- | --- | --- |\n").toUtf8());
+                write(quesail::trText(QStringLiteral("# %1\n\n| 字段 | 类型 | 允许 NULL | 主键顺序 | 默认值 |\n| --- | --- | --- | --- | --- |\n")).arg(task.node.object).toUtf8());
                 qint64 done = 0;
                 for (const auto& c : schema.columns) {
-                    write(("| "+escape(c.name)+" | "+escape(c.type)+" | "+(c.nullable?"是":"否")+" | "+QString::number(c.primaryKey)+" | "+escape(c.defaultExpression)+" |\n").toUtf8());
+                    write(QStringLiteral("| %1 | %2 | %3 | %4 | %5 |\n")
+                              .arg(escape(c.name), escape(c.type),
+                                   c.nullable ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否")),
+                                   QString::number(c.primaryKey), escape(c.defaultExpression)).toUtf8());
                     if (backgroundProgress) backgroundProgress({++done, schema.columns.size(), TaskUnit::Items, "正在导出字段"});
                 }
             } else if (a == A::ExportSql && p.driver == K::Oracle) {
@@ -4069,9 +4074,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto found=std::find_if(table.columns.cbegin(),table.columns.cend(),[&](const auto& column) {
                     return column.name.compare(name,Qt::CaseInsensitive)==0;
                 });
-                if (found==table.columns.cend()) fail("CSV 字段不在目标表中："+name);
+                if (found==table.columns.cend()) fail(quesail::trText(QStringLiteral("CSV 字段不在目标表中：%1")).arg(name));
                 const auto identifier=quoteIdentifier(found->name,p.driver);
-                if (columns.contains(identifier)) fail("CSV 表头重复："+name);
+                if (columns.contains(identifier)) fail(quesail::trText(QStringLiteral("CSV 表头重复：%1")).arg(name));
                 columns<<identifier;
                 schema<<*found;
             }
@@ -4210,7 +4215,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             for(const auto& f:row) {
                 auto name=decode(f.value);if(seen.contains(name))fail("CSV 表头重复");seen.insert(name);
                 auto found=std::find_if(schema.columns.begin(),schema.columns.end(),[&](const auto& c){return c.name==name;});
-                if(found==schema.columns.end())fail("CSV 字段不在目标表中："+name);
+                if(found==schema.columns.end())fail(quesail::trText(QStringLiteral("CSV 字段不在目标表中：%1")).arg(name));
                 if (bound && (!found->generatedExpression.isEmpty() ||
                     (found->autoIncrement && found->generation=="ALWAYS") || (!snowflakeImport && found->type=="ARRAY") ||
                     (databricksImport && found->type.contains('<')) ||
@@ -4220,7 +4225,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     (isInterSystems(p.driver) && (!interSystemsScalar(*found) || found->autoIncrement)) ||
                     (usesVerifiedJdbcBaseTables(p.driver) && (!jdbcEditableScalarColumn(*found) || !found->protectedReason.isEmpty())) ||
                     (usesInformixObjectCatalog(p.driver) && (!informixScalarColumn(*found) || found->autoIncrement))))
-                    fail("CSV 包含不可直接导入的字段：" + name);
+                    fail(quesail::trText(QStringLiteral("CSV 包含不可直接导入的字段：%1")).arg(name));
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
             }
             if (p.driver==K::QuestDb)
@@ -4377,7 +4382,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.rows=out.result.affectedRows;
             if((mysql(p.driver) || p.driver==K::GBase8a) && (a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair)){int type=out.result.columns.indexOf("Msg_type"),message=out.result.columns.indexOf("Msg_text");if(type>=0 && message>=0)for(auto row:out.result.rows)if(row[type].toString().compare("error",Qt::CaseInsensitive)==0)fail(row[message].toString());}
             if(a==A::Truncate && p.driver==K::SQLite){auto exists=run("SELECT count(*) FROM sqlite_schema WHERE name='sqlite_sequence'");if(exists.rows[0][0].toInt())run("DELETE FROM sqlite_sequence WHERE name="+literal(task.node.object,p.driver));}
-            commit();out.applied=true;if(a==A::CountRows && !out.result.rows.isEmpty())out.rows=out.result.rows[0][0].toLongLong();out.report=tableActionName(a)+quesail::trText(QString("完成，%1 行。")).arg(out.rows);if(a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair || a==A::GrantPrivileges)out.report=tableActionName(a)+"完成。请查看数据库返回的信息。";if(a==A::Truncate)out.report="已完成截断操作。";if(a==A::BuildBI){out.rows=out.result.rows.size();out.report=quesail::trText(QString("已统计 %1 个分组。")).arg(out.rows);}
+            commit();out.applied=true;if(a==A::CountRows && !out.result.rows.isEmpty())out.rows=out.result.rows[0][0].toLongLong();out.report=quesail::trText(QStringLiteral("%1完成，%2 行。")).arg(tableActionName(a)).arg(out.rows);if(a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair || a==A::GrantPrivileges)out.report=quesail::trText(QStringLiteral("%1完成。请查看数据库返回的信息。")).arg(tableActionName(a));if(a==A::Truncate)out.report="已完成截断操作。";if(a==A::BuildBI){out.rows=out.result.rows.size();out.report=quesail::trText(QString("已统计 %1 个分组。")).arg(out.rows);}
         }
     }catch(const std::exception& e) {
         out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();out.commitUnknown=committing || (irreversibleStarted && (out.cancelled || QRegularExpression("connection|connect|closed|lost|transport|network|ORA-031|DPI-1080",QRegularExpression::CaseInsensitiveOption).match(out.error).hasMatch()));
@@ -4417,9 +4422,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (out.partial) out.report=quesail::trText(QString("已确认提交 %1 行。")).arg(out.rows);
         }
         if (p.driver==K::Phoenix && created && (a==A::CopyData || a==A::CopyStructure))
-            out.report="已创建 Phoenix 目标表 "+destination.object+"，复制未完成。";
+            out.report=quesail::trText(QStringLiteral("已创建 Phoenix 目标表 %1，复制未完成。")).arg(destination.object);
         if (!maintainedShards.isEmpty())
-            out.report = "已完成维护的分片：" + maintainedShards.join("、");
+            out.report = quesail::trText(QStringLiteral("已完成维护的分片：%1")).arg(maintainedShards.join("、"));
     }
     return out;
 }

@@ -36,6 +36,7 @@
 #include "query_session_controller.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/ui_theme.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -13739,7 +13740,7 @@ a
         QVERIFY(error.contains("console_table_does_not_exist"));
         const auto errorFormats = errorLine.layout()->formats();
         QVERIFY(!errorFormats.isEmpty());
-        QCOMPARE(errorFormats.first().format.foreground().color(), QColor("#a33231"));
+        QCOMPARE(errorFormats.first().format.foreground().color(), QColor(quesail::activeThemeSpec().colors.danger));
         window.findChild<QToolButton *>("copyDatabaseConsoleError")->click();
         QCOMPARE(QApplication::clipboard()->text(), error);
         command->setFocus();

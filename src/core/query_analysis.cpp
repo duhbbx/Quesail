@@ -361,7 +361,7 @@ QString queryAnalysisText(const QueryOutcome &outcome) {
                   .arg(item.queries)
                   .arg(item.expressions);
     if (!item.objects.isEmpty())
-      text += "对象（最多 32 项）：" + item.objects.join("、") + "\n";
+      text += quesail::trText(QStringLiteral("对象（最多 32 项）：%1\n")).arg(item.objects.join("、"));
     if (!item.detail.isEmpty())
       text += quesail::trText(QString("第 %1 行，字节列 %2：%3\n"))
                   .arg(item.line)

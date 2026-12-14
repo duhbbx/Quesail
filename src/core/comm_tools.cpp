@@ -162,13 +162,13 @@ bool SerialPortHandle::open(const SerialPortConfig &config, QString *error) {
     }
     const int fd = ::open(devPath.constData(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (fd < 0) {
-        if (error) *error = QStringLiteral("打开串口失败：") + QString::fromLocal8Bit(std::strerror(errno));
+        if (error) *error = quesail::trText(QStringLiteral("打开串口失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
         return false;
     }
 
     termios tty{};
     if (::tcgetattr(fd, &tty) != 0) {
-        if (error) *error = QStringLiteral("读取串口参数失败：") + QString::fromLocal8Bit(std::strerror(errno));
+        if (error) *error = quesail::trText(QStringLiteral("读取串口参数失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
         ::close(fd);
         return false;
     }
@@ -224,7 +224,7 @@ bool SerialPortHandle::open(const SerialPortConfig &config, QString *error) {
     tty.c_cc[VMIN] = 0;
     tty.c_cc[VTIME] = 0;
     if (::tcsetattr(fd, TCSANOW, &tty) != 0) {
-        if (error) *error = QStringLiteral("配置串口波特率失败：") + QString::fromLocal8Bit(std::strerror(errno));
+        if (error) *error = quesail::trText(QStringLiteral("配置串口波特率失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
         ::close(fd);
         return false;
     }
@@ -256,7 +256,7 @@ qint64 SerialPortHandle::write(const QByteArray &data, QString *error) {
                 break;
             continue;
         }
-        if (error) *error = QStringLiteral("写入串口失败：") + QString::fromLocal8Bit(std::strerror(errno));
+        if (error) *error = quesail::trText(QStringLiteral("写入串口失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
         return -1;
     }
     return sent;
@@ -274,7 +274,7 @@ QByteArray SerialPortHandle::readAvailable(int timeoutMs, QString *error) {
     const int ready = ::poll(&pfd, 1, timeoutMs);
     if (ready < 0) {
         if (errno != EINTR && error)
-            *error = QStringLiteral("读取串口失败：") + QString::fromLocal8Bit(std::strerror(errno));
+            *error = quesail::trText(QStringLiteral("读取串口失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
         return {};
     }
     if (ready == 0 || !(pfd.revents & POLLIN))
@@ -284,7 +284,7 @@ QByteArray SerialPortHandle::readAvailable(int timeoutMs, QString *error) {
     if (n > 0)
         return QByteArray(buffer, int(n));
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && error)
-        *error = QStringLiteral("读取串口失败：") + QString::fromLocal8Bit(std::strerror(errno));
+        *error = quesail::trText(QStringLiteral("读取串口失败：%1")).arg(QString::fromLocal8Bit(std::strerror(errno)));
     return {};
 #else
     Q_UNUSED(timeoutMs);

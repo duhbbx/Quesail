@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/remote_sqlite.hpp"
+#include "quesail/i18n.hpp"
 #include "dynamo_sigv4.hpp"
 #include "collector.hpp"
 #include "quesail/consul_commands.hpp"
@@ -33,7 +34,7 @@ public:
         }
         if (allowNotFound && response.status == 404) return response;
         if (response.status < 200 || response.status >= 300)
-            fail(QString("探测接口返回 HTTP %1").arg(response.status));
+            fail(quesail::trText(QString("探测接口返回 HTTP %1")).arg(response.status));
         return response;
     }
 

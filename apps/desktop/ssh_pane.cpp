@@ -464,11 +464,11 @@ public:
             const auto details = QString("%1 · %2\n%3").arg(stage, endpoint(options), fingerprint);
             stop("尚未连接");
             if (mismatch) {
-                notice_->setText("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n" + details);
+                notice_->setText(quesail::trText(QStringLiteral("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n%1")).arg(details));
                 return;
             }
-            if (QMessageBox::question(pane_, "核对 SSH 主机密钥", details +
-                    "\n\n请通过可信渠道核对指纹。是否信任此主机并继续连接？",
+            if (QMessageBox::question(pane_, "核对 SSH 主机密钥",
+                    quesail::trText(QStringLiteral("%1\n\n请通过可信渠道核对指纹。是否信任此主机并继续连接？")).arg(details),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
             const QString targetHopId = hop >= 0
                 ? (!options.hopProfileId.isEmpty() ? options.hopProfileId : profile_.ssh.jumpIds.value(hop))
@@ -603,9 +603,9 @@ private:
             const auto status = deployed ? QStringLiteral("公钥已写入") : QStringLiteral("服务端已存在此公钥");
             try {
                 quesail::openSshSession(verification);
-                *result = status + " · 公钥登录验证成功";
+                *result = quesail::trText(QStringLiteral("%1 · 公钥登录验证成功")).arg(status);
             } catch (const std::exception &e) {
-                *result = status + " · 登录验证失败：" + QString::fromUtf8(e.what());
+                *result = quesail::trText(QStringLiteral("%1 · 登录验证失败：%2")).arg(status, QString::fromUtf8(e.what()));
             }
         }, false, [this, result](const QString &error) {
             if (error.isEmpty()) notice_->setText(*result);
@@ -885,8 +885,8 @@ private:
         upload_ = button(tools, "上传", "sftpUpload", Icon::Import, [this]{ upload(); });
         download_ = button(tools, "下载", "sftpDownload", Icon::Export, [this]{ download(); });
         const QKeySequence uploadKey("Ctrl+Shift+U"), downloadKey("Ctrl+Shift+D");
-        upload_->setToolTip("上传 · " + uploadKey.toString(QKeySequence::NativeText));
-        download_->setToolTip("下载 · " + downloadKey.toString(QKeySequence::NativeText));
+        upload_->setToolTip(quesail::trText(QStringLiteral("上传 · %1")).arg(uploadKey.toString(QKeySequence::NativeText)));
+        download_->setToolTip(quesail::trText(QStringLiteral("下载 · %1")).arg(downloadKey.toString(QKeySequence::NativeText)));
         auto *uploadShortcut = new QShortcut(uploadKey, page);
         auto *downloadShortcut = new QShortcut(downloadKey, page);
         uploadShortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -1235,8 +1235,9 @@ private:
                 ? QString(" · %1/s").arg(QLocale().formattedDataSize(qint64((bytes - previousTransferBytes_) * (1000.0 / interval))))
                 : QString{};
             previousTransferBytes_ = bytes;
-            notice_->setText((transferTotal_ > 0 ? quesail::trText(QString("已传输 %1 / %2")).arg(transferred, QLocale().formattedDataSize(transferTotal_))
-                                                 : "已传输 " + transferred) + rate);
+            notice_->setText((transferTotal_ > 0
+                ? quesail::trText(QStringLiteral("已传输 %1 / %2")).arg(transferred, QLocale().formattedDataSize(transferTotal_))
+                : quesail::trText(QStringLiteral("已传输 %1")).arg(transferred)) + rate);
         });
         QObject::connect(worker, &Worker::forwardOpened, pane_, [this, generation](int id, const QString &mode, const QString &listen, const QString &target) {
             if (generation != generation_) return;
@@ -1359,7 +1360,7 @@ quesail_cwd)OSC7"));
             return;
         }
         if (edit_ && !confirmTransfer("打开另一个远程文件",
-                "当前编辑文件保留在本机，接下来将跟踪新文件。\n" + edit_->local)) return;
+                quesail::trText(QStringLiteral("当前编辑文件保留在本机，接下来将跟踪新文件。\n%1")).arg(edit_->local))) return;
         const auto result = std::make_shared<quesail::SftpFileSnapshot>();
         fileJob(directory_, [result, remote](Session &session, const auto&) {
             *result = session.readFile(remote);
@@ -1372,7 +1373,7 @@ quesail_cwd)OSC7"));
             if (!draft.isValid() || !file.open(QIODevice::WriteOnly) ||
                 !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
                 file.write(result->content) != result->content.size() || !file.commit()) {
-                notice_->setText("无法创建私有编辑文件：" + file.errorString());
+                notice_->setText(quesail::trText(QStringLiteral("无法创建私有编辑文件：%1")).arg(file.errorString()));
                 return;
             }
             draft.setAutoRemove(false);
@@ -1513,7 +1514,7 @@ quesail_cwd)OSC7"));
         const QStringList access{"读取", "写入", "执行"};
         int permissions = current;
         auto *preview = label("sftpPermissionPreview");
-        const auto refresh = [&] { preview->setText("权限预览  " + QString::number(permissions, 8).rightJustified(4, '0')); };
+        const auto refresh = [&] { preview->setText(quesail::trText(QStringLiteral("权限预览  %1")).arg(QString::number(permissions, 8).rightJustified(4, '0'))); };
         for (int column = 0; column < 3; ++column) grid->addWidget(new QLabel(access[column]), 0, column + 1);
         for (int row = 0; row < 3; ++row) {
             grid->addWidget(new QLabel(roles[row]), row + 1, 0);

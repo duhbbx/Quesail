@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/background_tasks.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
@@ -584,7 +585,7 @@ DataCommitResult writeMaterializeRows(Database& db,const ConnectionProfile& prof
             for (int i=0;i<table.columns.size();++i) {
                 const auto& field=table.columns[i];
                 if (first.defaulted.contains(i) || (!first.touched.contains(i) && !field.defaultExpression.isEmpty())) continue;
-                if (!field.nullable && first.values[i].isNull()) fail("必填字段缺少值："+field.name);
+                if (!field.nullable && first.values[i].isNull()) fail(quesail::trText(QStringLiteral("必填字段缺少值：%1")).arg(field.name));
                 columns<<ident(field.name);
                 values<<bindDataColumn(bindings,first.values[i],driver,field);
             }
@@ -598,7 +599,7 @@ DataCommitResult writeMaterializeRows(Database& db,const ConnectionProfile& prof
                     if (!first.touched.contains(i)) continue;
                     const auto& field=table.columns[i];
                     if (first.defaulted.contains(i) && field.defaultExpression.isEmpty() && !field.nullable)
-                        fail("必填字段没有默认表达式："+field.name);
+                        fail(quesail::trText(QStringLiteral("必填字段没有默认表达式：%1")).arg(field.name));
                     const auto value=first.defaulted.contains(i) ?
                         (field.defaultExpression.isEmpty() ? QString("NULL") : expression(field.defaultExpression)) :
                         bindDataColumn(bindings,first.values[i],driver,field);
@@ -784,9 +785,9 @@ SourceDesignResult applyMaterializeSource(const ConnectionProfile& profile,const
                 read(*db,materializeObjectSql(staged,true),cleanup,1);
                 result.partial=false;
             } catch (const std::exception&) {
-                result.warning="请在目录中核对替换对象 "+staged.object+"。";
+                result.warning=quesail::trText(QStringLiteral("请在目录中核对替换对象 %1。")).arg(staged.object);
             }
-        } else if (!staged.object.isEmpty()) result.warning="请在目录中核对替换对象 "+staged.object+"。";
+        } else if (!staged.object.isEmpty()) result.warning=quesail::trText(QStringLiteral("请在目录中核对替换对象 %1。")).arg(staged.object);
     }
     return result;
 }

@@ -1,4 +1,5 @@
 #include "quesail/access.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "jdbc_catalog.hpp"
 
@@ -103,7 +104,7 @@ QString nativeType(const TableColumn& column) {
     }
     static const QSet<QString> types{"YESNO","BYTE","SHORT","LONG","BIGINT","SINGLE","DOUBLE","CURRENCY",
         "COUNTER","TEXT","MEMO","OLE","BINARY","GUID","DATETIME","DECIMAL","HYPERLINK"};
-    if (!types.contains(type)) fail("字段使用 UCanAccess 建表不支持的数据类型："+column.name+" / "+type);
+    if (!types.contains(type)) fail(quesail::trText(QStringLiteral("字段使用 UCanAccess 建表不支持的数据类型：%1 / %2")).arg(column.name, type));
     return type;
 }
 
@@ -304,7 +305,7 @@ TableDefinition readAccessTable(Database& db,const CatalogNode& requested,const 
             if (details && !rule.isEmpty()) {
                 TableObject check;
                 check.kind=TableObjectKind::Check;
-                check.name=check.originalName=name.isEmpty() ? "表验证规则" : name+" · 字段验证规则";
+                check.name=check.originalName=name.isEmpty() ? quesail::trText(QStringLiteral("表验证规则")) : quesail::trText(QStringLiteral("%1 · 字段验证规则")).arg(name);
                 check.expression=rule;
                 check.comment=row.value(5).toString();
                 check.protectedReason="Access 验证规则来自文件属性。";

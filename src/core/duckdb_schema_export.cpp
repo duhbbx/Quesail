@@ -1,4 +1,5 @@
 #include "quesail/duckdb_schema_export.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 
 #include <algorithm>
@@ -106,7 +107,7 @@ QVector<int> orderedObjects(Database& db, const QVector<Object>& objects, const 
         const auto ast = read(db, "SELECT json_serialize_sql(CAST(? AS VARCHAR))::VARCHAR", cancel, {viewQuery(object.ddl)}, 1);
         const auto tree = QJsonDocument::fromJson(ast.rows.value(0).value(0).toString().toUtf8()).object();
         if (tree.value("error").toBool(true) || !tree.value("statements").isArray())
-            fail("无法解析视图 " + qualified(schema, object.name) + " 的依赖。");
+            fail(quesail::trText(QStringLiteral("无法解析视图 %1 的依赖。")).arg(qualified(schema, object.name)));
         QSet<QString> references;
         addViewReferences(tree, database, schema, {}, references);
         for (const auto& name : references) require(i, names.value(name, -1));
@@ -152,7 +153,7 @@ void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const
     QVector<Object> entries;
     for (const auto& row : objects.rows) {
         if (row.value(0).toLongLong() <= 0 || row.value(3).toString().trimmed().isEmpty())
-            fail("未能读取对象 " + qualified(node.schema, row.value(1).toString()) + " 的定义。");
+            fail(quesail::trText(QStringLiteral("未能读取对象 %1 的定义。")).arg(qualified(node.schema, row.value(1).toString())));
         entries << Object{row[0].toLongLong(), row[1].toString(), row[2].toString(), row[3].toString(), row[4].toString()};
     }
     const auto order = orderedObjects(db, entries, current, node.schema, task.cancel);
@@ -178,29 +179,28 @@ void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const
         bytesWritten += bytes.size();
     };
     const auto schemaName = ident(node.schema);
-    write("-- Quesail DuckDB Schema 结构导出\n-- 源 Schema " + schemaName +
-          "\n-- 请在目标 DuckDB 文件中执行。跨 Schema 的依赖、宏、自定义复合类型和数据需单独迁移。\n\n");
+    write(quesail::trText(QStringLiteral("-- Quesail DuckDB Schema 结构导出\n-- 源 Schema %1\n-- 请在目标 DuckDB 文件中执行。跨 Schema 的依赖、宏、自定义复合类型和数据需单独迁移。\n\n")).arg(schemaName));
     write("CREATE SCHEMA IF NOT EXISTS " + schemaName + ";\nSET schema = " + literal(node.schema) + ";\n\n");
     const auto schemaComment = schema.rows.front().value(0).toString();
     if (!schemaComment.isEmpty()) write("COMMENT ON SCHEMA " + schemaName + " IS " + literal(schemaComment) + ";\n");
-    for (const auto& row : macros.rows) write("-- 需预先提供函数或宏 " + qualified(node.schema, row[0].toString()) + '\n');
+    for (const auto& row : macros.rows) write(quesail::trText(QStringLiteral("-- 需预先提供函数或宏 %1\n")).arg(qualified(node.schema, row[0].toString())));
     for (const auto& row : types.rows) {
         const auto name = qualified(node.schema, row[0].toString());
         if (row[1].toString() != "ENUM") {
-            write("-- 需单独迁移类型 " + name + '\n');
+            write(quesail::trText(QStringLiteral("-- 需单独迁移类型 %1\n")).arg(name));
             continue;
         }
         QStringList labels;
         for (const auto& label : QJsonDocument::fromJson(row[2].toString().toUtf8()).array())
             labels << literal(label.toString());
-        if (labels.isEmpty()) fail("未能读取枚举类型 " + name + " 的标签。");
+        if (labels.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取枚举类型 %1 的标签。")).arg(name));
         write("CREATE TYPE " + name + " AS ENUM (" + labels.join(", ") + ");\n");
         if (!row[3].toString().isEmpty()) write("COMMENT ON TYPE " + name + " IS " + literal(row[3].toString()) + ";\n");
     }
     write("\n");
     for (int i = 0; i < order.size(); ++i) {
         const auto& object = entries[order[i]];
-        if (task.report) task.report({i, order.size(), TaskUnit::Items, "正在导出 " + object.name});
+        if (task.report) task.report({i, order.size(), TaskUnit::Items, quesail::trText(QStringLiteral("正在导出 %1")).arg(object.name)});
         write(object.ddl.trimmed() + (object.ddl.trimmed().endsWith(';') ? "\n" : ";\n"));
         if (!object.description.isEmpty())
             write("COMMENT ON " + object.type + " " + qualified(node.schema, object.name) + " IS " +

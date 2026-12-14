@@ -1,4 +1,5 @@
 #pragma once
+#include "quesail/i18n.hpp"
 #include <QTextCodec>
 #include <QString>
 #include <stdexcept>
@@ -33,7 +34,7 @@ public:
         if (!codec_ && !fallback.isEmpty())
             codec_ = QTextCodec::codecForName(fallback);
         if (!codec_)
-            throw std::runtime_error(("不支持的客户端字符集：" + name).toStdString());
+            throw std::runtime_error(quesail::trText(QStringLiteral("不支持的客户端字符集：%1")).arg(name).toStdString());
     }
     QString decode(const char* data,int size=-1)const{return size<0?codec_->toUnicode(data):codec_->toUnicode(data,size);}
     QString decodeStrict(const char* data, int size) const {

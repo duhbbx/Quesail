@@ -1,6 +1,7 @@
 #include "namespace_dialog.hpp"
 #include "database_action_form.hpp"
 #include "message_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -35,7 +36,8 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
   resize(660, oracle ? 650 : cql ? 545 : 460);
   const auto context = cql && !keyspace_.isEmpty() ? p.name + " / " + keyspace_
                        : !cql && schema && !p.database.isEmpty()
-                           ? (oracle ? "服务 / SID · " : "数据库 · ") + p.database
+                           ? (oracle ? quesail::trText(QStringLiteral("服务 / SID · %1"))
+                                     : quesail::trText(QStringLiteral("数据库 · %1"))).arg(p.database)
                            : p.name;
   auto *layout = appearance::layout(*this, title, context);
   auto *fields = connectionForm::section(layout, keyspace_.isEmpty() ? "创建设置" : "键空间设置", "sliders-horizontal");
@@ -278,8 +280,9 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
             retry_->setVisible(!result.error.isEmpty());
             message_->setText(result.error.isEmpty()
                                   ? QString{}
-                                  : (keyspace_.isEmpty() ? "读取选项失败，可手动填写。\n" : "读取键空间失败。\n") +
-                                        result.error);
+                                  : (keyspace_.isEmpty() ? quesail::trText(QStringLiteral("读取选项失败，可手动填写。\n%1"))
+                                                         : quesail::trText(QStringLiteral("读取键空间失败。\n%1")))
+                                        .arg(result.error));
             updatePreview();
           });
   connect(
@@ -380,9 +383,8 @@ void NamespaceDialog::updatePreview() {
         password_->text() != confirmPassword_->text())
       throw std::runtime_error("两次输入的密码不一致。");
     if (profile_.driver == quesail::DatabaseKind::SQLite) {
-      sql =
-          "-- SQLite 数据库由新文件创建，不执行 CREATE DATABASE。\n-- 文件：" +
-          draft().filePath;
+      sql = quesail::trText(QStringLiteral("-- SQLite 数据库由新文件创建，不执行 CREATE DATABASE。\n-- 文件：%1"))
+                .arg(draft().filePath);
     }
     preview_->setSourceSql(sql);
   } catch (const std::exception &e) {

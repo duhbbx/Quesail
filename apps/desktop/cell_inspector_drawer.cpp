@@ -607,7 +607,8 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
 
     QString meta = info.extraMeta;
     if (info.truncated) {
-        meta = meta.isEmpty() ? QStringLiteral("内容已截断") : meta + QStringLiteral(" · 已截断");
+        meta = meta.isEmpty() ? quesail::trText(QStringLiteral("内容已截断"))
+                              : quesail::trText(QStringLiteral("%1 · 已截断")).arg(meta);
     }
     metaLabel_->setText(meta);
 

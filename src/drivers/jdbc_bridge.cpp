@@ -1,5 +1,6 @@
 #include "quesail/access.hpp"
 #include "quesail/cloud_auth.hpp"
+#include "quesail/i18n.hpp"
 #include "jdbc_bridge.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
@@ -351,7 +352,7 @@ private:
         }
         std::lock_guard lock(mutex_);
         if (!failed_)
-            disconnectLocked(QString("Java 辅助进程已退出（退出码 %1），请检查驱动管理中的启动配置。")
+            disconnectLocked(quesail::trText(QString("Java 辅助进程已退出（退出码 %1），请检查驱动管理中的启动配置。"))
                                  .arg(process.exitCode()));
     }
 
@@ -574,7 +575,7 @@ JdbcConnectionSpec prepareKerberosJdbcSpec(const JdbcConnectionSpec &rawSpec) {
     if (!keytab.isEmpty()) {
         const CloudAuthToken token = resolveCloudAuthToken(krbSpec);
         if (!token.error.isEmpty())
-            fail(QStringLiteral("Kerberos / GSSAPI 认证失败：") + token.error);
+            fail(quesail::trText(QStringLiteral("Kerberos / GSSAPI 认证失败：%1")).arg(token.error));
         if (spec.properties.value(QStringLiteral("user")).trimmed().isEmpty() &&
             !token.username.trimmed().isEmpty()) {
             spec.properties.insert(QStringLiteral("user"), token.username.trimmed());

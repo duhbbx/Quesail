@@ -1,5 +1,6 @@
 #include "timeseries_http.hpp"
 #include "collector.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -126,7 +127,7 @@ QVariant fluxValue(const CsvField& field, const QByteArray& type, const QueryLim
 
 QString stringOption(const QJsonObject& command, const char* key) {
     if (!command.contains(key)) return {};
-    if (!command.value(key).isString()) fail(QString("查询参数 %1 需要文本值").arg(key));
+    if (!command.value(key).isString()) fail(quesail::trText(QString("查询参数 %1 需要文本值")).arg(key));
     return command.value(key).toString();
 }
 
@@ -216,7 +217,7 @@ TimeSeriesHttpQuery influxFluxQuery(const QString& script, const QString& organi
         const auto command = document.object();
         const QSet<QString> keys{"operation", "query", "org", "orgID"};
         for (const auto& key : command.keys())
-            if (!keys.contains(key)) fail("未知的 Flux 查询参数：" + key);
+            if (!keys.contains(key)) fail(quesail::trText(QStringLiteral("未知的 Flux 查询参数：%1")).arg(key));
         if (stringOption(command, "operation") != "query") fail("Flux JSON 命令的 operation 应为 query");
         query = stringOption(command, "query");
         const auto explicitOrg = stringOption(command, "org").trimmed();
@@ -350,7 +351,7 @@ TimeSeriesHttpQuery influxQlV1Query(const QString& script, const QString& databa
         const auto command = document.object();
         const QSet<QString> keys{"operation","query","db"};
         for (const auto& key : command.keys())
-            if (!keys.contains(key)) fail("未知的 InfluxQL 查询参数：" + key);
+            if (!keys.contains(key)) fail(quesail::trText(QStringLiteral("未知的 InfluxQL 查询参数：%1")).arg(key));
         if (stringOption(command,"operation") != "query") fail("InfluxQL JSON 命令的 operation 应为 query");
         query = stringOption(command, "query");
         if (command.contains("db")) db = stringOption(command, "db").trimmed();
@@ -451,7 +452,7 @@ TimeSeriesHttpQuery influxV3Query(const QString& script, const QString& database
         const auto command = document.object();
         const QSet<QString> keys{"operation", "query", "db", "language", "params"};
         for (const auto& key : command.keys())
-            if (!keys.contains(key)) fail("未知的 InfluxDB 3.x 查询参数：" + key);
+            if (!keys.contains(key)) fail(quesail::trText(QStringLiteral("未知的 InfluxDB 3.x 查询参数：%1")).arg(key));
         if (stringOption(command, "operation") != "query") fail("查询命令的 operation 应为 query");
         query = stringOption(command, "query");
         if (command.contains("db")) db = stringOption(command, "db").trimmed();
@@ -537,7 +538,7 @@ TimeSeriesHttpQuery victoriaMetricsQuery(const QString& script, const QString& d
         const auto keys = range ? QSet<QString>{"operation", "query", "tenant", "start", "end", "step"}
                                 : QSet<QString>{"operation", "query", "tenant", "time"};
         for (const auto& key : command.keys())
-            if (!keys.contains(key)) fail("未知的 MetricsQL 查询参数：" + key);
+            if (!keys.contains(key)) fail(quesail::trText(QStringLiteral("未知的 MetricsQL 查询参数：%1")).arg(key));
         query = stringOption(command, "query");
         if (command.contains("tenant")) tenant = stringOption(command, "tenant").trimmed();
     }
@@ -557,10 +558,10 @@ TimeSeriesHttpQuery victoriaMetricsQuery(const QString& script, const QString& d
     const auto add = [&](const char* key, bool required) {
         const auto field = command.value(key);
         if (!field.isUndefined() && !field.isString() && !field.isDouble())
-            fail(QString("查询参数 %1 需要时间或数字").arg(key));
+            fail(quesail::trText(QString("查询参数 %1 需要时间或数字")).arg(key));
         const auto value = (field.isString() ? field.toString() : field.toVariant().toString()).trimmed();
-        if (value.isEmpty() && required) fail(QString("范围查询需要 %1").arg(key));
-        if (value.contains(QChar(0))) fail(QString("查询参数 %1 无效").arg(key));
+        if (value.isEmpty() && required) fail(quesail::trText(QString("范围查询需要 %1")).arg(key));
+        if (value.contains(QChar(0))) fail(quesail::trText(QString("查询参数 %1 无效")).arg(key));
         if (!value.isEmpty()) body += QByteArray("&") + key + "=" + QUrl::toPercentEncoding(value);
     };
     if (range) {

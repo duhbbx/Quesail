@@ -1,4 +1,5 @@
 #include "clickhouse_table.hpp"
+#include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 #include "quesail/database_tools.hpp"
 #include <QSet>
@@ -146,7 +147,7 @@ bool clickHouseCachedScalar(const QString& spelling) {
 }
 
 QString clickHouseCachedValue(const QVariant& value, const QString& spelling) {
-    if (!clickHouseCachedScalar(spelling)) fail("ClickHouse 缓存无法无损转换此字段类型："+spelling);
+    if (!clickHouseCachedScalar(spelling)) fail(quesail::trText(QStringLiteral("ClickHouse 缓存无法无损转换此字段类型：%1")).arg(spelling));
     const auto type=scalarType(spelling);
     if (!value.isValid() || value.isNull())
         return "CAST(NULL AS Nullable(" + type + "))";
@@ -249,7 +250,7 @@ QStringList clickHouseTableChanges(const ConnectionProfile& profile, const Table
     QSet<QString> names, origins;
     QMap<int, QString> keys;
     for (const auto& field : after.columns) {
-        if (names.contains(field.name)) fail("字段名重复："+field.name);
+        if (names.contains(field.name)) fail(quesail::trText(QStringLiteral("字段名重复：%1")).arg(field.name));
         names.insert(field.name);
         if (!field.originalName.isEmpty()) {
             if (origins.contains(field.originalName) || std::none_of(before.columns.cbegin(),before.columns.cend(),
@@ -265,7 +266,7 @@ QStringList clickHouseTableChanges(const ConnectionProfile& profile, const Table
     std::set<std::pair<Object,QString>> objects;
     for (const auto& item:after.objects) {
         targetClause(item);
-        if (!objects.emplace(item.kind, item.name).second) fail("表对象名称重复："+item.name);
+        if (!objects.emplace(item.kind, item.name).second) fail(quesail::trText(QStringLiteral("表对象名称重复：%1")).arg(item.name));
     }
     if (!before.exists) {
         if (engine!="MergeTree" && engine!="Memory") fail("表设计支持创建 MergeTree 或 Memory 表。");

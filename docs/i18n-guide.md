@@ -67,10 +67,10 @@ resources/i18n/
 `scripts/check-ui-standards.sh` 采用**全量收集模式**：即使前置检查失败，仍会继续跑完所有 6 项检查，并将完整清单（可选写入 `$QUESAIL_I18N_REPORT`）汇总输出，方便一次性定位全部遗漏项：
 
 ```bash
-# 1. 自动给新增的带中文 .arg(...) 模板包裹 trText（覆盖 apps/desktop、src/core、include/quesail）
+# 1. 自动给新增的带中文 .arg(...) 模板包裹 trText（覆盖 apps/desktop、src/core、include/quesail、src/drivers）
 python3 scripts/wrap-i18n-arg.py --apply
 
-# 2. 全量抽取更新 13 模块 × 8 语种 JSON（无损保留已有译文）
+# 2. 全量抽取更新 13 模块 × 8 语种 JSON（同时覆盖 apps/desktop、src/core、include/quesail、src/drivers 及只读抽取 src/sql、apps/tools；无损保留已有译文）
 python3 scripts/extract-i18n.py
 
 # 3. 校验源码是否存在未抽取到 zh_CN 的中文文案（--check 只读校验，列出全部遗漏）
@@ -79,9 +79,9 @@ python3 scripts/extract-i18n.py --check
 # 4. 校验全部 8 个语言包的键集完整性、%1/%2 占位符、100% 非空覆盖率及非汉字语种中文残留
 python3 scripts/check-i18n.py --require-complete --check-cjk-leaks
 
-# 5. 检查全仓 drawText/setHtml 未包裹文案、增量 diff 字符串 '+' 拼接，并打印全仓存量拼接审计清单
-#    （确有特殊需要放行的代码行可添加 // i18n-allow: <原因>）
-python3 scripts/check-i18n-code.py --diff --audit-legacy-concat
+# 5. 全仓严格检查 drawText/setHtml、HTML 标签内文案、树/表条目、中文 '+' 字符串拼接及增量 diff
+#    （确有特殊需要放行的代码行可添加 // i18n-allow: <原因>；严禁在 src/sql/ 或 include/quesail/sql/ 引入 Qt i18n.hpp）
+python3 scripts/check-i18n-code.py --diff --all-strict
 
 # 6. 运行完整的 UI / i18n / 主题门禁并生成完整报告
 QUESAIL_I18N_REPORT=build/i18n-audit-report.txt bash scripts/check-ui-standards.sh

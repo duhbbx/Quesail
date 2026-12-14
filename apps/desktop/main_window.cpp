@@ -786,8 +786,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                           quesail::SshAuthentication::Password ||
                       profile->ssh.authentication ==
                           quesail::SshAuthentication::PasswordAndKey))) {
-                    status_->setText(profile->name +
-                                     " 需要手动输入凭据，已跳过自动连接");
+                    status_->setText(quesail::trText(QStringLiteral("%1 需要手动输入凭据，已跳过自动连接")).arg(profile->name));
                     return;
                 }
                 navigation_->openConnection(navigation_->connectionItem(id));
@@ -859,22 +858,23 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 pane->needsReload = !result.refreshError.isEmpty();
                 pane->message->setText(
                     !result.refreshError.isEmpty()
-                        ? "定义已提交，但刷新失败：" + result.refreshError
+                        ? quesail::trText(QStringLiteral("定义已提交，但刷新失败：%1")).arg(result.refreshError)
                     : !result.warning.isEmpty()
-                        ? "定义已保存，操作提示：\n" + result.warning
+                        ? quesail::trText(QStringLiteral("定义已保存，操作提示：\n%1")).arg(result.warning)
                     : result.definition.creationContext.value("sourceFormat").toString().startsWith("iris-")
-                        ? (saved ? "当前成员源码已保存，并已编译所属类。" : "已读取当前类成员的源码体；参数与成员属性由所属类维护。")
-                    : saved ? "对象定义已保存"
-                            : "完整定义已读取");
+                        ? (saved ? quesail::trText(QStringLiteral("当前成员源码已保存，并已编译所属类。"))
+                                 : quesail::trText(QStringLiteral("已读取当前类成员的源码体；参数与成员属性由所属类维护。")))
+                    : saved ? quesail::trText(QStringLiteral("对象定义已保存"))
+                            : quesail::trText(QStringLiteral("完整定义已读取")));
                 if(!saved && pane->profile.driver==quesail::DatabaseKind::MariaDB &&
                    quesail::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
-                    pane->message->setText(pane->message->text()+"\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。");
+                    pane->message->setText(quesail::trText(QStringLiteral("%1\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。")).arg(pane->message->text()));
                 else if(!saved && quesail::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
-                    pane->message->setText(pane->message->text()+"\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。");
+                    pane->message->setText(quesail::trText(QStringLiteral("%1\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。")).arg(pane->message->text()));
                 if(!saved && pane->profile.driver==quesail::DatabaseKind::GBase8s && quesail::isPackageObject(pane->node.kind))
-                    pane->message->setText(pane->message->text()+"\nGBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。");
+                    pane->message->setText(quesail::trText(QStringLiteral("%1\nGBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。")).arg(pane->message->text()));
                 if(result.definition.creationContext["wrapped"].toBool())
-                    pane->message->setText(pane->message->text()+"\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。");
+                    pane->message->setText(quesail::trText(QStringLiteral("%1\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。")).arg(pane->message->text()));
                 if(result.definition.creationContext["readOnlyDefinition"].toBool() && !result.definition.creationContext["readOnlyReason"].toString().isEmpty())pane->message->setText(result.definition.creationContext["readOnlyReason"].toString());
                 if (!result.compileErrors.isEmpty())
                     pane->showCompileErrors(result.compileErrors);
@@ -3058,12 +3058,12 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     }
     status_->setText(
         dialog.partialResult()
-            ? QString("用户已创建，后续授权未完成：") + draft.name
-            : (quesail::isCqlFamily(target.driver) ? "键空间"
-               : target.driver == quesail::DatabaseKind::Oracle ? "用户 / Schema"
-               : kind == quesail::NamespaceKind::Schema       ? "Schema"
-                                                              : "数据库") +
-                  QString("已创建：") + draft.name);
+            ? quesail::trText(QStringLiteral("用户已创建，后续授权未完成：%1")).arg(draft.name)
+            : (quesail::isCqlFamily(target.driver) ? quesail::trText(QStringLiteral("键空间已创建：%1"))
+               : target.driver == quesail::DatabaseKind::Oracle ? quesail::trText(QStringLiteral("用户 / Schema已创建：%1"))
+               : kind == quesail::NamespaceKind::Schema       ? quesail::trText(QStringLiteral("Schema已创建：%1"))
+                                                              : quesail::trText(QStringLiteral("数据库已创建：%1")))
+                  .arg(draft.name));
 }
 void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
     if (!item || service_.busy() || namespaceDeletion_)
@@ -3415,7 +3415,7 @@ void MainWindow::formatWorkspaceEditor(SourcePane *source) {
         QJsonParseError jsonError{};
         const auto doc = QJsonDocument::fromJson(editor->toPlainText().toUtf8(), &jsonError);
         if (jsonError.error != QJsonParseError::NoError || doc.isNull()) {
-            status_->setText("JSON 格式错误：" + jsonError.errorString());
+            status_->setText(quesail::trText(QStringLiteral("JSON 格式错误：%1")).arg(jsonError.errorString()));
             return;
         }
         const auto formatted = QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
@@ -3579,7 +3579,7 @@ void MainWindow::exportCurrent() {
         const auto path = quesail::ui::exportCachedResult(
             this, result, context, "查询结果", kind, "exported_result");
         if (!path.isEmpty())
-            status_->setText("已提交导出任务：" + path);
+            status_->setText(quesail::trText(QStringLiteral("已提交导出任务：%1")).arg(path));
     } catch (const std::exception &e) {
         showError("导出失败", QString::fromUtf8(e.what()));
     }
@@ -4587,7 +4587,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             WorkspaceSessionStore(dataDirectory_)
                 .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1);
         } catch (const std::exception &e) {
-            status_->setText("查询标签保存失败：" + QString::fromUtf8(e.what()));
+            status_->setText(quesail::trText(QStringLiteral("查询标签保存失败：%1")).arg(QString::fromUtf8(e.what())));
             event->ignore();
             return;
         }

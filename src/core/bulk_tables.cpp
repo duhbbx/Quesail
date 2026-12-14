@@ -143,7 +143,7 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
         folder.object.clear();
         const auto catalog=loadCatalog(db,p,folder,cancel);
         if (catalog.cancelled || catalog.truncated || !catalog.error.isEmpty() || catalog.nodes.size()>2000)
-            design::fail("用户表目录未完整读取。"+catalog.error);
+            design::fail(quesail::trText(QStringLiteral("用户表目录未完整读取。%1")).arg(catalog.error));
         for (const auto& node : catalog.nodes) {
             if (scope.kind=="table" && scope.object!=node.object) continue;
             auto table=readTableDefinition(db,p,node,cancel,false);
@@ -474,7 +474,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
             node=table.node;
             node.tableProperties["manticoreDefinition"]=table.rawSql;
             if (table.rawSql.isEmpty() || !manticoreLocalRt(node))
-                out.blockers<<label(node)+" 缺少可核对的本地实时表定义。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的本地实时表定义。")).arg(label(node));
         }
         return out;
     }
@@ -483,7 +483,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
             const auto definition=readTranswarpTable(db,profile,node,cancel,false);
             node=definition.node;
             node.tableProperties["transwarpTransactionType"]=transwarpTransactionType(profile.driver,definition);
-            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的目录身份。";
+            if (node.key.isEmpty()) out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的目录身份。")).arg(label(node));
         }
     } else if (profile.driver==K::Hive) {
         for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
@@ -507,7 +507,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
             auto parent=table(row.value(0).toString(),row.value(1).toString(),profile.driver);
             auto child=table(row.value(2).toString(),row.value(3).toString(),profile.driver);
             if (targets.contains(tableKey(parent,profile.driver)) && !targets.contains(tableKey(child,profile.driver)))
-                out.blockers<<label(parent)+" 包含范围外分区或继承表 "+label(child);
+                out.blockers<<quesail::trText(QStringLiteral("%1 包含范围外分区或继承表 %2")).arg(label(parent), label(child));
         }
     }
     return out;
@@ -559,7 +559,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         positions.insert(tableKey(node,k),i);
         if (k==K::BigQuery) {
             qualified<<bigQueryRelationName(p,node);
-            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的 BigQuery 创建标识。";
+            if (node.key.isEmpty()) out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的 BigQuery 创建标识。")).arg(label(node));
             out.dependencyProof<<QStringList{label(node),node.key};
         } else qualified<<quote(node,k);
         out.tables<<label(node);
@@ -574,7 +574,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             const auto& table=in.tables[i];
             const auto allowed=action==A::Drop?"interSystemsDdlAllowed":"interSystemsWritable";
             if (table.key.isEmpty() || !table.tableProperties.value(allowed).toBool() || isSystemCatalogNode(k,table)) {
-                out.blockers<<label(table)+" 缺少可操作的本地表身份。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可操作的本地表身份。")).arg(label(table));
                 continue;
             }
             out.dependencyProof<<QStringList{label(table),table.key};
@@ -591,12 +591,12 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];
             if ((rising ? !table.key.toUInt() : !table.key.startsWith('u')) || isSystemCatalogNode(k,table)) {
-                out.blockers<<label(table)+" 缺少用户表身份。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少用户表身份。")).arg(label(table));
                 continue;
             }
             if (action==A::DeleteRows && (rising ? table.tableProperties.value("risingWaveAppendOnly").toBool() :
                 !table.tableProperties.value("materializeWritable").toBool()))
-                out.blockers<<label(table)+" 不支持清空数据。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 不支持清空数据。")).arg(label(table));
             out.dependencyProof<<QStringList{label(table),table.key};
             add(action==A::Drop && !rising ? materializeObjectSql(table,true) :
                 QString(action==A::Drop ? "DROP TABLE " : "DELETE FROM ")+qualified[i],{out.tables[i]});
@@ -608,7 +608,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];
             if (table.key.isEmpty() || table.schema.isEmpty() || isSystemCatalogNode(k,table)) {
-                out.blockers<<label(table)+" 缺少可核对的 Ignite 用户表标识。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的 Ignite 用户表标识。")).arg(label(table));
                 continue;
             }
             out.dependencyProof<<QStringList{label(table),table.key};
@@ -639,7 +639,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             for (int index=0;index<in.tables.size();++index) {
                 const auto& node=in.tables.at(index);
                 if (!kwdbTimeSeries(node) || node.key.isEmpty() || isSystemCatalogNode(k,node)) {
-                    out.blockers<<label(node)+" 缺少可核对的 KWDB 时序表标识";
+                    out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的 KWDB 时序表标识")).arg(label(node));
                     continue;
                 }
                 out.dependencyProof<<QStringList{node.database,node.schema,node.object,node.key,node.tableProperties.value("kwdbBulkDefinition").toString()};
@@ -655,7 +655,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int index=0;index<in.tables.size();++index) {
             const auto& node=in.tables[index];
             if (node.detail!="TSKV" || node.key.isEmpty() || isSystemCatalogNode(k,node)) {
-                out.blockers<<label(node)+" 缺少可核对的 CnosDB 时序表定义";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的 CnosDB 时序表定义")).arg(label(node));
                 continue;
             }
             out.dependencyProof<<QStringList{node.database,node.object,node.key};
@@ -670,7 +670,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int index=0;index<in.tables.size();++index) {
             const auto& table=in.tables[index];
             if (table.key.isEmpty() || isSystemCatalogNode(k,table)) {
-                out.blockers<<label(table)+" 缺少可核对的用户表定义";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的用户表定义")).arg(label(table));
                 continue;
             }
             out.dependencyProof<<QStringList{table.database,table.object,table.key};
@@ -684,7 +684,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];
             if (table.key.isEmpty()) {
-                out.blockers<<table.object+" 缺少 TDengine 表标识";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少 TDengine 表标识")).arg(table.object);
                 continue;
             }
             out.dependencyProof<<QStringList{table.database,table.object,table.key};
@@ -697,7 +697,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];
             if (table.key.isEmpty()) {
-                out.blockers << table.object + " 缺少可核对的 QuestDB 表标识";
+                out.blockers << quesail::trText(QStringLiteral("%1 缺少可核对的 QuestDB 表标识")).arg(table.object);
                 continue;
             }
             out.dependencyProof << QStringList{table.object,table.key};
@@ -711,7 +711,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             const auto& table=in.tables[i];
             const auto definition=table.tableProperties.value("manticoreDefinition").toString();
             if (definition.isEmpty() || !manticoreLocalRt(table)) {
-                out.blockers<<label(table)+" 缺少可核对的本地实时表定义。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 缺少可核对的本地实时表定义。")).arg(label(table));
                 continue;
             }
             out.dependencyProof<<QStringList{table.object,definition};
@@ -736,7 +736,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (const auto& node : in.tables) {
             if (node.key.isEmpty() || node.database.isEmpty() || node.schema.isEmpty() ||
                 systemScope(node.database,k) || systemScope(node.schema,k))
-                out.blockers << label(node)+" 缺少可核对的用户表定义。";
+                out.blockers << quesail::trText(QStringLiteral("%1 缺少可核对的用户表定义。")).arg(label(node));
             out.dependencyProof << QStringList{node.database,node.schema,node.object,node.key};
         }
     }
@@ -813,18 +813,18 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (const auto& node:in.tables) {
             const auto storage=node.tableProperties.value("impalaStorageEngine").toString();
             if (action==A::DeleteRows && !QStringList{"KUDU","ICEBERG"}.contains(storage))
-                out.blockers<<label(node)+" 不支持 Impala 行级 DELETE。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 不支持 Impala 行级 DELETE。")).arg(label(node));
             if (action==A::Truncate && (storage=="KUDU" || node.detail=="EXTERNAL_TABLE"))
-                out.blockers<<label(node)+" 不支持 Impala TRUNCATE。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 不支持 Impala TRUNCATE。")).arg(label(node));
         }
     }
     if (usesSparkObjectDialect(k) && action!=A::Drop) {
         for (const auto& node:in.tables) {
             const auto provider=node.tableProperties.value("provider").toString().toUpper();
             if (action==A::DeleteRows && !QStringList{"DELTA","ICEBERG"}.contains(provider))
-                out.blockers<<label(node)+" 需要支持行级删除的 Spark 存储提供方。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 需要支持行级删除的 Spark 存储提供方。")).arg(label(node));
             if (action==A::Truncate && node.detail.compare("MANAGED",Qt::CaseInsensitive)!=0 && provider!="DELTA")
-                out.blockers<<label(node)+" 需要支持 TRUNCATE 的 Spark 托管表。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 需要支持 TRUNCATE 的 Spark 托管表。")).arg(label(node));
         }
     }
     if (k==K::Hive && action!=A::Drop) {
@@ -833,16 +833,17 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             const bool acid=truth(options.value("transactional")) &&
                 options.value("transactional_properties","default").toString()=="default";
             if (node.detail!="MANAGED_TABLE" || (action==A::DeleteRows && !acid))
-                out.blockers<<label(node)+(action==A::DeleteRows ?
-                    " 需要 Hive 托管完整 ACID 表才能使用 DELETE。" : " 需要 Hive 托管表才能使用 TRUNCATE。");
+                out.blockers<<(action==A::DeleteRows
+                    ? quesail::trText(QStringLiteral("%1 需要 Hive 托管完整 ACID 表才能使用 DELETE。")).arg(label(node))
+                    : quesail::trText(QStringLiteral("%1 需要 Hive 托管表才能使用 TRUNCATE。")).arg(label(node)));
         }
     }
     if (usesTranswarpWarehouse(k) && action!=A::Drop) {
         for (const auto& node:in.tables) {
             if (action==A::DeleteRows && node.tableProperties.value("transwarpTransactionType").toString().isEmpty())
-                out.blockers<<label(node)+" 需要托管事务表才能使用 DELETE。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 需要托管事务表才能使用 DELETE。")).arg(label(node));
             if (action==A::Truncate && node.detail.compare("MANAGED_TABLE",Qt::CaseInsensitive)!=0)
-                out.blockers<<label(node)+" 需要托管表才能使用 TRUNCATE。";
+                out.blockers<<quesail::trText(QStringLiteral("%1 需要托管表才能使用 TRUNCATE。")).arg(label(node));
         }
     }
     if (out.transaction.isEmpty() && count>1)
@@ -980,13 +981,14 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
                 fresh.sessionExternalConstraints!=approved.sessionExternalConstraints || fresh.dependencyProof!=approved.dependencyProof ||
                 fresh.transaction!=approved.transaction ||
                 !fresh.blockers.isEmpty())
-                design::fail("表目录或外键已变化，请刷新后重新确认。\n"+fresh.blockers.join('\n'));
+                design::fail(quesail::trText(QStringLiteral("表目录或外键已变化，请刷新后重新确认。\n%1"))
+                    .arg(fresh.blockers.join('\n')));
         };
         verify();
         if (target.driver==K::Ignite2 && approved.action==A::DeleteRows) {
             for (const auto& table:inventory(*db,target,scope,task.cancel))
                 if (!ignite2TransactionalTable(*db,table,task.cancel))
-                    design::fail(label(table)+" 需要启用 Calcite SQL 事务和 TRANSACTIONAL 缓存。");
+                    design::fail(quesail::trText(QStringLiteral("%1 需要启用 Calcite SQL 事务和 TRANSACTIONAL 缓存。")).arg(label(table)));
         }
         for (const auto& sql:approved.beforeTransaction) run(*db,sql,task.cancel);
         restore=approved.restore;
@@ -1042,7 +1044,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
     } catch (const std::exception& e) {
         result.cancelled=task.cancel->load();
         result.error=QString::fromUtf8(e.what());
-        if (!current.isEmpty()) result.error+="\n执行语句："+current;
+        if (!current.isEmpty()) result.error+=quesail::trText(QStringLiteral("\n执行语句：%1")).arg(current);
         result.uncertain=committing || (!active && result.cancelled && !current.isEmpty());
         if (active && db) {
             try {
@@ -1065,12 +1067,15 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         try {run(*db,sql,cancellation());}
         catch (const std::exception& e) {
             result.uncertain=true;
-            result.error+="\n外键恢复失败，请核对并执行 "+sql+"\n"+QString::fromUtf8(e.what());
+            result.error+=quesail::trText(QStringLiteral("\n外键恢复失败，请核对并执行 %1\n%2"))
+                .arg(sql, QString::fromUtf8(e.what()));
         }
     }
     for (const auto& sql:restore) {
         try {run(*db,sql,cancellation());}
-        catch (const std::exception& e) {result.error+="\n恢复会话设置失败："+QString::fromUtf8(e.what());}
+        catch (const std::exception& e) {
+            result.error+=quesail::trText(QStringLiteral("\n恢复会话设置失败：%1")).arg(QString::fromUtf8(e.what()));
+        }
     }
     return result;
 }

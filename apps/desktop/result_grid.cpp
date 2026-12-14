@@ -360,7 +360,7 @@ void chooseColumns(QTableView& grid, bool visibility) {
         const int column = grid.horizontalHeader()->logicalIndex(visual);
         if (column < 0)
             continue;
-        auto* item = new QTreeWidgetItem(list, {names[column].isEmpty() ? "未命名字段" : names[column], QString::number(visual + 1)});
+        auto* item = new QTreeWidgetItem(list, {names[column].isEmpty() ? quesail::trText(QStringLiteral("未命名字段")) : names[column], QString::number(visual + 1)});
         item->setData(0, Qt::UserRole, column);
         if (visibility)
             item->setCheckState(0, grid.isColumnHidden(column) ? Qt::Unchecked : Qt::Checked);

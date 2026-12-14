@@ -184,7 +184,7 @@ QJsonObject maskSecretJsonObject(const QJsonObject &obj) {
 QString boundedPrettyJson(const QJsonObject &obj) {
     QString text = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     if (text.size() > kMaxResourceSummaryChars) {
-        text = text.left(kMaxResourceSummaryChars) + QStringLiteral("\n... (输出已截断，超过 128 KiB)");
+        text = quesail::trText(QStringLiteral("%1\n... (输出已截断，超过 128 KiB)")).arg(text.left(kMaxResourceSummaryChars));
     }
     return text;
 }

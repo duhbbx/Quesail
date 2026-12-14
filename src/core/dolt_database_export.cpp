@@ -2,6 +2,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/table_design.hpp"
 #include "dolt_catalog.hpp"
@@ -42,7 +43,7 @@ QString definition(Database& db, const QString& type, const QString& object, con
     for (int i = 0; i < result.columns.size(); ++i)
         if (result.columns[i].compare(heading,Qt::CaseInsensitive) == 0) column = i;
     const auto ddl = column < 0 ? QString{} : result.rows.value(0).value(column).toString().trimmed();
-    if (result.rows.size() != 1 || ddl.isEmpty()) fail("无法获得对象的完整定义：" + object);
+    if (result.rows.size() != 1 || ddl.isEmpty()) fail(quesail::trText(QStringLiteral("无法获得对象的完整定义：%1")).arg(object));
     return ddl;
 }
 
@@ -69,13 +70,13 @@ void writeData(Database& db, const ConnectionProfile& profile, const CatalogNode
     for (const auto& column : schema.columns) {
         if (column.attributes.contains("GENERATED",Qt::CaseInsensitive) &&
             column.generatedExpression.isEmpty())
-            fail("无法确定生成字段：" + table.object + '.' + column.name);
+            fail(quesail::trText(QStringLiteral("无法确定生成字段：%1.%2")).arg(table.object, column.name));
         if (column.generatedExpression.isEmpty() && column.generation.isEmpty())
             columns << identifier(column.name);
     }
     for (const auto index : primaryKeyColumns(schema))
         ordering << identifier(schema.columns[index].name);
-    if (columns.isEmpty()) fail("无法确定该表的插入字段：" + table.object);
+    if (columns.isEmpty()) fail(quesail::trText(QStringLiteral("无法确定该表的插入字段：%1")).arg(table.object));
     // Dolt scans keyless tables in storage order within a pinned transaction.
     const auto base = "SELECT " + columns.join(", ") + " FROM " + identifier(table.object) +
         (ordering.isEmpty() ? QString{} : " ORDER BY " + ordering.join(", ")) +
@@ -105,7 +106,7 @@ QStringList orderedViews(Database& db, const QString& database, const QStringLis
         options.extension = SqlExtension::Dolt;
         options.shouldStop = [token = task.cancel] { return token->load(); };
         const auto plan = compile(Dialect::MySQL,row.value(1).toString().toStdString(),options);
-        if (!plan->syntaxValid || plan->model.roots.empty()) fail("无法核对视图依赖：" + view);
+        if (!plan->syntaxValid || plan->model.roots.empty()) fail(quesail::trText(QStringLiteral("无法核对视图依赖：%1")).arg(view));
         auto& dependencies = prerequisites[view];
         for (const auto& query : plan->model)
             for (const auto& relation : query.tables) {

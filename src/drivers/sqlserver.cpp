@@ -1,6 +1,7 @@
 #include <limits>
 #include "quesail/connection_options.hpp"
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #ifdef Q_OS_WIN
@@ -43,7 +44,7 @@ public:
         if (driver.isEmpty()) {
             const auto version = selected == SqlServerOdbcDriver::Driver18 ? QString("18") :
                                  selected == SqlServerOdbcDriver::Driver17 ? QString("17") : QString("18 / 17");
-            native::fail("未安装 Microsoft ODBC Driver " + version + " for SQL Server");
+            native::fail(quesail::trText(QStringLiteral("未安装 Microsoft ODBC Driver %1 for SQL Server")).arg(version));
         }
         if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, handles_.env, &handles_.dbc))) native::fail("无法分配 ODBC 连接");
         SQLSetConnectAttr(handles_.dbc,SQL_LOGIN_TIMEOUT,reinterpret_cast<SQLPOINTER>(qintptr(p.advanced.connectTimeout)),0);

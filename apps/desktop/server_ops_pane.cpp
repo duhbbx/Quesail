@@ -287,14 +287,14 @@ void ServerOpsPane::readRemoteFile(const QString &profileId, const QString &path
     }
     cancel_ = quesail::cancellation();
     stopBtn_->setEnabled(true);
-    statusLabel_->setText("正在读取远程文件 " + path);
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在读取远程文件 %1")).arg(path));
     auto token = cancel_;
     runDatabaseJob(this, [profile = *profile, path, token] {
         auto session = quesail::openSshSession(profile, token);
         return session->readFile(path);
     }, [this, path, done = std::move(done)](std::optional<quesail::SftpFileSnapshot> snap, const QString &error) {
         stopBtn_->setEnabled(false);
-        statusLabel_->setText(snap ? ("已读取 " + path) : error);
+        statusLabel_->setText(snap ? quesail::trText(QStringLiteral("已读取 %1")).arg(path) : error);
         if (done) done(std::move(snap), error);
     });
 }
@@ -310,7 +310,7 @@ void ServerOpsPane::writeRemoteFile(const QString &profileId, const QString &pat
     }
     cancel_ = quesail::cancellation();
     stopBtn_->setEnabled(true);
-    statusLabel_->setText("正在写入远程文件 " + path);
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在写入远程文件 %1")).arg(path));
     auto token = cancel_;
     runDatabaseJob(this, [profile = *profile, path, content, token] {
         auto session = quesail::openSshSession(profile, token);
@@ -318,7 +318,7 @@ void ServerOpsPane::writeRemoteFile(const QString &profileId, const QString &pat
         return true;
     }, [this, path, done = std::move(done)](std::optional<bool> ok, const QString &error) {
         stopBtn_->setEnabled(false);
-        statusLabel_->setText(ok ? ("已保存 " + path) : error);
+        statusLabel_->setText(ok ? quesail::trText(QStringLiteral("已保存 %1")).arg(path) : error);
         if (done) done(ok.value_or(false), error);
     });
 }
@@ -564,8 +564,8 @@ QWidget *ServerOpsPane::buildNginxAndFrpTab() {
         runRemoteCommand(selectedServerId(), "nginx -t", [this](std::optional<quesail::SshExecResult> res, const QString &) {
             if (!res) return;
             nginxDiagLabel_->setText(res->exitStatus == 0
-                ? QStringLiteral("nginx -t 通过：") + (res->stderrText + res->stdoutText).simplified()
-                : QStringLiteral("nginx -t 失败：") + (res->stderrText + res->stdoutText).simplified());
+                ? quesail::trText(QStringLiteral("nginx -t 通过：%1")).arg((res->stderrText + res->stdoutText).simplified())
+                : quesail::trText(QStringLiteral("nginx -t 失败：%1")).arg((res->stderrText + res->stdoutText).simplified()));
         });
     });
     connect(ngReload, &QToolButton::clicked, this, [this] {
@@ -744,7 +744,7 @@ QWidget *ServerOpsPane::buildNetworkPythonTab() {
         const QString cmd = QString("getent ahosts %1 || nslookup %1").arg(quesail::posixShellQuote(host));
         runRemoteCommand(selectedServerId(), cmd, [this](std::optional<quesail::SshExecResult> res, const QString &) {
             if (!res) return;
-            dnsView_->appendPlainText("\n--- DNS 查询 ---\n" + res->stdoutText + res->stderrText);
+            dnsView_->appendPlainText(quesail::trText(QStringLiteral("\n--- DNS 查询 ---\n%1%2")).arg(res->stdoutText, res->stderrText));
         });
     });
     return page;
@@ -760,7 +760,7 @@ void ServerOpsPane::refreshSystemPanels() {
                 QStringList lines{quesail::trText(QString("解析到 %1 条指令：")).arg(entries.size())};
                 for (const auto &pair : entries)
                     lines << pair.first + QStringLiteral(" = ") + pair.second;
-                summary = lines.join('\n') + QStringLiteral("\n\n--- 原始内容 ---\n") + res->stdoutText;
+                summary = quesail::trText(QStringLiteral("%1\n\n--- 原始内容 ---\n%2")).arg(lines.join('\n'), res->stdoutText);
             }
             dnsView_->setPlainText(summary);
         }

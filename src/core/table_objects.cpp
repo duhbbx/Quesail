@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/snowflake_catalog.hpp"
@@ -39,7 +40,7 @@ QString storageIdentifier(const QString& name, K kind) {
         fail("请填写有效的表空间名称");
     return tableDdlIdentifier(name, kind);
 }
-QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
+QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail(quesail::trText(QStringLiteral("外键操作不支持：%1")).arg(s));return value;}
 QString teradataForeignKey(const ConnectionProfile& p,const CatalogNode& table,const TableObject& object,bool dropping) {
     name(object.name);
     name(object.referenceTable);
@@ -118,7 +119,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
     return out;
 }
 void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto ts=tokens(o.sql,p.driver);int first=0;while(first<ts.size() && ts[first].kind==sql::TokenKind::Comment)++first;if(first>=ts.size() || ts[first].text.compare("CREATE",Qt::CaseInsensitive)!=0)fail("对象完整定义必须以 CREATE 开始");int start=-1,on=-1;auto word=o.kind==TableObjectKind::Trigger?QString("TRIGGER"):QString("INDEX");for(int i=0;i<ts.size();++i){if(start<0 && ts[i].kind==sql::TokenKind::Word && ts[i].text.compare(word,Qt::CaseInsensitive)==0){start=i+1;continue;}if(start>=0 && ts[i].kind==sql::TokenKind::Word && (ts[i].text.compare("ON",Qt::CaseInsensitive)==0 ||
-        (p.driver==K::Firebird && o.kind==TableObjectKind::Trigger && ts[i].text.compare("FOR",Qt::CaseInsensitive)==0))){on=i+1;break;}}if(start<0 || on<0)fail("对象定义需要 CREATE "+word+" … ON 当前表");
+        (p.driver==K::Firebird && o.kind==TableObjectKind::Trigger && ts[i].text.compare("FOR",Qt::CaseInsensitive)==0))){on=i+1;break;}}if(start<0 || on<0)fail(quesail::trText(QStringLiteral("对象定义需要 CREATE %1 … ON 当前表")).arg(word));
     if (p.driver == K::Dameng && o.kind == TableObjectKind::Index) {
         const bool context = start >= 3 && ts[start-2].text.compare("CONTEXT", Qt::CaseInsensitive) == 0;
         if (context != (o.method == "FULLTEXT"))
@@ -127,7 +128,7 @@ void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const
             if (ts[i].kind == sql::TokenKind::Symbol && ts[i].text == ";")
                 fail("请填写单条达梦索引定义。");
     }
-    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquoteTableIdentifier(ts[i++].text,p.driver);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
+    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquoteTableIdentifier(ts[i++].text,p.driver);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail(quesail::trText(QStringLiteral("完整定义中的对象名称必须与名称列一致：%1")).arg(o.name));if(table.isEmpty() || table.last()!=d.node.object)fail(quesail::trText(QStringLiteral("完整定义的 ON 目标必须是当前表：%1")).arg(d.node.object));auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
         fail("完整定义中的目标表名需要带 Schema");
     if ((isDistributedPostgres(p.driver) || p.driver==K::KwDb) && table.size()>2) {
         const auto database=d.node.database.isEmpty() ? p.database : d.node.database;
@@ -199,7 +200,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (columns.isEmpty() || columns.size()>64) fail("二级索引需要 1 至 64 个字段。");
         const auto names=columnOrder(d);
         for (const auto& column:columns)
-            if (!names.contains(column,Qt::CaseInsensitive)) fail("索引字段不存在："+column);
+            if (!names.contains(column,Qt::CaseInsensitive)) fail(quesail::trText(QStringLiteral("索引字段不存在：%1")).arg(column));
         return QString(o.unique?"CREATE UNIQUE INDEX ":"CREATE INDEX ")+tableDdlIdentifier(o.name,k)+
             " ("+formatIdentifierList(columns,k)+") ON "+tableDdlName(p,d.node);
     }
@@ -317,7 +318,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     if(k==K::SQLServer && (method=="CLUSTERED" || method=="NONCLUSTERED"))out+=method+" ";
     out+="INDEX "+index+" ON "+table;
     if((quesail::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) && !method.isEmpty())out+=" USING "+method;
-    else if(!mysql(k) && !method.isEmpty() && method!="BTREE" && method!="NORMAL" && method!="NONCLUSTERED" && method!="CLUSTERED")fail("该引擎不支持索引方法："+method);
+    else if(!mysql(k) && !method.isEmpty() && method!="BTREE" && method!="NORMAL" && method!="NONCLUSTERED" && method!="CLUSTERED")fail(quesail::trText(QStringLiteral("该引擎不支持索引方法：%1")).arg(method));
     if (k==K::Firebird) {
         QStringList fields;
         try { fields=parseIdentifierList(o.expression); }
@@ -518,7 +519,7 @@ bool snowflakeReplacesObject(const TableObject& old,const TableObject& replaceme
     return old==renamed;
 }
 }
-QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (quesail::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);if((p.driver!=K::DatabricksSql && !usesSparkObjectDialect(p.driver)) || o.kind!=TableObjectKind::Check) {
+QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (quesail::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail(quesail::trText(QStringLiteral("表约束名称重复：%1")).arg(o.name));names.insert(key);if((p.driver!=K::DatabricksSql && !usesSparkObjectDialect(p.driver)) || o.kind!=TableObjectKind::Check) {
         auto clause=constraintSql(p,d.node,o);
         if (p.driver==K::Vertica && o.kind==TableObjectKind::Check) clause+=o.enabled?" ENABLED":" DISABLED";
         if (p.driver==K::Exasol && o.kind==TableObjectKind::ForeignKey) clause+=o.enabled?" ENABLE":" DISABLE";
@@ -561,7 +562,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
     if (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle)
         std::stable_partition(objects.begin(), objects.end(), [](const auto& o){return o.constraint;});
     for(const auto& o:objects){name(o.name);auto key=tableObjectKindKey(o.kind)+":"+
-        (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle ? o.name : o.name.toCaseFolded());if(names.contains(key))fail("对象名称重复："+o.name);names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;
+        (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle ? o.name : o.name.toCaseFolded());if(names.contains(key))fail(quesail::trText(QStringLiteral("对象名称重复：%1")).arg(o.name));names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;
         if (old != before.objects.end() && changingIndexTablespace(*old, o, k)) {
             out << "ALTER INDEX " + qualifiedIndex(p, after.node, o.name) +
                 (k == K::Oracle ? " REBUILD TABLESPACE " :
@@ -653,7 +654,7 @@ bool isInnoDb(const QString& engine) {
 }
 } // namespace
 
-QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QString out;auto ident=[&](const QString& value){if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*$").match(value).hasMatch())fail("表选项格式无效："+value);return value;};
+QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QString out;auto ident=[&](const QString& value){if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*$").match(value).hasMatch())fail(quesail::trText(QStringLiteral("表选项格式无效：%1")).arg(value));return value;};
     if (p.driver == K::PolarDbXStandard && d.engine.compare("Sequence",Qt::CaseInsensitive)==0)
         fail("请通过序列设计器新建 Sequence Engine 序列。");
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}

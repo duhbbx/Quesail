@@ -396,7 +396,7 @@ QStringList readIgnite2SchemaScript(Database& db,const CatalogNode& scope,const 
         const auto parsed=compiler::compile(compiler::Dialect::Ignite2,view->query.toStdString(),options);
         if (cancel->load()) fail("导出已停止。");
         if (!parsed->syntaxValid || parsed->model.roots.size()!=1)
-            fail("无法确定 Ignite 2 视图的完整依赖顺序："+view.key());
+            fail(quesail::trText(QStringLiteral("无法确定 Ignite 2 视图的完整依赖顺序：%1")).arg(view.key()));
         for (const auto& query:parsed->model) for (const auto& relation:query.tables) {
             if (relation.query || relation.pseudo || relation.name.empty() || relation.name.size()>2) continue;
             if (relation.name.size()==2 && QString::fromStdString(relation.name.front())!=scope.schema) continue;

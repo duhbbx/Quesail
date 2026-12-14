@@ -1,4 +1,5 @@
 #include "quesail/planner_statistics.hpp"
+#include "quesail/i18n.hpp"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -258,7 +259,8 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
     t.rowBytesAssumed = guessedWidth || !width || *width <= 0;
     t.source = opt::StatisticsSource::ServerCatalog;
     t.provenance =
-        (databaseKindKey(p.driver) + " 系统目录估计；未扫描或采样业务数据")
+        quesail::trText(QStringLiteral("%1 系统目录估计；未扫描或采样业务数据"))
+            .arg(databaseKindKey(p.driver))
             .toStdString();
     positions.insert({row.value(0).toString(), row.value(1).toString()},
                      out.tables.size());

@@ -71,7 +71,7 @@ QString columnCodec(const TableColumn& column) {
     if (codec.isEmpty() || codec=="DEFAULT") return "DEFAULT";
     static const QSet<QString> supported{"NULL","SNAPPY","GZIP","BZIP","BZIP2","DEFLATE","LZ4","ZSTD",
         "ZLIB","ZST","DELTA","GORILLA","QUANTILE","BITPACK","RLE","Pco","PCO"};
-    if (!supported.contains(codec)) fail("CnosDB 未识别的字段编码："+codec);
+    if (!supported.contains(codec)) fail(quesail::trText(QStringLiteral("CnosDB 未识别的字段编码：%1")).arg(codec));
     return codec;
 }
 

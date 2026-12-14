@@ -819,7 +819,7 @@ SourceDefinition readTdengineSource(Database& db, const CatalogNode& node, const
         source.sql=ddl;
         if (node.kind=="tdRsma") {
             source.creationContext["tdengineDefinition"]=ddl;
-            source.sql="-- 当前定义\n-- "+QString(ddl).replace("\n","\n-- ") +
+            source.sql=quesail::trText(QStringLiteral("-- 当前定义\n")) + "-- " + QString(ddl).replace("\n","\n-- ") +
                 "\nALTER RSMA " + tdengineName(node) + " FUNCTION(AVG(new_column));";
         }
     }
@@ -909,14 +909,14 @@ void emitViews(QIODevice& output, QMap<QString,QString> definitions, const QStri
         const auto tokens=statementTokens(it.value());
         qsizetype position=0;
         while (position<tokens.size() && !wordAt(tokens,position,"AS")) ++position;
-        if (position==tokens.size()) fail("无法解析 TDengine 视图定义："+it.key());
+        if (position==tokens.size()) fail(quesail::trText(QStringLiteral("无法解析 TDengine 视图定义：%1")).arg(it.key()));
         const auto query=QString::fromUtf8(it.value().toUtf8().mid(tokens[position].end));
         namespace compiler=sql::compiler;
         compiler::LanguageOptions options;
         options.shouldStop=[cancel=task.cancel]{return cancel->load();};
         const auto compiled=compiler::compile(compiler::Dialect::Tdengine,query.toStdString(),options);
         if (!compiled->syntaxValid || compiled->model.roots.empty())
-            fail("无法确认 TDengine 视图的依赖："+it.key());
+            fail(quesail::trText(QStringLiteral("无法确认 TDengine 视图的依赖：%1")).arg(it.key()));
         for (const auto& scope:compiled->model)
             for (const auto& table:scope.tables) {
                 if (table.name.empty() || table.query || table.pseudo) continue;

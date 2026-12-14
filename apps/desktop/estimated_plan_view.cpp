@@ -336,7 +336,7 @@ void EstimatedPlanView::showNode(int id) {
   selected_=id;details_->clear();if(id<0 || id>=plan_.nodes.size())return;
   const auto &n=plan_.nodes[id];auto text=quesail::trText(QString("节点 ID：%1\n服务端 ID：%2\n%3\n对象：%4\n索引：%5\n别名：%6\n估计行数：%7\n启动成本：%8\n累计成本：%9\n行宽：%10\n"))
     .arg(id).arg(serverId(n)).arg(n.operation,n.object,n.index,n.alias,number(n.rows),number(n.startupCost),number(n.totalCost),number(n.rowBytes));
-  if(n.estimatedTimeUs)text+="\n估计时间（μs）："+number(n.estimatedTimeUs);
+  if(n.estimatedTimeUs)text+=quesail::trText(QStringLiteral("\n估计时间（μs）：%1")).arg(number(n.estimatedTimeUs));
   for(auto it=n.properties.begin();it!=n.properties.end() && text.size()<262144;++it)text+="\n"+it.key()+"："+it.value();details_->setPlainText(text.left(262144));
 }
 void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
@@ -345,11 +345,11 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
   const auto &r=plan_.request;
   QString source;
   if(r.issued)source=quesail::trText(QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6"))
-    .arg(quesail::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:" · Schema："+r.schema).arg(r.elapsedMs).arg(r.received?" · 已收到响应":" · 未取得完整响应");
+    .arg(quesail::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:quesail::trText(QStringLiteral(" · Schema：%1")).arg(r.schema)).arg(r.elapsedMs).arg(r.received?quesail::trText(QStringLiteral(" · 已收到响应")):quesail::trText(QStringLiteral(" · 未取得完整响应")));
   else source=plan.raw.isEmpty()?"尚未取得数据库执行计划":"来源：已解析的计划文档，未附在线请求记录";
   if(r.genericParameters)source+=" · 通用参数计划（按占位符估算）";
   source_->setText(source);
-  QString request=source+"\n服务器版本："+r.serverVersion+"\n请求时间（UTC）："+r.requestedAtUtc+"\n\n以下为实际交给驱动的计划请求语句；连接初始化 / Schema 设置不在此列表。原 SQL 未作为普通 DML 执行。\n";
+  QString request=quesail::trText(QStringLiteral("%1\n服务器版本：%2\n请求时间（UTC）：%3\n\n以下为实际交给驱动的计划请求语句；连接初始化 / Schema 设置不在此列表。原 SQL 未作为普通 DML 执行。\n")).arg(source,r.serverVersion,r.requestedAtUtc);
   if(!r.issued)request="没有在线计划请求记录；不能根据导入的文档推断已经连接过数据库。\n";
   request = "-- " + request.replace('\n', "\n-- ");
   bool truncated = false;
@@ -361,7 +361,7 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
       break;
     }
     truncated |= command.size() > 256 * 1024;
-    request += "\n-- 计划请求 " + QString::number(++i) + "\n" + command.left(256 * 1024) + "\n";
+    request += quesail::trText(QStringLiteral("\n-- 计划请求 %1\n%2\n")).arg(++i).arg(command.left(256 * 1024));
   }
   request_->setDatabaseKind(plan.driver);
   request_->setSourceSql(request.left(512 * 1024));
@@ -376,7 +376,7 @@ void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
     details_->hide();
     return;
   }
-  if(!plan.complete){status_->setText(plan.warning.isEmpty()?"点击“解释”，读取当前数据库的估计执行计划。":plan.warning+"；可切换原文或原始结果查看。");return;}
+  if(!plan.complete){status_->setText(plan.warning.isEmpty()?quesail::trText(QStringLiteral("点击“解释”，读取当前数据库的估计执行计划。")):quesail::trText(QStringLiteral("%1；可切换原文或原始结果查看。")).arg(plan.warning));return;}
   double maxCost = 0.0;
   for (const auto &node : plan.nodes) {
     if (!node.totalCost || *node.totalCost <= 0.0)

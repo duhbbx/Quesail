@@ -3,6 +3,7 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "quesail/dynamodb.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QFormLayout>
 #include <QJsonDocument>
@@ -189,7 +190,8 @@ void MainWindow::openDynamoActions(const QString& id,const quesail::CatalogNode&
                 status->setText(state->original.isEmpty() ? "没有找到该主键的项目。" : "已读取当前项目。");
             } else {
                 state->submitted=true;
-                status->setText(tableAction ? "已提交。当前状态为 "+reply.rows.value(0).value(1).toString()+"。" : "项目操作已完成。");
+                status->setText(tableAction ? quesail::trText(QStringLiteral("已提交。当前状态为 %1。")).arg(reply.rows.value(0).value(1).toString())
+                                            : quesail::trText(QStringLiteral("项目操作已完成。")));
                 if (tableAction) navigation_->queueRefresh(profile->id);
             }
         } catch (const std::exception& error) { status->setText(QString::fromUtf8(error.what())); }

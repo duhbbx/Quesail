@@ -1,4 +1,5 @@
 #include "quesail/questdb.hpp"
+#include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 
 #include <QRegularExpression>
@@ -34,7 +35,7 @@ void requireComplete(const QueryResult& result) {
 int column(const QueryResult& result, const QString& name, bool required = true) {
     for (int index = 0; index < result.columns.size(); ++index)
         if (result.columns.at(index).compare(name, Qt::CaseInsensitive) == 0) return index;
-    if (required) fail("QuestDB 元数据缺少字段 " + name);
+    if (required) fail(quesail::trText(QStringLiteral("QuestDB 元数据缺少字段 %1")).arg(name));
     return -1;
 }
 
@@ -67,7 +68,7 @@ QString questType(const TableColumn& field) {
     const auto type = field.type.toUpper().simplified();
     static const QRegularExpression nativeType(
         R"(^(BOOLEAN|BYTE|SHORT|CHAR|INT|LONG|FLOAT|DOUBLE|DATE|TIMESTAMP|TIMESTAMP_NS|STRING|SYMBOL|VARCHAR|BINARY|UUID|LONG128|LONG256|IPV4|INTERVAL|GEOHASH\s*\([0-9]{1,2}[BC]\)|DECIMAL\s*\([0-9]{1,2}(?:\s*,\s*[0-9]{1,2})?\)|DOUBLE(?:\[\]){1,32})$)");
-    if (!nativeType.match(type).hasMatch()) fail("请选择支持的 QuestDB 字段类型：" + type);
+    if (!nativeType.match(type).hasMatch()) fail(quesail::trText(QStringLiteral("请选择支持的 QuestDB 字段类型：%1")).arg(type));
     if (!field.defaultExpression.isEmpty() || field.autoIncrement || field.primaryKey ||
         !field.generatedExpression.isEmpty() || !field.collation.isEmpty() || !field.comment.isEmpty())
         fail("QuestDB 字段不支持选定的默认值、关系约束或附加属性");
@@ -231,7 +232,7 @@ QString questDbInsertLiteral(const QVariant& value, const QString& declaration) 
     if (type.isEmpty() || type=="STRING" || type=="SYMBOL" || type=="TEXT" || type.startsWith("VARCHAR") ||
         type=="CHAR" || type.startsWith("CHARACTER VARYING"))
         return textLiteral(text);
-    fail("QuestDB 暂不能生成此字段的 SQL 值：" + declaration);
+    fail(quesail::trText(QStringLiteral("QuestDB 暂不能生成此字段的 SQL 值：%1")).arg(declaration));
 }
 
 QString questDbDedupRestoreSql(const TableDefinition& table, const CatalogNode& destination) {
@@ -393,7 +394,7 @@ QStringList questDbTableChanges(const TableDefinition& before, const TableDefini
     for (const auto& field : after.columns) {
         columnDefinition(field);
         const auto key = field.name.toCaseFolded();
-        if (names.contains(key)) fail("QuestDB 字段名重复：" + field.name);
+        if (names.contains(key)) fail(quesail::trText(QStringLiteral("QuestDB 字段名重复：%1")).arg(field.name));
         names.insert(key);
         if (!field.originalName.isEmpty()) {
             if (!findColumn(before, field.originalName) || sources.contains(field.originalName.toCaseFolded()))
@@ -700,7 +701,7 @@ DataCommitResult writeQuestDbRows(Database& db, const ConnectionProfile& profile
                 const auto& field = table.columns.at(i);
                 const auto& value = change.values.at(i);
                 if (questDbDesignated(field) && (!value.isValid() || value.isNull() || value.toString().trimmed().isEmpty()))
-                    fail("请填写指定时间戳字段 " + field.name);
+                    fail(quesail::trText(QStringLiteral("请填写指定时间戳字段 %1")).arg(field.name));
                 if ((!change.touched.contains(i) || change.defaulted.contains(i)) && !questDbDesignated(field)) continue;
                 if (value.userType()==QMetaType::QByteArray || (value.isValid() && field.type=="BINARY"))
                     fail("QuestDB 的 PGWire 不支持写入二进制字段");

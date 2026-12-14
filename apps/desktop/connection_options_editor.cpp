@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "connection_form.hpp"
@@ -92,7 +93,7 @@ void ConnectionOptionsEditor::optionalNumber(QFormLayout* form, const QString& f
     layout->addWidget(enabled);
     auto* value = new NumberInput;
     value->setObjectName("connection_" + key);
-    value->setAccessibleName(label + "数值");
+    value->setAccessibleName(quesail::trText(QStringLiteral("%1数值")).arg(label));
     value->setRange(minimum, maximum);
     value->setFixedWidth(112);
     number_[key] = value;

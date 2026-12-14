@@ -346,7 +346,7 @@ private:
             QStringList totals;
             for (auto it = sizeByType.cbegin(); it != sizeByType.cend() && totals.size() < 10; ++it)
                 totals << QString("%1 %2 KiB").arg(it.key()).arg(it.value() / 1024.0, 0, 'f', 1);
-            if (!totals.isEmpty()) status += "\n采样内存（估算） · " + totals.join(" · ");
+            if (!totals.isEmpty()) status += quesail::trText(QStringLiteral("\n采样内存（估算） · %1")).arg(totals.join(" · "));
         }
         if (status.isEmpty())
             status = quesail::trText(QString("%1 行 · %2 ms%3")).arg(result.rows.size()).arg(result.elapsedMs)

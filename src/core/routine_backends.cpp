@@ -1,4 +1,5 @@
 #include "teradata_source.hpp"
+#include "quesail/i18n.hpp"
 #include "exasol_routines.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
@@ -511,7 +512,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
                 run(*db,before.sql,cancellation());
                 if(!before.creationContext["comment"].toString().isEmpty())run(*db,"COMMENT ON ALIAS "+qualified(p,n)+" IS "+lit(before.creationContext["comment"].toString()),cancellation());
                 out.restored=true;
-            } catch(const std::exception& restore){out.warning="恢复原例程失败："+QString::fromUtf8(restore.what());out.partial=true;}
+            } catch(const std::exception& restore){out.warning=quesail::trText(QStringLiteral("恢复原例程失败：%1")).arg(QString::fromUtf8(restore.what()));out.partial=true;}
         } else if(attempted && !out.rolledBack && (committing || c->load() || (db && !db->healthy())))out.partial=true;
     }
     return out;

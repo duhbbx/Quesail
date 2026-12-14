@@ -1,4 +1,5 @@
 #include "query_snippet_controller.hpp"
+#include "quesail/i18n.hpp"
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
 #include "components.hpp"
@@ -29,7 +30,7 @@ QString savedQuery(const QString &path, const QString &profile, const QString &d
     const QDir folder(quesail::queryLibraryDirectory(QFileInfo(path).absolutePath(), profile, database, {}));
     const QFileInfo info(folder.filePath(name + ".sql"));
     if (info.isSymLink() || !info.isFile() || info.size() > 256 * 1024)
-        throw std::runtime_error(("查询库中找不到查询或文件超过 256 KiB：" + name).toStdString());
+        throw std::runtime_error(quesail::trText(QStringLiteral("查询库中找不到查询或文件超过 256 KiB：%1")).arg(name).toStdString());
     QFile file(info.absoluteFilePath());
     if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error(file.errorString().toStdString());
     const auto bytes = file.read(256 * 1024 + 1);
@@ -306,7 +307,8 @@ QJsonObject QuerySnippetPane::sessionState() const {
 bool QuerySnippetPane::dirty() const { return !sameSnippetContent(baseline_, draft()); }
 
 QString QuerySnippetPane::tabTitle() const {
-    const auto title = baseline_.name.isEmpty() ? QString("新建查询片段") : baseline_.name + " · 查询片段";
+    const auto title = baseline_.name.isEmpty() ? quesail::trText(QStringLiteral("新建查询片段"))
+                                                : quesail::trText(QStringLiteral("%1 · 查询片段")).arg(baseline_.name);
     return title + (dirty() ? " *" : "");
 }
 

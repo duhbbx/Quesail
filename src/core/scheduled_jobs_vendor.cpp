@@ -391,11 +391,11 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
     }
     if (kind == Kind::Dameng && (undefinedView(rows.error) ||
         rows.error.contains("invalid table or view name", Qt::CaseInsensitive) || rows.error.contains("无效的表或视图名")))
-        fail("无法读取 SYSJOB 作业表，请确认达梦作业环境已初始化且当前账户具备访问权限。\n" + rows.error);
+        fail(quesail::trText(QStringLiteral("无法读取 SYSJOB 作业表，请确认达梦作业环境已初始化且当前账户具备访问权限。\n%1")).arg(rows.error));
     if (kind == Kind::Kingbase && undefinedView(rows.error))
-        fail("当前数据库未提供 KingbaseES Scheduler 视图，请确认已安装并加载 kdb_schedule。\n" + rows.error);
+        fail(quesail::trText(QStringLiteral("当前数据库未提供 KingbaseES Scheduler 视图，请确认已安装并加载 kdb_schedule。\n%1")).arg(rows.error));
     if (isOpenGaussJobFamily(kind) && undefinedView(rows.error))
-        fail("无法读取 pg_catalog.pg_job 作业视图，请确认连接库权限与作业调度支持。\n" + rows.error);
+        fail(quesail::trText(QStringLiteral("无法读取 pg_catalog.pg_job 作业视图，请确认连接库权限与作业调度支持。\n%1")).arg(rows.error));
     rows = checked(std::move(rows));
     if (details && (rows.rows.size() != 1 || rows.truncated || rows.cellTruncated))
         fail("找不到任务，权限不足，或任务定义超出读取范围。");
@@ -505,11 +505,11 @@ void applyVendorJob(Database &db, Kind kind, const ScheduledJobRequest &request,
     } catch (const std::exception &error) {
         if (!damengSave || completed == 0) throw;
         if (!request.selected.key.isEmpty())
-            fail(QString::fromUtf8(error.what()) + "\n达梦的部分作业配置可能已提交，请刷新列表后检查作业。");
+            fail(quesail::trText(QStringLiteral("%1\n达梦的部分作业配置可能已提交，请刷新列表后检查作业。")).arg(QString::fromUtf8(error.what())));
         try {
             checked(query(db, call("SP_DROP_JOB", {quoted(request.draft.name)}), cancellation(), 2));
         } catch (const std::exception &cleanup) {
-            fail(QString::fromUtf8(error.what()) + "\n清理未完成的达梦作业失败：" + QString::fromUtf8(cleanup.what()));
+            fail(quesail::trText(QStringLiteral("%1\n清理未完成的达梦作业失败：%2")).arg(QString::fromUtf8(error.what()), QString::fromUtf8(cleanup.what())));
         }
         throw;
     }

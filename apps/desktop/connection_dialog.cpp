@@ -1173,7 +1173,8 @@ void ConnectionDialog::buildSettings() {
             return;
         }
         if (outcome.cancelled || !outcome.error.isEmpty()) {
-            setResult(outcome.cancelled ? "已停止读取数据库列表" : "读取数据库列表失败：" + outcome.error,
+            setResult(outcome.cancelled ? quesail::trText(QStringLiteral("已停止读取数据库列表"))
+                                        : quesail::trText(QStringLiteral("读取数据库列表失败：%1")).arg(outcome.error),
                       outcome.cancelled ? QString{} : quesail::activeThemeSpec().colors.danger);
             return;
         }
@@ -1303,7 +1304,8 @@ void ConnectionDialog::buildSettings() {
             setResult(quesail::trText(QString("连接成功 · %1 · %2 ms")).arg(outcome.serverVersion)
                       .arg(outcome.result.elapsedMs), quesail::activeThemeSpec().colors.success);
         else
-            setResult("连接失败：" + outcome.result.error, quesail::activeThemeSpec().colors.danger);
+            setResult(quesail::trText(QStringLiteral("连接失败：%1")).arg(outcome.result.error),
+                      quesail::activeThemeSpec().colors.danger);
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());

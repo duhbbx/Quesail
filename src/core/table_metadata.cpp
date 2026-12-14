@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 #include "derby_objects.hpp"
 #include "postgres_catalog_names.hpp"
@@ -174,7 +175,7 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         const auto result = query("SELECT SYS.DBMS_METADATA.GET_DDL(" + lit(type, driver) + "," +
                                   lit(object, driver) + "," + owner + ") FROM SYS.SYSDUAL");
         if (result.isEmpty() || result.front().front().toString().trimmed().isEmpty())
-            fail("无法读取达梦对象定义：" + object);
+            fail(quesail::trText(QStringLiteral("无法读取达梦对象定义：%1")).arg(object));
         return result.front().front().toString().trimmed();
     };
     d.rawSql = ddl("TABLE", d.node.object);

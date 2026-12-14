@@ -273,30 +273,30 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
         switch (so.kind) {
         case TableObjectKind::Index: {
             if (so.unique != do_.unique)
-                out.push_back({labelPrefix + QStringLiteral(".唯一"),
+                out.push_back({quesail::trText(QStringLiteral("%1.唯一")).arg(labelPrefix),
                                so.unique ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.unique ? QStringLiteral("是") : QStringLiteral("否")});
             if (so.constraint != do_.constraint)
-                out.push_back({labelPrefix + QStringLiteral(".约束"),
+                out.push_back({quesail::trText(QStringLiteral("%1.约束")).arg(labelPrefix),
                                so.constraint ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.constraint ? QStringLiteral("是") : QStringLiteral("否")});
             const QString sExpr = normalizedIndexExpression(so, srcDialect, options.caseInsensitiveNames);
             const QString dExpr = normalizedIndexExpression(do_, dstDialect, options.caseInsensitiveNames);
             if (sExpr != dExpr)
-                out.push_back({labelPrefix + QStringLiteral(".字段"), sExpr, dExpr});
+                out.push_back({quesail::trText(QStringLiteral("%1.字段")).arg(labelPrefix), sExpr, dExpr});
             if (so.predicate.simplified() != do_.predicate.simplified())
-                out.push_back({labelPrefix + QStringLiteral(".条件"), so.predicate.simplified(), do_.predicate.simplified()});
+                out.push_back({quesail::trText(QStringLiteral("%1.条件")).arg(labelPrefix), so.predicate.simplified(), do_.predicate.simplified()});
             if (so.enabled != do_.enabled)
-                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             if (!options.ignoreComments && so.comment != do_.comment)
-                out.push_back({labelPrefix + QStringLiteral(".注释"), so.comment, do_.comment});
+                out.push_back({quesail::trText(QStringLiteral("%1.注释")).arg(labelPrefix), so.comment, do_.comment});
             if (!options.ignoreTableOptions) {
                 if (so.method.compare(do_.method, Qt::CaseInsensitive) != 0)
-                    out.push_back({labelPrefix + QStringLiteral(".方法"), so.method, do_.method});
+                    out.push_back({quesail::trText(QStringLiteral("%1.方法")).arg(labelPrefix), so.method, do_.method});
                 if (so.tablespace != do_.tablespace)
-                    out.push_back({labelPrefix + QStringLiteral(".表空间"), so.tablespace, do_.tablespace});
+                    out.push_back({quesail::trText(QStringLiteral("%1.表空间")).arg(labelPrefix), so.tablespace, do_.tablespace});
             }
             break;
         }
@@ -304,17 +304,17 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             const auto sCols = normalizedIdentifierList(so.columns, options.caseInsensitiveNames);
             const auto dCols = normalizedIdentifierList(do_.columns, options.caseInsensitiveNames);
             if (sCols != dCols)
-                out.push_back({labelPrefix + QStringLiteral(".本表字段"),
+                out.push_back({quesail::trText(QStringLiteral("%1.本表字段")).arg(labelPrefix),
                                so.columns.join(QStringLiteral(", ")),
                                do_.columns.join(QStringLiteral(", "))});
             const QString sRefTable = normalizeName(so.referenceTable, options.caseInsensitiveNames);
             const QString dRefTable = normalizeName(do_.referenceTable, options.caseInsensitiveNames);
             if (sRefTable != dRefTable)
-                out.push_back({labelPrefix + QStringLiteral(".引用表"), so.referenceTable, do_.referenceTable});
+                out.push_back({quesail::trText(QStringLiteral("%1.引用表")).arg(labelPrefix), so.referenceTable, do_.referenceTable});
             const auto sRefCols = normalizedIdentifierList(so.referenceColumns, options.caseInsensitiveNames);
             const auto dRefCols = normalizedIdentifierList(do_.referenceColumns, options.caseInsensitiveNames);
             if (sRefCols != dRefCols)
-                out.push_back({labelPrefix + QStringLiteral(".引用字段"),
+                out.push_back({quesail::trText(QStringLiteral("%1.引用字段")).arg(labelPrefix),
                                so.referenceColumns.join(QStringLiteral(", ")),
                                do_.referenceColumns.join(QStringLiteral(", "))});
             const QString sRefSchema = (so.referenceSchema.isEmpty() || so.referenceSchema == srcSchema)
@@ -323,36 +323,36 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
                                            ? QString() : do_.referenceSchema;
             if (normalizeName(sRefSchema, options.caseInsensitiveNames) !=
                 normalizeName(dRefSchema, options.caseInsensitiveNames)) {
-                out.push_back({labelPrefix + QStringLiteral(".引用 Schema"), sRefSchema, dRefSchema});
+                out.push_back({quesail::trText(QStringLiteral("%1.引用 Schema")).arg(labelPrefix), sRefSchema, dRefSchema});
             }
             if (so.onDelete.compare(do_.onDelete, Qt::CaseInsensitive) != 0)
                 out.push_back({labelPrefix + QStringLiteral(".ON DELETE"), so.onDelete, do_.onDelete});
             if (so.onUpdate.compare(do_.onUpdate, Qt::CaseInsensitive) != 0)
                 out.push_back({labelPrefix + QStringLiteral(".ON UPDATE"), so.onUpdate, do_.onUpdate});
             if (so.deferrable != do_.deferrable || so.initiallyDeferred != do_.initiallyDeferred)
-                out.push_back({labelPrefix + QStringLiteral(".延迟检查"),
+                out.push_back({quesail::trText(QStringLiteral("%1.延迟检查")).arg(labelPrefix),
                                QStringLiteral("%1/%2").arg(so.deferrable).arg(so.initiallyDeferred),
                                QStringLiteral("%1/%2").arg(do_.deferrable).arg(do_.initiallyDeferred)});
             if (so.enabled != do_.enabled)
-                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             break;
         }
         case TableObjectKind::Check:
             if (so.expression.simplified() != do_.expression.simplified())
-                out.push_back({labelPrefix + QStringLiteral(".表达式"),
+                out.push_back({quesail::trText(QStringLiteral("%1.表达式")).arg(labelPrefix),
                                so.expression.simplified(), do_.expression.simplified()});
             if (so.enabled != do_.enabled)
-                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             break;
         case TableObjectKind::Trigger:
             if (so.sql.simplified() != do_.sql.simplified())
-                out.push_back({labelPrefix + QStringLiteral(".定义"), so.sql.simplified(), do_.sql.simplified()});
+                out.push_back({quesail::trText(QStringLiteral("%1.定义")).arg(labelPrefix), so.sql.simplified(), do_.sql.simplified()});
             if (so.enabled != do_.enabled)
-                out.push_back({labelPrefix + QStringLiteral(".启用"),
+                out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             break;

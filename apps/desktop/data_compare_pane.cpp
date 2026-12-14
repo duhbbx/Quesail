@@ -1120,7 +1120,7 @@ void DataComparePane::exportSql() {
                                                     lastTargetTable_.schema);
     const QString path = quesail::ui::chooseExportFile(
         this, QStringLiteral("导出同步 SQL"), context,
-        QStringLiteral("数据同步-") + lastTargetTable_.object, QStringLiteral("SQL (*.sql)"));
+        quesail::trText(QStringLiteral("数据同步-%1")).arg(lastTargetTable_.object), QStringLiteral("SQL (*.sql)"));
     if (path.isEmpty())
         return;
 

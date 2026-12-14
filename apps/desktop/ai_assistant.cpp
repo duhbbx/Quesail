@@ -1391,7 +1391,7 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     };
     connect(agent_, &AiAgent::stepStarted, this, [this, summarizeStep](int step, int maximum, bool trimmed) {
         const auto label = quesail::trText(QStringLiteral("Agent 第 %1 / %2 步")).arg(step).arg(maximum);
-        const auto text = trimmed ? label + QStringLiteral(" · 已压缩较早的工具记录") : label;
+        const auto text = trimmed ? quesail::trText(QStringLiteral("%1 · 已压缩较早的工具记录")).arg(label) : label;
         trace_->appendPlainText(text);
         summarizeStep(text);
         if (streamStatus_)
@@ -1608,7 +1608,8 @@ void AiAssistant::refreshModelPicker() {
         }
         modelPicker_->addTreeItem(quickActionIcon(Icon::Edit, false), "手动输入模型 ID", "手动输入模型 ID",
                                   QStringLiteral("model/manual/") + profile.id, group);
-        modelPicker_->setItemData(modelPicker_->count() - 1, provider + QStringLiteral(" 手动输入模型 ID"),
+        modelPicker_->setItemData(modelPicker_->count() - 1,
+                                  quesail::trText(QStringLiteral("%1 手动输入模型 ID")).arg(provider),
                                   Qt::ToolTipRole);
     }
     const auto *profile = activeAiProfile(models_);
@@ -2201,7 +2202,8 @@ void AiAssistant::chooseSkill() {
     };
     for (const auto &item : catalog)
         choices.addItem(item.name + " · " + QFileInfo(item.directory).fileName());
-    skillPath->setText(additional.isEmpty() ? "搜索默认 Skill 目录" : "附加目录 · " + additional);
+    skillPath->setText(additional.isEmpty() ? quesail::trText(QStringLiteral("搜索默认 Skill 目录"))
+                                          : quesail::trText(QStringLiteral("附加目录 · %1")).arg(additional));
     showDescription();
     connect(&choices, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&](int) { showDescription(); });
     connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -4449,7 +4451,7 @@ void AiAssistant::send() {
             const auto database = context.database.isEmpty() ? active->database : context.database;
             const auto permission = agentDatabasePermission(policy, *active, database);
             if ((direct || requestWriteReview) && access.limit != AgentAccessLimit::None) {
-                setStatus(agentAccessLimitText(access.limit) + "。查看「连接授权」。", &context);
+                setStatus(quesail::trText(QStringLiteral("%1。查看「连接授权」。")).arg(agentAccessLimitText(access.limit)), &context);
                 return;
             }
             if ((direct || requestWriteReview) && !agentSupportsWriteReview(*active)) {
@@ -4609,8 +4611,8 @@ void AiAssistant::send() {
                         const auto state = metadata.value("executionUnknown").toBool()
                             ? QStringLiteral("uncertain") : reportedState;
                         const auto feedback = metadata.value("rolledBack").toBool()
-                            ? (detail.isEmpty() ? QStringLiteral("本批事务已回滚。")
-                                                : detail + QStringLiteral("\n本批事务已回滚。"))
+                            ? (detail.isEmpty() ? quesail::trText(QStringLiteral("本批事务已回滚。"))
+                                                : quesail::trText(QStringLiteral("%1\n本批事务已回滚。")).arg(detail))
                             : detail;
                         self->setDirectState(id, state, feedback);
                         recordAgentAudit(workspace, "desktop", "Quesail AI", AiAgent::executeSqlTool,
@@ -4660,12 +4662,28 @@ void AiAssistant::setStatus(const QString &message, const AiQueryContext *author
     authorizationContext_.reset();
     if (authorizationContext && authorizationPreferences_)
         authorizationContext_ = *authorizationContext;
-    auto text = message;
+    auto text = quesail::trText(message);
     if (authorizationContext_) {
         text = text.toHtmlEscaped();
-        text.replace("「数据读写」", R"(「<a href="data-write">数据读写</a>」)");
-        text.replace("「完全访问」", R"(「<a href="full-access">完全访问</a>」)");
-        text.replace("「连接授权」", R"(「<a href="connection-authorization">连接授权</a>」)");
+        const auto linkifyTerm = [&](const QString &zhTerm, const QString &href) {
+            const QString translated = quesail::trText(zhTerm).toHtmlEscaped();
+            for (const QString &quoted : {
+                     QStringLiteral("「%1」").arg(zhTerm.toHtmlEscaped()),
+                     QStringLiteral("「%1」").arg(translated),
+                     QStringLiteral("“%1”").arg(translated),
+                     QStringLiteral("« %1 »").arg(translated),
+                     QStringLiteral("\"%1\"").arg(translated),
+                 }) {
+                if (text.contains(quoted)) {
+                    text.replace(quoted,
+                                 QStringLiteral("%1<a href=\"%2\">%3</a>%4")
+                                     .arg(quoted.left(1), href, translated, quoted.right(1)));
+                }
+            }
+        };
+        linkifyTerm(QStringLiteral("数据读写"), QStringLiteral("data-write"));
+        linkifyTerm(QStringLiteral("完全访问"), QStringLiteral("full-access"));
+        linkifyTerm(QStringLiteral("连接授权"), QStringLiteral("connection-authorization"));
     }
     status_->setTextFormat(authorizationContext_ ? Qt::RichText : Qt::PlainText);
     status_->setTextInteractionFlags(authorizationContext_

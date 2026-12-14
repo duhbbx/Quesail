@@ -1,5 +1,6 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/er_model.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "table_design_internal.hpp"
@@ -334,7 +335,7 @@ QStringList validate(const Project& project, const Graph& graph, int limit) {
         for (const auto& c : t.columns) {
             const auto cn = fold(c.name,kind);
             if (cn.trimmed().isEmpty() || c.type.trimmed().isEmpty()) issue(name,"字段名和类型必须填写");
-            if (columns.contains(cn)) issue(name,"字段名重复 " + c.name);
+            if (columns.contains(cn)) issue(name,quesail::trText(QStringLiteral("字段名重复 %1")).arg(c.name));
             columns.insert(cn);
             if (c.primaryKey) {
                 if (keyPositions.contains(c.primaryKey)) issue(name,"主键字段顺序重复");
@@ -345,7 +346,7 @@ QStringList validate(const Project& project, const Graph& graph, int limit) {
             const auto on = fold(o.name,kind);
             const auto category = o.kind == TableObjectKind::Index && !o.constraint ? "index:" :
                 o.kind == TableObjectKind::Trigger ? "trigger:" : "constraint:";
-            if (on.isEmpty() || objects.contains(category+on)) issue(name,"约束或索引名称无效 " + o.name);
+            if (on.isEmpty() || objects.contains(category+on)) issue(name,quesail::trText(QStringLiteral("约束或索引名称无效 %1")).arg(o.name));
             objects.insert(category+on);
             if (!isForeign(o) || !o.enabled) continue;
             bool unchanged = false;
@@ -353,28 +354,28 @@ QStringList validate(const Project& project, const Graph& graph, int limit) {
                 unchanged = std::any_of(entity.baseline->objects.cbegin(),entity.baseline->objects.cend(),
                                         [&](const auto& previous){ return o == previous; });
             if (o.columns.isEmpty() || o.columns.size() != o.referenceColumns.size()) {
-                if (!unchanged) issue(name,"外键字段数量不对应 " + o.name);
+                if (!unchanged) issue(name,quesail::trText(QStringLiteral("外键字段数量不对应 %1")).arg(o.name));
                 continue;
             }
             const int referred = graph.byName.value(nameKey(target(t.node,o,kind),kind),-1);
             if (referred < 0) {
-                if (!unchanged) issue(name,"外键目标未在模型中 " + o.referenceTable);
+                if (!unchanged) issue(name,quesail::trText(QStringLiteral("外键目标未在模型中 %1")).arg(o.referenceTable));
                 continue;
             }
             const auto& other = project.entities[referred].table;
-            if (isView(other)) issue(name,"外键目标必须是表 " + o.referenceTable);
+            if (isView(other)) issue(name,quesail::trText(QStringLiteral("外键目标必须是表 %1")).arg(o.referenceTable));
             if (!unchanged && other.detailsLoaded && !hasUniqueKey(other,o.referenceColumns,kind))
-                issue(name,"引用列需要对应主键或唯一键 " + o.name);
+                issue(name,quesail::trText(QStringLiteral("引用列需要对应主键或唯一键 %1")).arg(o.name));
             for (int k = 0; k < o.columns.size(); ++k) {
                 auto* local = column(t,o.columns[k],kind);
                 auto* remote = column(other,o.referenceColumns[k],kind);
-                if (!local || (!remote && !unchanged)) issue(name,"外键引用了不存在的字段 " + o.name);
+                if (!local || (!remote && !unchanged)) issue(name,quesail::trText(QStringLiteral("外键引用了不存在的字段 %1")).arg(o.name));
                 if (local && remote && !unchanged && typeFamily(local->type,kind) != typeFamily(remote->type,kind) &&
                     kind != K::SQLite)
-                    issue(name,"外键字段类型不一致 " + o.name);
+                    issue(name,quesail::trText(QStringLiteral("外键字段类型不一致 %1")).arg(o.name));
                 if (local && !unchanged && !local->nullable &&
                     (o.onDelete == "SET NULL" || o.onUpdate == "SET NULL"))
-                    issue(name,"SET NULL 需要可空字段 " + o.name);
+                    issue(name,quesail::trText(QStringLiteral("SET NULL 需要可空字段 %1")).arg(o.name));
             }
         }
         if (issues.size() >= limit) break;

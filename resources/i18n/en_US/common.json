@@ -5,6 +5,7 @@
   "entries": {
     " 页": " pages",
     " 项": " items",
+    "%1 页": "%1 pages",
     "%1 项后台任务正在处理": "%1 background tasks in progress",
     "%1 项进行中 / %2 项任务": "%1 in progress / %2 tasks",
     "Excel 表头样式": "Excel Header Style",
@@ -63,8 +64,10 @@
     "数据库名称：": "Database name:",
     "新建": "New",
     "无法打开结果位置：": "Unable to open result location:",
+    "无法打开结果位置：%1": "Failed to open result location: %1",
     "日语": "Japanese",
     "是否替换已有文件？\n": "Replace the existing file?\n",
+    "是否替换已有文件？\n%1": "Replace existing file?\n%1",
     "显示详情": "Show Details",
     "暂无后台任务": "No background tasks",
     "更多": "More",

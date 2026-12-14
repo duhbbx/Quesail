@@ -486,10 +486,10 @@ public:
 
     void showError(const QString& error) {
         constexpr int maxError = 64 * 1024;
-        const auto text = error.size() <= maxError ? error : error.left(maxError) + "\n〔错误内容已截断〕";
+        const auto text = error.size() <= maxError ? error : quesail::trText(QStringLiteral("%1\n〔错误内容已截断〕")).arg(error.left(maxError));
         if (errors_.size() == 32) errors_.removeFirst();
         errors_.push_back(std::make_shared<const QString>(text));
-        appendColoredLogText(*output_, "执行失败\n" + text, QColor("#a33231"), errors_.last());
+        appendColoredLogText(*output_, quesail::trText(QStringLiteral("执行失败\n%1")).arg(text), QColor(quesail::activeThemeSpec().colors.danger), errors_.last());
         output_->trimLog();
         copyError_->setEnabled(true);
         ready("执行失败");
@@ -1381,15 +1381,15 @@ private:
         else if (drivers_.value(profileId)==K::Etcd) hint = "搜索范围为连接设置中的键前缀。";
         else if (drivers_.value(profileId)==K::EtcdV2) hint = slowSearch ?
             "键值搜索可能较慢，可从目标目录右键发起。" : pathSearchRoot_.isEmpty() ?
-            "从连接的起始路径搜索。" : "搜索目录 " + pathSearchRoot_;
+            "从连接的起始路径搜索。" : quesail::trText(QStringLiteral("搜索目录 %1")).arg(pathSearchRoot_);
         else if (drivers_.value(profileId)==K::ZooKeeper) hint = slowSearch ?
             "节点数据搜索可能较慢，可从目标节点右键发起。" : pathSearchRoot_.isEmpty() ?
-            "从连接的起始节点搜索。" : "搜索节点 " + pathSearchRoot_;
+            "从连接的起始节点搜索。" : quesail::trText(QStringLiteral("搜索节点 %1")).arg(pathSearchRoot_);
         else if (drivers_.value(profileId)==K::Nacos) hint=slowSearch ?
             "内容搜索可能较慢，可选择一个命名空间。" : "按配置 ID 或命名空间名称搜索。";
         else if (drivers_.value(profileId)==K::Consul) hint=slowSearch ?
             "键值搜索可能较慢，可从目标前缀右键发起。" : pathSearchRoot_.isEmpty() ?
-            "从连接的起始键前缀搜索。" : "搜索键前缀 " + pathSearchRoot_;
+            "从连接的起始键前缀搜索。" : quesail::trText(QStringLiteral("搜索键前缀 %1")).arg(pathSearchRoot_);
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
         else if (hasDatabase && database_->currentText().trimmed().isEmpty())
             hint = databricks ? "将搜索连接下的 Catalog，可选择单个 Catalog 缩小范围。" :
@@ -1539,7 +1539,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const quesail::CatalogNo
     if (profile == profiles_.cend()) return;
     auto *pane = new DatabaseConsole(*profile, node);
     pane->applySettings(preferences_);
-    addWorkspaceTab(pane, siteName(*profile, node) + " · 命令列");
+    addWorkspaceTab(pane, quesail::trText(QStringLiteral("%1 · 命令列")).arg(siteName(*profile, node)));
     tabs_->setCurrentWidget(pane);
     pane->ready();
     metadata_->updateContext(*pane);
@@ -1637,7 +1637,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
         if ((!hit.definition.isEmpty() || !relationType || !hit.excerpt.isEmpty()) && hit.previewSql.isEmpty()) {
             auto *dialog = new quesail::ui::Dialog(pane);
             dialog->setAttribute(Qt::WA_DeleteOnClose);
-            dialog->setWindowTitle("对象定义 · " + relationName(relation));
+            dialog->setWindowTitle(quesail::trText(QStringLiteral("对象定义 · %1")).arg(relationName(relation)));
             dialog->resize(780, 520);
             auto *layout = new QVBoxLayout(dialog);
             if (!hit.excerpt.isEmpty()) {
@@ -1647,7 +1647,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
             if (hit.definition.isEmpty()) {
                 const auto location = QStringList{relation.database, relation.schema}.join(" / ");
                 const auto member = relation.detail.isEmpty() ? QString{} :
-                    (relation.kind == "column" ? "\n字段类型  " : "\n所属对象  ") + relation.detail;
+                    (relation.kind == "column" ? quesail::trText(QStringLiteral("\n字段类型  %1"))
+                                               : quesail::trText(QStringLiteral("\n所属对象  %1"))).arg(relation.detail);
                 auto *details = new QLabel(searchObjectKind(relation.kind) + "  " + relationName(relation) + "\n" +
                                            location + member, dialog);
                 details->setTextFormat(Qt::PlainText);
@@ -1872,9 +1873,9 @@ void MainWindow::editDatabaseProperties(const QString& id, const quesail::Catalo
         version->setEnabled(!profile.readOnly);
         primary->setEnabled(!profile.readOnly);
         secondary->setEnabled(!profile.readOnly);
-        const auto notice = profile.readOnly ? QString("当前连接为只读") :
-            !options.error.isEmpty() ? "无法读取候选项，可以直接输入：" + options.error :
-            driver == K::PostgreSQL ? "编码：" + original->charset : QString{};
+        const auto notice = profile.readOnly ? quesail::trText(QStringLiteral("当前连接为只读")) :
+            !options.error.isEmpty() ? quesail::trText(QStringLiteral("无法读取候选项，可以直接输入：%1")).arg(options.error) :
+            driver == K::PostgreSQL ? quesail::trText(QStringLiteral("编码：%1")).arg(original->charset) : QString{};
         status->setText(notice);
         if (profile.readOnly) preview->setPlaceholderText("当前连接为只读，没有可执行的修改。");
 

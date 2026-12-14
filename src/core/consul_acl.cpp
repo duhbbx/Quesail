@@ -77,7 +77,7 @@ ConsulKvRequest consulAclRequest(const ConnectionProfile& profile,const QJsonObj
     const auto properties=command.value("properties").toObject();
     const auto fields=aclFields(resource,create);
     for (auto it=properties.constBegin(); it!=properties.constEnd(); ++it)
-        if (!fields.contains(it.key())) fail("此 ACL 属性不可修改：" + it.key());
+        if (!fields.contains(it.key())) fail(quesail::trText(QStringLiteral("此 ACL 属性不可修改：%1")).arg(it.key()));
     if (resource!="token" && properties.value("Name").toString().trimmed().isEmpty())
         fail("请填写 ACL 对象名称。");
     if (resource=="policy" && !properties.value("Rules").isString()) fail("规则必须为 HCL 文本。");

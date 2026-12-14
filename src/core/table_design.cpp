@@ -87,7 +87,7 @@ void validate(const TableColumn& c,K k) {
             if (angles<0 || typeDepth<0) fail("字段类型括号不匹配。");
         }
         if (angles || typeDepth) fail("字段类型括号不匹配。");
-    } else for(const auto& t:typeTokens){if(t.kind==sql::TokenKind::Comment)fail("类型不能包含注释");if(t.kind==sql::TokenKind::Word && forbidden.contains(t.text.toUpper()))fail("类型栏请仅填写类型，属性使用对应控件");if(t.kind==sql::TokenKind::String && first!="ENUM" && first!="SET")fail("类型字符串仅用于 ENUM / SET");if(t.kind==sql::TokenKind::Symbol){if(t.text=="(")++typeDepth;else if(t.text==")"){if(--typeDepth<0)fail("类型括号不匹配");}else if(t.text!="," && t.text!="[" && t.text!="]" && t.text!=".")fail("字段类型格式不支持："+c.type);else if(t.text=="," && typeDepth==0)fail("字段类型必须为单个类型");}}
+    } else for(const auto& t:typeTokens){if(t.kind==sql::TokenKind::Comment)fail("类型不能包含注释");if(t.kind==sql::TokenKind::Word && forbidden.contains(t.text.toUpper()))fail("类型栏请仅填写类型，属性使用对应控件");if(t.kind==sql::TokenKind::String && first!="ENUM" && first!="SET")fail("类型字符串仅用于 ENUM / SET");if(t.kind==sql::TokenKind::Symbol){if(t.text=="(")++typeDepth;else if(t.text==")"){if(--typeDepth<0)fail("类型括号不匹配");}else if(t.text!="," && t.text!="[" && t.text!="]" && t.text!=".")fail(quesail::trText(QStringLiteral("字段类型格式不支持：%1")).arg(c.type));else if(t.text=="," && typeDepth==0)fail("字段类型必须为单个类型");}}
     if(typeDepth)fail("类型括号不匹配");
     if(!c.generatedExpression.isEmpty()){design::expression(c.generatedExpression,k);if(!c.defaultExpression.isEmpty() || c.autoIncrement)fail("生成字段不能同时设置默认值或自增");}
     if(c.autoIncrement && !c.defaultExpression.isEmpty())fail("自增 / 标识字段不能同时设置默认值");
@@ -857,7 +857,7 @@ QStringList genericJdbcTableChangeSql(const TableDefinition& before,const TableD
     QSet<QString> fieldNames;
     for (qsizetype i=0;i<draft.columns.size();++i) {
         const auto& field=draft.columns[i];
-        if (fieldNames.contains(field.name)) fail("字段名称重复："+field.name);
+        if (fieldNames.contains(field.name)) fail(quesail::trText(QStringLiteral("字段名称重复：%1")).arg(field.name));
         fieldNames.insert(field.name);
         if (i>=before.columns.size()) {
             if (!field.originalName.isEmpty() || field.primaryKey || field.autoIncrement ||
@@ -1055,7 +1055,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         QSet<QString> names;
         QSet<QString> originals;
         for (const auto& field : input.columns) {
-            if (names.contains(field.name)) fail("字段名称重复："+field.name);
+            if (names.contains(field.name)) fail(quesail::trText(QStringLiteral("字段名称重复：%1")).arg(field.name));
             names.insert(field.name);
             if (!field.originalName.isEmpty()) {
                 if (originals.contains(field.originalName)) fail("原字段来源重复。");
@@ -1205,7 +1205,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         const auto alter="ALTER TABLE "+table+" ";
         QSet<QString> uniqueNames,sourceNames;
         for (const auto& field : input.columns) {
-            if (uniqueNames.contains(field.name)) fail("字段名重复："+field.name);
+            if (uniqueNames.contains(field.name)) fail(quesail::trText(QStringLiteral("字段名重复：%1")).arg(field.name));
             uniqueNames.insert(field.name);
             if (!field.originalName.isEmpty()) {
                 if (sourceNames.contains(field.originalName) || std::none_of(before.columns.cbegin(),before.columns.cend(),
@@ -1278,7 +1278,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
     const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb || k==K::Snowflake;
     for(const auto& c:after.columns) {
-        auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
+        auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail(quesail::trText(QStringLiteral("字段名重复：%1")).arg(c.name));names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
         auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](auto a){return a.name==c.originalName;});
         if(!c.originalName.isEmpty() && old==before.columns.end())fail("字段来源不在原始表结构中，请重新读取");
@@ -2245,7 +2245,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 result.appliedStatements=0;
                 result.error+="\n已恢复原全局 HASH 主键。";
             } catch (const std::exception& restore) {
-                result.error+="\n原主键恢复失败："+QString::fromUtf8(restore.what());
+                result.error+=quesail::trText(QStringLiteral("\n原主键恢复失败：%1")).arg(QString::fromUtf8(restore.what()));
             }
         }
         result.partial=result.appliedStatements>0 && !result.rolledBack;

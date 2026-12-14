@@ -1,4 +1,5 @@
 #include "quesail/databricks_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/source_design.hpp"
 #include <QUuid>
@@ -671,7 +672,8 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
                 if (result.rows.size()==1) ddl=result.rows.front().value(0).toString().trimmed();
             }
             if (!ddl.startsWith("CREATE",Qt::CaseInsensitive))
-                fail("无法导出对象 "+databricksQualifiedName(scoped,object)+" 的完整定义。");
+                fail(quesail::trText(QStringLiteral("无法导出对象 %1 的完整定义。"))
+                         .arg(databricksQualifiedName(scoped,object)));
             const auto key=nameKey(object.schema,object.object);
             // Relations and routines occupy separate namespaces.
             offsets[(isRoutineObject(object.kind) ? "routine:" : "relation:")+key]=objects.size();

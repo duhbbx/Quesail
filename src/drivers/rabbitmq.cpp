@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/rabbitmq_commands.hpp"
 #include "quesail/json_integer.hpp"
 #include "http_json.hpp"
@@ -105,7 +106,7 @@ class RabbitMqDatabase final : public Database {
         if (reply.cancelled || cancel->load()) return {};
         if (reply.status==401 || reply.status==403) native::fail("RabbitMQ 管理接口拒绝访问，请检查凭据和资源权限。");
         if (reply.status>=300 && reply.status<400) native::fail("RabbitMQ 管理接口返回重定向，请直接填写管理端点。");
-        if (reply.status!=200) native::fail(QString("RabbitMQ 管理接口返回 HTTP %1。").arg(reply.status));
+        if (reply.status!=200) native::fail(quesail::trText(QString("RabbitMQ 管理接口返回 HTTP %1。")).arg(reply.status));
         const auto document=QJsonDocument::fromJson(reply.body);
         if (document.isNull()) native::fail("RabbitMQ 管理接口未返回有效 JSON。");
         return document;
@@ -146,7 +147,7 @@ class RabbitMqDatabase final : public Database {
             out.error=publish?"RabbitMQ 发布结果未知，请先核对。":"RabbitMQ 此次读取和回队列结果未知。";
             return;
         }
-        if (reply.status!=200) native::fail(QString("RabbitMQ 消息请求返回 HTTP %1。").arg(reply.status));
+        if (reply.status!=200) native::fail(quesail::trText(QString("RabbitMQ 消息请求返回 HTTP %1。")).arg(reply.status));
         const auto result=QJsonDocument::fromJson(reply.body);
         if (publish) {
             const auto routed=result.object().value("routed");

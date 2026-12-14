@@ -1,4 +1,5 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/data_edit.hpp"
 #include "table_design_internal.hpp"
@@ -115,7 +116,7 @@ void requireAvailable(Database& db,const CatalogNode& target,const TaskContext& 
     const auto existing=read(db,"SELECT TABLE_TYPE FROM SYSTEM.CATALOG WHERE "+scopePredicate(target)+
         " AND TABLE_NAME=? AND TENANT_ID IS NULL AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL",task,
         {2,8192,1024},{target.object});
-    if (!existing.rows.isEmpty()) fail("Phoenix 目标对象已存在："+target.object);
+    if (!existing.rows.isEmpty()) fail(quesail::trText(QStringLiteral("Phoenix 目标对象已存在：%1")).arg(target.object));
 }
 
 QStringList names(const TableDefinition& table) {
@@ -212,7 +213,7 @@ void writePhoenixSchema(Database& db,const ConnectionProfile& profile,const Cata
             object.kind="index";
             secondary<<phoenixNativeDdl(db,profile,object,task.cancel);
         } else
-            fail("Phoenix 此类型需要专用导出："+object.object+" ("+type+")。");
+            fail(quesail::trText(QStringLiteral("Phoenix 此类型需要专用导出：%1 (%2)。")).arg(object.object, type));
     }
     while (!views.isEmpty()) {
         auto ready=views.cbegin();

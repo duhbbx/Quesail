@@ -1,4 +1,5 @@
 #include "quesail/server_tools.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QRegularExpression>
 #include <QSet>
@@ -98,7 +99,7 @@ NginxConfigSummary parseNginxConfig(const QString &text) {
             const QString leftover = currentToken.trimmed();
             if (!leftover.isEmpty()) {
                 summary.diagnostics.append({lineNo, QStringLiteral("error"),
-                    QStringLiteral("'}' 前的指令缺少分号 ';'：") + leftover.left(40)});
+                    quesail::trText(QStringLiteral("'}' 前的指令缺少分号 ';'：%1")).arg(leftover.left(40))});
                 currentToken.clear();
             }
             if (openBraceLines.isEmpty()) {
@@ -120,7 +121,7 @@ NginxConfigSummary parseNginxConfig(const QString &text) {
     }
     if (!currentToken.trimmed().isEmpty()) {
         summary.diagnostics.append({lineNo, QStringLiteral("error"),
-            QStringLiteral("末尾指令缺少分号 ';'：") + currentToken.trimmed().left(40)});
+            quesail::trText(QStringLiteral("末尾指令缺少分号 ';'：%1")).arg(currentToken.trimmed().left(40))});
     }
     for (int ln : openBraceLines) {
         summary.diagnostics.append({ln, QStringLiteral("error"), QStringLiteral("左花括号 '{' 未闭合")});
@@ -148,7 +149,7 @@ SystemdUnitSummary parseSystemdUnit(const QString &text) {
         if (raw.startsWith('[')) {
             if (!raw.endsWith(']') || raw.size() < 3) {
                 summary.diagnostics.append({lineNo, QStringLiteral("error"),
-                    QStringLiteral("Systemd 节标题语法无效：") + raw});
+                    quesail::trText(QStringLiteral("Systemd 节标题语法无效：%1")).arg(raw)});
                 continue;
             }
             currentSection = raw.mid(1, raw.size() - 2).trimmed();
@@ -158,7 +159,7 @@ SystemdUnitSummary parseSystemdUnit(const QString &text) {
                 hasService = true;
             if (!knownSections.contains(currentSection)) {
                 summary.diagnostics.append({lineNo, QStringLiteral("warning"),
-                    QStringLiteral("非常见 Systemd 节名：[") + currentSection + ']'});
+                    quesail::trText(QStringLiteral("非常见 Systemd 节名：[%1]")).arg(currentSection)});
             }
             continue;
         }
@@ -170,7 +171,7 @@ SystemdUnitSummary parseSystemdUnit(const QString &text) {
         const qsizetype eq = raw.indexOf('=');
         if (eq <= 0) {
             summary.diagnostics.append({lineNo, QStringLiteral("error"),
-                QStringLiteral("配置行缺少 '=' 赋值符号：") + raw.left(40)});
+                quesail::trText(QStringLiteral("配置行缺少 '=' 赋值符号：%1")).arg(raw.left(40))});
             continue;
         }
         const QString key = raw.left(eq).trimmed();
@@ -214,7 +215,7 @@ FrpConfigSummary parseFrpConfig(const QString &text) {
         }
         if (raw.startsWith('[')) {
             if (!raw.endsWith(']') || raw.size() < 3) {
-                summary.diagnostics.append({lineNo, QStringLiteral("error"), QStringLiteral("FRP 节标题未闭合：") + raw});
+                summary.diagnostics.append({lineNo, QStringLiteral("error"), quesail::trText(QStringLiteral("FRP 节标题未闭合：%1")).arg(raw)});
                 continue;
             }
             const QString sec = raw.mid(1, raw.size() - 2).trimmed();
@@ -242,7 +243,7 @@ FrpConfigSummary parseFrpConfig(const QString &text) {
             bool ok = false;
             const int port = val.toInt(&ok);
             if (!ok || port < 1 || port > 65535)
-                summary.diagnostics.append({lineNo, QStringLiteral("error"), QStringLiteral("FRP 端口号无效：") + val});
+                summary.diagnostics.append({lineNo, QStringLiteral("error"), quesail::trText(QStringLiteral("FRP 端口号无效：%1")).arg(val)});
             else
                 summary.bindOrServerPort = port;
         } else if (key == QStringLiteral("name") && !val.isEmpty()) {

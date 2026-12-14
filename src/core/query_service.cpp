@@ -140,7 +140,7 @@ public:
                     return outcome;
                 }
                 if(options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
-                    throw std::runtime_error((databaseKindName(profile.driver) + " 查询页不支持此操作").toStdString());
+                    throw std::runtime_error(quesail::trText(QStringLiteral("%1 查询页不支持此操作")).arg(databaseKindName(profile.driver)).toStdString());
                 if(cancel->load()) return cancelledBeforeExecution();
                 auto& active=session(profile,options.sessionId);
                 if(connected)connected();

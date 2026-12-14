@@ -733,10 +733,10 @@ DataCommitResult insertCqlDataRow(const ConnectionProfile& profile, const TableD
             const auto& value = row.values[index];
             const bool provided = row.touched.contains(index);
             if (column.primaryKey && (!provided || isNull(value)))
-                fail("请填写完整主键字段 " + column.name + "。");
+                fail(quesail::trText(QStringLiteral("请填写完整主键字段 %1。")).arg(column.name));
             if (!provided || isNull(value)) continue;
             if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
-                fail("字段 " + column.name + " 需要使用查询页写入。");
+                fail(quesail::trText(QStringLiteral("字段 %1 需要使用查询页写入。")).arg(column.name));
             columns << quoteIdentifier(column.name, profile.driver);
             markers << "?";
             appendCqlDataBinding(bindings, value, column, bytes);
@@ -2224,10 +2224,10 @@ DataCommitResult appendCqlRows(Database& database, const ConnectionProfile& prof
             for (int index=0; index<schema.columns.size(); ++index) {
                 const auto& column=schema.columns[index];
                 const bool present=row.touched.contains(index) && !isNull(row.values[index]);
-                if (column.primaryKey && !present) fail("CQL 导入需要完整主键，缺少 "+column.name+"。");
+                if (column.primaryKey && !present) fail(quesail::trText(QStringLiteral("CQL 导入需要完整主键，缺少 %1。")).arg(column.name));
                 if (!present) continue;
                 if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
-                    fail("字段 "+column.name+" 需要使用原生 CQL 导入。");
+                    fail(quesail::trText(QStringLiteral("字段 %1 需要使用原生 CQL 导入。")).arg(column.name));
                 const auto value=cqlValueSql(cqlDataValue(row.values[index],column),column.type);
                 columns << quoteIdentifier(column.name,profile.driver);
                 values << value;

@@ -1,5 +1,6 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/connection_archive.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/secret_store.hpp"
 #include "secret_crypto.hpp"
@@ -70,7 +71,8 @@ QJsonObject collectedSecrets(const ConnectionProfile& profile) {
         saved = profile;
         try { loadConnectionSecrets(saved); }
         catch (const std::exception& error) {
-            fail("无法读取连接「" + profile.name + "」的已保存密码：" + QString::fromUtf8(error.what()));
+            fail(quesail::trText(QStringLiteral("无法读取连接「%1」的已保存密码：%2"))
+                     .arg(profile.name, QString::fromUtf8(error.what())));
         }
     }
     QJsonObject secrets;
@@ -143,14 +145,14 @@ void exportConnectionArchive(const QString& path, const WorkspaceProfiles& works
     if (!file.open(QIODevice::WriteOnly) ||
         !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
         file.write(payload) != payload.size() || !file.commit())
-        fail("无法保存连接文件：" + file.errorString());
+        fail(quesail::trText(QStringLiteral("无法保存连接文件：%1")).arg(file.errorString()));
 }
 
 QByteArray readConnectionArchiveFile(const QString& path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) fail("无法打开连接文件：" + file.errorString());
+    if (!file.open(QIODevice::ReadOnly)) fail(quesail::trText(QStringLiteral("无法打开连接文件：%1")).arg(file.errorString()));
     const auto bytes = file.read(maxFileBytes + 1);
-    if (file.error() != QFileDevice::NoError) fail("无法读取连接文件：" + file.errorString());
+    if (file.error() != QFileDevice::NoError) fail(quesail::trText(QStringLiteral("无法读取连接文件：%1")).arg(file.errorString()));
     if (bytes.size() > maxFileBytes) fail("连接备份超过 8 MiB");
     return bytes;
 }

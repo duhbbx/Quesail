@@ -523,21 +523,21 @@ void CloudSecretDialog::updateCliPreview() {
         switch (spec.provider) {
         case CloudAuthProvider::AwsIamRds: {
             const QStringList args = buildAwsRdsTokenArgs(spec);
-            lines << QStringLiteral("[云认证] ") + formatArgListPreview(QStringLiteral("aws"), args);
+            lines << quesail::trText(QStringLiteral("[云认证] %1")).arg(formatArgListPreview(QStringLiteral("aws"), args));
             if (spec.endpointHost.isEmpty() || spec.region.isEmpty() || spec.dbUser.isEmpty())
                 incomplete = true;
             break;
         }
         case CloudAuthProvider::AwsSso: {
             if (!spec.endpointHost.isEmpty() && !spec.region.isEmpty() && !spec.dbUser.isEmpty()) {
-                lines << QStringLiteral("[云认证] ") +
-                             formatArgListPreview(QStringLiteral("aws"), buildAwsRdsTokenArgs(spec));
+                lines << quesail::trText(QStringLiteral("[云认证] %1"))
+                             .arg(formatArgListPreview(QStringLiteral("aws"), buildAwsRdsTokenArgs(spec)));
             } else {
                 const QStringList args{QStringLiteral("configure"), QStringLiteral("export-credentials"),
                                        QStringLiteral("--profile"),
                                        spec.profileName.isEmpty() ? QStringLiteral("<profile>") : spec.profileName,
                                        QStringLiteral("--format"), QStringLiteral("process")};
-                lines << QStringLiteral("[云认证] ") + formatArgListPreview(QStringLiteral("aws"), args);
+                lines << quesail::trText(QStringLiteral("[云认证] %1")).arg(formatArgListPreview(QStringLiteral("aws"), args));
                 if (spec.profileName.isEmpty())
                     incomplete = true;
             }
@@ -545,23 +545,23 @@ void CloudSecretDialog::updateCliPreview() {
         }
         case CloudAuthProvider::AzureEntraId: {
             const QStringList args = buildAzureTokenArgs(spec);
-            lines << QStringLiteral("[云认证] ") + formatArgListPreview(QStringLiteral("az"), args);
+            lines << quesail::trText(QStringLiteral("[云认证] %1")).arg(formatArgListPreview(QStringLiteral("az"), args));
             if (spec.resourceScope.isEmpty() && spec.endpointHost.isEmpty())
                 incomplete = true;
             break;
         }
         case CloudAuthProvider::GcpAdcOAuth2: {
             const QStringList args = buildGcpAdcTokenArgs(spec);
-            lines << QStringLiteral("[云认证] ") + formatArgListPreview(QStringLiteral("gcloud"), args);
+            lines << quesail::trText(QStringLiteral("[云认证] %1")).arg(formatArgListPreview(QStringLiteral("gcloud"), args));
             break;
         }
         case CloudAuthProvider::KerberosGssapi: {
             if (!spec.kerberosKeytabPath.isEmpty() && !spec.kerberosPrincipal.isEmpty()) {
-                lines << QStringLiteral("[云认证] ") +
-                             formatArgListPreview(QStringLiteral("kinit"), buildKerberosInitArgs(spec));
+                lines << quesail::trText(QStringLiteral("[云认证] %1"))
+                             .arg(formatArgListPreview(QStringLiteral("kinit"), buildKerberosInitArgs(spec)));
             } else {
-                lines << QStringLiteral("[云认证] ") +
-                             formatArgListPreview(QStringLiteral("klist"), buildKerberosListArgs(spec));
+                lines << quesail::trText(QStringLiteral("[云认证] %1"))
+                             .arg(formatArgListPreview(QStringLiteral("klist"), buildKerberosListArgs(spec)));
             }
             if (!spec.kerberosUseTicketCache &&
                 (spec.kerberosKeytabPath.isEmpty() || spec.kerberosPrincipal.isEmpty()))
@@ -578,21 +578,21 @@ void CloudSecretDialog::updateCliPreview() {
         switch (ref.kind) {
         case SecretManagerKind::HashiCorpVault: {
             const QStringList args = buildVaultArgs(ref);
-            lines << QStringLiteral("[外部密钥] ") + formatArgListPreview(QStringLiteral("vault"), args);
+            lines << quesail::trText(QStringLiteral("[外部密钥] %1")).arg(formatArgListPreview(QStringLiteral("vault"), args));
             if (args.isEmpty())
                 incomplete = true;
             break;
         }
         case SecretManagerKind::OnePasswordCli: {
             const QStringList args = buildOnePasswordArgs(ref);
-            lines << QStringLiteral("[外部密钥] ") + formatArgListPreview(QStringLiteral("op"), args);
+            lines << quesail::trText(QStringLiteral("[外部密钥] %1")).arg(formatArgListPreview(QStringLiteral("op"), args));
             if (args.isEmpty())
                 incomplete = true;
             break;
         }
         case SecretManagerKind::BitwardenCli: {
             const QStringList args = buildBitwardenArgs(ref);
-            lines << QStringLiteral("[外部密钥] ") + formatArgListPreview(QStringLiteral("bw"), args);
+            lines << quesail::trText(QStringLiteral("[外部密钥] %1")).arg(formatArgListPreview(QStringLiteral("bw"), args));
             if (args.isEmpty())
                 incomplete = true;
             break;

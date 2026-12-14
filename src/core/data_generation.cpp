@@ -344,15 +344,15 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         QVector<int> members;
         for (const auto& column : constraint.columns) {
             const int field = fieldIndex(table, column, driver);
-            if (field < 0) fail("外键字段元数据不完整：" + column);
+            if (field < 0) fail(quesail::trText(QStringLiteral("外键字段元数据不完整：%1")).arg(column));
             members << field;
         }
         if (std::none_of(members.begin(), members.end(), [&](int index) { return fields[index].rule.kind == "foreign"; }))
             continue;
         if (std::any_of(members.begin(), members.end(), [&](int index) { return fields[index].rule.kind != "foreign"; }))
-            fail("复合外键所有字段都需同时选择引用已有外键：" + constraint.columns.join(", "));
+            fail(quesail::trText(QStringLiteral("复合外键所有字段都需同时选择引用已有外键：%1")).arg(constraint.columns.join(", ")));
         if (std::any_of(members.begin(), members.end(), [&](int index) { return used.contains(index); }))
-            fail("同一字段参与多个自动外键，请为重叠字段指定一致的固定值：" + constraint.columns.join(", "));
+            fail(quesail::trText(QStringLiteral("同一字段参与多个自动外键，请为重叠字段指定一致的固定值：%1")).arg(constraint.columns.join(", ")));
         for (const int field : members) used.insert(field);
         if (constraint.referenceTable.isEmpty()) fail("外键的目标表不可见");
         auto reference = table.node;
@@ -369,7 +369,7 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
             references.clear();
             for (const int key : primaryKeyColumns(parent)) references << parent.columns[key].name;
         }
-        if (references.size() != members.size()) fail("外键的目标列数和本地列数不一致：" + constraint.name);
+        if (references.size() != members.size()) fail(quesail::trText(QStringLiteral("外键的目标列数和本地列数不一致：%1")).arg(constraint.name));
         QStringList columns, predicates;
         for (const auto& ref : references) {
             const auto key = "parent_key." + identifier(ref);
@@ -440,14 +440,14 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         } else pool.rows = std::move(result.rows);
         if (pool.rows.isEmpty()) {
             if (!preview)
-                fail("目标表没有可用引用键，请先填充父表或修改外键规则：" + pool.reference);
+                fail(quesail::trText(QStringLiteral("目标表没有可用引用键，请先填充父表或修改外键规则：%1")).arg(pool.reference));
             for (const int index : members) fields[index].foreignUnavailable = true;
         }
         pools << std::move(pool);
     }
     for (int i = 0; i < fields.size(); ++i)
         if (fields[i].rule.kind == "foreign" && !used.contains(i))
-            fail("字段没有可用的外键元数据：" + fields[i].definition->name);
+            fail(quesail::trText(QStringLiteral("字段没有可用的外键元数据：%1")).arg(fields[i].definition->name));
     return pools;
 }
 
@@ -460,7 +460,7 @@ int textBytes(const QString& value, const Field& field) {
         for (const QChar ch : value) if (ch.isHighSurrogate()) fail("字段字符集不支持四字节 Unicode 字符");
     QTextCodec::ConverterState state(QTextCodec::IgnoreHeader);
     const auto bytes = storageCodec(field)->fromUnicode(value.constData(), value.size(), &state);
-    if (state.invalidChars) fail("字段字符集 " + field.charset + " 无法表示生成内容");
+    if (state.invalidChars) fail(quesail::trText(QStringLiteral("字段字符集 %1 无法表示生成内容")).arg(field.charset));
     return int(bytes.size());
 }
 
@@ -630,11 +630,11 @@ QVector<QVariant> makeRow(QVector<Field>& fields, const QVector<ForeignPool>& po
                 if (!field.seen.contains(key)) {
                     uniqueBytes += key.size() * 2 + 80;
                     if (uniqueBytes > uniqueBytesLimit)
-                        fail("随机唯一值超过内存预算，请改用递增序列或减少本批行数：" + field.definition->name);
+                        fail(quesail::trText(QStringLiteral("随机唯一值超过内存预算，请改用递增序列或减少本批行数：%1")).arg(field.definition->name));
                     field.seen.insert(key);
                     break;
                 }
-                if (attempt >= 63) fail("无法继续生成符合唯一约束的值，请扩大取值范围：" + field.definition->name);
+                if (attempt >= 63) fail(quesail::trText(QStringLiteral("无法继续生成符合唯一约束的值，请扩大取值范围：%1")).arg(field.definition->name));
             }
         }
         validateValue(field, value, driver);
@@ -702,7 +702,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     QSet<QString> known;
     for (const auto& column : table.columns) known.insert(column.name);
     for (auto it = task.generationRules.begin(); it != task.generationRules.end(); ++it)
-        if (!known.contains(it.key())) fail("规则字段已不存在：" + it.key());
+        if (!known.contains(it.key())) fail(quesail::trText(QStringLiteral("规则字段已不存在：%1")).arg(it.key()));
 
     QSet<QString> charsets;
     bool fallback = false;
@@ -724,15 +724,15 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             else fallback = true;
         }
         if (driver==K::Phoenix && !phoenixScalarColumn(column))
-            fail("Phoenix 数据生成仅支持标量字段："+column.name);
+            fail(quesail::trText(QStringLiteral("Phoenix 数据生成仅支持标量字段：%1")).arg(column.name));
         if (driver==K::GBase8a && !gbaseScalarColumn(column))
-            fail("GBase 8a 数据生成仅支持标量字段："+column.name);
+            fail(quesail::trText(QStringLiteral("GBase 8a 数据生成仅支持标量字段：%1")).arg(column.name));
         if (driver==K::Exasol && !exasolScalarColumn(column))
-            fail("Exasol 数据生成仅支持标量字段："+column.name);
+            fail(quesail::trText(QStringLiteral("Exasol 数据生成仅支持标量字段：%1")).arg(column.name));
         if (driver==K::Teradata && !teradataScalarColumn(column))
-            fail("Teradata 数据生成仅支持标量字段："+column.name);
+            fail(quesail::trText(QStringLiteral("Teradata 数据生成仅支持标量字段：%1")).arg(column.name));
         if (driver==K::Vertica && !verticaScalarColumn(column))
-            fail("Vertica 数据生成仅支持标量字段："+column.name);
+            fail(quesail::trText(QStringLiteral("Vertica 数据生成仅支持标量字段：%1")).arg(column.name));
         const auto config = task.generationRules.value(column.name).toObject();
         std::optional<qint64> start;
         try {
@@ -775,14 +775,14 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         field.omitted = !field.rule.generate && field.rule.kind != "foreign";
         if (driver==K::ClickHouse && !field.omitted &&
             (!clickHouseCachedScalar(column.type) || !clickHouseStoredField(column)))
-            fail("当前 ClickHouse 字段需要使用原生 SQL 生成："+column.name);
+            fail(quesail::trText(QStringLiteral("当前 ClickHouse 字段需要使用原生 SQL 生成：%1")).arg(column.name));
         field.unique = containsUniqueKey(keys, {int(fields.size())});
         if (field.omitted && !task.generation.preview && !column.nullable && column.defaultExpression.isEmpty() &&
             !readOnlyColumn(column) && !sqliteRowId(table, column, driver))
-            fail("非空字段没有数据库默认值，请指定生成规则：" + column.name);
+            fail(quesail::trText(QStringLiteral("非空字段没有数据库默认值，请指定生成规则：%1")).arg(column.name));
         const bool routesInsert = driver == K::TdSql && column.name == table.tdSqlShardKey;
         if (routesInsert && field.omitted && !column.autoIncrement && !task.generation.preview)
-            fail("请为非自增的 TDSQL 分表键配置生成规则：" + column.name);
+            fail(quesail::trText(QStringLiteral("请为非自增的 TDSQL 分表键配置生成规则：%1")).arg(column.name));
         // The proxy needs an explicit NULL to route an auto-increment shard key.
         if (!field.omitted || (routesInsert && column.autoIncrement)) {
             insertColumns << (driver==K::Phoenix?phoenixColumnName(column):quoteIdentifier(column.name, driver));
@@ -841,7 +841,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         outcome.report = quesail::trText(QString("估算 %1 行，共约 %2，平均 %3 B/行。数据约 %4，常见索引约 %5。"))
             .arg(rowText(count), sizeText(average * count), QLocale().toString(double(average), 'f', 1),
                  sizeText(dataBytes / samples * count), sizeText(indexBytes / samples * count));
-        if (!encoding.isEmpty()) outcome.report += " 字符集 " + encoding + "。";
+        if (!encoding.isEmpty()) outcome.report += quesail::trText(QStringLiteral(" 字符集 %1。")).arg(encoding);
         if (fallback) outcome.report += " 未知字符集按 UTF-8 估算。";
         outcome.report += "\n按生成样本和常见行、索引开销估算。事务日志、压缩和实际空页另计。";
         if (skippedIndexes)
@@ -850,14 +850,14 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             outcome.report += quesail::trText(QString(" 此规模仅估算，单次最多写入 %1 行。")).arg(rowText(maximumGenerationRows));
         for (const auto& pool : pools) {
             if (pool.rows.isEmpty())
-                outcome.report += "\n" + pool.reference + " 没有可用父键，外键仅按类型估算。写入前需准备父表数据。";
+                outcome.report += quesail::trText(QStringLiteral("\n%1 没有可用父键，外键仅按类型估算。写入前需准备父表数据。")).arg(pool.reference);
             else if (pool.unique && count > pool.rows.size())
                 outcome.report += quesail::trText(QString("\n自动外键 %1 仅采到 %2 个可用候选键，无法满足整批唯一性。"))
                     .arg(pool.name, rowText(pool.rows.size()));
         }
         for (int i = 0; i < fields.size(); ++i)
-            if (fields[i].omitted) outcome.result.columns << fields[i].definition->name + "（数据库默认）";
-            else if (fields[i].foreignUnavailable) outcome.result.columns << fields[i].definition->name + "（无父键）";
+            if (fields[i].omitted) outcome.result.columns << quesail::trText(QStringLiteral("%1（数据库默认）")).arg(fields[i].definition->name);
+            else if (fields[i].foreignUnavailable) outcome.result.columns << quesail::trText(QStringLiteral("%1（无父键）")).arg(fields[i].definition->name);
             else outcome.result.columns << fields[i].definition->name;
         outcome.result.rows = std::move(sampleRows);
         outcome.rows = count;
@@ -870,12 +870,12 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             const auto start = *field.rule.sequenceStart;
             if (start > std::numeric_limits<qint64>::max() - (count - 1) ||
                 start + (count - 1) > field.bounds.max)
-                fail("递增规则超出字段类型或 CHECK 范围：" + field.definition->name);
+                fail(quesail::trText(QStringLiteral("递增规则超出字段类型或 CHECK 范围：%1")).arg(field.definition->name));
         }
         if (count > 1 && field.unique && field.rule.kind == "constant")
-            fail("唯一字段不能为多行使用同一个固定值：" + field.definition->name);
+            fail(quesail::trText(QStringLiteral("唯一字段不能为多行使用同一个固定值：%1")).arg(field.definition->name));
         if (field.unique && field.rule.kind == "enum" && count > field.type.enumValues.size())
-            fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
+            fail(quesail::trText(QStringLiteral("枚举候选值数量不足，无法满足字段唯一约束：%1")).arg(field.definition->name));
     }
 
     if (isSpanner(driver) && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
@@ -889,7 +889,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     if (beginWrite && !warehouse && !trino && driver!=K::BigQuery) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
-        if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
+        if (pool.unique && count > pool.rows.size()) fail(quesail::trText(QStringLiteral("自动外键的可用唯一键数量不足：%1")).arg(pool.name));
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
     }
     if (driver==K::BigQuery) {
@@ -987,7 +987,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("Phoenix 数据生成需要已启用 Omid 且具有完整行键的基表。");
     if (phoenix)
         for (const auto key:primaryKeyColumns(table))
-            if (!insertIndices.contains(key)) fail("请为 Phoenix 行键配置生成值："+table.columns[key].name);
+            if (!insertIndices.contains(key)) fail(quesail::trText(QStringLiteral("请为 Phoenix 行键配置生成值：%1")).arg(table.columns[key].name));
     const QString prefix = (phoenix?"UPSERT INTO ":"INSERT INTO ") + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ||
                                      driver==K::ManticoreSearch || driver==K::QuestDb || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::RisingWave))

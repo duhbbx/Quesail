@@ -1,4 +1,5 @@
 #include "quesail/iris_sources.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
 #include "intersystems_atelier.hpp"
@@ -140,7 +141,7 @@ SourceDefinition readIrisSource(Database& db,const ConnectionProfile& profile,co
 }
 QString irisSourceTemplate(const ConnectionProfile&,const CatalogNode& n) {
     if(n.kind=="trigger")return "CREATE TRIGGER "+qualified(n)+" AFTER INSERT ON "+q(n.schema)+"."+q(n.key.isEmpty()?"table_name":n.key)+
-        "\nFOR EACH ROW LANGUAGE OBJECTSCRIPT\n{\n    // 在这里编写 {字段名} / {字段名*O} 逻辑\n    QUIT\n}";
+        "\nFOR EACH ROW LANGUAGE OBJECTSCRIPT\n{\n    " + quesail::trText(QStringLiteral("// 在这里编写 {字段名} / {字段名*O} 逻辑")) + "\n    QUIT\n}";
     return "CREATE "+n.kind.toUpper()+" "+qualified(n)+"(pvalue INTEGER)"+(n.kind=="function"?"\nRETURNS INTEGER":QString{})+
         "\nLANGUAGE OBJECTSCRIPT\n{\n    "+(n.kind=="function"?"QUIT pvalue":"QUIT")+"\n}";
 }
@@ -254,7 +255,7 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
                     readAtelierClass(atelier.request,scoped.database,savedMember,c);
                     compileAtelierClass(atelier.request,scoped.database,savedMember,c);
                 } catch (const std::exception& e) {
-                    out.warning="源码已提交，未能确认所属类已编译。"+QString::fromUtf8(e.what());
+                    out.warning=quesail::trText(QStringLiteral("源码已提交，未能确认所属类已编译。%1")).arg(QString::fromUtf8(e.what()));
                 }
                 try { out.definition=readIrisSource(*db,scoped,before.node,cancellation()); }
                 catch (const std::exception& e) { out.refreshError=QString::fromUtf8(e.what()); }

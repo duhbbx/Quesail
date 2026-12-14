@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "dremio.hpp"
 #include "quesail/informix.hpp"
 #include "databend_table.hpp"
@@ -596,7 +597,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             const auto status=QMap<QString,QString>{{"G","角色"},{"C","CONNECT"},{"D","DBA"},{"R","RESOURCE"},{"U","默认角色授权"}}.value(type,type);
             const auto defaultRole=row.value(2).toString().trimmed();
             out.principals << ServerPrincipal{name,{},type=="G"?P::Role:P::User,
-                status+(defaultRole.isEmpty()?QString{}:" · 默认角色 "+defaultRole),
+                defaultRole.isEmpty() ? status : quesail::trText(QStringLiteral("%1 · 默认角色 %2")).arg(status, defaultRole),
                 name.compare("public",Qt::CaseInsensitive)==0 || name==p.user};
         }
         break;
@@ -1093,7 +1094,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     if (engine==E::Mongo || engine==E::Redis)
         return readCommandDetails(db,p,principal,cancel);
     if (engine==E::Ignite3) {
-        return {QStringList{"认证提供方 · "+principal.host,"认证方式 · Basic"},{}};
+        return {QStringList{quesail::trText(QStringLiteral("认证提供方 · %1")).arg(principal.host),
+                            quesail::trText(QStringLiteral("认证方式 · Basic"))},{}};
     }
     if (engine==E::Ignite2) return {{principal.status},{}};
     checkName(principal.name,128,engine==E::MySql);
@@ -1104,7 +1106,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             const auto membership=jsonAccountResult(db,{{"operation","accountRoles"},
                 {role ? "role" : "username",principal.name}},cancel);
             for (const auto& row : membership.rows)
-                details.permissions << (role ? "成员 · " : "所属角色 · ")+row.value(role ? 1 : 0).toString();
+                details.permissions << (role
+                    ? quesail::trText(QStringLiteral("成员 · %1")).arg(row.value(1).toString())
+                    : quesail::trText(QStringLiteral("所属角色 · %1")).arg(row.value(0).toString()));
         });
         if (role) readSection(details.notice,cancel,"资源权限",[&] {
             const auto permissions=jsonAccountResult(db,{{"operation","accountPermissions"},{"role",principal.name}},cancel);
@@ -1119,7 +1123,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         const auto records=jsonAccountResult(db,{{"operation",role ? "accountRole" : "accountUser"},
             {"principal",principal.name}},cancel);
         for (const auto& row : records.rows) {
-            if (!role) details.permissions << "所属角色 · " + row.value(0).toString();
+            if (!role) details.permissions << quesail::trText(QStringLiteral("所属角色 · %1")).arg(row.value(0).toString());
             else {
                 const auto end=row.value(2).toString();
                 details.permissions << row.value(0).toString() + " · " + row.value(1).toString() +
@@ -1132,7 +1136,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         ServerAccountDetails details;
         if (principal.kind == P::User) {
             const auto roles = jsonAccountResult(db, {{"operation","accountUser"},{"userName",principal.name}}, cancel);
-            for (const auto& role : firstColumn(roles)) details.permissions << "所属角色 · " + role;
+            for (const auto& role : firstColumn(roles))
+                details.permissions << quesail::trText(QStringLiteral("所属角色 · %1")).arg(role);
         } else {
             const auto database = p.database.isEmpty() ? QString("default") : p.database;
             const auto grants = jsonAccountResult(db, {{"operation","accountRole"},{"roleName",principal.name},{"dbName",database}}, cancel);
@@ -1155,7 +1160,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         const auto operation=principal.kind==P::User ? "accountUser" : "accountRole";
         const auto result=jsonAccountResult(db,{{"operation",operation},{"principal",principal.name}},cancel);
         if (principal.kind==P::User) {
-            for (const auto& role : firstColumn(result)) details.permissions << "所属角色 · " + role;
+            for (const auto& role : firstColumn(result))
+                details.permissions << quesail::trText(QStringLiteral("所属角色 · %1")).arg(role);
         } else {
             const auto raw=result.rows.value(0).value(result.columns.indexOf("permissions")).toString();
             for (const auto& permission : QJsonDocument::fromJson(raw.toUtf8()).array())
@@ -1402,7 +1408,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             const auto groups=read(db,QString(principal.kind==P::Role ? "SHOW GROUPS WITH GROUP " :
                 "SHOW GROUPS WITH USER ")+grantee,cancel);
             for (const auto& row:groups.rows)
-                details.permissions<<row.value(0).toString()+(row.value(1).toBool() ? " · 直接成员" : " · 间接成员");
+                details.permissions << (row.value(1).toBool()
+                    ? quesail::trText(QStringLiteral("%1 · 直接成员")).arg(row.value(0).toString())
+                    : quesail::trText(QStringLiteral("%1 · 间接成员")).arg(row.value(0).toString()));
         });
         const auto catalog=activeDatabase(db,p,cancel);
         if (catalog.isEmpty() || catalog=="hive_metastore") break;
@@ -1435,9 +1443,11 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             const auto target=showField(result,row,"name").toString();
             const auto type=showField(result,row,"granted_on").toString();
             const auto membership=showField(result,row,"role").toString();
-            if (!membership.isEmpty()) details.permissions<<"角色 · "+membership;
-            if (!privilege.isEmpty()) details.permissions<<privilege+" · "+type+" · "+target+
-                (showField(result,row,"grant_option").toBool() ? " · 可转授" : "");
+            if (!membership.isEmpty()) details.permissions << quesail::trText(QStringLiteral("角色 · %1")).arg(membership);
+            if (!privilege.isEmpty())
+                details.permissions << (showField(result,row,"grant_option").toBool()
+                    ? quesail::trText(QStringLiteral("%1 · %2 · %3 · 可转授")).arg(privilege, type, target)
+                    : QStringLiteral("%1 · %2 · %3").arg(privilege, type, target));
         }
         break;
     }
@@ -1522,7 +1532,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         readSection(details.notice, cancel, "角色", [&] {
             const auto result = read(db, "LIST ROLES OF " + key + " NORECURSIVE", cancel);
             for (const auto& role : firstColumn(result))
-                if (role != principal.name) details.permissions << "角色  ·  " + role;
+                if (role != principal.name) details.permissions << quesail::trText(QStringLiteral("角色  ·  %1")).arg(role);
         });
         readSection(details.notice, cancel, "直接授权", [&] {
             const auto grants = read(db, "LIST ALL PERMISSIONS OF " + key + " NORECURSIVE", cancel);
@@ -1543,7 +1553,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             if (!row[2].toString().isEmpty()) target += " (" + row[2].toString() + ")";
             auto label = labels.value(code, code) + " · " + target;
             if (row[3].toInt() > 0) label += " · 可转授权";
-            if (!row[4].toString().isEmpty()) label += " · 授权者 " + row[4].toString();
+            if (!row[4].toString().isEmpty())
+                label += quesail::trText(QStringLiteral(" · 授权者 %1")).arg(row[4].toString());
             details.permissions << label;
         }
         if (principal.kind == P::Role)
@@ -1607,7 +1618,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             for (auto &cell:row) {
                 const auto original=cell.toString();
                 const auto match=redact.match(original);
-                if (match.hasMatch()) cell=original.left(match.capturedStart()).trimmed()+" /* 认证信息已隐藏 */";
+                if (match.hasMatch())
+                    cell = quesail::trText(QStringLiteral("%1 /* 认证信息已隐藏 */"))
+                               .arg(original.left(match.capturedStart()).trimmed());
             }
         }
         appendRows(details,result);
@@ -1915,7 +1928,7 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
             folder.database=schema;
             const auto result=loadImpalaCatalog(db,p,folder,cancel);
             if (!result.error.isEmpty() || result.truncated || result.cancelled)
-                fail("Impala 没有返回完整关系目录。"+result.error);
+                fail(quesail::trText(QStringLiteral("Impala 没有返回完整关系目录。%1")).arg(result.error));
             for (const auto& node:result.nodes)
                 if (!isSystemCatalogNode(p.driver,node)) names<<node.object;
         }
@@ -1931,7 +1944,7 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
             folder.schema=schema;
             const auto result=loadCatalog(db,p,folder,cancel);
             if (!result.error.isEmpty() || result.truncated || result.cancelled)
-                fail("Hive 关系目录未完整读取。"+result.error);
+                fail(quesail::trText(QStringLiteral("Hive 关系目录未完整读取。%1")).arg(result.error));
             for (const auto& node:result.nodes)
                 if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         }

@@ -1,5 +1,6 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/mysql_event_design.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/source_design.hpp"
@@ -40,7 +41,7 @@ QString showCreate(Database& db,const QString& type,const QString& target,const 
     const auto result=read(db,"SHOW CREATE "+type+' '+target,task,2);
     const auto field=heading(result,"Create "+type);
     const auto sql=field<0?QString{}:result.rows.value(0).value(field).toString();
-    if (result.rows.size()!=1 || sql.trimmed().isEmpty()) fail("无法完整读取 GBase 8a 定义："+target);
+    if (result.rows.size()!=1 || sql.trimmed().isEmpty()) fail(quesail::trText(QStringLiteral("无法完整读取 GBase 8a 定义：%1")).arg(target));
     return sql;
 }
 
@@ -102,13 +103,13 @@ void emitViews(QIODevice& output,const QString& database,QMap<QString,QString> v
         const auto select=std::find_if(first,tokens.cend(),[](const auto& token) {
             return token.kind==sql::TokenKind::Word && token.text.compare("AS",Qt::CaseInsensitive)==0;
         });
-        if (select==tokens.cend()) fail("无法确认 GBase 8a 视图定义："+it.key());
+        if (select==tokens.cend()) fail(quesail::trText(QStringLiteral("无法确认 GBase 8a 视图定义：%1")).arg(it.key()));
         LanguageOptions options;
         options.extension=SqlExtension::GBase8a;
         options.shouldStop=[cancel=task.cancel] {return cancel->load();};
         const auto query=design::slice(it.value(),select->end,it.value().toUtf8().size());
         const auto plan=compile(Dialect::MySQL,query.toStdString(),options);
-        if (!plan->syntaxValid || plan->model.roots.empty()) fail("无法核对 GBase 8a 视图依赖："+it.key());
+        if (!plan->syntaxValid || plan->model.roots.empty()) fail(quesail::trText(QStringLiteral("无法核对 GBase 8a 视图依赖：%1")).arg(it.key()));
         auto& required=dependencies[it.key()];
         for (const auto& scope:plan->model)
             for (const auto& relation:scope.tables) {
@@ -149,12 +150,12 @@ void emitRoutines(Database& db,const ConnectionProfile& profile,const CatalogNod
         auto routine=node;
         routine.kind=type.toLower();
         routine.name=routine.object=row.value(name).toString();
-        if (exported.contains(routine.object)) fail("GBase 8a 例程目录包含跨虚拟集群同名对象："+routine.object);
+        if (exported.contains(routine.object)) fail(quesail::trText(QStringLiteral("GBase 8a 例程目录包含跨虚拟集群同名对象：%1")).arg(routine.object));
         exported.insert(routine.object);
         const auto source=readSourceDefinition(db,profile,routine,task.cancel);
-        if (!source.exists || source.sql.trimmed().isEmpty()) fail("无法读取 GBase 8a 例程："+routine.object);
+        if (!source.exists || source.sql.trimmed().isEmpty()) fail(quesail::trText(QStringLiteral("无法读取 GBase 8a 例程：%1")).arg(routine.object));
         if (!QRegularExpression(R"(^[A-Za-z0-9_, ]{0,1024}$)").match(source.sqlMode).hasMatch())
-            fail("GBase 8a 例程的 SQL 模式不可恢复："+routine.object);
+            fail(quesail::trText(QStringLiteral("GBase 8a 例程的 SQL 模式不可恢复：%1")).arg(routine.object));
         writeSql(output,"SET SESSION sql_mode='"+source.sqlMode+"'");
         writeSql(output,source.sql,true);
         writeSql(output,"SET SESSION sql_mode=@quesail_sql_mode");
@@ -208,7 +209,7 @@ void writeGbaseStructure(Database& db,const ConnectionProfile& profile,const Cat
         const auto target=database+'.'+quoted(name);
         if (type=="VIEW") views.insert(name,showCreate(db,"VIEW",target,task));
         else if (type=="BASE TABLE") writeSql(output,showCreate(db,"TABLE",target,task));
-        else fail("GBase 8a 结构导出无法确认对象类型："+name+" ("+type+")。");
+        else fail(quesail::trText(QStringLiteral("GBase 8a 结构导出无法确认对象类型：%1 (%2)。")).arg(name, type));
         if (task.report) task.report({++completed,inventory.rows.size(),TaskUnit::Items,"正在读取 GBase 8a 对象"});
     }
     emitRoutines(db,profile,node,"FUNCTION",output,task);

@@ -1,4 +1,5 @@
 #include "quesail/catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/ssh_tunnel.hpp"
@@ -62,7 +63,7 @@ struct RedisApi {
     template<class F> F symbol(const char* name) {
         if (library.fileName().isEmpty()) fail("请在「工具 → 驱动与运行时」安装 Redis 原生驱动");
         auto address = library.resolve(name);
-        if (!address) fail("无法加载 Redis 原生驱动：" + library.errorString());
+        if (!address) fail(quesail::trText(QStringLiteral("无法加载 Redis 原生驱动：%1")).arg(library.errorString()));
         return reinterpret_cast<F>(address);
     }
 #define REDIS_FUNCTION(name) decltype(&::name) name = symbol<decltype(&::name)>(#name)
@@ -198,7 +199,7 @@ public:
             void *parsed = nullptr;
             if (api_.redisReaderGetReply(reader_.get(), &parsed) != REDIS_OK) {
                 socket_->abort();
-                fail("Redis 响应格式无效：" + QString::fromUtf8(reader_->errstr));
+                fail(quesail::trText(QStringLiteral("Redis 响应格式无效：%1")).arg(QString::fromUtf8(reader_->errstr)));
             }
             if (parsed) {
                 unparsedBytes_ = 0;
@@ -239,7 +240,7 @@ public:
             socket_->setReadBufferSize(128 * 1024);
             socket_->connectToHost(host, port);
             if (socket_->state() != QAbstractSocket::ConnectedState && !socket_->waitForConnected(timeout))
-                fail("Redis TCP 连接失败：" + socket_->errorString());
+                fail(quesail::trText(QStringLiteral("Redis TCP 连接失败：%1")).arg(socket_->errorString()));
             return;
         }
 
@@ -261,7 +262,7 @@ public:
         tls->connectToHostEncrypted(host, port, peer);
         if (!tls->waitForEncrypted(timeout)) {
             const auto errors = tls->sslHandshakeErrors();
-            fail("Redis TLS 连接失败：" + (errors.isEmpty() ? tls->errorString() : errors.first().errorString()));
+            fail(quesail::trText(QStringLiteral("Redis TLS 连接失败：%1")).arg(errors.isEmpty() ? tls->errorString() : errors.first().errorString()));
         }
         socket_ = std::move(tls);
     }
@@ -302,7 +303,7 @@ class RedisDatabase final : public Database {
         if (database_==0) return;
         const auto reply=wire.command({"SELECT",QByteArray::number(database_)});
         if (reply->type!=REDIS_REPLY_STATUS || replyBytes(*reply)!="OK")
-            fail(QString("无法选择逻辑库 db%1：").arg(database_)+QString::fromUtf8(replyBytes(*reply)));
+            fail(quesail::trText(QStringLiteral("无法选择逻辑库 db%1：%2")).arg(database_).arg(QString::fromUtf8(replyBytes(*reply))));
     }
 
     QString identifyServer(RedisWire& wire,bool cluster) const {
@@ -320,13 +321,13 @@ class RedisDatabase final : public Database {
         if (profile_.driver==DatabaseKind::Valkey) {
             if (valkeyVersion.isEmpty()) fail("未识别到 Valkey，请确认服务类型及 INFO SERVER 权限");
             if (mode!=(cluster ? "cluster" : "standalone"))
-                fail("Valkey 服务模式与连接配置不一致："+QString::fromLatin1(mode));
+                fail(quesail::trText(QStringLiteral("Valkey 服务模式与连接配置不一致：%1")).arg(QString::fromLatin1(mode)));
             if (cluster && database_!=0 && !supportsClusterLogicalDatabases(profile_.driver,valkeyVersion))
                 fail("Valkey Cluster 的非零逻辑库需要 Valkey 9.0 或更高版本。");
             return valkeyVersion;
         }
         if (profile_.redis.mode==RedisMode::Standalone && (mode=="cluster" || mode=="sentinel"))
-            fail("当前 Redis 连接类型要求单机实例，发现了 "+QString::fromLatin1(mode)+" 模式");
+            fail(quesail::trText(QStringLiteral("当前 Redis 连接类型要求单机实例，发现了 %1 模式")).arg(QString::fromLatin1(mode)));
         return redisVersion;
     }
 
@@ -386,8 +387,11 @@ class RedisDatabase final : public Database {
             }
             if (!selectedPrimary) {
                 if (responded && !discovered && last.isEmpty()) fail("Sentinel 未找到配置的主节点名称");
-                fail((discovered ? QStringLiteral("Sentinel 主节点不可用") : QStringLiteral("Redis Sentinel 不可用")) +
-                     (last.isEmpty() ? QString{} : " · " + last));
+                if (last.isEmpty())
+                    fail(discovered ? quesail::trText(QStringLiteral("Sentinel 主节点不可用"))
+                                    : quesail::trText(QStringLiteral("Redis Sentinel 不可用")));
+                fail((discovered ? quesail::trText(QStringLiteral("Sentinel 主节点不可用 · %1"))
+                                 : quesail::trText(QStringLiteral("Redis Sentinel 不可用 · %1"))).arg(last));
             }
         }
         const auto detected=identifyServer(*selectedPrimary,false);
@@ -418,7 +422,7 @@ class RedisDatabase final : public Database {
     void refreshSlots(const RedisEndpoint &source) {
         auto reply = node(source).command({"CLUSTER", "SLOTS"});
         if (reply->type != REDIS_REPLY_ARRAY || !reply->elements || reply->elements > 16384)
-            fail("无法获取 Redis Cluster 槽位：" + QString::fromUtf8(replyBytes(*reply)));
+            fail(quesail::trText(QStringLiteral("无法获取 Redis Cluster 槽位：%1")).arg(QString::fromUtf8(replyBytes(*reply))));
         QVector<SlotRange> ranges;
         QVector<RedisEndpoint> masters;
         for (size_t index = 0; index < reply->elements; ++index) {
@@ -471,7 +475,7 @@ class RedisDatabase final : public Database {
                 last = QString::fromUtf8(e.what());
             }
         }
-        fail("Redis Cluster 无可用种子节点 · " + last);
+        fail(quesail::trText(QStringLiteral("Redis Cluster 无可用种子节点 · %1")).arg(last));
     }
 
     static constexpr int databaseListLimit = 1000;
@@ -1231,7 +1235,7 @@ private:
                 "return {value,redis.call('PEXPIRETIME',KEYS[1])}";
             const auto reply = command({"EVAL_RO", readSnapshot, "1", key}, key);
             if (reply->type == REDIS_REPLY_ERROR)
-                fail("读取 Redis 快照失败：" + QString::fromUtf8(replyBytes(*reply)));
+                fail(quesail::trText(QStringLiteral("读取 Redis 快照失败：%1")).arg(QString::fromUtf8(replyBytes(*reply))));
             if (reply->type == REDIS_REPLY_NIL) {
                 if (!addRow(result, limits, {displayKey(key), "键已不存在或已过期", {}})) break;
                 continue;
@@ -1434,7 +1438,7 @@ private:
                 if (cancel->load() || result.truncated) break;
                 auto &wire = profile_.redis.mode == RedisMode::Cluster ? node(endpoint) : *primary_;
                 const auto reply = wire.command({"INFO"});
-                if (reply->type != REDIS_REPLY_STRING) fail("无法读取 Redis INFO：" + QString::fromUtf8(replyBytes(*reply)));
+                if (reply->type != REDIS_REPLY_STRING) fail(quesail::trText(QStringLiteral("无法读取 Redis INFO：%1")).arg(QString::fromUtf8(replyBytes(*reply))));
                 QHash<QByteArray, QByteArray> info;
                 for (const auto &line : replyBytes(*reply).split('\n')) {
                     const int split = line.indexOf(':');
@@ -1475,7 +1479,7 @@ private:
                 if (seen.contains(key)) continue;
                 seen.insert(key);
                 const auto memory = command({"MEMORY", "USAGE", key, "SAMPLES", "5"}, key);
-                if (memory->type == REDIS_REPLY_ERROR) fail("无法采样 Redis 内存：" + QString::fromUtf8(replyBytes(*memory)));
+                if (memory->type == REDIS_REPLY_ERROR) fail(quesail::trText(QStringLiteral("无法采样 Redis 内存：%1")).arg(QString::fromUtf8(replyBytes(*memory))));
                 if (memory->type != REDIS_REPLY_INTEGER) continue;
                 const auto frequency = command({"OBJECT", "FREQ", key}, key);
                 const auto type = checked({"TYPE", key});
@@ -1501,7 +1505,7 @@ private:
         const auto count = qBound(qint64(1), request.number, qint64(500));
         const auto reply = command({"SLOWLOG", "GET", QByteArray::number(count)});
         if (reply->type != REDIS_REPLY_ARRAY) {
-            result.error = "无法读取 Redis 慢日志：" + QString::fromUtf8(replyBytes(*reply));
+            result.error = quesail::trText(QStringLiteral("无法读取 Redis 慢日志：%1")).arg(QString::fromUtf8(replyBytes(*reply)));
             return result;
         }
         for (size_t i = 0; i < reply->elements && !cancel->load(); ++i) {
@@ -1550,7 +1554,7 @@ private:
             }
             const auto reply = command({"PUBLISH", request.field, request.value});
             if (reply->type == REDIS_REPLY_INTEGER) result.affectedRows = qint64(reply->integer);
-            else result.error = "Redis 发布失败：" + QString::fromUtf8(replyBytes(*reply));
+            else result.error = quesail::trText(QStringLiteral("Redis 发布失败：%1")).arg(QString::fromUtf8(replyBytes(*reply)));
             return result;
         }
         result.columns = QStringList{"接收时间", "频道", "模式", "消息"};
@@ -1574,7 +1578,7 @@ private:
             const auto reply = subscription_->readReply(deadline, cancel);
             if (!reply) break;
             if (reply->type == REDIS_REPLY_ERROR) {
-                result.error = "Redis 订阅请求失败：" + QString::fromUtf8(replyBytes(*reply));
+                result.error = quesail::trText(QStringLiteral("Redis 订阅请求失败：%1")).arg(QString::fromUtf8(replyBytes(*reply)));
                 return result;
             }
             if (reply->type != REDIS_REPLY_ARRAY || reply->elements < 3) continue;
@@ -1611,7 +1615,7 @@ private:
         const auto endpoint = profile_.redis.mode == RedisMode::Cluster ? bootstrap_ : primaryEndpoint_;
         RedisWire stream(at(endpoint));
         const auto ready = stream.command({"MONITOR"});
-        if (ready->type != REDIS_REPLY_STATUS) fail("Redis MONITOR 无法开启：" + QString::fromUtf8(replyBytes(*ready)));
+        if (ready->type != REDIS_REPLY_STATUS) fail(quesail::trText(QStringLiteral("Redis MONITOR 无法开启：%1")).arg(QString::fromUtf8(replyBytes(*ready))));
         QDeadlineTimer deadline(qBound(qint64(1), request.number ? request.number : 5, qint64(15)) * 1000);
         limits.maxRows = qMin(500, limits.maxRows);
         while (!cancel->load() && !deadline.hasExpired()) {

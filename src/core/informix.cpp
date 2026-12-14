@@ -1,4 +1,5 @@
 #include "quesail/informix.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
@@ -475,7 +476,7 @@ SourceDesignResult applyGbaseOracleSource(const ConnectionProfile& p, const Sour
         out.partial=attempted;
         if (staged && db) {
             try { definitionCommand(*db,sourceDropSql(p,staging),cancellation()); }
-            catch (...) { out.warning="未能清理物化视图验证副本 "+staging.object;out.partial=true; }
+            catch (...) { out.warning=quesail::trText(QStringLiteral("未能清理物化视图验证副本 %1")).arg(staging.object);out.partial=true; }
         }
         if (mv && before.exists && removedOriginal && !remove && db) {
             try {
@@ -486,11 +487,12 @@ SourceDesignResult applyGbaseOracleSource(const ConnectionProfile& p, const Sour
                     node.key.clear();
                     out.definition=readInformixSource(*db,node,cancellation());
                     out.restored=true;
-                    out.warning+=(out.warning.isEmpty()?QString{}:QString("\n"))+
-                        "已根据原定义重新生成物化视图，请刷新目录确认新对象身份。";
+                    const QString notice = quesail::trText(QStringLiteral("已根据原定义重新生成物化视图，请刷新目录确认新对象身份。"));
+                    out.warning = out.warning.isEmpty() ? notice : out.warning + QLatin1Char('\n') + notice;
                 }
             } catch (...) {
-                out.warning+=(out.warning.isEmpty()?QString{}:QString("\n"))+"未能确认原物化视图已恢复。";
+                const QString notice = quesail::trText(QStringLiteral("未能确认原物化视图已恢复。"));
+                out.warning = out.warning.isEmpty() ? notice : out.warning + QLatin1Char('\n') + notice;
             }
         }
     }

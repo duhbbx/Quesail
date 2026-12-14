@@ -1,5 +1,6 @@
 #include "quesail/warehouse_data_edit.hpp"
 #include "quesail/hive_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/spark_catalog.hpp"
 #include "quesail/impala_catalog.hpp"
 #include <QRegularExpression>
@@ -35,9 +36,11 @@ QString rowIdentity(DatabaseKind driver,const QString& prefix) {
 
 QString warehouseValueSql(const QVariant& value,const TableColumn& column) {
     const auto type=typeName(column);
-    if (type.isEmpty()) fail("此字段类型需要通过原生 SQL 写入："+column.name);
+    if (type.isEmpty()) fail(quesail::trText(QStringLiteral("此字段类型需要通过原生 SQL 写入：%1")).arg(column.name));
     if (nullValue(value)) return "CAST(NULL AS "+type+")";
-    const auto invalid=[&] { fail("字段值不符合 "+type+" 类型："+column.name); };
+    const auto invalid=[&] {
+        fail(quesail::trText(QStringLiteral("字段值不符合 %1 类型：%2")).arg(type, column.name));
+    };
     if (value.userType()==QMetaType::QByteArray) {
         if (type!="BINARY") invalid();
         return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
@@ -138,7 +141,7 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
             impala ? "Impala 编辑需要提供行位置的串行化 Iceberg V2 表。" : "Hive 数据编辑需要未分区的托管 ORC 完整 ACID 表。");
     const auto engine=spark ? QString("Spark") : impala ? QString("Impala") : QString("Hive");
     if (changes.size()>1000 || table.columns.isEmpty() || table.columns.size()>512)
-        fail(engine+" 批量修改超出行数或列数上限。");
+        fail(quesail::trText(QStringLiteral("%1 批量修改超出行数或列数上限。")).arg(engine));
     const auto name=tableQualifiedName(profile,table.node);
     QStringList matchOriginal,updates,insert;
     QSet<int> updated;
@@ -170,7 +173,7 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
             if ((impala && change.version.size()>16405) ||
                 !(spark ? sparkIdentity : impala ? impalaIdentity : hiveIdentity).match(change.version).hasMatch() ||
                 identities.contains(change.version))
-                fail("缺少唯一的 "+engine+" 行标识，请刷新数据。");
+                fail(quesail::trText(QStringLiteral("缺少唯一的 %1 行标识，请刷新数据。")).arg(engine));
             identities.insert(change.version);
         }
         hasDelete|=deleted;
@@ -183,7 +186,7 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
             if (!inserted && !deleted) {
                 const auto buckets=table.node.tableProperties.value("hiveBucketColumns").toStringList();
                 if (buckets.contains(table.columns[index].name,Qt::CaseInsensitive))
-                    fail("Hive 不支持更新分桶字段："+table.columns[index].name);
+                    fail(quesail::trText(QStringLiteral("Hive 不支持更新分桶字段：%1")).arg(table.columns[index].name));
                 updated.insert(index);
             }
         }
@@ -196,12 +199,13 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
             const auto index=QString::number(i);
             const bool changed=!deleted && change.touched.contains(i);
             if (changed && (!column.protectedReason.isEmpty() || !column.generatedExpression.isEmpty()))
-                fail("不能修改系统或生成字段："+column.name);
+                fail(quesail::trText(QStringLiteral("不能修改系统或生成字段：%1")).arg(column.name));
             auto value=changed && change.defaulted.contains(i)
                 ? column.defaultExpression : warehouseValueSql(changed ? change.values[i] : QVariant{},column);
             if (inserted && !changed) {
                 if (!column.defaultExpression.isEmpty()) value=column.defaultExpression;
-                else if (!column.nullable) fail("请填写非空字段："+column.name);
+                else if (!column.nullable)
+                    fail(quesail::trText(QStringLiteral("请填写非空字段：%1")).arg(column.name));
             }
             const auto original=warehouseValueSql(inserted ? QVariant{} : change.original[i],column);
             if (impala && !inserted)
@@ -275,7 +279,7 @@ DataCommitResult commitMerge(const ConnectionProfile& profile,const TableDefinit
                 const auto text=row.value(0).toString();
                 if (text.contains("Error occurred during query planning",Qt::CaseInsensitive) ||
                     text.contains("AnalysisException",Qt::CaseInsensitive))
-                    fail("无法计划此原子写入。"+text.left(1500));
+                    fail(quesail::trText(QStringLiteral("无法计划此原子写入。%1")).arg(text.left(1500)));
             }
         }
         if (cancel->load()) { outcome.cancelled=true; return outcome; }

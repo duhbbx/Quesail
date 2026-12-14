@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
@@ -574,7 +575,7 @@ SourceDesignResult replaceMaterializedView(Database& db,const ConnectionProfile&
             if (old.node.key!=key) throw std::runtime_error("无法核对备份视图的标识。");
             query(db,kwdbSourceDrop(backup),cancellation());
         } catch (const std::exception& error) {
-            result.warning="旧物化视图备份 "+backup.object+" 需要复查。"+QString::fromUtf8(error.what());
+            result.warning=quesail::trText(QStringLiteral("旧物化视图备份 %1 需要复查。%2")).arg(backup.object, QString::fromUtf8(error.what()));
         }
     } catch (const std::exception& error) {
         if (swapping && !committed && (!commitAttempted || (db.healthy() && !cancel->load() &&
@@ -588,7 +589,7 @@ SourceDesignResult replaceMaterializedView(Database& db,const ConnectionProfile&
                 query(db,kwdbSourceDrop(staged),cancellation());
                 created=false;
             } catch (const std::exception& cleanup) {
-                result.warning="请复查临时物化视图 "+staged.object+"。"+QString::fromUtf8(cleanup.what());
+                result.warning=quesail::trText(QStringLiteral("请复查临时物化视图 %1。%2")).arg(staged.object, QString::fromUtf8(cleanup.what()));
             }
         }
         result.partial=created && (!result.rolledBack || !result.warning.isEmpty());
@@ -842,7 +843,7 @@ SourceDesignResult applyKwDbSource(const ConnectionProfile& profile,const Source
                 query(*db,before.sql,cancellation());
                 result.restored=true;
             } catch (const std::exception& restore) {
-                result.warning="Lua 函数修改未确认，恢复原定义也失败。"+QString::fromUtf8(restore.what());
+                result.warning=quesail::trText(QStringLiteral("Lua 函数修改未确认，恢复原定义也失败。%1")).arg(QString::fromUtf8(restore.what()));
             }
         }
         result.error = QString::fromUtf8(error.what());

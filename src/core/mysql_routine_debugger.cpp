@@ -583,7 +583,8 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
     const bool maria = d.profile.driver == DatabaseKind::MariaDB;
     const QString product = maria ? "MariaDB" : "MySQL";
     capabilities.summary =
-        product + " 测试副本调试 · " + d.profile.name + " / " + d.profile.database;
+        quesail::trText(QStringLiteral("%1 测试副本调试 · %2 / %3"))
+            .arg(product, d.profile.name, d.profile.database);
     const QSet<QString> systemDatabases = {"mysql", "sys", "information_schema",
                                            "performance_schema"};
     const bool eligible =
@@ -593,8 +594,8 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
         !d.profile.http.enabled;
     capabilities.checks.push_back(
         {"测试库连接",
-         eligible ? "例程将复制到所选测试库。"
-                  : "请选择可写的 " + product + " 测试库直连或 SSH 连接。",
+         eligible ? quesail::trText(QStringLiteral("例程将复制到所选测试库。"))
+                  : quesail::trText(QStringLiteral("请选择可写的 %1 测试库直连或 SSH 连接。")).arg(product),
          {},
          eligible});
     if (!eligible)
@@ -620,7 +621,7 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
         d.serverUuid = facts.value(1).toString();
         d.ready = capabilities.ready = true;
         capabilities.checks.push_back(
-            {"服务器版本和会话", version + " · 已连接指定测试库。", {}, true});
+            {"服务器版本和会话", quesail::trText(QStringLiteral("%1 · 已连接指定测试库。")).arg(version), {}, true});
         capabilities.checks.push_back(
             {"临时对象权限",
              "启动时需在测试库创建和删除调试表及过程。",
@@ -735,9 +736,10 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 if (function) {
                     const auto result = run(*db,"SELECT @nd_dbg_return",targetCancel,{1,8192,4096});
                     const auto value = result.rows.value(0).value(0);
-                    output = "函数返回值 " + (value.isNull() ? QString("NULL") :
+                    output = quesail::trText(QStringLiteral("函数返回值 %1")).arg(
+                        value.isNull() ? QStringLiteral("NULL") :
                         value.userType() == QMetaType::QByteArray ?
-                            "0x" + QString::fromLatin1(value.toByteArray().toHex()) : value.toString());
+                            QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex()) : value.toString());
                     if (result.cellTruncated) output += "（已截断）";
                 }
                 run(*db, "ROLLBACK", targetCancel);

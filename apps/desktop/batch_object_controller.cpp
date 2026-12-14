@@ -168,7 +168,7 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
             return result;
         },&rejection);
     if (job.isEmpty()) { showError("无法启动批量 SQL 任务",rejection); return; }
-    status_->setText("已提交"+title+"任务");
+    status_->setText(quesail::trText(QStringLiteral("已提交%1任务")).arg(title));
     if (!saveFile) {
         auto* scope=new QObject(this);
         connect(tasks_,&quesail::BackgroundTasks::finished,scope,
@@ -230,7 +230,7 @@ void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogN
             return result;
         }, &rejection);
     if (job.isEmpty()) { showError("无法启动批量 SQL 任务", rejection); return; }
-    status_->setText("已提交" + title + "任务");
+    status_->setText(quesail::trText(QStringLiteral("已提交%1任务")).arg(title));
     if (!saveFile) {
         auto* scope = new QObject(this);
         connect(tasks_, &quesail::BackgroundTasks::finished, scope,
@@ -323,8 +323,10 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail:
                 const auto summary=quesail::trText(QString("已删除 %1 / %2 个对象")).arg(result.removed.size()).arg(total);
                 status_->setText(summary);
                 if (!result.error.isEmpty())
-                    showError("批量删除失败",summary+(result.rolledBack?" · 已回滚":"")+"\n"+result.error);
-                else if (result.cancelled) status_->setText(summary+" · 已停止，正在刷新确认");
+                    showError("批量删除失败",
+                              result.rolledBack ? quesail::trText(QStringLiteral("%1 · 已回滚\n%2")).arg(summary, result.error)
+                                                : (summary + "\n" + result.error));
+                else if (result.cancelled) status_->setText(quesail::trText(QStringLiteral("%1 · 已停止，正在刷新确认")).arg(summary));
                 emit queryFinished();
             });
         refreshWorkspaceActivity();

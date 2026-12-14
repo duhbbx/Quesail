@@ -1,5 +1,6 @@
 #include "sequence_dialog.hpp"
 #include "database_action_form.hpp"
+#include "quesail/i18n.hpp"
 #include <QFormLayout>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -288,12 +289,12 @@ void SequencePane::updateTitle() {
 QString SequencePane::tabTitle() const {
     QString base;
     if (baseline_.exists) {
-        base = "序列 · " + baseline_.node.object;
+        base = quesail::trText(QStringLiteral("序列 · %1")).arg(baseline_.node.object);
     } else {
         const auto trimmed = name_->text().trimmed();
         base = trimmed.isEmpty() || trimmed == "new_sequence"
-                   ? QString("新建序列")
-                   : QString("新建序列 · ") + trimmed;
+                   ? quesail::trText(QStringLiteral("新建序列"))
+                   : quesail::trText(QStringLiteral("新建序列 · %1")).arg(trimmed);
     }
     return hasDraftChanges() ? base + " *" : base;
 }
@@ -382,8 +383,8 @@ void SequencePane::showResult(const quesail::SourceDesignResult &result) {
     updatePreview();
     message_->setText(
         !result.refreshError.isEmpty()
-            ? "SQL 已执行，但读取新定义失败：" + result.refreshError
-        : result.cancelled ? "操作已停止，请重新读取服务器定义核对结果。"
+            ? quesail::trText(QStringLiteral("SQL 已执行，但读取新定义失败：%1")).arg(result.refreshError)
+        : result.cancelled ? quesail::trText(QStringLiteral("操作已停止，请重新读取服务器定义核对结果。"))
                            : result.error);
     if (result.applied || result.partial)
         emit applied(baseline_.node);

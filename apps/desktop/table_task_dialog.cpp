@@ -382,7 +382,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         note = "导出表、索引、约束、触发器及可选数据。请在目标数据库提前准备此表引用的对象。";
     if(task.action==A::Optimize && p.driver==quesail::DatabaseKind::Exasol)note="重组所选本地表的存储、分布和分区。";
     if(task.action==A::Optimize && p.driver==quesail::DatabaseKind::SQLite)note="SQLite 的 VACUUM 会整理整个数据库文件；请确认有足够磁盘空间。";
-    if(task.action==A::Repair)note="数据库引擎可能仅对特定存储引擎支持修复；执行前请备份。维修选项："+task.option;
+    if(task.action==A::Repair)note=quesail::trText(QStringLiteral("数据库引擎可能仅对特定存储引擎支持修复；执行前请备份。维修选项：%1")).arg(task.option);
     if (collectTeradataStats) note="可重新收集表的已有统计，或选择一个字段首次收集统计。";
     if(task.action==A::GrantPrivileges)note="显示账号可见的显式表权限；角色或数据库级继承权限可能不在列表中。仅对已存在的用户 / 角色授予或撤销所选权限。";
     if (task.action == A::GenerateData)
@@ -582,7 +582,7 @@ void TableTaskDialog::saveGenerationConfiguration() {
                                   QMessageBox::Cancel) != QMessageBox::Yes) return;
         quesail::saveGenerationConfiguration(store, name, config, true);
     }
-    message_->setText("已保存生成配置 · " + name);
+    message_->setText(quesail::trText(QStringLiteral("已保存生成配置 · %1")).arg(name));
 }
 void TableTaskDialog::selectGenerationConfiguration() {
     const quesail::LocalStore store(configurationStorePath_);
@@ -602,7 +602,7 @@ void TableTaskDialog::exportGenerationConfiguration() {
     const auto config = generationConfiguration();
     const auto context = quesail::ui::exportContext(profile_, original_.node.database, original_.node.schema);
     const auto path = quesail::ui::chooseExportFile(this, "导出数据生成配置", context,
-                                                  "数据生成配置-" + table_->currentText(),
+                                                  quesail::trText(QStringLiteral("数据生成配置-%1")).arg(table_->currentText()),
                                                   "数据生成配置 (*.json)");
     if (path.isEmpty()) return;
     quesail::exportGenerationConfiguration(path, config);

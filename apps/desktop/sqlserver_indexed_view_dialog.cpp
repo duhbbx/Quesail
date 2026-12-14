@@ -1,5 +1,6 @@
 #include "sqlserver_indexed_view_dialog.hpp"
 #include "database_action_form.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 
 #include <QJsonArray>
@@ -376,10 +377,11 @@ bool SqlServerIndexedViewPane::hasDraftChanges() const {
 QString SqlServerIndexedViewPane::tabTitle() const {
     QString base;
     if (existing_) {
-        base = "唯一聚集索引 · " + scope_.object;
+        base = quesail::trText(QStringLiteral("唯一聚集索引 · %1")).arg(scope_.object);
     } else {
         const auto viewName = name_ ? name_->text().trimmed() : QString{};
-        base = viewName.isEmpty() ? QString("新建索引视图") : QString("新建索引视图 · ") + viewName;
+        base = viewName.isEmpty() ? quesail::trText(QStringLiteral("新建索引视图"))
+                                  : quesail::trText(QStringLiteral("新建索引视图 · %1")).arg(viewName);
     }
     return hasDraftChanges() ? base + " *" : base;
 }

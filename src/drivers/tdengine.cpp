@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/tdengine.hpp"
 #include <QFileInfo>
 #include "collector.hpp"
@@ -20,7 +21,7 @@ protected:
     template<class Function>
     Function symbol(const char *name) {
         const auto fn=library_.resolve(name);
-        if (!fn) fail(QString("TDengine 客户端缺少 %1").arg(QString::fromLatin1(name)));
+        if (!fn) fail(quesail::trText(QString("TDengine 客户端缺少 %1")).arg(QString::fromLatin1(name)));
         return reinterpret_cast<Function>(fn);
     }
     explicit TdLibrary(const QString& path) : library_(path) {}
@@ -134,7 +135,7 @@ public:
         auto dsn=address(profile);
         db_.reset(api_.connect(dsn.constData()));
         dsn.fill('\0');
-        if (!db_) fail(QString("TDengine WebSocket 连接失败（代码 %1）").arg(api_.code(nullptr)));
+        if (!db_) fail(quesail::trText(QString("TDengine WebSocket 连接失败（代码 %1）")).arg(api_.code(nullptr)));
         version_=QString::fromUtf8(api_.version(db_.get()));
     }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
@@ -264,7 +265,7 @@ public:
                                     db.isEmpty()?nullptr:db.constData(),
                                     uint16_t(profile.transportPort?profile.transportPort:profile.port)));
         password.fill('\0');
-        if (!connection_) fail(QString("TDengine 原生连接失败（代码 %1）").arg(api_.code(nullptr)));
+        if (!connection_) fail(quesail::trText(QString("TDengine 原生连接失败（代码 %1）")).arg(api_.code(nullptr)));
         version_=QString::fromUtf8(api_.version(connection_.get()));
     }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }

@@ -406,7 +406,8 @@ body {
                 .arg(dashboard.cards.size());
 
     if (dashboard.cards.isEmpty()) {
-        html += QStringLiteral("<section class=\"card span-2\"><div class=\"empty\">当前看板暂无图表卡片</div></section>\n");
+        html += QStringLiteral("<section class=\"card span-2\"><div class=\"empty\">%1</div></section>\n")
+                    .arg(quesail::trText(QStringLiteral("当前看板暂无图表卡片")).toHtmlEscaped());
     } else {
         for (const auto &card : dashboard.cards) {
             const int span = std::clamp(card.colSpan, 1, 2);
@@ -425,7 +426,8 @@ body {
                 html += inlineSvg;
                 html += QLatin1Char('\n');
             } else {
-                html += QStringLiteral("    <div class=\"empty\">暂无图表数据</div>\n");
+                html += QStringLiteral("    <div class=\"empty\">%1</div>\n")
+                            .arg(quesail::trText(QStringLiteral("暂无图表数据")).toHtmlEscaped());
             }
             html += QStringLiteral("  </div>\n</section>\n");
         }

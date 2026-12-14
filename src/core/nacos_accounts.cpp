@@ -120,7 +120,7 @@ NacosRequest nacosAccountRequest(const ConnectionProfile& profile,const QJsonObj
         parameters << qMakePair(QByteArray("action"),action);
     } else fail("Nacos 账号操作无效。");
     for (auto it=command.constBegin();it!=command.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("不支持 Nacos 账号参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("不支持 Nacos 账号参数 %1。")).arg(it.key()));
     const auto form=encode(parameters);
     if (request.method=="POST" || request.method=="PUT") request.body=form;
     else request.path+='?'+form;

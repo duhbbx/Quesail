@@ -1,4 +1,5 @@
 #include "quesail/etcd_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/json_integer.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
@@ -14,11 +15,11 @@ QString wireBytes(const QByteArray& bytes) {
 
 QByteArray readBytes(const QJsonObject& command, const QString& field, const QString& encodedField) {
     const auto plain=command.contains(field);
-    if (plain==command.contains(encodedField)) fail("请指定 " + field + " 或 " + encodedField + "。");
+    if (plain==command.contains(encodedField)) fail(quesail::trText(QStringLiteral("请指定 %1 或 %2。")).arg(field, encodedField));
     if (plain) return command.value(field).toString().toUtf8();
     const auto decoded=QByteArray::fromBase64Encoding(command.value(encodedField).toString().toLatin1(),
                                                     QByteArray::AbortOnBase64DecodingErrors);
-    if (!decoded) fail(encodedField + " 不是有效的 Base64。");
+    if (!decoded) fail(quesail::trText(QStringLiteral("%1 不是有效的 Base64。")).arg(encodedField));
     return decoded.decoded;
 }
 
@@ -27,7 +28,7 @@ QString decimal(const QJsonValue& value, const QString& field, qint64 minimum) {
     bool valid=false;
     const auto number=text.toLongLong(&valid);
     if (!valid || number<minimum || QString::number(number)!=text)
-        fail(field + " 必须为有效的十进制整数字符串。");
+        fail(quesail::trText(QStringLiteral("%1 必须为有效的十进制整数字符串。")).arg(field));
     return text;
 }
 }
@@ -79,7 +80,7 @@ EtcdMutation etcdV3Mutation(const ConnectionProfile& profile, const QJsonObject&
     else allowed << "value" << "value_b64" << "lease";
     for (auto field=command.constBegin(); field!=command.constEnd(); ++field)
         if (!allowed.contains(field.key()) || !field.value().isString())
-            fail("此 etcd 命令不支持参数 " + field.key() + "。");
+            fail(quesail::trText(QStringLiteral("此 etcd 命令不支持参数 %1。")).arg(field.key()));
     const auto key=readBytes(command,"key","key_b64");
     if (key.isEmpty() || key.size()>4096) fail("键名必须包含 1–4096 字节。");
     const auto encoded=wireBytes(key);
@@ -166,7 +167,7 @@ EtcdV2KeyRequest etcdV2Mutation(const ConnectionProfile& profile, const QJsonObj
         if (!directory) allowed << "value";
     }
     for (auto it=command.constBegin(); it!=command.constEnd(); ++it)
-        if (!allowed.contains(it.key()) || !it.value().isString()) fail("此 etcd v2 操作不支持参数 " + it.key() + "。");
+        if (!allowed.contains(it.key()) || !it.value().isString()) fail(quesail::trText(QStringLiteral("此 etcd v2 操作不支持参数 %1。")).arg(it.key()));
     if (directory && remove) {
         request.path+="?dir=true";
         return request;
@@ -287,7 +288,7 @@ EtcdAccountRequest etcdV3AccountRequest(const ConnectionProfile& profile, const 
         }
     }
     for (auto field=command.constBegin(); field!=command.constEnd(); ++field)
-        if (!allowed.contains(field.key())) fail("etcd 账号操作不支持参数 " + field.key() + "。");
+        if (!allowed.contains(field.key())) fail(quesail::trText(QStringLiteral("etcd 账号操作不支持参数 %1。")).arg(field.key()));
     return result;
 }
 
@@ -382,7 +383,7 @@ EtcdAccountRequest etcdV2AccountRequest(const ConnectionProfile& profile,const Q
         request.body[grantKeys ? "grant" : "revoke"]=QJsonObject{{"kv",access}};
     }
     for (auto it=command.constBegin(); it!=command.constEnd(); ++it)
-        if (!allowed.contains(it.key())) fail("etcd v2 账号操作不支持参数 " + it.key() + "。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("etcd v2 账号操作不支持参数 %1。")).arg(it.key()));
     return request;
 }
 

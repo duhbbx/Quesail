@@ -450,7 +450,7 @@ class DriverManagerPane final : public WorkspacePane {
         if (!downloadFile_->open(QIODevice::WriteOnly)) { reset("无法写入组件文件"); return; }
         hash_.reset();
         downloaded_ = 0;
-        status_->setText("正在下载 " + download_.asset);
+        status_->setText(quesail::trText(QStringLiteral("正在下载 %1")).arg(download_.asset));
         auto* reply = request(download_.url);
         const auto consume = [this, reply] {
             const auto bytes = reply->readAll();
@@ -645,7 +645,7 @@ class DriverManagerPane final : public WorkspacePane {
                   .arg(launch.maximumHeapMiB)
                   .arg(launch.initialHeapMiB ? QString(" %1 MiB").arg(launch.initialHeapMiB) : QString("自动"))
                   .arg(launch.vmOptions.size()).arg(launch.environment.size() + launch.removedEnvironment.size())
-            : "启动配置需要修正：" + launchError);
+            : quesail::trText(QStringLiteral("启动配置需要修正：%1")).arg(launchError));
         javaInstall_->setVisible(jdbc && managed && executable.isEmpty() && downloadable);
         javaInstall_->setEnabled(!installing_);
     }

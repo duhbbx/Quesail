@@ -1118,21 +1118,30 @@ QByteArray estimatedPlanHtml(const EstimatedPlan &plan, int maxBytes) {
   const QByteArray svgBytes = estimatedPlanSvg(plan, qMax(64 * 1024, maxBytes / 2));
   QString html;
   html.reserve(svgBytes.size() + 4096);
-  html += quesail::trText(QStringLiteral(
-      "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\"/>\n"
-      "<title>执行计划报告</title>\n<style>"
+  html += QStringLiteral(
+      "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"UTF-8\"/>\n"
+      "<title>%1</title>\n<style>"
       "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;color:#172b3e;background:#f8fafc;}"
       "h1{font-size:18px;margin:0 0 8px 0;}.meta{color:#4b6278;font-size:13px;margin-bottom:16px;}"
       ".diagram{overflow:auto;border:1px solid #d5e1ed;border-radius:8px;background:#fff;padding:12px;margin-bottom:20px;}"
       "table{border-collapse:collapse;width:100%;background:#fff;font-size:13px;}"
       "th,td{border:1px solid #dce6f0;padding:6px 10px;text-align:left;}th{background:#eef4fa;}"
-      "</style>\n</head>\n<body>\n<h1>数据库估计执行计划</h1>\n<div class=\"meta\">%1 · %2 个算子 · %3</div>\n"
+      "</style>\n</head>\n<body>\n<h1>%2</h1>\n<div class=\"meta\">%3</div>\n"
       "<div class=\"diagram\">%4</div>\n"
-      "<table><thead><tr><th>#</th><th>算子</th><th>对象 / 索引</th><th>估计行数</th><th>总成本</th><th>估计时间(μs)</th></tr></thead><tbody>\n"))
-      .arg(databaseKindName(plan.driver).toHtmlEscaped())
-      .arg(plan.nodes.size())
-      .arg((plan.format.isEmpty() ? QStringLiteral("plan") : plan.format).toHtmlEscaped())
-      .arg(QString::fromUtf8(svgBytes));
+      "<table><thead><tr><th>#</th><th>%5</th><th>%6</th><th>%7</th><th>%8</th><th>%9</th></tr></thead><tbody>\n")
+      .arg(quesail::trText(QStringLiteral("执行计划报告")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("数据库估计执行计划")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("%1 · %2 个算子 · %3"))
+               .arg(databaseKindName(plan.driver))
+               .arg(plan.nodes.size())
+               .arg(plan.format.isEmpty() ? QStringLiteral("plan") : plan.format)
+               .toHtmlEscaped(),
+           QString::fromUtf8(svgBytes),
+           quesail::trText(QStringLiteral("算子")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("对象 / 索引")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("估计行数")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("总成本")).toHtmlEscaped(),
+           quesail::trText(QStringLiteral("估计时间(μs)")).toHtmlEscaped());
 
   for (int i = 0; i < plan.nodes.size() && i < 1000; ++i) {
     const auto &n = plan.nodes[i];

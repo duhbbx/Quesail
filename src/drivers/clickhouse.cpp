@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 #include <clickhouse/client.h>
 #include <QDateTime>
@@ -41,7 +42,7 @@ QVariant cellValue(const clickhouse::ColumnRef& column, size_t row, native::Coll
         }
     } catch (const clickhouse::UnimplementedError&) {
     }
-    return QString("该类型暂无文本预览 · %1").arg(QString::fromStdString(column->Type()->GetName()));
+    return quesail::trText(QString("该类型暂无文本预览 · %1")).arg(QString::fromStdString(column->Type()->GetName()));
 }
 
 clickhouse::ClientOptions options(const ConnectionProfile& p) {

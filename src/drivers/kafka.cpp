@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/kafka_commands.hpp"
 #include "collector.hpp"
 #include <librdkafka/rdkafka.h>
@@ -20,7 +21,7 @@ void check(rd_kafka_resp_err_t code) { if (code != RD_KAFKA_RESP_ERR_NO_ERROR) f
 void option(rd_kafka_conf_t *conf, const char *name, const QByteArray &value) {
     char reason[256];
     if (rd_kafka_conf_set(conf,name,value.constData(),reason,sizeof(reason)) != RD_KAFKA_CONF_OK)
-        fail(QString("Kafka 配置无效：%1").arg(QString::fromLatin1(name)));
+        fail(quesail::trText(QString("Kafka 配置无效：%1")).arg(QString::fromLatin1(name)));
 }
 
 enum class ClientMode { Admin, Consume, Produce };
@@ -70,7 +71,7 @@ Kafka openKafka(const ConnectionProfile &profile, ClientMode mode, int timeoutMs
     }
     char reason[256];
     auto *handle = rd_kafka_new(preview ? RD_KAFKA_CONSUMER : RD_KAFKA_PRODUCER,conf.get(),reason,sizeof(reason));
-    if (!handle) fail(QString("无法初始化 Kafka 客户端：%1").arg(QString::fromUtf8(reason)));
+    if (!handle) fail(quesail::trText(QString("无法初始化 Kafka 客户端：%1")).arg(QString::fromUtf8(reason)));
     conf.release();
     if (preview) rd_kafka_poll_set_consumer(handle);
     return Kafka(handle, &rd_kafka_destroy);
@@ -328,8 +329,9 @@ class KafkaDatabase final : public Database {
             if (!message) return false;
             if (message->err) {
                 c.result.executionUnknown=rd_kafka_message_status(message)!=RD_KAFKA_MSG_STATUS_NOT_PERSISTED;
-                c.result.error=c.result.executionUnknown ? "Kafka 投递结果未知，请核对后再尝试。 "+error(message->err)
-                                                         : error(message->err);
+                c.result.error=c.result.executionUnknown
+                    ? quesail::trText(QStringLiteral("Kafka 投递结果未知，请核对后再尝试。 %1")).arg(error(message->err))
+                    : error(message->err);
             } else {
                 c.result.affectedRows=1;
                 c.result.columns=QStringList{"Topic","Partition","Offset"};
@@ -356,7 +358,7 @@ class KafkaDatabase final : public Database {
                                   command.replicationFactor, errstr, sizeof(errstr)),
             &rd_kafka_NewTopic_destroy);
         if (!newTopic)
-            fail(QStringLiteral("无法构建新建 Topic 请求：%1").arg(QString::fromUtf8(errstr)));
+            fail(quesail::trText(QStringLiteral("无法构建新建 Topic 请求：%1")).arg(QString::fromUtf8(errstr)));
         for (auto it = command.configs.constBegin(); it != command.configs.constEnd(); ++it) {
             check(rd_kafka_NewTopic_set_config(newTopic.get(),
                                                it.key().toUtf8().constData(),

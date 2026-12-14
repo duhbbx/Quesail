@@ -394,7 +394,7 @@ void SqlReadOnlyView::formatSql() {
       return;
     }
     if (!result.ok()) {
-      emit formatStatusChanged("格式化失败：" + resultError(result));
+      emit formatStatusChanged(quesail::trText(QStringLiteral("格式化失败：%1")).arg(resultError(result)));
       return;
     }
     const auto output = QString::fromStdString(result.sql);
@@ -471,7 +471,7 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
           return;
         }
         if (!result.ok()) {
-          finished("格式化未修改原文：" + resultError(result));
+          finished(quesail::trText(QStringLiteral("格式化未修改原文：%1")).arg(resultError(result)));
           return;
         }
         const auto output = QString::fromStdString(result.sql);
@@ -751,7 +751,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     family->addItem(name, name);
   auto selectedFamily = family->findData(settings.editorFontFamily);
   if (selectedFamily < 0) {
-    family->addItem(settings.editorFontFamily + "（当前系统未安装）", settings.editorFontFamily);
+    family->addItem(quesail::trText(QStringLiteral("%1（当前系统未安装）")).arg(settings.editorFontFamily), settings.editorFontFamily);
     selectedFamily = family->count() - 1;
   }
   family->setCurrentIndex(selectedFamily);
@@ -850,7 +850,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *rowLimit = new quesail::ui::Select;
   rowLimit->setObjectName("settingsQueryRowLimit");
   for (int n : {1000, 5000, 10000})
-    rowLimit->addItem(QString::number(n) + " 行", n);
+    rowLimit->addItem(quesail::trText(QStringLiteral("%1 行")).arg(n), n);
   rowLimit->setCurrentIndex(rowLimit->findData(settings.queryRowLimit));
   query->addRow("新查询默认缓存行数", rowLimit);
   auto *resultLayout = new quesail::ui::Select;

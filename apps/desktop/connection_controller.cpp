@@ -74,7 +74,7 @@ void ConnectionController::duplicate(const QString &id) {
 }
 
 void ConnectionController::prepareDuplicate(quesail::ConnectionProfile &profile) const {
-    const auto base = profile.name + " 副本";
+    const auto base = quesail::trText(QStringLiteral("%1 副本")).arg(profile.name);
     auto name = base;
     int suffix = 2;
     while (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &other) {
@@ -425,7 +425,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         !p.password.isEmpty())
         return true;
     bool ok = false;
-    auto password = QInputDialog::getText(owner_, "连接密码", p.name + " 的密码",
+    auto password = QInputDialog::getText(owner_, "连接密码", quesail::trText(QStringLiteral("%1 的密码")).arg(p.name),
                                           QLineEdit::Password, {}, &ok);
     if (ok)
         p.password = password;

@@ -567,7 +567,7 @@ QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& no
             require(!cancel->load() && !result.cancelled,"导出已停止。");
             require(result.error.isEmpty(),result.error);
             require(result.rows.size()==1 && !result.truncated && !result.cellTruncated,
-                "对象定义未完整返回："+object.name);
+                quesail::trText(QStringLiteral("对象定义未完整返回：%1")).arg(object.name));
             return result.rows.front().value(0).toString();
         };
         write(readDefinition(node));
@@ -584,7 +584,7 @@ QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& no
             folder.kind=group;
             const auto catalog=loadCatalog(*db,target,folder,cancel);
             require(!catalog.cancelled && !catalog.truncated && catalog.error.isEmpty(),
-                "对象目录未完整返回："+folder.kind+" "+catalog.error);
+                quesail::trText(QStringLiteral("对象目录未完整返回：%1 %2")).arg(folder.kind, catalog.error));
             for (const auto& object : catalog.nodes) {
                 const auto sql=object.kind=="function" ? readSourceDefinition(*db,target,object,cancel).sql :
                     readDefinition(object);
@@ -785,7 +785,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     if (cancel->load() || !request.scope) return {};
     if (request.mode == DatabaseSearchMode::Regex) {
         const auto error = databaseSearchRegexError(request.text);
-        require(error.isEmpty(), "正则表达式无效：" + error);
+        require(error.isEmpty(), quesail::trText(QStringLiteral("正则表达式无效：%1")).arg(error));
     }
     if (isEtcd(profile.driver) || profile.driver==DatabaseKind::ZooKeeper || profile.driver==DatabaseKind::Consul || profile.driver==DatabaseKind::Nacos) {
         DatabaseSearchResult unavailable;
@@ -1001,7 +1001,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         addScope(node.database, (streaming || interSystems) ? schemaFilter : QString{});
                 }
             }
-        } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
+        } catch (const std::exception& e) { warn(quesail::trText(QStringLiteral("无法读取连接目录：%1")).arg(QString::fromUtf8(e.what()))); }
     }
     if (candidates.isEmpty() && canRefresh && !cancel->load() && !cql && !bigquery) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
     discovery.reset();
@@ -1087,7 +1087,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (!snapshot || read->refreshedMs > snapshot->refreshedMs) snapshot = std::move(read);
                 }
             }
-        } catch (const std::exception&) { warn(name + " · 无法读取缓存"); }
+        } catch (const std::exception&) { warn(quesail::trText(QStringLiteral("%1 · 无法读取缓存")).arg(name)); }
         if (snapshot) ++out.cachedScopes;
         else if (canRefresh) {
             try {
@@ -1127,20 +1127,20 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
                 if (cache) try { cache->replace(*snapshot, generation); }
-                    catch (const std::exception&) { warn(name + " · 缓存未保存"); }
+                    catch (const std::exception&) { warn(quesail::trText(QStringLiteral("%1 · 缓存未保存")).arg(name)); }
             } catch (const std::exception& e) { warn(name + " · " + QString::fromUtf8(e.what())); }
         }
         const bool namesOnly = !snapshot && bool(namesOnlySnapshot);
         if (namesOnly) {
             snapshot = std::move(namesOnlySnapshot);
             ++out.cachedScopes;
-            warn(name + " · 本地缓存需要更新注释，当前按名称查找");
+            warn(quesail::trText(QStringLiteral("%1 · 本地缓存需要更新注释，当前按名称查找")).arg(name));
         }
         if (!snapshot) continue;
         if (!snapshot->tablesComplete || !snapshot->routinesComplete || (((!flatServer && !tdengine) || manticoreFields || questFields || tdengineFields) && !snapshot->columnsComplete) ||
             (codeSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (namesSearch && !snapshot->objectWarning.isEmpty()))
-            warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
+            warn(quesail::trText(QStringLiteral("%1 · 部分元数据超过读取限制或服务器未返回定义")).arg(name));
         std::unique_ptr<Database> dataDb;
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
@@ -1341,7 +1341,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                             {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)
-                            warn(name + " / " + object.name + " · 数据搜索达到读取上限，请缩小范围");
+                            warn(quesail::trText(QStringLiteral("%1 / %2 · 数据搜索达到读取上限，请缩小范围")).arg(name, object.name));
                         qint64 records = 0;
                         for (const auto& row : rows.rows) {
                             if (cancel->load()) break;
@@ -1436,11 +1436,11 @@ QString databaseDictionaryHtml(const DatabaseDictionary& dictionary, const Cance
     const auto formattedComment = [](QString text) {
         return text.replace("\r\n", "\n").replace('\r', '\n').toHtmlEscaped().replace("\n", "<br>");
     };
-    QString html = "<!doctype html><html lang='zh'><head><meta charset='utf-8'>"
-        "<title>数据库字典</title><style>body{font:15px system-ui;margin:2rem;color:#253548}"
+    QString html = QStringLiteral("<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>%1</title><style>body{font:15px system-ui;margin:2rem;color:#253548}"
         "table{border-collapse:collapse;margin-bottom:2rem;width:100%}td,th{border:1px solid #d6e0ea;padding:6px 10px}"
-        "th{background:#edf3f8;text-align:left}</style></head><body>";
-    html += "<h1>数据库字典</h1><p>" + dictionary.scope.toHtmlEscaped() + "</p><ol>";
+        "th{background:#edf3f8;text-align:left}</style></head><body>").arg(quesail::trText(QStringLiteral("数据库字典")).toHtmlEscaped());
+    html += QStringLiteral("<h1>%1</h1><p>").arg(quesail::trText(QStringLiteral("数据库字典")).toHtmlEscaped()) + dictionary.scope.toHtmlEscaped() + "</p><ol>";
     for (int i = 0; i < tables.size(); ++i)
         html += "<li><a href='#object-" + QString::number(i) + "'>" +
                 tables[i].name.toHtmlEscaped() + "</a></li>";
@@ -1451,14 +1451,22 @@ QString databaseDictionaryHtml(const DatabaseDictionary& dictionary, const Cance
         html += "<h2 id='object-" + QString::number(i) + "'>" +
                 table.name.toHtmlEscaped() + "</h2>";
         if (!table.comment.isEmpty()) html += "<p>" + formattedComment(table.comment) + "</p>";
-        html += "<table><thead><tr><th>字段</th><th>类型</th><th>允许空值</th>"
-                "<th>主键</th><th>默认值</th><th>注释</th></tr></thead><tbody>";
+        html += QStringLiteral("<table><thead><tr><th>%1</th><th>%2</th><th>%3</th>"
+                "<th>%4</th><th>%5</th><th>%6</th></tr></thead><tbody>")
+                .arg(quesail::trText(QStringLiteral("字段")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("类型")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("允许空值")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("主键")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("默认值")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("注释")).toHtmlEscaped());
         for (const auto& column : table.columns)
-            html += "<tr><td>" + column.name.toHtmlEscaped() + "</td><td>" +
-                    column.type.toHtmlEscaped() + "</td><td>" + (column.nullable ? "是" : "否") +
-                    "</td><td>" + (column.primaryKey ? "是" : "") + "</td><td>" +
-                    column.defaultExpression.toHtmlEscaped() + "</td><td>" + formattedComment(column.comment) +
-                    "</td></tr>";
+            html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
+                    .arg(column.name.toHtmlEscaped(),
+                         column.type.toHtmlEscaped(),
+                         (column.nullable ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否"))).toHtmlEscaped(),
+                         (column.primaryKey ? quesail::trText(QStringLiteral("是")) : QString()).toHtmlEscaped(),
+                         column.defaultExpression.toHtmlEscaped(),
+                         formattedComment(column.comment));
         html += "</tbody></table>";
         require(html.size() <= 8 * 1024 * 1024, "字典超过 8 MiB，请按 Schema 导出");
     }

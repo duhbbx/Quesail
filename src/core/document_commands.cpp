@@ -26,7 +26,7 @@ DocumentCommand parseDocumentCommand(const QString& text) {
     const auto bytes = text.toUtf8();
     const auto document = QJsonDocument::fromJson(bytes, &error);
     if (error.error != QJsonParseError::NoError) {
-        out.error = "MongoDB 命令 JSON 无效 · " + error.errorString();
+        out.error = quesail::trText(QStringLiteral("MongoDB 命令 JSON 无效 · %1")).arg(error.errorString());
         out.position = QString::fromUtf8(bytes.left(error.offset)).size();
         return out;
     }
@@ -49,7 +49,7 @@ DocumentCommand parseDocumentCommand(const QString& text) {
                                                "listIndexes", "create", "drop", "createIndexes", "dropIndexes", "collMod"};
     if (out.name.isEmpty()) out.error = "MongoDB 命令名不能为空";
     else if (collectionCommands.contains(out.name) && (!command.isString() || command.toString().isEmpty()))
-        out.error = out.name + " 需要集合名";
+        out.error = quesail::trText(QStringLiteral("%1 需要集合名")).arg(out.name);
     else if (out.name == "aggregate" && !out.options.value("pipeline").isArray())
         out.error = "aggregate 的 pipeline 需要 JSON 数组";
     else if (out.name == "find" && out.options.contains("filter") && !out.options.value("filter").isObject())
@@ -288,7 +288,7 @@ QString formatMongoResultJson(const QueryResult &result,
         int end = byteCap;
         while (end > 0 && (static_cast<unsigned char>(outBytes.at(end)) & 0xC0) == 0x80)
             --end;
-        out = QString::fromUtf8(outBytes.constData(), end) + QStringLiteral("\n... [JSON 预览已达上限]");
+        out = quesail::trText(QStringLiteral("%1\n... [JSON 预览已达上限]")).arg(QString::fromUtf8(outBytes.constData(), end));
     }
     return out;
 }

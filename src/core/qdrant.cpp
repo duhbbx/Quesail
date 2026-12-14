@@ -1,4 +1,5 @@
 #include "vector_service_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
 #include <QUrl>
@@ -66,7 +67,7 @@ QString nativeName(const QJsonValue& value, const QString& field) {
     const auto name = value.toString();
     if (name.trimmed().isEmpty() || name.size() > 1024 || name == "." || name == ".." ||
         name.contains('/') || name.contains('\\') || name.contains(QChar(0)) ||
-        name.contains('\r') || name.contains('\n')) fail(field + " 必须是有效的名称。");
+        name.contains('\r') || name.contains('\n')) fail(quesail::trText(QStringLiteral("%1 必须是有效的名称。")).arg(field));
     return name;
 }
 
@@ -206,7 +207,7 @@ VectorServiceRequest qdrantRequest(const ConnectionProfile& profile, const QJson
         path = QByteArray("/collections/") + QUrl::toPercentEncoding(collection) + path;
     }
     for (auto field = body.constBegin(); field != body.constEnd(); ++field)
-        if (!operation.properties.contains(field.key())) fail(name + " 不支持参数 " + field.key() + "。");
+        if (!operation.properties.contains(field.key())) fail(quesail::trText(QStringLiteral("%1 不支持参数 %2。")).arg(name, field.key()));
     QString selectedField;
     if (name == "describeField" || name == "describeIndex" || name == "dropIndex") {
         selectedField = nativeName(body.take("fieldName"), "fieldName");
@@ -219,7 +220,7 @@ VectorServiceRequest qdrantRequest(const ConnectionProfile& profile, const QJson
             const auto target = nativeName(body.take("collectionName"), "collectionName");
             body["actions"] = QJsonArray{QJsonObject{{"create_alias",QJsonObject{{"alias_name",alias},{"collection_name",target}}}}};
         } else {
-            if (confirmation != alias) fail("请将 confirm 设置为别名 " + alias + "。");
+            if (confirmation != alias) fail(quesail::trText(QStringLiteral("请将 confirm 设置为别名 %1。")).arg(alias));
             if (name == "renameAlias") {
                 const auto newName = nativeName(body.take("newAliasName"), "newAliasName");
                 body["actions"] = QJsonArray{QJsonObject{{"rename_alias",QJsonObject{{"old_alias_name",alias},{"new_alias_name",newName}}}}};
@@ -227,7 +228,7 @@ VectorServiceRequest qdrantRequest(const ConnectionProfile& profile, const QJson
         }
     } else if (operation.confirm) {
         const auto target = selectedField.isEmpty() ? collection : collection + '/' + selectedField;
-        if (confirmation != target) fail("请将 confirm 设置为完整目标 " + target + "。");
+        if (confirmation != target) fail(quesail::trText(QStringLiteral("请将 confirm 设置为完整目标 %1。")).arg(target));
     }
     if (name == "createCollection" || name == "updateCollection") {
         if (body.isEmpty()) fail("请填写集合配置。");

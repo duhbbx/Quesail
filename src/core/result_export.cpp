@@ -873,7 +873,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     } else {
                         const auto text=value.toString();
                         if (!trinoScalarType(type) || value.userType()==QMetaType::QByteArray || text.contains(QChar::Null))
-                            fail("Trino SQL 导出需要可精确表示的标量字段。请先转换此列："+result.columns[column]);
+                            fail(quesail::trText(QStringLiteral("Trino SQL 导出需要可精确表示的标量字段。请先转换此列：%1")).arg(result.columns[column]));
                         fields << "CAST("+literal(text,kind)+" AS "+type+")";
                     }
                 } else if (kind==DatabaseKind::Phoenix) {
@@ -885,7 +885,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.type=result.columnTypes.value(column);
                     if (!value.isNull() && (!interSystemsScalar(field) || value.userType()==QMetaType::QByteArray ||
                         value.toString().contains(QChar::Null)))
-                        fail("InterSystems SQL 导出需要可无损表示的标量字段："+result.columns[column]);
+                        fail(quesail::trText(QStringLiteral("InterSystems SQL 导出需要可无损表示的标量字段：%1")).arg(result.columns[column]));
                     fields<<literal(value,kind);
                 } else if (kind==DatabaseKind::SpannerPostgres || isStreamingSql(kind)) {
                     auto type=result.columnTypes.value(column).simplified().toLower();
@@ -1341,7 +1341,14 @@ QString formatDataDictionaryHtml(const QVector<TableDefinition>& tables, const Q
         out << QStringLiteral("<h2>") + dictQualifiedTableName(t).toHtmlEscaped() + QStringLiteral("</h2>");
         if (!t.comment.trimmed().isEmpty())
             out << QStringLiteral("<p>") + t.comment.trimmed().toHtmlEscaped() + QStringLiteral("</p>");
-        out << QStringLiteral("<table><thead><tr><th>列名</th><th>类型</th><th>可空</th><th>主键</th><th>自增</th><th>默认值</th><th>注释</th></tr></thead><tbody>");
+        out << QStringLiteral("<table><thead><tr><th>%1</th><th>%2</th><th>%3</th><th>%4</th><th>%5</th><th>%6</th><th>%7</th></tr></thead><tbody>")
+                   .arg(quesail::trText(QStringLiteral("列名")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("类型")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("可空")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("主键")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("自增")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("默认值")).toHtmlEscaped(),
+                        quesail::trText(QStringLiteral("注释")).toHtmlEscaped());
         for (const auto& col : t.columns) {
             out << QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
                        .arg(col.name.toHtmlEscaped(),

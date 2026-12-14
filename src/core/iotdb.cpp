@@ -790,13 +790,12 @@ SourceDefinition readIoTDbSource(Database& db, const ConnectionProfile& profile,
             source.sql="ALTER VIEW "+sourceName(profile,node)+" AS "+sql+";";
         } else if (node.kind=="trigger") {
             const auto state=row->value(3).toString();
-            source.sql="-- 状态 "+state+"\n-- 路径 "+row->value(4).toString()+"\n-- Java 类 "+
-                row->value(5).toString()+"\n"+
+            source.sql=quesail::trText(QStringLiteral("-- 状态 %1\n-- 路径 %2\n-- Java 类 %3\n")).arg(state, row->value(4).toString(), row->value(5).toString())+
                 (state.compare("ACTIVE",Qt::CaseInsensitive)==0?"STOP TRIGGER ":"START TRIGGER ")+sourceName(profile,node)+";";
         } else {
             source.creationContext["readOnlyDefinition"]=true;
             source.creationContext["readOnlyReason"]="Java 类的注册信息可查看。需在服务端部署新版本并重新注册。";
-            source.sql="-- "+row->value(1).toString()+"\n-- Java 类 "+row->value(2).toString()+"\n"+
+            source.sql=quesail::trText(QStringLiteral("-- %1\n-- Java 类 %2\n")).arg(row->value(1).toString(), row->value(2).toString())+
                 iotdbSourceCall(profile,node);
         }
     }

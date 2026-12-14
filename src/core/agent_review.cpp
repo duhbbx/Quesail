@@ -50,7 +50,7 @@ QString syntaxError(const sql::compiler::SourceBuffer &buffer, const sql::compil
     auto detail = quesail::trText(QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）"))
         .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);
     if (!nearby.trimmed().isEmpty())
-        detail += QStringLiteral("\n附近 SQL\n") + nearby;
+        detail += quesail::trText(QStringLiteral("\n附近 SQL\n%1")).arg(nearby);
     return detail;
 }
 

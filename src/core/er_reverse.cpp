@@ -10,6 +10,7 @@
 #include "quesail/transwarp_catalog.hpp"
 #include "quesail/impala_catalog.hpp"
 #include "quesail/er_model.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -431,7 +432,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         if (duckdb) design::name(schema);
         project.database=database;
         project.schema=schema;
-        project.title=(duckdb?schema:database)+" · ER 图";
+        project.title=quesail::trText(QStringLiteral("%1 · ER 图")).arg(duckdb?schema:database);
         const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
         for (const auto& name:options.includeViews?QStringList{"tables","views"}:QStringList{"tables"}) {
             CatalogNode folder;
@@ -462,7 +463,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             project.schema=current.rows.value(0).value(0).toString();
             if (project.schema.isEmpty()) design::fail("请选择 InterSystems Schema。");
         }
-        project.title=(project.schema.isEmpty()?QString("默认 Schema"):project.schema)+" · ER 图";
+        project.title=quesail::trText(QStringLiteral("%1 · ER 图")).arg(project.schema.isEmpty()?quesail::trText(QStringLiteral("默认 Schema")):project.schema);
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         for (const auto& name : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
             CatalogNode folder;
@@ -483,7 +484,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         return result;
     }
     if (kind==K::Access) {
-        project.title=profile.name+" · ER 图";
+        project.title=quesail::trText(QStringLiteral("%1 · ER 图")).arg(profile.name);
         const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
         for (const auto& folder : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
             CatalogNode scope;
@@ -504,7 +505,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     }
     if (kind==K::ManticoreSearch) {
         project.database.clear();
-        project.title=profile.name+" · ER 图";
+        project.title=quesail::trText(QStringLiteral("%1 · ER 图")).arg(profile.name);
         CatalogNode folder;
         folder.kind="tables";
         const auto catalog=loadManticoreCatalog(db,folder,cancel);
@@ -526,7 +527,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         resolveSchema(db,profile,options,cancel);
     if (schema.isEmpty()) design::fail("请选择具体的数据库或 Schema");
     project.schema = schema;
-    project.title = schema + " · ER 图";
+    project.title = quesail::trText(QStringLiteral("%1 · ER 图")).arg(schema);
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
     if (kind==K::BigQuery || kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
         if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;

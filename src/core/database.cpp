@@ -422,7 +422,7 @@ public:
                 fail("Kerberos 配置包含非法控制字符");
             const CloudAuthToken krbToken = resolveCloudAuthToken(krbSpec);
             if (!krbToken.error.isEmpty())
-                fail("Kerberos / GSSAPI 认证失败：" + krbToken.error);
+                fail(quesail::trText(QStringLiteral("Kerberos / GSSAPI 认证失败：%1")).arg(krbToken.error));
             if (effectiveUser.trimmed().isEmpty() && !krbToken.username.trimmed().isEmpty())
                 effectiveUser = krbToken.username.trimmed();
             krb5ConfigPath = krbSpec.krb5ConfigPath.trimmed();
@@ -459,7 +459,7 @@ public:
                 const QString lowerKey = entry.first.toLower();
                 if (reservedPgParams.contains(lowerKey) ||
                     (kerberosAuth && (lowerKey == QLatin1String("krbsrvname") || lowerKey == QLatin1String("gssencmode"))))
-                    fail("附加连接选项不能覆盖核心连接或 TLS 参数：" + entry.first);
+                    fail(quesail::trText(QStringLiteral("附加连接选项不能覆盖核心连接或 TLS 参数：%1")).arg(entry.first));
                 if (entry.first == "options")
                     pgOptions = pgOptions.isEmpty() ? entry.second : pgOptions + " " + entry.second;
                 else
@@ -567,7 +567,7 @@ public:
                 (p.driver == DatabaseKind::TimescaleDb && PQntuples(check.get()) != 1)) {
                 PQfinish(db_);
                 db_ = nullptr;
-                fail("无法确认 " + databaseKindName(p.driver) + " 产品及系统目录，请核对数据库和权限");
+                fail(quesail::trText(QStringLiteral("无法确认 %1 产品及系统目录，请核对数据库和权限")).arg(databaseKindName(p.driver)));
             }
             if (p.driver == DatabaseKind::TimescaleDb || (p.driver==DatabaseKind::Materialize && PQntuples(check.get())==1))
                 version_ = QString::fromUtf8(PQgetvalue(check.get(), 0, 0));
@@ -834,7 +834,7 @@ public:
                 unsigned int length=0;void* pem=mysql_get_ssl_session_data(db_,0,&length);if(!pem)fail("当前 MySQL TLS 会话未提供可验证的证书");
                 struct SessionData {MYSQL* mysql;void* data;~SessionData(){mysql_free_ssl_session_data(mysql,data);}} sessionData{db_,pem};
                 std::unique_ptr<BIO,decltype(&BIO_free)> bio(BIO_new_mem_buf(pem,length),BIO_free);std::unique_ptr<SSL_SESSION,decltype(&SSL_SESSION_free)> session(PEM_read_bio_SSL_SESSION(bio.get(),nullptr,nullptr,nullptr),SSL_SESSION_free);auto* certificate=session?SSL_SESSION_get0_peer(session.get()):nullptr;
-                auto server=(p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName).toUtf8();bool ip=!QHostAddress(QString::fromUtf8(server)).isNull();if(!certificate || (ip?X509_check_ip_asc(certificate,server.constData(),0):X509_check_host(certificate,server.constData(),server.size(),0,nullptr))!=1)fail("MySQL 服务器证书与主机身份不匹配："+QString::fromUtf8(server));
+                auto server=(p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName).toUtf8();bool ip=!QHostAddress(QString::fromUtf8(server)).isNull();if(!certificate || (ip?X509_check_ip_asc(certificate,server.constData(),0):X509_check_host(certificate,server.constData(),server.size(),0,nullptr))!=1)fail(quesail::trText(QStringLiteral("MySQL 服务器证书与主机身份不匹配：%1")).arg(QString::fromUtf8(server)));
 #else
                 fail("使用隧道和服务器身份验证需要 MySQL 客户端 8.0.29 或更新版本");
 #endif
@@ -856,14 +856,14 @@ public:
                     QRegularExpression::CaseInsensitiveOption);
                 for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
                     if (!sqlIdent.match(entry.first).hasMatch())
-                        fail("MySQL 会话选项名称无效：" + entry.first);
+                        fail(quesail::trText(QStringLiteral("MySQL 会话选项名称无效：%1")).arg(entry.first));
                     auto val = entry.second;
                     const QString formatted = unquotedLiteral.match(val).hasMatch()
                         ? val
                         : ("'" + val.replace('\\', "\\\\").replace('\'', "''") + "'");
                     const auto stmt = QString("SET SESSION %1 = %2").arg(entry.first, formatted).toUtf8();
                     if (mysql_query(db_, stmt.constData()))
-                        fail("应用连接选项失败（" + entry.first + "）：" + codec_.decode(mysql_error(db_)));
+                        fail(quesail::trText(QStringLiteral("应用连接选项失败（%1）：%2")).arg(entry.first, codec_.decode(mysql_error(db_))));
                 }
             } catch (...) {
                 mysql_close(db_);
@@ -901,7 +901,7 @@ public:
             const auto code = mysql_errno(db_);
             const QString msg = codec_.decode(mysql_error(db_));
             if (isMySqlExpiredPasswordError(code, msg))
-                return msg + QStringLiteral("（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）");
+                return quesail::trText(QStringLiteral("%1（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）")).arg(msg);
             return msg;
         };
 #ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
@@ -1205,7 +1205,7 @@ QVector<DriverInfo> driverRegistry() {
         if (isRedisFamily(driver.id) && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
 #ifdef QUESAIL_HAS_DUCKDB
-        if (driver.id == DatabaseKind::DuckDb) driver.status = "原生库 " + duckDbClientVersion();
+        if (driver.id == DatabaseKind::DuckDb) driver.status = quesail::trText(QStringLiteral("原生库 %1")).arg(duckDbClientVersion());
 #endif
 #ifdef QUESAIL_HAS_KAFKA
         if (driver.id == DatabaseKind::Kafka) driver.status = "librdkafka " + kafkaClientVersion();
@@ -1496,11 +1496,11 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
     auto database=connectDirect(p,isolatedProcess);
     if(isCommandDatabase(p.driver) && !isRedisFamily(p.driver) && !p.advanced.initialSql.trimmed().isEmpty()){
         const auto result=database->execute(p.advanced.initialSql,{},cancellation());
-        if(!result.error.isEmpty())fail(databaseKindName(p.driver) + " 初始命令失败：" + result.error);
+        if(!result.error.isEmpty())fail(quesail::trText(QStringLiteral("%1 初始命令失败：%2")).arg(databaseKindName(p.driver), result.error));
     }else if(isRedisFamily(p.driver)){
         for(const auto& line:p.advanced.initialSql.split('\n')){
             const auto result=database->execute(line,{},cancellation());
-            if(!result.error.isEmpty())fail("Redis 初始命令失败："+result.error);
+            if(!result.error.isEmpty())fail(quesail::trText(QStringLiteral("Redis 初始命令失败：%1")).arg(result.error));
         }
     }else if(!p.advanced.initialSql.trimmed().isEmpty()){
         const auto dialect=connectionScriptDialect(p);
@@ -1511,11 +1511,11 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
         if (!kyuubiSparkSession(*database,p,cancellation()))
             fail("当前 Kyuubi 后端不支持 Spark Catalog。");
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
-        if (scope.cancelled || !scope.error.isEmpty()) fail("Spark Catalog 切换失败："+scope.error);
+        if (scope.cancelled || !scope.error.isEmpty()) fail(quesail::trText(QStringLiteral("Spark Catalog 切换失败：%1")).arg(scope.error));
     }
     if ((p.driver==DatabaseKind::Impala || usesTranswarpWarehouse(p.driver)) && !p.database.isEmpty()) {
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
-        if (scope.cancelled || !scope.error.isEmpty()) fail(databaseKindName(p.driver)+" 数据库切换失败："+scope.error);
+        if (scope.cancelled || !scope.error.isEmpty()) fail(quesail::trText(QStringLiteral("%1 数据库切换失败：%2")).arg(databaseKindName(p.driver), scope.error));
     }
     if(tunnel)database=std::make_unique<TunnelDatabase>(std::move(tunnel),std::move(database));
     return std::make_unique<LeasedDatabase>(std::move(lease),std::move(database));

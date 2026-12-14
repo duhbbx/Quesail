@@ -1,4 +1,5 @@
 #include "quesail/sqlite_view_rename.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 
 #include <QScopeGuard>
@@ -98,7 +99,7 @@ bool canRenameSqliteView(const CatalogNode& node) {
 
 QString sqliteViewRenamePreview(const CatalogNode& node, const QString& name) {
     const auto plan = statements(node, name);
-    return "-- 在事务内核对定义和依赖后执行\n" + plan.create +
+    return quesail::trText(QStringLiteral("-- 在事务内核对定义和依赖后执行\n")) + plan.create +
         (plan.create.endsWith(';') ? "\n" : ";\n") + plan.drop + ';';
 }
 
@@ -150,7 +151,7 @@ CatalogObjectChangeResult renameSqliteView(const ConnectionProfile& profile, con
             if (cancel->load()) fail("操作已停止。");
             if (sameName(dependent.value(1).toString(), node.object) ||
                 referencesName(dependent.value(2).toString(), node.object, name))
-                fail("视图名称可能由对象 " + dependent.value(0).toString() + " 引用，请先处理该对象。");
+                fail(quesail::trText(QStringLiteral("视图名称可能由对象 %1 引用，请先处理该对象。")).arg(dependent.value(0).toString()));
         }
         run(plan.create);
         run("SELECT * FROM " + qualified(name) + " LIMIT 0", {1, 65536, 16384});

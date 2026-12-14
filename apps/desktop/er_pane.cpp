@@ -862,7 +862,7 @@ void ErPane::exportDocuments() {
         svgOpts.darkTheme = (ui::currentThemeMode() == ui::ThemeMode::Dark);
         try {
             quesail::er::exportErProjectSvgFile(filePath, project_, svgOpts);
-            status_->setText("已导出 SVG 到 " + filePath);
+            status_->setText(quesail::trText(QStringLiteral("已导出 SVG 到 %1")).arg(filePath));
         } catch (const std::exception& e) {
             showError("导出 SVG 失败", QString::fromUtf8(e.what()));
         }
@@ -898,7 +898,7 @@ void ErPane::exportDocuments() {
         return ui::er::exportReport(value,destination,formats,cancel,[&](int done,int total) {
             if (done == total || done%5 == 0) report(quesail::trText(QString("正在导出文档（%1 / %2）")).arg(done).arg(total));
         },context);
-    },[this](QString path){status_->setText("已导出到 "+path);});
+    },[this](QString path){status_->setText(quesail::trText(QStringLiteral("已导出到 %1")).arg(path));});
 }
 
 void ErPane::importFrom(quesail::ConnectionProfile profile,m::ImportOptions settings) {
@@ -1005,7 +1005,7 @@ bool ErPane::saveFile(bool choosePath) {
         dirty_ = false;
         draftOrigin_.clear();
         emit titleChanged(project_.title);
-        status_->setText("模型已保存到 "+path);
+        status_->setText(quesail::trText(QStringLiteral("模型已保存到 %1")).arg(path));
         return true;
     } catch (const std::exception& e) {
         showError("模型保存失败",QString::fromUtf8(e.what()));

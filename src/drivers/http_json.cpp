@@ -1,5 +1,6 @@
 #include "http_json.hpp"
 #include "collector.hpp"
+#include "quesail/i18n.hpp"
 #include <QEventLoop>
 #include <QFile>
 #include <QSslKey>
@@ -29,8 +30,8 @@ QSslSocket::PeerVerifyMode HttpJsonTransport::effectiveHttpPeerVerifyMode(SslVer
 QString HttpJsonTransport::formatHttpRedirectError(int status, const QByteArray &locationHeader) {
     const QString location = QString::fromUtf8(locationHeader).trimmed();
     if (location.isEmpty())
-        return QStringLiteral("服务端返回 %1 重定向，请确认协议（HTTP/HTTPS）并直接填写服务端点").arg(status);
-    return QStringLiteral("服务端返回 %1 重定向至 %2，请直接填写最终端点（如切换为 HTTPS 或补全完整路径）")
+        return quesail::trText(QStringLiteral("服务端返回 %1 重定向，请确认协议（HTTP/HTTPS）并直接填写服务端点")).arg(status);
+    return quesail::trText(QStringLiteral("服务端返回 %1 重定向至 %2，请直接填写最终端点（如切换为 HTTPS 或补全完整路径）"))
         .arg(status)
         .arg(location.left(256));
 }
@@ -206,7 +207,7 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     if (out.status >= 300 && out.status < 400)
         fail(formatHttpRedirectError(out.status, out.header("Location")));
     if (!stopped && reply->error() != QNetworkReply::NoError && out.status < 400)
-        fail("HTTP 请求失败：" + reply->errorString());
+        fail(quesail::trText(QStringLiteral("HTTP 请求失败：%1")).arg(reply->errorString()));
     return out;
 }
 }

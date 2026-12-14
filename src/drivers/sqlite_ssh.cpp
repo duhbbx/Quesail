@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "collector.hpp"
 #include "sqlite_ssh_protocol.hpp"
@@ -14,18 +15,18 @@ class SshSqliteDatabase final : public Database {
     bool active_ = false;
 
     QJsonObject request(QJsonObject message,const Cancellation &cancel,int timeoutMs) {
-        if (!healthy_) sqlite_worker::fail("SQLite SSH 会话已断开");
+        if (!healthy_) sqlite_worker::fail(quesail::trText(QStringLiteral("SQLite SSH 会话已断开")));
         if (sequence_ == std::numeric_limits<int>::max()) sequence_ = 0;
         const auto id = ++sequence_;
         message["id"]=id;
         const auto data=sqlite_worker::line(message);
         if (data.size()>sqlite_worker::maxRequestBytes)
-            sqlite_worker::fail("SQLite SSH 请求超过上限");
+            sqlite_worker::fail(quesail::trText(QStringLiteral("SQLite SSH 请求超过上限")));
         const auto stop=sqlite_worker::line({{"id",id},{"operation","cancel"}});
         QJsonObject response;
         try {
             response=sqlite_worker::parse(channel_->exchange(data,stop,cancel,timeoutMs));
-            if (response.value("id").toInt()!=id) sqlite_worker::fail("SQLite SSH 响应与请求不匹配");
+            if (response.value("id").toInt()!=id) sqlite_worker::fail(quesail::trText(QStringLiteral("SQLite SSH 响应与请求不匹配")));
             active_=response.value("active").toBool();
         } catch (...) {
             healthy_=false;
@@ -43,9 +44,9 @@ public:
         const auto ready=request({{"operation","open"},{"path",profile.database},{"readOnly",profile.readOnly}},
                                  {},1000*profile.advanced.connectTimeout);
         const auto error=ready.value("error").toString();
-        if (!error.isEmpty()) sqlite_worker::fail(error);
+        if (!error.isEmpty()) sqlite_worker::fail(quesail::trText(error));
         version_=ready.value("version").toString();
-        if (version_.isEmpty()) sqlite_worker::fail("远端 SQLite Worker 未返回版本");
+        if (version_.isEmpty()) sqlite_worker::fail(quesail::trText(QStringLiteral("远端 SQLite Worker 未返回版本")));
     }
 
     bool healthy() const override { return healthy_; }
@@ -56,7 +57,7 @@ public:
     QStringList tables() override {
         const auto result=execute("SELECT name FROM sqlite_schema WHERE type IN ('table','view') ORDER BY name LIMIT 1000",
                                   {},cancellation());
-        if (!result.error.isEmpty()) sqlite_worker::fail(result.error);
+        if (!result.error.isEmpty()) sqlite_worker::fail(quesail::trText(result.error));
         QStringList names;
         for (const auto &row : result.rows) names << row.value(0).toString();
         return names;
@@ -77,17 +78,17 @@ public:
                                   {"maxBytes",qint32(qMin<qint64>(limits.maxBytes,sqlite_worker::maxResultBytes))}},
                                  cancel,timeoutMs_);
         result.cancelled=reply.value("cancelled").toBool() || cancel->load();
-        result.error=reply.value("error").toString();
+        result.error=quesail::trText(reply.value("error").toString());
         if (result.cancelled || !result.error.isEmpty()) return result;
         const auto columns=reply.value("columns").toArray();
         const auto types=reply.value("types").toArray();
         if (columns.size()>sqlite_worker::maxColumnCount || columns.size()!=types.size())
-            sqlite_worker::fail("SQLite SSH Worker 返回了无效的列");
+            sqlite_worker::fail(quesail::trText(QStringLiteral("SQLite SSH Worker 返回了无效的列")));
         for (const auto &column : columns) result.columns << column.toString();
         for (const auto &type : types) result.columnTypes << type.toString();
         for (const auto &entry : reply.value("rows").toArray()) {
             const auto wire=entry.toArray();
-            if (wire.size()!=columns.size()) sqlite_worker::fail("SQLite SSH Worker 返回了无效的行");
+            if (wire.size()!=columns.size()) sqlite_worker::fail(quesail::trText(QStringLiteral("SQLite SSH Worker 返回了无效的行")));
             QVector<QVariant> row;
             for (const auto &cell : wire) row << sqlite_worker::decode(cell);
             if (!collector.add(std::move(row))) break;

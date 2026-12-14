@@ -1,4 +1,5 @@
 #include "quesail/package_design.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
@@ -93,10 +94,10 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
                 const auto document=quesail::readScriptDocument(path,1024*1024);
                 const auto definition=quesail::risingWaveDeploymentDefinition(baseline,document.text);
                 quesail::ui::Dialog dialog(this);
-                dialog.setWindowTitle("部署定义 · "+baseline.node.object);
+                dialog.setWindowTitle(quesail::trText(QStringLiteral("部署定义 · %1")).arg(baseline.node.object));
                 dialog.resize(850,560);
                 auto* layout=new QVBoxLayout(&dialog);
-                auto* metadata=new QLabel("目录签名  "+baseline.node.object+"("+baseline.node.detail+")");
+                auto* metadata=new QLabel(quesail::trText(QStringLiteral("目录签名  %1(%2)")).arg(baseline.node.object, baseline.node.detail));
                 metadata->setTextFormat(Qt::PlainText);
                 metadata->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 metadata->setWordWrap(true);
@@ -133,7 +134,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     splitToolbar_->addStretch();
     splitToolRow_->hide();
     layout->addWidget(splitToolRow_);
-    auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);row->addWidget(new QLabel(quesail::catalogObjectTypeName(n.kind)+"名称"));name=new quesail::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();
+    auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);row->addWidget(new QLabel(quesail::trText(QStringLiteral("%1名称")).arg(quesail::catalogObjectTypeName(n.kind))));name=new quesail::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();
     checkStatus_ = new QLabel(QStringLiteral("等待检查…"));
     checkStatus_->setObjectName(QStringLiteral("sourceSqlCheckStatus"));
     checkStatus_->setMaximumWidth(260);
@@ -247,10 +248,10 @@ bool SourcePane::saveSourceToLocalFile(const QString &path) {
         return false;
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly) || file.write(sqlText.toUtf8()) == -1 || !file.commit()) {
-        message->setText(QStringLiteral("保存失败：") + file.errorString());
+        message->setText(quesail::trText(QStringLiteral("保存失败：%1")).arg(file.errorString()));
         return false;
     }
-    message->setText(QStringLiteral("已保存到本地：") + target);
+    message->setText(quesail::trText(QStringLiteral("已保存到本地：%1")).arg(target));
     return true;
 }
 quesail::CatalogNode SourcePane::desiredNode()const{
@@ -320,7 +321,7 @@ void SourcePane::recoverPackageDraft(const quesail::SourceDefinition& d,bool kee
     auto draft=d;draft.exists=false;draft.creationContext["packageRecovery"]=true;
     acceptDefinition(draft);
     if(keepEditor){QSignalBlocker block(editor);editor->setPlainText(local);}
-    message->setText(quesail::databaseKindName(profile.driver)+" 替换包头可能删除包体。原包体源码和本地修改已保留，请核对新包头后保存此草稿以重新创建包体。创建不会覆盖其他会话已创建的包体。");
+    message->setText(quesail::trText(QStringLiteral("%1 替换包头可能删除包体。原包体源码和本地修改已保留，请核对新包头后保存此草稿以重新创建包体。创建不会覆盖其他会话已创建的包体。")).arg(quesail::databaseKindName(profile.driver)));
     setBusy(false);emit draftChanged();
 }
 void SourcePane::markPackageCreationUncertain(){
@@ -398,7 +399,9 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     editor->setSqlToolsEnabled(sqlToolsAvailable(),sqlToolsAvailable());
     if(!sqlToolsAvailable())editorArea_->setOutlineOpen(false);
     const auto language=baseline.creationContext.value("language").toString();
-    sections_->setTabText(0,quesail::isPackageMember(node)?QString("所属包体"):objectScript?(language.isEmpty()?QString("ObjectScript"):language)+" 源码":"定义");
+    sections_->setTabText(0, quesail::isPackageMember(node) ? quesail::trText(QStringLiteral("所属包体"))
+                          : objectScript ? quesail::trText(QStringLiteral("%1 源码")).arg(language.isEmpty() ? QStringLiteral("ObjectScript") : language)
+                                       : quesail::trText(QStringLiteral("定义")));
 }
 QJsonObject SourcePane::sessionState()const {
     QJsonObject state{{"debugger",debugger?debugger->sessionState():QJsonObject{}},{"kind","source"},{"profileId",profileId},{"database",database},{"node",nodeJson(desiredNode())},{"baselineNode",nodeJson(baseline.node)},{"exists",baseline.exists},{"baselineSql",baseline.sql},{"sqlMode",baseline.sqlMode},{"debugSql",baseline.debugSql},{"creationContext",baseline.creationContext},{"outlineOpen",editorArea_->outlineOpen()},{"sql",editor->toPlainText()}};
@@ -456,9 +459,11 @@ void SourcePane::startDebugger(const quesail::ConnectionProfile& p){if(!debugger
 bool SourcePane::debugging()const{return debugger && debugger->active();}
 
 QString SourcePane::tabTitle() const {
-    return (baseline.exists ? "设计 · " : "新建 · ") +
-        (quesail::isPackageObject(node.kind) ? quesail::catalogObjectTypeName(node.kind) + " · " : QString{}) +
-        name->text() + (dirty() ? " *" : "");
+    const QString prefix = quesail::isPackageObject(node.kind)
+        ? quesail::catalogObjectTypeName(node.kind) + " · " : QString{};
+    return (baseline.exists ? quesail::trText(QStringLiteral("设计 · %1%2"))
+                            : quesail::trText(QStringLiteral("新建 · %1%2")))
+        .arg(prefix, name->text()) + (dirty() ? " *" : "");
 }
 
 void SourcePane::setPackageSplitMode(bool split, bool restored) {
@@ -679,7 +684,7 @@ void PackageSplitPane::selectEditor(SourcePane *source) {
 }
 
 QString PackageSplitPane::tabTitle() const {
-    return "并排 · " + spec->node.object + (dirty() ? " *" : "");
+    return quesail::trText(QStringLiteral("并排 · %1")).arg(spec->node.object) + (dirty() ? " *" : "");
 }
 
 bool PackageSplitPane::dirty() const {

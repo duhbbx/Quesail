@@ -1,6 +1,7 @@
 #include "intersystems_debugger.hpp"
 #include "intersystems_atelier.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/iris_sources.hpp"
 
 #include <QDeadlineTimer>
@@ -65,7 +66,7 @@ QString argument(const QVariant& value,const CatalogNode& parameter) {
     const QStringList numericTypes{"INTEGER","INT","SMALLINT","BIGINT","TINYINT","NUMERIC",
         "DECIMAL","DOUBLE","DOUBLE PRECISION","FLOAT","REAL","BIT","BOOLEAN"};
     if (numericTypes.contains(type) && !text.isEmpty()) {
-        if (!numeric.match(text).hasMatch()) fail("请输入参数 "+parameter.name+" 的有效数值。");
+        if (!numeric.match(text).hasMatch()) fail(quesail::trText(QStringLiteral("请输入参数 %1 的有效数值。")).arg(parameter.name));
         return text;
     }
     return '"'+QString(text).replace("\"","\"\"")+'"';
@@ -122,7 +123,7 @@ QString decodedText(const QString& value) {
 int number(const QString& value, int minimum, int maximum, const QString& field) {
     bool parsed=false;
     const auto n=value.toInt(&parsed);
-    if (!parsed || n<minimum || n>maximum) fail("Atelier 调试响应的 "+field+" 无效。");
+    if (!parsed || n<minimum || n>maximum) fail(quesail::trText(QStringLiteral("Atelier 调试响应的 %1 无效。")).arg(field));
     return n;
 }
 
@@ -305,7 +306,7 @@ struct InterSystemsDebugger::Impl {
         auto signal=qOverload<QAbstractSocket::SocketError>(&QWebSocket::error);
 #endif
         QObject::connect(socket.get(),signal,socket.get(),[this] {
-            socketError="Atelier WebSocket 连接失败："+socket->errorString();
+            socketError=quesail::trText(QStringLiteral("Atelier WebSocket 连接失败：%1")).arg(socket->errorString());
         });
         socket->open(request);
         wait(cancel,qBound(2,profile.advanced.connectTimeout,60)*1000);
@@ -546,7 +547,7 @@ struct InterSystemsDebugger::Impl {
         } else if (status=="break") {
             snapshot.state=DebugState::Paused;
             collect(0,watches,cancel);
-        } else fail("Atelier 返回未知运行状态："+status.left(200));
+        } else fail(quesail::trText(QStringLiteral("Atelier 返回未知运行状态：%1")).arg(status.left(200)));
         snapshot.error.clear();
         for (const auto& item:response.children)
             if (!item.attr("exception").isEmpty())

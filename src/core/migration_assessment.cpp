@@ -519,21 +519,22 @@ QStringList collectQuickSchemaObjectNames(Database &db, const ConnectionProfile 
 QString severityBadgeHtml(PreCheckSeverity sev) {
     switch (sev) {
     case PreCheckSeverity::Pass:
-        return QStringLiteral("<span class=\"badge pass\">通过</span>");
+        return QStringLiteral("<span class=\"badge pass\">%1</span>").arg(quesail::trText(QStringLiteral("通过")).toHtmlEscaped());
     case PreCheckSeverity::Warning:
-        return QStringLiteral("<span class=\"badge warn\">警告</span>");
+        return QStringLiteral("<span class=\"badge warn\">%1</span>").arg(quesail::trText(QStringLiteral("警告")).toHtmlEscaped());
     case PreCheckSeverity::Blocker:
-        return QStringLiteral("<span class=\"badge block\">阻塞</span>");
+        return QStringLiteral("<span class=\"badge block\">%1</span>").arg(quesail::trText(QStringLiteral("阻塞")).toHtmlEscaped());
     }
     return {};
 }
 
 QString handlingBadgeHtml(const QString &handling) {
+    const QString shown = quesail::trText(handling).toHtmlEscaped();
     if (handling.startsWith(QStringLiteral("自动转换")))
-        return QStringLiteral("<span class=\"badge pass\">%1</span>").arg(handling.toHtmlEscaped());
+        return QStringLiteral("<span class=\"badge pass\">%1</span>").arg(shown);
     if (handling == QStringLiteral("AI 辅助"))
-        return QStringLiteral("<span class=\"badge ai\">AI 辅助</span>");
-    return QStringLiteral("<span class=\"badge warn\">%1</span>").arg(handling.toHtmlEscaped());
+        return QStringLiteral("<span class=\"badge ai\">%1</span>").arg(shown);
+    return QStringLiteral("<span class=\"badge warn\">%1</span>").arg(shown);
 }
 
 int parseMajorVersion(const QString &versionText) {
@@ -1659,7 +1660,7 @@ QVector<CircularDependencyCycle> detectCircularForeignKeys(const QVector<TableDe
         if (!cycle.tables.isEmpty()) {
             QStringList chain = cycle.tables;
             chain.push_back(cycle.tables.first());
-            cycle.detail = QStringLiteral("循环外键链: ") + chain.join(QStringLiteral(" -> "));
+            cycle.detail = quesail::trText(QStringLiteral("循环外键链: %1")).arg(chain.join(QStringLiteral(" -> ")));
         }
         cycles.push_back(std::move(cycle));
     }
@@ -3146,23 +3147,26 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
         "li{margin-bottom:4px;}"
         "</style></head><body>");
 
-    html += QStringLiteral("<h1>数据库迁移评估报告</h1>");
-    html += quesail::trText(QStringLiteral("<div class=\"meta\">源数据库：<strong>%1</strong> → 目标数据库：<strong>%2</strong></div>"))
-                .arg(sourceName.toHtmlEscaped(), targetName.toHtmlEscaped());
+    const auto trH = [](const QString &s) { return quesail::trText(s).toHtmlEscaped(); };
+    html += QStringLiteral("<h1>%1</h1>").arg(trH(QStringLiteral("数据库迁移评估报告")));
+    html += QStringLiteral("<div class=\"meta\">%1</div>")
+                .arg(quesail::trText(QStringLiteral("源数据库：%1 → 目标数据库：%2"))
+                         .arg(QStringLiteral("<strong>%1</strong>").arg(sourceName.toHtmlEscaped()),
+                              QStringLiteral("<strong>%1</strong>").arg(targetName.toHtmlEscaped())));
 
     // 1. Source basic info.
-    html += QStringLiteral("<h2>1. 源库基本信息</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("1. 源库基本信息")));
     html += QStringLiteral("<div class=\"grid\">");
     auto addCard = [&](const QString &k, const QString &v) {
         html += QStringLiteral("<div class=\"card\"><div class=\"k\">%1</div><div class=\"v\">%2</div></div>")
-                    .arg(k.toHtmlEscaped(), v.toHtmlEscaped());
+                    .arg(trH(k), v.toHtmlEscaped());
     };
     addCard(QStringLiteral("数据库类型"), databaseKindName(portrait.databaseKind));
-    addCard(QStringLiteral("版本"), portrait.version.isEmpty() ? QStringLiteral("未知") : portrait.version);
+    addCard(QStringLiteral("版本"), portrait.version.isEmpty() ? quesail::trText(QStringLiteral("未知")) : portrait.version);
     addCard(QStringLiteral("字符集 / 排序规则"),
             QStringLiteral("%1 / %2")
-                .arg(portrait.charset.isEmpty() ? QStringLiteral("未知") : portrait.charset,
-                     portrait.collation.isEmpty() ? QStringLiteral("默认") : portrait.collation));
+                .arg(portrait.charset.isEmpty() ? quesail::trText(QStringLiteral("未知")) : portrait.charset,
+                     portrait.collation.isEmpty() ? quesail::trText(QStringLiteral("默认")) : portrait.collation));
     addCard(QStringLiteral("实例名称"), portrait.instanceName.isEmpty() ? QStringLiteral("-") : portrait.instanceName);
     addCard(QStringLiteral("对象总数"), QString::number(strategy.totalObjects));
     addCard(QStringLiteral("预估总行数"), QString::number(portrait.totalEstimatedRows));
@@ -3170,12 +3174,15 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     html += QStringLiteral("</div>");
 
     // 2. Schema summary.
-    html += QStringLiteral("<h2>2. Schema 概览</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("2. Schema 概览")));
     if (portrait.schemas.isEmpty()) {
-        html += QStringLiteral("<p>暂无 Schema 统计数据。</p>");
+        html += QStringLiteral("<p>%1</p>").arg(trH(QStringLiteral("暂无 Schema 统计数据。")));
     } else {
-        html += QStringLiteral("<table><tr><th>Schema</th><th class=\"num\">表数量</th>"
-                               "<th class=\"num\">对象总数</th><th class=\"num\">预估体积</th></tr>");
+        html += QStringLiteral("<table><tr><th>Schema</th><th class=\"num\">%1</th>"
+                               "<th class=\"num\">%2</th><th class=\"num\">%3</th></tr>")
+                    .arg(trH(QStringLiteral("表数量")),
+                         trH(QStringLiteral("对象总数")),
+                         trH(QStringLiteral("预估体积")));
         for (const auto &s : portrait.schemas) {
             html += QStringLiteral("<tr><td>%1</td><td class=\"num\">%2</td><td class=\"num\">%3</td>"
                                    "<td class=\"num\">%4</td></tr>")
@@ -3188,7 +3195,10 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     }
 
     // 3. Object counts.
-    html += QStringLiteral("<h2>3. 对象分类统计</h2><table><tr><th>对象类型</th><th class=\"num\">数量</th></tr>");
+    html += QStringLiteral("<h2>%1</h2><table><tr><th>%2</th><th class=\"num\">%3</th></tr>")
+                .arg(trH(QStringLiteral("3. 对象分类统计")),
+                     trH(QStringLiteral("对象类型")),
+                     trH(QStringLiteral("数量")));
     static const MigrationObjectKind kOrder[] = {
         MigrationObjectKind::Table, MigrationObjectKind::View, MigrationObjectKind::MaterializedView,
         MigrationObjectKind::Function, MigrationObjectKind::Procedure, MigrationObjectKind::Trigger,
@@ -3199,45 +3209,50 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
         const int count = portrait.objectCounts.value(kind, 0);
         if (count > 0 || kind == MigrationObjectKind::Table || kind == MigrationObjectKind::View) {
             html += QStringLiteral("<tr><td>%1</td><td class=\"num\">%2</td></tr>")
-                        .arg(migrationObjectKindLabel(kind).toHtmlEscaped())
+                        .arg(trH(migrationObjectKindLabel(kind)))
                         .arg(count);
         }
     }
     html += QStringLiteral("</table>");
 
     // 4. Top 10 largest tables.
-    html += QStringLiteral("<h2>4. Top 10 大表清单</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("4. Top 10 大表清单")));
     if (portrait.topLargestTables.isEmpty()) {
-        html += QStringLiteral("<p>未发现用户表。</p>");
+        html += QStringLiteral("<p>%1</p>").arg(trH(QStringLiteral("未发现用户表。")));
     } else {
-        html += QStringLiteral("<table><tr><th>Schema</th><th>表名</th><th class=\"num\">行数</th>"
-                               "<th class=\"num\">预估体积</th><th>特征标记</th></tr>");
+        html += QStringLiteral("<table><tr><th>Schema</th><th>%1</th><th class=\"num\">%2</th>"
+                               "<th class=\"num\">%3</th><th>%4</th></tr>")
+                    .arg(trH(QStringLiteral("表名")),
+                         trH(QStringLiteral("行数")),
+                         trH(QStringLiteral("预估体积")),
+                         trH(QStringLiteral("特征标记")));
         for (const auto &t : portrait.topLargestTables) {
             QStringList flags;
             if (!t.hasPrimaryKey)
-                flags << QStringLiteral("无主键");
+                flags << quesail::trText(QStringLiteral("无主键"));
             if (t.hasLob)
-                flags << QStringLiteral("含 LOB");
+                flags << quesail::trText(QStringLiteral("含 LOB"));
             if (t.isPartitioned)
-                flags << QStringLiteral("分区表");
+                flags << quesail::trText(QStringLiteral("分区表"));
             if (t.hasTrigger)
-                flags << QStringLiteral("含触发器");
+                flags << quesail::trText(QStringLiteral("含触发器"));
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"num\">%3</td>"
                                    "<td class=\"num\">%4</td><td>%5</td></tr>")
                         .arg(t.schema.toHtmlEscaped(), t.name.toHtmlEscaped())
                         .arg(t.rowCount)
                         .arg(formatMigrationBytes(t.sizeBytes).toHtmlEscaped(),
-                             flags.isEmpty() ? QStringLiteral("标准表") : flags.join(QStringLiteral("、")).toHtmlEscaped());
+                             flags.isEmpty() ? trH(QStringLiteral("标准表")) : flags.join(QStringLiteral("、")).toHtmlEscaped());
         }
         html += QStringLiteral("</table>");
     }
 
     // 5. Focus lists (LOB / Partitioned / No-PK / Triggered).
-    html += QStringLiteral("<h2>5. 重点关注对象清单</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("5. 重点关注对象清单")));
     auto appendFocusSection = [&](const QString &label, const QVector<SourceTablePortrait> &list, bool showLobCols) {
-        html += quesail::trText(QStringLiteral("<p><strong>%1（%2 张）：</strong>")).arg(label.toHtmlEscaped()).arg(list.size());
+        html += QStringLiteral("<p><strong>%1</strong> ")
+                    .arg(quesail::trText(QStringLiteral("%1（%2 张）：")).arg(trH(label)).arg(list.size()));
         if (list.isEmpty()) {
-            html += QStringLiteral("无</p>");
+            html += trH(QStringLiteral("无")) + QStringLiteral("</p>");
             return;
         }
         QStringList items;
@@ -3254,9 +3269,10 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     appendFocusSection(QStringLiteral("无主键表"), portrait.noPrimaryKeyTables, false);
     appendFocusSection(QStringLiteral("含触发器表"), portrait.triggeredTables, false);
 
-    html += quesail::trText(QStringLiteral("<p><strong>外键循环依赖（%1 组）：</strong>")).arg(portrait.circularFkTables.size());
+    html += QStringLiteral("<p><strong>%1</strong> ")
+                .arg(quesail::trText(QStringLiteral("外键循环依赖（%1 组）：")).arg(portrait.circularFkTables.size()));
     if (portrait.circularFkTables.isEmpty()) {
-        html += QStringLiteral("无</p>");
+        html += trH(QStringLiteral("无")) + QStringLiteral("</p>");
     } else {
         QStringList cycleItems;
         for (const CircularDependencyCycle &cycle : portrait.circularFkTables) {
@@ -3273,57 +3289,72 @@ QString renderAssessmentReportHtml(const SourceDatabasePortrait &portrait, const
     }
 
     // 6. Compatibility risks.
-    html += quesail::trText(QStringLiteral("<h2>6. 兼容性风险项（%1 项）</h2>")).arg(portrait.compatibilityRisks.size());
+    html += QStringLiteral("<h2>%1</h2>")
+                .arg(quesail::trText(QStringLiteral("6. 兼容性风险项（%1 项）")).arg(portrait.compatibilityRisks.size()).toHtmlEscaped());
     if (portrait.compatibilityRisks.isEmpty()) {
-        html += QStringLiteral("<p>未检测到跨库兼容性风险。</p>");
+        html += QStringLiteral("<p>%1</p>").arg(trH(QStringLiteral("未检测到跨库兼容性风险。")));
     } else {
-        html += QStringLiteral("<table><tr><th>Schema</th><th>对象</th><th>类型</th>"
-                               "<th>风险分类</th><th>详情</th><th>建议处理</th></tr>");
+        html += QStringLiteral("<table><tr><th>Schema</th><th>%1</th><th>%2</th>"
+                               "<th>%3</th><th>%4</th><th>%5</th></tr>")
+                    .arg(trH(QStringLiteral("对象")),
+                         trH(QStringLiteral("类型")),
+                         trH(QStringLiteral("风险分类")),
+                         trH(QStringLiteral("详情")),
+                         trH(QStringLiteral("建议处理")));
         for (const auto &r : portrait.compatibilityRisks) {
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
                         .arg(r.schema.toHtmlEscaped(),
                              r.objectName.toHtmlEscaped(),
-                             migrationObjectKindLabel(r.kind).toHtmlEscaped(),
-                             r.riskCategory.toHtmlEscaped(),
-                             r.detail.toHtmlEscaped(),
+                             trH(migrationObjectKindLabel(r.kind)),
+                             trH(r.riskCategory),
+                             trH(r.detail),
                              handlingBadgeHtml(r.recommendedHandling));
         }
         html += QStringLiteral("</table>");
     }
 
     // 7. Migration strategy.
-    html += QStringLiteral("<h2>7. 迁移策略与耗时预估</h2>");
-    html += quesail::trText(QStringLiteral("<p>预估迁移总耗时：<strong>%1 ~ %2 秒</strong></p>"))
-                .arg(strategy.estimatedMinSeconds)
-                .arg(strategy.estimatedMaxSeconds);
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("7. 迁移策略与耗时预估")));
+    html += QStringLiteral("<p>%1</p>")
+                .arg(quesail::trText(QStringLiteral("预估迁移总耗时：%1"))
+                         .arg(quesail::trText(QStringLiteral("%1 ~ %2 秒"))
+                                  .arg(strategy.estimatedMinSeconds)
+                                  .arg(strategy.estimatedMaxSeconds))
+                         .toHtmlEscaped());
     if (!strategy.targetInitRecommendations.isEmpty()) {
-        html += QStringLiteral("<p><strong>目标库初始化建议：</strong></p><ul>");
+        html += QStringLiteral("<p><strong>%1</strong></p><ul>").arg(trH(QStringLiteral("目标库初始化建议：")));
         for (const QString &rec : strategy.targetInitRecommendations)
-            html += QStringLiteral("<li>%1</li>").arg(rec.toHtmlEscaped());
+            html += QStringLiteral("<li>%1</li>").arg(trH(rec));
         html += QStringLiteral("</ul>");
     }
     if (!strategy.recommendedOrder.isEmpty()) {
-        html += QStringLiteral("<p><strong>推荐迁移顺序：</strong></p><ol>");
+        html += QStringLiteral("<p><strong>%1</strong></p><ol>").arg(trH(QStringLiteral("推荐迁移顺序：")));
         for (const QString &step : strategy.recommendedOrder)
-            html += QStringLiteral("<li>%1</li>").arg(step.toHtmlEscaped());
+            html += QStringLiteral("<li>%1</li>").arg(trH(step));
         html += QStringLiteral("</ol>");
     }
 
     // 8. 10-dimension pre-checks.
-    html += QStringLiteral("<h2>8. 十维度迁移前预检结果</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("8. 十维度迁移前预检结果")));
     if (preChecks.isEmpty()) {
-        html += QStringLiteral("<p>尚未执行迁移前预检。</p>");
+        html += QStringLiteral("<p>%1</p>").arg(trH(QStringLiteral("尚未执行迁移前预检。")));
     } else {
-        html += QStringLiteral("<table><tr><th>检查维度</th><th>检查项</th><th>状态</th>"
-                               "<th>摘要</th><th>详细说明</th><th>可强制跳过</th></tr>");
+        html += QStringLiteral("<table><tr><th>%1</th><th>%2</th><th>%3</th>"
+                               "<th>%4</th><th>%5</th><th>%6</th></tr>")
+                    .arg(trH(QStringLiteral("检查维度")),
+                         trH(QStringLiteral("检查项")),
+                         trH(QStringLiteral("状态")),
+                         trH(QStringLiteral("摘要")),
+                         trH(QStringLiteral("详细说明")),
+                         trH(QStringLiteral("可强制跳过")));
         for (const auto &c : preChecks) {
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
-                        .arg(c.category.toHtmlEscaped(),
-                             c.title.toHtmlEscaped(),
+                        .arg(trH(c.category),
+                             trH(c.title),
                              severityBadgeHtml(c.severity),
-                             c.summary.toHtmlEscaped(),
-                             c.detail.toHtmlEscaped(),
-                             c.canForceOverride ? QStringLiteral("是") : QStringLiteral("否"));
+                             trH(c.summary),
+                             trH(c.detail),
+                             trH(c.canForceOverride ? QStringLiteral("是") : QStringLiteral("否")));
         }
         html += QStringLiteral("</table>");
     }

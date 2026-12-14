@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "cancel_watch.hpp"
 #include "collector.hpp"
 #include <algorithm>
@@ -34,7 +35,7 @@ class Client {
     template <class Function>
     Function symbol(const char* name) {
         const auto address = library_.resolve(name);
-        if (!address) native::fail(QString("OceanBase Connector/C 缺少 %1：%2")
+        if (!address) native::fail(quesail::trText(QString("OceanBase Connector/C 缺少 %1：%2"))
                                     .arg(QString::fromLatin1(name), library_.errorString()));
         return reinterpret_cast<Function>(address);
     }

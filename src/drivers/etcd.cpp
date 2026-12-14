@@ -1,5 +1,6 @@
 #include "quesail/database.hpp"
 #include "quesail/etcd_commands.hpp"
+#include "quesail/i18n.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QJsonArray>
@@ -23,8 +24,9 @@ void verifyStatus(const native::HttpResponse &response) {
     if (response.status == 401 || response.status == 403) fail("etcd 凭据无效或当前账号没有操作权限");
     const auto error = QJsonDocument::fromJson(response.body).object();
     const auto message = error.value("message").toString(error.value("error").toString());
-    fail(QString("etcd 返回 HTTP %1").arg(response.status) +
-         (message.isEmpty() ? QString{} : "：" + message.left(240)));
+    fail(message.isEmpty()
+             ? quesail::trText(QStringLiteral("etcd 返回 HTTP %1")).arg(response.status)
+             : quesail::trText(QStringLiteral("etcd 返回 HTTP %1：%2")).arg(response.status).arg(message.left(240)));
 }
 
 QByteArray bytes(const QJsonObject &object, const QString &field) {
@@ -129,7 +131,8 @@ class EtcdDatabase final : public Database {
                     if (message.isEmpty()) continue;
                     const auto packet = decodeObject(message).value("result").toObject();
                     if (packet.value("canceled").toBool())
-                        fail("etcd 已关闭 watch：" + packet.value("cancel_reason").toString().left(240));
+                        fail(quesail::trText(QStringLiteral("etcd 已关闭 watch：%1"))
+                                 .arg(packet.value("cancel_reason").toString().left(240)));
                     for (const auto &entry : packet.value("events").toArray()) {
                         const auto event = entry.toObject();
                         const auto kv = event.value("kv").toObject();

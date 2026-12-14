@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "quesail/i18n.hpp"
 #include "database_action_form.hpp"
 #include "database_job.hpp"
 #include "data_pane.hpp"
@@ -128,8 +129,9 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
     if (action == Action::Create && current != profiles_.cend() &&
         quesail::oceanBaseTablespaceDdlLimited(*current, node)) {
         ui::MessageDialog::information(this, "新建表空间",
-            "当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。"
-            + (current->serverVersion.isEmpty() ? QString{} : "\n\n服务器版本 " + current->serverVersion));
+            current->serverVersion.isEmpty()
+                ? quesail::trText(QStringLiteral("当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。"))
+                : quesail::trText(QStringLiteral("当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。\n\n服务器版本 %1")).arg(current->serverVersion));
         return;
     }
     const auto target = databaseToolProfile(id, node);
@@ -577,7 +579,7 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
                 for (int i = 0; i < tabs_->count(); ++i)
                     if (auto* pane = qobject_cast<DataPane*>(tabs_->widget(i)); pane && pane->profileId == id)
                         pane->preventEditingAfterSchemaChange();
-            status_->setText(result.diagnostics.isEmpty() ? title+"完成" : result.diagnostics);
+            status_->setText(result.diagnostics.isEmpty() ? quesail::trText(QStringLiteral("%1完成")).arg(title) : result.diagnostics);
             dialog.accept();
             return;
         }
@@ -785,7 +787,7 @@ void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNod
     auto* confirm = new ui::TextInput(form);
     confirm->setObjectName("db2TableMoveConfirmation");
     confirm->setProperty("databaseActionInput", true);
-    confirm->setPlaceholderText("输入表名 " + node.object);
+    confirm->setPlaceholderText(quesail::trText(QStringLiteral("输入表名 %1")).arg(node.object));
     fields->addRow("确认表名", confirm);
 
     auto* hint = appearance::message({}, "databaseActionWarningText");
@@ -828,8 +830,9 @@ void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNod
             catch (const std::exception&) {}
         }
         preview->setPlainText(sql);
-        const auto guidance = keep->isChecked() ? QString("Db2 会将原表改名后保留。") : QString("迁移成功后，Db2 会删除原表副本。");
-        hint->setText("切换时表可能短暂锁定，迁移需要额外磁盘空间。" + guidance);
+        hint->setText(keep->isChecked()
+            ? quesail::trText(QStringLiteral("切换时表可能短暂锁定，迁移需要额外磁盘空间。Db2 会将原表改名后保留。"))
+            : quesail::trText(QStringLiteral("切换时表可能短暂锁定，迁移需要额外磁盘空间。迁移成功后，Db2 会删除原表副本。")));
         apply->setEnabled(!sql.isEmpty() && confirm->text() == node.object);
     };
     const auto load = [&] {
@@ -856,11 +859,12 @@ void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNod
             for (size_t i = 0; i < selections.size(); ++i) {
                 const QSignalBlocker hold(selections[i]);
                 selections[i]->clear();
-                selections[i]->addItem(currentNames[i].isEmpty() ? QString("选择表空间") : "当前位置  " + currentNames[i], -1);
+                selections[i]->addItem(currentNames[i].isEmpty() ? quesail::trText(QStringLiteral("选择表空间"))
+                                                                 : quesail::trText(QStringLiteral("当前位置  %1")).arg(currentNames[i]), -1);
                 for (int j = 0; j < state.destinations.size(); ++j) {
                     const auto& space = state.destinations[j];
                     const bool currentLocation = space.object == currentNames[i];
-                    selections[i]->addItem(currentLocation ? space.object + "（当前）" : space.object, j);
+                    selections[i]->addItem(currentLocation ? quesail::trText(QStringLiteral("%1（当前）")).arg(space.object) : space.object, j);
                     if (currentLocation) selections[i]->setCurrentIndex(selections[i]->count() - 1);
                 }
             }
@@ -869,8 +873,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNod
             QStringList messages;
             if (!state.error.isEmpty()) messages << state.error;
             if (!state.unavailable.isEmpty()) messages << state.unavailable;
-            if (!state.status.isEmpty()) messages << "Db2 迁移状态  " + state.status;
-            if (!state.original.isEmpty()) messages << "原表副本  " + state.original;
+            if (!state.status.isEmpty()) messages << quesail::trText(QStringLiteral("Db2 迁移状态  %1")).arg(state.status);
+            if (!state.original.isEmpty()) messages << quesail::trText(QStringLiteral("原表副本  %1")).arg(state.original);
             if (target->readOnly) messages << "此连接为只读连接，可查看迁移状态。";
             if (state.destinations.isEmpty() && messages.isEmpty()) messages << "未找到可用的目标表空间。";
             report(messages.join('\n'), !state.error.isEmpty() || !state.unavailable.isEmpty());
@@ -899,8 +903,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNod
             working = false;
             state.destinations.clear();
             rebuild();
-            const auto outcome = result.original.isEmpty() ? QString("迁移完成。")
-                : "迁移完成，保留的原表为 " + result.original + "。";
+            const auto outcome = result.original.isEmpty() ? quesail::trText(QStringLiteral("迁移完成。"))
+                : quesail::trText(QStringLiteral("迁移完成，保留的原表为 %1。")).arg(result.original);
             report(result.applied ? outcome : result.error, !result.applied);
             if (!result.submitted) return;
             QTimer::singleShot(0, this, [this, id, node] {
@@ -948,7 +952,7 @@ void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const quesai
     confirm->setObjectName("confirmInnoDbTablespaceDiscard");
     confirm->setProperty("databaseActionInput", true);
     confirm->setAccessibleName("确认丢弃的表");
-    confirm->setPlaceholderText("输入 " + qualified + " 以确认丢弃");
+    confirm->setPlaceholderText(quesail::trText(QStringLiteral("输入 %1 以确认丢弃")).arg(qualified));
     guide->addWidget(confirm);
     auto* staged = new ui::CheckBox("已将兼容的导出文件放入目标数据库目录");
     staged->setObjectName("confirmInnoDbTablespaceStaging");

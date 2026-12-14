@@ -356,7 +356,7 @@ class Dialog final : public quesail::ui::Dialog {
     if (planSql) {
       planSql->setSourceSql(preview);
       if (!previewError.isEmpty())
-        planSql->setPlaceholderText("该逻辑计划暂时无法生成 PostgreSQL SQL。\n"+previewError);
+        planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成 PostgreSQL SQL。\n%1")).arg(previewError));
     }
 
     {
@@ -388,14 +388,16 @@ class Dialog final : public quesail::ui::Dialog {
       }
     }
     for (const auto &a : result.advice) {
-      auto *item =
-          new QListWidgetItem(name(a.title) + "\n" + name(a.detail), advice);
+      auto *item = new QListWidgetItem(
+          quesail::trText(name(a.title)) + "\n" + quesail::trText(name(a.detail)),
+          advice);
       item->setData(Qt::UserRole, qulonglong(a.origin.begin));
       item->setData(Qt::UserRole + 1, qulonglong(a.origin.end));
     }
     if (result.advice.empty())
-      new QListWidgetItem("当前规则未发现明显问题；这不表示查询一定最优。",
-                          advice);
+      new QListWidgetItem(
+          quesail::trText(QStringLiteral("当前规则未发现明显问题；这不表示查询一定最优。")),
+          advice);
     for (const auto &r : result.rules) {
       if (rules->count() >= 1000)
         break;
@@ -405,23 +407,23 @@ class Dialog final : public quesail::ui::Dialog {
                                                  .arg(r.before)
                                                  .arg(r.after),
                               rules);
-      item->setToolTip(name(r.reason));
+      item->setToolTip(quesail::trText(name(r.reason)));
     }
     QString reportWarning;
     try {
       reportBytes = QByteArray::fromStdString(opt::dumpOptimization(result));
       report->setPlainText(
-          QString::fromUtf8(reportBytes.left(512 * 1024)) +
-          (reportBytes.size() > 512 * 1024
-               ? "\n…界面仅显示前 512 KiB，导出可取得完整报告。"
-               : ""));
+          reportBytes.size() > 512 * 1024
+              ? quesail::trText(QStringLiteral("%1\n…界面仅显示前 512 KiB，导出可取得完整报告。"))
+                    .arg(QString::fromUtf8(reportBytes.left(512 * 1024)))
+              : QString::fromUtf8(reportBytes.left(512 * 1024)));
       copy->setEnabled(true);
       exportReport->setEnabled(true);
     } catch (const std::exception &e) {
       reportBytes.clear();
       copy->setEnabled(false);
       exportReport->setEnabled(false);
-      reportWarning = " · 报告超出限额";
+      reportWarning = quesail::trText(QStringLiteral(" · 报告超出限额"));
       report->setPlainText(QString::fromUtf8(e.what()));
     }
     const auto before = result.baseline.nodes[result.baseline.root].total.score(
@@ -429,16 +431,16 @@ class Dialog final : public quesail::ui::Dialog {
                after = result.best.nodes[result.best.root].total.score(
                    result.weights);
     status->setText(
-        quesail::trText(QString(
-            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选 · %5 ms%6"))
+        quesail::trText(QStringLiteral(
+            "基线 %1 → 候选 %2（相对成本） · %3 组 / %4 个逻辑候选 · %5 ms%6%7"))
             .arg(before, 0, 'g', 7)
             .arg(after, 0, 'g', 7)
             .arg(qulonglong(result.memo.groups))
             .arg(qulonglong(result.memo.logicalExpressions))
             .arg(result.elapsedMs, 0, 'f', 1)
-            .arg(result.searchComplete ? ""
-                                       : " · 搜索达到预算，保留已完成方案") +
-        reportWarning);
+            .arg(result.searchComplete ? QString{}
+                                       : quesail::trText(QStringLiteral(" · 搜索达到预算，保留已完成方案")),
+                 reportWarning));
   }
   void start(bool persist = false) {
     Request request = base;

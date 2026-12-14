@@ -1,4 +1,5 @@
 #include "quesail/query_snippets.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include <QCryptographicHash>
 #include <QDir>
@@ -186,20 +187,22 @@ QString expandQuerySnippets(const QuerySnippetLibrary &library, const QString &p
             if (colon < 0) continue; // {{param}} is handled by the existing bound-parameter pipeline.
             const auto type = body.left(colon).trimmed();
             const auto name = body.mid(colon+1).trimmed();
-            if (type != "snippet" && type != "query") fail("未知引用类型：" + type);
+            if (type != "snippet" && type != "query") fail(quesail::trText(QStringLiteral("未知引用类型：%1")).arg(type));
             if (!validName(name)) fail("引用名称无效");
             if (++references > 1024) fail("片段引用次数超过 1024");
             const auto key = type + ':' + canonical(name);
-            if (stack.contains(key)) fail("检测到循环引用：" + (QStringList(stack.values()).join(" → ")) + " → " + name);
+            if (stack.contains(key))
+                fail(quesail::trText(QStringLiteral("检测到循环引用：%1 → %2"))
+                         .arg(QStringList(stack.values()).join(" → "), name));
             QString replacement;
             if (type == "snippet") {
                 const auto s = std::find_if(library.snippets.cbegin(),library.snippets.cend(),[&](const auto &s){
                     return canonical(s.name) == canonical(name) && s.profileId == profile && s.database == database;
                 });
-                if (s == library.snippets.cend()) fail("当前数据库中找不到片段：" + name);
+                if (s == library.snippets.cend()) fail(quesail::trText(QStringLiteral("当前数据库中找不到片段：%1")).arg(name));
                 replacement = s->sql;
             } else {
-                if (!queries) fail("当前上下文不支持查询库引用：" + name);
+                if (!queries) fail(quesail::trText(QStringLiteral("当前上下文不支持查询库引用：%1")).arg(name));
                 replacement = queries(name);
             }
             stack.insert(key);

@@ -231,7 +231,7 @@ public:
             const QString tip = truncateTooltip(QStringLiteral("%1 (%2) · %3")
                                                     .arg(diff->objectName, diff->objectKind, summarizeObjectDiff(*diff)));
             return diff->kind == quesail::SchemaDiffKind::OnlyInTarget
-                ? tip + QStringLiteral("（默认不勾选：同步将删除目标对象，请谨慎手动勾选）")
+                ? quesail::trText(QStringLiteral("%1（默认不勾选：同步将删除目标对象，请谨慎手动勾选）")).arg(tip)
                 : tip;
         }
 

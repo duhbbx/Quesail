@@ -1,4 +1,5 @@
 #include "database_search_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "quesail/consul_commands.hpp"
@@ -749,7 +750,9 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                 auto matches=dbPattern.globalMatch(cell.toString());
                 while(matches.hasNext())databases<<matches.next().captured(1);
             }
-        } catch(const std::exception& e) { warn("无法读取其他 Redis 数据库："+QString::fromUtf8(e.what())); }
+        } catch(const std::exception& e) {
+            warn(quesail::trText(QStringLiteral("无法读取其他 Redis 数据库：%1")).arg(QString::fromUtf8(e.what())));
+        }
     }
     if(databases.isEmpty()&&!profile.database.isEmpty())databases<<profile.database;
     databases.removeDuplicates();
@@ -778,7 +781,8 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                         if (!values.error.isEmpty()) {
                             warn(database + " · " + values.error);
                         } else {
-                            if (values.truncated || values.cellTruncated) warn(database + " · Redis 值读取达到上限");
+                            if (values.truncated || values.cellTruncated)
+                                warn(quesail::trText(QStringLiteral("%1 · Redis 值读取达到上限")).arg(database));
                             const int valueColumn = values.redisType == "string" || values.redisType == "set" ||
                                                     values.redisType == "zset" ? 0 : 1;
                             qint64 hits = 0;
@@ -834,7 +838,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     if (scan.cursor.isEmpty() || scan.cursor=="0") { complete=true; break; }
                 }
                 if ((!complete || ignoredKeys) && !cancel->load())
-                    warn(database+" · Redis 键扫描达到上限，可缩小范围或在键浏览器中继续扫描。");
+                    warn(quesail::trText(QStringLiteral("%1 · Redis 键扫描达到上限，可缩小范围或在键浏览器中继续扫描。")).arg(database));
             } else {
                 for(const auto& row:query(*db,"{\"listCollections\":1,\"authorizedCollections\":true}").rows) {
                     if(cancel->load())break;

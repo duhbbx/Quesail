@@ -86,7 +86,7 @@ QString identifier(const QJsonValue& value, const QString& label, bool collectio
     const auto name = value.toString();
     if (!names.match(name).hasMatch() || name.startsWith("__") ||
         (collection && (!name.front().isUpper() || name.front() == '_')))
-        fail(label + " 必须符合 Weaviate 命名规则。");
+        fail(quesail::trText(QStringLiteral("%1 必须符合 Weaviate 命名规则。")).arg(label));
     return name;
 }
 
@@ -211,7 +211,7 @@ VectorServiceRequest weaviateRequest(const ConnectionProfile& profile, const QJs
     const auto confirmation = body.take("confirm").toString();
     const auto collection = operation.collection ? identifier(body.take("collectionName"),"collectionName",true) : QString{};
     for (auto field = body.constBegin(); field != body.constEnd(); ++field)
-        if (!operation.allowed.contains(field.key())) fail(name + " 不支持参数 " + field.key() + "。");
+        if (!operation.allowed.contains(field.key())) fail(quesail::trText(QStringLiteral("%1 不支持参数 %2。")).arg(name, field.key()));
     const auto tenant = body.contains("tenant") ? tenantName(body.value("tenant")) : QString{};
     const auto prefix = QByteArray("/v1");
     auto path = prefix + operation.suffix;
@@ -281,7 +281,7 @@ VectorServiceRequest weaviateRequest(const ConnectionProfile& profile, const QJs
         for (const auto* mode : {"nearVector","nearText","bm25","hybrid"}) {
             if (!body.contains(mode)) continue;
             ++modes;
-            if (body.value(mode).toObject().isEmpty()) fail(QString::fromLatin1(mode) + " 必须是非空对象。");
+            if (body.value(mode).toObject().isEmpty()) fail(quesail::trText(QStringLiteral("%1 必须是非空对象。")).arg(QString::fromLatin1(mode)));
         }
         if (modes>1) fail("一次查询请选择一种检索方式。");
         if (body.contains("offset")) boundedInteger(body.value("offset"),"offset",0,100000);
@@ -328,7 +328,7 @@ VectorServiceRequest weaviateRequest(const ConnectionProfile& profile, const QJs
         if (!propertyIndex.isEmpty()) target << propertyIndex;
         if (target.isEmpty()) target << identifier(body.value("aliasName"),"aliasName",true);
         const auto expected=target.join('/');
-        if (confirmation!=expected) fail("请将 confirm 设置为完整目标 " + expected + "。");
+        if (confirmation!=expected) fail(quesail::trText(QStringLiteral("请将 confirm 设置为完整目标 %1。")).arg(expected));
     }
     QByteArray wire;
     if (tenants && writes) {

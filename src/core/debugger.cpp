@@ -1,4 +1,5 @@
 #include "quesail/debugger.hpp"
+#include "quesail/i18n.hpp"
 #include "postgres_catalog_names.hpp"
 #include "mysql_routine_debugger.hpp"
 #include "dameng_debugger.hpp"
@@ -89,7 +90,7 @@ QString variableName(const QString &v, K kind) {
                             "L}\\p{N}_$#]*)*$")
              .match(v)
              .hasMatch())
-        fail("变量名称无效：" + v);
+        fail(quesail::trText(QStringLiteral("变量名称无效：%1")).arg(v));
     if (kind == K::SQLServer && !v.startsWith('@'))
         fail("T-SQL 变量必须以 @ 开头");
     return v;
@@ -250,10 +251,7 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
     } else if (k == K::Trino) {
         c.summary = "使用当前编辑内容内联试跑 SQL 函数，查看返回值、错误及耗时。";
     } else
-        c.summary = databaseKindName(k) +
-                    " 没有 Quesail "
-                    "可用的服务端交互调试接口。使用输出、日志追踪"
-                    "或选区执行；这些操作不会模拟服务端断点。";
+        c.summary = quesail::trText(QStringLiteral("%1 没有 Quesail 可用的服务端交互调试接口。使用输出、日志追踪或选区执行；这些操作不会模拟服务端断点。")).arg(databaseKindName(k));
     return c;
 }
 DebugCapabilities inspectDebugEnvironment(Database &db,
@@ -348,8 +346,8 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 uxdb ? "https://www.uxdb.net.cn/download" : plsql
                 ? "https://help.kingbase.com.cn/v8.6.7.12/development/sql-plsql/ref-extended-plug-in/plsql_pldbgapi.html"
                 : "https://github.com/EnterpriseDB/pldebugger";
-            add(extension + " 扩展", installed,
-                "请由 DBA 在目标数据库安装 " + extension + "。", docs);
+            add(quesail::trText(QStringLiteral("%1 扩展")).arg(extension), installed,
+                quesail::trText(QStringLiteral("请由 DBA 在目标数据库安装 %1。")).arg(extension), docs);
             if (!installed) return c;
             c.apiSchema = plsql && !uxdb ? QString("plsql_debug") : ext.rows.front().value(0).toString();
             c.apiFunctionPrefix = plsql ? (uxdb ? "plsql" : "plsql_") : "";
@@ -358,8 +356,8 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 const auto preload = scalar(db, "SHOW shared_preload_libraries", cancel);
                 auto modules=preload.split(',');
                 for (auto& name:modules) name=name.trimmed().section('/',-1).remove('"');
-                add(module + " 预加载", modules.contains(module),
-                    "请由 DBA 将 " + module + " 加入 shared_preload_libraries 并重启服务。", docs);
+                add(quesail::trText(QStringLiteral("%1 预加载")).arg(module), modules.contains(module),
+                    quesail::trText(QStringLiteral("请由 DBA 将 %1 加入 shared_preload_libraries 并重启服务。")).arg(module), docs);
             }
             const auto api = quoteIdentifier(c.apiSchema, p.driver) + "." + c.apiFunctionPrefix;
             try {
@@ -424,10 +422,10 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                             cancel);
                 add("例程调试信息",
                     !obj.rows.isEmpty() && obj.rows[0][0].toString() == "TRUE",
-                    "由对象所有者执行 ALTER " + n.kind.toUpper() + " " +
-                        quoteIdentifier(n.schema, K::Oracle) + "." +
-                        quoteIdentifier(n.object, K::Oracle) +
-                        " COMPILE DEBUG；此处不会自动重新编译。");
+                    quesail::trText(QStringLiteral("由对象所有者执行 ALTER %1 %2.%3 COMPILE DEBUG；此处不会自动重新编译。"))
+                        .arg(n.kind.toUpper(),
+                             quoteIdentifier(n.schema, K::Oracle),
+                             quoteIdentifier(n.object, K::Oracle)));
             }
             auto owner = scalar(db, "SELECT USER FROM dual", cancel);
             auto grants = checked(
@@ -826,13 +824,14 @@ QString debugTraceSql(K k, const QString &run, const QString &variable,
            ";";
 }
 QString debugContextText(const DebugStart &start, const DebugSnapshot &snap) {
-    QString out =
-        "Quesail 数据库调试上下文\n时间：" +
-        QDateTime::currentDateTime().toString(Qt::ISODate) + "\n例程：" +
-        start.definition.node.schema + "." + start.definition.node.object +
-        "\n状态：" + debugStateName(snap.state) + "\n行号：" +
-        QString::number(snap.line) + "\n调用 / 参数（可能包含敏感数据）：\n" +
-        start.invocation.left(65536) + "\n变量快照：\n";
+    QString out = quesail::trText(QStringLiteral(
+        "Quesail 数据库调试上下文\n时间：%1\n例程：%2.%3\n状态：%4\n行号：%5\n调用 / 参数（可能包含敏感数据）：\n%6\n变量快照：\n"))
+        .arg(QDateTime::currentDateTime().toString(Qt::ISODate),
+             start.definition.node.schema,
+             start.definition.node.object,
+             debugStateName(snap.state),
+             QString::number(snap.line),
+             start.invocation.left(65536));
     for (const auto &v : snap.variables)
         out += v.name + " (" + v.type +
                ") = " + (v.stale ? "[执行后未更新] " : "") +
@@ -842,10 +841,10 @@ QString debugContextText(const DebugStart &start, const DebugSnapshot &snap) {
         out += v.name + " = " +
                (v.error.isEmpty() ? v.value : v.error).left(4096) + '\n';
     for (const auto &f : snap.frames)
-        out += "帧 " + QString::number(f.index) + " " + f.routine + ":" +
-               QString::number(f.line) + '\n';
+        out += quesail::trText(QStringLiteral("帧 %1 %2:%3\n"))
+                   .arg(QString::number(f.index), f.routine, QString::number(f.line));
     if (!snap.error.isEmpty())
-        out += "错误：" + snap.error;
+        out += quesail::trText(QStringLiteral("错误：%1")).arg(snap.error);
     return out.left(256 * 1024);
 }
 
@@ -888,7 +887,7 @@ struct DebugSession::Impl {
     }
     void checkStatus(const QString &status, const QString &operation) {
         if (status != "0")
-            fail(operation + "失败，DBMS_DEBUG 状态码：" + status);
+            fail(quesail::trText(QStringLiteral("%1失败，DBMS_DEBUG 状态码：%2")).arg(operation, status));
     }
     QueryResult oracleStatus(const QString &expression,
                              const Cancellation &cancel) {
@@ -959,8 +958,8 @@ struct DebugSession::Impl {
                                                 QString::number(b.line)),
                                          cancel);
                         if (r.rows.isEmpty() || !truth(r.rows[0][0]))
-                            fail("服务器拒绝断点：" + b.routine + ":" +
-                                 QString::number(b.line));
+                            fail(quesail::trText(QStringLiteral("服务器拒绝断点：%1:%2"))
+                                     .arg(b.routine, QString::number(b.line)));
                     } else if (capabilities.backend == DebugBackend::Oracle) {
                         auto r = checked(
                             *control,
@@ -1158,7 +1157,7 @@ struct DebugSession::Impl {
         v.value = r.rows[0].value(1).toString();
         v.isNull = truth(r.rows[0].value(2));
         if (r.rows[0][0].toInt() != 0 && !v.isNull)
-            v.error = "不可用（DBMS_DEBUG " + r.rows[0][0].toString() + "）";
+            v.error = quesail::trText(QStringLiteral("不可用（DBMS_DEBUG %1）")).arg(r.rows[0][0].toString());
         if (v.isNull)
             v.value = "NULL";
         return v;
@@ -1214,7 +1213,7 @@ struct DebugSession::Impl {
             for (const auto &v : snapshot.variables)
                 if (v.name.compare(name, Qt::CaseInsensitive) == 0) {
                     if (!v.error.isEmpty() || v.stale) {
-                        out.error = "变量不可用：" + v.name;
+                        out.error = quesail::trText(QStringLiteral("变量不可用：%1")).arg(v.name);
                         return out;
                     }
                     QString replacement =
@@ -1435,7 +1434,7 @@ struct DebugSession::Impl {
                         json = QJsonDocument::fromJson(value.toUtf8());
                     } catch (const std::exception &e) {
                         v.error =
-                            "复合值展开失败：" + QString::fromUtf8(e.what());
+                            quesail::trText(QStringLiteral("复合值展开失败：%1")).arg(QString::fromUtf8(e.what()));
                     }
                 }
                 if (json.isArray())
@@ -1495,7 +1494,7 @@ struct DebugSession::Impl {
                                       cancel);
                 if (!value.error.isEmpty()) {
                     snapshot.error =
-                        "条件断点求值失败，保持暂停：" + value.error;
+                        quesail::trText(QStringLiteral("条件断点求值失败，保持暂停：%1")).arg(value.error);
                     return true;
                 }
                 if (value.value == "1")
@@ -1522,7 +1521,7 @@ struct DebugSession::Impl {
                 snapshot.error = targetError;
             else if (!cleanupCancellation &&
                      !snapshot.error.contains(targetError))
-                snapshot.error += "\n目标会话：" + targetError;
+                snapshot.error += quesail::trText(QStringLiteral("\n目标会话：%1")).arg(targetError);
             for (auto &v : snapshot.variables)
                 v.stale = true;
             for (auto &v : snapshot.watches)

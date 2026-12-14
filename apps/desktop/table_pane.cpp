@@ -746,7 +746,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         auto* picker = new quesail::ui::ContextSelect(parent);
         picker->setEditable(true);
         picker->setInsertPolicy(QComboBox::NoInsert);
-        picker->setSearchPlaceholder("搜索" + title);
+        picker->setSearchPlaceholder(quesail::trText(QStringLiteral("搜索%1")).arg(title));
         picker->lineEdit()->setReadOnly(true);
         picker->lineEdit()->setPlaceholderText("使用默认设置");
         picker->addItem(QString{});
@@ -767,7 +767,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
                 picker->setProperty("loadingTableChoices", true);
                 referenceLoader_(picker, scope, [picker](const QStringList& values, const QString& error) {
                     picker->setProperty("loadingTableChoices", false);
-                    picker->setToolTip(error.isEmpty() ? QString{} : "未能读取可用选项：" + error);
+                    picker->setToolTip(error.isEmpty() ? QString{} : quesail::trText(QStringLiteral("未能读取可用选项：%1")).arg(error));
                     if (!error.isEmpty()) return;
                     const auto selected = picker->currentText();
                     const QSignalBlocker comboSignals(picker), inputSignals(picker->lineEdit());
@@ -2091,8 +2091,8 @@ QString TablePane::applyDesignResult(const quesail::TableDesignResult &result, b
     } else {
         acceptDefinition(result.definition);
         detail = !result.refreshError.isEmpty()
-            ? "表结构已保存，但刷新未完成，请重新读取。\n" + result.refreshError
-            : saved ? "表结构已保存" : "已读取表结构";
+            ? quesail::trText(QStringLiteral("表结构已保存，但刷新未完成，请重新读取。\n%1")).arg(result.refreshError)
+            : saved ? quesail::trText(QStringLiteral("表结构已保存")) : quesail::trText(QStringLiteral("已读取表结构"));
         setFeedback(detail, result.refreshError.isEmpty() ? Feedback::Info : Feedback::Warning);
         emit draftChanged();
     }
@@ -2269,8 +2269,9 @@ void TablePane::updateTools() {
     const auto row=fields->currentIndex().row();
     const bool removeDraft=row>=0 && row<model->columns.size() && model->columns[row].originalName.isEmpty();
     remove->setVisible(object || column);
-    add->setText(quesail::trText(QStringLiteral("添加") + label));
-    remove->setText(quesail::trText(generic ? QStringLiteral("移除新字段") : (QStringLiteral("删除") + label)));
+    add->setText(quesail::trText(QStringLiteral("添加%1")).arg(label));
+    remove->setText(generic ? quesail::trText(QStringLiteral("移除新字段"))
+                            : quesail::trText(QStringLiteral("删除%1")).arg(label));
     const bool accessRule=profile.driver==K::Access && object && type==O::Check;
     add->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex && !existingHybridCheck &&
         (!inceptorIndex || globalIndexTable));

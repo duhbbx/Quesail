@@ -1,4 +1,5 @@
 #include "quesail/package_members.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/informix.hpp"
 #include "quesail/routine_design.hpp"
@@ -371,7 +372,7 @@ void readPackageMemberCallTypes(Database& db, K driver, SourceDefinition& defini
             "WHERE t.oid="+names.builtin("to_regtype")+(usesPostgresJdbcBindings(driver) ? "(?)::oid" : "($1)::oid"),cancel,2,{type});
         const auto row=rows.rows.value(0);
         if (rows.rows.size()!=1 || row.value(0).toString().isEmpty() || row.value(1).toString().isEmpty())
-            fail("无法确认包成员参数类型 "+type+"，请用原生 SQL 指定参数。");
+            fail(quesail::trText(QStringLiteral("无法确认包成员参数类型 %1，请用原生 SQL 指定参数。")).arg(type));
         argument.tableProperties["pgArgMode"]=mode;
         argument.tableProperties["pgArgTypeSchema"]=row.value(0);
         argument.tableProperties["pgArgTypeName"]=row.value(1);
@@ -403,7 +404,7 @@ void readPolarMemberCall(Database& db,const ConnectionProfile& profile,SourceDef
         if (resolution.cancelled || cancel->load()) fail("操作已停止");
         const auto oid=resolution.rows.value(0).value(0).toString();
         if (!resolution.error.isEmpty() || resolution.truncated || resolution.cellTruncated || !oid.toUInt())
-            fail("无法确认包成员参数类型 "+type+"。请使用原生 SQL 调用此签名。");
+            fail(quesail::trText(QStringLiteral("无法确认包成员参数类型 %1。请使用原生 SQL 调用此签名。")).arg(type));
         requestedTypes << oid;
         requestedModes << mode;
         requestedNames << argument.name;
@@ -771,7 +772,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
                 QString diagnostics;for(const auto& row:errors.rows)diagnostics+=QString("%1:%2 %3\n").arg(row[0].toString(),row[1].toString(),row[2].toString());
                 const auto restored=applyPackageChanges(*db,p,out.definition,baseline.node,before.sql,false,cancellation());
                 out.applied=false;out.restored=restored.applied && restored.refreshError.isEmpty();out.partial=!out.restored;
-                out.error="包体编译失败：\n"+diagnostics;if(!out.restored)out.warning+="\n恢复原包体失败："+restored.error+restored.refreshError;
+                out.error=quesail::trText(QStringLiteral("包体编译失败：\n%1")).arg(diagnostics);if(!out.restored)out.warning+=quesail::trText(QStringLiteral("\n恢复原包体失败：%1%2")).arg(restored.error, restored.refreshError);
                 out.definition=before;return out;
             }
         }

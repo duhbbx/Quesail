@@ -1,4 +1,5 @@
 #include "derby_objects.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/source_design.hpp"
@@ -312,7 +313,7 @@ QString exportDerbySchema(const ConnectionProfile& profile,const CatalogNode& no
             scope.object.clear();
             const auto found=loadCatalog(*db,scoped,scope,cancel);
             if (found.cancelled || found.truncated || !found.error.isEmpty())
-                fail("Derby 对象目录未完整返回："+objectKind+" "+found.error);
+                fail(quesail::trText(QStringLiteral("Derby 对象目录未完整返回：%1 %2")).arg(objectKind, found.error));
             return found.nodes;
         };
 

@@ -454,8 +454,9 @@ void ObjectStoragePane::listBuckets() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("读取存储桶失败：") + errText +
-                                      (body.isEmpty() ? QString{} : QStringLiteral(" · ") + QString::fromUtf8(body.left(240))));
+                statusLabel_->setText(body.isEmpty()
+                    ? quesail::trText(QStringLiteral("读取存储桶失败：%1")).arg(errText)
+                    : quesail::trText(QStringLiteral("读取存储桶失败：%1 · %2")).arg(errText, QString::fromUtf8(body.left(240))));
                 return;
             }
             const auto buckets = quesail::parseS3BucketsXml(body);
@@ -501,7 +502,7 @@ void ObjectStoragePane::listObjects(const QString &bucket, const QString &prefix
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("读取对象失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("读取对象失败：%1")).arg(errText));
                 return;
             }
             const auto list = quesail::parseS3ListObjectsV2Xml(body, prefix);
@@ -509,7 +510,7 @@ void ObjectStoragePane::listObjects(const QString &bucket, const QString &prefix
             objectModel_->removeRows(0, objectModel_->rowCount());
             for (const auto &entry : entries_) {
                 auto *name = new QStandardItem(entry.displayName);
-                auto *kindItem = new QStandardItem(entry.folder ? QStringLiteral("目录") : QStringLiteral("对象"));
+                auto *kindItem = new QStandardItem(quesail::trText(entry.folder ? QStringLiteral("目录") : QStringLiteral("对象")));
                 auto *sizeItem = new QStandardItem(entry.folder ? QStringLiteral("-") : formatByteSize(entry.size));
                 auto *modItem = new QStandardItem(entry.lastModified);
                 auto *etagItem = new QStandardItem(entry.etag);
@@ -547,7 +548,7 @@ void ObjectStoragePane::previewSelectedObject() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("预览失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("预览失败：%1")).arg(errText));
                 return;
             }
             previewEdit_->setPlainText(QString::fromUtf8(data));
@@ -571,7 +572,7 @@ void ObjectStoragePane::downloadSelectedObject() {
         QNetworkRequest request(reqData.url);
         for (auto it = reqData.headers.cbegin(); it != reqData.headers.cend(); ++it)
             request.setRawHeader(it.key(), it.value());
-        setBusyState(true, "正在下载 " + entry.key);
+        setBusyState(true, quesail::trText(QStringLiteral("正在下载 %1")).arg(entry.key));
         auto *reply = network_->get(request);
         activeReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply, savePath, key = entry.key] {
@@ -582,7 +583,7 @@ void ObjectStoragePane::downloadSelectedObject() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("下载失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("下载失败：%1")).arg(errText));
                 return;
             }
             QFile out(savePath);
@@ -622,7 +623,7 @@ void ObjectStoragePane::uploadObjectFile() {
         QNetworkRequest request(reqData.url);
         for (auto it = reqData.headers.cbegin(); it != reqData.headers.cend(); ++it)
             request.setRawHeader(it.key(), it.value());
-        setBusyState(true, "正在上传 " + key);
+        setBusyState(true, quesail::trText(QStringLiteral("正在上传 %1")).arg(key));
         auto *reply = network_->put(request, payload);
         activeReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply, key] {
@@ -632,10 +633,10 @@ void ObjectStoragePane::uploadObjectFile() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("上传失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("上传失败：%1")).arg(errText));
                 return;
             }
-            statusLabel_->setText("已上传对象 " + key);
+            statusLabel_->setText(quesail::trText(QStringLiteral("已上传对象 %1")).arg(key));
             listObjects(currentBucket_, currentPrefix_);
         });
     } catch (const std::exception &e) {
@@ -655,7 +656,7 @@ void ObjectStoragePane::createFolder() {
         QNetworkRequest request(reqData.url);
         for (auto it = reqData.headers.cbegin(); it != reqData.headers.cend(); ++it)
             request.setRawHeader(it.key(), it.value());
-        setBusyState(true, "正在创建目录 " + key);
+        setBusyState(true, quesail::trText(QStringLiteral("正在创建目录 %1")).arg(key));
         auto *reply = network_->put(request, QByteArray{});
         activeReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -665,7 +666,7 @@ void ObjectStoragePane::createFolder() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("新建目录失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("新建目录失败：%1")).arg(errText));
                 return;
             }
             listObjects(currentBucket_, currentPrefix_);
@@ -679,7 +680,7 @@ void ObjectStoragePane::deleteSelectedObject() {
     const auto idx = objectGrid_->currentIndex();
     if (!idx.isValid() || idx.row() >= entries_.size() || currentBucket_.isEmpty()) return;
     const auto &entry = entries_.at(idx.row());
-    if (QMessageBox::question(this, "删除对象", "确定删除 " + entry.key + " ？") != QMessageBox::Yes)
+    if (QMessageBox::question(this, "删除对象", quesail::trText(QStringLiteral("确定删除 %1 ？")).arg(entry.key)) != QMessageBox::Yes)
         return;
     abortActiveReply();
     try {
@@ -687,7 +688,7 @@ void ObjectStoragePane::deleteSelectedObject() {
         QNetworkRequest request(reqData.url);
         for (auto it = reqData.headers.cbegin(); it != reqData.headers.cend(); ++it)
             request.setRawHeader(it.key(), it.value());
-        setBusyState(true, "正在删除 " + entry.key);
+        setBusyState(true, quesail::trText(QStringLiteral("正在删除 %1")).arg(entry.key));
         auto *reply = network_->deleteResource(request);
         activeReply_ = reply;
         connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -697,7 +698,7 @@ void ObjectStoragePane::deleteSelectedObject() {
             reply->deleteLater();
             setBusyState(false);
             if (err != QNetworkReply::NoError) {
-                statusLabel_->setText(QStringLiteral("删除失败：") + errText);
+                statusLabel_->setText(quesail::trText(QStringLiteral("删除失败：%1")).arg(errText));
                 return;
             }
             listObjects(currentBucket_, currentPrefix_);

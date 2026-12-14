@@ -148,7 +148,7 @@ void SqlAstView::appendValue(QStandardItem *parent, const QString &name,
   if ((value.isObject() && !value.toObject().isEmpty()) ||
       (value.isArray() && !value.toArray().isEmpty())) {
     branches_.insert(key, {value, offset});
-    key->appendRow(new QStandardItem("展开加载"));
+    key->appendRow(new QStandardItem(quesail::trText(QStringLiteral("展开加载"))));
   }
 }
 

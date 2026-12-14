@@ -416,7 +416,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             if (id.isEmpty()) continue;
             auto space = item(id,id,"加密逻辑表空间",{{"encryption",row.value(1)},{"encrypted",row.value(2)},
                                                          {"status",row.value(3)},{"encryptionId",true}});
-            space.name = "表空间 #" + id;
+            space.name = quesail::trText(QStringLiteral("表空间 #%1")).arg(id);
             spaces.nodes << std::move(space);
         }
     } else if (family == Family::MySql) {
@@ -1464,7 +1464,7 @@ QString readMySqlTableTablespace(Database& db, const CatalogNode& node, const Ca
     QStringList spaces;
     for (const auto& row : result.rows) {
         if (row[0].toULongLong() == 0) spaces << "innodb_system（系统表空间）";
-        else if (row[2].toString() == "Single") spaces << "独立表空间 · " + row[1].toString();
+        else if (row[2].toString() == "Single") spaces << quesail::trText(QStringLiteral("独立表空间 · %1")).arg(row[1].toString());
         else if (!row[1].isNull()) spaces << row[1].toString();
     }
     spaces.removeDuplicates();
@@ -1528,7 +1528,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     add("数据库块大小（字节）", row.value(2));
                 } catch (const std::exception& error) {
                     if (cancel->load()) throw;
-                    result.warning = "无法读取表空间总占用。\n" + QString::fromUtf8(error.what());
+                    result.warning = quesail::trText(QStringLiteral("无法读取表空间总占用。\n%1")).arg(QString::fromUtf8(error.what()));
                 }
             }
             add("存储参数", fields["options"]);
@@ -1566,7 +1566,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     add(temporary ? "数据库默认临时表空间" : "数据库默认表空间", currentDefault == node.object ? "是" : "否");
                 } catch (const std::exception& error) {
                     if (cancel->load()) throw;
-                    result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
+                    result.warning = quesail::trText(QStringLiteral("无法读取数据库默认表空间。\n%1")).arg(QString::fromUtf8(error.what()));
                 }
             }
         } else if (family == Family::GoldenDb) {
@@ -1625,16 +1625,19 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                 add("预取页数", fields.value("db2Prefetch").toInt()<0 ? QVariant("自动") : fields.value("db2Prefetch"));
             for (const auto& value : fields.value("db2Growth").toList()) {
                 const auto row = value.toList();
-                const auto prefix = quesail::trText(QString("成员 %1 · ")).arg(row.value(0).toString());
+                const auto member = row.value(0).toString();
                 const bool autoResize = row.value(3).toBool();
-                add(prefix + "自动增长", autoResize ? "是" : "否");
+                add(quesail::trText(QStringLiteral("成员 %1 · 自动增长")).arg(member),
+                    autoResize ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否")));
                 if (!autoResize) continue;
                 const auto step = row.value(4).toLongLong();
                 const auto percent = row.value(5).toInt();
                 const auto limit = row.value(6).toLongLong();
-                add(prefix + "增长量", percent > 0 ? QString::number(percent) + "%" :
-                    step > 0 ? QString::number(step) + " 字节" : QString("自动"));
-                add(prefix + "增长上限", limit < 0 ? QString("不限") : QString::number(limit) + " 字节");
+                add(quesail::trText(QStringLiteral("成员 %1 · 增长量")).arg(member),
+                    percent > 0 ? QStringLiteral("%1%").arg(percent) :
+                    step > 0 ? quesail::trText(QStringLiteral("%1 字节")).arg(step) : quesail::trText(QStringLiteral("自动")));
+                add(quesail::trText(QStringLiteral("成员 %1 · 增长上限")).arg(member),
+                    limit < 0 ? quesail::trText(QStringLiteral("不限")) : quesail::trText(QStringLiteral("%1 字节")).arg(limit));
             }
         } else if (family == Family::Dameng) {
             add("状态", fields["status"]);
@@ -1647,18 +1650,22 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("加密", fields["encryption"]);
             if (fields.value("maxAutoExtendMiB").toInt() > 0)
                 add("自动扩展步长", fields.value("autoExtendBytes").toLongLong() == 0
-                    ? QVariant("服务器默认") : QVariant(fields.value("autoExtendBytes").toString() + " 字节"));
+                    ? QVariant(quesail::trText(QStringLiteral("服务器默认")))
+                    : QVariant(quesail::trText(QStringLiteral("%1 字节")).arg(fields.value("autoExtendBytes").toString())));
         }
         if (profile.driver==DatabaseKind::Cloudberry) {
             try {
                 const auto paths=read(db,"SELECT gp_segment_id,tblspc_loc "
                     "FROM pg_catalog.gp_tablespace_location($1::oid) ORDER BY gp_segment_id",cancel,{node.key},256);
                 for (const auto& path:paths.rows)
-                    add(path.value(0).toInt()==-1 ? "协调节点目录" : "分段 "+path.value(0).toString()+" 目录",path.value(1));
+                    add(path.value(0).toInt()==-1
+                            ? quesail::trText(QStringLiteral("协调节点目录"))
+                            : quesail::trText(QStringLiteral("分段 %1 目录")).arg(path.value(0).toString()),
+                        path.value(1));
                 if (paths.truncated || paths.cellTruncated) result.warning="分段路径过多，已截断部分结果。";
             } catch (const std::exception& error) {
                 if (cancel->load()) throw;
-                result.warning="无法读取分段路径。\n"+QString::fromUtf8(error.what());
+                result.warning=quesail::trText(QStringLiteral("无法读取分段路径。\n%1")).arg(QString::fromUtf8(error.what()));
             }
         }
         QueryResult files;
@@ -1667,23 +1674,27 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
             if (!result.warning.isEmpty()) result.warning += '\n';
-            result.warning += "无法读取数据文件信息。\n" + QString::fromUtf8(error.what());
+            result.warning += quesail::trText(QStringLiteral("无法读取数据文件信息。\n%1")).arg(QString::fromUtf8(error.what()));
         }
         int fileNumber = 0;
         QVariantList selectable;
         for (const auto& row : files.rows) {
             const auto suffix = QString::number(++fileNumber);
-            add((family==Family::PostgreSql ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
+            add(family==Family::PostgreSql
+                    ? quesail::trText(QStringLiteral("主文件起始路径 %1")).arg(suffix)
+                    : quesail::trText(QStringLiteral("数据文件 %1")).arg(suffix),
                 row.value(0));
-            add((family==Family::PostgreSql ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
+            add(family==Family::PostgreSql
+                    ? quesail::trText(QStringLiteral("主文件总大小（字节） %1")).arg(suffix)
+                    : quesail::trText(QStringLiteral("文件大小（字节） %1")).arg(suffix),
                 row.value(1));
             if (family==Family::PostgreSql)
-                add("文件所属对象 " + suffix, row.value(2));
-            else add("自动扩展 " + suffix, row.value(2));
+                add(quesail::trText(QStringLiteral("文件所属对象 %1")).arg(suffix), row.value(2));
+            else add(quesail::trText(QStringLiteral("自动扩展 %1")).arg(suffix), row.value(2));
             if (row.size() >= 6) {
                 if (row.value(2).toString() == "YES") {
-                    add("扩展步长（KiB） " + suffix, row.value(4));
-                    add("扩展上限（字节） " + suffix, row.value(5));
+                    add(quesail::trText(QStringLiteral("扩展步长（KiB） %1")).arg(suffix), row.value(4));
+                    add(quesail::trText(QStringLiteral("扩展上限（字节） %1")).arg(suffix), row.value(5));
                 }
                 if (!files.cellTruncated && !row.value(0).toString().isEmpty() && !row.value(3).isNull())
                     selectable << QVariantMap{{"path", row.value(0)}, {"sizeBytes", row.value(1)},
@@ -1723,7 +1734,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     } catch (const std::exception& error) {
                         if (cancel->load()) throw;
                         if (!result.warning.isEmpty()) result.warning += '\n';
-                        result.warning += "无法读取所属表的建表定义。\n" + QString::fromUtf8(error.what());
+                        result.warning += quesail::trText(QStringLiteral("无法读取所属表的建表定义。\n%1")).arg(QString::fromUtf8(error.what()));
                     }
                 }
             }
@@ -2127,8 +2138,8 @@ QString db2MovePriorBackup(Database& db, const CatalogNode& node, const QVariant
     const auto exists = read(db, "SELECT 1 FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=?",
         cancel, {node.schema, original}, 2);
     if (exists.rows.isEmpty()) return {};
-    return "Db2 会重复使用迁移副本及索引名称。再次迁移前，请先归档保留的原表及其索引 " +
-        quoteIdentifier(node.schema, DatabaseKind::Db2) + "." + quoteIdentifier(original, DatabaseKind::Db2) + "。";
+    return quesail::trText(QStringLiteral("Db2 会重复使用迁移副本及索引名称。再次迁移前，请先归档保留的原表及其索引 %1.%2。"))
+        .arg(quoteIdentifier(node.schema, DatabaseKind::Db2), quoteIdentifier(original, DatabaseKind::Db2));
 }
 
 ConnectionProfile db2MoveProfile(const ConnectionProfile& profile, const CatalogNode& node) {

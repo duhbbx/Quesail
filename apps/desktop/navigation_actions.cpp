@@ -1033,8 +1033,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const bool solr=driver==quesail::DatabaseKind::Solr;
       const bool meili=driver==quesail::DatabaseKind::Meilisearch;
       const bool cloud=solr && node.detail=="solrcloud";
-      const auto objectLabel=solr ? (cloud ? QString("集合") : QString("核心")) : QString("索引");
-      auto *actions = addIconMenu(menu, Icon::Settings, "管理"+objectLabel);
+      const auto objectLabel = solr ? (cloud ? quesail::trText(QStringLiteral("集合"))
+                                             : quesail::trText(QStringLiteral("核心")))
+                                    : quesail::trText(QStringLiteral("索引"));
+      auto *actions = addIconMenu(menu, Icon::Settings, quesail::trText(QStringLiteral("管理%1")).arg(objectLabel));
       actions->setEnabled(idle && !readOnly);
       const auto draft = [&](Icon icon, const QString& title, QJsonObject command, bool needsIdentity) {
         auto *entry = addIconAction(*actions, icon, title, this, [this,id,command] {
@@ -1047,19 +1049,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (solr) initial=cloud ? QJsonObject{{"configSet","_default"},{"numShards",1},{"replicationFactor",1}}
                               : QJsonObject{{"configSet",""}};
       if (meili) initial=QJsonObject{{"primaryKey","id"}};
-      draft(Icon::Add,"新建"+objectLabel,{{"operation","createIndex"},{"index",""},{"body",initial}},false);
+      draft(Icon::Add,quesail::trText(QStringLiteral("新建%1")).arg(objectLabel),{{"operation","createIndex"},{"index",""},{"body",initial}},false);
       if (kind=="searchIndex") {
         auto settings=solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}})
                            : QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}};
         if (meili) settings=QJsonObject{};
-        draft(Icon::Settings,solr && !cloud ? "重命名核心" : "编辑"+objectLabel+"设置",
+        draft(Icon::Settings,solr && !cloud ? quesail::trText(QStringLiteral("重命名核心")) : quesail::trText(QStringLiteral("编辑%1设置")).arg(objectLabel),
               {{"operation","updateIndexSettings"},{"index",node.object},{"uuid",node.key},{"body",settings}},true);
         if (!solr) {
           const auto definition=meili ? QJsonObject{} : QJsonObject{{"properties",QJsonObject{}}};
           draft(Icon::Edit,meili ? "编辑索引 UID 或主键" : "更新字段映射",
                 {{"operation","updateIndexMapping"},{"index",node.object},{"uuid",node.key},{"body",definition}},true);
         }
-        draft(Icon::Remove,"删除"+objectLabel,{{"operation","deleteIndex"},{"index",node.object},
+        draft(Icon::Remove,quesail::trText(QStringLiteral("删除%1")).arg(objectLabel),{{"operation","deleteIndex"},{"index",node.object},
             {"uuid",node.key},{"confirm",""}},true);
       }
       if (meili) draft(Icon::Refresh,"查看异步任务",{{"operation","task"},{"taskUid",QJsonValue::Null}},false);
@@ -1855,16 +1857,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      : action == A::EnableTableChild  ? 3
                      : action == A::DisableTableChild ? 4
                                                       : 0;
-      auto text = (op == 1   ? "新建"
-                   : op == 2 ? "删除"
-                   : op == 3 ? "启用"
-                   : op == 4 ? "禁用"
-                             : "设计") +
-                  label;
+      auto text = (op == 1   ? quesail::trText(QStringLiteral("新建%1"))
+                   : op == 2 ? quesail::trText(QStringLiteral("删除%1"))
+                   : op == 3 ? quesail::trText(QStringLiteral("启用%1"))
+                   : op == 4 ? quesail::trText(QStringLiteral("禁用%1"))
+                             : quesail::trText(QStringLiteral("设计%1")))
+                      .arg(label);
       if (op==2 && kind=="primaryKey" && driver==quesail::DatabaseKind::CockroachDb)
-        text="移除显式主键（使用自动行 ID）";
+        text = quesail::trText(QStringLiteral("移除显式主键（使用自动行 ID）"));
       auto *childAction = menu.addAction(
-          quesail::trText(text), this, [this, item, op] { editTableChild(item, op); });
+          text, this, [this, item, op] { editTableChild(item, op); });
       childAction->setObjectName(op == 1   ? "contextNewTableChild"
                                  : op == 2 ? "contextDeleteTableChild"
                                            : "contextEditTableChild");
@@ -1974,7 +1976,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       }
       if (quesail::isExtendedObjectFolderKind(kind) || quesail::isExtendedObjectKind(kind)) {
-        const auto label = "新建" + quesail::catalogObjectTypeName(kind);
+        const auto label = quesail::trText(QStringLiteral("新建%1")).arg(quesail::catalogObjectTypeName(kind));
         auto *act = menu.addAction(label, this, [this, id, node, profile] {
           if (profile == profiles_.cend()) return;
           const auto sql = quesail::extendedObjectCreateTemplate(*profile, node);
@@ -1995,7 +1997,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
-      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）" : "新建" + quesail::catalogObjectTypeName(object),
+      menu.addAction(object=="sequence" ? quesail::trText(QStringLiteral("新建序列（SQL 定义）"))
+                                        : quesail::trText(QStringLiteral("新建%1")).arg(quesail::catalogObjectTypeName(object)),
                      this, [this, item] { openSource(item, false); })
           ->setEnabled(idle && sourceWritable);
       break;
@@ -2023,18 +2026,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
-      added = menu.addAction(quesail::trText(quesail::isCqlFamily(driver) && kind == "view"
-                                 ? QStringLiteral("删除物化视图")
-                                 : QStringLiteral("删除") + quesail::catalogObjectTypeName(kind)),
+      added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view"
+                                 ? quesail::trText(QStringLiteral("删除物化视图"))
+                                 : quesail::trText(QStringLiteral("删除%1")).arg(quesail::catalogObjectTypeName(kind)),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::DropCascade:
-      added = menu.addAction(quesail::trText(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
-        ? QStringLiteral("强制删除数据库") : kind=="database" && driver==quesail::DatabaseKind::Neo4j
-        ? QStringLiteral("删除数据库及其别名") : QStringLiteral("级联删除") + quesail::catalogObjectTypeName(kind)), this,
+      added = menu.addAction(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
+        ? quesail::trText(QStringLiteral("强制删除数据库")) : kind=="database" && driver==quesail::DatabaseKind::Neo4j
+        ? quesail::trText(QStringLiteral("删除数据库及其别名")) : quesail::trText(QStringLiteral("级联删除%1")).arg(quesail::catalogObjectTypeName(kind)), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, quesail::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
@@ -2223,9 +2226,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const auto change = action==A::EnableTrigger ? quesail::CatalogObjectChange::EnableTrigger
                                                   : quesail::CatalogObjectChange::DisableTrigger;
       const QString toggleLabel = quesail::isExtendedObjectKind(kind)
-          ? QString(action == A::EnableTrigger ? "启用" : "禁用") + quesail::catalogObjectTypeName(kind)
-          : QString(action == A::EnableTrigger ? "启用触发器" : "禁用触发器");
-      added=menu.addAction(quesail::trText(toggleLabel),this,
+          ? (action == A::EnableTrigger ? quesail::trText(QStringLiteral("启用%1"))
+                                        : quesail::trText(QStringLiteral("禁用%1"))).arg(quesail::catalogObjectTypeName(kind))
+          : quesail::trText(action == A::EnableTrigger ? QStringLiteral("启用触发器") : QStringLiteral("禁用触发器"));
+      added=menu.addAction(toggleLabel,this,
                            [this,id,node,change]{changeObject(id,node,change);});
       bool supported = true;
       if (driver==quesail::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
@@ -2250,18 +2254,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextRefreshMaterializedView");
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject: {
-      const auto label=driver==quesail::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
-        driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? QString("重新编译包体") :
+      const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("下次运行时重新编译")) :
+        driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? quesail::trText(QStringLiteral("重新编译包体")) :
             quesail::isPackageObject(kind) || quesail::isPackageMember(node) ?
-            QString("重新验证整个包") : "重新验证" + quesail::catalogObjectTypeName(kind)) :
-        quesail::isPackageMember(node) ? QString("编译所属包体") :
+            quesail::trText(QStringLiteral("重新验证整个包")) : quesail::trText(QStringLiteral("重新验证%1")).arg(quesail::catalogObjectTypeName(kind))) :
+        quesail::isPackageMember(node) ? quesail::trText(QStringLiteral("编译所属包体")) :
         (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ?
-            (quesail::isPackageObject(kind) ? "验证"+quesail::catalogObjectTypeName(kind) : QString("验证定义")) :
-        quesail::isPackageObject(kind) ? "编译"+quesail::catalogObjectTypeName(kind) :
-        driver==quesail::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :
-        quesail::isInterSystems(driver) ? QString("编译所属类") :
+            (quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("验证%1")).arg(quesail::catalogObjectTypeName(kind)) : quesail::trText(QStringLiteral("验证定义"))) :
+        quesail::isPackageObject(kind) ? quesail::trText(QStringLiteral("编译%1")).arg(quesail::catalogObjectTypeName(kind)) :
+        driver==quesail::DatabaseKind::PolarDbPostgres ? quesail::trText(QStringLiteral("编译或验证定义")) :
+        quesail::isInterSystems(driver) ? quesail::trText(QStringLiteral("编译所属类")) :
         (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
-            QString("验证例程定义") : "编译"+quesail::catalogObjectTypeName(kind);
+            quesail::trText(QStringLiteral("验证例程定义")) : quesail::trText(QStringLiteral("编译%1")).arg(quesail::catalogObjectTypeName(kind));
       added = menu.addAction(label, this,
         [this, id, node] { changeObject(id, node, quesail::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
@@ -2557,7 +2561,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           if (p.id == id) {
             newQuery(quesail::previewSql(p, n), id, n.database,
                      quesail::WorkspaceTabKind::Preview, n.schema);
-            tabs_->setTabText(tabs_->currentIndex(), n.object + " · 快速");
+            tabs_->setTabText(tabs_->currentIndex(), quesail::trText(QStringLiteral("%1 · 快速")).arg(n.object));
             runCurrent();
             break;
           }

@@ -69,14 +69,14 @@ QString pathName(const QJsonValue& value, const QString& label) {
     const auto name=value.toString();
     if (name.trimmed().isEmpty() || name.toUtf8().size()>1024 || name=="." || name==".." ||
         name.contains('/') || name.contains('\\') || name.contains(QChar(0)) ||
-        name.contains('\r') || name.contains('\n')) fail(label + " 必须是有效的资源名称。");
+        name.contains('\r') || name.contains('\n')) fail(quesail::trText(QStringLiteral("%1 必须是有效的资源名称。")).arg(label));
     return name;
 }
 
 QString uuid(const QJsonValue& value, const QString& label) {
     const auto name=value.toString();
     static const QRegularExpression names(R"(^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$)");
-    if (!names.match(name).hasMatch()) fail(label + " 必须是有效的 UUID。");
+    if (!names.match(name).hasMatch()) fail(quesail::trText(QStringLiteral("%1 必须是有效的 UUID。")).arg(label));
     return name.toLower();
 }
 
@@ -146,10 +146,10 @@ void validateBatch(const QJsonObject& body, bool update) {
     for (const auto* field : {"documents","metadatas","uris"}) {
         if (!body.contains(field)) continue;
         const auto entries=body.value(field).toArray();
-        if (entries.size()!=count) fail(QString::fromLatin1(field) + " 必须与 ids 逐项对应。");
+        if (entries.size()!=count) fail(quesail::trText(QStringLiteral("%1 必须与 ids 逐项对应。")).arg(QString::fromLatin1(field)));
         for (const auto& entry : entries)
             if (!entry.isNull() && (QByteArray(field)=="metadatas" ? !entry.isObject() : !entry.isString()))
-                fail(QString::fromLatin1(field) + " 的数组元素类型无效。");
+                fail(quesail::trText(QStringLiteral("%1 的数组元素类型无效。")).arg(QString::fromLatin1(field)));
     }
 }
 
@@ -264,7 +264,7 @@ VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJson
     const auto collection=operation.scope==Scope::CollectionName ? pathName(body.take("collectionName"),"collectionName") : QString{};
     const auto id=operation.scope==Scope::CollectionId ? uuid(body.take("collectionId"),"collectionId") : QString{};
     for (auto field=body.constBegin();field!=body.constEnd();++field)
-        if (!operation.allowed.contains(field.key())) fail(name + " 不支持参数 " + field.key() + "。");
+        if (!operation.allowed.contains(field.key())) fail(quesail::trText(QStringLiteral("%1 不支持参数 %2。")).arg(name, field.key()));
     QJsonObject responseOptions;
     if (body.contains("collectionId")) responseOptions["expectedId"]=uuid(body.take("collectionId"),"collectionId");
     if (body.contains("databaseId")) responseOptions["expectedId"]=uuid(body.take("databaseId"),"databaseId");
@@ -292,7 +292,7 @@ VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJson
     }
     path += operation.suffix;
     if (operation.confirm && confirmation!=target.join('/'))
-        fail("请将 confirm 设置为完整目标 " + target.join('/') + "。");
+        fail(quesail::trText(QStringLiteral("请将 confirm 设置为完整目标 %1。")).arg(target.join('/')));
     if ((name=="dropCollection" || name=="dropDatabase") && !responseOptions.contains("expectedId"))
         fail("删除前需要从目录读取对象的 UUID。");
     if (name=="createTenant" || name=="createDatabase" || name=="createCollection") pathName(body.value("name"),"name");
@@ -303,7 +303,7 @@ VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJson
     if (name=="insert" || name=="upsert" || name=="update") validateBatch(body,name=="update");
     if (body.contains("ids")) validateIds(body.value("ids"));
     for (const auto* field : {"where","where_document","metadata","configuration","schema","new_metadata","new_configuration"})
-        if (body.contains(field) && !body.value(field).isObject()) fail(QString::fromLatin1(field) + " 必须是 JSON 对象。");
+        if (body.contains(field) && !body.value(field).isObject()) fail(quesail::trText(QStringLiteral("%1 必须是 JSON 对象。")).arg(QString::fromLatin1(field)));
     if (name=="delete" && !body.contains("ids") && body.value("where").toObject().isEmpty() &&
         body.value("where_document").toObject().isEmpty()) fail("删除记录需要明确的 ID 或过滤条件。");
     if (body.contains("include")) {

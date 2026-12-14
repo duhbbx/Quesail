@@ -1,4 +1,5 @@
 #include "quesail/mysql_accounts.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/tablespaces.hpp"
 #include <QRegularExpression>
@@ -229,8 +230,8 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
                         : "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001";
             result = checked(db, basic, cancel,
                              {maxAccounts + 1, 4 * 1024 * 1024, 4096});
-            catalog.notice = "服务器未提供完整账号状态。 " +
-                             QString::fromUtf8(detailsError.what()).left(512);
+            catalog.notice = quesail::trText(QStringLiteral("服务器未提供完整账号状态。 %1"))
+                                 .arg(QString::fromUtf8(detailsError.what()).left(512));
         } catch (const std::exception &listError) {
             if (cancel->load())
                 throw;
@@ -241,8 +242,8 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
             if (split < 0)
                 fail("无法读取账号目录或当前账号。");
             result.rows = {{current.left(split), current.mid(split + 1)}};
-            catalog.notice = "账号目录读取失败，仅显示当前账号。 " +
-                             QString::fromUtf8(listError.what()).left(512);
+            catalog.notice = quesail::trText(QStringLiteral("账号目录读取失败，仅显示当前账号。 %1"))
+                                 .arg(QString::fromUtf8(listError.what()).left(512));
         }
     }
     QString currentUser;
@@ -306,8 +307,8 @@ QStringList readMySqlAccountGrants(Database &db, const MySqlAccountKey &key,
     for (auto &grant : grants) {
         const auto match = authentication.match(grant);
         if (match.hasMatch())
-            grant = grant.left(match.capturedStart()).trimmed() +
-                    " /* 认证信息已隐藏 */";
+            grant = quesail::trText(QStringLiteral("%1 /* 认证信息已隐藏 */"))
+                        .arg(grant.left(match.capturedStart()).trimmed());
     }
     return grants;
 }

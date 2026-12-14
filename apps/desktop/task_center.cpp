@@ -49,9 +49,9 @@ QString amount(qint64 value, TaskUnit unit) {
     if (unit == TaskUnit::Bytes) return QLocale().formattedDataSize(value);
     const auto count = QLocale().toString(value);
     switch (unit) {
-    case TaskUnit::Rows: return count + " 行";
-    case TaskUnit::Pages: return count + " 页";
-    case TaskUnit::Items: return count + " 项";
+    case TaskUnit::Rows: return quesail::trText(QStringLiteral("%1 行")).arg(count);
+    case TaskUnit::Pages: return quesail::trText(QStringLiteral("%1 页")).arg(count);
+    case TaskUnit::Items: return quesail::trText(QStringLiteral("%1 项")).arg(count);
     case TaskUnit::Bytes: break;
     }
     return count;
@@ -368,7 +368,7 @@ void TaskCenter::openArtifact(bool directory) {
     const QFileInfo info(path);
     const QString target = directory && !info.isDir() ? info.absolutePath() : info.absoluteFilePath();
     if (!QFileInfo::exists(target) || !QDesktopServices::openUrl(QUrl::fromLocalFile(target)))
-        detail_->setPlainText("无法打开结果位置：" + QDir::toNativeSeparators(target));
+        detail_->setPlainText(quesail::trText(QStringLiteral("无法打开结果位置：%1")).arg(QDir::toNativeSeparators(target)));
 }
 
 void TaskCenter::reopen() {

@@ -45,24 +45,24 @@ QString message(const Diagnostic &d) {
     if (detail == "expected expression")
       return "缺少表达式，请检查字段、运算符或条件是否完整。";
     if (detail.startsWith("expected '") && detail.endsWith("'"))
-      return "此处需要“" + detail.mid(10, detail.size() - 11) + "”。";
+      return quesail::trText(QStringLiteral("此处需要“%1”。")).arg(detail.mid(10, detail.size() - 11));
     if (detail.startsWith("expected identifier"))
       return "此处需要表名、字段名等标识符；保留字名称需要引用符。";
     if (detail.startsWith("unrecognized SQL statement start: "))
-      return "无法识别 SQL 语句开头，请检查关键字拼写：" + detail.mid(34);
+      return quesail::trText(QStringLiteral("无法识别 SQL 语句开头，请检查关键字拼写：%1")).arg(detail.mid(34));
     if (detail.startsWith("ON CONFLICT / EXCLUDED"))
       return "当前连接为 MySQL：ON CONFLICT / EXCLUDED 属于 PostgreSQL "
              "写法，请使用 MySQL 的 ON DUPLICATE KEY UPDATE。";
-    return "语法不完整或位置不正确：" + detail;
+    return quesail::trText(QStringLiteral("语法不完整或位置不正确：%1")).arg(detail);
   case DiagnosticCode::UnknownTable:
     return "未找到该表或视图。";
   case DiagnosticCode::UnknownColumn:
     if (unknownQualifier(d)) return "当前查询层找不到这个表名或别名，请检查 FROM、JOIN 和别名的作用域。";
     if (detail.startsWith("undeclared procedural variable: "))
-      return "未声明的过程变量：" + detail.mid(32);
-    return "字段未找到或不在当前作用域：" + detail;
+      return quesail::trText(QStringLiteral("未声明的过程变量：%1")).arg(detail.mid(32));
+    return quesail::trText(QStringLiteral("字段未找到或不在当前作用域：%1")).arg(detail);
   case DiagnosticCode::UnknownParameter:
-    return "查询参数未声明：" + detail;
+    return quesail::trText(QStringLiteral("查询参数未声明：%1")).arg(detail);
   case DiagnosticCode::UnknownRoutine:
     return "未找到该函数或存储过程。";
   case DiagnosticCode::RoutineArgumentCount:
@@ -70,9 +70,9 @@ QString message(const Diagnostic &d) {
   case DiagnosticCode::RoutineArgumentName:
     return "命名参数与例程签名不匹配，请检查参数名、已传位置及必填参数。";
   case DiagnosticCode::DynamicSqlRuntime:
-    return "动态 SQL 执行时可能报错\n" + detail;
+    return quesail::trText(QStringLiteral("动态 SQL 执行时可能报错\n%1")).arg(detail);
   case DiagnosticCode::CursorRuntime:
-    return "游标调用时可能失败：" + detail;
+    return quesail::trText(QStringLiteral("游标调用时可能失败：%1")).arg(detail);
   case DiagnosticCode::PreparedRuntime:
     if (detail.startsWith("EXECUTE USING argument count"))
       return "EXECUTE USING 的参数个数与 PREPARE 的占位符数量不一致。";
@@ -80,11 +80,11 @@ QString message(const Diagnostic &d) {
       return "该预处理语句已经释放。";
     return detail;
   case DiagnosticCode::LexicalError:
-    return "字符串、引用符或词法错误：" + detail;
+    return quesail::trText(QStringLiteral("字符串、引用符或词法错误：%1")).arg(quesail::trText(detail));
   case DiagnosticCode::InvalidEncoding:
-    return "文本编码错误：" + detail;
+    return quesail::trText(QStringLiteral("文本编码错误：%1")).arg(detail);
   case DiagnosticCode::DuplicateAlias:
-    return "名称重复：" + detail;
+    return quesail::trText(QStringLiteral("名称重复：%1")).arg(detail);
   case DiagnosticCode::InvalidQueryShape:
     if (isScriptColumnConflict(d))
       return "当前脚本上下文中已存在同名字段。";
@@ -92,12 +92,12 @@ QString message(const Diagnostic &d) {
         "condition requires a boolean/predicate expression in this dialect")
       return "此处需要布尔条件，例如“字段 = "
              "值”；当前方言不接受这个已知类型作为条件。";
-    return "语句结构不正确：" + detail;
+    return quesail::trText(QStringLiteral("语句结构不正确：%1")).arg(detail);
   case DiagnosticCode::UnsupportedSyntax:
-    return "本地解析器暂未覆盖或无法确认此语法；这不表示数据库一定不支持。\n" +
-           detail;
+    return quesail::trText(QStringLiteral("本地解析器暂未覆盖或无法确认此语法；这不表示数据库一定不支持。\n%1"))
+        .arg(detail);
   case DiagnosticCode::UnsupportedVersion:
-    return "当前连接的数据库版本不支持此语法。\n" + detail;
+    return quesail::trText(QStringLiteral("当前连接的数据库版本不支持此语法。\n%1")).arg(detail);
   default:
     return detail;
   }
@@ -626,15 +626,15 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       if (mark.metadata)
         mark.error = false;
 
-      mark.message = message(d);
+      mark.message = quesail::trText(message(d));
       if (!d.expected.empty() && !d.found.empty()) {
-        const auto expected = d.expected == "expression" ? QStringLiteral("表达式")
-                            : d.expected == "identifier" ? QStringLiteral("标识符")
+        const auto expected = d.expected == "expression" ? quesail::trText(QStringLiteral("表达式"))
+                            : d.expected == "identifier" ? quesail::trText(QStringLiteral("标识符"))
                             : QString::fromStdString(d.expected);
-        const auto found = d.found == "<EOF>" ? QStringLiteral("语句末尾")
-                         : d.found == "<string>" ? QStringLiteral("字符串")
-                         : d.found == "<number>" ? QStringLiteral("数值")
-                         : d.found == "<identifier>" ? QStringLiteral("标识符")
+        const auto found = d.found == "<EOF>" ? quesail::trText(QStringLiteral("语句末尾"))
+                         : d.found == "<string>" ? quesail::trText(QStringLiteral("字符串"))
+                         : d.found == "<number>" ? quesail::trText(QStringLiteral("数值"))
+                         : d.found == "<identifier>" ? quesail::trText(QStringLiteral("标识符"))
                          : QString::fromStdString(d.found);
         mark.message += quesail::trText(QStringLiteral("\n需要 %1，实际遇到 %2")).arg(expected, found);
       }
@@ -644,12 +644,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                                              int(d.range.end - d.range.begin)))
                                    .left(128);
       if (mark.metadata)
-        mark.message = "当前元数据快照：" + mark.message +
-                       "\n对象可能不存在、无目录权限或已在服务器改变。后台会自"
-                       "动刷新复查；临时对象不在共享目录内。";
+        mark.message = quesail::trText(
+                           QStringLiteral("当前元数据快照：%1\n对象可能不存在、无目录权限或已在服务器改变。后台会自动刷新复查；临时对象不在共享目录内。"))
+                           .arg(mark.message);
       if (recoveredMarks[index])
-        mark.message += "\n本条含中文逗号，仅用分析副本辅助核对原始表名；字段未"
-                        "校验，原文和执行 SQL 未修改。";
+        mark.message += QLatin1Char('\n') +
+                        quesail::trText(QStringLiteral("本条含中文逗号，仅用分析副本辅助核对原始表名；字段未校验，原文和执行 SQL 未修改。"));
 
       if (mark.end == mark.begin) {
         // EOF/missing token has no glyph: underline the nearest complete code

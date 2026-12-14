@@ -85,7 +85,7 @@ const Operation& milvusOperation(const QString& name) {
 QString requiredName(const QJsonValue& value, const QString& field) {
     const auto name = value.toString();
     if (name.trimmed().isEmpty() || name.toUtf8().size() > 1024 || name.contains(QChar(0)))
-        fail(field + " 必须是非空名称。");
+        fail(quesail::trText(QStringLiteral("%1 必须是非空名称。")).arg(field));
     return name;
 }
 
@@ -153,7 +153,7 @@ VectorServiceRequest milvusRequest(const ConnectionProfile& profile, const QJson
     for (auto field = body.constBegin(); field != body.constEnd(); ++field) {
         const bool isDatabase = field.key() == "dbName" && name != "databases" && !name.startsWith("account");
         if (!isDatabase && !operation.requiredNames.contains(field.key()) && !operation.optionalProperties.contains(field.key()))
-            fail(name + " 不支持参数 " + field.key() + "。");
+            fail(quesail::trText(QStringLiteral("%1 不支持参数 %2。")).arg(name, field.key()));
     }
     if (name != "databases" && name != "createDatabase" && !name.startsWith("account") &&
         !body.contains("dbName") && !profile.database.isEmpty())
@@ -167,13 +167,13 @@ VectorServiceRequest milvusRequest(const ConnectionProfile& profile, const QJson
         body["newDbName"] = body.value("dbName").toString("default");
     if (operation.confirm) {
         const auto target = confirmation(body);
-        if (enteredConfirmation != target) fail("请将 confirm 设置为完整目标 " + target + "。");
+        if (enteredConfirmation != target) fail(quesail::trText(QStringLiteral("请将 confirm 设置为完整目标 %1。")).arg(target));
     }
     for (const auto* field : {"properties","schema","params","searchParams","fieldParams","exprParams"})
-        if (body.contains(field) && !body.value(field).isObject()) fail(QString(field) + " 必须是 JSON 对象。");
+        if (body.contains(field) && !body.value(field).isObject()) fail(quesail::trText(QStringLiteral("%1 必须是 JSON 对象。")).arg(QString::fromLatin1(field)));
     if (body.contains("description") && !body.value("description").isString()) fail("description 必须是字符串。");
     for (const auto* field : {"partialUpdate","autoID"})
-        if (body.contains(field) && !body.value(field).isBool()) fail(QString(field) + " 必须是布尔值。");
+        if (body.contains(field) && !body.value(field).isBool()) fail(quesail::trText(QStringLiteral("%1 必须是布尔值。")).arg(QString::fromLatin1(field)));
     for (const auto* field : {"outputFields","partitionNames"})
         if (body.contains(field)) checkArray(body.value(field), QString::fromLatin1(field), 256, true);
     if (body.contains("filter")) {

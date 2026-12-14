@@ -1,5 +1,6 @@
 #include "quesail/pgwire_export.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
@@ -75,11 +76,13 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
             p.driver==DatabaseKind::GaussDb ? "QUESAIL_GAUSSDB_GS_DUMP" : "QUESAIL_OPENGAUSS_GS_DUMP";
         const auto configured=qEnvironmentVariable(variable);
         if ((hasGaussDatabaseNode(p.driver) || gbase) && configured.isEmpty())
-            fail("请为 "+databaseKindName(p.driver)+" 配置官方 gs_dump 的绝对路径 "+QString::fromLatin1(variable)+"。");
+            fail(quesail::trText(QStringLiteral("请为 %1 配置官方 gs_dump 的绝对路径 %2。"))
+                     .arg(databaseKindName(p.driver), QString::fromLatin1(variable)));
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
                 !QFileInfo(configured).isExecutable())
-                fail(QString::fromLatin1(variable)+" 必须指向可执行的 gs_dump 绝对路径。");
+                fail(quesail::trText(QStringLiteral("%1 必须指向可执行的 gs_dump 绝对路径。"))
+                         .arg(QString::fromLatin1(variable)));
             executable=configured;
         }
     }
@@ -88,7 +91,8 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         const auto configured=qEnvironmentVariable(variable);
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-                fail(QString::fromLatin1(variable)+" 必须是厂商 "+tool+" 的可执行绝对路径。");
+                fail(quesail::trText(QStringLiteral("%1 必须是厂商 %2 的可执行绝对路径。"))
+                         .arg(QString::fromLatin1(variable), tool));
             executable=configured;
         }
     }
@@ -99,7 +103,8 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         const auto configured=qEnvironmentVariable(variable);
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
             !QFileInfo(configured).isExecutable())
-            fail(QString::fromLatin1(variable)+" 必须指向匹配版本的厂商 "+tool+" 的可执行绝对路径。");
+            fail(quesail::trText(QStringLiteral("%1 必须指向匹配版本的厂商 %2 的可执行绝对路径。"))
+                     .arg(QString::fromLatin1(variable), tool));
         executable=configured;
     }
     if (ivory) {
@@ -125,7 +130,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
     if (!yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb && !highgo && !vastbase && !coordinator && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
-    if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
+    if (executable.isEmpty()) fail(quesail::trText(QStringLiteral("请在 PATH 中提供与服务器版本兼容的 %1。")).arg(tool));
     auto environment=QProcessEnvironment::systemEnvironment();
     environment.remove("PGSERVICE");
     environment.remove("PGSERVICEFILE");
@@ -235,7 +240,8 @@ void run(const DumpProgram& program,const QStringList& arguments,const TaskConte
     }
     drain();
     if (process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0)
-        fail(QFileInfo(program.executable).fileName()+" 执行失败。\n"+QString::fromUtf8(diagnostic));
+        fail(quesail::trText(QStringLiteral("%1 执行失败。\n%2"))
+                 .arg(QFileInfo(program.executable).fileName(), QString::fromUtf8(diagnostic)));
 }
 
 void writeHypertableData(Database& db,const CatalogNode& node,const TaskContext& task,const Write& write) {
@@ -360,7 +366,7 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
         run(program,options+dataExclusions+QStringList{"--section=data"},task,write);
         write("SET DateStyle TO 'ISO, YMD';\nSET IntervalStyle TO 'postgres';\n");
         for (const auto& table:tables) {
-            if (task.report) task.report({0,0,TaskUnit::Rows,"正在转储超表 "+table.first.object});
+            if (task.report) task.report({0,0,TaskUnit::Rows,quesail::trText(QStringLiteral("正在转储超表 %1")).arg(table.first.object)});
             writeHypertableData(db,table.first,task,write);
         }
     }

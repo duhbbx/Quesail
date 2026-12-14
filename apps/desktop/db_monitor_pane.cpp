@@ -50,7 +50,7 @@ QString elideText(const QString &text, int maxChars) {
 QString boundPreviewText(const QString &text) {
     if (text.size() <= kMaxSqlPreviewChars)
         return text;
-    return text.left(kMaxSqlPreviewChars) + QStringLiteral("\n-- [内容已截断]");
+    return quesail::trText(QStringLiteral("%1\n-- [内容已截断]")).arg(text.left(kMaxSqlPreviewChars));
 }
 
 bool sessionLooksRunning(const quesail::DbSessionInfo &s) {
@@ -880,7 +880,7 @@ void DbMonitorPane::startRefresh(bool fromTimer) {
 
         if (!result->error.isEmpty()) {
             self->cachedAuthProfiles_.remove(id);
-            self->statusLabel_->setText(QStringLiteral("采样失败: ") + elideText(result->error, 80));
+            self->statusLabel_->setText(quesail::trText(QStringLiteral("采样失败: %1")).arg(elideText(result->error, 80)));
             self->warningLabel_->setText(result->error);
             self->warningBar_->show();
         } else if (result->snapshot) {

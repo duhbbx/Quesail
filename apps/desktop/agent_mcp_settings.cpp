@@ -258,7 +258,7 @@ bool supportsCapabilityTool(const ConnectionProfile &profile, const QString &too
 QString capabilityPermission(const QString &tool) {
     const auto management = agentConnectionToolPermission(tool);
     if (management != AgentPermission::Disabled)
-        return permissionLabel(management) + QStringLiteral("（全局）");
+        return quesail::trText(QStringLiteral("%1（全局）")).arg(permissionLabel(management));
     if (tool == "quesail_propose_sql")
         return "数据读写或完全访问，提交后需审核";
     if (tool == "quesail_execute")
@@ -983,9 +983,9 @@ private:
                     if (!unavailable.isEmpty())
                         row->setForeground(1, QBrush(QColor(quesail::activeThemeSpec().colors.warning)));
                     for (const auto &name : supported)
-                        new QTreeWidgetItem(row, {name, "支持"});
+                        new QTreeWidgetItem(row, {name, quesail::trText(QStringLiteral("支持"))});
                     for (const auto &name : unavailable)
-                        new QTreeWidgetItem(row, {name, "不支持"});
+                        new QTreeWidgetItem(row, {name, quesail::trText(QStringLiteral("不支持"))});
                 }
                 if (group) {
                     group->setText(0, QString("%1  %2").arg(caption).arg(count));
@@ -1470,7 +1470,7 @@ private:
             grid->addWidget(scope, 0, 2, Qt::AlignVCenter);
             scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
             auto *permission = new Select;
-            permission->setAccessibleName(profile.name + " · MCP 权限");
+            permission->setAccessibleName(quesail::trText(QStringLiteral("%1 · MCP 权限")).arg(profile.name));
             permission->setObjectName("mcpConnectionPermission");
             permission->setMinimumWidth(105);
             addPermission(permission, AgentPermission::Inherit);

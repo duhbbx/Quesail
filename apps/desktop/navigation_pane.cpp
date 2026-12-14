@@ -2784,7 +2784,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
             reconcileCatalogChildren(item, result.nodes, result.truncated);
         if (result.truncated) {
             auto *more =
-                new QTreeWidgetItem({"已达到对象读取上限，列表可能不完整"});
+                new QTreeWidgetItem({quesail::trText(QStringLiteral("已达到对象读取上限，列表可能不完整"))});
             item->insertChild(catalogInsertionRow(item), more);
             more->setFlags(Qt::ItemIsEnabled);
         }

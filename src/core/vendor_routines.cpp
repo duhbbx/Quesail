@@ -152,7 +152,8 @@ Header header(const Tokens& t,K k) {
     if(t.word(i,"AGGREGATE") || t.word(i,"EXTERNAL"))++i;
     if(t.word(i,"FUNCTION"))h.kind="function";
     else if(t.word(i,"PROCEDURE"))h.kind="procedure";
-    else fail("对象定义类型不匹配"+(k==K::Oscar?quesail::trText(QString("（源码头部：%1 %2 %3 %4）")).arg(t.text(0),t.text(1),t.text(2),t.text(3)):QString{}));
+    else if(k==K::Oscar) fail(quesail::trText(QStringLiteral("对象定义类型不匹配（源码头部：%1 %2 %3 %4）")).arg(t.text(0),t.text(1),t.text(2),t.text(3)));
+    else fail(quesail::trText(QStringLiteral("对象定义类型不匹配")));
     ++i;if(t.word(i,"IF"))fail("对象设计请使用 CREATE，不使用 IF NOT EXISTS");
     h.begin=t.values.value(i).begin;
     h.parts<<t.name(i,k);h.end=t.values[i].end;
@@ -392,9 +393,9 @@ SourceDesignResult applyInformixRoutine(const ConnectionProfile& p,const SourceD
         if(transaction){commitAttempted=true;const auto r=db->transaction(TransactionAction::Commit,c);if(!r.error.isEmpty() || r.cancelled)fail(r.cancelled?QString("操作已停止"):r.error);transaction=false;}
         out.applied=true;out.deleted=remove;out.definition.exists=!remove;
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();
-        if(transaction && db){try{const auto r=db->transaction(TransactionAction::Rollback,cancellation());out.rolledBack=r.error.isEmpty() && !r.cancelled && !commitAttempted;}catch(const std::exception& recovery){out.warning="回滚未能确认："+QString::fromUtf8(recovery.what());}out.partial=!out.rolledBack;}
+        if(transaction && db){try{const auto r=db->transaction(TransactionAction::Rollback,cancellation());out.rolledBack=r.error.isEmpty() && !r.cancelled && !commitAttempted;}catch(const std::exception& recovery){out.warning=quesail::trText(QStringLiteral("回滚未能确认：%1")).arg(QString::fromUtf8(recovery.what()));}out.partial=!out.rolledBack;}
         else if(oracle && attempted && before.exists && !remove){
-            try{if(!db || !db->healthy()){out.partial=true;db=connectDatabase(p);}run(*db,informixCreation(before.sql,p,before.node,true),cancellation());auto n=before.node;n.key.clear();n.tableProperties["routineIdentitySignature"]=before.creationContext["informixSignature"].toString();const auto restored=readInformixRoutine(*db,p,n,cancellation());restoreInformixGrants(*db,p,restored,grants,cancellation());out.definition=restored;out.restored=true;if(restored.node.key!=before.node.key){out.partial=true;out.warning="原定义已恢复，服务器为例程分配了新 ID，请从导航树重新打开后继续编辑。";}}catch(const std::exception& recovery){out.partial=true;out.warning="恢复原例程失败："+QString::fromUtf8(recovery.what());}
+            try{if(!db || !db->healthy()){out.partial=true;db=connectDatabase(p);}run(*db,informixCreation(before.sql,p,before.node,true),cancellation());auto n=before.node;n.key.clear();n.tableProperties["routineIdentitySignature"]=before.creationContext["informixSignature"].toString();const auto restored=readInformixRoutine(*db,p,n,cancellation());restoreInformixGrants(*db,p,restored,grants,cancellation());out.definition=restored;out.restored=true;if(restored.node.key!=before.node.key){out.partial=true;out.warning="原定义已恢复，服务器为例程分配了新 ID，请从导航树重新打开后继续编辑。";}}catch(const std::exception& recovery){out.partial=true;out.warning=quesail::trText(QStringLiteral("恢复原例程失败：%1")).arg(QString::fromUtf8(recovery.what()));}
         }else out.partial=changed || (attempted && (out.cancelled || !db || !db->healthy()));
     }return out;
 }
@@ -768,7 +769,7 @@ SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDef
             if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");
         }
         attempted=true;run(*db,sql,c);out.applied=true;out.deleted=remove;out.definition.node=requested;out.definition.exists=!remove;
-        if(p.driver==K::Oscar && !remove){try{run(*db,vendorRoutineCompileSql(p,requested),c);}catch(const std::exception& e){out.warning="定义已保存；独立编译未能确认结果："+QString::fromUtf8(e.what());}}
+        if(p.driver==K::Oscar && !remove){try{run(*db,vendorRoutineCompileSql(p,requested),c);}catch(const std::exception& e){out.warning=quesail::trText(QStringLiteral("定义已保存；独立编译未能确认结果：%1")).arg(QString::fromUtf8(e.what()));}}
         if(!remove) {
             auto n=requested;if(p.driver==K::XuguDb)n.key.clear();
             if(transwarp(p.driver) || p.driver==K::Oscar){const Tokens t(input,p.driver);n.key=signatureKey(header(t,p.driver).types);}
@@ -784,7 +785,7 @@ SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDef
                     run(*db,vendorRoutineChangeSql(p,before,before.node,before.sql,false),cancellation());out.definition=readXuguRoutine(*db,p,n,cancellation());out.restored=out.definition.sql==before.sql;
                     if(!out.restored)out.partial=true;
                 }
-            }catch(const std::exception& recovery){if(before.exists){out.partial=true;out.warning="无法确认原例程是否完整保留："+QString::fromUtf8(recovery.what());}}
+            }catch(const std::exception& recovery){if(before.exists){out.partial=true;out.warning=quesail::trText(QStringLiteral("无法确认原例程是否完整保留：%1")).arg(QString::fromUtf8(recovery.what()));}}
         }
     }
     return out;

@@ -1,6 +1,7 @@
 #include "pulsar_websocket.hpp"
 
 #include "collector.hpp"
+#include "quesail/i18n.hpp"
 
 #ifdef QUESAIL_HAS_PULSAR_WEBSOCKET
 #include <QEventLoop>
@@ -77,7 +78,9 @@ QueryResult pulsarExchange(HttpJsonTransport& transport, const HttpHeaders& head
         result.error=failure;
         result.executionUnknown=submitted && !result.affectedRows;
         if (result.executionUnknown)
-            result.error="Pulsar 投递结果未知，请核对后再尝试。"+failure;
+            result.error = failure.isEmpty()
+                ? quesail::trText(QStringLiteral("Pulsar 投递结果未知，请核对后再尝试。"))
+                : quesail::trText(QStringLiteral("Pulsar 投递结果未知，请核对后再尝试。%1")).arg(failure);
         result.cancelled=cancel->load() && !result.executionUnknown && !result.affectedRows;
         loop.quit();
     };

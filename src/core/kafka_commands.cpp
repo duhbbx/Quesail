@@ -19,24 +19,26 @@ using native::fail;
 int integer(const QJsonValue& value, const QString& field, int minimum, int maximum) {
     const auto number=value.toDouble(-1);
     if (number<minimum || number>maximum || std::floor(number)!=number)
-        fail(field+" 必须是允许范围内的整数。");
+        fail(quesail::trText(QStringLiteral("%1 必须是允许范围内的整数。")).arg(field));
     return int(number);
 }
 
 std::optional<QByteArray> messageBytes(const QJsonObject& request, const QString& field) {
     const auto text=request.value(field);
     const auto encoded=request.value(field+"_b64");
-    if (!text.isUndefined() && !encoded.isUndefined()) fail(field+" 与 "+field+"_b64 只能填写一项。");
+    if (!text.isUndefined() && !encoded.isUndefined())
+        fail(quesail::trText(QStringLiteral("%1 与 %1_b64 只能填写一项。")).arg(field));
     if (!encoded.isUndefined()) {
-        if (!encoded.isString()) fail(field+"_b64 必须是 Base64 字符串。");
+        if (!encoded.isString())
+            fail(quesail::trText(QStringLiteral("%1_b64 必须是 Base64 字符串。")).arg(field));
         const auto bytes=QByteArray::fromBase64Encoding(encoded.toString().toLatin1(),
             QByteArray::AbortOnBase64DecodingErrors);
         if (!bytes || QString::fromLatin1(bytes.decoded.toBase64())!=encoded.toString())
-            fail(field+"_b64 必须是标准 Base64，包含所需的填充字符。");
+            fail(quesail::trText(QStringLiteral("%1_b64 必须是标准 Base64，包含所需的填充字符。")).arg(field));
         return bytes.decoded;
     }
     if (text.isUndefined() || text.isNull()) return std::nullopt;
-    if (!text.isString()) fail(field+" 必须是字符串或 null。");
+    if (!text.isString()) fail(quesail::trText(QStringLiteral("%1 必须是字符串或 null。")).arg(field));
     return text.toString().toUtf8();
 }
 
@@ -130,7 +132,8 @@ KafkaCommand parseKafkaCommand(const ConnectionProfile& profile, const QString& 
         if (bytes>maxMessageBytes) fail("Kafka 消息的键和值合计不能超过 1 MiB。");
     }
     for (auto it=request.constBegin(); it!=request.constEnd(); ++it)
-        if (!allowed.contains(it.key())) fail("Kafka 命令不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key()))
+            fail(quesail::trText(QStringLiteral("Kafka 命令不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

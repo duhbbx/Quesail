@@ -13,7 +13,7 @@ using native::fail;
 int bounded(const QJsonValue& value,const QString& field,int maximum) {
     const auto number=value.toInt();
     if (number<1 || number>maximum || value.toDouble()!=number)
-        fail(field+" 超出允许的整数范围。");
+        fail(quesail::trText(QStringLiteral("%1 超出允许的整数范围。")).arg(field));
     return number;
 }
 
@@ -139,7 +139,8 @@ NatsMessageCommand parseNatsMessageCommand(bool readOnly,const QJsonObject& requ
         }
     }
     for (auto it=request.constBegin();it!=request.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("JetStream 消息操作不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key()))
+            fail(quesail::trText(QStringLiteral("JetStream 消息操作不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

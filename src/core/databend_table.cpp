@@ -1,4 +1,5 @@
 #include "databend_table.hpp"
+#include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 #include "quesail/database_tools.hpp"
 #include <QSet>
@@ -51,7 +52,7 @@ QString fieldList(const TableObject& index,const TableDefinition& table) {
     if (columns.isEmpty()) fail("请选择倒排索引字段。");
     for (const auto& name:columns)
         if (std::none_of(table.columns.cbegin(),table.columns.cend(),[&](const auto& c){return c.name==name;}))
-            fail("倒排索引字段不存在："+name);
+            fail(quesail::trText(QStringLiteral("倒排索引字段不存在：%1")).arg(name));
     return formatIdentifierList(columns,kind);
 }
 
@@ -103,7 +104,7 @@ QString databendScalar(const QVariant& value,const QString& spelling) {
         {"FLOAT32","FLOAT"},{"FLOAT64","DOUBLE"}};
     type=aliases.value(type,type);
     static const QRegularExpression castable(R"(^(?:(?:TINYINT|SMALLINT|INT|INTEGER|BIGINT)(?: UNSIGNED)?|FLOAT|DOUBLE|BOOLEAN|BOOL|DATE|TIMESTAMP|DATETIME|DECIMAL\([0-9]{1,2},\s*[0-9]{1,2}\))$)");
-    if (!castable.match(type).hasMatch()) fail("此 Databend 字段需要转为可导出的标量类型："+spelling);
+    if (!castable.match(type).hasMatch()) fail(quesail::trText(QStringLiteral("此 Databend 字段需要转为可导出的标量类型：%1")).arg(spelling));
     return "CAST("+databendString(value.toString())+" AS "+type+")";
 }
 
@@ -166,7 +167,7 @@ QStringList databendTableChanges(const ConnectionProfile& p,const TableDefinitio
     };
     QSet<QString> fields,originNames;
     for (const auto& column:after.columns) {
-        if (fields.contains(column.name)) fail("字段名重复："+column.name);
+        if (fields.contains(column.name)) fail(quesail::trText(QStringLiteral("字段名重复：%1")).arg(column.name));
         fields.insert(column.name);
         if (!column.originalName.isEmpty()) {
             if (originNames.contains(column.originalName) || std::none_of(before.columns.cbegin(),before.columns.cend(),
@@ -176,7 +177,7 @@ QStringList databendTableChanges(const ConnectionProfile& p,const TableDefinitio
     }
     QSet<QString> indexes;
     for (const auto& index:after.objects) {
-        if (indexes.contains(index.name)) fail("索引名重复："+index.name);
+        if (indexes.contains(index.name)) fail(quesail::trText(QStringLiteral("索引名重复：%1")).arg(index.name));
         indexes.insert(index.name);
     }
     if (!before.exists) {

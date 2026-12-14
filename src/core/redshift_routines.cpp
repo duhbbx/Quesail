@@ -1,4 +1,5 @@
 #include "quesail/redshift_routines.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/redshift_catalog.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/database_tools.hpp"
@@ -222,8 +223,8 @@ QueryResult executeRedshiftRoutineTrace(Database& db, const SourceDefinition& de
             trace.cellTruncated = messages.cellTruncated;
             for (int i=0; i<std::min<qsizetype>(500,messages.rows.size()); ++i) {
                 const auto& message = messages.rows[i];
-                trace.rows << QVector<QVariant>{message.value(0).toString() + " · 行 " +
-                    message.value(1).toString(),message.value(2)};
+                trace.rows << QVector<QVariant>{quesail::trText(QStringLiteral("%1 · 行 %2"))
+                    .arg(message.value(0).toString(), message.value(1).toString()), message.value(2)};
             }
         }
     } catch (const std::exception& error) {

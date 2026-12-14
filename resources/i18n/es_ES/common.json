@@ -5,6 +5,7 @@
   "entries": {
     " 页": " páginas",
     " 项": " elementos",
+    "%1 页": "%1 páginas",
     "%1 项后台任务正在处理": "%1 tareas en segundo plano en proceso",
     "%1 项进行中 / %2 项任务": "%1 en curso / %2 tareas",
     "Excel 表头样式": "Estilo de encabezado de Excel",
@@ -63,8 +64,10 @@
     "数据库名称：": "Nombre de la base de datos:",
     "新建": "Nuevo",
     "无法打开结果位置：": "No se puede abrir la ubicación del resultado:",
+    "无法打开结果位置：%1": "No se puede abrir la ubicación de resultados: %1",
     "日语": "Japonés",
     "是否替换已有文件？\n": "¿Desea reemplazar el archivo existente?\n",
+    "是否替换已有文件？\n%1": "¿Desea reemplazar el archivo existente?\n%1",
     "显示详情": "Mostrar detalles",
     "暂无后台任务": "No hay tareas en segundo plano",
     "更多": "Más",

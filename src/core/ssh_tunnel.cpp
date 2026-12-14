@@ -258,7 +258,7 @@ void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
                 file.constData(),phrase.isEmpty()?nullptr:phrase.constData());
         phrase.fill('\0');
         if (rc && (mode!=SshAuthentication::PasswordAndKey || libssh2_userauth_authenticated(session)))
-            fail("SSH 公钥验证失败："+lastError(session));
+            fail(quesail::trText(QStringLiteral("SSH 公钥验证失败：%1")).arg(lastError(session)));
     }
     if ((mode==SshAuthentication::Password || mode==SshAuthentication::PasswordAndKey) &&
         !libssh2_userauth_authenticated(session)) {
@@ -266,7 +266,7 @@ void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
         const int rc=libssh2_userauth_password_ex(session,user.constData(),user.size(),password.constData(),
                                                  password.size(),nullptr);
         password.fill('\0');
-        if (rc) fail("SSH 密码验证失败："+lastError(session));
+        if (rc) fail(quesail::trText(QStringLiteral("SSH 密码验证失败：%1")).arg(lastError(session)));
     }
     if (mode==SshAuthentication::Agent) {
         struct Release {
@@ -309,7 +309,7 @@ void startSsh(const ConnectionProfile &p,Socket &socket,LIBSSH2_SESSION *&sessio
     if (options.compression && libssh2_session_flag(session,LIBSSH2_FLAG_COMPRESS,1)) fail("SSH 无法启用传输压缩");
     libssh2_session_set_timeout(session,options.connectTimeout*1000L);
     libssh2_session_set_blocking(session,1);
-    if (libssh2_session_handshake(session,socket)) fail("SSH 握手失败："+lastError(session));
+    if (libssh2_session_handshake(session,socket)) fail(quesail::trText(QStringLiteral("SSH 握手失败：%1")).arg(lastError(session)));
     verifyHostKey(session,p);
     authenticate(session,p);
     libssh2_keepalive_config(session,1,options.keepAliveSeconds);
@@ -554,20 +554,20 @@ class Session final : public SshSession {
     }
 
     void checked(int result, const QString &operation) {
-        if (result < 0) fail(operation + "：" + lastError(session_));
+        if (result < 0) fail(quesail::trText(QStringLiteral("%1：%2")).arg(operation, lastError(session_)));
     }
 
     void prepareSftp() {
         if (sftp_) return;
         sftp_ = libssh2_sftp_init(session_);
-        if (!sftp_) fail("无法打开 SFTP：" + lastError(session_));
+        if (!sftp_) fail(quesail::trText(QStringLiteral("无法打开 SFTP：%1")).arg(lastError(session_)));
     }
 
     using File = std::unique_ptr<LIBSSH2_SFTP_HANDLE, decltype(&libssh2_sftp_close_handle)>;
     File openFile(const QByteArray &path, unsigned long flags, int type = LIBSSH2_SFTP_OPENFILE) {
         prepareSftp();
         auto *file = libssh2_sftp_open_ex(sftp_, path.constData(), path.size(), flags, 0600, type);
-        if (!file) fail("无法打开远程路径：" + lastError(session_));
+        if (!file) fail(quesail::trText(QStringLiteral("无法打开远程路径：%1")).arg(lastError(session_)));
         return File(file, &libssh2_sftp_close_handle);
     }
 
@@ -610,7 +610,7 @@ class Session final : public SshSession {
         while (size > 0) {
             checkCancelled(cancel);
             const auto written = libssh2_sftp_write(file.get(), data, size);
-            if (written <= 0) fail("无法写入远程文件：" + lastError(session_));
+            if (written <= 0) fail(quesail::trText(QStringLiteral("无法写入远程文件：%1")).arg(lastError(session_)));
             data += written;
             size -= written;
         }
@@ -684,7 +684,7 @@ public:
     void openShell(int columns, int rows, const QString &startupCommand) override {
         if (shell_) fail("SSH 终端已打开");
         shell_ = libssh2_channel_open_session(session_);
-        if (!shell_) fail("无法打开 SSH 终端：" + lastError(session_));
+        if (!shell_) fail(quesail::trText(QStringLiteral("无法打开 SSH 终端：%1")).arg(lastError(session_)));
         checked(libssh2_channel_handle_extended_data2(shell_, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE),
                 "无法合并终端输出");
         if (sshOptions_.x11Forwarding) {
@@ -983,7 +983,7 @@ public:
         checkCancelled(cancel);
         libssh2_session_set_blocking(session_, 1);
         LIBSSH2_CHANNEL *chan = libssh2_channel_open_session(session_);
-        if (!chan) fail("无法打开 SSH 命令通道：" + lastError(session_));
+        if (!chan) fail(quesail::trText(QStringLiteral("无法打开 SSH 命令通道：%1")).arg(lastError(session_)));
         struct ChannelGuard {
             LIBSSH2_SESSION *s;
             LIBSSH2_CHANNEL *c;
@@ -1108,7 +1108,7 @@ public:
             const bool existing = resuming && !restart && QFileInfo::exists(localPart);
             if (!localFile.open(QIODevice::ReadWrite | (existing ? QIODevice::ExistingOnly : QIODevice::NewOnly)) ||
                 !localFile.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-                fail("无法打开本地暂存文件：" + localFile.errorString());
+                fail(quesail::trText(QStringLiteral("无法打开本地暂存文件：%1")).arg(localFile.errorString()));
         }
         const auto partial = uploading ? attributes(remotePartBytes) : std::nullopt;
         if (partial && (!resuming || restart)) fail("远程暂存路径已被占用");
@@ -1130,8 +1130,8 @@ public:
             const auto limit = qMin(qint64(sizeof(buffer)), size - offset);
             const auto count = uploading ? localFile.read(buffer, limit)
                                          : qint64(libssh2_sftp_read(remoteFile.get(), buffer, limit));
-            if (count <= 0) fail(uploading ? QStringLiteral("本地源文件已变化或无法读取")
-                                           : "远程源文件已变化或无法读取：" + lastError(session_));
+            if (count <= 0) fail(uploading ? quesail::trText(QStringLiteral("本地源文件已变化或无法读取"))
+                                           : quesail::trText(QStringLiteral("远程源文件已变化或无法读取：%1")).arg(lastError(session_)));
             if (uploading) writeRemote(remoteFile, buffer, count, cancel);
             else if (localFile.write(buffer, count) != count) fail(localFile.errorString());
             offset += count;
@@ -1160,7 +1160,7 @@ public:
                 localFile.remove();
             } else {
                 localFile.close();
-                if (!localFile.rename(local)) fail("无法保存本地文件：" + localFile.errorString());
+                if (!localFile.rename(local)) fail(quesail::trText(QStringLiteral("无法保存本地文件：%1")).arg(localFile.errorString()));
             }
         }
         QFile::remove(record);
@@ -1191,11 +1191,11 @@ public:
         }
         checkCancelled(cancel);
         if (overwrite) {
-            if (QFileInfo(local).isSymLink() || !replacement.commit()) fail("无法替换本地文件：" + target.errorString());
+            if (QFileInfo(local).isSymLink() || !replacement.commit()) fail(quesail::trText(QStringLiteral("无法替换本地文件：%1")).arg(target.errorString()));
         } else {
             if (!temporary.flush()) fail(temporary.errorString());
             temporary.close();
-            if (!temporary.rename(local)) fail("无法保存下载文件：" + temporary.errorString());
+            if (!temporary.rename(local)) fail(quesail::trText(QStringLiteral("无法保存下载文件：%1")).arg(temporary.errorString()));
             temporary.setAutoRemove(false);
         }
     }
@@ -1220,7 +1220,7 @@ public:
                 for (qint64 offset = 0; offset < read;) {
                     checkCancelled(cancel);
                     const auto written = libssh2_sftp_write(target.get(), buffer + offset, read - offset);
-                    if (written <= 0) fail("上传失败：" + lastError(session_));
+                    if (written <= 0) fail(quesail::trText(QStringLiteral("上传失败：%1")).arg(lastError(session_)));
                     offset += written;
                     bytes += written;
                 }
@@ -1375,7 +1375,7 @@ public:
         try {
             startSsh(hop, socket_, session_, upstream.release());
             auto *channel=libssh2_channel_direct_tcpip_ex(session_, remote_.constData(), remotePort_, "127.0.0.1", 0);
-            if (!channel) fail("跳板无法转发到 " + target.host + "：" + lastError(session_));
+            if (!channel) fail(quesail::trText(QStringLiteral("跳板无法转发到 %1：%2")).arg(target.host, lastError(session_)));
             libssh2_session_set_blocking(session_,0);
             Stream stream;
             stream.socket=relay.value;
@@ -1824,7 +1824,7 @@ public:
                 remoteListener_ = libssh2_channel_forward_listen_ex(
                     session_, bindPtr, rule_.bindPort, &actualPort, 4);
                 if (!remoteListener_)
-                    fail("远端转发监听失败：" + lastError(session_));
+                    fail(quesail::trText(QStringLiteral("远端转发监听失败：%1")).arg(lastError(session_)));
                 boundPort_ = actualPort > 0 ? actualPort : rule_.bindPort;
                 libssh2_session_set_blocking(session_, 0);
                 setStatus(quesail::trText(QStringLiteral("远端监听 %1:%2 -> %3:%4"))

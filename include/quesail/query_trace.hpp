@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quesail/i18n.hpp"
 #include <QString>
 #include <functional>
 
@@ -22,7 +23,7 @@ inline QString queryTraceText(const QString& sql) {
     }
     if (end == sql.size()) return sql;
     if (end && sql.at(end - 1).isHighSurrogate()) --end;
-    return sql.left(end) + QStringLiteral(" …〔显示已截断〕");
+    return sql.left(end) + quesail::trText(QStringLiteral(" …〔显示已截断〕"));
 }
 
 struct QueryStatementTrace {

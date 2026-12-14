@@ -190,7 +190,7 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
         "</style></head><body>";
     const auto count = quesail::trText(QString("%1 · %2 个对象")).arg(dictionary.scope).arg(dictionary.tables.size());
     if (section == DictionaryPreviewSection::Cover || (all && layout.cover)) {
-        if (!layout.cover) html += "<p>已隐藏封面</p>";
+        if (!layout.cover) html += QStringLiteral("<p>%1</p>").arg(quesail::trText(QStringLiteral("已隐藏封面")).toHtmlEscaped());
         else {
             html += "<div class='cover'>" + inlineImage(layout.logo, "90");
             html += paragraph("p", dictionaryText(layout.coverHeader, dictionary), layout.coverHeaderFont);
@@ -203,10 +203,10 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
         }
     } else if (all) html += paragraph("h1", title, layout.titleFont);
     if (section == DictionaryPreviewSection::Contents || (all && layout.contents)) {
-        if (!layout.contents) html += "<p>已隐藏目录</p>";
+        if (!layout.contents) html += QStringLiteral("<p>%1</p>").arg(quesail::trText(QStringLiteral("已隐藏目录")).toHtmlEscaped());
         else {
-            html += "<div class='contents'><h2>目录</h2><ol>";
-            if (layout.introduction) html += "<li><a href='#introduction'>引言</a></li>";
+            html += QStringLiteral("<div class='contents'><h2>%1</h2><ol>").arg(quesail::trText(QStringLiteral("目录")).toHtmlEscaped());
+            if (layout.introduction) html += QStringLiteral("<li><a href='#introduction'>%1</a></li>").arg(quesail::trText(QStringLiteral("引言")).toHtmlEscaped());
             int entry = 0;
             for (int i = 0; i <= dictionary.tables.size(); ++i) {
                 checkCancel(cancel);
@@ -222,8 +222,8 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
         }
     }
     if (section == DictionaryPreviewSection::Introduction || (all && layout.introduction)) {
-        if (!layout.introduction) html += "<p>已隐藏引言</p>";
-        else html += "<a name='introduction'></a><h2>引言</h2>" +
+        if (!layout.introduction) html += QStringLiteral("<p>%1</p>").arg(quesail::trText(QStringLiteral("已隐藏引言")).toHtmlEscaped());
+        else html += QStringLiteral("<a name='introduction'></a><h2>%1</h2>").arg(quesail::trText(QStringLiteral("引言")).toHtmlEscaped()) +
             paragraph("p", dictionaryText(layout.introductionText, dictionary), layout.bodyFont);
     }
     if (all || section == DictionaryPreviewSection::Body) {

@@ -1,5 +1,6 @@
 #include "exasol_routines.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 
 namespace quesail {
@@ -49,7 +50,7 @@ QString parsedName(const design::Token& token) {
 QString argumentType(const QString& type) {
     static const QRegularExpression pattern(R"(\A[A-Za-z][A-Za-z0-9 ]*(?:\([0-9, ]+\))?(?: [A-Za-z ]+)?\z)");
     const auto simplified=type.simplified();
-    if (!pattern.match(simplified).hasMatch()) fail("Exasol 参数类型无法用于调用："+type);
+    if (!pattern.match(simplified).hasMatch()) fail(quesail::trText(QStringLiteral("Exasol 参数类型无法用于调用：%1")).arg(type));
     return simplified;
 }
 

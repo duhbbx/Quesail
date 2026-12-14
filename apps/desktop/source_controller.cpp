@@ -412,7 +412,7 @@ void MainWindow::saveSource(SourcePane* pane) {
         return;
     if(pane->baseline.exists && node.kind=="trigger" &&
        (pane->profile.driver==quesail::DatabaseKind::H2 || pane->profile.driver==quesail::DatabaseKind::H2Legacy || pane->profile.driver==quesail::DatabaseKind::Db2) &&
-       quesail::ui::MessageDialog::question(this,"修改触发器",quesail::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+       quesail::ui::MessageDialog::question(this,"修改触发器",quesail::trText(QStringLiteral("%1\n继续保存？")).arg(quesail::triggerDesignHint(pane->profile.driver)),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
     if (pane->baseline.exists && node.kind=="materializedView" && pane->profile.driver==quesail::DatabaseKind::Oscar &&
         quesail::ui::MessageDialog::question(this,"重建物化视图",
             "保存会在可串行化事务内核对并重建物化视图，同时重新计算数据。存在依赖或设置变化时会取消。继续保存？",
@@ -773,7 +773,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                                     table->invalidateTable();
                             }
                         }
-                        status_->setText(change==Change::Rename ? "已重命名为 " + newName : QString("对象已删除"));
+                        status_->setText(change==Change::Rename ? quesail::trText(QStringLiteral("已重命名为 %1")).arg(newName) : quesail::trText(QStringLiteral("对象已删除")));
                         if (change==Change::Rename && !result.diagnostics.isEmpty())
                             quesail::ui::MessageDialog::information(this, "重命名完成", result.diagnostics);
                         if (tabs_->count() == 0) newQuery();
@@ -819,13 +819,16 @@ void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connecti
     const bool trinoTrial = trace && connection.driver==quesail::DatabaseKind::Trino;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
-    dialog.setWindowTitle(QString(trinoTrial ? "试跑函数草稿 " : trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
+    const QString qualifiedTarget = ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object;
+    dialog.setWindowTitle((trinoTrial ? quesail::trText(QStringLiteral("试跑函数草稿 %1"))
+                         : trace     ? quesail::trText(QStringLiteral("跟踪调用 %1"))
+                                     : quesail::trText(QStringLiteral("调用 %1"))).arg(qualifiedTarget));
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
-    if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
-    if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
-    if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
+    if (sqlServer) note->setText(quesail::trText(QStringLiteral("%1 有声明默认值的输入参数可选择默认值。")).arg(note->text()));
+    if (postgres) note->setText(quesail::trText(QStringLiteral("%1 可省略末尾带默认值的参数。重载例程需要全部输入参数。")).arg(note->text()));
+    if (db2) note->setText(quesail::trText(QStringLiteral("%1 Db2 调用使用已选择的签名，需要填写全部输入参数。")).arg(note->text()));
     if (trinoTrial) {
         note->setText("在独立会话中以当前账号权限试跑草稿。参数类型须与原函数一致，文本无需加引号，二进制值使用十六进制。");
     } else if (trace) {
@@ -983,7 +986,8 @@ void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connecti
                 model->setResult(std::move(part));
                 grid->setModel(model);
                 ui::configureResultGrid(grid);
-                results->addTab(grid, traceResult ? "会话跟踪" : "结果 " + QString::number(results->count()+1));
+                results->addTab(grid, traceResult ? quesail::trText(QStringLiteral("会话跟踪"))
+                                                    : quesail::trText(QStringLiteral("结果 %1")).arg(results->count() + 1));
             };
             auto more = std::move(result->moreResults);
             append(std::move(*result));

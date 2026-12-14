@@ -56,7 +56,7 @@ void appendWarning(QString &target, const QString &note) {
         return;
     }
     if (!target.contains(note))
-        target += QStringLiteral("；") + note;
+        target = quesail::trText(QStringLiteral("%1；%2")).arg(target, note);
 }
 
 int defaultPortFor(DatabaseKind kind) {
@@ -1763,7 +1763,7 @@ WorkspaceProfiles applyThirdPartyImport(WorkspaceProfiles current,
 
             // ImportConflictPolicy::Rename
             const auto baseName = profile.name.trimmed().isEmpty() ? QStringLiteral("连接") : profile.name.trimmed();
-            QString candidate = baseName + QStringLiteral(" (导入)");
+            QString candidate = quesail::trText(QStringLiteral("%1 (导入)")).arg(baseName);
             int suffix = 2;
             while (usedNames.contains(candidate.toCaseFolded())) {
                 candidate = quesail::trText(QStringLiteral("%1 (导入 %2)")).arg(baseName).arg(suffix++);

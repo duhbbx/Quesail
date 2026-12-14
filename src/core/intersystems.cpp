@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database_tools.hpp"
@@ -53,10 +54,10 @@ QString fieldType(const TableColumn& field) {
     static const QRegularExpression allowed(
         R"(\A[\p{L}%][\p{L}0-9_.%]*(?: [\p{L}0-9_]+)*(?:\(\d+(?:\s*,\s*\d+)?\))?\z)");
     const auto type=field.type.simplified();
-    if (!allowed.match(type).hasMatch()) fail("字段类型无效："+field.name);
+    if (!allowed.match(type).hasMatch()) fail(quesail::trText(QStringLiteral("字段类型无效：%1")).arg(field.name));
     static const QRegularExpression modifiers(R"(\b(?:DEFAULT|NULL|CHECK|CONSTRAINT|REFERENCES|PRIMARY|UNIQUE|COLLATE|COMPUTECODE|IDENTITY|DESCRIPTION)\b)",
         QRegularExpression::CaseInsensitiveOption);
-    if (modifiers.match(type).hasMatch()) fail("字段类型请使用独立设置项："+field.name);
+    if (modifiers.match(type).hasMatch()) fail(quesail::trText(QStringLiteral("字段类型请使用独立设置项：%1")).arg(field.name));
     return type;
 }
 QString collation(const QString& value) {
@@ -121,7 +122,7 @@ QString createTable(const TableDefinition& table,const CatalogNode& node,K kind)
     QStringList fields;
     QSet<QString> names;
     for (const auto& column:table.columns) {
-        if (names.contains(column.name.toCaseFolded())) fail("字段名称重复："+column.name);
+        if (names.contains(column.name.toCaseFolded())) fail(quesail::trText(QStringLiteral("字段名称重复：%1")).arg(column.name));
         names.insert(column.name.toCaseFolded());
         fields<<fieldDefinition(column,kind);
     }
@@ -333,7 +334,7 @@ QString interSystemsTableGrantSql(const ConnectionProfile& profile,const TableTa
     QStringList privileges;
     for (auto privilege:task.privileges) {
         privilege=privilege.trimmed().toUpper();
-        if (!supported.contains(privilege)) fail("InterSystems 表权限不支持："+privilege);
+        if (!supported.contains(privilege)) fail(quesail::trText(QStringLiteral("InterSystems 表权限不支持：%1")).arg(privilege));
         if (!privileges.contains(privilege)) privileges<<privilege;
     }
     if (privileges.isEmpty()) fail("请选择表权限。");
@@ -380,10 +381,10 @@ QString interSystemsCatalogDdl(Database& db,const ConnectionProfile& profile,con
         }
         auto table=readInterSystemsTable(db,profile,target,cancel,true);
         if (!table.node.tableProperties.value("interSystemsDdlAllowed").toBool())
-            fail("请从类工程导出投影表 "+interSystemsRelationName(target,profile.driver)+" 后再迁移。");
+            fail(quesail::trText(QStringLiteral("请从类工程导出投影表 %1 后再迁移。")).arg(interSystemsRelationName(target,profile.driver)));
         for (const auto& field:table.columns) {
             if ((!interSystemsScalar(field) || !field.protectedReason.isEmpty()) && !field.autoIncrement)
-                fail("请从类工程导出包含专有字段的表 "+interSystemsRelationName(target,profile.driver)+"。");
+                fail(quesail::trText(QStringLiteral("请从类工程导出包含专有字段的表 %1。")).arg(interSystemsRelationName(target,profile.driver)));
         }
         for (auto it=table.objects.begin();it!=table.objects.end();) {
             if (it->kind==TableObjectKind::ForeignKey) {
@@ -413,7 +414,7 @@ QString interSystemsCatalogDdl(Database& db,const ConnectionProfile& profile,con
             if (next==views.cend()) fail("视图依赖无法排序，未写出不完整结构。");
             const auto source=readInterSystemsView(db,profile,*next,cancel);
             if (source.creationContext.value("readOnlyDefinition").toBool())
-                fail("请从类工程导出投影视图 "+interSystemsRelationName(*next,profile.driver)+"。");
+                fail(quesail::trText(QStringLiteral("请从类工程导出投影视图 %1。")).arg(interSystemsRelationName(*next,profile.driver)));
             definitions<<source.sql;
             const auto emitted=next.key();
             views.remove(emitted);
@@ -667,7 +668,7 @@ QString interSystemsTableDdl(const ConnectionProfile& profile,const TableDefinit
     for (const auto& object:table.objects) {
         if (!object.protectedReason.isEmpty()) {
             if (object.kind==TableObjectKind::Index && object.name=="%%DDLBEIndex") continue;
-            fail("结构包含需要通过所属类导出的对象："+object.name);
+            fail(quesail::trText(QStringLiteral("结构包含需要通过所属类导出的对象：%1")).arg(object.name));
         }
         if (object.kind==TableObjectKind::Index) statements<<objectDefinition(destination,object,profile.driver);
     }
@@ -695,7 +696,7 @@ QStringList interSystemsTableChanges(const ConnectionProfile& profile,const Tabl
     QSet<QString> names, seen;
     for (const auto& field:after.columns) {
         const auto normalized=field.name.toCaseFolded();
-        if (names.contains(normalized)) fail("字段名称重复："+field.name);
+        if (names.contains(normalized)) fail(quesail::trText(QStringLiteral("字段名称重复：%1")).arg(field.name));
         names.insert(normalized);
         if (field.originalName.isEmpty()) {
             statements<<alter+"ADD COLUMN "+fieldDefinition(field,k);
@@ -712,7 +713,7 @@ QStringList interSystemsTableChanges(const ConnectionProfile& profile,const Tabl
         if (edited==*old) continue;
         if (!old->protectedReason.isEmpty() || old->autoIncrement || edited.autoIncrement ||
             edited.generatedExpression!=old->generatedExpression || edited.attributes!=old->attributes ||
-            edited.comment!=old->comment) fail("请通过所属类修改此字段属性："+field.name);
+            edited.comment!=old->comment) fail(quesail::trText(QStringLiteral("请通过所属类修改此字段属性：%1")).arg(field.name));
         const auto prefix=alter+"ALTER COLUMN "+identifier(old->name,k)+" ";
         if (field.type!=old->type) statements<<prefix+fieldType(field);
         if (field.nullable!=old->nullable) statements<<prefix+(field.nullable?"NULL":"NOT NULL");
@@ -730,7 +731,7 @@ QStringList interSystemsTableChanges(const ConnectionProfile& profile,const Tabl
     for (const auto& old:before.columns) {
         if (seen.contains(old.name)) oldOrder<<old.name;
         else {
-            if (!old.protectedReason.isEmpty() || old.autoIncrement) fail("不能通过 SQL 设计器删除此字段："+old.name);
+            if (!old.protectedReason.isEmpty() || old.autoIncrement) fail(quesail::trText(QStringLiteral("不能通过 SQL 设计器删除此字段：%1")).arg(old.name));
             statements<<alter+"DROP COLUMN "+identifier(old.name,k)+" RESTRICT";
         }
     }

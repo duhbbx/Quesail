@@ -10,7 +10,7 @@ import sys
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core", ROOT / "include" / "quesail"]
+SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core", ROOT / "include" / "quesail", ROOT / "src" / "drivers"]
 SKIP_REL_PATHS = {
     "src/core/i18n.cpp",
     "src/core/agent_access.cpp",

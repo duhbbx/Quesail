@@ -1,4 +1,5 @@
 #include "dremio.hpp"
+#include "quesail/i18n.hpp"
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,7 +29,7 @@ int indexOf(const QStringList& fields, QStringView name) {
     const auto found=std::find_if(fields.cbegin(),fields.cend(),[&](const auto& field) {
         return QStringView(field).compare(name,Qt::CaseInsensitive)==0;
     });
-    if (found==fields.cend()) fail("Dremio 元数据缺少字段："+name.toString());
+    if (found==fields.cend()) fail(quesail::trText(QStringLiteral("Dremio 元数据缺少字段：%1")).arg(name.toString()));
     return int(found-fields.cbegin());
 }
 QString catalogSchema(const QString& name) {

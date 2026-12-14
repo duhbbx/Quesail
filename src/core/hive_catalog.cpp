@@ -1,4 +1,5 @@
 #include "quesail/hive_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/transwarp_catalog.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/sequence_design.hpp"
@@ -553,7 +554,7 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
             group.kind=kind;
             const auto objects=inceptor ? loadCatalog(*db,scoped,group,cancel) : loadHiveObjectCatalog(*db,scoped,group,cancel);
             if (!objects.error.isEmpty() || objects.truncated || objects.cancelled)
-                fail("Hive 导出对象目录不完整。"+objects.error);
+                fail(quesail::trText(QStringLiteral("Hive 导出对象目录不完整。%1")).arg(objects.error));
             for (const auto& object:objects.nodes) {
                 if (inceptor && kind=="sequences") {
                     const auto sequence=readSequenceDefinition(*db,scoped,object,cancel);
@@ -564,19 +565,19 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
                         fail("Inceptor 包目录未完整返回。");
                     for (const auto& part:parts.nodes) {
                         auto sql=readPackageDefinition(*db,scoped,part,cancel).sql.trimmed();
-                        if (sql.isEmpty()) fail("Inceptor 程序包源码为空："+part.object);
+                        if (sql.isEmpty()) fail(quesail::trText(QStringLiteral("Inceptor 程序包源码为空：%1")).arg(part.object));
                         if (!sql.endsWith("\n/")) sql+="\n/";
                         write(sql);
                     }
                 } else if (inceptor && (kind=="functions" || kind=="procedures")) {
                     auto sql=readSourceDefinition(*db,scoped,object,cancel).sql.trimmed();
-                    if (sql.isEmpty()) fail("Inceptor 例程源码为空："+object.object);
+                    if (sql.isEmpty()) fail(quesail::trText(QStringLiteral("Inceptor 例程源码为空：%1")).arg(object.object));
                     if (!sql.endsWith("\n/")) sql+="\n/";
                     write(sql);
                 } else if (kind=="functions") {
                     const auto source=readHiveSource(*db,scoped,object,cancel);
                     if (source.creationContext.value("readOnlyDefinition").toBool())
-                        fail("无法完整导出 Hive 函数："+object.object);
+                        fail(quesail::trText(QStringLiteral("无法完整导出 Hive 函数：%1")).arg(object.object));
                     write(source.sql);
                 } else if (kind=="tables") {
                     auto table=inceptor ? readTranswarpTable(*db,scoped,object,cancel,true) : readHiveTable(*db,scoped,object,cancel,true);

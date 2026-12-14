@@ -424,7 +424,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
         if (quesail::isSystemCatalogNode(target->driver,node)) return;
         const bool ignite3=target->driver==DatabaseKind::Ignite3;
         const QString engine=ignite3?"Ignite 3":"Ignite 2";
-        const QString title="导出 "+engine+" Schema 结构";
+        const QString title = quesail::trText(QStringLiteral("导出 %1 Schema 结构")).arg(engine);
         const auto path=quesail::ui::chooseExportFile(this,title,
             quesail::ui::exportContext(*target,node.database,node.schema),engine+" Schema",
             "SQL 文件 (*.sql)",nullptr,QFileDialog::DontConfirmOverwrite);
@@ -470,7 +470,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
-            : quesail::isTrinoFamily(target->driver) ? quesail::databaseKindName(target->driver)+" Schema 结构"
+            : quesail::isTrinoFamily(target->driver) ? quesail::trText(QStringLiteral("%1 Schema 结构")).arg(quesail::databaseKindName(target->driver))
             : target->driver==DatabaseKind::Hive ? "Hive Schema 结构"
             : target->driver==DatabaseKind::Inceptor ? "Inceptor 数据库结构"
             : quesail::usesSparkObjectDialect(target->driver) ? "Spark Schema 结构"
@@ -485,11 +485,13 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
             : target->driver == DatabaseKind::YugabyteDb ? (withData ? "YSQL 结构和数据" : "YSQL 结构")
             : (usesPostgresJdbcBindings(target->driver) || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
-               usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres) ? databaseKindName(target->driver)+(withData ? " 结构和数据" : " 结构")
+               usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres)
+                ? (withData ? quesail::trText(QStringLiteral("%1 结构和数据")) : quesail::trText(QStringLiteral("%1 结构")))
+                      .arg(databaseKindName(target->driver))
             : target->driver == DatabaseKind::IvorySql ? (withData ? "IvorySQL 结构和数据" : "IvorySQL 结构")
             : target->driver == DatabaseKind::PolarDbPostgres ? (withData ? "PolarDB 结构和数据" : "PolarDB 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
-        const QString title = "导出 " + subject;
+        const QString title = quesail::trText(QStringLiteral("导出 %1")).arg(subject);
         const auto destination = quesail::ui::chooseExportFile(this, title,
             quesail::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
             subject, cql ? "CQL 文件 (*.cql)" : "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
@@ -558,7 +560,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
                          usesPostgresBackup(target->driver) ? "pg_dump" :
                          target->driver == DatabaseKind::MariaDB ? "mariadb-dump" : "mysqldump";
     if (backupClient(tool).isEmpty()) {
-        showError("缺少数据库客户端", "请在 PATH 中提供 " + tool);
+        showError("缺少数据库客户端", quesail::trText(QStringLiteral("请在 PATH 中提供 %1")).arg(tool));
         return;
     }
     const auto destination = quesail::ui::chooseExportFile(this, "转储 SQL 文件",
@@ -691,7 +693,7 @@ void MainWindow::showQuickBackup() {
             showError("无法恢复", "请选择可写的 PostgreSQL 连接。"); return;
         }
         const QString tool = restoring ? "pg_restore" : pg ? "pg_dump" : "mysqldump";
-        if (backupClient(tool).isEmpty()) { showError("缺少数据库客户端", "请安装并在 PATH 中提供 " + tool); return; }
+        if (backupClient(tool).isEmpty()) { showError("缺少数据库客户端", quesail::trText(QStringLiteral("请安装并在 PATH 中提供 %1")).arg(tool)); return; }
         const auto file = restoring
             ? QFileDialog::getOpenFileName(this, "打开 PostgreSQL 归档", {}, "PostgreSQL 归档 (*.dump *.backup);;所有文件 (*)")
             : quesail::ui::chooseExportFile(this, "保存数据库备份", quesail::ui::exportContext(profile),

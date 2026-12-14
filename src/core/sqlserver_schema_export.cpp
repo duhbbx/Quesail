@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/source_design.hpp"
@@ -74,13 +75,14 @@ struct Object {
 };
 
 QString unsupported(const Object& object, const QString& property) {
-    return "对象 " + object.sqlName() + " 包含 " + property + "。请将该对象另行导出后缩小本次导出范围。";
+    return quesail::trText(QStringLiteral("对象 %1 包含 %2。请将该对象另行导出后缩小本次导出范围。"))
+        .arg(object.sqlName(), property);
 }
 
 QString tableStatement(Database& db, const Object& table, const Cancellation& cancel) {
     const auto properties = checked(db,
         "SELECT temporal_type,is_memory_optimized,is_filetable FROM sys.tables WHERE object_id=?", cancel, {table.id}, 2);
-    if (properties.rows.size() != 1) fail("未能确认表 " + table.sqlName());
+    if (properties.rows.size() != 1) fail(quesail::trText(QStringLiteral("未能确认表 %1")).arg(table.sqlName()));
     const auto& options = properties.rows.front();
     if (options.value(0).toInt() || options.value(1).toBool() || options.value(2).toBool())
         fail(unsupported(table, "时态表、内存优化表或 FileTable 属性"));
@@ -95,18 +97,18 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
         "LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id "
         "LEFT JOIN sys.identity_columns id ON id.object_id=c.object_id AND id.column_id=c.column_id "
         "WHERE c.object_id=? ORDER BY c.column_id", cancel, {table.id});
-    if (fields.rows.isEmpty()) fail("未能读取表 " + table.sqlName() + " 的字段。");
+    if (fields.rows.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取表 %1 的字段。")).arg(table.sqlName()));
     QStringList definitions;
     for (const auto& field : fields.rows) {
         const auto name = ident(field.value(0).toString());
         if (field.value(17).toBool() || field.value(18).toBool() || field.value(19).toInt() ||
             field.value(20).toInt() || field.value(21).toBool() || !field.value(22).isNull() ||
             field.value(23).toBool() || field.value(24).toInt() || field.value(26).toBool())
-            fail(unsupported(table, "特殊字段 " + name));
+            fail(unsupported(table, quesail::trText(QStringLiteral("特殊字段 %1")).arg(name)));
         auto definition = "    " + name;
         if (field.value(7).toBool()) {
             const auto expression = field.value(8).toString();
-            if (expression.isEmpty()) fail("未能读取计算字段 " + name + " 的表达式。");
+            if (expression.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取计算字段 %1 的表达式。")).arg(name));
             definition += " AS " + expression;
             if (field.value(9).toBool())
                 definition += field.value(5).toBool() ? " PERSISTED" : " PERSISTED NOT NULL";
@@ -116,7 +118,8 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
             if (!field.value(6).isNull()) {
                 static const QRegularExpression collationName("^[A-Za-z0-9_]+$");
                 const auto collation = field.value(6).toString();
-                if (!collationName.match(collation).hasMatch()) fail("字段 " + name + " 的排序规则无法导出。");
+                if (!collationName.match(collation).hasMatch())
+                    fail(quesail::trText(QStringLiteral("字段 %1 的排序规则无法导出。")).arg(name));
                 definition += " COLLATE " + collation;
             }
             if (field.value(16).toBool()) definition += " SPARSE";
@@ -124,7 +127,7 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
                 static const QRegularExpression signedInteger("^-?[0-9]{1,38}$");
                 const auto seed = field.value(12).toString(), step = field.value(13).toString();
                 if (!signedInteger.match(seed).hasMatch() || !signedInteger.match(step).hasMatch())
-                    fail("标识列 " + name + " 的起点或步长无法导出。");
+                    fail(quesail::trText(QStringLiteral("标识列 %1 的起点或步长无法导出。")).arg(name));
                 definition += " IDENTITY(" + seed + "," + step + ")";
                 if (field.value(14).toBool()) definition += " NOT FOR REPLICATION";
             }
@@ -133,7 +136,7 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
             if (!field.value(11).isNull())
                 definition += " CONSTRAINT " + table.constraintName(field.value(10).toString()) + " DEFAULT " + field.value(11).toString();
             else if (field.value(25).toInt())
-                fail(unsupported(table, "绑定到单独默认值对象的字段 " + name));
+                fail(unsupported(table, quesail::trText(QStringLiteral("绑定到单独默认值对象的字段 %1")).arg(name)));
         }
         definitions << definition;
     }
@@ -184,10 +187,11 @@ PostDdl indexes(Database& db, const Object& target, const Cancellation& cancel, 
         const auto type = row.value(2).toInt();
         const bool unique = row.value(3).toBool(), primary = row.value(4).toBool(), constraint = row.value(5).toBool();
         const auto name = primary || constraint ? target.constraintName(row.value(1).toString()) : ident(row.value(1).toString());
-        if (type != 1 && type != 2) fail(unsupported(target, "高级索引 " + name));
+        if (type != 1 && type != 2) fail(unsupported(target, quesail::trText(QStringLiteral("高级索引 %1")).arg(name)));
         const auto direction = type == 1 ? QString("CLUSTERED") : QString("NONCLUSTERED");
         const auto filter = row.value(7).toString();
-        if (row.value(6).toBool() && filter.isEmpty()) fail("未能读取筛选索引 " + name + " 的条件。");
+        if (row.value(6).toBool() && filter.isEmpty())
+            fail(quesail::trText(QStringLiteral("未能读取筛选索引 %1 的条件。")).arg(name));
         QStringList includes, keys;
         while (offset < rows.rows.size() && rows.rows.at(offset).value(0) == row.value(0)) {
             const auto& part = rows.rows.at(offset++);
@@ -195,7 +199,7 @@ PostDdl indexes(Database& db, const Object& target, const Cancellation& cancel, 
             else if (part.value(11).toInt())
                 keys << ident(part.value(14).toString()) + (part.value(12).toBool() ? " DESC" : " ASC");
         }
-        if (keys.isEmpty()) fail("未能读取索引 " + name + " 的键。");
+        if (keys.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取索引 %1 的键。")).arg(name));
         QString ddl;
         if (primary || constraint) {
             ddl = "ALTER TABLE " + target.sqlName() + " ADD CONSTRAINT " + name +
@@ -237,7 +241,8 @@ PostDdl constraints(Database& db, const Object& table, const Cancellation& cance
     for (const auto& row : checks.rows) {
         auto expression = row.value(1).toString();
         const auto constraint = table.constraintName(row.value(0).toString());
-        if (expression.trimmed().isEmpty()) fail("未能读取检查约束 " + constraint + " 的条件。");
+        if (expression.trimmed().isEmpty())
+            fail(quesail::trText(QStringLiteral("未能读取检查约束 %1 的条件。")).arg(constraint));
         if (!expression.startsWith('(')) expression = '(' + expression + ')';
         add(constraint, QString(row.value(4).toBool() ? "CHECK NOT FOR REPLICATION " : "CHECK ") + expression,
             row.value(2).toBool(), row.value(3).toBool());
@@ -343,7 +348,7 @@ QVector<Object> dependencyOrder(Database& db, const Inventory& inventory, const 
     if (ordered.size() != inventory.objects.size()) {
         for (const auto& object : inventory.objects)
             if (remaining.value(object.id) > 0)
-                fail("检测到涉及 " + object.sqlName() + " 的循环依赖。请分批导出相关对象。");
+                fail(quesail::trText(QStringLiteral("检测到涉及 %1 的循环依赖。请分批导出相关对象。")).arg(object.sqlName()));
     }
     return ordered;
 }
@@ -355,14 +360,14 @@ QString createModule(QString source, const ConnectionProfile& profile, const Obj
         return token.kind != sql::TokenKind::Comment;
     });
     if (!parsed.diagnostics.empty() || begin == parsed.tokens.cend() || begin->kind != sql::TokenKind::Word)
-        fail("对象 " + object.sqlName() + " 的模块定义不完整。");
+        fail(quesail::trText(QStringLiteral("对象 %1 的模块定义不完整。")).arg(object.sqlName()));
     const auto word = bytes.mid(begin->begin, begin->end - begin->begin).toUpper();
     if (word == "ALTER") {
         auto edited = bytes;
         edited.replace(begin->begin, begin->end - begin->begin, "CREATE");
         source = QString::fromUtf8(edited);
     } else if (word != "CREATE") {
-        fail("对象 " + object.sqlName() + " 的模块定义无法转换为 CREATE。");
+        fail(quesail::trText(QStringLiteral("对象 %1 的模块定义无法转换为 CREATE。")).arg(object.sqlName()));
     }
     CatalogNode node;
     node.kind = object.type == "V" ? "view" : object.type == "P" ? "procedure"
@@ -380,7 +385,7 @@ QStringList moduleStatements(Database& db, const ConnectionProfile& profile, con
         "FROM sys.sql_modules m JOIN sys.objects o ON o.object_id=m.object_id "
         "LEFT JOIN sys.triggers t ON t.object_id=o.object_id WHERE m.object_id=?", cancel, {object.id}, 2);
     if (info.rows.size() != 1 || info.rows.front().value(0).toString().trimmed().isEmpty())
-        fail("无法读取 " + object.sqlName() + " 的完整定义。请检查权限和加密状态。");
+        fail(quesail::trText(QStringLiteral("无法读取 %1 的完整定义。请检查权限和加密状态。")).arg(object.sqlName()));
     const auto& row = info.rows.front();
     QStringList output{
         QString("SET ANSI_NULLS ") + (row.value(1).toBool() ? "ON;" : "OFF;"),
@@ -414,7 +419,7 @@ DataProjection dataProjection(Database& db, const Object& table, const Cancellat
         "LEFT JOIN sys.indexes idx ON idx.object_id=c.object_id AND idx.is_primary_key=1 AND idx.is_disabled=0 "
         "LEFT JOIN sys.index_columns ic ON ic.object_id=idx.object_id AND ic.index_id=idx.index_id "
         "AND ic.column_id=c.column_id WHERE c.object_id=? ORDER BY c.column_id", cancel, {table.id});
-    if (fields.rows.isEmpty()) fail("未能读取表 " + table.originalSqlName() + " 的字段。");
+    if (fields.rows.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取表 %1 的字段。")).arg(table.originalSqlName()));
     DataProjection data;
     QMap<int,QString> order;
     for (const auto& row : fields.rows) {
@@ -441,7 +446,7 @@ void writeTableData(Database& db, const Object& table, const TaskContext& task,
     if (columns.isEmpty()) {
         const auto count = checked(db, QString("SELECT COUNT_BIG(*) FROM (SELECT TOP (%1) 1 AS n FROM %2) AS existing")
             .arg(keylessLimit + 1).arg(table.sqlName()), task.cancel, {}, 1);
-        if (count.rows.size() != 1) fail("未能确认表 " + table.sqlName() + " 的行数。");
+        if (count.rows.size() != 1) fail(quesail::trText(QStringLiteral("未能确认表 %1 的行数。")).arg(table.sqlName()));
         const auto rows = count.rows.front().value(0).toLongLong();
         if (rows > keylessLimit) fail(unsupported(table, "超过 50,000 行的自动生成字段数据"));
         auto statement = "INSERT INTO " + table.sqlName() + " DEFAULT VALUES;\n";
@@ -482,7 +487,8 @@ QString synonymStatement(Database& db, const Object& object, const Cancellation&
     const auto result = checked(db, "SELECT base_object_name FROM sys.synonyms WHERE object_id=?",
         cancel, {object.id}, 2);
     const auto target = result.rows.value(0).value(0).toString();
-    if (result.rows.size() != 1 || target.isEmpty()) fail("未能读取同义词 " + object.sqlName());
+    if (result.rows.size() != 1 || target.isEmpty())
+        fail(quesail::trText(QStringLiteral("未能读取同义词 %1")).arg(object.sqlName()));
     return "CREATE SYNONYM " + object.sqlName() + " FOR " + target + ";";
 }
 
@@ -574,12 +580,22 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
     const auto batch = [&](const QString& sql) {
         if (!sql.trimmed().isEmpty()) write(sql.trimmed() + "\nGO\n\n");
     };
-    write(QString(withData ? "-- Quesail SQL Server 结构和数据导出\n-- 源范围 " : "-- Quesail SQL Server 结构导出\n-- 源范围 ") + ident(database) +
-        (schema.isEmpty() ? QString{} : "." + ident(schema)) + (tableOnly ? "." + ident(table) : QString{}) +
-        "\n-- 在目标数据库执行。文件包含支持的对象结构。跨范围依赖需提前准备。" +
-        (withData ? "\n-- 自动生成的列由目标数据库重新计算。账户授权、分区和文件组配置需另行迁移。\n\n"
-                  : "\n-- 数据、账户授权、分区和文件组配置需另行迁移。\n\n"));
-    for (const auto& omitted : selected.skipped) write("-- 本次未导出的对象 " + omitted + "\n");
+    const auto scopeName = ident(database) +
+        (schema.isEmpty() ? QString{} : "." + ident(schema)) + (tableOnly ? "." + ident(table) : QString{});
+    write((withData
+               ? quesail::trText(QStringLiteral(
+                     "-- Quesail SQL Server 结构和数据导出\n"
+                     "-- 源范围 %1\n"
+                     "-- 在目标数据库执行。文件包含支持的对象结构。跨范围依赖需提前准备。\n"
+                     "-- 自动生成的列由目标数据库重新计算。账户授权、分区和文件组配置需另行迁移。\n\n"))
+               : quesail::trText(QStringLiteral(
+                     "-- Quesail SQL Server 结构导出\n"
+                     "-- 源范围 %1\n"
+                     "-- 在目标数据库执行。文件包含支持的对象结构。跨范围依赖需提前准备。\n"
+                     "-- 数据、账户授权、分区和文件组配置需另行迁移。\n\n")))
+              .arg(scopeName));
+    for (const auto& omitted : selected.skipped)
+        write(quesail::trText(QStringLiteral("-- 本次未导出的对象 %1\n")).arg(omitted));
     for (const auto& name : schemas) {
         if (name == "dbo") continue;
         const auto statement = "CREATE SCHEMA " + ident(name) + " AUTHORIZATION [dbo]";
@@ -611,7 +627,9 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
         int done = 0;
         for (const auto& object : ordered) {
             if (object.type != "U") continue;
-            if (task.report) task.report({done, total, TaskUnit::Items, "正在导出表数据 " + object.sqlName()});
+            if (task.report)
+                task.report({done, total, TaskUnit::Items,
+                             quesail::trText(QStringLiteral("正在导出表数据 %1")).arg(object.sqlName())});
             writeTableData(db, object, task, batch);
             ++done;
         }
@@ -731,7 +749,7 @@ qint64 copySqlServerTable(Database& db, const ConnectionProfile& profile, const 
         apply("COMMIT TRANSACTION;");
         transaction = false;
     } catch (const std::exception& error) {
-        fail(QString::fromUtf8(error.what()) + "\n提交状态需刷新目录后核对。");
+        fail(quesail::trText(QStringLiteral("%1\n提交状态需刷新目录后核对。")).arg(QString::fromUtf8(error.what())));
     }
     return rows;
 }

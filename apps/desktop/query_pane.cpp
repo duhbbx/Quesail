@@ -1525,7 +1525,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
                     if (!pane || !source || token->load() || pane->executing || pane->previewing_ ||
                         source->result().rows.constData() != snapshot.rows.constData()) return;
                     if (!error.isEmpty()) {
-                        emit pane->statusRequested("筛选失败 · " + error.left(220));
+                        emit pane->statusRequested(quesail::trText(QStringLiteral("筛选失败 · %1")).arg(error.left(220)));
                         return;
                     }
                     const auto count = rows.size();
@@ -1551,8 +1551,9 @@ void QueryPane::materializeResultPage() {
         for (const auto &statement : analysisOutcome_.analysis.statements) {
             text += quesail::trText(QString("-- 第 %1 条 · %2 · 同方言规范输出\n")).arg(statement.index + 1).arg(statement.kind);
             text += statement.generatedSql.isEmpty()
-                ? "-- 未生成：" + QString(statement.generationDetail.isEmpty()
-                    ? statement.detail : statement.generationDetail).replace('\n', ' ')
+                ? quesail::trText(QStringLiteral("-- 未生成：%1"))
+                      .arg(QString(statement.generationDetail.isEmpty()
+                                       ? statement.detail : statement.generationDetail).replace('\n', ' '))
                 : statement.generatedSql;
             text += "\n\n";
         }
@@ -1787,7 +1788,8 @@ void QueryPane::pinCurrentResult() {
     const QString sourceTitle = resultTabs->tabText(resultTabs->currentIndex());
     const int insertAt = resultTabs->indexOf(messages);
     const int tabIndex = resultTabs->insertTab(insertAt >= 0 ? insertAt : resultTabs->count(),
-                                             pinnedGrid, "固定 · " + sourceTitle);
+                                             pinnedGrid,
+                                             quesail::trText(QStringLiteral("固定 · %1")).arg(sourceTitle));
     pinnedResultTabs_.append(pinnedGrid);
     resultTabs->setCurrentIndex(tabIndex);
 }

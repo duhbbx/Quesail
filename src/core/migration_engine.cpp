@@ -2497,8 +2497,8 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 dRes.objectKey = makeTableDataKey(obj.schema, obj.name);
                 dRes.parentObjectKey = obj.objectKey;
                 dRes.schema = obj.schema;
-                dRes.objectName = obj.name + QStringLiteral(" [数据]");
-                dRes.targetName = effectiveTargetName + QStringLiteral(" [数据]");
+                dRes.objectName = quesail::trText(QStringLiteral("%1 [数据]")).arg(obj.name);
+                dRes.targetName = quesail::trText(QStringLiteral("%1 [数据]")).arg(effectiveTargetName);
                 dRes.kind = MigrationObjectKind::TableData;
                 dRes.stageOrder = static_cast<int>(MigrationStage::TableData);
                 dRes.status = QStringLiteral("pending");
@@ -4315,7 +4315,7 @@ static QString resultDetail(const MigrationObjectResult &obj) {
     const auto summary = semanticAuditSummary(obj.semanticAudit);
     if (summary.isEmpty())
         return obj.errorSummary;
-    return obj.errorSummary.isEmpty() ? summary : obj.errorSummary + QStringLiteral("；") + summary;
+    return obj.errorSummary.isEmpty() ? summary : quesail::trText(QStringLiteral("%1；%2")).arg(obj.errorSummary, summary);
 }
 
 QString ddlConversionStatusLabel(DdlConversionStatus status) {
@@ -7976,7 +7976,7 @@ QString exportFailedObjectsSql(const MigrationTaskPlan &plan, const QVector<Migr
         b << quesail::trText(QStringLiteral("-- 失败阶段: %1 | 错误分类: %2%3"))
                  .arg(migrationPhaseLabel(item.err.phase),
                       migrationErrorCategoryLabel(item.err.category),
-                      item.err.errorCode.isEmpty() ? QString{} : QStringLiteral(" | 错误码: ") + item.err.errorCode);
+                      item.err.errorCode.isEmpty() ? QString{} : quesail::trText(QStringLiteral(" | 错误码: %1")).arg(item.err.errorCode));
         if (!item.parentLabel.isEmpty() && !item.sourceDdl.isEmpty())
             b << quesail::trText(QStringLiteral("-- 所属父对象: %1")).arg(item.parentLabel);
 
@@ -9476,27 +9476,36 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
         "code{background:#f1f5f9;padding:1px 4px;font-family:ui-monospace,monospace;font-size:11px;}"
         "</style></head><body>");
 
-    html += QStringLiteral("<h1>Quesail 跨库迁移详细分析报告</h1>");
-    html += quesail::trText(QStringLiteral("<div class=\"meta\">任务 ID: <code>%1</code> · 源库: <b>%2</b> (%3%4) → 目标库: <b>%5</b> (%6%7)<br>"
-                           "模式与策略: %8 · 开始: %9 · 结束: %10 · 执行状态: <b>%11</b></div>"))
-                .arg(esc(report.taskId),
-                     esc(report.sourceName),
-                     esc(databaseKindName(report.sourceDriver)), esc(srcVer),
-                     esc(report.targetName),
-                     esc(databaseKindName(report.targetDriver)), esc(dstVer),
-                     esc(report.modeSummary),
-                     esc(report.startedAt),
-                     esc(report.finishedAt),
-                     esc(stateText));
+    const auto trH = [&](const QString &s) { return esc(quesail::trText(s)); };
+    const auto headerRow = [&](std::initializer_list<const char *> cols) {
+        QString r = QStringLiteral("<table class=\"data\"><thead><tr>");
+        for (const char *c : cols)
+            r += QStringLiteral("<th>%1</th>").arg(trH(QString::fromUtf8(c)));
+        r += QStringLiteral("</tr></thead><tbody>");
+        return r;
+    };
+
+    html += QStringLiteral("<h1>%1</h1>").arg(trH(QStringLiteral("Quesail 跨库迁移详细分析报告")));
+    html += QStringLiteral("<div class=\"meta\">%1 · %2<br>%3</div>")
+                .arg(quesail::trText(QStringLiteral("任务 ID: %1 · 源库: %2 (%3%4) → 目标库: %5 (%6%7)"))
+                         .arg(QStringLiteral("<code>%1</code>").arg(esc(report.taskId)),
+                              QStringLiteral("<b>%1</b>").arg(esc(report.sourceName)),
+                              esc(databaseKindName(report.sourceDriver)), esc(srcVer),
+                              QStringLiteral("<b>%1</b>").arg(esc(report.targetName)),
+                              esc(databaseKindName(report.targetDriver)), esc(dstVer)),
+                     trH(report.modeSummary),
+                     quesail::trText(QStringLiteral("开始: %1 · 结束: %2 · 执行状态: %3"))
+                         .arg(esc(report.startedAt),
+                              esc(report.finishedAt),
+                              QStringLiteral("<b>%1</b>").arg(trH(stateText))));
 
     // Executive Summary Box
-    html += quesail::trText(QStringLiteral("<div class=\"summary-box\"><div style=\"font-size:14px;font-weight:700;color:%1;margin-bottom:4px;\">"
-                           "迁移健康度评分：%2 / 100（%3） · 对象成功率：%4%</div>%5</div>"))
-                .arg(gradeColor)
-                .arg(a.healthScore)
-                .arg(esc(a.healthGrade),
-                     QString::number(a.objectSuccessRatePercent, 'f', 1),
-                     esc(a.executiveSummary));
+    html += QStringLiteral("<div class=\"summary-box\"><div style=\"font-size:14px;font-weight:700;color:%1;margin-bottom:4px;\">%2</div>%3</div>")
+                .arg(gradeColor,
+                     quesail::trText(QStringLiteral("迁移健康度评分：%1 / 100（%2） · 对象成功率：%3%"))
+                         .arg(a.healthScore)
+                         .arg(trH(a.healthGrade), QString::number(a.objectSuccessRatePercent, 'f', 1)),
+                     trH(a.executiveSummary));
 
     // AI Health Summary & Pre-Go-Live Checklist (Phase 2)
     if (!report.aiHealthSummary.trimmed().isEmpty()
@@ -9507,18 +9516,18 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             if (items.isEmpty())
                 return;
             html += QStringLiteral("<div style=\"margin-top:8px;\"><b>%1</b><ul style=\"margin:4px 0 4px 18px;padding:0;\">")
-                        .arg(esc(heading));
+                        .arg(trH(heading));
             for (const QString &item : items) {
                 if (!item.trimmed().isEmpty())
-                    html += QStringLiteral("<li>%1</li>").arg(esc(item));
+                    html += QStringLiteral("<li>%1</li>").arg(trH(item));
             }
             html += QStringLiteral("</ul></div>");
         };
-        html += QStringLiteral("<h2>AI 迁移健康总结与上线前检查清单</h2>");
+        html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("AI 迁移健康总结与上线前检查清单")));
         html += QStringLiteral("<div class=\"summary-box\">");
         if (!report.aiHealthSummary.trimmed().isEmpty()) {
-            html += quesail::trText(QStringLiteral("<div style=\"font-weight:600;color:#0f172a;margin-bottom:4px;\">AI 综合诊断结论</div><div>%1</div>"))
-                        .arg(esc(report.aiHealthSummary));
+            html += QStringLiteral("<div style=\"font-weight:600;color:#0f172a;margin-bottom:4px;\">%1</div><div>%2</div>")
+                        .arg(trH(QStringLiteral("AI 综合诊断结论")), trH(report.aiHealthSummary));
         }
         renderListBlock(QStringLiteral("遗留风险与注意事项"), report.aiResidualRisks);
         renderListBlock(QStringLiteral("上线前核对清单"), report.aiPreGoLiveChecklist);
@@ -9527,37 +9536,63 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     }
 
     // KPI Cards Table (2 rows x 4 cols)
-    const QString srcSpaceText = a.sourceTotalBytes > 0 ? formatMigrationBytes(a.sourceTotalBytes) : QStringLiteral("未采集");
-    const QString tgtSpaceText = a.targetTotalBytes > 0 ? formatMigrationBytes(a.targetTotalBytes) : QStringLiteral("未采集");
+    const QString srcSpaceText = a.sourceTotalBytes > 0 ? formatMigrationBytes(a.sourceTotalBytes)
+                                                      : quesail::trText(QStringLiteral("未采集"));
+    const QString tgtSpaceText = a.targetTotalBytes > 0 ? formatMigrationBytes(a.targetTotalBytes)
+                                                      : quesail::trText(QStringLiteral("未采集"));
     const QString ratioSub = a.storageRatio > 0.0
                                  ? quesail::trText(QStringLiteral("源库 %1 · 倍率 %2x")).arg(srcSpaceText, QString::number(a.storageRatio, 'f', 2))
                                  : quesail::trText(QStringLiteral("源库 %1")).arg(srcSpaceText);
 
-    html += quesail::trText(QStringLiteral(
-        "<table class=\"kpi\"><tr>"
-        "<td><div class=\"k\">迁移总条目 / 结构对象</div><div class=\"v\">%1 / %2</div><div class=\"sub\">已创建结构对象 %3 个 · 数据表 %4 张</div></td>"
-        "<td><div class=\"k\">迁移数据总量与速率</div><div class=\"v\">%5 行</div><div class=\"sub\">失败 %6 行 · 均速 %7 行/秒</div></td>"
-        "<td><div class=\"k\">对象结果分布</div><div class=\"v\"><span class=\"ok\">%8 成功</span> / <span class=\"err\">%9 失败</span></div><div class=\"sub\">告警 %10 · 跳过 %11 · 已修复 %12</div></td>"
-        "<td><div class=\"k\">迁移总耗时</div><div class=\"v\">%13</div><div class=\"sub\">S4 %14 · S5 %15</div></td>"
-        "</tr><tr>"
-        "<td><div class=\"k\">加索引耗时 (S6)</div><div class=\"v\">%16</div><div class=\"sub\">二级索引 / 唯一索引重建耗时</div></td>"
-        "<td><div class=\"k\">加约束与外键耗时 (S6)</div><div class=\"v\">%17</div><div class=\"sub\">加外键 %18 · 加约束 %19</div></td>"
-        "<td><div class=\"k\">后置校验耗时 (S7)</div><div class=\"v\">%20</div><div class=\"sub\">对象/行数/例程/抽样/外键校验</div></td>"
-        "<td><div class=\"k\">迁移后目标占用空间</div><div class=\"v\">%21</div><div class=\"sub\">%22</div></td>"
-        "</tr></table>"))
-        .arg(a.totalItems).arg(a.schemaObjectCount).arg(a.createdObjectCount).arg(a.dataTableCount)
-        .arg(a.migratedRows).arg(a.failedRows)
-        .arg(a.throughputRowsPerSec > 0.0 ? QString::number(a.throughputRowsPerSec, 'f', 1) : QStringLiteral("0"))
-        .arg(a.successCount + a.resolvedCount).arg(a.failedCount)
-        .arg(a.warningCount).arg(a.skippedCount).arg(a.resolvedCount)
-        .arg(esc(fmtMs(a.totalElapsedMs)), esc(fmtMs(a.schemaElapsedMs)), esc(fmtMs(a.dataElapsedMs)),
-             esc(fmtMs(a.indexElapsedMs)), esc(fmtMs(a.postConstraintsElapsedMs)),
-             esc(fmtMs(a.foreignKeyElapsedMs)), esc(fmtMs(a.constraintElapsedMs)),
-             esc(fmtMs(a.verifyElapsedMs)), esc(tgtSpaceText), esc(ratioSub));
+    html += QStringLiteral("<table class=\"kpi\"><tr>"
+                           "<td><div class=\"k\">%1</div><div class=\"v\">%2 / %3</div><div class=\"sub\">%4</div></td>"
+                           "<td><div class=\"k\">%5</div><div class=\"v\">%6</div><div class=\"sub\">%7</div></td>"
+                           "<td><div class=\"k\">%8</div><div class=\"v\"><span class=\"ok\">%9</span> / <span class=\"err\">%10</span></div><div class=\"sub\">%11</div></td>"
+                           "<td><div class=\"k\">%12</div><div class=\"v\">%13</div><div class=\"sub\">S4 %14 · S5 %15</div></td>"
+                           "</tr><tr>"
+                           "<td><div class=\"k\">%16</div><div class=\"v\">%17</div><div class=\"sub\">%18</div></td>"
+                           "<td><div class=\"k\">%19</div><div class=\"v\">%20</div><div class=\"sub\">%21</div></td>"
+                           "<td><div class=\"k\">%22</div><div class=\"v\">%23</div><div class=\"sub\">%24</div></td>"
+                           "<td><div class=\"k\">%25</div><div class=\"v\">%26</div><div class=\"sub\">%27</div></td>"
+                           "</tr></table>")
+                .arg(trH(QStringLiteral("迁移总条目 / 结构对象")))
+                .arg(a.totalItems)
+                .arg(a.schemaObjectCount)
+                .arg(esc(quesail::trText(QStringLiteral("已创建结构对象 %1 个 · 数据表 %2 张")).arg(a.createdObjectCount).arg(a.dataTableCount)),
+                     trH(QStringLiteral("迁移数据总量与速率")),
+                     esc(quesail::trText(QStringLiteral("%1 行")).arg(a.migratedRows)),
+                     esc(quesail::trText(QStringLiteral("失败 %1 行 · 均速 %2 行/秒"))
+                             .arg(a.failedRows)
+                             .arg(a.throughputRowsPerSec > 0.0 ? QString::number(a.throughputRowsPerSec, 'f', 1) : QStringLiteral("0"))),
+                     trH(QStringLiteral("对象结果分布")),
+                     esc(quesail::trText(QStringLiteral("%1 成功")).arg(a.successCount + a.resolvedCount)),
+                     esc(quesail::trText(QStringLiteral("%1 失败")).arg(a.failedCount)),
+                     esc(quesail::trText(QStringLiteral("告警 %1 · 跳过 %2 · 已修复 %3")).arg(a.warningCount).arg(a.skippedCount).arg(a.resolvedCount)))
+                .arg(trH(QStringLiteral("迁移总耗时")),
+                     esc(fmtMs(a.totalElapsedMs)),
+                     esc(fmtMs(a.schemaElapsedMs)),
+                     esc(fmtMs(a.dataElapsedMs)),
+                     trH(QStringLiteral("加索引耗时 (S6)")),
+                     esc(fmtMs(a.indexElapsedMs)),
+                     trH(QStringLiteral("二级索引 / 唯一索引重建耗时")),
+                     trH(QStringLiteral("加约束与外键耗时 (S6)")),
+                     esc(fmtMs(a.postConstraintsElapsedMs)),
+                     esc(quesail::trText(QStringLiteral("加外键 %1 · 加约束 %2"))
+                             .arg(fmtMs(a.foreignKeyElapsedMs), fmtMs(a.constraintElapsedMs))),
+                     trH(QStringLiteral("后置校验耗时 (S7)")),
+                     esc(fmtMs(a.verifyElapsedMs)),
+                     trH(QStringLiteral("对象/行数/例程/抽样/外键校验")),
+                     trH(QStringLiteral("迁移后目标占用空间")),
+                     esc(tgtSpaceText),
+                     esc(ratioSub));
 
     // Phase Timing Visual Chart Table
-    html += QStringLiteral("<h2>一、全流程耗时拆解与可视化分布</h2>"
-                           "<table class=\"data\"><thead><tr><th>执行阶段</th><th>耗时</th><th>占比</th><th width=\"36%\">时间占比图示</th></tr></thead><tbody>");
+    html += QStringLiteral("<h2>%1</h2><table class=\"data\"><thead><tr><th>%2</th><th>%3</th><th>%4</th><th width=\"36%\">%5</th></tr></thead><tbody>")
+                .arg(trH(QStringLiteral("一、全流程耗时拆解与可视化分布")),
+                     trH(QStringLiteral("执行阶段")),
+                     trH(QStringLiteral("耗时")),
+                     trH(QStringLiteral("占比")),
+                     trH(QStringLiteral("时间占比图示")));
     const QHash<QString, QString> phaseColors{
         {QStringLiteral("S4"), QStringLiteral("#2563eb")},
         {QStringLiteral("S5"), QStringLiteral("#16a34a")},
@@ -9568,7 +9603,7 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     };
     for (const auto &pt : a.phaseTimings) {
         html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3%</td><td>%4</td></tr>")
-                    .arg(esc(pt.label),
+                    .arg(trH(pt.label),
                          esc(fmtMs(pt.elapsedMs)),
                          QString::number(pt.sharePercent, 'f', 1),
                          htmlBar(pt.sharePercent, phaseColors.value(pt.key, QStringLiteral("#3b82f6"))));
@@ -9577,13 +9612,22 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
 
     // Object Kind Breakdown
     if (!a.kindStats.isEmpty()) {
-        html += QStringLiteral("<h2>二、各类对象迁移结果统计</h2>"
-                               "<table class=\"data\"><thead><tr><th>对象类型</th><th>总数</th><th>成功</th><th>告警</th><th>失败</th><th>跳过</th><th>已修复</th><th>累计耗时</th><th width=\"26%\">成功率图示</th></tr></thead><tbody>");
+        html += QStringLiteral("<h2>%1</h2><table class=\"data\"><thead><tr><th>%2</th><th>%3</th><th>%4</th><th>%5</th><th>%6</th><th>%7</th><th>%8</th><th>%9</th><th width=\"26%\">%10</th></tr></thead><tbody>")
+                    .arg(trH(QStringLiteral("二、各类对象迁移结果统计")),
+                         trH(QStringLiteral("对象类型")),
+                         trH(QStringLiteral("总数")),
+                         trH(QStringLiteral("成功")),
+                         trH(QStringLiteral("告警")),
+                         trH(QStringLiteral("失败")),
+                         trH(QStringLiteral("跳过")),
+                         trH(QStringLiteral("已修复")),
+                         trH(QStringLiteral("累计耗时")),
+                         trH(QStringLiteral("成功率图示")));
         for (const auto &ks : a.kindStats) {
             const int denom = qMax(1, ks.total - ks.skipped);
             const double rate = qBound(0.0, 100.0 * static_cast<double>(ks.success + ks.warning + ks.resolved) / denom, 100.0);
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"ok\">%3</td><td class=\"warn\">%4</td><td class=\"err\">%5</td><td>%6</td><td>%7</td><td>%8</td><td>%9</td></tr>")
-                        .arg(esc(migrationObjectKindLabel(ks.kind)))
+                        .arg(trH(migrationObjectKindLabel(ks.kind)))
                         .arg(ks.total).arg(ks.success).arg(ks.warning).arg(ks.failed).arg(ks.skipped).arg(ks.resolved)
                         .arg(esc(fmtMs(ks.totalElapsedMs)))
                         .arg(htmlBar(rate, ks.failed > 0 ? QStringLiteral("#f59e0b") : QStringLiteral("#16a34a")));
@@ -9592,19 +9636,19 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     }
 
     // Potential Issues & Risk Analysis
-    html += QStringLiteral("<h2>三、迁移过程诊断与潜在问题分析</h2>");
+    html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("三、迁移过程诊断与潜在问题分析")));
     if (a.issues.isEmpty()) {
-        html += QStringLiteral("<div class=\"summary-box\" style=\"border-color:#bbf7d0;background:#f0fdf4;color:#166534;\">"
-                               "本次迁移未检测到阻断性异常、数据一致性差异或外键/例程失效问题，可按正常上线流程安排后续切流。</div>");
+        html += QStringLiteral("<div class=\"summary-box\" style=\"border-color:#bbf7d0;background:#f0fdf4;color:#166534;\">%1</div>")
+                    .arg(trH(QStringLiteral("本次迁移未检测到阻断性异常、数据一致性差异或外键/例程失效问题，可按正常上线流程安排后续切流。")));
     } else {
-        html += QStringLiteral("<table class=\"data\"><thead><tr><th>级别</th><th>问题分类</th><th>问题描述</th><th>详细分析</th><th>改进建议</th></tr></thead><tbody>");
+        html += headerRow({"级别", "问题分类", "问题描述", "详细分析", "改进建议"});
         for (const auto &iss : a.issues) {
             const QString cls = (iss.severity == QLatin1String("high")) ? QStringLiteral("err")
                                                                         : ((iss.severity == QLatin1String("medium")) ? QStringLiteral("warn") : QStringLiteral("info"));
             const QString sevLabel = (iss.severity == QLatin1String("high")) ? QStringLiteral("高风险")
                                                                              : ((iss.severity == QLatin1String("medium")) ? QStringLiteral("警告") : QStringLiteral("分析建议"));
             html += QStringLiteral("<tr><td class=\"%1\">%2</td><td>%3</td><td><b>%4</b></td><td>%5</td><td>%6</td></tr>")
-                        .arg(cls, esc(sevLabel), esc(iss.category), esc(iss.title), esc(iss.detail), esc(iss.suggestion));
+                        .arg(cls, trH(sevLabel), trH(iss.category), trH(iss.title), trH(iss.detail), trH(iss.suggestion));
         }
         html += QStringLiteral("</tbody></table>");
     }
@@ -9612,17 +9656,22 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     // Slowest Objects Top 15
     if (!a.slowestObjects.isEmpty()) {
         const qint64 maxObjMs = qMax<qint64>(1, a.slowestObjects.first().elapsedMs);
-        html += quesail::trText(QStringLiteral("<h2>四、最慢对象耗时排行（Top %1）</h2>"
-                               "<table class=\"data\"><thead><tr><th>#</th><th>对象</th><th>类型</th><th>状态</th><th>写入行数</th><th>耗时</th><th width=\"26%\">相对耗时图示</th></tr></thead><tbody>"))
-                    .arg(a.slowestObjects.size());
+        html += QStringLiteral("<h2>%1</h2><table class=\"data\"><thead><tr><th>#</th><th>%2</th><th>%3</th><th>%4</th><th>%5</th><th>%6</th><th width=\"26%\">%7</th></tr></thead><tbody>")
+                    .arg(esc(quesail::trText(QStringLiteral("四、最慢对象耗时排行（Top %1）")).arg(a.slowestObjects.size())),
+                         trH(QStringLiteral("对象")),
+                         trH(QStringLiteral("类型")),
+                         trH(QStringLiteral("状态")),
+                         trH(QStringLiteral("写入行数")),
+                         trH(QStringLiteral("耗时")),
+                         trH(QStringLiteral("相对耗时图示")));
         for (int i = 0; i < a.slowestObjects.size(); ++i) {
             const auto &obj = a.slowestObjects[i];
             const double relPct = (100.0 * static_cast<double>(qMax<qint64>(0, obj.elapsedMs))) / static_cast<double>(maxObjMs);
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
                         .arg(i + 1)
                         .arg(esc(obj.schema.isEmpty() ? obj.objectName : obj.schema + QLatin1Char('.') + obj.objectName),
-                             esc(migrationObjectKindLabel(obj.kind)),
-                             esc(obj.status))
+                             trH(migrationObjectKindLabel(obj.kind)),
+                             trH(obj.status))
                         .arg(obj.migratedRows)
                         .arg(esc(fmtMs(obj.elapsedMs)),
                              htmlBar(relPct, QStringLiteral("#2563eb")));
@@ -9631,10 +9680,11 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     }
 
     if (!report.errorCategoryCounts.isEmpty()) {
-        html += QStringLiteral("<h2>五、错误分类统计</h2><table class=\"data\"><thead><tr><th>错误类别</th><th>次数</th></tr></thead><tbody>");
+        html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("五、错误分类统计")))
+                + headerRow({"错误类别", "次数"});
         for (auto it = report.errorCategoryCounts.cbegin(); it != report.errorCategoryCounts.cend(); ++it) {
             html += QStringLiteral("<tr><td>%1</td><td class=\"err\">%2</td></tr>")
-                        .arg(esc(migrationErrorCategoryLabel(it.key())))
+                        .arg(trH(migrationErrorCategoryLabel(it.key())))
                         .arg(it.value());
         }
         html += QStringLiteral("</tbody></table>");
@@ -9642,10 +9692,10 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
 
     if (!report.objects.isEmpty()) {
         const qint64 objTimeDenom = qMax<qint64>(1, a.totalElapsedMs);
-        html += quesail::trText(QStringLiteral("<h2>六、逐对象迁移与耗时明细（共 %1 项）</h2><table class=\"data\"><thead><tr>"
-                               "<th>执行阶段</th><th>对象</th><th>类型</th><th>源 → 目标</th><th>状态</th>"
-                               "<th>源行数</th><th>写入行数</th><th>目标行数</th><th>耗时 (ms)</th><th>耗时占比</th><th>备注</th>"
-                               "</tr></thead><tbody>")).arg(report.objects.size());
+        html += QStringLiteral("<h2>%1</h2>")
+                    .arg(esc(quesail::trText(QStringLiteral("六、逐对象迁移与耗时明细（共 %1 项）")).arg(report.objects.size())))
+                + headerRow({"执行阶段", "对象", "类型", "源 → 目标", "状态",
+                             "源行数", "写入行数", "目标行数", "耗时 (ms)", "耗时占比", "备注"});
         for (const auto &obj : report.objects) {
             const MigrationStage st = obj.stageOrder > 0
                                           ? static_cast<MigrationStage>(qBound(1, obj.stageOrder, 7))
@@ -9659,19 +9709,19 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             const double share = qBound(0.0, (100.0 * static_cast<double>(qMax<qint64>(0, obj.elapsedMs))) / objTimeDenom, 100.0);
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4 → %5</td><td class=\"%6\">%7</td>"
                                    "<td>%8</td><td>%9</td><td>%10</td><td>%11</td><td>%12%</td><td>%13</td></tr>")
-                        .arg(esc(migrationStageShortLabel(st)),
+                        .arg(trH(migrationStageShortLabel(st)),
                              esc(obj.schema.isEmpty() ? obj.objectName : obj.schema + QLatin1Char('.') + obj.objectName),
-                             esc(migrationObjectKindLabel(obj.kind)),
+                             trH(migrationObjectKindLabel(obj.kind)),
                              esc(obj.objectName),
                              esc(obj.targetName.isEmpty() ? obj.objectName : obj.targetName),
                              cls,
-                             esc(obj.status),
+                             trH(obj.status),
                              QString::number(obj.sourceRows),
                              QString::number(obj.migratedRows),
                              QString::number(obj.targetRows),
                              QString::number(obj.elapsedMs),
                              QString::number(share, 'f', 1),
-                             esc(resultDetail(obj)));
+                             trH(resultDetail(obj)));
         }
         html += QStringLiteral("</tbody></table>");
     }
@@ -9679,42 +9729,42 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
     if (!report.verification.objectCounts.isEmpty() || !report.verification.rowCounts.isEmpty() ||
         !report.verification.routineChecks.isEmpty() || !report.verification.sampledDiffs.isEmpty() ||
         !report.verification.foreignKeyChecks.isEmpty()) {
-        html += QStringLiteral("<h2>七、迁移后一致性校验</h2>");
+        html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("七、迁移后一致性校验")));
         if (!report.verification.objectCounts.isEmpty()) {
-            html += QStringLiteral("<table class=\"data\"><thead><tr><th>对象类型</th><th>源数量</th><th>目标存在数量</th></tr></thead><tbody>");
+            html += headerRow({"对象类型", "源数量", "目标存在数量"});
             for (const auto &oc : report.verification.objectCounts) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td></tr>")
-                            .arg(esc(migrationObjectKindLabel(oc.kind)))
+                            .arg(trH(migrationObjectKindLabel(oc.kind)))
                             .arg(oc.sourceCount)
                             .arg(oc.targetCount);
             }
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.rowCounts.isEmpty()) {
-            html += QStringLiteral("<table class=\"data\"><thead><tr><th>表名</th><th>源表行数</th><th>目标表行数</th><th>校验结果</th></tr></thead><tbody>");
+            html += headerRow({"表名", "源表行数", "目标表行数", "校验结果"});
             for (const auto &rc : report.verification.rowCounts) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td class=\"%4\">%5</td></tr>")
                             .arg(esc(rc.schema.isEmpty() ? rc.tableName : rc.schema + QLatin1Char('.') + rc.tableName))
                             .arg(rc.sourceRows)
                             .arg(rc.targetRows)
                             .arg(rc.matched ? QStringLiteral("ok") : QStringLiteral("err"))
-                            .arg(rc.matched ? QStringLiteral("一致") : QStringLiteral("不一致"));
+                            .arg(trH(rc.matched ? QStringLiteral("一致") : QStringLiteral("不一致")));
             }
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.routineChecks.isEmpty()) {
-            html += QStringLiteral("<table class=\"data\"><thead><tr><th>例程/视图</th><th>类型</th><th>编译/状态</th></tr></thead><tbody>");
+            html += headerRow({"例程/视图", "类型", "编译/状态"});
             for (const auto &rc : report.verification.routineChecks) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"%3\">%4</td></tr>")
                             .arg(esc(rc.schema + QLatin1Char('.') + rc.objectName),
-                                 esc(migrationObjectKindLabel(rc.kind)),
+                                 trH(migrationObjectKindLabel(rc.kind)),
                                  rc.valid ? QStringLiteral("ok") : QStringLiteral("err"),
-                                 esc(rc.statusText));
+                                 trH(rc.statusText));
             }
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.sampledDiffs.isEmpty()) {
-            html += QStringLiteral("<table class=\"data\"><thead><tr><th>抽样表</th><th>抽样行数</th><th>差异行数</th><th>示例</th></tr></thead><tbody>");
+            html += headerRow({"抽样表", "抽样行数", "差异行数", "示例"});
             for (const auto &sd : report.verification.sampledDiffs) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td class=\"%3\">%4</td><td>%5</td></tr>")
                             .arg(esc(sd.schema + QLatin1Char('.') + sd.tableName))
@@ -9726,33 +9776,32 @@ QString renderMigrationReportHtml(const MigrationTaskReport &report) {
             html += QStringLiteral("</tbody></table>");
         }
         if (!report.verification.foreignKeyChecks.isEmpty()) {
-            html += QStringLiteral("<table class=\"data\"><thead><tr><th>表</th><th>外键约束</th><th>引用表</th><th>目标存在</th><th>详情</th></tr></thead><tbody>");
+            html += headerRow({"表", "外键约束", "引用表", "目标存在", "详情"});
             for (const auto &fk : report.verification.foreignKeyChecks) {
                 html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td class=\"%4\">%5</td><td>%6</td></tr>")
                             .arg(esc(fk.schema + QLatin1Char('.') + fk.tableName),
                                  esc(fk.constraintName.isEmpty() ? QStringLiteral("<unnamed>") : fk.constraintName),
                                  esc(fk.referenceTable),
                                  fk.existsInTarget ? QStringLiteral("ok") : QStringLiteral("err"),
-                                 fk.existsInTarget ? QStringLiteral("通过") : QStringLiteral("缺失"),
-                                 esc(fk.detail));
+                                 trH(fk.existsInTarget ? QStringLiteral("通过") : QStringLiteral("缺失")),
+                                 trH(fk.detail));
             }
             html += QStringLiteral("</tbody></table>");
         }
     }
 
     if (!report.errors.isEmpty()) {
-        html += QStringLiteral("<h2>八、错误明细与恢复建议</h2><table class=\"data\"><thead><tr>"
-                               "<th>对象</th><th>阶段</th><th>分类</th><th>错误码</th><th>错误信息</th><th>重试次数</th><th>建议操作</th>"
-                               "</tr></thead><tbody>");
+        html += QStringLiteral("<h2>%1</h2>").arg(trH(QStringLiteral("八、错误明细与恢复建议")))
+                + headerRow({"对象", "阶段", "分类", "错误码", "错误信息", "重试次数", "建议操作"});
         for (const auto &e : report.errors) {
             html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td><code>%4</code></td><td>%5</td><td>%6</td><td>%7</td></tr>")
                         .arg(esc(e.objectName),
-                             esc(migrationPhaseLabel(e.phase)),
-                             esc(migrationErrorCategoryLabel(e.category)),
+                             trH(migrationPhaseLabel(e.phase)),
+                             trH(migrationErrorCategoryLabel(e.category)),
                              esc(e.errorCode),
-                             esc(e.rawMessage),
+                             trH(e.rawMessage),
                              QString::number(e.retryCount),
-                             esc(e.suggestedAction));
+                             trH(e.suggestedAction));
         }
         html += QStringLiteral("</tbody></table>");
     }

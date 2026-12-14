@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/rocketmq_commands.hpp"
 #include "quesail/json_integer.hpp"
 #include "collector.hpp"
@@ -98,7 +99,7 @@ Frame request(const Endpoint &endpoint, Request operation, const QJsonObject &fi
         poll.stop();
     }
     waitTime(deadline,token);
-    if (socket.state() != QAbstractSocket::ConnectedState) fail("无法连接 RocketMQ：" + socket.errorString());
+    if (socket.state() != QAbstractSocket::ConnectedState) fail(quesail::trText(QStringLiteral("无法连接 RocketMQ：%1")).arg(socket.errorString()));
 
     constexpr int opaque = 1; // One request per TCP connection.
     const auto header = QJsonDocument(QJsonObject{
@@ -132,7 +133,7 @@ Frame request(const Endpoint &endpoint, Request operation, const QJsonObject &fi
     if (code<0) fail("RocketMQ 响应缺少状态码。");
     const auto remark=response.value("remark").toString().left(512);
     if (code!=0 && operation!=Request::Send)
-        fail(QString("RocketMQ 管理请求失败（%1）%2").arg(code).arg(remark));
+        fail(quesail::trText(QString("RocketMQ 管理请求失败（%1）%2")).arg(code).arg(remark));
     return {response.value("version").toInt(-1),receive(socket,int(length-4-headerLength),deadline,token),
         code,response.value("extFields").toObject(),remark};
 }
@@ -420,7 +421,7 @@ class RocketMqDatabase final : public Database {
             const auto queue=reply.fields.value("queueId").toString().toInt(&validQueue);
             if (reply.code!=0) {
                 if (reply.code==13 || reply.code==16 || reply.code==17 || reply.code==29) submitted=false;
-                fail(QString("RocketMQ 发布返回状态 %1。 %2").arg(reply.code).arg(reply.remark));
+                fail(quesail::trText(QString("RocketMQ 发布返回状态 %1。 %2")).arg(reply.code).arg(reply.remark));
             }
             if (storedId.isEmpty() || !validOffset || offset<0 || !validQueue || queue!=command.queue)
                 fail("RocketMQ 未返回完整的投递确认。");
@@ -431,12 +432,12 @@ class RocketMqDatabase final : public Database {
         } catch (const Cancelled&) {
             if (!submitted) throw;
             out.result.executionUnknown=true;
-            out.result.error="RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID "+messageId;
+            out.result.error=quesail::trText(QStringLiteral("RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID %1")).arg(messageId);
         } catch (const std::exception& exception) {
             if (!submitted) throw;
             out.result.executionUnknown=true;
-            out.result.error="RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID "+messageId+
-                "。"+QString::fromUtf8(exception.what());
+            out.result.error=quesail::trText(QStringLiteral("RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID %1。%2"))
+                .arg(messageId, QString::fromUtf8(exception.what()));
         }
     }
 

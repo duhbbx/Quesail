@@ -971,7 +971,7 @@ TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
             TeamConnectionSpec copy = rc;
             copy.id = makeUniqueCopyId(rc.id.isEmpty() ? k : rc.id, usedConnIds);
             usedConnIds.insert(copy.id);
-            copy.name = rc.name.isEmpty() ? copy.id : rc.name + QStringLiteral(" (团队)");
+            copy.name = rc.name.isEmpty() ? copy.id : quesail::trText(QStringLiteral("%1 (团队)")).arg(rc.name);
             extraConns.append(std::move(copy));
             break;
         }
@@ -1017,7 +1017,7 @@ TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
             TeamSnippetSpec copy = rs;
             copy.id = makeUniqueCopyId(rs.id.isEmpty() ? k : rs.id, usedSnipIds);
             usedSnipIds.insert(copy.id);
-            copy.name = rs.name.isEmpty() ? copy.id : rs.name + QStringLiteral(" (团队)");
+            copy.name = rs.name.isEmpty() ? copy.id : quesail::trText(QStringLiteral("%1 (团队)")).arg(rs.name);
             extraSnips.append(std::move(copy));
             break;
         }

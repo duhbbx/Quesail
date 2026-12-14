@@ -1,4 +1,5 @@
 #include "quesail/credentials.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/secret_store.hpp"
 #include <QProcess>
@@ -57,7 +58,7 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
         auto token = resolveCloudAuthToken(spec);
         const bool allowEmptySecret = spec.provider == CloudAuthProvider::KerberosGssapi;
         if (!token.error.isEmpty() || (!allowEmptySecret && token.secretToken.isEmpty()))
-            fail(QStringLiteral("云认证令牌获取失败：") + token.error);
+            fail(quesail::trText(QStringLiteral("云认证令牌获取失败：%1")).arg(token.error));
         if (!token.secretToken.isEmpty())
             profile.password = token.secretToken;
         if (profile.user.trimmed().isEmpty() && !token.username.trimmed().isEmpty())
@@ -67,7 +68,7 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
     if(profile.secretReference.kind != SecretManagerKind::None) {
         auto resolved = resolveExternalSecret(profile.secretReference);
         if (!resolved.ok || resolved.value.isEmpty())
-            fail(QStringLiteral("外部密钥库读取失败：") + resolved.error);
+            fail(quesail::trText(QStringLiteral("外部密钥库读取失败：%1")).arg(resolved.error));
         profile.password = resolved.value;
         return profile;
     }

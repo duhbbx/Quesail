@@ -1,4 +1,5 @@
 #include "quesail/sqs_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -13,7 +14,7 @@ QString string(const QJsonObject& object,const QString& key,int maximum) {
     const auto value=object.value(key);
     const auto text=value.toString();
     if (!value.isString() || text.isEmpty() || text.toUtf8().size()>maximum || text.contains(QChar(0)))
-        fail(key+" 格式无效。");
+        fail(quesail::trText(QStringLiteral("%1 格式无效。")).arg(key));
     return text;
 }
 
@@ -22,14 +23,15 @@ int integer(const QJsonObject& object,const QString& key,int fallback,int min,in
     if (value.isUndefined()) return fallback;
     const auto number=value.toInt(-1);
     if (!value.isDouble() || number<min || number>max || value.toDouble()!=number)
-        fail(key+" 超出允许的整数范围。");
+        fail(quesail::trText(QStringLiteral("%1 超出允许的整数范围。")).arg(key));
     return number;
 }
 
 QString fifoId(const QJsonObject& object,const QString& key) {
     const auto value=string(object,key,128);
     static const QRegularExpression id(R"(\A[!-~]{1,128}\z)");
-    if (!id.match(value).hasMatch()) fail(key+" 仅允许 ASCII 字母、数字和标点。");
+    if (!id.match(value).hasMatch())
+        fail(quesail::trText(QStringLiteral("%1 仅允许 ASCII 字母、数字和标点。")).arg(key));
     return value;
 }
 }
@@ -95,7 +97,7 @@ SqsMessageCommand parseSqsMessageCommand(const ConnectionProfile& profile,const 
         command.request["MessageAttributeNames"]=QJsonArray{"All"};
     }
     for (auto it=input.constBegin();it!=input.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("SQS 消息操作不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("SQS 消息操作不支持参数 %1。")).arg(it.key()));
     return command;
 }
 

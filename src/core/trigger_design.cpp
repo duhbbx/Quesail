@@ -1321,16 +1321,16 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                                err.attribute.compare(QLatin1String("ERROR"), Qt::CaseInsensitive) == 0;
                     });
                 if (hasFatalError)
-                    fail("触发器编译失败：\n" + formatCompileErrors(out.compileErrors));
+                    fail(quesail::trText(QStringLiteral("触发器编译失败：\n%1")).arg(formatCompileErrors(out.compileErrors)));
                 if (p.driver == K::Dameng && out.compileErrors.isEmpty()) {
                     const auto errors = oracleErrors(*db, p, n, c);
                     if (!errors.isEmpty())
-                        fail("触发器编译失败：\n" + errors);
+                        fail(quesail::trText(QStringLiteral("触发器编译失败：\n%1")).arg(errors));
                 }
             } else if (usesOracleTriggers(k)) {
                 const auto errors = oracleErrors(*db, p, n, c);
                 if (!errors.isEmpty())
-                    fail("触发器编译失败：\n" + errors);
+                    fail(quesail::trText(QStringLiteral("触发器编译失败：\n%1")).arg(errors));
             }
             restoreState(*db, syntax, before, n, c);
             if (k==K::Derby) n.tableProperties.remove("derbyTriggerId");
@@ -1408,7 +1408,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     out.restored=true;
                 } catch (const std::exception& recovery) {
                     out.partial=true;
-                    out.error+="\n恢复原触发器失败："+QString::fromUtf8(recovery.what());
+                    out.error+=quesail::trText(QStringLiteral("\n恢复原触发器失败：%1")).arg(QString::fromUtf8(recovery.what()));
                 }
             }
         } else if (attempted && !remove && db && (usesOracleTriggers(k) || (k == K::H2 || k == K::H2Legacy) || k==K::CockroachDb || k==K::YugabyteDb || k==K::SapHana)) {
@@ -1429,14 +1429,14 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 }
             } catch (const std::exception &recovery) {
                 out.partial = true;
-                out.warning = "恢复原触发器失败：" + QString::fromUtf8(recovery.what());
+                out.warning = quesail::trText(QStringLiteral("恢复原触发器失败：%1")).arg(QString::fromUtf8(recovery.what()));
             }
         } else
             out.partial = attempted && !out.rolledBack && (!db || !db->healthy());
     }
     if(!out.applied && !createdHelper.isEmpty() && db) {
         try {run(*db,"DROP FUNCTION "+createdHelper,cancellation());}
-        catch(const std::exception& e) {out.partial=true;out.warning+="\n清理本次新建触发函数失败："+QString::fromUtf8(e.what());}
+        catch(const std::exception& e) {out.partial=true;out.warning+=quesail::trText(QStringLiteral("\n清理本次新建触发函数失败：%1")).arg(QString::fromUtf8(e.what()));}
     }
     if(out.applied && k==K::CockroachDb && before.exists && !remove)
         out.warning="此版本 CockroachDB 的触发器编辑使用自动提交的删除重建；失败时会尝试恢复原触发器。";

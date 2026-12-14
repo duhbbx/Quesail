@@ -1,4 +1,5 @@
 #include "quesail/service_bus_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -39,7 +40,7 @@ QString text(const QJsonObject& object,const QString& field,int maximum,bool req
     if (!required && value.isUndefined()) return {};
     const auto string=value.toString();
     if (!value.isString() || (required && string.isEmpty()) || string.toUtf8().size()>maximum ||
-        string.contains(QChar(0))) fail(field+" 格式无效。");
+        string.contains(QChar(0))) fail(quesail::trText(QStringLiteral("%1 格式无效。")).arg(field));
     return string;
 }
 
@@ -47,7 +48,7 @@ int bounded(const QJsonObject& object,const QString& field,int fallback,int maxi
     const auto value=object.value(field);
     if (value.isUndefined()) return fallback;
     const auto number=value.toInt(-1);
-    if (number<1 || number>maximum || value.toDouble()!=number) fail(field+" 超出允许范围。");
+    if (number<1 || number>maximum || value.toDouble()!=number) fail(quesail::trText(QStringLiteral("%1 超出允许范围。")).arg(field));
     return number;
 }
 
@@ -123,7 +124,7 @@ QJsonObject serviceBusMessageCommand(const ConnectionProfile& profile,const QJso
         command["MessageID"]=text(input,"messageId",128,false);
     }
     for (auto it=input.constBegin();it!=input.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("Service Bus 消息操作不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("Service Bus 消息操作不支持参数 %1。")).arg(it.key()));
     return command;
 }
 
@@ -156,7 +157,7 @@ QueryResult serviceBusMessageResult(const ConnectionProfile& profile,QJsonObject
     QByteArray response;
     const auto unknown=[&] {
         result.executionUnknown=publish;
-        if (publish) result.error="Service Bus 发布结果未知，请先核对消息 ID "+command.value("MessageID").toString()+"。";
+        if (publish) result.error=quesail::trText(QStringLiteral("Service Bus 发布结果未知，请先核对消息 ID %1。")).arg(command.value("MessageID").toString());
         return result;
     };
     if (accepted!=size) {

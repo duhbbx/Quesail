@@ -283,8 +283,8 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
                 [this,scope,job,id,node,title,refreshSearch,operation](const QString& finished,const quesail::TaskResult& result) {
                     if (finished!=job) return;
                     scope->deleteLater();
-                    if (result.cancelled) { status_->setText(title+"已停止"); return; }
-                    if (!result.error.isEmpty()) { showError(title+"失败",result.error); return; }
+                    if (result.cancelled) { status_->setText(quesail::trText(QStringLiteral("%1已停止")).arg(title)); return; }
+                    if (!result.error.isEmpty()) { showError(quesail::trText(QStringLiteral("%1失败")).arg(title),result.error); return; }
                     if (readOnlyAction(operation)) {
                         quesail::ui::Dialog detail(this);
                         detail.setWindowTitle(title+" · "+node.object);
@@ -306,7 +306,7 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
                     navigation_->queueRefresh(id);
                     navigation_->scheduleRefresh();
                     if (refreshSearch) refreshSearch();
-                    status_->setText(title+"已提交");
+                    status_->setText(quesail::trText(QStringLiteral("%1已提交")).arg(title));
                 });
         });
         action->setEnabled(enabled || (readOnlyAction(operation) && !service_.busy()));
@@ -436,7 +436,7 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
                         navigation_->queueRefresh(id);
                         navigation_->scheduleRefresh();
                     }
-                    if (!result.error.isEmpty() && !result.cancelled) showError(title+"失败",result.error);
+                    if (!result.error.isEmpty() && !result.cancelled) showError(quesail::trText(QStringLiteral("%1失败")).arg(title),result.error);
                     else status_->setText(title+" · "+result.detail);
                 });
         });

@@ -1,4 +1,5 @@
 #include "quesail/hana.hpp"
+#include "quesail/i18n.hpp"
 
 #include "jdbc_catalog.hpp"
 #include "quesail/sequence_design.hpp"
@@ -215,7 +216,7 @@ QString exportHanaSchema(const ConnectionProfile& profile,const CatalogNode& nod
                 }) || std::any_of(definition.objects.cbegin(),definition.objects.cend(),[](const auto& object) {
                     return !object.protectedReason.isEmpty();
                 }))
-                fail("包含专用生成字段或索引的表请使用 SAP HANA 原生转储："+definition.node.object);
+                fail(quesail::trText(QStringLiteral("包含专用生成字段或索引的表请使用 SAP HANA 原生转储：%1")).arg(definition.node.object));
             auto base=definition;
             base.objects.clear();
             write(createTableSql(scoped,base));

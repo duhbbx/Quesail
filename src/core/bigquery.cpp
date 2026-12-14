@@ -1,5 +1,6 @@
 #include "quesail/bigquery.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 
 #include <QJsonArray>
@@ -552,7 +553,7 @@ static QVector<int> datasetDefinitionOrder(const QVector<DatasetDefinition>& def
     for (int i=0;i<definitions.size();++i) {
         const auto bytes=definitions[i].sql.toUtf8();
         const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::GoogleSql);
-        if (!parsed.diagnostics.empty()) fail("BigQuery 对象定义含无法识别的依赖："+definitions[i].name);
+        if (!parsed.diagnostics.empty()) fail(quesail::trText(QStringLiteral("BigQuery 对象定义含无法识别的依赖：%1")).arg(definitions[i].name));
         QVector<QByteArray> tokens;
         for (const auto& token : parsed.tokens)
             if (token.kind!=sql::TokenKind::Comment) tokens<<bytes.mid(token.begin,token.end-token.begin);

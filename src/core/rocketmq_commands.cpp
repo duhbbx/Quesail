@@ -1,4 +1,5 @@
 #include "quesail/rocketmq_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -12,7 +13,8 @@ using native::fail;
 
 int integer(const QJsonValue& value,const QString& name,int minimum,int maximum) {
     const auto parsed=value.toInt(-1);
-    if (parsed<minimum || parsed>maximum || value.toDouble()!=parsed) fail(name+" 超出允许的整数范围。");
+    if (parsed<minimum || parsed>maximum || value.toDouble()!=parsed)
+        fail(quesail::trText(QStringLiteral("%1 超出允许的整数范围。")).arg(name));
     return parsed;
 }
 
@@ -21,7 +23,8 @@ QString field(const QJsonObject& object,const QString& name,int size) {
     if (entry.isUndefined()) return {};
     static const QRegularExpression control(R"([\p{Cc}])");
     const auto value=entry.toString();
-    if (!entry.isString() || value.toUtf8().size()>size || value.contains(control)) fail(name+" 格式无效。");
+    if (!entry.isString() || value.toUtf8().size()>size || value.contains(control))
+        fail(quesail::trText(QStringLiteral("%1 格式无效。")).arg(name));
     return value;
 }
 
@@ -78,7 +81,7 @@ RocketMqMessageCommand parseRocketMqMessageCommand(bool readOnly,const QJsonObje
         }
     }
     for (auto it=command.constBegin();it!=command.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("RocketMQ 命令不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("RocketMQ 命令不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

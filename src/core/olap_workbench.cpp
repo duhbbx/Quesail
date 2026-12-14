@@ -239,7 +239,7 @@ QString olapValue(const QVariant& value,const QString& spelling) {
     if (!value.isValid() || value.isNull()) return "NULL";
     const auto type=spelling.trimmed().toUpper().section('(',0,0);
     if (QStringList{"ARRAY","MAP","STRUCT","BITMAP","HLL","QUANTILE_STATE","AGG_STATE"}.contains(type))
-        fail("此字段需要使用源库原生导出格式："+spelling);
+        fail(quesail::trText(QStringLiteral("此字段需要使用源库原生导出格式：%1")).arg(spelling));
     if (value.userType()==QMetaType::QByteArray) {
         if (type!="BINARY" && type!="VARBINARY") fail("此二进制字段不能生成可还原的标量 SQL。");
         return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
@@ -451,7 +451,7 @@ void waitForOlapColumnChange(Database& db,const ConnectionProfile& p,const Catal
     while (!cancel->load() && waited.elapsed()<30000) {
         const auto job=olapColumnJob(db,p,node,cancel);
         if (!job.id.isEmpty() && job.id!=previousJob) {
-            if (job.state=="CANCELLED") fail("数据库取消了列变更。"+job.message);
+            if (job.state=="CANCELLED") fail(quesail::trText(QStringLiteral("数据库取消了列变更。%1")).arg(job.message));
             if (job.state=="FINISHED") return;
         } else {
             const auto current=design::read(db,"SHOW CREATE TABLE "+olapName(p,node),cancel);
@@ -487,10 +487,10 @@ QString exportOlapDatabase(const ConnectionProfile& p,const CatalogNode& node,co
             folder.kind=folderName;
             const auto entries=loadCatalog(*db,connection,folder,task.cancel);
             if (entries.cancelled || entries.truncated || !entries.error.isEmpty())
-                fail("对象目录读取不完整："+entries.error);
+                fail(quesail::trText(QStringLiteral("对象目录读取不完整：%1")).arg(entries.error));
             for (const auto& item:entries.nodes) {
                 const auto object=readOlapTable(*db,connection,item,task.cancel,false);
-                if (task.report) task.report({0,0,TaskUnit::Items,"读取 "+item.name});
+                if (task.report) task.report({0,0,TaskUnit::Items,quesail::trText(QStringLiteral("读取 %1")).arg(item.name)});
                 write(object.rawSql);
             }
         }

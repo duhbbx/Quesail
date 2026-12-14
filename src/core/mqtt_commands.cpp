@@ -1,4 +1,5 @@
 #include "quesail/mqtt_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -27,7 +28,7 @@ int bounded(const QJsonObject& object,const QString& field,int fallback,int maxi
     const auto value=object.value(field);
     if (value.isUndefined()) return fallback;
     const auto number=value.toInt(-1);
-    if (number<1 || number>maximum || value.toDouble()!=number) fail(field+" 超出允许范围。");
+    if (number<1 || number>maximum || value.toDouble()!=number) fail(quesail::trText(QStringLiteral("%1 超出允许范围。")).arg(field));
     return number;
 }
 
@@ -99,7 +100,7 @@ MqttCommand parseMqttCommand(bool readOnly,const QJsonObject& input) {
         command.retainedOnly=retained.toBool(op=="topics");
     }
     for (auto it=input.constBegin();it!=input.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("MQTT 命令不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("MQTT 命令不支持参数 %1。")).arg(it.key()));
     return command;
 }
 

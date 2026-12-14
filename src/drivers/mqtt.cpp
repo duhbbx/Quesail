@@ -1,4 +1,5 @@
 #include "quesail/catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/mqtt_commands.hpp"
 #include "collector.hpp"
 
@@ -215,10 +216,10 @@ public:
             socket_.setSslConfiguration(config);
             const auto peer = profile.ssl.serverName.isEmpty() ? profile.host : profile.ssl.serverName;
             socket_.connectToHostEncrypted(host,port,peer);
-            if (!socket_.waitForEncrypted(connectMs)) native::fail("MQTT TLS 连接失败：" + socket_.errorString());
+            if (!socket_.waitForEncrypted(connectMs)) native::fail(quesail::trText(QStringLiteral("MQTT TLS 连接失败：%1")).arg(socket_.errorString()));
         } else {
             socket_.connectToHost(host,port);
-            if (!socket_.waitForConnected(connectMs)) native::fail("MQTT 连接失败：" + socket_.errorString());
+            if (!socket_.waitForConnected(connectMs)) native::fail(quesail::trText(QStringLiteral("MQTT 连接失败：%1")).arg(socket_.errorString()));
         }
         auto request=connectPacket(profile);
         const auto stop=cancellation();
@@ -226,7 +227,7 @@ public:
         request.fill(char(0));
         const auto reply=expect(0x20,stop,connectMs).body;
         if (reply.size()!=2 || reply.front()!=0) native::fail("MQTT 服务端未返回有效的 CONNACK。");
-        if (reply.back()!=0) native::fail(QString("MQTT 服务端拒绝连接（%1）").arg(int(uchar(reply.back()))));
+        if (reply.back()!=0) native::fail(quesail::trText(QString("MQTT 服务端拒绝连接（%1）")).arg(int(uchar(reply.back()))));
     }
 
     ~MqttDatabase() override {

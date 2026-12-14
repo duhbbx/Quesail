@@ -52,7 +52,7 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     focus_.object = node.object.isEmpty() ? node.name : node.object;
     if (node.kind == "trigger") focus_.container = node.key;
     setObjectName("objectPropertiesDialog");
-    setWindowTitle(name + " · 属性");
+    setWindowTitle(quesail::trText(QStringLiteral("%1 · 属性")).arg(name));
     setAttribute(Qt::WA_DeleteOnClose);
     resize(namespaceDetails_ ? QSize(670, 410) : QSize(820, 560));
 
@@ -637,7 +637,7 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node) {
     Dialog dialog(parent);
     dialog.setObjectName("objectRenameDialog");
-    const auto title = quesail::trText(QStringLiteral("重命名") + catalogObjectTypeName(node.kind));
+    const auto title = quesail::trText(QStringLiteral("重命名%1")).arg(catalogObjectTypeName(node.kind));
     const auto currentName = node.name.isEmpty() ? node.object : node.name;
     dialog.setWindowTitle(title);
     dialog.resize(695, 390);

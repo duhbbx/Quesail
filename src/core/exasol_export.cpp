@@ -1,4 +1,5 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/i18n.hpp"
 #include "exasol_routines.hpp"
 #include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
@@ -66,7 +67,7 @@ void emitTables(QIODevice& output,const QString& schema,const QMap<QString,Table
         const auto target=q(schema)+"."+q(it.key());
         QStringList fields,distribution,comments;
         QMap<int,QString> partition;
-        if (it->fields.isEmpty()) fail("Exasol 表未返回字段："+it.key());
+        if (it->fields.isEmpty()) fail(quesail::trText(QStringLiteral("Exasol 表未返回字段：%1")).arg(it.key()));
         for (const auto& column:it->fields) {
             design::expression(column.type,kind);
             const auto name=q(column.name);
@@ -83,14 +84,14 @@ void emitTables(QIODevice& output,const QString& schema,const QMap<QString,Table
             fields<<field;
         }
         for (const auto& constraint:it->constraints) {
-            if (constraint.columns.isEmpty()) fail("Exasol 约束字段未完整读取："+constraint.name);
+            if (constraint.columns.isEmpty()) fail(quesail::trText(QStringLiteral("Exasol 约束字段未完整读取：%1")).arg(constraint.name));
             const auto prefix=constraint.name.isEmpty()?QString{}:"CONSTRAINT "+q(constraint.name)+" ";
             const auto columns=" ("+formatIdentifierList(constraint.columns,kind)+")";
             const QString enabled=constraint.enabled?" ENABLE":" DISABLE";
             if (constraint.kind=="PRIMARY KEY") fields<<prefix+"PRIMARY KEY"+columns+enabled;
             else {
                 if (constraint.referenceColumns.size()!=constraint.columns.size())
-                    fail("Exasol 外键引用字段未完整读取："+constraint.name);
+                    fail(quesail::trText(QStringLiteral("Exasol 外键引用字段未完整读取：%1")).arg(constraint.name));
                 deferred<<"ALTER TABLE "+target+" ADD "+prefix+"FOREIGN KEY"+columns+" REFERENCES "+
                     q(constraint.referenceSchema)+"."+q(constraint.referenceTable)+" ("+
                     formatIdentifierList(constraint.referenceColumns,kind)+")"+enabled;
@@ -142,7 +143,7 @@ void emitDefinitions(QIODevice& output,const QString& schema,const QMap<QString,
     const auto emitObject=[&](const auto& self,const QString& id)->void {
         if (task.cancel->load()) fail("Exasol 导出已停止。");
         if (done.contains(id)) return;
-        if (pending.contains(id)) fail("Exasol 结构中存在无法排序的依赖："+id);
+        if (pending.contains(id)) fail(quesail::trText(QStringLiteral("Exasol 结构中存在无法排序的依赖：%1")).arg(id));
         pending.insert(id);
         const auto& definition=objects.constFind(id).value();
         auto dependencies=definition.dependencies.values();

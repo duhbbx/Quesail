@@ -1,5 +1,6 @@
 #include "pii_masking_dialog.hpp"
 #include "components.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QAbstractItemView>
 #include <QFormLayout>
@@ -520,12 +521,12 @@ void PiiMaskingDialog::updateControlStates() {
         if (!colPattern.isEmpty()) {
             const QRegularExpression colRe(colPattern, QRegularExpression::CaseInsensitiveOption);
             if (!colRe.isValid())
-                regexError = QStringLiteral("列名正则无效：") + colRe.errorString();
+                regexError = quesail::trText(QStringLiteral("列名正则无效：%1")).arg(colRe.errorString());
         }
         if (regexError.isEmpty() && !valPattern.isEmpty()) {
             const QRegularExpression valRe(valPattern);
             if (!valRe.isValid())
-                regexError = QStringLiteral("值正则无效：") + valRe.errorString();
+                regexError = quesail::trText(QStringLiteral("值正则无效：%1")).arg(valRe.errorString());
         }
     }
     regexStatusLabel_->setText(regexError);

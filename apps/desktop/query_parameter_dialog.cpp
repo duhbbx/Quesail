@@ -73,7 +73,7 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
         name->setWordWrap(true);
         auto* type = new Select(page);
         type->setObjectName("queryParameterType");
-        type->setAccessibleName(parameter.name + " 类型");
+        type->setAccessibleName(quesail::trText(QStringLiteral("%1 类型")).arg(parameter.name));
         type->addItem("待指定", int(Type::Unknown));
         for (const auto item : {Type::Text, Type::Integer, Type::ExactNumber, Type::Real, Type::Boolean,
                                 Type::Date, Type::Time, Type::Timestamp, Type::Binary})
@@ -83,12 +83,12 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
         auto* value = new TextInput(page);
         value->setObjectName("queryParameterValue");
         value->setProperty("databaseActionInput", true);
-        value->setAccessibleName(parameter.name + " 值");
+        value->setAccessibleName(quesail::trText(QStringLiteral("%1 值")).arg(parameter.name));
         value->setMaxLength(512 * 1024);
         value->setPlaceholderText(example(parameter.type));
         auto* isNull = new CheckBox(page);
         isNull->setObjectName("queryParameterNull");
-        isNull->setAccessibleName(parameter.name + " 为 NULL");
+        isNull->setAccessibleName(quesail::trText(QStringLiteral("%1 为 NULL")).arg(parameter.name));
         QObject::connect(type, qOverload<int>(&QComboBox::currentIndexChanged), value, [type, value] {
             value->setPlaceholderText(example(Type(type->currentData().toInt())));
         });
@@ -101,7 +101,7 @@ std::optional<QVector<QVariant>> promptQueryParameters(QWidget* owner, const QVe
         auto* places = new QLabel(location, page);
         QStringList references;
         for (const auto& reference : parameter.locations.mid(0, 20)) references << locationText(reference);
-        places->setToolTip("行号:字节列，以本次执行的 SQL 为起点\n" + references.join('\n'));
+        places->setToolTip(quesail::trText(QStringLiteral("行号:字节列，以本次执行的 SQL 为起点\n%1")).arg(references.join('\n')));
         grid->addWidget(name, row, 0);
         grid->addWidget(places, row, 1);
         grid->addWidget(type, row, 2);

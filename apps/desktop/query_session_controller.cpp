@@ -595,7 +595,8 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         if (outcome.catalogChanged)
             emit catalogChanged(outcome.profileId);
         emit statusChanged(!result.error.isEmpty() ? QString("SQL 执行失败")
-                           : outcome.explained && !result.cancelled ? "执行计划 · " + message
+                           : outcome.explained && !result.cancelled
+                                 ? quesail::trText(QStringLiteral("执行计划 · %1")).arg(message)
                                                                    : message);
         if (outcome.transactionAction == quesail::TransactionAction::None &&
             !request.sql.trimmed().isEmpty()) {

@@ -1,4 +1,5 @@
 #include "quesail/neo4j.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -80,7 +81,8 @@ QString exportNeo4jStructure(const ConnectionProfile& profile,const CatalogNode&
         for (const auto& rows : {constraints,indexes})
             for (const auto& row : rows) {
                 auto definition=row.value(1).toString().trimmed();
-                if (definition.isEmpty()) fail("Neo4j 未返回对象 "+row.value(0).toString()+" 的可重放定义。");
+                if (definition.isEmpty())
+                    fail(quesail::trText(QStringLiteral("Neo4j 未返回对象 %1 的可重放定义。")).arg(row.value(0).toString()));
                 if (!definition.endsWith(';')) definition+=';';
                 write((definition+"\n\n").toUtf8());
                 ++count;

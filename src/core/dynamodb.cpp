@@ -84,12 +84,12 @@ QJsonValue checkAttribute(const QJsonValue& value,int depth) {
             unique.insert(member.toString());
         }
         return key=="BS" ? value : item;
-    } else fail("无法识别 DynamoDB 属性类型："+key);
+    } else fail(quesail::trText(QStringLiteral("无法识别 DynamoDB 属性类型：%1")).arg(key));
     return item;
 }
 
 QJsonObject requiredObject(const QJsonObject& command,const QString& member) {
-    if (!command.value(member).isObject()) fail("DynamoDB 请求需要对象属性 "+member+"。");
+    if (!command.value(member).isObject()) fail(quesail::trText(QStringLiteral("DynamoDB 请求需要对象属性 %1。")).arg(member));
     return command.value(member).toObject();
 }
 
@@ -232,7 +232,7 @@ QJsonObject dynamoKey(const DynamoTable& table,const QJsonObject& item,bool exac
     QJsonObject result;
     for (const auto& key : table.keys) {
         const auto value=item.value(key.name);
-        if (!value.isObject() || !value.toObject().contains(key.type)) fail("DynamoDB 主键类型不匹配："+key.name);
+        if (!value.isObject() || !value.toObject().contains(key.type)) fail(quesail::trText(QStringLiteral("DynamoDB 主键类型不匹配：%1")).arg(key.name));
         checkAttribute(value,0);
         if (value.toObject().value(key.type).toString().isEmpty()) fail("DynamoDB 主键不能为空。");
         result.insert(key.name,value);

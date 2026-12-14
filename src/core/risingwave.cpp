@@ -577,7 +577,7 @@ DataCommitResult writeRisingWaveRows(Database& db,const ConnectionProfile& profi
                 if (!field.generatedExpression.isEmpty() || (!first.touched.contains(i) && !field.defaultExpression.isEmpty()) ||
                     first.defaulted.contains(i)) continue;
                 if (!field.nullable && (!first.values[i].isValid() || first.values[i].isNull()))
-                    fail("必填字段缺少值："+field.name);
+                    fail(quesail::trText(QStringLiteral("必填字段缺少值：%1")).arg(field.name));
                 fields<<name(field.name);
                 values<<bindDataColumn(bindings,first.values[i],driver,field);
             }
@@ -973,7 +973,7 @@ SourceDesignResult applyRisingWaveSource(const ConnectionProfile& profile,const 
             } catch (const std::exception&) { result.partial=true; }
         }
         if (result.partial && !temporary.isEmpty())
-            result.warning="请检查临时对象 "+temporary+" 和目标对象的当前状态。";
+            result.warning=quesail::trText(QStringLiteral("请检查临时对象 %1 和目标对象的当前状态。")).arg(temporary);
     }
     return result;
 }

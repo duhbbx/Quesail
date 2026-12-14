@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_view_rename.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/view_design.hpp"
@@ -58,7 +59,8 @@ void verifyDependents(Database& db, const CatalogNode& view, int id, const Cance
         "AND (PARSENAME(s.base_object_name,3) IS NULL OR PARSENAME(s.base_object_name,3)=DB_NAME())",
         cancel, {id, id, view.object, view.schema, view.object, view.schema}, 2);
     if (!found.rows.isEmpty())
-        fail("对象 " + found.rows.front().value(0).toString() + " 引用了此视图，请先处理引用。");
+        fail(quesail::trText(QStringLiteral("对象 %1 引用了此视图，请先处理引用。"))
+                 .arg(found.rows.front().value(0).toString()));
 }
 
 QString alterViewVerb(const QString& definition) {

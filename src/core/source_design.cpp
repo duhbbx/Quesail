@@ -276,7 +276,7 @@ SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfil
             : oceanBase ? "SELECT query FROM sys.all_mviews WHERE mview_name=? AND owner=?"
             : "SELECT query FROM all_mviews WHERE mview_name=:1 AND owner=:2");
         result.creationContext["queryOnly"] = true;
-        result.creationContext["definitionNotice"] = "当前只读取到查询正文。完整定义需要对象所有者或具有目录权限的账号。\n" + metadataError;
+        result.creationContext["definitionNotice"] = quesail::trText(QStringLiteral("当前只读取到查询正文。完整定义需要对象所有者或具有目录权限的账号。\n%1")).arg(metadataError);
     }
     return result;
 }
@@ -819,7 +819,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
-    if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @quesail_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
+    if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    "+quesail::trText(QStringLiteral("-- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名"))+"\n    SET @quesail_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
         name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
     if (p.driver==K::Impala && n.kind=="function") {
         if (n.tableProperties.value("impalaAggregate").toBool())
@@ -966,7 +966,7 @@ QString buildOracleRoutineCall(const ConnectionProfile& profile, const SourceDef
         const auto value = inputs ? inputs->value(index).trimmed() : QString{};
         if (value.compare("DEFAULT", Qt::CaseInsensitive) == 0) {
             if (mode != "IN" || !parameter.tableProperties.value("defaulted").toBool())
-                fail(parameter.name + " 没有可使用的默认值");
+                fail(quesail::trText(QStringLiteral("%1 没有可使用的默认值")).arg(parameter.name));
             continue;
         }
         if (type.isEmpty() || parameter.name.isEmpty()) fail("目录未返回完整参数类型或名称");
@@ -1062,7 +1062,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(usesStandardRoutines(original.driver))return standardRoutineCallSql(original,definition);
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
     if (original.driver==K::Hive || usesSparkObjectDialect(original.driver) || original.driver==K::Impala)
-        return "SELECT "+qualified(original,definition.node)+"(/* 填写函数参数 */) AS result;";
+        return "SELECT "+qualified(original,definition.node)+"(" + quesail::trText(QStringLiteral("/* 填写函数参数 */")) + ") AS result;";
     if (original.driver==K::DatabricksSql) return databricksCallSql(original,definition);
     auto p=original;if(isRoutineObject(definition.node.kind) || (definition.node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
 
@@ -1503,7 +1503,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         d.sql=rewriteSourceTarget(d.sql,p,node);
         auto args=node;args.kind="parameters";
         const auto parameters=loadCatalog(db,original,args,cancel);
-        if(!parameters.error.isEmpty() || parameters.truncated || parameters.cancelled)fail("未能完整读取例程参数："+parameters.error);
+        if(!parameters.error.isEmpty() || parameters.truncated || parameters.cancelled)fail(quesail::trText(QStringLiteral("未能完整读取例程参数：%1")).arg(parameters.error));
         d.parameters=parameters.nodes;return d;
     }
     if (p.driver==K::Phoenix && node.kind=="function") {
@@ -1569,7 +1569,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         } catch (const std::exception&) {
             if (cancel->load()) throw;
             definition.sql=query.startsWith("SELECT",Qt::CaseInsensitive) ?
-                "CREATE VIEW "+qualified(p,node)+" AS\n"+query : "-- "+qualified(p,node)+" · Phoenix 视图\n"+query;
+                "CREATE VIEW "+qualified(p,node)+" AS\n"+query : quesail::trText(QStringLiteral("-- %1 · Phoenix 视图\n%2")).arg(qualified(p,node), query);
         }
         definition.creationContext["editorHint"]="使用 ALTER VIEW 增删普通字段。原有查询条件和主键由 Phoenix 保持。";
         return definition;
@@ -2291,7 +2291,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,p.driver),cancel);
         }
         QStringList triggers;if(p.driver==K::SQLite && before.exists && !remove){auto list=checked(*db,"SELECT sql FROM "+quoteIdentifier(node.schema.isEmpty()?QString("main"):node.schema,p.driver)+".sqlite_schema WHERE type='trigger' AND tbl_name="+literal(node.object,p.driver)+" AND sql IS NOT NULL ORDER BY name",cancel,{4096,4*1024*1024,1048576});if(list.truncated || list.cellTruncated)fail("视图触发器超过完整读取上限，已取消修改");for(auto row:list.rows)triggers<<row[0].toString();}
-        if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel,original.driver==K::GBase8a);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
+        if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel,original.driver==K::GBase8a);}catch(const std::exception& e){fail(quesail::trText(QStringLiteral("无法完整读取例程授权，已取消重建以保留原授权：%1")).arg(QString::fromUtf8(e.what())));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
         if (replaceTdSqlView || replaceExternalFunction) {
             auto stage = node;
@@ -2360,7 +2360,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         auto actualNode=node;
         if (derbyView && !remove) actualNode.key.clear();
         if (postgresJdbc && !remove) checked(*db,"SET LOCAL search_path = pg_catalog",cancel);
-        if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver) || original.driver==K::HighGo) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
+        if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver) || original.driver==K::HighGo) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail(quesail::trText(QStringLiteral("未能完整读取新建例程参数签名：%1")).arg(r.error));actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
     .object("get_function_identity_arguments")+"("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if (!remove && p.driver==K::ArgoDb && node.kind=="materializedView")
             actualNode.tableProperties["argoMaterializedV2"]=!statement.startsWith("CREATE MATERIALIZED VIEW",Qt::CaseInsensitive);
@@ -2400,7 +2400,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                     out.warning=out.warning.isEmpty()?formatted:(out.warning+"\n"+formatted);
             }
         }
-        if(dropped && !transaction && !out.rolledBack && before.exists && !remove && mysql(p.driver)){try{if(!db || !db->healthy())db=connectDatabase(connection);checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancellation());if(created)checked(*db,sourceDropSql(p,node),cancellation());if(node.kind=="trigger")restoreMysqlTriggerContext(*db,before,cancellation());checked(*db,node.kind=="trigger"?mysqlTriggerRecreateSql(before.sql,p,before.creationContext):before.sql,cancellation());for(auto grant:grants)checked(*db,grant,cancellation());out.restored=true;}catch(const std::exception& restore){out.warning="恢复原对象失败："+QString::fromUtf8(restore.what());out.partial=true;}}
+        if(dropped && !transaction && !out.rolledBack && before.exists && !remove && mysql(p.driver)){try{if(!db || !db->healthy())db=connectDatabase(connection);checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancellation());if(created)checked(*db,sourceDropSql(p,node),cancellation());if(node.kind=="trigger")restoreMysqlTriggerContext(*db,before,cancellation());checked(*db,node.kind=="trigger"?mysqlTriggerRecreateSql(before.sql,p,before.creationContext):before.sql,cancellation());for(auto grant:grants)checked(*db,grant,cancellation());out.restored=true;}catch(const std::exception& restore){out.warning=quesail::trText(QStringLiteral("恢复原对象失败：%1")).arg(QString::fromUtf8(restore.what()));out.partial=true;}}
         else if (dropped && replaceExternalFunction) {
             try {
                 if (!db || !db->healthy()) db=connectDatabase(connection);
@@ -2408,7 +2408,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 checked(*db,before.sql,cancellation());
                 out.restored=true;
             } catch (const std::exception& restore) {
-                out.warning="恢复原函数注册失败："+QString::fromUtf8(restore.what());
+                out.warning=quesail::trText(QStringLiteral("恢复原函数注册失败：%1")).arg(QString::fromUtf8(restore.what()));
                 out.partial=true;
             }
         }
@@ -2419,7 +2419,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 checked(*db,stagedViewDrop,cancellation());
             } catch (const std::exception&) {
                 out.partial = true;
-                out.warning += "无法清理用于验证定义的临时视图。请检查：" + stagedViewDrop;
+                out.warning += quesail::trText(QStringLiteral("无法清理用于验证定义的临时视图。请检查：%1")).arg(stagedViewDrop);
             }
         }
         if(ddlAttempted && !transaction && isSourceRelation(node.kind) && before.exists && !remove && !out.rolledBack && !out.restored) {
@@ -2468,7 +2468,7 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
         QStringList grants;
         if(mysqlFamily && isRoutineObject(node.kind)){
             try{grants=mysqlGrants(*db,connection,node,cancel,connection.driver==K::GBase8a);}
-            catch(const std::exception& error){fail("无法完整读取例程授权，已取消重命名："+QString::fromUtf8(error.what()));}
+            catch(const std::exception& error){fail(quesail::trText(QStringLiteral("无法完整读取例程授权，已取消重命名：%1")).arg(QString::fromUtf8(error.what())));}
         }
         db.reset();
         SourceDefinition draft;
@@ -2480,7 +2480,7 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
         if(!created.applied || !created.error.isEmpty() || created.cancelled){
             out.error=created.error;out.cancelled=created.cancelled;
             out.partial=created.partial;
-            if(created.partial)out.error+="\n请核对新对象 "+name+" 是否已部分创建。";
+            if(created.partial)out.error+=quesail::trText(QStringLiteral("\n请核对新对象 %1 是否已部分创建。")).arg(name);
             return out;
         }
         const auto cleanupCreated=[&]() -> bool {
@@ -2498,9 +2498,9 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
                 }
             }catch(const std::exception& error){
                 const auto rolledBack=cleanupCreated();
-                out.error="无法为新名称对象恢复原授权，已取消重命名："+QString::fromUtf8(error.what());
+                out.error=quesail::trText(QStringLiteral("无法为新名称对象恢复原授权，已取消重命名：%1")).arg(QString::fromUtf8(error.what()));
                 out.partial=!rolledBack;
-                if(!rolledBack)out.error+="\n新对象 "+name+" 仍然存在，请手动删除。";
+                if(!rolledBack)out.error+=quesail::trText(QStringLiteral("\n新对象 %1 仍然存在，请手动删除。")).arg(name);
                 return out;
             }
         }
@@ -2515,17 +2515,17 @@ SourceDesignResult renameSourceObject(const ConnectionProfile& original,const Ca
                 const auto rolledBack=cleanupCreated();
                 out.error="原对象在重命名期间被其他会话修改，已取消删除原对象。";
                 if(rolledBack)out.error+="\n已删除新对象。";
-                else{out.error+="\n新对象 "+name+" 仍然存在，请手动核对。";out.partial=true;}
+                else{out.error+=quesail::trText(QStringLiteral("\n新对象 %1 仍然存在，请手动核对。")).arg(name);out.partial=true;}
                 return out;
             }
         }
         const auto removed=applySourceChanges(connection,dropBaseline,dropBaseline.node,{},true,cancel);
         if(!removed.applied || !removed.error.isEmpty() || removed.cancelled){
             const auto rolledBack=cleanupCreated();
-            out.error="已按新名称创建对象，但删除原对象失败："+
-                (removed.error.isEmpty()?QString("操作已停止"):removed.error);
+            out.error=quesail::trText(QStringLiteral("已按新名称创建对象，但删除原对象失败：%1"))
+                .arg(removed.error.isEmpty()?quesail::trText(QStringLiteral("操作已停止")):removed.error);
             if(rolledBack)out.error+="\n已删除新对象，原对象保持不变。";
-            else{out.error+="\n新对象 "+name+" 仍然存在，请手动删除。";out.partial=true;}
+            else{out.error+=quesail::trText(QStringLiteral("\n新对象 %1 仍然存在，请手动删除。")).arg(name);out.partial=true;}
             out.cancelled=removed.cancelled;
             return out;
         }

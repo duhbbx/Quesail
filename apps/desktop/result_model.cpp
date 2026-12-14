@@ -172,7 +172,7 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         if (null) return QStringLiteral("NULL");
         if (tsText) {
             if (role == Qt::ToolTipRole)
-                return *tsText + QStringLiteral("\n原始值: ") + value.toString();
+                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*tsText, value.toString());
             return *tsText;
         }
         if (uuidText) {
@@ -180,13 +180,13 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
                 const QString raw = value.userType() == QMetaType::QByteArray
                     ? QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex())
                     : value.toString();
-                return QStringLiteral("UUID: ") + *uuidText + QStringLiteral("\n原始值: ") + raw;
+                return quesail::trText(QStringLiteral("UUID: %1\n原始值: %2")).arg(*uuidText, raw);
             }
             return *uuidText;
         }
         if (dmyText) {
             if (role == Qt::ToolTipRole)
-                return *dmyText + QStringLiteral("\n原始值: ") + value.toString();
+                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*dmyText, value.toString());
             return *dmyText;
         }
         if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());

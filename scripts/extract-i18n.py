@@ -11,14 +11,18 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 I18N_DIR = ROOT / "resources" / "i18n"
-SCAN_DIRS = [ROOT / "apps" / "desktop", ROOT / "src" / "core", ROOT / "include" / "quesail"]
+SCAN_DIRS = [
+    ROOT / "apps" / "desktop",
+    ROOT / "src" / "core",
+    ROOT / "include" / "quesail",
+    ROOT / "src" / "drivers",
+    ROOT / "src" / "sql",
+    ROOT / "apps" / "tools",
+]
 SKIP_REL_PATHS = {
     "src/core/i18n.cpp",
 }
-SKIP_REL_PREFIXES = (
-    "src/sql/",
-    "include/quesail/sql/",
-)
+SKIP_REL_PREFIXES: tuple[str, ...] = ()
 
 
 def is_skipped_relpath(rel: str) -> bool:
@@ -183,8 +187,44 @@ def scan_cpp_string_literals(src: str) -> list[tuple[int, str]]:
             continue
         i += 1
 
-    # Merge adjacent C++ literals separated only by whitespace (e.g. "foo\n" "bar")
     return results
+
+
+def scan_cpp_string_literals_merged(src: str) -> list[tuple[int, str]]:
+    """Return list of (char_offset, raw_inner) merging adjacent C++ literals separated by whitespace."""
+    raw = scan_cpp_string_literals(src)
+    if len(raw) < 2:
+        return raw
+
+    # Walk with exact literal end spans by re-matching from each recorded start quote.
+    merged: list[tuple[int, str]] = []
+    cur_pos, cur_buf = raw[0]
+    i = 0
+    n = len(src)
+
+    def end_quote_offset(start_idx: int) -> int:
+        p = start_idx + 1
+        while p < n:
+            if src[p] == "\\":
+                p += 2 if p + 1 < n else 1
+            elif src[p] == '"':
+                return p + 1
+            else:
+                p += 1
+        return n
+
+    prev_end = end_quote_offset(cur_pos)
+    for pos, buf in raw[1:]:
+        between = src[prev_end:pos]
+        if between.strip() == "":
+            cur_buf += buf
+            prev_end = end_quote_offset(pos)
+        else:
+            merged.append((cur_pos, cur_buf))
+            cur_pos, cur_buf = pos, buf
+            prev_end = end_quote_offset(pos)
+    merged.append((cur_pos, cur_buf))
+    return merged
 
 
 def should_include_string(s: str, src: str, pos: int) -> bool:
@@ -226,7 +266,12 @@ def classify_module(rel_path: str) -> str:
             return "common"
         return "tools"
 
-    # src/core/
+    if rel_path.startswith("src/sql/"):
+        return "core_query"
+    if rel_path.startswith("src/drivers/") or rel_path.startswith("apps/tools/"):
+        return "core_common"
+
+    # src/core/ and include/quesail/
     if any(k in name for k in ("migration", "data_transfer", "schema_compare", "data_compare", "third_party_import", "xlsx_codec")):
         return "core_migration"
     if any(k in name for k in ("query", "sql_", "fk_navigation", "data_edit", "statement", "result", "lineage", "federated", "visual_query", "chart", "cql_", "redis_", "document_", "vector_", "object_management", "object_dependencies", "table_actions", "table_design", "source_design", "sequence_design", "package_", "routine", "view", "trigger")):
@@ -290,7 +335,11 @@ def run_check(report_path: str | None) -> int:
             if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
-            raw_literals = scan_cpp_string_literals(src)
+            raw_literals = (
+                scan_cpp_string_literals_merged(src)
+                if rel.startswith("src/sql/")
+                else scan_cpp_string_literals(src)
+            )
             if not raw_literals:
                 continue
             mod = classify_module(rel)
@@ -352,7 +401,11 @@ def main() -> int:
             if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
-            raw_literals = scan_cpp_string_literals(src)
+            raw_literals = (
+                scan_cpp_string_literals_merged(src)
+                if rel.startswith("src/sql/")
+                else scan_cpp_string_literals(src)
+            )
             if not raw_literals:
                 continue
 

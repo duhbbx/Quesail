@@ -751,7 +751,7 @@ void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitR
     if (result.commitUnknown || ((result.cancelled || !result.error.isEmpty()) &&
                                  (result.inserted || result.updated || result.deleted) && !result.rolledBack)) {
         stale_ = true;
-        status_->setText(result.error + "\n提交结果需要核对。请退出编辑并重新运行查询。");
+        status_->setText(quesail::trText(QStringLiteral("%1\n提交结果需要核对。请退出编辑并重新运行查询。")).arg(result.error));
     } else if (result.error.isEmpty() && !result.cancelled) {
         emit closed(quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3。重新运行查询可查看最新结果。"))
                         .arg(result.inserted).arg(result.updated).arg(result.deleted), true);
@@ -774,21 +774,23 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         if(nullValue(value))return QString("NULL");
         const auto fmt = indexedColumnFormats_.value(i.column(), ResultModel::ColumnDisplayFormat::Default);
         if (const auto tsText = ResultModel::formatUnixTimestamp(value, fmt))
-            return role == Qt::ToolTipRole ? (*tsText + QStringLiteral("\n原始值: ") + value.toString()) : *tsText;
+            return role == Qt::ToolTipRole
+                ? quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*tsText, value.toString())
+                : *tsText;
         if (fmt == ResultModel::ColumnDisplayFormat::Uuid) {
             if (const auto uuidText = ResultModel::formatUuidValue(value)) {
                 if (role == Qt::ToolTipRole) {
                     const QString raw = value.userType() == QMetaType::QByteArray
                         ? QString::fromLatin1(value.toByteArray().toHex())
                         : value.toString();
-                    return *uuidText + QStringLiteral("\n原始值: ") + raw;
+                    return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*uuidText, raw);
                 }
                 return *uuidText;
             }
         }
         if (const auto dmyText = ResultModel::formatDateDmyValue(value, fmt)) {
             if (role == Qt::ToolTipRole)
-                return *dmyText + QStringLiteral("\n原始值: ") + value.toString();
+                return quesail::trText(QStringLiteral("%1\n原始值: %2")).arg(*dmyText, value.toString());
             return *dmyText;
         }
         if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
@@ -2052,8 +2054,8 @@ QString DataPane::applyPageResult(const quesail::DataPageResult &result) {
         return status;
     }
     acceptPage(result);
-    return result.editable ? QString("数据已加载，可双击单元格编辑")
-                           : "数据已加载 · " + result.readOnlyReason;
+    return result.editable ? quesail::trText(QStringLiteral("数据已加载，可双击单元格编辑"))
+                           : quesail::trText(QStringLiteral("数据已加载 · %1")).arg(result.readOnlyReason);
 }
 
 QString DataPane::applyCommitResult(const quesail::DataCommitResult &result) {
@@ -2205,18 +2207,21 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
         queue(request, {});
     };
     const auto addDirection = [&](bool descending) {
-        const auto label = descending ? QString("降序") : QString("升序");
         const auto icon = descending ? Icon::Down : Icon::Up;
-        quesail::ui::addIconAction(menu, icon, label + "排序", this, [&, descending] {
-            applyOrder({{name, descending}});
-        });
+        quesail::ui::addIconAction(menu, icon,
+            descending ? quesail::trText(QStringLiteral("降序排序")) : quesail::trText(QStringLiteral("升序排序")),
+            this, [&, descending] {
+                applyOrder({{name, descending}});
+            });
         if (!order.isEmpty() && order.size() < quesail::maxDataSortTerms &&
             std::none_of(order.cbegin(), order.cend(), [&](const auto& key) { return key.column == name; })) {
-            quesail::ui::addIconAction(menu, icon, "追加" + label + "排序", this, [&, descending] {
-                auto extended = order;
-                extended << quesail::DataSortTerm{name, descending};
-                applyOrder(std::move(extended));
-            });
+            quesail::ui::addIconAction(menu, icon,
+                descending ? quesail::trText(QStringLiteral("追加降序排序")) : quesail::trText(QStringLiteral("追加升序排序")),
+                this, [&, descending] {
+                    auto extended = order;
+                    extended << quesail::DataSortTerm{name, descending};
+                    applyOrder(std::move(extended));
+                });
         }
     };
     addDirection(false);
@@ -2253,7 +2258,8 @@ void DataPane::updateSortIndicator() {
     }
     QStringList terms;
     for (const auto& key : order)
-        terms << key.column + (key.descending ? " 降序" : " 升序");
+        terms << (key.descending ? quesail::trText(QStringLiteral("%1 降序"))
+                                 : quesail::trText(QStringLiteral("%1 升序"))).arg(key.column);
     header->setToolTip(terms.join("，"));
 }
 
@@ -2270,12 +2276,12 @@ void DataPane::exportData() {
     }
     try {
         const auto path = quesail::ui::exportCachedResult(
-            this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
+            this, result, exportContext_, quesail::trText(QStringLiteral("表数据-%1")).arg(node.object), driver_, node.object,
             driver_==quesail::DatabaseKind::IoTDb ? &page.schema :
             (quesail::isGenericJdbc(driver_) || inceptor || driver_==quesail::DatabaseKind::CnosDb || driver_==quesail::DatabaseKind::Tdengine || driver_ == quesail::DatabaseKind::ClickHouse || driver_ == quesail::DatabaseKind::DuckDb || driver_==quesail::DatabaseKind::Databend || driver_ == quesail::DatabaseKind::SQLServer || driver_==quesail::DatabaseKind::Snowflake || driver_==quesail::DatabaseKind::DatabricksSql || driver_==quesail::DatabaseKind::Hive || quesail::usesSparkObjectDialect(driver_) || driver_==quesail::DatabaseKind::Impala ||
              quesail::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
-            emit statusChanged("已提交导出任务：" + path);
+            emit statusChanged(quesail::trText(QStringLiteral("已提交导出任务：%1")).arg(path));
     } catch (const std::exception &error) {
         emit errorOccurred("导出失败", QString::fromUtf8(error.what()));
     }

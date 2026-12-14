@@ -1,4 +1,5 @@
 #include "server_accounts_internal.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/vector_service.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -138,7 +139,7 @@ ServerAccountCatalog readCommandAccounts(Database &db, const ConnectionProfile &
         }
     } catch (const std::exception &error) {
         if (cancel->load()) throw;
-        out.notice="用户目录 · "+QString::fromUtf8(error.what()).left(300);
+        out.notice=quesail::trText(QStringLiteral("用户目录 · %1")).arg(QString::fromUtf8(error.what()).left(300));
     }
     try {
         const auto roles=mongoResponse(db,jsonCommand("rolesInfo",1,{{"showBuiltinRoles",true}}),cancel).value("roles").toArray();
@@ -152,7 +153,7 @@ ServerAccountCatalog readCommandAccounts(Database &db, const ConnectionProfile &
     } catch (const std::exception &error) {
         if (cancel->load()) throw;
         if (!out.notice.isEmpty()) out.notice+="\n";
-        out.notice+="角色目录 · "+QString::fromUtf8(error.what()).left(300);
+        out.notice+=quesail::trText(QStringLiteral("角色目录 · %1")).arg(QString::fromUtf8(error.what()).left(300));
     }
     return out;
 }

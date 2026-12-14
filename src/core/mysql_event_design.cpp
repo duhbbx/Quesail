@@ -1,4 +1,5 @@
 #include "quesail/mysql_event_design.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -70,7 +71,7 @@ QString eventTime(const QString &value, const QString &label, bool required) {
     if (text.size() != 19 || text[10] != ' ' ||
         !QDate::fromString(text.left(10), Qt::ISODate).isValid() ||
         !QTime::fromString(text.mid(11), "HH:mm:ss").isValid()) {
-        fail(label + "格式为 YYYY-MM-DD HH:mm:ss。");
+        fail(quesail::trText(QStringLiteral("%1格式为 YYYY-MM-DD HH:mm:ss。")).arg(label));
     }
     return "'" + text + "'";
 }

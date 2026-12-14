@@ -1,4 +1,5 @@
 #include "quesail/postgres_materialized_view.hpp"
+#include "quesail/i18n.hpp"
 #include "postgres_catalog_names.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/sql.hpp"
@@ -228,7 +229,7 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
                 read(db,"ALTER INDEX "+ident(old.schema)+'.'+ident(temporary)+" RENAME TO "+ident(index),cancel);
             result.definition=readPostgresMaterializedView(db,profile,current,cancel);
         } catch (const std::exception& error) {
-            result.warning="物化视图已切换，请核对旧视图或临时索引。\n"+QString::fromUtf8(error.what());
+            result.warning=quesail::trText(QStringLiteral("物化视图已切换，请核对旧视图或临时索引。\n%1")).arg(QString::fromUtf8(error.what()));
         }
     } catch (const std::exception& error) {
         result.cancelled=cancel->load();
@@ -250,7 +251,7 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
                 read(db,"DROP MATERIALIZED VIEW "+objectName(staged)+" RESTRICT",recovery);
         } catch (const std::exception&) {
             result.partial=true;
-            result.warning="请核对恢复对象 "+objectName(backup)+" 和 "+objectName(staged)+"。";
+            result.warning=quesail::trText(QStringLiteral("请核对恢复对象 %1 和 %2。")).arg(objectName(backup), objectName(staged));
         }
     }
     return result;

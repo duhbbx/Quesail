@@ -1,4 +1,5 @@
 #include "quesail/clickhouse_database_export.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/sql.hpp"
 
@@ -154,7 +155,7 @@ void writeDatabase(Database& db, const QString& database, QTemporaryFile& output
             omissions << commentName(object.name) + " (" + object.engine + ")";
             continue;
         }
-        if (object.ddl.isEmpty()) fail("未能读取对象 " + commentName(object.name) + " 的定义。");
+        if (object.ddl.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取对象 %1 的定义。")).arg(commentName(object.name)));
         if (object.ddl.endsWith(';')) object.ddl.chop(1);
         if (object.view()) {
             views.insert(astName(object.name), objects.size());
@@ -184,11 +185,11 @@ void writeDatabase(Database& db, const QString& database, QTemporaryFile& output
           "跨库依赖、自定义函数、权限与数据需分别迁移。\n"
           "-- 刷新型物化视图延后首次刷新，保留调度配置。\n");
     for (const auto& omission : omissions)
-        write("-- 需单独迁移 " + omission + "\n");
+        write(quesail::trText(QStringLiteral("-- 需单独迁移 %1\n")).arg(omission));
     write("\n" + ddl + (ddl.endsWith(';') ? "\n" : ";\n") + "USE " + databaseName + ";\n\n");
     for (int i = 0; i < order.size(); ++i) {
         const auto& object = objects[order[i]];
-        if (task.report) task.report({i, order.size(), TaskUnit::Items, "正在导出 " + object.name});
+        if (task.report) task.report({i, order.size(), TaskUnit::Items, quesail::trText(QStringLiteral("正在导出 %1")).arg(object.name)});
         write(object.ddl + ";\n\n");
     }
 }

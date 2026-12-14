@@ -1,4 +1,5 @@
 #include "quesail/oscar.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/view_design.hpp"
 #include "jdbc_catalog.hpp"
@@ -161,7 +162,7 @@ SourceDefinition readOscarView(Database& db, const ConnectionProfile& profile,
         const auto text=query.rows.value(0).value(0).toString().trimmed();
         static const QRegularExpression queryStart(R"(^(SELECT|WITH)\b)", QRegularExpression::CaseInsensitiveOption);
         if (complete(query) && query.rows.size()==1 && queryStart.match(text).hasMatch()) definition.sql=text;
-        else definition.sql="-- 服务器目录未返回物化视图查询。\n-- "+viewQualifiedName(profile,node);
+        else definition.sql=quesail::trText(QStringLiteral("-- 服务器目录未返回物化视图查询。\n-- %1")).arg(viewQualifiedName(profile,node));
         QJsonObject options;
         if (!definition.sql.startsWith("--")) {
             try {

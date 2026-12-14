@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/nats_commands.hpp"
 #include "collector.hpp"
@@ -19,7 +20,7 @@ namespace {
 using native::fail;
 
 void check(natsStatus status) {
-    if (status != NATS_OK) fail(QString("NATS 请求失败：%1").arg(natsStatus_GetText(status)));
+    if (status != NATS_OK) fail(quesail::trText(QString("NATS 请求失败：%1")).arg(natsStatus_GetText(status)));
 }
 
 QByteArray nameToken(const QJsonObject &command, const char *key) {
@@ -56,7 +57,7 @@ class JetStreamDatabase final : public Database {
         if (!doc.isObject()) fail("JetStream 返回了无效的 JSON。");
         const auto result=doc.object();
         if (result.contains("error"))
-            fail(QString("JetStream 拒绝请求（%1）").arg(result.value("error").toObject().value("err_code").toInt()));
+            fail(quesail::trText(QString("JetStream 拒绝请求（%1）")).arg(result.value("error").toObject().value("err_code").toInt()));
         return result;
     }
 
@@ -95,7 +96,7 @@ class JetStreamDatabase final : public Database {
         auto& result=collector.result;
         if (status!=NATS_OK || !ack || !ack->Stream || command.stream!=ack->Stream || !ack->Sequence) {
             result.executionUnknown=true;
-            result.error=QString("JetStream 未确认写入，去重 ID %1。请核对后再尝试（%2，服务端错误 %3）。")
+            result.error=quesail::trText(QString("JetStream 未确认写入，去重 ID %1。请核对后再尝试（%2，服务端错误 %3）。"))
                 .arg(QString::fromLatin1(messageId),QString::fromLatin1(natsStatus_GetText(status))).arg(int(error));
             return;
         }

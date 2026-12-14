@@ -1,4 +1,5 @@
 #include "quesail/firebird_schema_export.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/table_design.hpp"
@@ -175,7 +176,7 @@ void exportFirebirdRows(QFile& output,const ConnectionProfile& profile,const Tas
         for (const auto& column:table.columns) {
             if (!column.generatedExpression.isEmpty()) continue;
             if (!column.protectedReason.isEmpty() && !column.autoIncrement)
-                fail("Firebird SQL 数据转储无法保留字段 "+node.object+"."+column.name+" 的类型。");
+                fail(quesail::trText(QStringLiteral("Firebird SQL 数据转储无法保留字段 %1.%2 的类型。")).arg(node.object, column.name));
             projection<<quoteIdentifier(column.name,target.driver);
             identity |= column.autoIncrement && column.generation=="ALWAYS";
         }

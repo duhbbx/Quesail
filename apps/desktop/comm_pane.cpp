@@ -295,7 +295,7 @@ void CommPane::toggleTcp() {
             stopTcp();
         });
         connect(tcpClient_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
-            if (tcpClient_) tcpStatus_->setText("TCP 错误：" + tcpClient_->errorString());
+            if (tcpClient_) tcpStatus_->setText(quesail::trText(QStringLiteral("TCP 错误：%1")).arg(tcpClient_->errorString()));
         });
         tcpStatus_->setText(quesail::trText(QString("正在连接 %1:%2…")).arg(host).arg(port));
         tcpToggleBtn_->setText("停止");
@@ -305,7 +305,7 @@ void CommPane::toggleTcp() {
         QHostAddress addr(host);
         if (addr.isNull()) addr = QHostAddress::LocalHost;
         if (!tcpServer_->listen(addr, port)) {
-            tcpStatus_->setText("监听失败：" + tcpServer_->errorString());
+            tcpStatus_->setText(quesail::trText(QStringLiteral("监听失败：%1")).arg(tcpServer_->errorString()));
             stopTcp();
             return;
         }
@@ -452,7 +452,7 @@ void CommPane::toggleTelnet() {
         telnetToggleBtn_->setText("连接 Telnet");
     });
     connect(telnetSocket_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
-        if (telnetSocket_) telnetStatus_->setText("Telnet 错误：" + telnetSocket_->errorString());
+        if (telnetSocket_) telnetStatus_->setText(quesail::trText(QStringLiteral("Telnet 错误：%1")).arg(telnetSocket_->errorString()));
     });
     telnetToggleBtn_->setText("停止");
     telnetStatus_->setText(quesail::trText(QString("正在连接 %1:%2…")).arg(host).arg(port));
@@ -594,7 +594,7 @@ void CommPane::toggleSerial() {
     connect(serialThread_, &QThread::started, worker, [worker, cfg] { worker->startLoop(cfg); });
     connect(worker, &SerialWorker::opened, this, [this](const QString &path) {
         serialToggleBtn_->setText("关闭串口");
-        serialStatus_->setText("串口已打开：" + path);
+        serialStatus_->setText(quesail::trText(QStringLiteral("串口已打开：%1")).arg(path));
     });
     connect(worker, &SerialWorker::bytesReceived, this, [this](const QByteArray &bytes) {
         appendTrafficLog(serialLog_, "RX", bytes, serialHexCheck_->isChecked());

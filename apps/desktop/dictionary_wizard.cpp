@@ -375,7 +375,8 @@ private:
                     .arg(table->name).arg(table->columns.size()).arg(table->objects.size()).arg(table->comment));
             } else if (rowType(item) == Row::Namespace) {
                 const auto node = nodeFor(item);
-                info->setText(node.kind == "schema" ? "Schema  ·  " + node.schema : "数据库  ·  " + node.database);
+                info->setText(node.kind == "schema" ? quesail::trText(QStringLiteral("Schema  ·  %1")).arg(node.schema)
+                                                    : quesail::trText(QStringLiteral("数据库  ·  %1")).arg(node.database));
             } else {
                 info->setText(reorder ? "勾选需要写入文档的项目。使用上下箭头调整顺序。" : "勾选要纳入数据字典的范围。");
             }
@@ -1219,7 +1220,7 @@ private:
                 current[name] = config;
                 store.putDocument(presetKey,QJsonDocument(current).toJson(QJsonDocument::Compact));
             });
-            status_->setText("方案已保存 · "+name);
+            status_->setText(quesail::trText(QStringLiteral("方案已保存 · %1")).arg(name));
         });
     }
     void loadPreset() {

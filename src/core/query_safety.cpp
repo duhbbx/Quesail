@@ -796,7 +796,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             QStringList targets;
                             for (const auto &reset : operation.resets) {
                                 if (reset.binaryLogs) targets << "二进制日志和 GTID 历史";
-                                else if (reset.channel) targets << "复制通道 " + QString::fromStdString(*reset.channel);
+                                else if (reset.channel) targets << quesail::trText(QStringLiteral("复制通道 %1")).arg(QString::fromStdString(*reset.channel));
                                 else targets << (reset.all ? "所有复制通道" : "复制通道");
                             }
                             item.target = targets.join("、").left(240);

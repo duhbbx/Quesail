@@ -129,7 +129,7 @@ void MainWindow::bulkTableDialog(const QString& id,const quesail::CatalogNode& s
                 showError("无法核对表范围",error);
                 return;
             }
-            const auto finish=[&]{bulkTableBusy_=false;status_->setText("未执行"+title);};
+            const auto finish=[&]{bulkTableBusy_=false;status_->setText(quesail::trText(QStringLiteral("未执行%1")).arg(title));};
             if (workspaceCloseFlow_ || service_.busy()) {finish();return;}
             const auto hasDraft=[&] {
                 for (int i=0;i<tabs_->count();++i) {
@@ -180,13 +180,14 @@ void MainWindow::bulkTableDialog(const QString& id,const quesail::CatalogNode& s
                         }
                     }
                     if (!tabs_->count()) newQuery();
-                    status_->setText(task.detail.isEmpty()?QString("已停止")+title:task.detail);
+                    status_->setText(task.detail.isEmpty()?quesail::trText(QStringLiteral("已停止%1")).arg(title):task.detail);
                     if (!task.error.isEmpty() && (!task.cancelled || result.uncertain))
-                        showError(title+"未完成",task.detail+"\n"+task.error+
-                            (result.completed.isEmpty()?QString{}:"\n已完成："+result.completed.join("、"))+
-                            (result.constraintChanges.isEmpty()?QString{}:"\n已移除外键的语句：\n"+result.constraintChanges.join('\n')));
+                        showError(quesail::trText(QStringLiteral("%1未完成")).arg(title),
+                            task.detail+"\n"+task.error+
+                            (result.completed.isEmpty()?QString{}:quesail::trText(QStringLiteral("\n已完成：%1")).arg(result.completed.join("、")))+
+                            (result.constraintChanges.isEmpty()?QString{}:quesail::trText(QStringLiteral("\n已移除外键的语句：\n%1")).arg(result.constraintChanges.join('\n'))));
                     emit queryFinished();
                 });
-            status_->setText("正在"+title+"…");
+            status_->setText(quesail::trText(QStringLiteral("正在%1…")).arg(title));
         });
 }

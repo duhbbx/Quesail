@@ -335,7 +335,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, const QString &bas
                 for (auto option = section.options.cbegin(); option != section.options.cend(); ++option)
                     if (!values.contains(option.key())) values.insert(option.key(), option.value());
         if (values.contains("proxycommand") && values.value("proxycommand") != "none") {
-            issues << alias + " 使用 ProxyCommand，请手工配置。";
+            issues << quesail::trText(QStringLiteral("%1 使用 ProxyCommand，请手工配置。")).arg(alias);
             continue;
         }
         ConnectionProfile profile;
@@ -352,7 +352,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, const QString &bas
         profile.port = profile.ssh.port = values.value("port", "22").toInt(&portOk);
         if (profile.host.isEmpty() || profile.host.contains('%') || profile.user.isEmpty() || !portOk ||
             profile.port < 1 || profile.port > 65535) {
-            issues << alias + " 的地址、用户或端口需要手工配置。";
+            issues << quesail::trText(QStringLiteral("%1 的地址、用户或端口需要手工配置。")).arg(alias);
             continue;
         }
         profile.tls = false;
@@ -365,7 +365,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, const QString &bas
             if (QFileInfo(path).isAbsolute() && QFileInfo(path).isReadable() && QFileInfo(path).isFile()) {
                 profile.ssh.keyFile = path;
                 profile.ssh.authentication = SshAuthentication::PublicKey;
-            } else issues << alias + " 的私钥文件不可用，导入设置为 SSH Agent。";
+            } else issues << quesail::trText(QStringLiteral("%1 的私钥文件不可用，导入设置为 SSH Agent。")).arg(alias);
         }
         const auto route = values.value("proxyjump");
         if (!route.isEmpty() && route != "none") routes.insert(profile.id, route);
@@ -412,7 +412,7 @@ WorkspaceProfiles readOpenSshProfiles(const QByteArray &data, const QString &bas
             target.ssh.jumpIds << hop.id;
         }
         if (!valid) {
-            issues << target.name + " 的 ProxyJump 链路无效，请手工配置。";
+            issues << quesail::trText(QStringLiteral("%1 的 ProxyJump 链路无效，请手工配置。")).arg(target.name);
             // Keep a missing reference if another imported entry used this alias as a hop.
             result.connections[index].ssh.jumpIds = QStringList{QStringLiteral("invalid")};
             continue;

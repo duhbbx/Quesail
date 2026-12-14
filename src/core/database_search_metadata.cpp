@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/tdengine.hpp"
 #include "quesail/iotdb.hpp"
@@ -842,9 +843,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         if (columns.isEmpty()) continue;
         const auto prefix = isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse
             ? object.database : object.schema;
-        object.definition = "-- 字段定义（目录信息）\nCREATE TABLE " +
-            (prefix.isEmpty()?QString{}:quoteIdentifier(prefix,p.driver)+".") + quoteIdentifier(object.name,p.driver)+
-            " (\n"+columns.join(",\n")+"\n);";
+        object.definition = quesail::trText(QStringLiteral("-- 字段定义（目录信息）\nCREATE TABLE %1%2 (\n%3\n);"))
+            .arg(prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, p.driver) + ".",
+                 quoteIdentifier(object.name, p.driver),
+                 columns.join(",\n"));
         if (object.definition.toUtf8().size()>65536) {object.definition.clear();out.definitionsComplete=false;}
     }
 

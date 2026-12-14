@@ -598,7 +598,7 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     if (!p || !read) return;
     if (engine_==E::Ignite3) {
         displayedKey_=key;
-        permissions_->setPlainText("认证提供方 · "+p->host+"\n认证方式 · Basic");
+        permissions_->setPlainText(quesail::trText(QStringLiteral("认证提供方 · %1\n认证方式 · Basic")).arg(p->host));
         return;
     }
     if (engine_==E::Ignite2) {
@@ -979,7 +979,7 @@ void ServerAccountsPane::confirm(Change change) {
     preview->setPlainText(command);
     layout->addWidget(preview,1);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText("确认"+operationTitle);
+    buttons->button(QDialogButtonBox::Ok)->setText(quesail::trText(QStringLiteral("确认%1")).arg(operationTitle));
     buttons->button(QDialogButtonBox::Ok)->setAutoDefault(false);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -1022,7 +1022,7 @@ void ServerAccountsPane::confirm(Change change) {
         try {
             out.catalog=readServerAccounts(db,p,cancel,change.realm);
         } catch (const std::exception &error) {
-            out.notice="变更已执行，无法重新读取账号目录。 "+QString::fromUtf8(error.what()).left(300);
+            out.notice = quesail::trText(QStringLiteral("变更已执行，无法重新读取账号目录。 %1")).arg(QString::fromUtf8(error.what()).left(300));
         }
         return out;
     },[this,preferred,principal,completedAction](const Result &out) {

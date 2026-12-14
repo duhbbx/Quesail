@@ -739,7 +739,8 @@ MigrationContextAssembly buildMigrationPromptContext(const MigrationTaskMemory &
     // 2. Targeted Schema RAG context
     const QStringList ragLines = findObjectDdlHints(plan, objectKey);
     if (!ragLines.isEmpty()) {
-        const QString ragBlock = QStringLiteral("\n\n[关联 Schema 依赖检索]\n") + ragLines.join(QLatin1Char('\n'));
+        const QString ragBlock = quesail::trText(QStringLiteral("\n\n[关联 Schema 依赖检索]\n%1"))
+                                     .arg(ragLines.join(QLatin1Char('\n')));
         if (prompt.size() + ragBlock.size() <= budgetChars)
             prompt += ragBlock;
     }
@@ -1172,7 +1173,7 @@ int mountKnowledgeBaseRulesIntoTaskMemory(MigrationTaskMemory &memory,
         mountedRule.errorCategory = kbRule.errorCategory;
         mountedRule.sourcePattern = kbRule.sourcePattern;
         mountedRule.targetPattern = kbRule.targetPattern;
-        mountedRule.rationale = QStringLiteral("[L4 知识库] ") + kbRule.rationale;
+        mountedRule.rationale = quesail::trText(QStringLiteral("[L4 知识库] %1")).arg(kbRule.rationale);
         mountedRule.regexMode = kbRule.regexMode;
         mountedRule.hitCount = kbRule.verifiedCount;
         mountedRule.updatedAt = kbRule.updatedAt.isEmpty() ? nowIsoUtc() : kbRule.updatedAt;

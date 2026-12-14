@@ -443,6 +443,41 @@ QString translateRecursive(const QString &moduleName, const QString &text, UiLan
         }
     }
 
+    // E) Match dynamic SQL compiler/optimizer templates constructed without Qt i18n headers.
+    static const QString kGroupColsSuffix = QStringLiteral(" 个分组字段");
+    if (text.endsWith(kGroupColsSuffix)) {
+        const QString num = text.left(text.size() - kGroupColsSuffix.size()).trimmed();
+        bool ok = false;
+        num.toInt(&ok);
+        if (ok) {
+            const QString trSuffix = lookupExact(moduleName, kGroupColsSuffix, lang);
+            if (!trSuffix.isEmpty())
+                return num + trSuffix;
+        }
+    }
+    static const QString kScanPrefix = QStringLiteral("估计扫描 ");
+    static const QString kScanMid = QStringLiteral(" 的全部行。");
+    if (text.startsWith(kScanPrefix)) {
+        const int midIdx = text.indexOf(kScanMid, kScanPrefix.size());
+        if (midIdx > kScanPrefix.size()) {
+            const QString objectName = text.mid(kScanPrefix.size(), midIdx - kScanPrefix.size());
+            const QString suffixKey = text.mid(midIdx);
+            const QString trPrefix = lookupExact(moduleName, kScanPrefix, lang);
+            const QString trSuffix = lookupExact(moduleName, suffixKey, lang);
+            if (!trPrefix.isEmpty() && !trSuffix.isEmpty())
+                return trPrefix + objectName + trSuffix;
+        }
+    }
+    static const QString kHepAdviceMarker =
+        QStringLiteral("。这是本地逻辑模型的候选；没有执行或改写原 SQL。请确认这是否符合预期。");
+    if (text.endsWith(kHepAdviceMarker) && text.size() > kHepAdviceMarker.size()) {
+        const QString reason = text.left(text.size() - kHepAdviceMarker.size());
+        const QString trReason = translateRecursive(moduleName, reason, lang, depth + 1);
+        const QString trMarker = lookupExact(moduleName, kHepAdviceMarker, lang);
+        if (!trMarker.isEmpty())
+            return trReason + trMarker;
+    }
+
     return text;
 }
 

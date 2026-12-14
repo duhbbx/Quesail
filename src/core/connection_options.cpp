@@ -176,9 +176,9 @@ QVector<QPair<QString, QString>> parseConnectionExtraOptions(const QString &text
         const auto key = line.left(eq).trimmed();
         const auto value = line.mid(eq + 1).trimmed();
         if (!validKey.match(key).hasMatch())
-            fail("附加连接选项名称无效：" + key);
+            fail(quesail::trText(QStringLiteral("附加连接选项名称无效：%1")).arg(key));
         if (value.contains(QChar::Null))
-            fail("附加连接选项值包含无效字符：" + key);
+            fail(quesail::trText(QStringLiteral("附加连接选项值包含无效字符：%1")).arg(key));
         if (forbiddenKey.match(key).hasMatch())
             fail("附加连接选项不允许包含密码或密钥参数，请使用连接凭据栏。");
         if (result.size() >= 32)
@@ -227,7 +227,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("Kubernetes 配置包含无效字符");
         if (!p.kubernetes.kubeconfigPath.trimmed().isEmpty() &&
             !QFileInfo(p.kubernetes.kubeconfigPath.trimmed()).isFile())
-            fail("指定的 Kubeconfig 文件不存在：" + p.kubernetes.kubeconfigPath.trimmed());
+            fail(quesail::trText(QStringLiteral("指定的 Kubeconfig 文件不存在：%1")).arg(p.kubernetes.kubeconfigPath.trimmed()));
         return;
     }
     if (p.driver == DatabaseKind::Ldap) {
@@ -238,7 +238,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
         const auto filter = p.ldap.defaultFilter.trimmed();
         QString filterErr;
         if (!filter.isEmpty() && !validateLdapFilter(filter, &filterErr))
-            fail("LDAP 默认过滤器无效：" + filterErr);
+            fail(quesail::trText(QStringLiteral("LDAP 默认过滤器无效：%1")).arg(filterErr));
         return;
     }
     if (!p.advanced.extraOptions.trimmed().isEmpty())
@@ -480,12 +480,12 @@ void validateConnectionOptions(const ConnectionProfile& p){
         bool numeric=false;
         const auto index=p.database.toInt(&numeric);
         const auto name = databaseKindName(p.driver);
-        if(p.host.isEmpty() || p.port<1 || p.port>65535)fail(name + " 主机或端口无效");
-        if(!p.database.isEmpty() && (!numeric || index<0))fail(name + " 数据库编号须为非负整数");
+        if(p.host.isEmpty() || p.port<1 || p.port>65535)fail(quesail::trText(QStringLiteral("%1 主机或端口无效")).arg(name));
+        if(!p.database.isEmpty() && (!numeric || index<0))fail(quesail::trText(QStringLiteral("%1 数据库编号须为非负整数")).arg(name));
         if(p.tls && (!p.ssl.keyFile.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
                       !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
-            fail(name + " TLS 使用系统或指定 CA 和服务器身份校验");
-        if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
+            fail(quesail::trText(QStringLiteral("%1 TLS 使用系统或指定 CA 和服务器身份校验")).arg(name));
+        if(!p.advanced.socketFile.isEmpty())fail(quesail::trText(QStringLiteral("%1 使用 TCP 主机与端口")).arg(name));
         if (p.driver==DatabaseKind::Redis && p.redis.mode==RedisMode::Cluster && index!=0)
             fail("Redis Cluster 仅支持 db0");
         if (p.redis.mode == RedisMode::Sentinel &&
@@ -655,7 +655,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
     if(p.advanced.connectTimeout<1 || p.advanced.connectTimeout>600)fail("连接超时须在 1 至 600 秒之间");
     if(p.ssh.enabled){if(!p.advanced.socketFile.isEmpty())fail("SSH 隧道使用数据库主机和端口，请取消本地 Socket 文件");if(p.ssh.host.isEmpty() || p.ssh.user.isEmpty())fail("请填写 SSH 主机和用户名");if(p.ssh.port<1 || p.ssh.port>65535)fail("SSH 端口无效");if((p.ssh.authentication==SshAuthentication::PublicKey || p.ssh.authentication==SshAuthentication::PasswordAndKey) && !QFileInfo(p.ssh.keyFile).isFile())fail("请选择可读取的 SSH 私钥文件");}
     if(p.http.enabled){if(!quesail::isMySqlFamily(p.driver) && !usesNativePostgres(p.driver) && p.driver!=DatabaseKind::SQLite)fail("该引擎不支持 HTTP 脚本隧道");QUrl url(p.http.url);if(!url.isValid() || url.host().isEmpty() || (url.scheme()!="http" && url.scheme()!="https"))fail("HTTP 隧道需要完整的 http / https 地址");if(!url.userInfo().isEmpty())fail("请在验证区域填写 HTTP 凭据，不要把密码写入网址");}
-    if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.isEmpty() && !QFileInfo(path).isFile())fail("证书或密钥文件不存在："+path);
+    if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.isEmpty() && !QFileInfo(path).isFile())fail(quesail::trText(QStringLiteral("证书或密钥文件不存在：%1")).arg(path));
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled && (!p.ssl.certificateFile.isEmpty() != !p.ssl.keyFile.isEmpty()))fail("客户端证书与私钥需要同时提供");
 }
 QString oracleConnectDescriptor(const ConnectionProfile& p){

@@ -360,7 +360,8 @@ TableDefinition readPhoenixTable(Database& db,const ConnectionProfile& profile,c
     }
     if (table.rawSql.isEmpty() && !primaryKeyColumns(structure).isEmpty()) {
         try {
-            table.rawSql="-- 由 Phoenix 字段目录生成的逻辑表定义\n"+phoenixTableChanges(profile,{},structure).front()+";";
+            table.rawSql=quesail::trText(QStringLiteral("-- 由 Phoenix 字段目录生成的逻辑表定义\n%1;"))
+                .arg(phoenixTableChanges(profile,{},structure).front());
         } catch (const std::exception&) {
             // The live structure remains available for data reads even when an advanced type cannot be replayed.
         }
@@ -596,7 +597,7 @@ QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& 
         const auto& col=after.columns[index];
         static const QSet<QString> pkTypes{"TINYINT","SMALLINT","INT","INTEGER","BIGINT","DECIMAL","NUMERIC","VARCHAR","DATE","DATETIME","TIME"};
         if (col.nullable || !pkTypes.contains(col.type.section('(',0,0).trimmed().toUpper()))
-            fail("GBase 8a 主键要求使用支持类型且不可为空："+col.name);
+            fail(quesail::trText(QStringLiteral("GBase 8a 主键要求使用支持类型且不可为空：%1")).arg(col.name));
     }
     const auto key="PRIMARY KEY ("+formatIdentifierList(desired,p.driver)+")";
     QStringList sql;
@@ -1172,10 +1173,10 @@ QString phoenixKeyPredicate(const TableDefinition& table,const QVector<QVariant>
         const auto& value=values[index];
         const auto name=phoenixColumnName(column);
         if (value.isNull()) {
-            if (!column.nullable) fail("Phoenix 行键包含空的必填字段："+column.name);
+            if (!column.nullable) fail(quesail::trText(QStringLiteral("Phoenix 行键包含空的必填字段：%1")).arg(column.name));
             parts<<name+" IS NULL";
         } else {
-            if (value.toString().isEmpty()) fail("Phoenix 行键不能使用空字符串："+column.name);
+            if (value.toString().isEmpty()) fail(quesail::trText(QStringLiteral("Phoenix 行键不能使用空字符串：%1")).arg(column.name));
             parts<<name+" = "+phoenixScalarSql(value,column.type);
             nonNull=true;
         }

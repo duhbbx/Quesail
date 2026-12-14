@@ -477,8 +477,8 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(supportsDb2SchemaCascade(name), "请选择完整的 Db2 用户 Schema 名称。");
         auto exact = name;
         exact.replace("'", "''");
-        return "-- 诊断表名称在执行时由应用分配\nCALL SYSPROC.ADMIN_DROP_SCHEMA('" +
-            exact + "', NULL, ?, ?);";
+        return quesail::trText(QStringLiteral("-- 诊断表名称在执行时由应用分配\n")) +
+            "CALL SYSPROC.ADMIN_DROP_SCHEMA('" + exact + "', NULL, ?, ?);";
     }
     if (kind == NamespaceKind::Schema && supportsRestrictedSchemaDdl(profile.driver)) {
         require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
@@ -513,7 +513,7 @@ static QString neo4jWaitError(const QueryResult& result) {
     const auto message=result.columns.indexOf("message");
     for (const auto& row : result.rows)
         if (!row.value(success).toBool())
-            return "Neo4j 数据库操作未在所有服务器完成。"+row.value(message).toString();
+            return quesail::trText(QStringLiteral("Neo4j 数据库操作未在所有服务器完成。%1")).arg(row.value(message).toString());
     return {};
 }
 NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,
@@ -810,7 +810,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
         return "CREATE DATABASE '" + address + "' DEFAULT CHARACTER SET " + firebirdDatabaseCharset(d.charset) + ";";
     }
     if(usesOracleSql(p.driver)) {
-        auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(p.driver,d,false)+";";
+        auto sql=quesail::trText(QStringLiteral("-- 密码已隐藏；用户名保持输入的大小写。\n"))+oracleUserSql(p.driver,d,false)+";";
         if(d.grantSession)sql+="\nGRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver)+";";
         return sql;
     }
@@ -980,7 +980,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
         }
         if(p.driver==DatabaseKind::SQLite) {
             // Atomically reserve a new file. Never truncate or replace an existing database.
-            QFile reservation(d.filePath);require(reservation.open(QIODevice::WriteOnly|QIODevice::NewOnly),"无法创建新文件（文件可能已存在）："+reservation.errorString());reservation.close();
+            QFile reservation(d.filePath);require(reservation.open(QIODevice::WriteOnly|QIODevice::NewOnly),quesail::trText(QStringLiteral("无法创建新文件（文件可能已存在）：%1")).arg(reservation.errorString()));reservation.close();
             sqlite3* raw=nullptr;const auto path=QFile::encodeName(d.filePath);const auto opened=sqlite3_open_v2(path.constData(),&raw,SQLITE_OPEN_READWRITE,nullptr);
             QString error;if(opened!=SQLITE_OK)error=raw?QString::fromUtf8(sqlite3_errmsg(raw)):"SQLite 初始化失败";
             if(error.isEmpty() && sqlite3_exec(raw,"PRAGMA user_version=0;",nullptr,nullptr,nullptr)!=SQLITE_OK)error=QString::fromUtf8(sqlite3_errmsg(raw));
@@ -1033,7 +1033,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                     executed=db->execute("GRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver),{},cancel);
                     result.error=executed.error;result.cancelled=executed.cancelled;
                     if(!result.error.isEmpty() || result.cancelled) {
-                        result.error="用户已创建，但 CREATE SESSION 授权未完成。请刷新用户列表后处理授权，不要重复创建。\n"+result.error;
+                        result.error=quesail::trText(QStringLiteral("用户已创建，但 CREATE SESSION 授权未完成。请刷新用户列表后处理授权，不要重复创建。\n%1")).arg(result.error);
                         if(!d.password.isEmpty())result.error.replace(d.password,"[redacted]");
                         return result;
                     }
@@ -1046,7 +1046,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 result.applied=result.error.isEmpty() && !result.cancelled;
             }
         }
-    }catch(const std::exception& e){result.error=QString::fromUtf8(e.what());if(result.partial)result.error="用户已创建，后续操作未完成。请刷新核对，不要重复创建。\n"+result.error;}
+    }catch(const std::exception& e){result.error=QString::fromUtf8(e.what());if(result.partial)result.error=quesail::trText(QStringLiteral("用户已创建，后续操作未完成。请刷新核对，不要重复创建。\n%1")).arg(result.error);}
     if(usesOracleSql(p.driver) && !d.password.isEmpty())result.error.replace(d.password,"[redacted]");
     return result;
 }

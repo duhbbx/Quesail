@@ -143,7 +143,7 @@ SourceDesignResult applyStandardRoutine(const ConnectionProfile& p,const SourceD
         out.applied=true;out.deleted=remove;out.definition.exists=!remove;
     }catch(const std::exception& e){
         out.error=QString::fromUtf8(e.what());out.cancelled=c->load();
-        if(transaction && db){try{const auto r=db->transaction(TransactionAction::Rollback,cancellation());out.rolledBack=r.error.isEmpty() && !r.cancelled && !commitAttempted;}catch(const std::exception& recovery){out.warning="回滚未能确认："+QString::fromUtf8(recovery.what());}out.partial=!out.rolledBack;}
+        if(transaction && db){try{const auto r=db->transaction(TransactionAction::Rollback,cancellation());out.rolledBack=r.error.isEmpty() && !r.cancelled && !commitAttempted;}catch(const std::exception& recovery){out.warning=quesail::trText(QStringLiteral("回滚未能确认：%1")).arg(QString::fromUtf8(recovery.what()));}out.partial=!out.rolledBack;}
         else if(changed){out.applied=true;out.deleted=remove;out.definition.exists=!remove;out.definition.node=requested;out.refreshError=out.error;out.error.clear();out.partial=!remove;}
         else out.partial=attempted && (!db || !db->healthy() || out.cancelled);
     }

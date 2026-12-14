@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/sql_editor_helpers.hpp"
@@ -80,7 +81,8 @@ void CompletionTask::appendCatalogItems(EditorCompletionResult &result, const sc
     item.insertText = quesail::quoteIdentifier(name, kind, quoted ? quesail::IdentifierQuoting::Always
                                                                  : quesail::IdentifierQuoting::Minimal);
     item.kind = object ? object->kind : QStringLiteral("schema");
-    item.detail = object ? qualifiers.join('.') + " · " + object->kind : catalog + " 数据库";
+    item.detail = object ? qualifiers.join('.') + " · " + object->kind
+                         : quesail::trText(QStringLiteral("%1 数据库")).arg(catalog);
     if (object) item.comment = object->comments.trimmed();
     item.begin = begin;
     item.end = end;

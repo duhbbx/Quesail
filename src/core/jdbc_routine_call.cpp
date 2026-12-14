@@ -1,4 +1,5 @@
 #include "quesail/jdbc_routine_call.hpp"
+#include "quesail/i18n.hpp"
 #include "jdbc_catalog.hpp"
 #include "quesail/package_members.hpp"
 #include "quesail/query_context.hpp"
@@ -27,7 +28,7 @@ ArgumentType argumentType(const CatalogNode& parameter) {
     static const QRegularExpression spec(R"(^(IN OUT|OUT IN|IN/OUT|INOUT|OUT|IN|RETURN)\s+(.+)$)",
                                          QRegularExpression::CaseInsensitiveOption);
     const auto match = spec.match(parameter.detail.simplified());
-    if (!match.hasMatch()) fail("无法识别例程参数类型：" + parameter.name);
+    if (!match.hasMatch()) fail(quesail::trText(QStringLiteral("无法识别例程参数类型：%1")).arg(parameter.name));
     const auto mode = match.captured(1).toUpper();
     const bool returned = parameter.name == "RETURN" && (mode == "OUT" || mode == "RETURN");
     return {match.captured(2), mode != "OUT" && mode != "RETURN", mode != "IN", returned};
@@ -49,7 +50,7 @@ int jdbcType(const QString& text) {
     auto key = QString(text).toUpper().remove(precision).simplified();
     if (key.startsWith("INTERVAL ")) return 12; // DM JDBC accepts string values for interval types.
     const auto type = codes.value(key,0);
-    if (!type) fail("JDBC 调用暂不支持参数类型 " + text + "，请在 SQL 编辑器中使用原生类型。");
+    if (!type) fail(quesail::trText(QStringLiteral("JDBC 调用暂不支持参数类型 %1，请在 SQL 编辑器中使用原生类型。")).arg(text));
     return type;
 }
 
@@ -191,7 +192,7 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
         auto expression = inputs.value(i,"NULL").trimmed();
         if (expression.compare("DEFAULT",Qt::CaseInsensitive)==0) {
             if (mode.output || !parameter.tableProperties.value("defaulted").toBool())
-                fail("此参数没有可用默认值：" + parameter.name);
+                fail(quesail::trText(QStringLiteral("此参数没有可用默认值：%1")).arg(parameter.name));
             omitted = true;
             continue;
         }
@@ -292,7 +293,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
         if (mode.input && input.mode == JdbcRoutineArgumentMode::Default) {
             if (db2 || teradata || redshift || derby) fail("请为所选例程提供全部输入参数。");
             if (mode.output || !parameter.tableProperties.value("defaulted").toBool())
-                fail("此参数没有可用默认值：" + parameter.name);
+                fail(quesail::trText(QStringLiteral("此参数没有可用默认值：%1")).arg(parameter.name));
             skipped = true;
             continue;
         }
@@ -406,7 +407,7 @@ QueryResult executeSunDbRoutineTrace(Database& db, const JdbcRoutineCall& call,
             output.rows.append({row[0]});
         }
     } catch (const std::exception& error) {
-        output.rows.append({QString("读取会话跟踪失败：") + QString::fromUtf8(error.what())});
+        output.rows.append({quesail::trText(QStringLiteral("读取会话跟踪失败：%1")).arg(QString::fromUtf8(error.what()))});
     }
     result.moreResults.append(std::move(output));
     return result;
@@ -542,7 +543,7 @@ QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDe
     auto result = db->execute(call.invoke, limits, cancel);
     if (!result.cancelled && !cancel->load() && result.error.isEmpty() && !call.readOutputs.isEmpty()) {
         auto outputs = db->execute(call.readOutputs, {1,1024 * 1024,1024 * 1024}, cancel);
-        if (!outputs.error.isEmpty()) result.error = "例程已执行，读取输出参数失败：" + outputs.error;
+        if (!outputs.error.isEmpty()) result.error = quesail::trText(QStringLiteral("例程已执行，读取输出参数失败：%1")).arg(outputs.error);
         else if (outputs.cancelled) result.cancelled = true;
         else result.moreResults << std::move(outputs);
     }
@@ -599,7 +600,8 @@ SqlServerCall sqlServerCall(const SourceDefinition& definition, const QHash<int,
         if (args.size()>=256 || !formal.match(field.name).hasMatch())
             fail("例程参数名称或数量超出调用表单支持的范围。");
         const auto type=field.tableProperties.value("sqlServerType").toString();
-        if (!typeName.match(type).hasMatch()) fail("参数 " + field.name + " 请通过原生 SQL 传入其专用类型。");
+        if (!typeName.match(type).hasMatch())
+            fail(quesail::trText(QStringLiteral("参数 %1 请通过原生 SQL 传入其专用类型。")).arg(field.name));
         const bool output=field.tableProperties.value("sqlServerOutput").toBool();
         const auto arg=parameters.value(i);
         const auto assign=procedure ? field.name+" = " : QString{};

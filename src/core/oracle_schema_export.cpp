@@ -1,4 +1,5 @@
 #include "quesail/oracle_schema_export.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 
 #include <algorithm>
@@ -114,8 +115,8 @@ QVector<int> dependencyOrder(const QVector<Object>& objects, const CatalogRows& 
     if (ordered.size() != objects.size()) {
         const auto cycle = std::find_if(prerequisites.cbegin(), prerequisites.cend(),
                                         [](const auto& edges) { return !edges.isEmpty(); });
-        fail("Oracle 对象 " + identifier(objects[cycle - prerequisites.cbegin()].name) +
-             " 存在循环依赖。请单独导出并重新编译相关定义。");
+        fail(quesail::trText(QStringLiteral("Oracle 对象 %1 存在循环依赖。请单独导出并重新编译相关定义。"))
+                 .arg(identifier(objects[cycle - prerequisites.cbegin()].name)));
     }
     return ordered;
 }
@@ -128,7 +129,8 @@ QString objectDdl(Database& db, const QString& owner, const QString& name, const
         if (ddl.isEmpty()) fail("服务器未返回对象定义。");
         return ddl;
     } catch (const std::exception& error) {
-        fail("读取 " + qualified(owner, name) + " 的定义失败。\n" + QString::fromUtf8(error.what()));
+        fail(quesail::trText(QStringLiteral("读取 %1 的定义失败。\n%2"))
+                 .arg(qualified(owner, name), QString::fromUtf8(error.what())));
     }
 }
 
@@ -140,16 +142,16 @@ qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QStri
     const auto metadata = read(db, "SELECT t.temporary,t.nested,t.secondary,t.iot_type,"
         "CASE WHEN EXISTS (SELECT 1 FROM all_external_tables e WHERE e.owner=t.owner AND e.table_name=t.table_name) "
         "THEN 1 ELSE 0 END FROM all_tables t WHERE t.owner=:1 AND t.table_name=:2", {owner, table}, task.cancel, 2).rows;
-    if (metadata.size() != 1) fail("找不到表 " + target + " 的数据导出属性。");
+    if (metadata.size() != 1) fail(quesail::trText(QStringLiteral("找不到表 %1 的数据导出属性。")).arg(target));
     const auto& tableType = metadata.front();
     if (tableType.value(0).toString() == "Y" || tableType.value(3).toString() == "IOT_OVERFLOW") return 0;
     if (tableType.value(1).toString() == "YES" || tableType.value(2).toString() == "Y" || tableType.value(4).toInt())
-        fail("表 " + target + " 使用专用存储或外部文件，请单独迁移后导出结构。");
+        fail(quesail::trText(QStringLiteral("表 %1 使用专用存储或外部文件，请单独迁移后导出结构。")).arg(target));
 
     const auto columns = read(db, "SELECT column_name FROM all_tab_cols WHERE owner=:1 AND table_name=:2 "
         "AND user_generated='YES' AND virtual_column='NO' ORDER BY internal_column_id",
         {owner, table}, task.cancel, 1024).rows;
-    if (columns.isEmpty()) fail("表 " + target + " 没有可导出的数据列。");
+    if (columns.isEmpty()) fail(quesail::trText(QStringLiteral("表 %1 没有可导出的数据列。")).arg(target));
     QStringList names, quoted;
     for (const auto& column : columns) {
         names << column.value(0).toString();
@@ -157,12 +159,12 @@ qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QStri
     }
     const auto identities = read(db, "SELECT column_name,generation_type FROM all_tab_identity_cols "
         "WHERE owner=:1 AND table_name=:2", {owner, table}, task.cancel, 2).rows;
-    if (identities.size() > 1) fail("表 " + target + " 返回多个标识字段。");
+    if (identities.size() > 1) fail(quesail::trText(QStringLiteral("表 %1 返回多个标识字段。")).arg(target));
     const auto identity = identities.value(0).value(0).toString();
     const auto generation = identities.value(0).value(1).toString();
     if (!identity.isEmpty() && (!names.contains(identity) ||
         (generation != "ALWAYS" && generation != "BY DEFAULT" && generation != "BY DEFAULT ON NULL")))
-        fail("表 " + target + " 使用未识别的标识字段设置。");
+        fail(quesail::trText(QStringLiteral("表 %1 使用未识别的标识字段设置。")).arg(target));
 
     // The range and stable ROWID order are shared by all pages in the read-only transaction.
     QString rowNumber = "QUESAIL_EXPORT_ROW";
@@ -184,17 +186,17 @@ qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QStri
             {pageSize, 16 * 1024 * 1024, 4 * 1024 * 1024}, task.cancel);
         if (result.cancelled || task.cancel->load()) fail("操作已停止");
         if (!result.error.isEmpty()) fail(result.error);
-        if (result.cellTruncated) fail("表 " + target + " 的字段超过完整导出上限。");
+        if (result.cellTruncated) fail(quesail::trText(QStringLiteral("表 %1 的字段超过完整导出上限。")).arg(target));
         if (result.truncated && pageSize > 1) {
             pageSize /= 2;
             continue;
         }
-        if (result.truncated || result.columns != names) fail("无法完整读取表 " + target + " 的数据。");
+        if (result.truncated || result.columns != names) fail(quesail::trText(QStringLiteral("无法完整读取表 %1 的数据。")).arg(target));
         if (result.rows.isEmpty()) break;
         if (offset == 0 && generation == "ALWAYS") alterIdentity("BY DEFAULT");
         write(exportInsertRows(result, oracle, owner, table, task.cancel));
         offset += result.rows.size();
-        if (task.report) task.report({offset, 0, TaskUnit::Rows, "正在导出 " + table + " 的数据"});
+        if (task.report) task.report({offset, 0, TaskUnit::Rows, quesail::trText(QStringLiteral("正在导出 %1 的数据")).arg(table)});
         if (result.rows.size() < pageSize) break;
     }
     if (offset > 0) {
@@ -273,20 +275,29 @@ void writeOracleSchemaSql(Database& db, const QString& owner, QIODevice& output,
         written += bytes.size();
     };
     const auto write = [&](const QString& statement) { writeBytes(statement.toUtf8()); };
-    write(QString(withData ? "-- Quesail Oracle Schema 结构和表数据导出\n-- 源 Schema " :
-                             "-- Quesail Oracle Schema 结构导出\n-- 源 Schema ") + identifier(owner) +
-          "\n-- 请在准备好的同名目标 Schema 中执行。跨 Schema 依赖需要在目标端预先准备。"
-          + (withData ? "\n-- 物化视图内容由目标库刷新。标识列会从已导入数据确定后续值。"
-                      : "\n-- 此文件只包含对象结构。") +
-          "\n-- 账户、授权、表空间和物理存储设置需另行迁移。"
-          "\n-- 使用 SQL*Plus 时，请先运行 SET DEFINE OFF 和 SET SQLBLANKLINES ON。\n\n");
-    for (const auto& object : skipped) write("-- 本次未导出的对象 " + object + '\n');
+    write((withData
+               ? quesail::trText(QStringLiteral(
+                     "-- Quesail Oracle Schema 结构和表数据导出\n"
+                     "-- 源 Schema %1\n"
+                     "-- 请在准备好的同名目标 Schema 中执行。跨 Schema 依赖需要在目标端预先准备。\n"
+                     "-- 物化视图内容由目标库刷新。标识列会从已导入数据确定后续值。\n"
+                     "-- 账户、授权、表空间和物理存储设置需另行迁移。\n"
+                     "-- 使用 SQL*Plus 时，请先运行 SET DEFINE OFF 和 SET SQLBLANKLINES ON。\n\n"))
+               : quesail::trText(QStringLiteral(
+                     "-- Quesail Oracle Schema 结构导出\n"
+                     "-- 源 Schema %1\n"
+                     "-- 请在准备好的同名目标 Schema 中执行。跨 Schema 依赖需要在目标端预先准备。\n"
+                     "-- 此文件只包含对象结构。\n"
+                     "-- 账户、授权、表空间和物理存储设置需另行迁移。\n"
+                     "-- 使用 SQL*Plus 时，请先运行 SET DEFINE OFF 和 SET SQLBLANKLINES ON。\n\n")))
+              .arg(identifier(owner)));
+    for (const auto& object : skipped) write(quesail::trText(QStringLiteral("-- 本次未导出的对象 %1\n")).arg(object));
     if (!skipped.isEmpty()) write("\n");
 
     const int total = order.size() + foreignKeys.size();
     int completed = 0;
     const auto exportObject = [&](const QString& name, const QString& type) {
-        if (task.report) task.report({completed, total, TaskUnit::Items, "正在导出 " + name});
+        if (task.report) task.report({completed, total, TaskUnit::Items, quesail::trText(QStringLiteral("正在导出 %1")).arg(name)});
         write(objectDdl(db, owner, name, type, task.cancel) + "\n\n");
         ++completed;
     };
@@ -354,7 +365,7 @@ QStringList buildOracleExpdpArguments(const QString& schema,
         const QString trimmed = s.trimmed();
         if (trimmed.isEmpty() || trimmed.contains(QChar(0)) || trimmed.contains('\r') ||
             trimmed.contains('\n') || trimmed.contains('='))
-            fail(label + QStringLiteral(" 参数无效。"));
+            fail(quesail::trText(QStringLiteral("%1 参数无效。")).arg(label));
         return trimmed;
     };
     QStringList args;

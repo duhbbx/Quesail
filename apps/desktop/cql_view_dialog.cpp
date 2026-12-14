@@ -1,5 +1,6 @@
 #include "cql_view_dialog.hpp"
 #include "database_action_form.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 
 #include <QJsonArray>
@@ -522,10 +523,11 @@ bool CqlViewPane::hasDraftChanges() const {
 QString CqlViewPane::tabTitle() const {
     QString base;
     if (edit_) {
-        base = "物化视图 · " + node_.object;
+        base = quesail::trText(QStringLiteral("物化视图 · %1")).arg(node_.object);
     } else {
         const auto viewName = name_ ? name_->text().trimmed() : QString{};
-        base = viewName.isEmpty() ? QString("新建物化视图") : QString("新建物化视图 · ") + viewName;
+        base = viewName.isEmpty() ? quesail::trText(QStringLiteral("新建物化视图"))
+                                  : quesail::trText(QStringLiteral("新建物化视图 · %1")).arg(viewName);
     }
     return hasDraftChanges() ? base + " *" : base;
 }

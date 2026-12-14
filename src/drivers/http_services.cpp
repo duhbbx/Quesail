@@ -7,6 +7,7 @@
 #include "pulsar_websocket.hpp"
 #include "quesail/json_integer.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/http_documents.hpp"
 #include "quesail/vector_service.hpp"
@@ -104,15 +105,15 @@ class HttpServiceDatabase final : public Database {
         const auto response = transport_.request("GET",target,{},headers_,cancel,timeout_);
         if (response.cancelled) throw Interrupted{};
         if (response.status == 401 || response.status == 403)
-            fail(QString(info_.name) + " 拒绝凭据或此账号无权访问探测接口");
+            fail(quesail::trText(QStringLiteral("%1 拒绝凭据或此账号无权访问探测接口")).arg(QString(info_.name)));
         if (response.status != 200)
-            fail(QString("%1 探测接口返回 HTTP %2").arg(info_.name).arg(response.status));
+            fail(quesail::trText(QString("%1 探测接口返回 HTTP %2")).arg(info_.name).arg(response.status));
         return response.body;
     }
 
     QJsonObject json(const QByteArray &target,const Cancellation &cancel) {
         const auto document = QJsonDocument::fromJson(get(target,cancel));
-        if (!document.isObject()) fail(QString(info_.name) + " 返回的服务信息格式无效");
+        if (!document.isObject()) fail(quesail::trText(QStringLiteral("%1 返回的服务信息格式无效")).arg(QString(info_.name)));
         return document.object();
     }
 
@@ -125,7 +126,7 @@ class HttpServiceDatabase final : public Database {
             const auto response = transport_.request("POST", path, QJsonDocument(*body).toJson(QJsonDocument::Compact),
                                                      headers, cancel, timeout_);
             if (response.cancelled) throw Interrupted{};
-            if (response.status != 200) fail(QString("请求失败，服务返回 HTTP %1").arg(response.status));
+            if (response.status != 200) fail(quesail::trText(QString("请求失败，服务返回 HTTP %1")).arg(response.status));
             bytes = response.body;
         } else {
             bytes = get(path, cancel);
@@ -155,7 +156,7 @@ class HttpServiceDatabase final : public Database {
             auto message = error.value("message").toString();
             if (message.isEmpty()) message = error.value("error").toString();
             if (message.isEmpty()) message = QString::fromUtf8(response.body.left(1024)).simplified();
-            const auto status = QString("%1 查询返回 HTTP %2").arg(info_.name).arg(response.status);
+            const auto status = quesail::trText(QString("%1 查询返回 HTTP %2")).arg(info_.name).arg(response.status);
             fail(message.isEmpty() ? status : status + " · " + message.left(2048));
         }
         return decode(response.body, limits, cancel);
@@ -355,7 +356,7 @@ class HttpServiceDatabase final : public Database {
                         const auto deleted = sendNacos(nacosRequest(profile_, plan.deleteCommand), cancel);
                         auto deleteDecoded = decodeNacos(nacosRequest(profile_, plan.deleteCommand), deleted.status, deleted.body, limits, cancel);
                         if (!deleteDecoded.error.isEmpty() || deleteDecoded.cancelled) {
-                            deleteDecoded.error = QStringLiteral("已创建新配置 %1，但删除旧配置 %2 失败：%3")
+                            deleteDecoded.error = quesail::trText(QStringLiteral("已创建新配置 %1，但删除旧配置 %2 失败：%3"))
                                 .arg(request.targetDataId, request.dataId, deleteDecoded.error);
                             return deleteDecoded;
                         }
@@ -530,9 +531,9 @@ class HttpServiceDatabase final : public Database {
         if (response.status<200 || response.status>=300) {
             const auto error=document.object().value("error").toObject().value("msg").toString();
             const auto message=document.object().value("message").toString(error);
-            fail(message.isEmpty() ? QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status) : message);
+            fail(message.isEmpty() ? quesail::trText(QString("%1 返回 HTTP %2。")).arg(info_.name).arg(response.status) : message);
         }
-        if (!document.isObject()) fail(QString(info_.name)+" 返回无效的 JSON 响应。");
+        if (!document.isObject()) fail(quesail::trText(QStringLiteral("%1 返回无效的 JSON 响应。")).arg(QString(info_.name)));
         return document.object();
     }
 
@@ -704,13 +705,13 @@ class HttpServiceDatabase final : public Database {
                 node.object=title;
                 out.nodes<<node;
             } else if (parent.kind=="pulsarPartitions") {
-                auto node=child("pulsarPartition","分区 "+title,title);
+                auto node=child("pulsarPartition",quesail::trText(QStringLiteral("分区 %1")).arg(title),title);
                 node.object=row.value(1).toString();
                 node.expandable=false;
                 out.nodes<<node;
             } else {
                 auto node=child("pulsarSubscription",title,title);
-                node.detail=row.value(2).isNull()?QString{}:"积压 "+row.value(2).toString();
+                node.detail=row.value(2).isNull()?QString{}:quesail::trText(QStringLiteral("积压 %1")).arg(row.value(2).toString());
                 node.expandable=false;
                 out.nodes<<node;
             }
@@ -756,7 +757,7 @@ class HttpServiceDatabase final : public Database {
         if (response.cancelled) throw Interrupted{};
         if (response.status!=200 || reply.value("status").toInt()!=200 || !reply.contains("value")) {
             const auto status=response.status!=200?response.status:reply.value("status").toInt();
-            fail(QString("Artemis Jolokia 请求失败（%1），请检查资源和操作权限。").arg(status));
+            fail(quesail::trText(QString("Artemis Jolokia 请求失败（%1），请检查资源和操作权限。")).arg(status));
         }
         return reply.value("value");
     }
@@ -894,7 +895,7 @@ class HttpServiceDatabase final : public Database {
         }
         if (response.cancelled) throw Interrupted{};
         if (response.status!=200 || !document.isObject())
-            fail(QString("SQS 请求失败（HTTP %1），请检查队列及 IAM 权限。").arg(response.status));
+            fail(quesail::trText(QString("SQS 请求失败（HTTP %1），请检查队列及 IAM 权限。")).arg(response.status));
         return document.object();
     }
 
@@ -984,7 +985,7 @@ class HttpServiceDatabase final : public Database {
         if (response.cancelled) throw Interrupted{};
         if (method=="DELETE" && (response.status==404 || response.status==204)) return {};
         if (response.status!=200 || !document.isObject())
-            fail(QString("Pub/Sub 请求失败（HTTP %1），请检查资源与 IAM 权限。").arg(response.status));
+            fail(quesail::trText(QString("Pub/Sub 请求失败（HTTP %1），请检查资源与 IAM 权限。")).arg(response.status));
         return document.object();
     }
 
@@ -1026,7 +1027,7 @@ class HttpServiceDatabase final : public Database {
                     fail("订阅标识已变化。");
                 pubSubRequest("DELETE",subscription,{},qMin(timeout_,5000),cleanupCancel);
             } catch (...) {
-                cleanupWarning="临时订阅未确认清除，将按配置自动过期。"+temporary;
+                cleanupWarning=quesail::trText(QStringLiteral("临时订阅未确认清除，将按配置自动过期。%1")).arg(temporary);
             }
         };
         if (operation.ephemeral) {
@@ -1041,13 +1042,14 @@ class HttpServiceDatabase final : public Database {
             const auto created=pubSubRequest("PUT",subscription,body,timeout_,cancel,&result);
             temporary=QString::fromUtf8(subscription.mid(4));
             if (result.executionUnknown) {
-                result.error+=" 可能创建了临时订阅 "+temporary+"，它将在一天不活动后过期。";
+                result.error=quesail::trText(QStringLiteral("%1 可能创建了临时订阅 %2，它将在一天不活动后过期。"))
+                    .arg(result.error, temporary);
                 return;
             }
             if (created.value("name").toString()!=temporary || created.value("topic").toString()!=target ||
                 created.value("labels").toObject().value("quesail-preview")!=label) {
                 result.executionUnknown=true;
-                result.error="临时订阅未确认，请核对 "+temporary+"。";
+                result.error=quesail::trText(QStringLiteral("临时订阅未确认，请核对 %1。")).arg(temporary);
                 return;
             }
         } else {
@@ -1374,7 +1376,7 @@ class HttpServiceDatabase final : public Database {
         const auto response = transport_.request(documents ? "POST" : "GET", path, body, headers, cancel, timeout_);
         if (response.cancelled) throw Interrupted{};
         if (response.status == 429) fail("Cosmos DB 请求超过服务配额，请稍候重试");
-        if (response.status != 200) fail(QString("Cosmos DB 返回 HTTP %1").arg(response.status));
+        if (response.status != 200) fail(quesail::trText(QString("Cosmos DB 返回 HTTP %1")).arg(response.status));
         const auto items = QJsonDocument::fromJson(response.body).object().value(QString::fromLatin1(field));
         if (!items.isArray()) fail("Cosmos DB 资源响应无效");
         const auto next = QString::fromUtf8(response.header("x-ms-continuation"));
@@ -1634,7 +1636,7 @@ class HttpServiceDatabase final : public Database {
             if (error=="ConditionalCheckFailedException") fail("DynamoDB 条件检查失败，项目已存在或其属性已变化。");
             if (error=="ResourceNotFoundException") fail("DynamoDB 表不存在或处于创建过程中。");
             if (!QRegularExpression(R"(\A[A-Za-z0-9_]{1,96}\z)").match(error).hasMatch()) error.clear();
-            fail(QString("DynamoDB %1 返回 HTTP %2。%3").arg(QString::fromLatin1(request.action)).arg(reply.status).arg(error));
+            fail(quesail::trText(QString("DynamoDB %1 返回 HTTP %2。%3")).arg(QString::fromLatin1(request.action)).arg(reply.status).arg(error));
         }
         if (!document.isObject()) fail("DynamoDB 返回无效 JSON 响应。");
         return document.object();
@@ -1793,10 +1795,10 @@ class HttpServiceDatabase final : public Database {
                 }
             }
             if (task.pending()) {
-                const auto follow=QString("使用 {\"operation\":\"task\",\"taskUid\":%1} 查询最终状态。").arg(task.uid);
+                const auto follow=quesail::trText(QString("使用 {\"operation\":\"task\",\"taskUid\":%1} 查询最终状态。")).arg(task.uid);
                 note=note.isEmpty() ? follow : note+" "+follow;
             } else if (task.status!="succeeded") {
-                fail(QString("索引操作任务 %1 %2。%3").arg(task.uid).arg(task.status=="failed" ? "失败" : "已取消",task.reason));
+                fail(quesail::trText(QString("索引操作任务 %1 %2。%3")).arg(task.uid).arg(task.status=="failed" ? "失败" : "已取消",task.reason));
             }
             presentMeiliTask(out,task,note);
             return;
@@ -1960,7 +1962,7 @@ class HttpServiceDatabase final : public Database {
         if (response.status < 200 || response.status >= 300) {
             const auto error = payload.value("error");
             auto reason = error.isObject() ? error.toObject().value("reason").toString() : error.toString();
-            if (reason.isEmpty()) reason = QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status);
+            if (reason.isEmpty()) reason = quesail::trText(QString("%1 返回 HTTP %2。")).arg(info_.name).arg(response.status);
             fail(reason);
         }
         if (!payload.value("acknowledged").toBool())
@@ -2228,7 +2230,7 @@ public:
             version_=system.value("lucene").toObject().value("solr-spec-version").toString();
         } else version_ = detect(cancellation());
         static const QRegularExpression release(R"(^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$)");
-        if (!release.match(version_).hasMatch()) fail(QString(info_.name) + " 未返回可识别的服务版本");
+        if (!release.match(version_).hasMatch()) fail(quesail::trText(QStringLiteral("%1 未返回可识别的服务版本")).arg(QString(info_.name)));
     }
 
     QStringList tables() override { return {}; }
@@ -2308,7 +2310,7 @@ public:
                 const auto payload = QJsonDocument::fromJson(body.body).object();
                 if (info_.kind == K::CloudflareD1 && payload.value("success")==false)
                     return decode(body.body, limits, cancel);
-                fail(QString("%1 SQL 请求返回 HTTP %2").arg(info_.name).arg(body.status));
+                fail(quesail::trText(QString("%1 SQL 请求返回 HTTP %2")).arg(info_.name).arg(body.status));
             }
             result = decode(body.body, limits, cancel);
         } catch (const Interrupted&) {
@@ -2406,7 +2408,7 @@ public:
             if (command.size() != 1 || command.value("operation").toString() != "info")
                 fail("当前连接支持查看服务信息，使用 {\"operation\":\"info\"}");
             const auto version = detect(cancel);
-            if (version != version_) fail(QString(info_.name) + " 返回的服务版本已变更，请重新连接");
+            if (version != version_) fail(quesail::trText(QStringLiteral("%1 返回的服务版本已变更，请重新连接")).arg(QString(info_.name)));
             out.result.columns = QStringList{"服务","版本"};
             out.result.columnTypes = QStringList{"TEXT","TEXT"};
             out.add({QString(info_.name),version});
@@ -2719,7 +2721,7 @@ void validateHttpService(const ConnectionProfile &profile) {
     const auto info = httpServiceInfo(profile.driver);
     if (!info) return;
     if (profile.host.isEmpty() || profile.port < 1 || profile.port > 65535)
-        fail(QString(info->name) + " 需要 HTTP(S) 服务主机和端口");
+        fail(quesail::trText(QStringLiteral("%1 需要 HTTP(S) 服务主机和端口")).arg(QString(info->name)));
     if (profile.password.size() > 4096 || profile.password.contains(QRegularExpression("[\\r\\n\\x00]")))
         fail("登录凭据格式无效");
     if ((info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':'))) ||

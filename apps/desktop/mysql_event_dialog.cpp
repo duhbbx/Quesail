@@ -44,11 +44,11 @@ QWidget *eventTimeField(ui::TextInput *input, const QString &label) {
     row->setFocusProxy(input);
     input->setAccessibleName(label);
     auto *choose = new ui::Button("选择", input->objectName() + "Picker");
-    choose->setAccessibleName("选择" + label);
+    choose->setAccessibleName(quesail::trText(QStringLiteral("选择%1")).arg(label));
     layout->addWidget(choose);
     QObject::connect(choose, &QToolButton::clicked, input, [input, label] {
         ui::Dialog picker(input->window());
-        picker.setWindowTitle("选择" + label);
+        picker.setWindowTitle(quesail::trText(QStringLiteral("选择%1")).arg(label));
         auto *layout = new QFormLayout(&picker);
         auto date = QDate::fromString(input->text().left(10), Qt::ISODate);
         auto time = QTime::fromString(input->text().mid(11), "HH:mm:ss");

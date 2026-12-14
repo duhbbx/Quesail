@@ -1,5 +1,6 @@
 #include "table_report_dialog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include "database_action_form.hpp"
 #include "result_model.hpp"
 #include <QGraphicsView>
@@ -33,8 +34,11 @@ public:
 }
 TableReportDialog::TableReportDialog(const quesail::TableTask& task,const quesail::TableTaskResult& result,QWidget* parent,quesail::ui::ExportContext context):Dialog(parent) {
     setAttribute(Qt::WA_DeleteOnClose);setObjectName("tableReportDialog");resize(1000,740);const bool model=task.action==quesail::TableAction::ReverseModel;
-    const QString title = (model?"结构模型 · ":"BI 分布 · ")+task.node.object;
-    const QString subtitle = model?"只读结构模型 · 字段、索引与外键引用":"本地 BI · 按 "+task.dimension+" 分组的记录数（前 20 组）";
+    const QString title = (model ? quesail::trText(QStringLiteral("结构模型 · %1"))
+                                 : quesail::trText(QStringLiteral("BI 分布 · %1")))
+                              .arg(task.node.object);
+    const QString subtitle = model ? quesail::trText(QStringLiteral("只读结构模型 · 字段、索引与外键引用"))
+                                   : quesail::trText(QStringLiteral("本地 BI · 按 %1 分组的记录数（前 20 组）")).arg(task.dimension);
     setWindowTitle(title);
     auto* layout=quesail::ui::databaseActionForm::layout(*this, title, subtitle, "database");
     quesail::ui::PushButton* exportButton = nullptr;
@@ -47,13 +51,47 @@ TableReportDialog::TableReportDialog(const quesail::TableTask& task,const quesai
         QSet<QString> targets;int index=0;for(auto value:doc.value("references").toArray()){auto ref=value.toObject();auto name=ref.value("table").toString();if(targets.contains(name))continue;targets.insert(name);const auto y=index++*115.0;scene->addLine(width,40,580,y+30,QPen(QColor("#7293ac"),1.5));scene->addRect(580,y,360,78,QPen(QColor("#9db2c7")),QBrush(QColor("#f0f6fb")));scene->addSimpleText(name)->setPos(592,y+10);scene->addSimpleText(ref.value("detail").toString().left(44))->setPos(592,y+40);}
         scene->setSceneRect(scene->itemsBoundingRect().adjusted(-20,-20,20,20));view->centerOn(240,std::min(height/2,250.0));
         auto* save=exportButton=new quesail::ui::PushButton("导出 SVG");save->setObjectName("exportTableModel");save->setAutoDefault(false);
-        connect(save,&QPushButton::clicked,this,[this,doc,lines,height,width,context,purpose=QString("表结构模型-")+task.node.object]{auto path=quesail::ui::chooseExportFile(this,"导出结构模型",context,purpose,"SVG (*.svg)");if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly)){quesail::ui::MessageDialog::warning(this,"导出失败",file.errorString());return;}auto refs=doc.value("references").toArray();double allHeight=std::max(height,refs.size()*115.0)+40;QString svg=QString("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"%1\"><rect width=\"100%\" height=\"100%\" fill=\"white\"/><g font-family=\"sans-serif\" font-size=\"13\" fill=\"#253548\"><rect x=\"20\" y=\"20\" width=\"%2\" height=\"%3\" fill=\"#f7fafc\" stroke=\"#9db2c7\"/>").arg(allHeight).arg(width).arg(height);for(int i=0;i<lines.size();++i)svg+=QString("<text x=\"32\" y=\"%1\">%2</text>").arg(48+i*24).arg(xml(lines[i]));int index=0;QSet<QString> seen;for(auto value:refs){auto ref=value.toObject();auto name=ref["table"].toString();if(seen.contains(name))continue;seen.insert(name);int y=20+index++*115;svg+=QString("<path d=\"M480 60 L600 %1\" stroke=\"#7293ac\"/><rect x=\"600\" y=\"%2\" width=\"360\" height=\"78\" fill=\"#f0f6fb\" stroke=\"#9db2c7\"/><text x=\"612\" y=\"%3\">%4</text><text x=\"612\" y=\"%5\">%6</text>").arg(y+30).arg(y).arg(y+28).arg(xml(name)).arg(y+56).arg(xml(ref["detail"].toString().left(44)));}svg+="</g></svg>";auto bytes=svg.toUtf8();if(file.write(bytes)!=bytes.size() || !file.commit())quesail::ui::MessageDialog::warning(this,"导出失败",file.errorString());});
+        connect(save, &QPushButton::clicked, this, [this, doc, lines, height, width, context, purpose = quesail::trText(QStringLiteral("表结构模型-%1")).arg(task.node.object)] {
+            auto path = quesail::ui::chooseExportFile(this, "导出结构模型", context, purpose, "SVG (*.svg)");
+            if (path.isEmpty()) return;
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) {
+                quesail::ui::MessageDialog::warning(this, "导出失败", file.errorString());
+                return;
+            }
+            const auto& tc = quesail::activeThemeSpec().colors;
+            auto refs = doc.value("references").toArray();
+            double allHeight = std::max(height, refs.size() * 115.0) + 40;
+            QString svg = QString("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"%1\"><rect width=\"100%\" height=\"100%\" fill=\"%2\"/><g font-family=\"sans-serif\" font-size=\"13\" fill=\"%3\"><rect x=\"20\" y=\"20\" width=\"%4\" height=\"%5\" fill=\"%6\" stroke=\"%7\"/>")
+                              .arg(allHeight)
+                              .arg(tc.bgSurface, tc.textPrimary)
+                              .arg(width)
+                              .arg(height)
+                              .arg(tc.bgSubtle, tc.border);
+            for (int i = 0; i < lines.size(); ++i)
+                svg += QString("<text x=\"32\" y=\"%1\">%2</text>").arg(48 + i * 24).arg(xml(lines[i]));
+            int index = 0;
+            QSet<QString> seen;
+            for (auto value : refs) {
+                auto ref = value.toObject();
+                auto name = ref["table"].toString();
+                if (seen.contains(name)) continue;
+                seen.insert(name);
+                int y = 20 + index++ * 115;
+                svg += QStringLiteral("<path d=\"M480 60 L600 %1\" stroke=\"%2\"/><rect x=\"600\" y=\"%3\" width=\"360\" height=\"78\" fill=\"%4\" stroke=\"%5\"/><text x=\"612\" y=\"%6\">%7</text><text x=\"612\" y=\"%8\">%9</text>")
+                           .arg(QString::number(y + 30), tc.textSecondary, QString::number(y), tc.accentSoft, tc.border, QString::number(y + 28), xml(name), QString::number(y + 56), xml(ref["detail"].toString().left(44)));
+            }
+            svg += "</g></svg>";
+            auto bytes = svg.toUtf8();
+            if (file.write(bytes) != bytes.size() || !file.commit())
+                quesail::ui::MessageDialog::warning(this, "导出失败", file.errorString());
+        });
     }else {
         auto* chartPanel=quesail::ui::databaseActionForm::panel(layout,"databaseActionPanel",2);
         auto* chart=new DistributionChart(result.result);chart->setObjectName("distributionChart");chartPanel->addWidget(chart,1);
         auto* tablePanel=quesail::ui::databaseActionForm::panel(layout,"databaseActionPanel",1);
         auto* table=new QTableView;auto* data=new ResultModel(table);data->setResult(result.result);table->setModel(data);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->setShowGrid(false);table->verticalHeader()->hide();table->horizontalHeader()->setStretchLastSection(true);tablePanel->addWidget(table,1);
-        auto* save=exportButton=new quesail::ui::PushButton("保存图表");save->setObjectName("exportBiChart");save->setAutoDefault(false);connect(save,&QPushButton::clicked,this,[this,chart,context,purpose=QString("BI分布-")+task.node.object]{auto path=quesail::ui::chooseExportFile(this,"保存图表",context,purpose,"PNG (*.png)");if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || !chart->grab().save(&file,"PNG") || !file.commit())quesail::ui::MessageDialog::warning(this,"保存失败","无法写入图像文件，原文件未覆盖。");});
+        auto* save=exportButton=new quesail::ui::PushButton("保存图表");save->setObjectName("exportBiChart");save->setAutoDefault(false);connect(save,&QPushButton::clicked,this,[this,chart,context,purpose=quesail::trText(QStringLiteral("BI分布-%1")).arg(task.node.object)]{auto path=quesail::ui::chooseExportFile(this,"保存图表",context,purpose,"PNG (*.png)");if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || !chart->grab().save(&file,"PNG") || !file.commit())quesail::ui::MessageDialog::warning(this,"保存失败","无法写入图像文件，原文件未覆盖。");});
     }
     auto* footer=quesail::ui::databaseActionForm::footerBar(layout);
     if(exportButton)footer->addWidget(exportButton);

@@ -1,4 +1,5 @@
 #include "quesail/rabbitmq_commands.hpp"
+#include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -14,7 +15,7 @@ QString text(const QJsonObject& request,const QString& field,int limit,bool requ
     const auto value=request.value(field);
     if (value.isUndefined() && !required) return {};
     if (!value.isString() || value.toString().toUtf8().size()>limit || value.toString().contains(QChar(0)))
-        fail(field+" 格式无效。");
+        fail(quesail::trText(QStringLiteral("%1 格式无效。")).arg(field));
     return value.toString();
 }
 
@@ -94,7 +95,7 @@ RabbitMqMessageCommand parseRabbitMqMessageCommand(bool readOnly,const QJsonObje
             {"truncate",payloadLimit}};
     }
     for (auto it=request.constBegin();it!=request.constEnd();++it)
-        if (!allowed.contains(it.key())) fail("RabbitMQ 消息操作不支持参数 "+it.key()+"。");
+        if (!allowed.contains(it.key())) fail(quesail::trText(QStringLiteral("RabbitMQ 消息操作不支持参数 %1。")).arg(it.key()));
     return out;
 }
 

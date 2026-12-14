@@ -1,5 +1,6 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/generation_configuration.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 
 #include <QFile>
@@ -63,7 +64,7 @@ GenerationConfiguration generationConfigurationFromJson(const QJsonObject& json)
         const auto distribution = rule.value("distribution");
         if (it.key().isEmpty() || !keys.contains(kind.toString()) ||
             !value.isString() || !distribution.isString())
-            throw std::runtime_error(("数据生成配置包含无效的字段规则：" + it.key()).toStdString());
+            throw std::runtime_error(quesail::trText(QStringLiteral("数据生成配置包含无效的字段规则：%1")).arg(it.key()).toStdString());
         result.rules.insert(it.key(), QJsonObject{{"kind", kind}, {"value", value},
                                                   {"distribution", distribution}});
     }

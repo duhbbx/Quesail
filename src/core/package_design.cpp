@@ -1,4 +1,5 @@
 #include "quesail/informix.hpp"
+#include "quesail/i18n.hpp"
 #include "jdbc_catalog.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
@@ -1124,7 +1125,7 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
             cancel, {2,8192,512});
         const auto mode = modes.rows.value(0).value(0).toString().toLower();
         if (QStringList{"pg","postgresql","mysql"}.contains(mode))
-            fail("当前瀚高会话使用 " + mode + " 兼容模式。程序包 DDL 需要 Oracle 兼容模式。");
+            fail(quesail::trText(QStringLiteral("当前瀚高会话使用 %1 兼容模式。程序包 DDL 需要 Oracle 兼容模式。")).arg(mode));
     }
     if (usesRenamedPostgresCatalog(p.driver))
         requirePostgresJdbcDatabase(db, n.database.isEmpty() ? p.database : n.database, cancel, p.driver);
@@ -1335,30 +1336,29 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind == "packageBody" && !supportsPackageBodyDrop(p.driver))
         fail("此数据库仅支持删除整个包，不能单独删除包体");
     if (n.kind=="packageBody" && p.driver==K::OpenTenBase)
-        return "-- 在事务中用现有包规范重新创建 " + qualified(p,n) +
-               "\n-- 核对包 OID、所有者、授权与包规范，再提交包体移除。";
+        return quesail::trText(QStringLiteral("-- 在事务中用现有包规范重新创建 %1\n-- 核对包 OID、所有者、授权与包规范，再提交包体移除。")).arg(qualified(p,n));
     return (transwarp(p.driver) ? QString("DROP PLSQL ") : QString("DROP ")) +
            packageKeyword(n.kind) + " " + qualified(p, n);
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::GBase8s)
-        return "-- 在 Oracle 兼容模式中读取并重新编译 "+packageKeyword(n.kind)+" "+qualified(p,n);
+        return quesail::trText(QStringLiteral("-- 在 Oracle 兼容模式中读取并重新编译 %1 %2")).arg(packageKeyword(n.kind), qualified(p,n));
     if (p.driver == K::Firebird)
-        return "-- 读取完整 Firebird 源码，并在同一事务中重编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
+        return quesail::trText(QStringLiteral("-- 读取完整 Firebird 源码，并在同一事务中重编译 %1 %2")).arg(packageKeyword(n.kind), qualified(p,n));
     if (p.driver == K::Db2)
         return "CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('MODULE', " +
             lit(n.schema, p.driver) + ", " + lit(n.object, p.driver) + ")";
     if (usesTranswarpWarehouse(p.driver))
-        return "-- 读取并重新应用当前定义以编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
+        return quesail::trText(QStringLiteral("-- 读取并重新应用当前定义以编译 %1 %2")).arg(packageKeyword(n.kind), qualified(p,n));
     if (p.driver == K::IvorySql || p.driver == K::UxDb || p.driver == K::GBase8c)
-        return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
+        return quesail::trText(QStringLiteral("-- 通过事务内验证并回滚 %1 %2")).arg(packageKeyword(n.kind), qualified(p,n));
     if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
             (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
     if (p.driver == K::XuguDb) {
         if (n.kind=="packageBody")
-            return "-- 读取并重新应用现有包体定义以重新编译 "+qualified(p,n);
+            return quesail::trText(QStringLiteral("-- 读取并重新应用现有包体定义以重新编译 %1")).arg(qualified(p,n));
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
     }
     if (p.driver == K::Vastbase || p.driver == K::OpenTenBase)
@@ -1388,7 +1388,7 @@ void requirePolarPackageVersion(Database& db,const Cancellation& cancel,const QS
     static const QRegularExpression release(R"((?<![0-9.])[0-9]+(?:\.[0-9]+){5}(?![0-9.]))");
     const auto active=QVersionNumber::fromString(release.match(version).captured());
     if (active.isNull() || active<QVersionNumber::fromString(minimum))
-        fail(operation+"需要 PolarDB Oracle 兼容版 "+minimum+" 或更高版本。");
+        fail(quesail::trText(QStringLiteral("%1需要 PolarDB Oracle 兼容版 %2 或更高版本。")).arg(operation, minimum));
 }
 QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
                              const CatalogNode &n) {
@@ -1933,8 +1933,7 @@ QString packageScript(Database &db, const ConnectionProfile &p,
     if (p.driver == K::HighGo)
         sql << "-- 瀚高程序包需要在 Oracle 兼容模式下执行。";
     if (p.driver == K::GBase8s)
-        sql << "-- 所属用户：" + n.schema.simplified() +
-                   "；请使用此用户执行包 DDL（不支持 Schema 前缀）。"
+        sql << quesail::trText(QStringLiteral("-- 所属用户：%1；请使用此用户执行包 DDL（不支持 Schema 前缀）。")).arg(n.schema.simplified())
             << "-- JDBC 连接需启用 DELIMIDENT=y；执行后当前会话使用 Oracle SQL "
                "模式。"
             << "SET ENVIRONMENT SQLMODE 'ORACLE';";
@@ -2312,20 +2311,17 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                 try {
                     execute(db, packageCompileSql(p, n), cancel);
                 } catch (const std::exception &e) {
-                    out.warning = "定义已保存，编译未完成：" +
-                                  QString::fromUtf8(e.what());
+                    out.warning = quesail::trText(QStringLiteral("定义已保存，编译未完成：%1")).arg(QString::fromUtf8(e.what()));
                 }
             }
-            if (n.kind != "packageBody")
-                out.warning +=
-                    (out.warning.isEmpty() ? QString{} : QString("\n")) +
-                    "包头已保存；若包体依赖的声明发生变化，请检查并保存 / "
-                    "编译包体。";
-            if (!out.dependentDrafts.isEmpty())
-                out.warning += "\n" + databaseKindName(p.driver) +
-                               " "
-                               "替换包头时已删除原包体。完整源码已保留为包体草"
-                               "稿，请核对声明后重新保存包体。";
+            if (n.kind != "packageBody") {
+                const QString notice = quesail::trText(QStringLiteral("包头已保存；若包体依赖的声明发生变化，请检查并保存 / 编译包体。"));
+                out.warning = out.warning.isEmpty() ? notice : out.warning + QLatin1Char('\n') + notice;
+            }
+            if (!out.dependentDrafts.isEmpty()) {
+                const QString notice = quesail::trText(QStringLiteral("%1 替换包头时已删除原包体。完整源码已保留为包体草稿，请核对声明后重新保存包体。")).arg(databaseKindName(p.driver));
+                out.warning += QLatin1Char('\n') + notice;
+            }
             if (p.driver == K::XuguDb && out.refreshError.isEmpty() &&
                 (!out.definition.creationContext["valid"].toBool() ||
                  !out.definition.creationContext["allOk"].toBool()))

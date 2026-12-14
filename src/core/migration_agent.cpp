@@ -1500,8 +1500,8 @@ QString answerMigrationTaskQuestion(MigrationTaskMemory &memory,
     messages.append(QJsonObject{
         {QStringLiteral("role"), QStringLiteral("system")},
         {QStringLiteral("content"),
-         QStringLiteral("你是 Quesail 跨库迁移 AI 副驾驶。请严格基于以下任务持久化共享记忆（L1 全局事实、L2 已验证规则、L3 失败轨迹）准确回答用户问题；切勿编造不存在的表或 SQL 执行结果。\n\n") +
-             assembled.formattedPrompt + reportDigest}
+         quesail::trText(QStringLiteral("你是 Quesail 跨库迁移 AI 副驾驶。请严格基于以下任务持久化共享记忆（L1 全局事实、L2 已验证规则、L3 失败轨迹）准确回答用户问题；切勿编造不存在的表或 SQL 执行结果。\n\n%1%2"))
+             .arg(assembled.formattedPrompt, reportDigest)}
     });
 
     const int historyStart = qMax(0, static_cast<int>(memory.chatHistory.size()) - 6);
@@ -1520,7 +1520,7 @@ QString answerMigrationTaskQuestion(MigrationTaskMemory &memory,
     } else {
         QStringList fallbackLines;
         fallbackLines << quesail::trText(QStringLiteral("（当前未配置或暂不可用远程 AI 模型%1，已依据任务持久化记忆汇总如下）"))
-                             .arg(err.isEmpty() ? QString{} : QStringLiteral("：") + err);
+                             .arg(err.isEmpty() ? QString{} : quesail::trText(QStringLiteral("：%1")).arg(err));
         fallbackLines << quesail::trText(QStringLiteral("- 模式：%1（自动修复上限 %2 轮）"))
                              .arg(migrationAiAutonomyModeLabel(memory.autonomyMode))
                              .arg(memory.maxAutoRetryRounds);
@@ -3446,7 +3446,7 @@ MigrationCriticReview reviewMigrationCandidateAsCritic(const QString &sourceDdl,
                           sourceDdl.left(5000),
                           candidateDdl.left(5000),
                           (targetExecOpt && !targetExecOpt->ok)
-                              ? QStringLiteral("\n\n[目标库真实报错]\n") + targetExecOpt->errorMessage
+                              ? quesail::trText(QStringLiteral("\n\n[目标库真实报错]\n%1")).arg(targetExecOpt->errorMessage)
                               : QString{})}
             }
         };
@@ -3556,7 +3556,7 @@ AdversarialRefinementResult runAdversarialPackageOrRoutineMigration(MigrationTas
         if (!lastCriticFeedback.isEmpty()) {
             roundErr.rawMessage = roundErr.rawMessage.isEmpty()
                                       ? lastCriticFeedback
-                                      : (roundErr.rawMessage + QStringLiteral("\n[上一轮 Critic 审查意见]\n") + lastCriticFeedback);
+                                      : quesail::trText(QStringLiteral("%1\n[上一轮 Critic 审查意见]\n%2")).arg(roundErr.rawMessage, lastCriticFeedback);
         }
 
         AiConversionSuggestion sug;
@@ -4423,13 +4423,13 @@ MultiAgentRepairSummary runMultiAgentParallelRepair(MigrationTaskMemory &memory,
                         !fallbackDraft.isEmpty()
                             ? (advRes.degradedRewrite
                                    ? quesail::trText(QStringLiteral("已生成架构降级参考改写（需人工确认调用与语义差异）%1"))
-                                         .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("：") + roundReason)
+                                         .arg(roundReason.isEmpty() ? QString{} : quesail::trText(QStringLiteral("：%1")).arg(roundReason))
                                    : quesail::trText(QStringLiteral("AI 对抗精修已尝试 %1 轮并生成候选脚本（待微调）%2"))
                                          .arg(advRes.roundsExecuted)
-                                         .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("：") + roundReason))
+                                         .arg(roundReason.isEmpty() ? QString{} : quesail::trText(QStringLiteral("：%1")).arg(roundReason)))
                             : quesail::trText(QStringLiteral("AI 对抗精修 %1 轮后未生成可执行 SQL%2"))
                                   .arg(advRes.roundsExecuted)
-                                  .arg(roundReason.isEmpty() ? QString{} : QStringLiteral("（根因：") + roundReason + QLatin1Char(')'));
+                                  .arg(roundReason.isEmpty() ? QString{} : quesail::trText(QStringLiteral("（根因：%1）")).arg(roundReason));
                     {
                         QMutexLocker mlk(&memoryMutex);
                         persistUnderMemoryLock();

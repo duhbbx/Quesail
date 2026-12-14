@@ -18,17 +18,17 @@ QByteArray contents(const QString &path, int maxBytes) {
         fail("SQL 路径不是普通文件");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        fail("无法读取 SQL 文件：" + file.errorString());
+        fail(quesail::trText(QStringLiteral("无法读取 SQL 文件：%1")).arg(file.errorString()));
     const auto size = file.size();
     if (size > maxBytes)
-        fail("SQL 文件超过 " + limitLabel(maxBytes));
+        fail(quesail::trText(QStringLiteral("SQL 文件超过 %1")).arg(limitLabel(maxBytes)));
     auto bytes = file.read(size + 1);
     if (!file.atEnd() && bytes.size() <= maxBytes)
         bytes += file.read(qint64(maxBytes) + 1 - bytes.size());
     if (file.error() != QFileDevice::NoError)
         fail(file.errorString());
     if (bytes.size() > maxBytes)
-        fail("SQL 文件超过 " + limitLabel(maxBytes));
+        fail(quesail::trText(QStringLiteral("SQL 文件超过 %1")).arg(limitLabel(maxBytes)));
     return bytes;
 }
 QByteArray digest(const QByteArray& bytes){return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);}
@@ -105,13 +105,13 @@ QString readScriptPrefix(const QString &path) {
 }
 
 ScriptDocument writeScriptDocument(const ScriptDocument& original,const QString& path,const QString& text,bool allowChanged, int maxBytes){
-    if(path.trimmed().isEmpty() || text.contains(QChar::Null) || text.size()>maxBytes)fail("SQL 文件名或文本内容无效，文本上限为 "+limitLabel(maxBytes));
+    if(path.trimmed().isEmpty() || text.contains(QChar::Null) || text.size()>maxBytes)fail(quesail::trText(QStringLiteral("SQL 文件名或文本内容无效，文本上限为 %1")).arg(limitLabel(maxBytes)));
     ScriptDocument document=original;document.path=absolutePath(path);auto normalized=text;normalized.replace("\r\n","\n").replace('\r','\n');document.text=normalized;if(document.crlf)normalized.replace("\n","\r\n");
-    QTextCodec::ConverterState state(QTextCodec::IgnoreHeader);auto* codec=QTextCodec::codecForName(codecName(document.encoding));auto bytes=codec->fromUnicode(normalized.constData(),normalized.size(),&state);if(state.invalidChars || bytes.size()>maxBytes)fail("SQL 文本无法编码或超过 "+limitLabel(maxBytes));
+    QTextCodec::ConverterState state(QTextCodec::IgnoreHeader);auto* codec=QTextCodec::codecForName(codecName(document.encoding));auto bytes=codec->fromUnicode(normalized.constData(),normalized.size(),&state);if(state.invalidChars || bytes.size()>maxBytes)fail(quesail::trText(QStringLiteral("SQL 文本无法编码或超过 %1")).arg(limitLabel(maxBytes)));
     if(document.encoding==ScriptEncoding::Utf8Bom)bytes.prepend(QByteArray::fromHex("efbbbf"));else if(document.encoding==ScriptEncoding::Utf16LE)bytes.prepend(QByteArray::fromHex("fffe"));else if(document.encoding==ScriptEncoding::Utf16BE)bytes.prepend(QByteArray::fromHex("feff"));
-    if(bytes.size()>maxBytes)fail("SQL 文本超过 "+limitLabel(maxBytes));
+    if(bytes.size()>maxBytes)fail(quesail::trText(QStringLiteral("SQL 文本超过 %1")).arg(limitLabel(maxBytes)));
     const bool exists=QFileInfo::exists(document.path);if(!allowChanged){if(original.path!=document.path){if(exists)throw ScriptConflict();}else if(!exists || original.fingerprint.isEmpty() || fileDigest(document.path,maxBytes)!=original.fingerprint)throw ScriptConflict();}
-    QSaveFile file(document.path);if(!file.open(QIODevice::WriteOnly))fail("无法保存 SQL 文件："+file.errorString());if(!exists)file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);if(file.write(bytes)!=bytes.size() || !file.commit())fail("SQL 保存失败："+file.errorString());document.byteSize=bytes.size();document.fingerprint=digest(bytes);return document;
+    QSaveFile file(document.path);if(!file.open(QIODevice::WriteOnly))fail(quesail::trText(QStringLiteral("无法保存 SQL 文件：%1")).arg(file.errorString()));if(!exists)file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);if(file.write(bytes)!=bytes.size() || !file.commit())fail(quesail::trText(QStringLiteral("SQL 保存失败：%1")).arg(file.errorString()));document.byteSize=bytes.size();document.fingerprint=digest(bytes);return document;
 }
 
 QString normalizeScriptBindingPath(const QString& path) {

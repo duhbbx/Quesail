@@ -73,7 +73,7 @@ say() { [[ "$apply" -eq 1 ]] || printf '[dry-run] '; printf '%s\n' "$*"; }
 
 removed=0
 freed_kb=0
-for app in "${app_bundles[@]}"; do
+for app in ${app_bundles[@]+"${app_bundles[@]}"}; do
   [[ -d "$app" ]] || continue
   size_kb="$(du -sk "$app" 2>/dev/null | awk '{print $1}')"
   say "unregister + remove $app"
@@ -85,7 +85,7 @@ for app in "${app_bundles[@]}"; do
   fi
 done
 
-for dir in "${staging_dirs[@]}"; do
+for dir in ${staging_dirs[@]+"${staging_dirs[@]}"}; do
   [[ -d "$dir" ]] || continue
   size_kb="$(du -sk "$dir" 2>/dev/null | awk '{print $1}')"
   say "remove staging directory $dir"

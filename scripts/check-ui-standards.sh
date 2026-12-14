@@ -49,8 +49,8 @@ run_check "[2/6] Checking C++ source strings vs zh_CN i18n packs..." \
 run_check "[3/6] Validating 8-locale modular i18n completeness & CJK leaks..." \
   python3 scripts/check-i18n.py --require-complete --check-cjk-leaks ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[4/6] Checking drawText/setHtml, diff CJK concat & legacy audit..." \
-  python3 scripts/check-i18n-code.py "${DIFF_ARGS[@]}" --audit-legacy-concat ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
+run_check "[4/6] Checking repo-wide drawText, HTML, item-widget & concat i18n..." \
+  python3 scripts/check-i18n-code.py "${DIFF_ARGS[@]}" --all-strict ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
 run_check "[5/6] Validating JSON theme packs & contrast..." \
   python3 scripts/check-themes.py

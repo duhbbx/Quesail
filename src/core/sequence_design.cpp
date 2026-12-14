@@ -381,8 +381,7 @@ Target target(const QString &text, K k) {
     if (!sql::isSingleStatement(
             std::string_view(bytes.constData(), bytes.size()), dialect(k),
             error))
-        fail("序列编辑器一次只能保存一条语句：" +
-             QString::fromStdString(error));
+        fail(quesail::trText(QStringLiteral("序列编辑器一次只能保存一条语句：%1")).arg(QString::fromStdString(error)));
     for (; i < tokens.size(); ++i) {
         if (tokens[i].kind != sql::TokenKind::Word)
             continue;
@@ -1097,7 +1096,7 @@ SourceDefinition readSequenceDefinition(Database &db,
     if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
         edit += "\n  " + quesail::trText(QStringLiteral("-- 在此填写要修改的序列参数"));
     if (p.driver == K::TdSql)
-        edit = "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", /* 下一值 */ , 0)";
+        edit = "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", " + quesail::trText(QStringLiteral("/* 下一值 */")) + " , 0)";
     const bool alterSupported =
         supportsSequenceAlter(p.driver) &&
         (p.driver != K::PolarDbX || params["sequenceType"] != "TIME");
@@ -1532,7 +1531,7 @@ QString sequenceParameterSql(const ConnectionProfile &p,
             continue;
         if (!field.choices.isEmpty()) {
             if (!field.choices.contains(value))
-                fail("无效的" + field.label);
+                fail(quesail::trText(QStringLiteral("无效的%1")).arg(field.label));
         } else
             value = canonicalSequenceInteger(value);
         auto previous = original[field.key].toString();
@@ -1543,7 +1542,7 @@ QString sequenceParameterSql(const ConnectionProfile &p,
     }
     for (auto it = values.begin(); it != values.end(); ++it)
         if (!known.contains(it.key()) && !it.value().toString().isEmpty())
-            fail("此数据库不支持参数：" + it.key());
+            fail(quesail::trText(QStringLiteral("此数据库不支持参数：%1")).arg(it.key()));
     if (before.exists && selected.isEmpty())
         fail("尚未修改序列参数");
     if (before.exists && p.driver==K::Doltgres)

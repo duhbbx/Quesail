@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
@@ -82,12 +83,16 @@ class OracleDatabase final : public Database {
                                 return chunk;
                             });
                         c.result.cellTruncated |= cut;
-                        row << (QString::fromUtf8(clobBytes) + (cut ? "… [已截断]" : ""));
+                        const auto text = QString::fromUtf8(clobBytes);
+                        row << (cut ? quesail::trText(QStringLiteral("%1… [已截断]")).arg(text) : text);
                     }
                 } else {
                     auto value=dpiData_getBytes(data); auto take=std::min<uint32_t>(value->length,limits.maxCellBytes); c.result.cellTruncated |= take<value->length;
                     if(type==DPI_ORACLE_TYPE_RAW || type==DPI_ORACLE_TYPE_LONG_RAW) row << QByteArray(value->ptr,take);
-                    else row << (QString::fromUtf8(value->ptr,take) + (take<value->length ? "… [已截断]" : ""));
+                    else {
+                        const auto text = QString::fromUtf8(value->ptr,take);
+                        row << (take<value->length ? quesail::trText(QStringLiteral("%1… [已截断]")).arg(text) : text);
+                    }
                 }
             }
             if(!c.add(std::move(row))) break;
@@ -116,7 +121,8 @@ public:
         auto clientBytes=clientPath.toUtf8(); if(!clientBytes.isEmpty()) contextParams.oracleClientLibDir=clientBytes.constData();
         auto configBytes=p.oracle.configDirectory.toUtf8();if(!configBytes.isEmpty())contextParams.oracleClientConfigDir=configBytes.constData();
         if (dpiContext_createWithParams(DPI_MAJOR_VERSION,DPI_MINOR_VERSION,&contextParams,&context_,&error)!=DPI_SUCCESS)
-            native::fail("Oracle 客户端初始化失败：" + QString::fromUtf8(error.message,error.messageLength) + "\n请安装与本机架构一致的 Oracle Instant Client，并配置系统动态库搜索路径。");
+            native::fail(quesail::trText(QStringLiteral("Oracle 客户端初始化失败：%1\n请安装与本机架构一致的 Oracle Instant Client，并配置系统动态库搜索路径。"))
+                             .arg(QString::fromUtf8(error.message,error.messageLength)));
         try {
             auto address=oracleConnectDescriptor(p).toUtf8();
             auto user=p.user.toUtf8(), password=p.password.toUtf8(); dpiCommonCreateParams common{};

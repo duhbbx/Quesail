@@ -977,7 +977,8 @@ QString exportReport(const m::Project& project,const QString& destination,int fo
         const auto path = working.filePath("images/"+name);
         const auto png = groupImage(project,graph,scene,index,group);
         if (!png.save(path,"PNG")) fail("无法写入分组 PNG");
-        md("\n## " + safeMarkdown(group.name) + "\n\n![ER 图](images/"+QString::fromLatin1(QUrl::toPercentEncoding(name))+")\n");
+        md(quesail::trText(QStringLiteral("\n## %1\n\n![ER 图](images/%2)\n"))
+               .arg(safeMarkdown(group.name), QString::fromLatin1(QUrl::toPercentEncoding(name))));
         if (word) {
             ++wordBookmark;
             word->text(contents[wordBookmark-1].title,"Heading1",true,false,wordBookmark);

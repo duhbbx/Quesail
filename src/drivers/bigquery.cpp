@@ -1,4 +1,5 @@
 #include "quesail/bigquery.hpp"
+#include "quesail/i18n.hpp"
 #include <QDateTime>
 #include <QHash>
 #include "collector.hpp"
@@ -130,7 +131,7 @@ class BigQueryDatabase final : public Database {
         const auto document = QJsonDocument::fromJson(response.body);
         if (response.status < 200 || response.status >= 300) {
             const auto error = document.object().value("error").toObject();
-            fail(error.isEmpty() ? QString("BigQuery 请求返回 HTTP %1").arg(response.status) : operationError(error));
+            fail(error.isEmpty() ? quesail::trText(QString("BigQuery 请求返回 HTTP %1")).arg(response.status) : operationError(error));
         }
         if (!document.isObject()) fail("BigQuery 响应格式无效");
         return document.object();

@@ -1,4 +1,5 @@
 #include "quesail/postgres_routine.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/source_design.hpp"
@@ -297,9 +298,13 @@ QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const
         isSystemCatalogNode(profile.driver,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (profile.driver==DatabaseKind::Doltgres)
-        return "-- 在 DoltgreSQL 分支的事务中验证保存定义并回滚 " + quoted(node.schema,node.object);
-    if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
-    return "-- 验证 PostgreSQL 例程定义 " + quoted(node.schema,node.object) + "，OID " + oidText(node.key);
+        return quesail::trText(QStringLiteral("-- 在 DoltgreSQL 分支的事务中验证保存定义并回滚 %1"))
+            .arg(quoted(node.schema,node.object));
+    if (node.kind == "trigger")
+        return quesail::trText(QStringLiteral("-- 验证触发器绑定的 PostgreSQL 触发函数 %1"))
+            .arg(quoted(node.schema,node.object));
+    return quesail::trText(QStringLiteral("-- 验证 PostgreSQL 例程定义 %1，OID %2"))
+        .arg(quoted(node.schema,node.object), oidText(node.key));
 }
 
 void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, const CatalogNode& node,

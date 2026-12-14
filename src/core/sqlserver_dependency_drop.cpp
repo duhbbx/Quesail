@@ -1,5 +1,6 @@
 #include "quesail/sqlserver_dependency_drop.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/i18n.hpp"
 
 #include <algorithm>
 #include <QHash>
@@ -31,7 +32,9 @@ QString drop(const Object& object) {
     static const QHash<QString,QString> types{{"U","TABLE"},{"V","VIEW"},{"P","PROCEDURE"},{"FN","FUNCTION"},
         {"TF","FUNCTION"},{"IF","FUNCTION"},{"SO","SEQUENCE"},{"SN","SYNONYM"}};
     const auto keyword=types.value(object.type);
-    if (keyword.isEmpty()) fail("此范围包含需要通过原生工具管理的对象：" + qualified(object.schema,object.name));
+    if (keyword.isEmpty())
+        fail(quesail::trText(QStringLiteral("此范围包含需要通过原生工具管理的对象：%1"))
+                 .arg(qualified(object.schema,object.name)));
     return "DROP " + keyword + ' ' + qualified(object.schema,object.name);
 }
 
@@ -60,14 +63,15 @@ QString sqlServerCascadePreview(const ConnectionProfile& profile, const CatalogN
     if (node.kind=="schema") {
         if (node.schema.compare("dbo",Qt::CaseInsensitive)==0 || node.schema.startsWith("db_",Qt::CaseInsensitive))
             fail("请选择可删除的用户 Schema。");
-        return "-- 在事务中核对并删除此 Schema 内的对象。存在外部依赖时取消。\nDROP SCHEMA " + quote(node.schema);
+        return quesail::trText(QStringLiteral("-- 在事务中核对并删除此 Schema 内的对象。存在外部依赖时取消。\nDROP SCHEMA %1"))
+            .arg(quote(node.schema));
     }
     if (node.kind=="table")
-        return "-- 在事务中删除引用此表的外键，然后删除表。引用表及其记录保留。\nDROP TABLE " +
-               qualified(node.schema,node.object);
+        return quesail::trText(QStringLiteral("-- 在事务中删除引用此表的外键，然后删除表。引用表及其记录保留。\nDROP TABLE %1"))
+            .arg(qualified(node.schema,node.object));
     if (node.kind=="sequence")
-        return "-- 在事务中移除引用此序列的列 DEFAULT 约束，然后删除序列。\nDROP SEQUENCE " +
-               qualified(node.schema,node.object);
+        return quesail::trText(QStringLiteral("-- 在事务中移除引用此序列的列 DEFAULT 约束，然后删除序列。\nDROP SEQUENCE %1"))
+            .arg(qualified(node.schema,node.object));
     fail("此对象没有级联删除操作。");
 }
 
@@ -130,7 +134,8 @@ QStringList sqlServerCascadeStatements(Database& db, const ConnectionProfile& pr
     for (const auto& row : foreign.rows) {
         const auto owner=row.value(1).toString();
         if (protectedOwner(owner) || (schema && !targets.contains(row.value(4).toInt())))
-            fail("范围外的外键依赖必须先单独处理：" + qualified(owner,row.value(2).toString()));
+            fail(quesail::trText(QStringLiteral("范围外的外键依赖必须先单独处理：%1"))
+                     .arg(qualified(owner,row.value(2).toString())));
         statements << "ALTER TABLE " + qualified(owner,row.value(2).toString()) + " DROP CONSTRAINT " +
             quote(row.value(3).toString());
         removedConstraints << row.value(0).toInt();
@@ -144,7 +149,8 @@ QStringList sqlServerCascadeStatements(Database& db, const ConnectionProfile& pr
         if (removedConstraints.contains(id)) continue;
         const auto owner=row.value(1).toString();
         if (node.kind=="table" || protectedOwner(owner) || (schema && !targets.contains(row.value(4).toInt())))
-            fail("范围外的默认值依赖必须先单独处理：" + qualified(owner,row.value(2).toString()));
+            fail(quesail::trText(QStringLiteral("范围外的默认值依赖必须先单独处理：%1"))
+                     .arg(qualified(owner,row.value(2).toString())));
         statements << "ALTER TABLE " + qualified(owner,row.value(2).toString()) + " DROP CONSTRAINT " +
             quote(row.value(3).toString());
         removedConstraints << id;
@@ -162,7 +168,8 @@ QStringList sqlServerCascadeStatements(Database& db, const ConnectionProfile& pr
         const auto from=targets.contains(id)?id:parent;
         const auto referenced=row.value(0).toInt();
         if (!targets.contains(from))
-            fail("检测到范围外依赖：" + qualified(row.value(3).toString(),row.value(4).toString()));
+            fail(quesail::trText(QStringLiteral("检测到范围外依赖：%1"))
+                     .arg(qualified(row.value(3).toString(),row.value(4).toString())));
         if (referenced!=from) incoming[referenced].insert(from);
     }
     QSet<int> removed;
@@ -198,7 +205,9 @@ void executeSqlServerCascade(Database& db, const ConnectionProfile& profile, con
             try { read(db,"IF XACT_STATE() <> 0 ROLLBACK TRANSACTION",cancellation()); }
             catch (const std::exception&) {}
         }
-        if (committing) fail(QString::fromUtf8(error.what()) + "\n提交状态需刷新目录后核对。");
+        if (committing)
+            fail(quesail::trText(QStringLiteral("%1\n提交状态需刷新目录后核对。"))
+                     .arg(QString::fromUtf8(error.what())));
         throw;
     }
 }

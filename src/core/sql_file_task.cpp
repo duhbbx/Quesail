@@ -88,14 +88,14 @@ QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
     QString out;
     out += QStringLiteral("-- Quesail 失败 SQL 导出\n");
     if (!startedAt.isEmpty() || !finishedAt.isEmpty()) {
-        out += QStringLiteral("-- 执行时间: ") + startedAt + QStringLiteral(" -> ") + finishedAt + QLatin1Char('\n');
+        out += quesail::trText(QStringLiteral("-- 执行时间: %1 -> %2\n")).arg(startedAt, finishedAt);
     }
     out += quesail::trText(QStringLiteral("-- 失败语句数: %1\n")).arg(failures.size());
     for (const auto& item : failures) {
         out += QStringLiteral("\n-- ----------------------------------------\n");
         QString fileName = item.file;
         fileName.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' '));
-        out += QStringLiteral("-- 文件: ") + fileName;
+        out += quesail::trText(QStringLiteral("-- 文件: %1")).arg(fileName);
         if (item.line > 0)
             out += quesail::trText(QStringLiteral(" (第 %1 行)")).arg(item.line);
         out += QLatin1Char('\n');
@@ -397,7 +397,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         const auto path = request.files.at(current);
         const auto name = QFileInfo(path).fileName();
         try {
-            report(completed, "读取 " + name);
+            report(completed, quesail::trText(QStringLiteral("读取 %1")).arg(name));
             QString scriptText = request.expandIncludes
                 ? expandSqlFileIncludes(path, request.encoding, includes).sql
                 : readScriptDocument(path, maxSqlTaskFileBytes, request.encoding).text;
@@ -444,7 +444,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                 const auto leading = sourceSql.find_first_not_of(" \t\r\n");
                 const auto statementLine = line + int(std::count(sourceSql.begin(), sourceSql.begin() + qMin(leading, sourceSql.size()), '\n'));
                 if (firstStatement || progressTimer.elapsed() >= 50) {
-                    report(completed + sizes.at(current) * qint64(span.begin) / qMax<qint64>(1, qint64(source.size())), "执行 " + name);
+                    report(completed + sizes.at(current) * qint64(span.begin) / qMax<qint64>(1, qint64(source.size())), quesail::trText(QStringLiteral("执行 %1")).arg(name));
                     progressTimer.restart();
                     firstStatement = false;
                 }
@@ -467,7 +467,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         }
         if (result.cancelled || (failures && (!request.continueOnError || (db && !db->healthy())))) break;
         completed += sizes.at(current);
-        report(completed, "已处理 " + name);
+        report(completed, quesail::trText(QStringLiteral("已处理 %1")).arg(name));
     }
     result.cancelled |= task.cancel->load();
     QString transactionStatus;

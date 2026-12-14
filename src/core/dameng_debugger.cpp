@@ -1,4 +1,5 @@
 #include "dameng_debugger.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/ssh_tunnel.hpp"
 
@@ -115,7 +116,7 @@ struct DamengDebugger::Impl {
                 return hidden(text.left(match.capturedStart()).trimmed());
             }
             if (process.state() == QProcess::NotRunning)
-                fail("dmdbg 已退出。" + hidden(text));
+                fail(quesail::trText(QStringLiteral("dmdbg 已退出。%1")).arg(hidden(text)));
             process.waitForReadyRead(60);
         }
         fail("等待 dmdbg 响应超时。");
@@ -160,7 +161,7 @@ struct DamengDebugger::Impl {
                 fail("dmdbg 交互登录要求用户名和密码不含换行或空字符。");
         process.setProcessChannelMode(QProcess::MergedChannels);
         process.start(path,QStringList{});
-        if (!process.waitForStarted(5000)) fail("无法启动 dmdbg：" + process.errorString());
+        if (!process.waitForStarted(5000)) fail(quesail::trText(QStringLiteral("无法启动 dmdbg：%1")).arg(process.errorString()));
         const auto waitFor = [&](const QString& label) {
             const QRegularExpression requested("(?:" + label + R"()\s*[:：]\s*\z)",
                                               QRegularExpression::CaseInsensitiveOption);

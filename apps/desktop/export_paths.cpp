@@ -137,7 +137,8 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
       QFileInfo(path).fileName() == filename(stem, suffix)) {
     const auto corrected = QFileInfo(path).dir().filePath(filename(stem, extension));
     if (!(options & QFileDialog::DontConfirmOverwrite) && QFileInfo::exists(corrected) &&
-        quesail::ui::MessageDialog::question(parent, "替换文件", "是否替换已有文件？\n" + corrected,
+        quesail::ui::MessageDialog::question(parent, "替换文件",
+                                             quesail::trText(QStringLiteral("是否替换已有文件？\n%1")).arg(corrected),
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
       return {};

@@ -15,7 +15,7 @@ using K=DatabaseKind;
 QString required(const QJsonObject& command,const QString& key,int maxBytes=1500) {
     const auto value=command.value(key).toString();
     if (value.isEmpty() || value.toUtf8().size()>maxBytes || value.contains(QChar::Null) ||
-        value.contains('\r') || value.contains('\n')) fail("缺少有效的 "+key+"。");
+        value.contains('\r') || value.contains('\n')) fail(quesail::trText(QStringLiteral("缺少有效的 %1。")).arg(key));
     return value;
 }
 

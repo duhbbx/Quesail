@@ -1,4 +1,5 @@
 #include "quesail/databend_routines.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -254,7 +255,7 @@ SourceDesignResult applyDatabendRoutine(const ConnectionProfile& p,const SourceD
                 try { actual=readDatabendRoutine(*db,p,old,cancellation()); } catch(const std::exception&) { /* Failed replacement may have removed the old record. */ }
                 if(!actual.exists || actual.sql!=before.sql || actual.node.key!=before.node.key) { auto sql=before.sql; sql.replace(0,6,"CREATE OR REPLACE"); run(*db,sql,cancellation()); actual=readDatabendRoutine(*db,p,old,cancellation()); restoreTags(*db,actual,originalTags,cancellation()); restoreGrants(*db,actual,original,cancellation()); out.definition=actual; out.restored=true; out.partial=true; out.warning="原定义和权限已恢复；服务器分配了新 ID，请从导航树重新打开。"; }
                 else { out.partial=false; out.restored=true; }
-            } catch(const std::exception& recovery) { out.partial=true; out.warning="无法确认原过程完整保留："+QString::fromUtf8(recovery.what()); }
+            } catch(const std::exception& recovery) { out.partial=true; out.warning=quesail::trText(QStringLiteral("无法确认原过程完整保留：%1")).arg(QString::fromUtf8(recovery.what())); }
         }
     }
     return out;

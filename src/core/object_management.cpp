@@ -232,7 +232,7 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
         if (details.sql.trimmed().isEmpty()) fail("服务器没有返回此对象的完整定义。");
     } catch (const std::exception& e) {
         if (cancel->load()) throw;
-        details.warning = "未能读取服务端定义，可通过“查看定义 / 结构”浏览字段。\n" + QString::fromUtf8(e.what());
+        details.warning = quesail::trText(QStringLiteral("未能读取服务端定义，可通过“查看定义 / 结构”浏览字段。\n%1")).arg(QString::fromUtf8(e.what()));
     }
     return details;
 }
@@ -672,7 +672,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 details.sql = result.rows.front().value(1).toString();
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
-            details.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+            details.warning = quesail::trText(QStringLiteral("未能读取服务器原始 DDL：%1")).arg(QString::fromUtf8(error.what()));
         }
     }
     const auto definition = readTableDefinition(db, profile, table, cancel, node.kind != "column");
@@ -722,7 +722,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             details.sql=derbyTableStructure(db,profile,table,cancel).join(";\n\n")+";";
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
-            details.warning="无法读取可重放的 Derby 表结构："+QString::fromUtf8(error.what());
+            details.warning=quesail::trText(QStringLiteral("无法读取可重放的 Derby 表结构：%1")).arg(QString::fromUtf8(error.what()));
         }
     }
     if (node.kind == "table" && profile.driver==K::HsqlDb) {
@@ -734,7 +734,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             details.sql=readHsqlStructure(db,table,cancel).join(";\n\n")+";";
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
-            details.warning="无法读取原生结构脚本："+QString::fromUtf8(error.what());
+            details.warning=quesail::trText(QStringLiteral("无法读取原生结构脚本：%1")).arg(QString::fromUtf8(error.what()));
         }
     }
     if (node.kind == "table") {
@@ -762,7 +762,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 if (cancel->load()) throw;
                 const auto message = QString::fromUtf8(error.what());
                 if (!message.contains("PROCESS", Qt::CaseInsensitive))
-                    details.warning = "无法读取 InnoDB 表空间。" + message;
+                    details.warning = quesail::trText(QStringLiteral("无法读取 InnoDB 表空间。%1")).arg(message);
             }
         }
         add(fields, "表空间", storage);
@@ -786,7 +786,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 add(fields,"分块存储",quesail::trText(hyper.compressed?QStringLiteral("启用列存储"):QStringLiteral("行存储")));
                 add(fields,"附加表空间",hyper.tablespaces.join("，"));
                 for (const auto& dimension:hyper.dimensions)
-                    add(fields,"分区键 "+dimension.column,dimension.partitions?quesail::trText(QStringLiteral("%1 个分区")).arg(dimension.partitions):dimension.interval);
+                    add(fields, quesail::trText(QStringLiteral("分区键 %1")).arg(dimension.column), dimension.partitions ? quesail::trText(QStringLiteral("%1 个分区")).arg(dimension.partitions) : dimension.interval);
                 timescalePartition=timescalePartitionSql(table,hyper.dimensions,hyper.extensionSchema);
             }
         }
@@ -816,7 +816,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 add(fields, "SQL 来源", quesail::trText(QStringLiteral("根据目录中的表结构生成")));
             } catch (const std::exception& error) {
                 if (profile.driver != K::Firebird || cancel->load()) throw;
-                details.warning = "此表包含需由 Firebird 原生工具导出的定义。" + QString::fromUtf8(error.what());
+                details.warning = quesail::trText(QStringLiteral("此表包含需由 Firebird 原生工具导出的定义。%1")).arg(QString::fromUtf8(error.what()));
             }
         }
         return;
@@ -1375,7 +1375,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                 fail("请选择可写连接中的 Firebird 用户例程、包或触发器。");
             if (isPackageMember(node)) return packageCompileSql(original,packageMemberBody(node));
             if (isPackageObject(node.kind)) return packageCompileSql(original,node);
-            return "-- 从目录读取并原位重新编译 Firebird "+catalogObjectTypeName(node.kind)+" "+quoteIdentifier(node.object,K::Firebird);
+            return quesail::trText(QStringLiteral("-- 从目录读取并原位重新编译 Firebird %1 %2")).arg(catalogObjectTypeName(node.kind), quoteIdentifier(node.object,K::Firebird));
         }
         if (original.driver==K::Teradata) {
             if (node.kind!="procedure" || isSystemCatalogNode(original.driver,node))
@@ -1402,7 +1402,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                 literal(target.schema,K::Db2) + ", " + literal(specific ? target.key : target.object,K::Db2) + ")";
         }
         if (usesTranswarpWarehouse(original.driver) && supportsObjectCompile(original.driver,node.kind))
-            return "-- 使用目录中保存的源码重新编译 "+node.name;
+            return quesail::trText(QStringLiteral("-- 使用目录中保存的源码重新编译 %1")).arg(node.name);
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
@@ -2184,7 +2184,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 if (details.sql.isEmpty()) details.warning = "未能读取完整建表语句。";
             } catch (const std::exception& error) {
                 if (cancel->load()) throw;
-                details.warning = "未能读取建表语句。" + QString::fromUtf8(error.what());
+                details.warning = quesail::trText(QStringLiteral("未能读取建表语句。%1")).arg(QString::fromUtf8(error.what()));
             }
             return details;
         }
@@ -2210,7 +2210,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 try {
                     auto statusNode=node;
                     if(profile.driver==K::Db2)statusNode.kind="package";
-                    addRow(details,read(db,"SELECT status AS \"状态\", created AS \"创建时间\", last_ddl_time AS \"最近 DDL\" FROM "+QString(profile.driver==K::Db2?"SYSIBMADM.ALL_OBJECTS":profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS":"all_objects")+" WHERE"+oraclePredicate(profile,statusNode,"object_name","object_type")+(profile.driver==K::Dameng || profile.driver==K::Db2?QString{}:QString(" AND subobject_name IS NULL")),cancel,2));
+                    addRow(details,read(db,"SELECT status AS \""+quesail::trText(QStringLiteral("状态"))+"\", created AS \""+quesail::trText(QStringLiteral("创建时间"))+"\", last_ddl_time AS \""+quesail::trText(QStringLiteral("最近 DDL"))+"\" FROM "+QString(profile.driver==K::Db2?"SYSIBMADM.ALL_OBJECTS":profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS":"all_objects")+" WHERE"+oraclePredicate(profile,statusNode,"object_name","object_type")+(profile.driver==K::Dameng || profile.driver==K::Db2?QString{}:QString(" AND subobject_name IS NULL")),cancel,2));
                     details.warning=compileMessages(db,profile,node,cancel);
                     if(node.kind=="package"){auto body=node;body.kind="packageBody";const auto messages=compileMessages(db,profile,body,cancel);if(!messages.isEmpty())details.warning+='\n'+messages;}
                 }catch(const std::exception& e){if(cancel->load())throw;details.warning=QString::fromUtf8(e.what());}
@@ -2248,7 +2248,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         if(profile.driver==K::SQLite && node.kind=="builtin") {
             const auto values=node.tableProperties;
             if(!values.contains("argumentCount") || !values.contains("functionType") || !values.contains("encoding") || !values.contains("builtin"))fail("请刷新函数目录后查看具体签名");
-            const auto rows=read(db,"SELECT name AS \"名称\",narg AS \"参数数量\",builtin AS \"内置\",type AS \"种类\",enc AS \"编码\",flags AS \"标志\" FROM pragma_function_list WHERE name="+
+            const auto rows=read(db,"SELECT name AS \""+quesail::trText(QStringLiteral("名称"))+"\",narg AS \""+quesail::trText(QStringLiteral("参数数量"))+"\",builtin AS \""+quesail::trText(QStringLiteral("内置"))+"\",type AS \""+quesail::trText(QStringLiteral("种类"))+"\",enc AS \""+quesail::trText(QStringLiteral("编码"))+"\",flags AS \""+quesail::trText(QStringLiteral("标志"))+"\" FROM pragma_function_list WHERE name="+
                 literal(node.object,profile.driver)+" AND narg="+QString::number(values["argumentCount"].toInt())+" AND builtin="+QString::number(values["builtin"].toInt())+
                 " AND type="+literal(values["functionType"].toString(),profile.driver)+" AND enc="+literal(values["encoding"].toString(),profile.driver),cancel,2);
             if(rows.rows.size()!=1)fail("函数注册信息已变化，请刷新目录");addRow(details,rows);
@@ -2272,14 +2272,14 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             addRow(details,selected);
             auto args=node;args.kind="parameters";args.tableProperties["routineKind"]=node.kind;
             const auto parameters=loadCatalog(db,original,args,cancel);
-            if(!parameters.error.isEmpty() || parameters.truncated)fail("参数目录读取不完整："+parameters.error);
+            if(!parameters.error.isEmpty() || parameters.truncated)fail(quesail::trText(QStringLiteral("参数目录读取不完整：%1")).arg(parameters.error));
             for(const auto& arg:parameters.nodes)add(props,arg.name,arg.detail);
             details.warning="此连接提供例程元数据。完整源码编辑需要数据库专用定义适配器。";
             return details;
         }
         if(routine(node.kind) && original.driver==K::Dameng) {
             const auto d=readSourceDefinition(db,original,node,cancel);details.sql=d.sql;
-            addRow(details,read(db,"SELECT status AS \"状态\",created AS \"创建时间\",last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE"+oraclePredicate(profile,node,"object_name","object_type"),cancel,2));
+            addRow(details,read(db,"SELECT status AS \""+quesail::trText(QStringLiteral("状态"))+"\",created AS \""+quesail::trText(QStringLiteral("创建时间"))+"\",last_ddl_time AS \""+quesail::trText(QStringLiteral("最近 DDL"))+"\" FROM all_objects WHERE"+oraclePredicate(profile,node,"object_name","object_type"),cancel,2));
             for(const auto& arg:d.parameters)add(props,arg.name,arg.detail);
             details.warning=routineDesignHint(original.driver);return details;
         }
@@ -2316,8 +2316,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (supportsObjectCompile(profile.driver, node.kind) && profile.driver != K::OceanBase &&
             !usesTypedPgwireValues(profile.driver) && !isInterSystems(profile.driver) && profile.driver!=K::SQLServer && !usesGaussJdbc(profile.driver)) {
-            addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
-                "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
+            addRow(details, read(db, "SELECT status AS \"" + quesail::trText(QStringLiteral("状态")) + "\", created AS \"" + quesail::trText(QStringLiteral("创建时间")) + "\", "
+                "last_ddl_time AS \"" + quesail::trText(QStringLiteral("最近 DDL")) + "\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
             details.warning = compileMessages(db, profile, node, cancel);
         }
@@ -2347,9 +2347,9 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 const auto physical=read(db,"SELECT c.relpersistence='p' AND c.relkind='r' "
                     "FROM pg_catalog.pg_class c WHERE c.oid="+table,cancel,1);
                 if (physical.rows.value(0).value(0).toBool())
-                    addRow(details,read(db,"SELECT num_tablets AS \"Tablet 数\", "
-                        "num_hash_key_columns AS \"哈希键字段数\", is_colocated AS \"共置\", "
-                        "NULLIF(tablegroup_oid::text,'0') AS \"共置组 OID\" FROM pg_catalog.yb_table_properties("+
+                    addRow(details,read(db,"SELECT num_tablets AS \""+quesail::trText(QStringLiteral("Tablet 数"))+"\", "
+                        "num_hash_key_columns AS \""+quesail::trText(QStringLiteral("哈希键字段数"))+"\", is_colocated AS \""+quesail::trText(QStringLiteral("共置"))+"\", "
+                        "NULLIF(tablegroup_oid::text,'0') AS \""+quesail::trText(QStringLiteral("共置组 OID"))+"\" FROM pg_catalog.yb_table_properties("+
                         table+")",cancel,1));
             }
             return details;
@@ -2762,10 +2762,10 @@ CatalogObjectChangeResult renameOceanBaseSequence(const ConnectionProfile& profi
             const auto message = QString::fromUtf8(error.what());
             try {
                 read(*db, sequenceDropSql(target, after, false), cancellation(), 1);
-                result.error = "删除原序列失败：" + message + "\n已删除新序列，原序列保持不变。";
+                result.error = quesail::trText(QStringLiteral("删除原序列失败：%1\n已删除新序列，原序列保持不变。")).arg(message);
             } catch (const std::exception& cleanup) {
-                result.error = "删除原序列失败：" + message + "\n删除新序列也失败：" +
-                    QString::fromUtf8(cleanup.what()) + "\n请核对 " + node.object + " 和 " + name + "。";
+                result.error = quesail::trText(QStringLiteral("删除原序列失败：%1\n删除新序列也失败：%2\n请核对 %3 和 %4。"))
+                    .arg(message, QString::fromUtf8(cleanup.what()), node.object, name);
                 result.diagnostics = "两个序列可能同时存在，请手动清理。";
             }
             return result;
@@ -2794,8 +2794,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         result.cancelled = renamed.cancelled;
         result.error = renamed.error;
         result.diagnostics = renamed.warning;
-        if (renamed.partial) result.diagnostics += (result.diagnostics.isEmpty() ? QString{} : "\n") +
-            "结果未完全确认，请刷新目录核对对象名称。";
+        if (renamed.partial) {
+            const QString notice = quesail::trText(QStringLiteral("结果未完全确认，请刷新目录核对对象名称。"));
+            result.diagnostics = result.diagnostics.isEmpty() ? notice : result.diagnostics + QLatin1Char('\n') + notice;
+        }
         return result;
     }
     CatalogObjectChangeResult result;
@@ -3757,7 +3759,7 @@ QString terminateCatalogSql(QString sql, K driver, const CatalogNode& node, bool
         QString delimiter;
         for (const auto* candidate : {"$$","//","%%","//QUESAIL//"})
             if (!sql.contains(candidate)) { delimiter=candidate; break; }
-        if (delimiter.isEmpty()) fail(node.name+" · 无法为 MySQL 定义选择结束符");
+        if (delimiter.isEmpty()) fail(quesail::trText(QStringLiteral("%1 · 无法为 MySQL 定义选择结束符")).arg(node.name));
         return "DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
     }
     const bool slash = definition && usesOracleSql(driver) && (routine(node.kind) || node.kind=="trigger");

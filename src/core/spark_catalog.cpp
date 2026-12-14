@@ -1,4 +1,5 @@
 #include "quesail/spark_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/hive_catalog.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/source_design.hpp"
@@ -426,7 +427,7 @@ QString exportSparkSchema(const ConnectionProfile& profile,const CatalogNode& no
         for (const auto& group:loadSparkCatalog(*db,scoped,node,task.cancel).nodes) {
             const auto children=loadSparkCatalog(*db,scoped,group,task.cancel);
             if (!children.error.isEmpty() || children.cancelled || children.truncated)
-                fail("Spark Schema 导出目录不完整。"+children.error);
+                fail(quesail::trText(QStringLiteral("Spark Schema 导出目录不完整。%1")).arg(children.error));
             for (const auto& item:children.nodes) {
                 if (item.kind=="function") {
                     const auto source=readSparkSource(*db,scoped,item,task.cancel);
@@ -434,8 +435,8 @@ QString exportSparkSchema(const ConnectionProfile& profile,const CatalogNode& no
                         source.creationContext.value("sparkNeedsResources").toBool()) {
                         QStringList lines;
                         for (const auto& line:source.sql.split('\n')) lines<<"-- "+line;
-                        write("-- Spark 未提供完整函数资源。使用原始构件注册后再恢复依赖此函数的视图。\n"+
-                            lines.join('\n'),false);
+                        write(quesail::trText(QStringLiteral("-- Spark 未提供完整函数资源。使用原始构件注册后再恢复依赖此函数的视图。\n%1"))
+                            .arg(lines.join('\n')),false);
                     } else write(source.sql);
                 } else {
                     const auto sql=sparkDefinitionText(*db,scoped,item,task.cancel);

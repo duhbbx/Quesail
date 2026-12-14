@@ -1,5 +1,6 @@
 #include "quesail/impala_catalog.hpp"
 #include "quesail/hive_catalog.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql.hpp"
@@ -228,7 +229,7 @@ CatalogResult loadImpalaCatalog(Database& db,const ConnectionProfile& profile,co
         } else if (parent.kind=="tables" || parent.kind=="views") {
             const auto tables=db.jdbcMetadata(JdbcMetadata::Tables,database,{}, {10000,24*1024*1024,65536},cancel);
             if (!tables.error.isEmpty() || tables.truncated || tables.cancelled || tables.cellTruncated)
-                fail("Impala JDBC 关系目录读取不完整。"+tables.error);
+                fail(quesail::trText(QStringLiteral("Impala JDBC 关系目录读取不完整。%1")).arg(tables.error));
             const auto schema=column(tables,"TABLE_SCHEM");
             const auto name=column(tables,"TABLE_NAME");
             const auto type=column(tables,"TABLE_TYPE");
@@ -524,12 +525,13 @@ QString exportImpalaDatabase(const ConnectionProfile& profile,const CatalogNode&
             auto folder=node;
             folder.kind=type;
             const auto items=loadImpalaCatalog(*db,target,folder,task.cancel);
-            if (!items.error.isEmpty() || items.truncated || items.cancelled) fail("Impala 导出目录不完整。"+items.error);
+            if (!items.error.isEmpty() || items.truncated || items.cancelled)
+                fail(quesail::trText(QStringLiteral("Impala 导出目录不完整。%1")).arg(items.error));
             for (const auto& item:items.nodes) {
                 if (type=="functions") {
                     const auto source=readImpalaSource(*db,target,item,task.cancel);
                     if (source.creationContext.value("readOnlyDefinition").toBool())
-                        fail("Impala 未返回可还原的函数定义："+item.name);
+                        fail(quesail::trText(QStringLiteral("Impala 未返回可还原的函数定义：%1")).arg(item.name));
                     write(source.sql);
                 } else {
                     const auto ddl=impalaDefinitionText(*db,target,item,task.cancel);

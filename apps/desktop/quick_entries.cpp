@@ -135,10 +135,10 @@ public:
             item->setData(static_cast<int>(entry.kind), Qt::UserRole + 1);
             item->setData(group, Qt::UserRole + 2);
             item->setToolTip(Qt::convertFromPlainText(detail));
-            auto* preview = new QStandardItem(quesail::ui::quickActionIcon(Icon::Views, false), "预览");
+            auto* preview = new QStandardItem(quesail::ui::quickActionIcon(Icon::Views, false), quesail::trText(QStringLiteral("预览")));
             preview->setAccessibleText(quesail::trText(QString("预览 %1 的 SQL")).arg(name));
-            model->appendRow({item, new QStandardItem(snippet ? "查询片段" : "SQL 文件"),
-                              new QStandardItem(group.isEmpty() ? QString("未分组") : library.groupPath(group)),
+            model->appendRow({item, new QStandardItem(quesail::trText(snippet ? QStringLiteral("查询片段") : QStringLiteral("SQL 文件"))),
+                              new QStandardItem(group.isEmpty() ? quesail::trText(QStringLiteral("未分组")) : library.groupPath(group)),
                               new QStandardItem(modified), preview});
         };
         if (type != EntryKind::Snippet) {
@@ -1019,7 +1019,7 @@ ScheduledJobsPane *MainWindow::openScheduledJobs(const QString &id, const quesai
     auto *list = new ScheduledJobsPane(profile, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
     list->setProperty("eventSchema", scope.schema);
     list->editRequested = [this, id, scope, list](const auto &job) { openScheduledJobEditor(id, scope, job, list); };
-    tabs_->setCurrentIndex(addWorkspaceTab(list, quesail::scheduledJobsName(profile.driver) + " · 事件",
+    tabs_->setCurrentIndex(addWorkspaceTab(list, quesail::trText(QStringLiteral("%1 · 事件")).arg(quesail::scheduledJobsName(profile.driver)),
                                           quesail::ui::objectIcon("events")));
     if (readNow) list->refresh();
     return list;
@@ -1034,7 +1034,8 @@ void MainWindow::openScheduledJobEditor(const QString &id, const quesail::Catalo
     auto *pane = new ScheduledJobEditor(profile, job, service_, [this, id, scope] { return databaseToolProfile(id, scope); });
     pane->setProperty("eventSchema", scope.schema);
     if (!state.isEmpty()) pane->restoreDraft(state);
-    attachEventEditor(pane, job.key.isEmpty() ? QString("新建事件") : "事件 · " + job.name, list,
+    attachEventEditor(pane, job.key.isEmpty() ? quesail::trText(QStringLiteral("新建事件"))
+                                              : quesail::trText(QStringLiteral("事件 · %1")).arg(job.name), list,
         [list = QPointer<ScheduledJobsPane>(list)] { if (list) list->refresh(); });
 }
 
@@ -1049,7 +1050,8 @@ void MainWindow::openMysqlEventEditor(const QString &id, const quesail::CatalogN
     if (!definition.schema.isEmpty()) target.schema = definition.schema;
     auto *pane = new MysqlEventPane(profile, definition, service_, [this, id, target] { return databaseToolProfile(id, target); });
     if (!state.isEmpty()) pane->restoreDraft(state);
-    attachEventEditor(pane, definition.draft.name.isEmpty() ? QString("新建事件") : "事件 · " + definition.draft.name, list,
+    attachEventEditor(pane, definition.draft.name.isEmpty() ? quesail::trText(QStringLiteral("新建事件"))
+                                                            : quesail::trText(QStringLiteral("事件 · %1")).arg(definition.draft.name), list,
         [this, list = QPointer<QueryPane>(list), listSql] { if (list) querySessions_->run(*list, listSql); });
 }
 
@@ -1154,7 +1156,7 @@ void MainWindow::openMysqlEventList(const QString &id, const quesail::CatalogNod
     default: break;
     }
     const QString title = "事件";
-    if (sql.isEmpty()) { status_->setText(quesail::databaseKindName(profile->driver) + " 暂无 " + title + " 列表入口"); return; }
+    if (sql.isEmpty()) { status_->setText(quesail::trText(QStringLiteral("%1 暂无 %2 列表入口")).arg(quesail::databaseKindName(profile->driver), title)); return; }
     const auto kind = profile->driver;
     const auto attachActions = [this, id, context, kind, sql](QueryPane* list) {
         if (list->findChild<QWidget*>("serverObjectActions")) return;
@@ -1289,9 +1291,11 @@ void MainWindow::openMysqlEventList(const QString &id, const quesail::CatalogNod
                 add(operation.title, "event" + operation.command, operation.icon, [this, qualifiedEvent, runChange, operation] {
                     const auto name = qualifiedEvent();
                     if (name.isEmpty()) return;
-                    const auto note = operation.command == "ENABLE" ? "。启用后将按已有计划运行。" : "？";
-                    if (quesail::ui::MessageDialog::question(this, operation.title + "事件",
-                            operation.title + "事件 " + name + note,
+                    const QString question = operation.command == "ENABLE"
+                        ? quesail::trText(QStringLiteral("%1事件 %2。启用后将按已有计划运行。")).arg(operation.title, name)
+                        : quesail::trText(QStringLiteral("%1事件 %2？")).arg(operation.title, name);
+                    if (quesail::ui::MessageDialog::question(this, quesail::trText(QStringLiteral("%1事件")).arg(operation.title),
+                            question,
                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
                     runChange(operation.command == "DROP" ? "DROP EVENT " + name :
                               "ALTER EVENT " + name + " " + operation.command);

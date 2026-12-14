@@ -828,8 +828,9 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       [this, popup, model](const EditorCompletionResult &result) {
         if (isReadOnly() || !isVisible() || !hasFocus())
           return;
-        setProperty("sqlCompletionStatus", result.status);
-        popup->setStatusText(result.status);
+        const QString translatedStatus = quesail::trText(result.status);
+        setProperty("sqlCompletionStatus", translatedStatus);
+        popup->setStatusText(translatedStatus);
         popup->setSqlFont(font());
         if (result.items.isEmpty()) {
           popup->hide();
@@ -847,9 +848,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           name->setData(item.cursor, CompletionCursorRole);
           name->setData(item.selection, CompletionSelectionRole);
           name->setData(item.kind, CompletionKindRole);
-          const QString kindLabel = completionKindDisplayName(item.kind);
+          const QString kindLabel = quesail::trText(completionKindDisplayName(item.kind));
           name->setData(kindLabel, CompletionKindLabelRole);
-          name->setData(item.detail, CompletionDetailRole);
+          const QString detailText = quesail::trText(item.detail);
+          name->setData(detailText, CompletionDetailRole);
           name->setData(item.comment, CompletionCommentRole);
           QString matchPrefix;
           if (item.begin >= 0 && caretPos > item.begin && caretPos <= docText.size())
@@ -859,8 +861,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           auto description = kindLabel;
           auto summary = description;
           if (!item.comment.isEmpty()) summary += " · " + item.comment.simplified();
-          if (!item.detail.isEmpty()) summary += " · " + item.detail;
-          if (!item.detail.isEmpty()) description += " · " + item.detail;
+          if (!detailText.isEmpty()) summary += " · " + detailText;
+          if (!detailText.isEmpty()) description += " · " + detailText;
           const auto tooltip = item.comment.isEmpty() ? description : description + "\n" + item.comment;
           auto *detail = new QStandardItem(summary);
           const auto tooltipHtml = "<p style=\"white-space:pre-wrap\">" + tooltip.toHtmlEscaped() + "</p>";
@@ -1015,8 +1017,9 @@ QString SqlEditor::markerTooltip(const QTextBlock &block) const {
   const auto marker = debugBreakpoints_.constFind(block.blockNumber() + 1);
   if (marker == debugBreakpoints_.cend())
     return {};
-  return QString(marker.value().first ? "已启用断点" : "已禁用断点") +
-      (marker.value().second.isEmpty() ? QString{} : "\n" + marker.value().second);
+  const QString state = marker.value().first ? quesail::trText(QStringLiteral("已启用断点"))
+                                             : quesail::trText(QStringLiteral("已禁用断点"));
+  return marker.value().second.isEmpty() ? state : QStringLiteral("%1\n%2").arg(state, marker.value().second);
 }
 
 void SqlEditor::paintEvent(QPaintEvent *event) {
@@ -1611,7 +1614,7 @@ void SqlEditor::refreshDiagnostics() {
   emit diagnosticsChanged();
   if (status != lastEmittedDiagnosticStatus_) {
     lastEmittedDiagnosticStatus_ = status;
-    setAccessibleDescription("SQL 本地检查：" + status);
+    setAccessibleDescription(quesail::trText(QStringLiteral("SQL 本地检查：%1")).arg(status));
     emit diagnosticStatusChanged(status);
   }
 }
@@ -1882,12 +1885,12 @@ QString SqlEditor::diagnosticAtPosition(int position) const {
   for (const auto &mark : diagnostics_)
     if (mark.begin <= position && position < mark.end &&
         !messages.contains(mark.message)) {
-      messages << (mark.error      ? "SQL 错误："
-                   : mark.metadata ? "元数据提示："
-                   : mark.safety   ? "写入风险："
-                   : mark.warning  ? "SQL 警告："
-                                   : "SQL 检查说明：") +
-                      mark.message;
+      messages << (mark.error      ? quesail::trText(QStringLiteral("SQL 错误：%1"))
+                   : mark.metadata ? quesail::trText(QStringLiteral("元数据提示：%1"))
+                   : mark.safety   ? quesail::trText(QStringLiteral("写入风险：%1"))
+                   : mark.warning  ? quesail::trText(QStringLiteral("SQL 警告：%1"))
+                                   : quesail::trText(QStringLiteral("SQL 检查说明：%1")))
+                      .arg(mark.message);
       if (messages.size() == 3)
         break;
     }

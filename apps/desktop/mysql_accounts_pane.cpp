@@ -505,14 +505,12 @@ void MySqlAccountsPane::selectAccount(bool fetch) {
         clearPrivilegeSelection();
     accountHeading_->setText(mySqlAccountLabel(key));
     accountFacts_->setText(
-        "认证  " +
-        (account->plugin.isEmpty() ? QString("未知") : account->plugin) +
-        "      锁定  " + state(account->locked, "已锁定", "已解锁") +
-        "      密码过期标记  " +
-        state(account->passwordExpired, "已标记过期", "未标记过期") +
-        "      密码更新  " +
-        (account->passwordChanged.isEmpty() ? QString("未知")
-                                            : account->passwordChanged));
+        quesail::trText(QStringLiteral("认证  %1      锁定  %2      密码过期标记  %3      密码更新  %4"))
+            .arg(account->plugin.isEmpty() ? quesail::trText(QStringLiteral("未知")) : account->plugin,
+                 quesail::trText(state(account->locked, "已锁定", "已解锁")),
+                 quesail::trText(state(account->passwordExpired, "已标记过期", "未标记过期")),
+                 account->passwordChanged.isEmpty() ? quesail::trText(QStringLiteral("未知"))
+                                                  : account->passwordChanged));
     if (changed || fetch) {
         grants_->clear();
         schedule([this, key](auto &db, const auto &, const auto &cancel) {
@@ -752,7 +750,7 @@ void MySqlAccountsPane::confirmChange(MySqlAccountChange change) {
     auto *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)
-        ->setText("确认" + actionLabel(change.action));
+        ->setText(quesail::trText(QStringLiteral("确认%1")).arg(actionLabel(change.action)));
     buttons->button(QDialogButtonBox::Ok)->setAutoDefault(false);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);

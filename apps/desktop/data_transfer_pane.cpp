@@ -1274,7 +1274,7 @@ private:
                     sub ? sub->conversionStatus
                         : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
                 const QString effName = entry.isDataRow
-                                            ? (obj.name + QStringLiteral(" [数据]"))
+                                            ? quesail::trText(QStringLiteral("%1 [数据]")).arg(obj.name)
                                             : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
                 const QString effTgt = sub ? sub->targetName : obj.targetName;
 
@@ -5861,7 +5861,7 @@ void DataTransferPane::refreshPortraitView() {
                                        .arg(quesail::databaseKindName(currentPortrait_.databaseKind),
                                             currentPortrait_.version)
                                        .trimmed();
-        applyBadgeStyle(portraitEngineBadge_, QStringLiteral("引擎：") + engineText, QStringLiteral("dev"));
+        applyBadgeStyle(portraitEngineBadge_, quesail::trText(QStringLiteral("引擎：%1")).arg(engineText), QStringLiteral("dev"));
         applyBadgeStyle(portraitCharsetBadge_,
                         quesail::trText(QStringLiteral("字符集：%1")).arg(currentPortrait_.charset.isEmpty() ? QStringLiteral("-") : currentPortrait_.charset),
                         QStringLiteral("neutral"));
@@ -6758,13 +6758,13 @@ void DataTransferPane::refreshSqlAndDiffPreview() {
                                      : obj->splitDdl.primaryKeySql.trimmed());
             QStringList s6Parts;
             if (!obj->splitDdl.uniqueIndexSqls.isEmpty())
-                s6Parts << QStringLiteral("-- 唯一索引\n") + obj->splitDdl.uniqueIndexSqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
+                s6Parts << quesail::trText(QStringLiteral("-- 唯一索引\n%1;")).arg(obj->splitDdl.uniqueIndexSqls.join(QStringLiteral(";\n")));
             if (!obj->splitDdl.normalIndexSqls.isEmpty())
-                s6Parts << QStringLiteral("-- 普通索引\n") + obj->splitDdl.normalIndexSqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
+                s6Parts << quesail::trText(QStringLiteral("-- 普通索引\n%1;")).arg(obj->splitDdl.normalIndexSqls.join(QStringLiteral(";\n")));
             if (!obj->splitDdl.constraintSqls.isEmpty())
-                s6Parts << QStringLiteral("-- CHECK / UNIQUE 约束\n") + obj->splitDdl.constraintSqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
+                s6Parts << quesail::trText(QStringLiteral("-- CHECK / UNIQUE 约束\n%1;")).arg(obj->splitDdl.constraintSqls.join(QStringLiteral(";\n")));
             if (!obj->splitDdl.foreignKeySqls.isEmpty())
-                s6Parts << QStringLiteral("-- 外键约束\n") + obj->splitDdl.foreignKeySqls.join(QStringLiteral(";\n")) + QLatin1Char(';');
+                s6Parts << quesail::trText(QStringLiteral("-- 外键约束\n%1;")).arg(obj->splitDdl.foreignKeySqls.join(QStringLiteral(";\n")));
             sections << quesail::trText(QStringLiteral("-- S6 索引 / 约束 / 外键\n%1"))
                             .arg(s6Parts.isEmpty() ? QStringLiteral("-- (无)") : s6Parts.join(QStringLiteral("\n\n")));
             splitDdlEditor_->setPlainText(truncateBounded(sections.join(QStringLiteral("\n\n")), kMaxDdlPreviewChars));
@@ -7105,7 +7105,7 @@ void DataTransferPane::syncAiPanelForActiveObject() {
             aiRisksLabel_->setText(quesail::trText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」"))
                                        .arg(suggestion.changes.size()));
         } else {
-            aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("风险提示：%1")).arg(suggestion.risks.join(QStringLiteral("；"))));
         }
     };
 
@@ -7309,7 +7309,7 @@ void DataTransferPane::finishAiSuggestion(const QString &objectKey,
             aiRisksLabel_->setText(quesail::trText(QStringLiteral("AI 建议已生成（共 %1 条语义改造点），请勾选后点击「应用勾选变更」"))
                                        .arg(suggestion.changes.size()));
         } else {
-            aiRisksLabel_->setText(QStringLiteral("风险提示：") + suggestion.risks.join(QStringLiteral("；")));
+            aiRisksLabel_->setText(quesail::trText(QStringLiteral("风险提示：%1")).arg(suggestion.risks.join(QStringLiteral("；"))));
         }
     }
 

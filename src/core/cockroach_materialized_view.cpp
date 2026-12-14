@@ -1,4 +1,5 @@
 #include "quesail/cockroach_materialized_view.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/view_design.hpp"
@@ -185,7 +186,7 @@ SourceDesignResult replaceCockroachMaterializedView(Database& db,const Connectio
             if (oid(db,backup,cancel)!=original.key) fail("旧视图标识变化。");
             read(db,"DROP MATERIALIZED VIEW "+name(backup)+" RESTRICT",cancel);
         } catch (const std::exception&) {
-            result.warning="视图已替换。原视图保留在 "+name(backup)+"，可通过目录核对后处理。";
+            result.warning=quesail::trText(QStringLiteral("视图已替换。原视图保留在 %1，可通过目录核对后处理。")).arg(name(backup));
         }
         try { result.definition=readCockroachMaterializedView(db,profile,replacement,cancel); }
         catch (const std::exception& error) { result.refreshError=QString::fromUtf8(error.what()); }
@@ -209,7 +210,7 @@ SourceDesignResult replaceCockroachMaterializedView(Database& db,const Connectio
                 fail("有待核对的物化视图。");
         } catch (const std::exception&) {
             result.partial=true;
-            result.warning="请核对原视图及恢复对象 "+name(backup)+"、"+name(staged)+"。";
+            result.warning=quesail::trText(QStringLiteral("请核对原视图及恢复对象 %1、%2。")).arg(name(backup), name(staged));
         }
     }
     return result;

@@ -1,5 +1,6 @@
 #include "quesail/http_tunnel.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "../drivers/collector.hpp"
 #include <QNetworkAccessManager>
@@ -35,7 +36,7 @@ class HttpDatabase final:public Database {
         QObject::connect(&timeout,&QTimer::timeout,&loop,[&]{timedOut=true;reply->abort();});poll.start();timeout.start(effectiveHttpTunnelTimeoutMs(p));if(!reply->isFinished())loop.exec();response+=reply->readAll();
         const auto error=reply->error();const auto errorText=reply->errorString();const int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();delete reply;
         if(cancel->load())fail("操作已停止");if(timedOut)fail("HTTP 隧道请求超时；写操作是否提交需重新查询确认");if(oversized || response.size()>48*1024*1024)fail("HTTP 隧道响应超出缓存上限");
-        QJsonParseError parse;auto document=QJsonDocument::fromJson(response,&parse);if(parse.error!=QJsonParseError::NoError || !document.isObject())fail("隧道未返回有效的 Quesail JSON 响应（HTTP "+QString::number(status)+"）");auto object=document.object();
+        QJsonParseError parse;auto document=QJsonDocument::fromJson(response,&parse);if(parse.error!=QJsonParseError::NoError || !document.isObject())fail(quesail::trText(QStringLiteral("隧道未返回有效的 Quesail JSON 响应（HTTP %1）")).arg(status));auto object=document.object();
         const auto legacy = previousProductName().toLower() + "-1";
         // Only retry the initial version check when the previous bridge
         // explicitly reports an unsupported protocol. Never retry SQL writes.
@@ -45,7 +46,7 @@ class HttpDatabase final:public Database {
             protocol_ = legacy;
             return this->request(std::move(body), cancel);
         }
-        if(!object["error"].toString().isEmpty())fail(object["error"].toString());if(error!=QNetworkReply::NoError)fail("HTTP 隧道失败："+errorText);if(object["protocol"].toString()!=protocol_)fail("服务器脚本与 Quesail 隧道协议不兼容");return object;
+        if(!object["error"].toString().isEmpty())fail(object["error"].toString());if(error!=QNetworkReply::NoError)fail(quesail::trText(QStringLiteral("HTTP 隧道失败：%1")).arg(errorText));if(object["protocol"].toString()!=protocol_)fail("服务器脚本与 Quesail 隧道协议不兼容");return object;
     }
 public:
     explicit HttpDatabase(const ConnectionProfile& p):profile_(p){

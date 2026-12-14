@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_indexed_views.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/view_design.hpp"
 
@@ -40,7 +41,7 @@ QString selectBody(const QString& select) {
     const auto dialect = sql::Dialect::SQLServer;
     std::string sqlError;
     if (!sql::isSingleStatement(source, dialect, sqlError))
-        fail("请输入一条 SELECT 查询。\n" + QString::fromStdString(sqlError));
+        fail(quesail::trText(QStringLiteral("请输入一条 SELECT 查询。\n%1")).arg(QString::fromStdString(sqlError)));
     const auto lexed = sql::lex(source, dialect);
     if (!lexed.diagnostics.empty()) fail(QString::fromStdString(lexed.diagnostics.front().message));
     const auto first = std::find_if(lexed.tokens.cbegin(), lexed.tokens.cend(),
