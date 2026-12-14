@@ -17,6 +17,9 @@ public:
   void reset();
   std::function<void(int, int, const QByteArray &)> sourceActivated;
 
+protected:
+  void changeEvent(QEvent *event) override;
+
 private:
   QTreeView *tree_;
   QStandardItemModel *model_;

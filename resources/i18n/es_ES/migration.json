@@ -498,6 +498,7 @@
     "外键约束名": "Nombre de la restricción de clave foránea",
     "外键约束已存在": "La restricción de clave foránea ya existe",
     "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项": "Reparación colaborativa multiagente completada: %1 oleadas (concurrencia máxima %2), %3 elementos autorreparados",
+    "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项": "Reparación colaborativa multiagente completada: %1 oleada(s) (concurrencia máxima %2), %3 autorreparado(s) (lote de reglas %4 · reproducción de dependencias sin costo %5 · refinamiento adversarial %6 · herramienta ReAct %7 pasos · llamadas al modelo %8), %9 pendiente(s) de revisión manual",
     "多 Agent 并发": "Concurrencia multiagente",
     "多 Schema (%1)": "Multiesquema (%1)",
     "多 Schema (0)": "Multiesquema (0)",

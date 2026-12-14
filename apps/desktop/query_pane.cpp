@@ -2229,6 +2229,21 @@ void QueryPane::editResultFilter(QTableView& grid) {
     updateResultColumnActions();
 }
 
+void QueryPane::renderGeneratedSql() {
+    QString text;
+    for (const auto &statement : analysisOutcome_.analysis.statements) {
+        text += quesail::trText(QString("-- 第 %1 条 · %2 · 同方言规范输出\n")).arg(statement.index + 1).arg(statement.kind);
+        text += statement.generatedSql.isEmpty()
+            ? quesail::trText(QStringLiteral("-- 未生成：%1"))
+                  .arg(QString(statement.generationDetail.isEmpty()
+                                   ? statement.detail : statement.generationDetail).replace('\n', ' '))
+            : statement.generatedSql;
+        text += "\n\n";
+    }
+    generatedSql->setDatabaseKind(analysisDriver_);
+    generatedSql->setSourceSql(text);
+}
+
 void QueryPane::materializeResultPage() {
     const quesail::OperationTimer timing(quesail::TimedOperation::ApplyQueryDetails);
     auto *active = resultTabs->currentWidget();
@@ -2237,18 +2252,7 @@ void QueryPane::materializeResultPage() {
     } else if (active == astView && std::exchange(astPending_, false)) {
         astView->setReport(analysisOutcome_.analysis);
     } else if (active == generatedSqlPage_ && std::exchange(generatedPending_, false)) {
-        QString text;
-        for (const auto &statement : analysisOutcome_.analysis.statements) {
-            text += quesail::trText(QString("-- 第 %1 条 · %2 · 同方言规范输出\n")).arg(statement.index + 1).arg(statement.kind);
-            text += statement.generatedSql.isEmpty()
-                ? quesail::trText(QStringLiteral("-- 未生成：%1"))
-                      .arg(QString(statement.generationDetail.isEmpty()
-                                       ? statement.detail : statement.generationDetail).replace('\n', ' '))
-                : statement.generatedSql;
-            text += "\n\n";
-        }
-        generatedSql->setDatabaseKind(analysisDriver_);
-        generatedSql->setSourceSql(text);
+        renderGeneratedSql();
     } else if (active == chartView && std::exchange(chartPending_, false)) {
         chartView->setResult(model->displayedResult());
     } else if (auto entry = pendingResultGrids_.find(active); entry != pendingResultGrids_.end()) {
@@ -2587,7 +2591,7 @@ void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction acti
             messages->clear();
     }
     if (kind == quesail::WorkspaceTabKind::Query)
-        analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
+        analysis->setPlainText(quesail::trText(analyzeOnly ? QStringLiteral("正在本地解析 · SQL 未执行") : QStringLiteral("正在解析和执行…")));
     else
         summary->setWordWrap(false);
     resetResultDetails();
@@ -2604,8 +2608,8 @@ void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &p
         return;
     }
     executedStatements_.append(progress);
-    const QString statusLabel = progress.cancelled ? QStringLiteral("已取消")
-        : progress.succeeded ? QStringLiteral("成功") : QStringLiteral("失败");
+    const QString statusLabel = quesail::trText(progress.cancelled ? QStringLiteral("已取消")
+        : progress.succeeded ? QStringLiteral("成功") : QStringLiteral("失败"));
     if (progress.totalStatements > 1) {
         summary->setText(quesail::trText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）"))
             .arg(progress.statementIndex).arg(progress.totalStatements).arg(progress.elapsedMs));
@@ -2645,7 +2649,7 @@ void QueryPane::showReturnedDefinition(const quesail::QueryOutcome &outcome) {
         preview->setSourceSql(sql);
         preview->setFormattingEnabled(!result.cellTruncated);
         auto *page = preview->withActions();
-        resultTabs->insertTab(0, page, "对象 SQL");
+        resultTabs->insertTab(0, page, quesail::trText(QStringLiteral("对象 SQL")));
         resultTabs->setCurrentWidget(page);
         const bool onlyDefinition = result.columns.size() == 1 ||
             (result.columns.size() == 2 && result.columns.at(1 - i).compare("table", Qt::CaseInsensitive) == 0);
@@ -2873,6 +2877,12 @@ void QueryPane::changeEvent(QEvent *event) {
             updateTransaction(stop && stop->isEnabled());
         if (refreshCheckStatus_)
             refreshCheckStatus_();
+        if (analysis && !analysisPending_ && analysisOutcome_.analysis.totalStatements > 0)
+            analysis->setPlainText(quesail::queryAnalysisText(analysisOutcome_));
+        if (astView && !astPending_ && analysisOutcome_.analysis.totalStatements > 0)
+            astView->setReport(analysisOutcome_.analysis);
+        if (generatedSql && !generatedPending_ && !analysisOutcome_.analysis.statements.isEmpty())
+            renderGeneratedSql();
     }
 }
 

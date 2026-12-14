@@ -62,6 +62,7 @@
     "OpenAI 兼容 Chat Completions": "OpenAI-Compatible Chat Completions",
     "OpenAI 兼容接口": "OpenAI-Compatible API",
     "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释": "Full Access for PostgreSQL and HighGo supports setting or clearing comments on tables, columns, views, materialized views, indexes, and sequences",
+    "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释（COMMENT ON），创建物化视图（CREATE MATERIALIZED VIEW），以及修改受支持的序列常量选项（ALTER SEQUENCE）。目标对象需要带当前用户模式的限定名。": "PostgreSQL and HighGo 'Full Access' supports setting or clearing comments (COMMENT ON) on tables, columns, views, materialized views, indexes, and sequences, creating materialized views (CREATE MATERIALIZED VIEW), and altering supported sequence constant options (ALTER SEQUENCE). Target objects require a schema-qualified name for the current user schema.",
     "SQL (*.sql);;文本 (*.txt)": "SQL (*.sql);;Text (*.txt)",
     "SQL 写入申请": "SQL Write Request",
     "SQL 审核": "SQL Review",

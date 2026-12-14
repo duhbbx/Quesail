@@ -498,6 +498,7 @@
     "外键约束名": "Nom de la contrainte de clé étrangère",
     "外键约束已存在": "La contrainte de clé étrangère existe déjà",
     "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项": "Réparation collaborative multi-agents terminée : %1 vagues (concurrence maximale %2), %3 éléments auto-corrigés",
+    "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项": "Réparation collaborative multi-agents terminée : %1 vague(s) (pic de concurrence %2), %3 corrigé(s) automatiquement (règles par lot %4 · relecture de dépendances à coût nul %5 · raffinement contradictoire %6 · outils ReAct %7 étapes · appels modèle %8), %9 en attente d'intervention manuelle",
     "多 Agent 并发": "Concurrence multi-agents",
     "多 Schema (%1)": "Multi-schémas (%1)",
     "多 Schema (0)": "Multi-schémas (0)",

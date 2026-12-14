@@ -356,12 +356,11 @@ QString queryAnalysisText(const QueryOutcome &outcome) {
                 .arg(item.kind.isEmpty() ? "SQL" : item.kind, label(item.state),
                      execution);
     if (item.state == SqlAnalysisState::Parsed)
-      text += quesail::trText(QString("%1 个语句 / 子查询节点 · %2 "
-                      "个表达式；未进行数据库元数据与完整类型检查。\n"))
+      text += quesail::trText(QStringLiteral("%1 个语句 / 子查询节点 · %2 个表达式；未进行数据库元数据与完整类型检查。\n"))
                   .arg(item.queries)
                   .arg(item.expressions);
     if (!item.objects.isEmpty())
-      text += quesail::trText(QStringLiteral("对象（最多 32 项）：%1\n")).arg(item.objects.join("、"));
+      text += quesail::trText(QStringLiteral("对象（最多 32 项）：%1\n")).arg(item.objects.join(QStringLiteral(", ")));
     if (!item.detail.isEmpty())
       text += quesail::trText(QString("第 %1 行，字节列 %2：%3\n"))
                   .arg(item.line)

@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/migration_assessment.hpp"
 #include "quesail/migration_memory.hpp"
+#include "quesail/query_analysis.hpp"
 #include "quesail/trigger_design.hpp"
 
 #include <QDir>
@@ -98,6 +99,7 @@ private slots:
     void incomingFkReferencesReverseLookup();
     void compositeTranslationCoversStructuredUiStrings();
     void preloadAndAsyncWarmupCachesAllLanguages();
+    void queryAnalysisTextEnglishAndObjectList();
 };
 
 #ifndef Q_MOC_RUN
@@ -547,6 +549,34 @@ void I18nFkTest::preloadAndAsyncWarmupCachesAllLanguages() {
     QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::EnUs), QStringLiteral("File"));
     QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::JaJp), QStringLiteral("ファイル"));
     QCOMPARE(trText(QStringLiteral("文件"), UiLanguage::FrFr), QStringLiteral("Fichier"));
+}
+
+void I18nFkTest::queryAnalysisTextEnglishAndObjectList() {
+    const auto previous = currentUiLanguage();
+    const auto restore = qScopeGuard([&] { setCurrentUiLanguage(previous); });
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    QueryOutcome outcome;
+    outcome.attemptedStatements = 1;
+    outcome.analysis.totalStatements = 1;
+    outcome.analysis.elapsedMs = 1;
+
+    SqlStatementAnalysis stmt;
+    stmt.index = 0;
+    stmt.kind = QStringLiteral("SELECT");
+    stmt.state = SqlAnalysisState::Parsed;
+    stmt.queries = 1;
+    stmt.expressions = 1;
+    stmt.objects = {QStringLiteral("test.test"), QStringLiteral("sales.orders")};
+    outcome.analysis.statements << stmt;
+
+    const QString text = queryAnalysisText(outcome);
+    QVERIFY(!text.isEmpty());
+    QVERIFY(!containsCjk(text));
+    QVERIFY(!text.contains(QChar(0x3001))); // no Chinese enumeration comma "、"
+    QVERIFY(text.contains(QStringLiteral("1 statement / subquery node(s)")));
+    QVERIFY(text.contains(QStringLiteral("1 expression(s)")));
+    QVERIFY(text.contains(QStringLiteral("test.test, sales.orders")));
 }
 
 #endif

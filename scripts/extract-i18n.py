@@ -335,11 +335,7 @@ def run_check(report_path: str | None) -> int:
             if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
-            raw_literals = (
-                scan_cpp_string_literals_merged(src)
-                if rel.startswith("src/sql/")
-                else scan_cpp_string_literals(src)
-            )
+            raw_literals = scan_cpp_string_literals_merged(src)
             if not raw_literals:
                 continue
             mod = classify_module(rel)
@@ -401,20 +397,10 @@ def main() -> int:
             if is_skipped_relpath(rel):
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
-            raw_literals = (
-                scan_cpp_string_literals_merged(src)
-                if rel.startswith("src/sql/")
-                else scan_cpp_string_literals(src)
-            )
+            raw_literals = scan_cpp_string_literals_merged(src)
             if not raw_literals:
                 continue
 
-            # Merge adjacent string literals in the source view
-            merged: list[tuple[int, str]] = []
-            idx = 0
-            # Re-find positions only for whitespace gap checking using simple scan or line checks:
-            # Instead, scan returns individual raw string inner slices cleanly; multi-part literals are rare
-            # so handle individual literals cleanly with should_include_string.
             mod = classify_module(rel)
             for pos, raw_inner in raw_literals:
                 text = unescape_cpp_string(raw_inner)

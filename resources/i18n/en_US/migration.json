@@ -498,6 +498,7 @@
     "外键约束名": "Foreign Key Constraint Name",
     "外键约束已存在": "Foreign key constraint already exists",
     "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项": "Multi-agent collaborative repair completed: %1 waves (peak concurrency %2), %3 items self-healed",
+    "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项": "Multi-agent collaborative repair completed: %1 wave(s) (peak concurrency %2), %3 auto-fixed (rule batch %4 · zero-cost dependency replay %5 · adversarial refinement %6 · ReAct tool %7 steps · model calls %8), %9 pending manual review",
     "多 Agent 并发": "Multi-Agent Concurrency",
     "多 Schema (%1)": "Multi-Schema (%1)",
     "多 Schema (0)": "Multi-Schema (0)",

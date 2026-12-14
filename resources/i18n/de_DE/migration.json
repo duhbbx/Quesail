@@ -498,6 +498,7 @@
     "外键约束名": "Name der Fremdschlüsseleinschränkung",
     "外键约束已存在": "Fremdschlüsseleinschränkung existiert bereits",
     "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项": "Kollaborative Multi-Agenten-Reparatur abgeschlossen: %1 Wellen (maximale Parallelität %2), %3 Elemente erfolgreich selbstgeheilt",
+    "多 Agent 协作修复完成：共 %1 波次（峰值并发 %2），成功自愈 %3 项（规则批量 %4 · 依赖零成本回放 %5 · 对抗精修 %6 · ReAct 工具 %7 步 · 模型调用 %8 次），待人工 %9 项": "Kollaborative Multi-Agent-Reparatur abgeschlossen: %1 Welle(n) (Spitzenparallelität %2), %3 selbstgeheilt (Regel-Stapel %4 · kostenfreie Abhängigkeitswiedergabe %5 · adversarielle Verfeinerung %6 · ReAct-Werkzeug %7 Schritte · Modellaufrufe %8), %9 manuell ausstehend",
     "多 Agent 并发": "Multi-Agenten-Parallelität",
     "多 Schema (%1)": "Multi-Schema (%1)",
     "多 Schema (0)": "Multi-Schema (0)",

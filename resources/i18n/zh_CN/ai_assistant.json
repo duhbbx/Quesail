@@ -62,6 +62,7 @@
     "OpenAI 兼容 Chat Completions": "OpenAI 兼容 Chat Completions",
     "OpenAI 兼容接口": "OpenAI 兼容接口",
     "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释": "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释",
+    "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释（COMMENT ON），创建物化视图（CREATE MATERIALIZED VIEW），以及修改受支持的序列常量选项（ALTER SEQUENCE）。目标对象需要带当前用户模式的限定名。": "PostgreSQL 与瀚高 HighGo 的「完全访问」支持为表、列、视图、物化视图、索引和序列设置或清除注释（COMMENT ON），创建物化视图（CREATE MATERIALIZED VIEW），以及修改受支持的序列常量选项（ALTER SEQUENCE）。目标对象需要带当前用户模式的限定名。",
     "SQL (*.sql);;文本 (*.txt)": "SQL (*.sql);;文本 (*.txt)",
     "SQL 写入申请": "SQL 写入申请",
     "SQL 审核": "SQL 审核",

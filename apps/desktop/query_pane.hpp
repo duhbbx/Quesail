@@ -134,6 +134,7 @@ class QueryPane : public WorkspacePane {
     void editResultFilter(QTableView&);
     void showResultSortMenu(QTableView&, int column, const QPoint& screenPosition);
     void materializeResultPage();
+    void renderGeneratedSql();
     void resetResultDetails();
     void showResults(const quesail::QueryOutcome &);
     bool previewing_ = false, savingScript_ = false;

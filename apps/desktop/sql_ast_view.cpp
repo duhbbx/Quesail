@@ -4,6 +4,7 @@
 #include <QAccessible>
 #include <QApplication>
 #include <QClipboard>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -117,6 +118,11 @@ void SqlAstView::prepareForClose() {
   tree_->clearSelection();
   tree_->setCurrentIndex({});
   tree_->clearFocus();
+}
+void SqlAstView::changeEvent(QEvent *event) {
+  QWidget::changeEvent(event);
+  if (event && event->type() == QEvent::LanguageChange && model_)
+    model_->setHorizontalHeaderLabels({quesail::trText(QStringLiteral("节点 / 属性")), quesail::trText(QStringLiteral("值"))});
 }
 SqlAstView::~SqlAstView() {
   // Detach while both the selection model and data model are still alive. On
