@@ -15230,8 +15230,12 @@ a
             QCOMPARE(foreignKeys->objects[0].referenceColumns, QStringList({"note"}));
             foreignKeys->remove(0);
             pane->focusObject("indexes",{},1);pane->commitEditor();auto* indexes=pane->objectModels[int(TableObjectKind::Index)];QCOMPARE(indexes->rowCount(),1);indexes->setData(indexes->index(0,1),"note");QVERIFY(pane->sql->toPlainText().contains("CREATE INDEX"));QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QVERIFY(!pane->dirty());QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
             QTRY_VERIFY_WITH_TIMEOUT(pane->add->isEnabled(), 3000);
             pane->focusObject("checks",{},1);pane->commitEditor();auto* checks=pane->objectModels[int(TableObjectKind::Check)];QCOMPARE(checks->rowCount(), 1);QVERIFY(checks->setData(checks->index(0,1),"length(note)<20"));QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(!pane->dirty());
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
             QTRY_VERIFY_WITH_TIMEOUT(pane->add->isEnabled(), 3000);
             pane->focusObject("triggers", {}, 1);
             pane->commitEditor();
@@ -15255,6 +15259,8 @@ a
             };
             QTRY_VERIFY_WITH_TIMEOUT(hasNote(), 3000);
             pane->triggerSql->setPlainText("CREATE TRIGGER trigger_1 AFTER INSERT ON ui_children BEGIN INSERT INTO ui_child_audit VALUES(NEW.note); END");QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!pane->dirty());db->execute("INSERT INTO ui_children VALUES(1,'saved')",{},token);QCOMPARE(db->execute("SELECT note FROM ui_child_audit",{},token).rows[0][0].toString(),QString("saved"));
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
             QTRY_VERIFY_WITH_TIMEOUT(pane->remove->isEnabled(), 3000);
             pane->focusObject("index",pane->objectModels[int(TableObjectKind::Index)]->objects[0].name,2);QVERIFY(pane->dirty());QVERIFY(pane->sql->toPlainText().contains("DROP INDEX"));QTRY_VERIFY(window.close());
         }

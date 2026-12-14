@@ -1158,7 +1158,7 @@ private:
             host->setEnabled(!isDyn);
             remote->setEnabled(!isDyn);
         };
-        QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, toggleDynamic);
+        QObject::connect(mode, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, toggleDynamic);
         toggleDynamic();
         layout->addLayout(form);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);

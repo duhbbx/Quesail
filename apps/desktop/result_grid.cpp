@@ -148,7 +148,9 @@ SelectionSnapshot extractSelection(QTableView* grid, int valueRole) {
     if (qint64(selectedRows.size()) * selectedColumns.size() > maxCopyCells)
         throw std::runtime_error("不连续选择展开后超过 10000 个单元格，请缩小选择范围或使用导出。");
 
-    snapshot.columns = selectedColumns.values();
+    snapshot.columns.reserve(selectedColumns.size());
+    for (int col : std::as_const(selectedColumns))
+        snapshot.columns.append(col);
     std::sort(snapshot.columns.begin(), snapshot.columns.end(), [grid](int a, int b) {
         return grid->horizontalHeader()->visualIndex(a) < grid->horizontalHeader()->visualIndex(b);
     });

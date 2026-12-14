@@ -264,7 +264,7 @@ private:
             targetHost->setEnabled(!isDyn);
             targetPort->setEnabled(!isDyn);
         };
-        QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, syncDynamic);
+        QObject::connect(mode, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, syncDynamic);
         syncDynamic();
 
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
