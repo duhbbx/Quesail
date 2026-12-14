@@ -1758,8 +1758,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
             target.key = target.detail;
         showMenu(id, target, position);
     };
-    addWorkspaceTab(pane, "在数据库或 Schema 中查找",
-                    quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false));
+    addTranslatedWorkspaceTab(pane, QStringLiteral("在数据库或 Schema 中查找"),
+                              quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
     connect(&service_, &quesail::QueryService::connectionStatesChanged, pane, &DatabaseSearchPane::retryNamespaceChoices);
     if (autoConnectOnStartup_ || restoredState.isEmpty())

@@ -245,9 +245,9 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole || !result_)
             return {};
         if (section == 0)
-            return QStringLiteral("状态");
+            return quesail::trText(QStringLiteral("状态"));
         if (section == 1)
-            return QStringLiteral("键");
+            return quesail::trText(QStringLiteral("键"));
         const int colIdx = section - 2;
         if (colIdx >= 0 && colIdx < result_->columns.size())
             return result_->columns[colIdx];

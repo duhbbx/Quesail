@@ -55,9 +55,9 @@ QString formatTimestamp(qint64 utcMs) {
 
 QString statusLabel(quesail::QueryHistoryStatus status) {
     switch (status) {
-    case quesail::QueryHistoryStatus::Succeeded: return QStringLiteral("成功");
-    case quesail::QueryHistoryStatus::Failed: return QStringLiteral("失败");
-    case quesail::QueryHistoryStatus::Cancelled: return QStringLiteral("已取消");
+    case quesail::QueryHistoryStatus::Succeeded: return quesail::trText(QStringLiteral("成功"));
+    case quesail::QueryHistoryStatus::Failed: return quesail::trText(QStringLiteral("失败"));
+    case quesail::QueryHistoryStatus::Cancelled: return quesail::trText(QStringLiteral("已取消"));
     }
     return {};
 }
@@ -246,13 +246,13 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case ColTime: return QStringLiteral("时间");
-        case ColConnection: return QStringLiteral("连接");
-        case ColDatabase: return QStringLiteral("数据库");
-        case ColSql: return QStringLiteral("SQL 摘要");
-        case ColDuration: return QStringLiteral("耗时");
-        case ColRows: return QStringLiteral("行数");
-        case ColStatus: return QStringLiteral("状态");
+        case ColTime: return quesail::trText(QStringLiteral("时间"));
+        case ColConnection: return quesail::trText(QStringLiteral("连接"));
+        case ColDatabase: return quesail::trText(QStringLiteral("数据库"));
+        case ColSql: return quesail::trText(QStringLiteral("SQL 摘要"));
+        case ColDuration: return quesail::trText(QStringLiteral("耗时"));
+        case ColRows: return quesail::trText(QStringLiteral("行数"));
+        case ColStatus: return quesail::trText(QStringLiteral("状态"));
         default: return {};
         }
     }
@@ -546,7 +546,7 @@ void QueryHistoryPane::rebuildConnectionFilter() {
     const QString currentId = connectionSelect_->currentData().toString();
     const QSignalBlocker blocker(connectionSelect_);
     connectionSelect_->clear();
-    connectionSelect_->addItem(QStringLiteral("全部连接"), QString());
+    connectionSelect_->addItem(quesail::trText(QStringLiteral("全部连接")), QString());
     if (profiles_) {
         for (const auto &profile : *profiles_) {
             const QString label = profile.name.isEmpty() ? profile.id : profile.name;
@@ -822,4 +822,18 @@ void QueryHistoryPane::showTableContextMenu(const QPoint &pos) {
     connect(deleteAct, &QAction::triggered, this, &QueryHistoryPane::deleteSelectedEntry);
 
     menu.execAt(tableView_->viewport()->mapToGlobal(pos), tableView_);
+}
+
+void QueryHistoryPane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        rebuildConnectionFilter();
+        if (tableView_) {
+            if (tableView_->horizontalHeader() && tableView_->horizontalHeader()->viewport())
+                tableView_->horizontalHeader()->viewport()->update();
+            if (tableView_->viewport())
+                tableView_->viewport()->update();
+        }
+        updateInspector();
+    }
 }

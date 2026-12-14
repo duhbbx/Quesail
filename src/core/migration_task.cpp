@@ -1045,25 +1045,25 @@ QString migrationTaskStatusKey(MigrationTaskStatus status) {
 QString migrationTaskStatusLabel(MigrationTaskStatus status) {
     switch (status) {
     case MigrationTaskStatus::Pending:
-        return QStringLiteral("待启动");
+        return quesail::trText(QStringLiteral("待启动"));
     case MigrationTaskStatus::Profiling:
-        return QStringLiteral("画像中");
+        return quesail::trText(QStringLiteral("画像中"));
     case MigrationTaskStatus::PreChecking:
-        return QStringLiteral("校验中");
+        return quesail::trText(QStringLiteral("校验中"));
     case MigrationTaskStatus::Running:
-        return QStringLiteral("迁移中");
+        return quesail::trText(QStringLiteral("迁移中"));
     case MigrationTaskStatus::Paused:
-        return QStringLiteral("已暂停");
+        return quesail::trText(QStringLiteral("已暂停"));
     case MigrationTaskStatus::Completed:
-        return QStringLiteral("迁移完成");
+        return quesail::trText(QStringLiteral("迁移完成"));
     case MigrationTaskStatus::CompletedWithErrors:
-        return QStringLiteral("部分失败");
+        return quesail::trText(QStringLiteral("部分失败"));
     case MigrationTaskStatus::Confirmed:
-        return QStringLiteral("结果确认");
+        return quesail::trText(QStringLiteral("结果确认"));
     case MigrationTaskStatus::Archived:
-        return QStringLiteral("已归档");
+        return quesail::trText(QStringLiteral("已归档"));
     }
-    return QStringLiteral("待启动");
+    return quesail::trText(QStringLiteral("待启动"));
 }
 
 MigrationTaskStatus migrationTaskStatusFromKey(const QString &key) {

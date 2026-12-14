@@ -79,15 +79,15 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("启用");
+            return quesail::trText(QStringLiteral("启用"));
         case 1:
-            return QStringLiteral("步骤名称");
+            return quesail::trText(QStringLiteral("步骤名称"));
         case 2:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 3:
-            return QStringLiteral("连接");
+            return quesail::trText(QStringLiteral("连接"));
         case 4:
-            return QStringLiteral("策略");
+            return quesail::trText(QStringLiteral("策略"));
         default:
             return {};
         }

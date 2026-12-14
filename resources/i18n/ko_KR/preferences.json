@@ -87,6 +87,7 @@
     "Tab / 编辑缩进宽度": "탭 / 편집 들여쓰기 너비",
     "Tab 宽度": "탭 너비",
     "UPDATE 赋值": "UPDATE 할당",
+    "Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n": "Visual Studio 디버그 -> 성능 프로파일러(CPU 사용량 / 메모리 사용량 스냅샷 비교)\n\n",
     "name='示例',score=95 where id=1;": "name='예제',score=95 where id=1;",
     "select t.id,t.name,case when t.score>=60 then '通过' else '待提高' ": "select t.id,t.name,case when t.score>=60 then '합격' else '보완 필요' ",
     "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围": "stdio HTTP Codex Claude Cursor VS Code 도구 기능 호출 기록 쿼리 시간 초과 문 제한 연결 권한 부여 데이터베이스 범위",

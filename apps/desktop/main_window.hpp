@@ -76,6 +76,7 @@ class QEvent;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend class UiTest;
+    friend class ThemeSystemTest;
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
@@ -381,6 +382,7 @@ class MainWindow final : public QMainWindow {
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void pasteTable(QTreeWidgetItem *);
     int addWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});
+    int addTranslatedWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});
     QVector<QPointer<WorkspacePane>> pendingCloseTabs_;
     QString pendingCloseEdit_, pendingEditAfterClose_;
     bool workspaceCloseFlow_ = false;

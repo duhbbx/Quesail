@@ -519,16 +519,16 @@ public:
                                      .arg(quesail::formatMigrationBytes(t.sizeBytes));
                 QStringList attrs;
                 if (!t.hasPrimaryKey)
-                    attrs << QStringLiteral("无主键");
+                    attrs << quesail::trText(QStringLiteral("无主键"));
                 if (t.hasLob)
                     attrs << quesail::trText(QStringLiteral("大字段(%1)")).arg(t.lobColumns.join(QStringLiteral(", ")));
                 if (t.isPartitioned)
-                    attrs << QStringLiteral("分区表");
+                    attrs << quesail::trText(QStringLiteral("分区表"));
                 if (t.hasTrigger)
-                    attrs << QStringLiteral("含触发器");
+                    attrs << quesail::trText(QStringLiteral("含触发器"));
                 if (!extraNote.isEmpty() && attrs.isEmpty())
                     attrs << extraNote;
-                rows_.push_back({cat, t.schema, t.name, QStringLiteral("表"), QStringLiteral("table"),
+                rows_.push_back({cat, t.schema, t.name, quesail::trText(QStringLiteral("表")), QStringLiteral("table"),
                                  metric, attrs.join(QStringLiteral(" · ")), severity});
             }
         };
@@ -542,13 +542,28 @@ public:
                                         : (r.recommendedHandling == QStringLiteral("AI 辅助")
                                                ? QStringLiteral("accent")
                                                : QStringLiteral("warning"));
-                rows_.push_back({QStringLiteral("兼容性风险"),
+                QString detailText = quesail::trText(r.detail);
+                if (quesail::currentUiLanguage() != quesail::UiLanguage::ZhCn) {
+                    static const QVector<QString> kLeadingKindKeys = {
+                        QStringLiteral("物化视图"), QStringLiteral("存储过程"), QStringLiteral("自定义类型"),
+                        QStringLiteral("触发器"), QStringLiteral("程序包"), QStringLiteral("视图"),
+                        QStringLiteral("函数"), QStringLiteral("序列"), QStringLiteral("表"),
+                    };
+                    for (const QString &prefixKey : kLeadingKindKeys) {
+                        const QString prefixWithSpace = prefixKey + QLatin1Char(' ');
+                        if (detailText.startsWith(prefixWithSpace)) {
+                            detailText = quesail::trText(prefixKey) + QLatin1Char(' ') + detailText.mid(prefixWithSpace.size());
+                            break;
+                        }
+                    }
+                }
+                rows_.push_back({quesail::trText(QStringLiteral("兼容性风险")),
                                  r.schema,
                                  r.objectName,
                                  quesail::migrationObjectKindLabel(r.kind),
                                  objectIconKeyForKind(r.kind),
-                                 r.riskCategory + QStringLiteral(" · ") + r.recommendedHandling,
-                                 r.detail,
+                                 quesail::trText(r.riskCategory) + QStringLiteral(" · ") + quesail::trText(r.recommendedHandling),
+                                 detailText,
                                  sev});
             }
         };
@@ -557,34 +572,34 @@ public:
             for (const auto &cycle : portrait.circularFkTables) {
                 if (rows_.size() >= kMaxPortraitRows)
                     break;
-                rows_.push_back({QStringLiteral("外键循环引用"),
+                rows_.push_back({quesail::trText(QStringLiteral("外键循环引用")),
                                  QString{},
                                  cycle.tables.join(QStringLiteral(" -> ")),
-                                 QStringLiteral("外键环"),
+                                 quesail::trText(QStringLiteral("外键环")),
                                  QStringLiteral("foreignKey"),
                                  quesail::trText(QStringLiteral("%1 张表形成环路")).arg(cycle.tables.size()),
                                  cycle.detail.isEmpty()
-                                     ? QStringLiteral("建议启用拆分表结构并延后补全外键")
-                                     : cycle.detail,
+                                     ? quesail::trText(QStringLiteral("建议启用拆分表结构并延后补全外键"))
+                                     : quesail::trText(cycle.detail),
                                  QStringLiteral("danger")});
             }
         };
 
         if (filterKey == QLatin1String("large")) {
-            appendTableGroup(portrait.topLargestTables, QStringLiteral("大表"), QStringLiteral("normal"),
-                             QStringLiteral("建议分片并行传输"));
+            appendTableGroup(portrait.topLargestTables, quesail::trText(QStringLiteral("大表")), QStringLiteral("normal"),
+                             quesail::trText(QStringLiteral("建议分片并行传输")));
         } else if (filterKey == QLatin1String("lob")) {
-            appendTableGroup(portrait.lobTables, QStringLiteral("大字段表"), QStringLiteral("warning"),
-                             QStringLiteral("注意批大小与内存占用"));
+            appendTableGroup(portrait.lobTables, quesail::trText(QStringLiteral("大字段表")), QStringLiteral("warning"),
+                             quesail::trText(QStringLiteral("注意批大小与内存占用")));
         } else if (filterKey == QLatin1String("partition")) {
-            appendTableGroup(portrait.partitionedTables, QStringLiteral("分区表"), QStringLiteral("warning"),
-                             QStringLiteral("核对目标库分区语法"));
+            appendTableGroup(portrait.partitionedTables, quesail::trText(QStringLiteral("分区表")), QStringLiteral("warning"),
+                             quesail::trText(QStringLiteral("核对目标库分区语法")));
         } else if (filterKey == QLatin1String("nopk")) {
-            appendTableGroup(portrait.noPrimaryKeyTables, QStringLiteral("无主键表"), QStringLiteral("warning"),
-                             QStringLiteral("无法使用按主键断点续传与 Upsert"));
+            appendTableGroup(portrait.noPrimaryKeyTables, quesail::trText(QStringLiteral("无主键表")), QStringLiteral("warning"),
+                             quesail::trText(QStringLiteral("无法使用按主键断点续传与 Upsert")));
         } else if (filterKey == QLatin1String("trigger")) {
-            appendTableGroup(portrait.triggeredTables, QStringLiteral("关联触发器"), QStringLiteral("warning"),
-                             QStringLiteral("迁移数据期间建议后置创建触发器"));
+            appendTableGroup(portrait.triggeredTables, quesail::trText(QStringLiteral("关联触发器")), QStringLiteral("warning"),
+                             quesail::trText(QStringLiteral("迁移数据期间建议后置创建触发器")));
         } else if (filterKey == QLatin1String("circular_fk")) {
             appendCircularFks();
         } else if (filterKey == QLatin1String("risk")) {
@@ -592,11 +607,11 @@ public:
         } else {
             appendRisks();
             appendCircularFks();
-            appendTableGroup(portrait.topLargestTables, QStringLiteral("Top 大表"), QStringLiteral("normal"), {});
-            appendTableGroup(portrait.noPrimaryKeyTables, QStringLiteral("无主键表"), QStringLiteral("warning"), {});
-            appendTableGroup(portrait.lobTables, QStringLiteral("含 LOB 字段表"), QStringLiteral("warning"), {});
-            appendTableGroup(portrait.partitionedTables, QStringLiteral("分区表"), QStringLiteral("normal"), {});
-            appendTableGroup(portrait.triggeredTables, QStringLiteral("含触发器表"), QStringLiteral("normal"), {});
+            appendTableGroup(portrait.topLargestTables, quesail::trText(QStringLiteral("Top 大表")), QStringLiteral("normal"), {});
+            appendTableGroup(portrait.noPrimaryKeyTables, quesail::trText(QStringLiteral("无主键表")), QStringLiteral("warning"), {});
+            appendTableGroup(portrait.lobTables, quesail::trText(QStringLiteral("含 LOB 字段表")), QStringLiteral("warning"), {});
+            appendTableGroup(portrait.partitionedTables, quesail::trText(QStringLiteral("分区表")), QStringLiteral("normal"), {});
+            appendTableGroup(portrait.triggeredTables, quesail::trText(QStringLiteral("含触发器表")), QStringLiteral("normal"), {});
         }
         endResetModel();
     }
@@ -614,17 +629,17 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("类别");
+            return quesail::trText(QStringLiteral("类别"));
         case 1:
             return QStringLiteral("Schema");
         case 2:
-            return QStringLiteral("对象名");
+            return quesail::trText(QStringLiteral("对象名"));
         case 3:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 4:
-            return QStringLiteral("指标 / 风险");
+            return quesail::trText(QStringLiteral("指标 / 风险"));
         case 5:
-            return QStringLiteral("详情 / 建议");
+            return quesail::trText(QStringLiteral("详情 / 建议"));
         default:
             return {};
         }
@@ -718,15 +733,15 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("检查项");
+            return quesail::trText(QStringLiteral("检查项"));
         case 1:
-            return QStringLiteral("维度");
+            return quesail::trText(QStringLiteral("维度"));
         case 2:
-            return QStringLiteral("结果");
+            return quesail::trText(QStringLiteral("结果"));
         case 3:
-            return QStringLiteral("摘要");
+            return quesail::trText(QStringLiteral("摘要"));
         case 4:
-            return QStringLiteral("可强制忽略");
+            return quesail::trText(QStringLiteral("可强制忽略"));
         default:
             return {};
         }
@@ -1353,17 +1368,17 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("源字段名");
+            return quesail::trText(QStringLiteral("源字段名"));
         case 1:
-            return QStringLiteral("目标字段名");
+            return quesail::trText(QStringLiteral("目标字段名"));
         case 2:
-            return QStringLiteral("源类型");
+            return quesail::trText(QStringLiteral("源类型"));
         case 3:
-            return QStringLiteral("目标类型");
+            return quesail::trText(QStringLiteral("目标类型"));
         case 4:
-            return QStringLiteral("可空");
+            return quesail::trText(QStringLiteral("可空"));
         case 5:
-            return QStringLiteral("主键");
+            return quesail::trText(QStringLiteral("主键"));
         default:
             return {};
         }
@@ -1535,13 +1550,13 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("采纳");
+            return quesail::trText(QStringLiteral("采纳"));
         case 1:
-            return QStringLiteral("原方言片段");
+            return quesail::trText(QStringLiteral("原方言片段"));
         case 2:
-            return QStringLiteral("目标方言片段");
+            return quesail::trText(QStringLiteral("目标方言片段"));
         case 3:
-            return QStringLiteral("转换原因");
+            return quesail::trText(QStringLiteral("转换原因"));
         default:
             return {};
         }
@@ -1684,19 +1699,19 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("选择");
+            return quesail::trText(QStringLiteral("选择"));
         case 1:
-            return QStringLiteral("对象");
+            return quesail::trText(QStringLiteral("对象"));
         case 2:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 3:
-            return QStringLiteral("阶段");
+            return quesail::trText(QStringLiteral("阶段"));
         case 4:
-            return QStringLiteral("错误分类");
+            return quesail::trText(QStringLiteral("错误分类"));
         case 5:
-            return QStringLiteral("重试");
+            return quesail::trText(QStringLiteral("重试"));
         case 6:
-            return QStringLiteral("状态 / 错误摘要");
+            return quesail::trText(QStringLiteral("状态 / 错误摘要"));
         default:
             return {};
         }
@@ -1878,15 +1893,15 @@ public:
         case Mode::ObjectCounts:
             switch (section) {
             case 0:
-                return QStringLiteral("对象类型");
+                return quesail::trText(QStringLiteral("对象类型"));
             case 1:
-                return QStringLiteral("源库数量");
+                return quesail::trText(QStringLiteral("源库数量"));
             case 2:
-                return QStringLiteral("目标库数量");
+                return quesail::trText(QStringLiteral("目标库数量"));
             case 3:
-                return QStringLiteral("差值");
+                return quesail::trText(QStringLiteral("差值"));
             case 4:
-                return QStringLiteral("校验结果");
+                return quesail::trText(QStringLiteral("校验结果"));
             default:
                 return {};
             }
@@ -1895,13 +1910,13 @@ public:
             case 0:
                 return QStringLiteral("Schema");
             case 1:
-                return QStringLiteral("表名");
+                return quesail::trText(QStringLiteral("表名"));
             case 2:
-                return QStringLiteral("源表行数");
+                return quesail::trText(QStringLiteral("源表行数"));
             case 3:
-                return QStringLiteral("目标表行数");
+                return quesail::trText(QStringLiteral("目标表行数"));
             case 4:
-                return QStringLiteral("一致性");
+                return quesail::trText(QStringLiteral("一致性"));
             default:
                 return {};
             }
@@ -1910,13 +1925,13 @@ public:
             case 0:
                 return QStringLiteral("Schema");
             case 1:
-                return QStringLiteral("对象名");
+                return quesail::trText(QStringLiteral("对象名"));
             case 2:
-                return QStringLiteral("类型");
+                return quesail::trText(QStringLiteral("类型"));
             case 3:
-                return QStringLiteral("编译状态");
+                return quesail::trText(QStringLiteral("编译状态"));
             case 4:
-                return QStringLiteral("状态详情");
+                return quesail::trText(QStringLiteral("状态详情"));
             default:
                 return {};
             }
@@ -1925,13 +1940,13 @@ public:
             case 0:
                 return QStringLiteral("Schema");
             case 1:
-                return QStringLiteral("表名");
+                return quesail::trText(QStringLiteral("表名"));
             case 2:
-                return QStringLiteral("抽样行数");
+                return quesail::trText(QStringLiteral("抽样行数"));
             case 3:
-                return QStringLiteral("不一致行数");
+                return quesail::trText(QStringLiteral("不一致行数"));
             case 4:
-                return QStringLiteral("差异示例");
+                return quesail::trText(QStringLiteral("差异示例"));
             default:
                 return {};
             }
@@ -1940,13 +1955,13 @@ public:
             case 0:
                 return QStringLiteral("Schema");
             case 1:
-                return QStringLiteral("表名");
+                return quesail::trText(QStringLiteral("表名"));
             case 2:
-                return QStringLiteral("外键约束名");
+                return quesail::trText(QStringLiteral("外键约束名"));
             case 3:
-                return QStringLiteral("引用表");
+                return quesail::trText(QStringLiteral("引用表"));
             case 4:
-                return QStringLiteral("目标端状态");
+                return quesail::trText(QStringLiteral("目标端状态"));
             default:
                 return {};
             }
@@ -2444,12 +2459,12 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("任务名称");
-        case 1: return QStringLiteral("源库 → 目标库");
-        case 2: return QStringLiteral("任务状态");
-        case 3: return QStringLiteral("总体进度");
-        case 4: return QStringLiteral("对象 / 行数");
-        case 5: return QStringLiteral("更新时间");
+        case 0: return quesail::trText(QStringLiteral("任务名称"));
+        case 1: return quesail::trText(QStringLiteral("源库 → 目标库"));
+        case 2: return quesail::trText(QStringLiteral("任务状态"));
+        case 3: return quesail::trText(QStringLiteral("总体进度"));
+        case 4: return quesail::trText(QStringLiteral("对象 / 行数"));
+        case 5: return quesail::trText(QStringLiteral("更新时间"));
         default: return {};
         }
     }
@@ -5852,10 +5867,10 @@ void DataTransferPane::forceOverrideSelectedPreCheck() {
 
 void DataTransferPane::refreshPortraitView() {
     if (currentPortrait_.databaseKind == quesail::DatabaseKind::Unknown) {
-        applyBadgeStyle(portraitEngineBadge_, QStringLiteral("引擎：未采集"), QStringLiteral("neutral"));
-        applyBadgeStyle(portraitCharsetBadge_, QStringLiteral("字符集：-"), QStringLiteral("neutral"));
-        applyBadgeStyle(portraitInstanceBadge_, QStringLiteral("实例：-"), QStringLiteral("neutral"));
-        applyBadgeStyle(portraitSizeBadge_, QStringLiteral("规模：-"), QStringLiteral("neutral"));
+        applyBadgeStyle(portraitEngineBadge_, quesail::trText(QStringLiteral("引擎：未采集")), QStringLiteral("neutral"));
+        applyBadgeStyle(portraitCharsetBadge_, quesail::trText(QStringLiteral("字符集：-")), QStringLiteral("neutral"));
+        applyBadgeStyle(portraitInstanceBadge_, quesail::trText(QStringLiteral("实例：-")), QStringLiteral("neutral"));
+        applyBadgeStyle(portraitSizeBadge_, quesail::trText(QStringLiteral("规模：-")), QStringLiteral("neutral"));
     } else {
         const QString engineText = QStringLiteral("%1 %2")
                                        .arg(quesail::databaseKindName(currentPortrait_.databaseKind),
@@ -5880,19 +5895,19 @@ void DataTransferPane::refreshPortraitView() {
 
     QStringList lines;
     if (!currentStrategy_.targetInitRecommendations.isEmpty()) {
-        lines << QStringLiteral("【目标端初始化建议】");
+        lines << quesail::trText(QStringLiteral("【目标端初始化建议】"));
         for (const QString &rec : currentStrategy_.targetInitRecommendations)
-            lines << QStringLiteral("  • ") + rec;
+            lines << QStringLiteral("  • ") + quesail::trText(rec);
         lines << QString{};
     }
     if (!currentStrategy_.recommendedOrder.isEmpty()) {
-        lines << QStringLiteral("【推荐依赖迁移顺序】");
+        lines << quesail::trText(QStringLiteral("【推荐依赖迁移顺序】"));
         for (int i = 0; i < currentStrategy_.recommendedOrder.size(); ++i)
-            lines << QStringLiteral("  %1. %2").arg(i + 1).arg(currentStrategy_.recommendedOrder[i]);
+            lines << QStringLiteral("  %1. %2").arg(i + 1).arg(quesail::trText(currentStrategy_.recommendedOrder[i]));
         lines << QString{};
     }
     if (currentStrategy_.totalObjects > 0) {
-        lines << QStringLiteral("【规模与耗时评估】");
+        lines << quesail::trText(QStringLiteral("【规模与耗时评估】"));
         lines << quesail::trText(QStringLiteral("  • 总对象数：%1 | 估算总数据量：%2 | 预计耗时：%3 ~ %4 秒"))
                      .arg(currentStrategy_.totalObjects)
                      .arg(quesail::formatMigrationBytes(currentStrategy_.totalEstimatedBytes))
@@ -5904,7 +5919,8 @@ void DataTransferPane::refreshPortraitView() {
         lines << quesail::trText(QStringLiteral("【兼容性风险摘要 (%1 项)】")).arg(currentStrategy_.incompatibleObjects.size());
         for (const auto &r : currentStrategy_.incompatibleObjects) {
             lines << QStringLiteral("  • [%1] %2.%3 (%4): %5")
-                         .arg(r.recommendedHandling, r.schema, r.objectName, r.riskCategory, r.detail);
+                         .arg(quesail::trText(r.recommendedHandling), r.schema, r.objectName,
+                              quesail::trText(r.riskCategory), quesail::trText(r.detail));
         }
     }
     strategyText_->setPlainText(lines.join(QStringLiteral("\n")));
@@ -11728,4 +11744,20 @@ quesail::MigrationTaskPlan DataTransferPane::buildTaskSnapshotFromUi() const {
     plan.identifierCasePolicy = currentIdentifierCasePolicyFromUi();
     plan.caseSensitiveMatching = currentCaseSensitiveMatchingFromUi();
     return plan;
+}
+
+void DataTransferPane::changeEvent(QEvent *event) {
+    WorkspacePane::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        if (portraitTableModel_ && portraitFilterSelect_)
+            refreshPortraitView();
+        for (auto *view : findChildren<QAbstractItemView *>()) {
+            if (!view)
+                continue;
+            if (auto *tv = qobject_cast<QTableView *>(view); tv && tv->horizontalHeader() && tv->horizontalHeader()->viewport())
+                tv->horizontalHeader()->viewport()->update();
+            if (view->viewport())
+                view->viewport()->update();
+        }
+    }
 }

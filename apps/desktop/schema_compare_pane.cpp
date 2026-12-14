@@ -170,13 +170,13 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("同步");
+            return quesail::trText(QStringLiteral("同步"));
         case 1:
-            return QStringLiteral("对象名称");
+            return quesail::trText(QStringLiteral("对象名称"));
         case 2:
-            return QStringLiteral("差异状态");
+            return quesail::trText(QStringLiteral("差异状态"));
         case 3:
-            return QStringLiteral("摘要");
+            return quesail::trText(QStringLiteral("摘要"));
         default:
             return {};
         }
@@ -325,11 +325,11 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("属性");
+            return quesail::trText(QStringLiteral("属性"));
         case 1:
-            return QStringLiteral("源端值");
+            return quesail::trText(QStringLiteral("源端值"));
         case 2:
-            return QStringLiteral("目标值");
+            return quesail::trText(QStringLiteral("目标值"));
         default:
             return {};
         }

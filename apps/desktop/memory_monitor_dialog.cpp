@@ -345,7 +345,8 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
 
     startProfileButton_ = new quesail::ui::Button("开始采样", "startFlameProfileButton");
     resetZoomButton_ = new quesail::ui::Button("重置缩放", "resetFlameZoomButton");
-    flameSearch_ = new quesail::ui::TextInput("过滤函数或模块名称", flamePage);
+    flameSearch_ = new quesail::ui::TextInput(flamePage);
+    flameSearch_->setPlaceholderText(QStringLiteral("过滤函数或模块名称"));
     flameSearch_->setObjectName("flameSearchInput");
     exportHtmlButton_ = new quesail::ui::Button("导出火焰图 HTML", "exportFlameHtmlButton");
     exportFoldedButton_ = new quesail::ui::Button("导出折叠栈", "exportFoldedStacksButton");
@@ -505,18 +506,20 @@ void MemoryMonitorDialog::startBackgroundJdbcInspection(bool triggerGc) {
 void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &process,
                                         const WorkspaceMemorySnapshot &workspace,
                                         const QVector<quesail::JdbcBridgeMemorySnapshot> &bridges) {
-    const QString instanceMode = workspace.primaryInstance ? QStringLiteral("主实例") : QStringLiteral("独立副实例");
-    processSummary_->setText(quesail::trText(QStringLiteral(
-        "PID: %1 · %2（共 %3 个运行实例）\n"
-        "物理内存占用 (Footprint): %4\n"
-        "常驻内存 (RSS): %5 · 虚拟内存: %6\n"
-        "C++ 堆使用 / 已分配: %7 / %8\n"
-        "工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务"))
+    lastProcess_ = process;
+    hasOverview_ = true;
+    const QString instanceMode = quesail::trText(workspace.primaryInstance ? QStringLiteral("主实例") : QStringLiteral("独立副实例"));
+    const QString processTpl = quesail::trText(QStringLiteral("PID: %1 · %2（共 %3 个运行实例）\n"))
+        + quesail::trText(QStringLiteral("物理内存占用 (Footprint): %4\n"))
+        + quesail::trText(QStringLiteral("常驻内存 (RSS): %5 · 虚拟内存: %6\n"))
+        + quesail::trText(QStringLiteral("C++ 堆使用 / 已分配: %7 / %8\n"))
+        + quesail::trText(QStringLiteral("工作区: %9 个标签 · %10 个打开连接 · %11 个后台会话 · %12 个任务"));
+    processSummary_->setText(processTpl
         .arg(process.pid)
         .arg(instanceMode)
         .arg(workspace.runningInstanceCount)
-        .arg(process.valid ? formatBytes(process.physicalBytes) : QStringLiteral("不可用"))
-        .arg(process.valid ? formatBytes(process.residentBytes) : QStringLiteral("不可用"))
+        .arg(process.valid ? formatBytes(process.physicalBytes) : quesail::trText(QStringLiteral("不可用")))
+        .arg(process.valid ? formatBytes(process.residentBytes) : quesail::trText(QStringLiteral("不可用")))
         .arg(process.valid && process.virtualBytes > 0 ? formatBytes(process.virtualBytes) : QStringLiteral("-"))
         .arg(process.heapUsedBytes > 0 ? formatBytes(process.heapUsedBytes) : QStringLiteral("-"))
         .arg(process.heapAllocatedBytes > 0 ? formatBytes(process.heapAllocatedBytes) : QStringLiteral("-"))
@@ -526,19 +529,20 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         .arg(workspace.activeTasks));
 
     if (bridges.isEmpty()) {
-        jreSummary_->setText(quesail::trText(QStringLiteral(
-            "状态: 未启动（未打开 JDBC 连接时按需启动，空闲 60 秒后自动退出）\n"
-            "共享模式: %1"))
-            .arg(quesail::jdbcSharedDirectory().isEmpty() ? QStringLiteral("未启用") : QStringLiteral("已启用（同工作区多实例共享一个 JVM）")));
+        const QString jreEmptyTpl = quesail::trText(QStringLiteral("状态: 未启动（未打开 JDBC 连接时按需启动，空闲 60 秒后自动退出）\n"))
+            + quesail::trText(QStringLiteral("共享模式: %1"));
+        jreSummary_->setText(jreEmptyTpl
+            .arg(quesail::trText(quesail::jdbcSharedDirectory().isEmpty() ? QStringLiteral("未启用")
+                                                                        : QStringLiteral("已启用（同工作区多实例共享一个 JVM）"))));
     } else {
         QStringList blocks;
+        const QString bridgeTpl = quesail::trText(QStringLiteral("PID: %1 · %2 · Java %3 · 运行 %4\n"))
+            + quesail::trText(QStringLiteral("OS 物理 / RSS: %5 / %6 · 线程数: %7\n"))
+            + quesail::trText(QStringLiteral("JVM Heap 已用 / 已提交 / 上限: %8 / %9 / %10\n"))
+            + quesail::trText(QStringLiteral("JVM Non-Heap 已用 / 已提交: %11 / %12\n"))
+            + quesail::trText(QStringLiteral("共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15"));
         for (const auto &b : bridges) {
-            blocks << quesail::trText(QStringLiteral(
-                "PID: %1 · %2 · Java %3 · 运行 %4\n"
-                "OS 物理 / RSS: %5 / %6 · 线程数: %7\n"
-                "JVM Heap 已用 / 已提交 / 上限: %8 / %9 / %10\n"
-                "JVM Non-Heap 已用 / 已提交: %11 / %12\n"
-                "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15"))
+            blocks << bridgeTpl
                 .arg(b.pid)
                 .arg(b.label)
                 .arg(b.javaVersion.isEmpty() ? QStringLiteral("-") : b.javaVersion)
@@ -553,7 +557,7 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
                 .arg(formatBytes(b.nonHeapCommittedBytes))
                 .arg(b.activeClients)
                 .arg(b.activeSessions)
-                .arg(b.loadedDrivers.isEmpty() ? QStringLiteral("尚未加载") : b.loadedDrivers.join(QStringLiteral(", ")));
+                .arg(b.loadedDrivers.isEmpty() ? quesail::trText(QStringLiteral("尚未加载")) : b.loadedDrivers.join(QStringLiteral(", ")));
         }
         jreSummary_->setText(blocks.join(QStringLiteral("\n---\n")));
     }
@@ -618,74 +622,74 @@ void MemoryMonitorDialog::updateDiagnosticsGuide(const QVector<quesail::JdbcBrid
     const qint64 jrePid = bridges.isEmpty() ? 0 : bridges.first().pid;
     const QString dataDir = lastWorkspace_.dataDirectory.isEmpty() ? QStringLiteral("<data-dir>") : lastWorkspace_.dataDirectory;
 
-    QString text = quesail::trText(QStringLiteral(
-        "当前运行信息\n"
-        "- Quesail PID: %1\n"
-        "- JRE / JDBC PID: %2\n"
-        "- 共享工作区目录: %3\n"
-        "- 完整跨平台指南: docs/profiling-and-memory-diagnostics.md\n\n"))
+    const QString guideHeaderTpl = quesail::trText(QStringLiteral("当前运行信息\n"))
+        + QStringLiteral("- Quesail PID: %1\n- JRE / JDBC PID: %2\n")
+        + quesail::trText(QStringLiteral("- 共享工作区目录: %3\n"))
+        + quesail::trText(QStringLiteral("- 完整跨平台指南: docs/profiling-and-memory-diagnostics.md\n\n"));
+    QString text = guideHeaderTpl
         .arg(selfPid)
-        .arg(jrePid > 0 ? QString::number(jrePid) : QStringLiteral("未启动"))
+        .arg(jrePid > 0 ? QString::number(jrePid) : quesail::trText(QStringLiteral("未启动")))
         .arg(dataDir);
 
 #if defined(Q_OS_MACOS)
-    text += quesail::trText(QStringLiteral(
-        "1. 开发 / 测试环境火焰图采集（macOS sample + SVG/HTML）\n"
-        "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
-        "  xcrun xctrace record --template 'Time Profiler' --attach %1 --time-limit 10s --output quesail.trace\n\n"
-        "2. 运行中进程内存分布与泄漏检查（macOS）\n"
-        "  ./scripts/check-memory-leaks.sh --pid %1\n"
-        "  footprint %1\n"
-        "  vmmap --summary %1\n"
-        "  leaks %1\n\n"
-        "3. 测试用例内存泄漏扫描（MallocStackLogging + leaks）\n"
-        "  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
-        "  QT_QPA_PLATFORM=offscreen MallocStackLogging=1 leaks --atExit -- ./build/quesail-ui-tests\n\n"
-        "4. AddressSanitizer / LeakSanitizer 构建（捕获越界与 C++ 堆泄漏）\n"
-        "  ./scripts/check-memory-leaks.sh --asan-build\n"))
-        .arg(selfPid);
+    const QString macTpl = quesail::trText(QStringLiteral("1. 开发 / 测试环境火焰图采集（macOS sample + SVG/HTML）\n"))
+        + QStringLiteral("  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
+                         "  xcrun xctrace record --template 'Time Profiler' --attach %1 --time-limit 10s --output quesail.trace\n\n")
+        + quesail::trText(QStringLiteral("2. 运行中进程内存分布与泄漏检查（macOS）\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --pid %1\n  footprint %1\n  vmmap --summary %1\n  leaks %1\n\n")
+        + quesail::trText(QStringLiteral("3. 测试用例内存泄漏扫描（MallocStackLogging + leaks）\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
+                         "  QT_QPA_PLATFORM=offscreen MallocStackLogging=1 leaks --atExit -- ./build/quesail-ui-tests\n\n")
+        + quesail::trText(QStringLiteral("4. AddressSanitizer / LeakSanitizer 构建（捕获越界与 C++ 堆泄漏）\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --asan-build\n");
+    text += macTpl.arg(selfPid);
 #elif defined(Q_OS_LINUX)
-    text += quesail::trText(QStringLiteral(
-        "1. 开发 / 测试环境火焰图采集（Linux perf + SVG/HTML）\n"
-        "  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
-        "  perf record -F 99 -g -p %1 -- sleep 10 && perf script > quesail.perf\n\n"
-        "2. 运行中进程内存分布检查（Linux /proc）\n"
-        "  ./scripts/check-memory-leaks.sh --pid %1\n"
-        "  cat /proc/%1/smaps_rollup\n"
-        "  pmap -x %1 | tail -n 15\n\n"
-        "3. 测试用例内存泄漏扫描（Valgrind / ASan+LSan）\n"
-        "  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
-        "  valgrind --leak-check=full --show-leak-kinds=definite,possible ./build/quesail-tests\n\n"
-        "4. AddressSanitizer / LeakSanitizer 构建\n"
-        "  ./scripts/check-memory-leaks.sh --asan-build\n"
-        "  ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure\n"))
-        .arg(selfPid);
+    const QString linuxTpl = quesail::trText(QStringLiteral("1. 开发 / 测试环境火焰图采集（Linux perf + SVG/HTML）\n"))
+        + QStringLiteral("  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n"
+                         "  perf record -F 99 -g -p %1 -- sleep 10 && perf script > quesail.perf\n\n")
+        + quesail::trText(QStringLiteral("2. 运行中进程内存分布检查（Linux /proc）\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --pid %1\n  cat /proc/%1/smaps_rollup\n  pmap -x %1 | tail -n 15\n\n")
+        + quesail::trText(QStringLiteral("3. 测试用例内存泄漏扫描（Valgrind / ASan+LSan）\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --test ./build/quesail-tests\n"
+                         "  valgrind --leak-check=full --show-leak-kinds=definite,possible ./build/quesail-tests\n\n")
+        + quesail::trText(QStringLiteral("4. AddressSanitizer / LeakSanitizer 构建\n"))
+        + QStringLiteral("  ./scripts/check-memory-leaks.sh --asan-build\n"
+                         "  ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure\n");
+    text += linuxTpl.arg(selfPid);
 #elif defined(Q_OS_WIN)
-    text += quesail::trText(QStringLiteral(
-        "1. Windows 进程诊断与 CPU 追踪脚本\n"
-        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1\n"
-        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1 -ProfileSeconds 10\n\n"
-        "2. Windows 原生性能与堆分析\n"
-        "  wpr -start CPU && timeout /t 10 && wpr -stop quesail.etl\n"
-        "  Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n"
-        "3. C++ 内存清理与 ASan 构建提示\n"
-        "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -AsanGuide\n"))
-        .arg(selfPid);
+    const QString winTpl = quesail::trText(QStringLiteral("1. Windows 进程诊断与 CPU 追踪脚本\n"))
+        + QStringLiteral("  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1\n"
+                         "  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -ProcessId %1 -ProfileSeconds 10\n\n")
+        + quesail::trText(QStringLiteral("2. Windows 原生性能与堆分析\n"))
+        + QStringLiteral("  wpr -start CPU && timeout /t 10 && wpr -stop quesail.etl\n  ")
+        + quesail::trText(QStringLiteral("Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n"))
+        + quesail::trText(QStringLiteral("3. C++ 内存清理与 ASan 构建提示\n"))
+        + QStringLiteral("  powershell -ExecutionPolicy Bypass -File scripts\\diagnostics-windows.ps1 -AsanGuide\n");
+    text += winTpl.arg(selfPid);
 #endif
 
     if (jrePid > 0) {
-        text += quesail::trText(QStringLiteral(
-            "\nJRE / JDBC 进程内存与线程排查\n"
-            "  jcmd %1 GC.heap_info\n"
-            "  jcmd %1 Thread.print\n"
-            "  jcmd %1 VM.native_memory summary\n"))
-            .arg(jrePid);
+        const QString jreGuideTpl = quesail::trText(QStringLiteral("\nJRE / JDBC 进程内存与线程排查\n"))
+            + QStringLiteral("  jcmd %1 GC.heap_info\n  jcmd %1 Thread.print\n  jcmd %1 VM.native_memory summary\n");
+        text += jreGuideTpl.arg(jrePid);
 #if !defined(Q_OS_WIN)
         text += QStringLiteral("  ./scripts/profile-flamegraph.sh --pid %1 --seconds 5 --open\n").arg(jrePid);
 #endif
     }
     if (diagnosticsGuide_->toPlainText() != text)
         diagnosticsGuide_->setPlainText(text);
+}
+
+void MemoryMonitorDialog::changeEvent(QEvent *event) {
+    QDialog::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        if (hasOverview_) {
+            applyOverview(lastProcess_, lastWorkspace_, lastBridges_);
+        } else {
+            updateTargetChoices(lastBridges_);
+            updateDiagnosticsGuide(lastBridges_);
+        }
+    }
 }
 
 void MemoryMonitorDialog::startCpuProfiling() {

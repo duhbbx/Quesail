@@ -36,6 +36,11 @@ HTML_TAG_CJK_RE = re.compile(
 ITEM_WIDGET_CJK_RE = re.compile(
     r'\bnew\s+Q(?:TableWidgetItem|TreeWidgetItem|StandardItem)\s*\([^;]*\"[^\"]*[\u4e00-\u9fff][^\"]*\"'
 )
+WORKSPACE_TAB_RE = re.compile(
+    r'\baddWorkspaceTab\s*\([^;]*\"[^\"]*[\u4e00-\u9fff][^\"]*\"'
+)
+HEADER_DATA_DECL_RE = re.compile(r'\bheaderData\s*\(')
+CJK_STR_RE = re.compile(r'"[^"]*[\u4e00-\u9fff][^"]*"')
 RAW_TYPE_NAME_ARG_RE = re.compile(
     r'\.arg\s*\(\s*(?!\s*(?:quesail::)?trText\s*\()(?:quesail::)?catalogObjectTypeName\s*\('
 )
@@ -107,6 +112,8 @@ def classify_line_issues(line: str) -> list[tuple[str, str]]:
         found.append(("html", "unwrapped HTML tag CJK literal"))
     if ITEM_WIDGET_CJK_RE.search(code):
         found.append(("item", "unwrapped QTableWidgetItem/QTreeWidgetItem/QStandardItem CJK literal"))
+    if WORKSPACE_TAB_RE.search(code):
+        found.append(("workspace_tab", "unwrapped addWorkspaceTab(...) CJK title (use addTranslatedWorkspaceTab or quesail::trText(...))"))
     if CONCAT_QSL_RE.search(code) or CONCAT_RAW_RE.search(code):
         found.append(("concat", "unwrapped CJK '+' string concatenation (use quesail::trText(...).arg(...))"))
     return found
@@ -119,6 +126,8 @@ def scan_all_files() -> dict[str, list[tuple[str, int, str]]]:
         "item": [],
         "concat": [],
         "arg_type_name": [],
+        "workspace_tab": [],
+        "header_data": [],
     }
     for sub in SCAN_SUBDIRS:
         base_dir = ROOT / sub
@@ -130,10 +139,37 @@ def scan_all_files() -> dict[str, list[tuple[str, int, str]]]:
             rel = path.relative_to(ROOT).as_posix()
             if not is_checked_relpath(rel):
                 continue
-            for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            in_header_data = False
+            header_depth = 0
+            header_saw_open = False
+            for idx, line in enumerate(lines, 1):
                 snippet = line.strip()
                 for kind, _ in classify_line_issues(line):
                     buckets[kind].append((rel, idx, snippet))
+                if not rel.startswith("apps/desktop/") or is_ignorable_line(line):
+                    continue
+                code = strip_line_comment(line)
+                if not in_header_data and HEADER_DATA_DECL_RE.search(code) and (
+                    "override" in code or "{" in code
+                ):
+                    in_header_data = True
+                    header_depth = code.count("{") - code.count("}")
+                    header_saw_open = "{" in code
+                elif in_header_data:
+                    if "{" in code:
+                        header_saw_open = True
+                    header_depth += code.count("{") - code.count("}")
+                if in_header_data:
+                    if (
+                        "return" in code
+                        and CJK_STR_RE.search(code)
+                        and not TR_WRAPPER_RE.search(code)
+                    ):
+                        buckets["header_data"].append((rel, idx, snippet))
+                    if header_saw_open and header_depth <= 0:
+                        in_header_data = False
+                        header_saw_open = False
     return buckets
 
 
@@ -225,6 +261,8 @@ def main() -> int:
             ("html", "Unwrapped HTML-tagged CJK literal(s) across repo"),
             ("item", "Unwrapped item-widget CJK literal(s) across repo"),
             ("arg_type_name", "Unwrapped catalogObjectTypeName(...) inside .arg(...) across repo"),
+            ("workspace_tab", "Unwrapped addWorkspaceTab(...) CJK title(s) across repo"),
+            ("header_data", "Unwrapped headerData(...) return CJK literal(s) across repo"),
         ):
             hits = buckets[key]
             if hits:

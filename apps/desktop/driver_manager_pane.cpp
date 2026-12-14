@@ -1174,7 +1174,7 @@ void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function
         pane = dynamic_cast<DriverManagerPane*>(tabs_->widget(i));
     if (!pane) {
         pane = new DriverManagerPane(tabs_);
-        addWorkspaceTab(pane, "驱动与运行时");
+        addTranslatedWorkspaceTab(pane, QStringLiteral("驱动与运行时"));
     }
     if (resume) pane->openForConnection(selected, std::move(resume));
     else if (savedSection >= 0) pane->restoreSection(savedSection);

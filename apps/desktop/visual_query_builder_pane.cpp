@@ -534,10 +534,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("表");
-        case 1: return QStringLiteral("字段");
-        case 2: return QStringLiteral("聚合");
-        case 3: return QStringLiteral("输出别名");
+        case 0: return quesail::trText(QStringLiteral("表"));
+        case 1: return quesail::trText(QStringLiteral("字段"));
+        case 2: return quesail::trText(QStringLiteral("聚合"));
+        case 3: return quesail::trText(QStringLiteral("输出别名"));
         default: return {};
         }
     }
@@ -612,11 +612,11 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("左表");
-        case 1: return QStringLiteral("左字段");
-        case 2: return QStringLiteral("连接方式");
-        case 3: return QStringLiteral("右表");
-        case 4: return QStringLiteral("右字段");
+        case 0: return quesail::trText(QStringLiteral("左表"));
+        case 1: return quesail::trText(QStringLiteral("左字段"));
+        case 2: return quesail::trText(QStringLiteral("连接方式"));
+        case 3: return quesail::trText(QStringLiteral("右表"));
+        case 4: return quesail::trText(QStringLiteral("右字段"));
         default: return {};
         }
     }
@@ -685,10 +685,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("逻辑");
-        case 1: return QStringLiteral("字段");
-        case 2: return QStringLiteral("运算符");
-        case 3: return QStringLiteral("值表达式");
+        case 0: return quesail::trText(QStringLiteral("逻辑"));
+        case 1: return quesail::trText(QStringLiteral("字段"));
+        case 2: return quesail::trText(QStringLiteral("运算符"));
+        case 3: return quesail::trText(QStringLiteral("值表达式"));
         default: return {};
         }
     }
@@ -764,7 +764,7 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
-        return section == 0 ? QStringLiteral("字段") : QStringLiteral("排序方向");
+        return quesail::trText(section == 0 ? QStringLiteral("字段") : QStringLiteral("排序方向"));
     }
 
     Qt::ItemFlags flags(const QModelIndex &index) const override {
@@ -927,9 +927,11 @@ void VisualQueryBuilderPane::setupUi() {
         layout->setSpacing(6);
 
         auto *topRow = new QHBoxLayout();
-        topRow->setSpacing(6);
+        topRow->setSpacing(8);
         distinctCheck_ = new quesail::ui::CheckBox(QStringLiteral("DISTINCT 去重"), tab);
+        distinctCheck_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         topRow->addWidget(distinctCheck_);
+        topRow->addSpacing(8);
         topRow->addWidget(new QLabel(QStringLiteral("LIMIT:"), tab));
         limitSpin_ = new quesail::ui::NumberInput(tab);
         limitSpin_->setRange(0, 100000);

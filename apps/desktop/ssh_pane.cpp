@@ -286,8 +286,8 @@ public:
     using QFileSystemModel::QFileSystemModel;
     QVariant headerData(int section, Qt::Orientation direction, int role) const override {
         if (direction == Qt::Horizontal && role == Qt::DisplayRole) {
-            if (section == 0) return QStringLiteral("名称");
-            if (section == 1) return QStringLiteral("大小");
+            if (section == 0) return quesail::trText(QStringLiteral("名称"));
+            if (section == 1) return quesail::trText(QStringLiteral("大小"));
         }
         return QFileSystemModel::headerData(section, direction, role);
     }

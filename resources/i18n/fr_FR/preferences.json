@@ -87,6 +87,7 @@
     "Tab / 编辑缩进宽度": "Largeur de tabulation / retrait d'édition",
     "Tab 宽度": "Largeur de tabulation",
     "UPDATE 赋值": "Affectations UPDATE",
+    "Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n": "Débogage Visual Studio -> Profileur de performances (comparaison d'instantanés d'utilisation CPU / mémoire)\n\n",
     "name='示例',score=95 where id=1;": "name='Exemple',score=95 where id=1;",
     "select t.id,t.name,case when t.score>=60 then '通过' else '待提高' ": "select t.id,t.name,case when t.score>=60 then 'Réussi' else 'À améliorer' ",
     "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围": "stdio HTTP Codex Claude Cursor VS Code Capacités des outils Historique des appels Délai d'expiration de requête Limite d'instructions Autorisation de connexion Portée de base de données",

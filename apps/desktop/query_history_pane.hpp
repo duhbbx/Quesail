@@ -35,6 +35,9 @@ public:
     QJsonObject sessionState() const override { return {}; }
     void reload();
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 signals:
     void openSqlRequested(const QString &profileId, const QString &database, const QString &sql);
     void insertSqlRequested(const QString &sql);

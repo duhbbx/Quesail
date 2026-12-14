@@ -607,7 +607,7 @@ public:
                 QStringLiteral("目标作用域"),
                 QStringLiteral("目标字段")
             };
-            return (section >= 0 && section < headers.size()) ? QVariant(headers[section]) : QVariant{};
+            return (section >= 0 && section < headers.size()) ? QVariant(quesail::trText(headers[section])) : QVariant{};
         }
         return section + 1;
     }
@@ -684,7 +684,11 @@ public:
                 QStringLiteral("After Rows"),
                 QStringLiteral("变化说明")
             };
-            return (section >= 0 && section < headers.size()) ? QVariant(headers[section]) : QVariant{};
+            return (section >= 0 && section < headers.size())
+                ? QVariant(section == 0 || section == 4 || section == 5 || section == 7 || section == 8
+                               ? headers[section]
+                               : quesail::trText(headers[section]))
+                : QVariant{};
         }
         return section + 1;
     }

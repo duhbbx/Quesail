@@ -156,10 +156,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("状态");
-        case 1: return QStringLiteral("工作区位置");
-        case 2: return QStringLiteral("类型");
-        case 3: return QStringLiteral("文件路径");
+        case 0: return quesail::trText(QStringLiteral("状态"));
+        case 1: return quesail::trText(QStringLiteral("工作区位置"));
+        case 2: return quesail::trText(QStringLiteral("类型"));
+        case 3: return quesail::trText(QStringLiteral("文件路径"));
         default: return {};
         }
     }
@@ -219,10 +219,10 @@ public:
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
         switch (section) {
-        case 0: return QStringLiteral("提交");
-        case 1: return QStringLiteral("作者");
-        case 2: return QStringLiteral("时间");
-        case 3: return QStringLiteral("提交说明");
+        case 0: return quesail::trText(QStringLiteral("提交"));
+        case 1: return quesail::trText(QStringLiteral("作者"));
+        case 2: return quesail::trText(QStringLiteral("时间"));
+        case 3: return quesail::trText(QStringLiteral("提交说明"));
         default: return {};
         }
     }

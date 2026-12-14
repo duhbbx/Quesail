@@ -967,6 +967,11 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
     refreshSqlTextAppearances(*pane);
     return index;
 }
+int MainWindow::addTranslatedWorkspaceTab(WorkspacePane *pane, const QString &titleKey, const QIcon &icon) {
+    if (pane)
+        pane->setProperty("_qI18nTabKey", titleKey);
+    return addWorkspaceTab(pane, quesail::trText(titleKey), icon);
+}
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
     using namespace quesail;
     const auto fail = [](const QString &code, const QString &message) -> QJsonObject {
@@ -2290,7 +2295,7 @@ void MainWindow::openSchemaCompare() {
     auto *pane = new SchemaComparePane(
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
-    const int index = addWorkspaceTab(pane, QStringLiteral("结构比对"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("结构比对"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2304,7 +2309,7 @@ void MainWindow::openDataCompare() {
     auto *pane = new DataComparePane(
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
-    const int index = addWorkspaceTab(pane, QStringLiteral("数据比对"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据比对"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2338,7 +2343,7 @@ void MainWindow::openQueryHistory() {
             status_->setText(QString::fromUtf8(e.what()));
         }
     });
-    const int index = addWorkspaceTab(pane, QStringLiteral("执行历史"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("执行历史"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2445,7 +2450,7 @@ void MainWindow::openDataTransfer() {
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
         dataDirectory_);
-    const int index = addWorkspaceTab(pane, QStringLiteral("跨库迁移"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("跨库迁移"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2460,7 +2465,7 @@ void MainWindow::openDbMonitor() {
     auto *pane = new DbMonitorPane(
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
-    const int index = addWorkspaceTab(pane, QStringLiteral("数据库监控"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据库监控"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2472,7 +2477,7 @@ void MainWindow::openFileAnalytics() {
         }
     }
     auto *pane = new FileAnalyticsPane;
-    const int index = addWorkspaceTab(pane, QStringLiteral("本地文件分析"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("本地文件分析"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2484,7 +2489,7 @@ void MainWindow::openLineagePlan() {
         }
     }
     auto *pane = new LineagePlanPane;
-    const int index = addWorkspaceTab(pane, QStringLiteral("血缘与计划对比"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("血缘与计划对比"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2499,7 +2504,7 @@ void MainWindow::openFederatedQuery() {
     auto *pane = new FederatedQueryPane(
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
-    const int index = addWorkspaceTab(pane, QStringLiteral("跨库联邦查询"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("跨库联邦查询"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2524,7 +2529,7 @@ void MainWindow::openVisualQueryBuilder() {
         newQuery(sql, connId, db, quesail::WorkspaceTabKind::Query, schema);
     };
     pane->refreshConnections();
-    const int index = addWorkspaceTab(pane, QStringLiteral("可视化查询构建"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("可视化查询构建"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2538,7 +2543,7 @@ void MainWindow::openBiDashboard() {
     const QString storePath = QDir(dataDirectory_).filePath(QStringLiteral("bi-dashboards.json"));
     auto *pane = new BiDashboardPane(storePath);
     pane->connectionsProvider = [this] { return profiles_; };
-    const int index = addWorkspaceTab(pane, QStringLiteral("BI 看板"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("BI 看板"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2553,7 +2558,7 @@ void MainWindow::openAutomationPane() {
     auto *pane = new AutomationPane;
     pane->connectionsProvider = [this] { return profiles_; };
     pane->refreshConnections();
-    const int index = addWorkspaceTab(pane, QStringLiteral("自动化批处理"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("自动化批处理"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -2629,7 +2634,7 @@ void MainWindow::openGitWorkspace() {
         if (auto *qp = currentPane())
             qp->openScriptFile(filePath);
     };
-    const int index = addWorkspaceTab(pane, QStringLiteral("Git SQL 工作区"));
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("Git SQL 工作区"));
     tabs_->setCurrentIndex(index);
 }
 
@@ -4467,6 +4472,9 @@ void MainWindow::refreshDynamicLanguageLabels() {
             tabs_->setTabText(i, quesail::trText(QStringLiteral("对象")));
         } else if (auto *tablePane = qobject_cast<TablePane *>(page)) {
             tabs_->setTabText(i, tablePane->tabTitle());
+        } else if (const QString staticKey = page ? page->property("_qI18nTabKey").toString() : QString{};
+                   !staticKey.isEmpty()) {
+            tabs_->setTabText(i, quesail::trText(staticKey));
         }
     }
 }

@@ -87,6 +87,7 @@
     "Tab / 编辑缩进宽度": "Tab / Editor Indent Width",
     "Tab 宽度": "Tab Width",
     "UPDATE 赋值": "UPDATE Assignments",
+    "Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n": "Visual Studio Debug -> Performance Profiler (CPU Usage / Memory Usage Snapshot Comparison)\n\n",
     "name='示例',score=95 where id=1;": "name='Example',score=95 where id=1;",
     "select t.id,t.name,case when t.score>=60 then '通过' else '待提高' ": "select t.id,t.name,case when t.score>=60 then 'Pass' else 'Needs Improvement' ",
     "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围": "stdio HTTP Codex Claude Cursor VS Code Tool Capabilities Call History Query Timeout Statement Limit Connection Authorization Database Scope",

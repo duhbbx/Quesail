@@ -10,9 +10,11 @@
 #include "estimated_plan_view.hpp"
 #include "export_paths.hpp"
 #include "main_window.hpp"
+#include "memory_monitor_dialog.hpp"
 #include "navigation_pane.hpp"
 #include "source_pane.hpp"
 #include "sql_ast_view.hpp"
+#include "table_object_model.hpp"
 #include "table_pane.hpp"
 #include "table_task_dialog.hpp"
 #include "message_dialog.hpp"
@@ -21,6 +23,7 @@
 #include "objects_pane.hpp"
 #include "popup_surface.hpp"
 #include "preferences_widgets.hpp"
+#include "query_history_pane.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
 #include "result_model.hpp"
@@ -31,6 +34,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/infra_connection.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/migration_task.hpp"
 #include "quesail/query_analysis.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/ui_theme.hpp"
@@ -101,6 +105,7 @@ private slots:
     void defaultFileDialogDirectoriesAndSaveFilenames();
     void additionalI18nLeaksFixedInEnUs();
     void grantPrivilegesDialogLayoutAndDropdown();
+    void reportedPanesHeadersAndTabsTranslatedInEnUs();
 };
 
 #ifndef Q_MOC_RUN
@@ -1984,6 +1989,154 @@ void ThemeSystemTest::grantPrivilegesDialogLayoutAndDropdown() {
     dlg.reject();
     qs.cancel();
     QTRY_VERIFY_WITH_TIMEOUT(!qs.busy(), 10000);
+}
+
+void ThemeSystemTest::reportedPanesHeadersAndTabsTranslatedInEnUs() {
+    resetCustomThemes();
+    resetCustomTranslations();
+    ui::installUiAutoTranslator(qApp);
+    preloadUiLanguage(UiLanguage::EnUs);
+    const auto restore = qScopeGuard([] {
+        resetCustomThemes();
+        resetCustomTranslations();
+        setCurrentUiLanguage(UiLanguage::ZhCn);
+        ui::setCurrentThemeId(QStringLiteral("light"));
+    });
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    // 1. TableObjectModel (Index, ForeignKey, Check, Trigger) returns English headers in en_US.
+    for (const auto kind : {TableObjectKind::Index, TableObjectKind::ForeignKey,
+                            TableObjectKind::Check, TableObjectKind::Trigger}) {
+        TableObjectModel objModel(kind, DatabaseKind::PostgreSQL);
+        for (int c = 0; c < objModel.columnCount(); ++c) {
+            const QString hdr = objModel.headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+            QVERIFY2(!hdr.isEmpty() && !hasCjkChar(hdr), qPrintable(hdr));
+        }
+    }
+
+    // 2. Migration task status labels translate cleanly in en_US.
+    for (const auto st : {MigrationTaskStatus::Pending, MigrationTaskStatus::Profiling,
+                          MigrationTaskStatus::PreChecking, MigrationTaskStatus::Running,
+                          MigrationTaskStatus::Paused, MigrationTaskStatus::Completed,
+                          MigrationTaskStatus::CompletedWithErrors, MigrationTaskStatus::Confirmed,
+                          MigrationTaskStatus::Archived}) {
+        const QString lbl = migrationTaskStatusLabel(st);
+        QVERIFY2(!lbl.isEmpty() && !hasCjkChar(lbl), qPrintable(lbl));
+    }
+
+    // 3. MemoryMonitorDialog flame filter placeholder & diagnostics guide translate cleanly.
+    MemoryMonitorDialog memDlg(
+        [] {
+            WorkspaceMemorySnapshot snap;
+            snap.dataDirectory = QStringLiteral("/tmp/quesail-test");
+            return snap;
+        },
+        [] { return QString{}; },
+        [] { return QString{}; });
+    ui::applyTheme(&memDlg);
+    memDlg.show();
+    QCoreApplication::processEvents();
+    auto *flameSearch = memDlg.findChild<QLineEdit *>(QStringLiteral("flameSearchInput"));
+    QVERIFY(flameSearch);
+    QVERIFY(flameSearch->text().isEmpty());
+    QVERIFY2(!flameSearch->placeholderText().isEmpty() && !hasCjkChar(flameSearch->placeholderText()),
+             qPrintable(flameSearch->placeholderText()));
+    auto *guideEdit = memDlg.findChild<QPlainTextEdit *>();
+    QVERIFY(guideEdit);
+    const QString guideText = guideEdit->toPlainText();
+    QVERIFY(guideText.contains(QStringLiteral("Current Runtime Information")));
+    QVERIFY(!guideText.contains(QStringLiteral("未启动")));
+    QVERIFY(!guideText.contains(QStringLiteral("完整跨平台指南")));
+    QVERIFY2(!hasCjkChar(guideText), qPrintable(guideText));
+    memDlg.close();
+
+    // 4. MainWindow static tool tabs & all reported panes' headers/dropdowns translate in en_US
+    //    and round-trip cleanly on live language switch.
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    MainWindow mainWindow(tmpDir.path(), nullptr, nullptr, false);
+    auto *enAct = mainWindow.findChild<QAction *>(QStringLiteral("menuEnglishUi"));
+    auto *zhAct = mainWindow.findChild<QAction *>(QStringLiteral("menuLang_zh_CN"));
+    QVERIFY(enAct && zhAct);
+    enAct->trigger();
+    mainWindow.show();
+    QCoreApplication::processEvents();
+
+    mainWindow.openDriverManager();
+    mainWindow.openSchemaCompare();
+    mainWindow.openDataCompare();
+    mainWindow.openQueryHistory();
+    mainWindow.openDataTransfer();
+    mainWindow.openDbMonitor();
+    mainWindow.openFileAnalytics();
+    mainWindow.openLineagePlan();
+    mainWindow.openFederatedQuery();
+    mainWindow.openVisualQueryBuilder();
+    mainWindow.openBiDashboard();
+    mainWindow.openAutomationPane();
+    mainWindow.openGitWorkspace();
+    QCoreApplication::processEvents();
+
+    auto *tabs = mainWindow.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    QVERIFY(tabs->count() >= 13);
+
+    auto verifyTabAndHeadersClean = [&](const QString &phase) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            const QString tabText = tabs->tabText(i);
+            QVERIFY2(!tabText.isEmpty() && !hasCjkChar(tabText),
+                     qPrintable(QStringLiteral("[%1] Tab %2 has CJK: %3").arg(phase).arg(i).arg(tabText)));
+            QWidget *page = tabs->widget(i);
+            tabs->setCurrentIndex(i);
+            QCoreApplication::processEvents();
+            for (auto *tv : page->findChildren<QTableView *>()) {
+                if (!tv->model())
+                    continue;
+                for (int c = 0; c < tv->model()->columnCount(); ++c) {
+                    const QString hdr = tv->model()->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+                    QVERIFY2(!hasCjkChar(hdr),
+                             qPrintable(QStringLiteral("[%1] Table header in tab '%2' col %3 has CJK: %4")
+                                            .arg(phase, tabText)
+                                            .arg(c)
+                                            .arg(hdr)));
+                }
+            }
+            for (auto *tw : page->findChildren<QTreeView *>()) {
+                if (!tw->model())
+                    continue;
+                for (int c = 0; c < tw->model()->columnCount(); ++c) {
+                    const QString hdr = tw->model()->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+                    QVERIFY2(!hasCjkChar(hdr),
+                             qPrintable(QStringLiteral("[%1] Tree header in tab '%2' col %3 has CJK: %4")
+                                            .arg(phase, tabText)
+                                            .arg(c)
+                                            .arg(hdr)));
+                }
+            }
+        }
+    };
+
+    verifyTabAndHeadersClean(QStringLiteral("initial-en_US"));
+
+    if (auto *histPane = mainWindow.findChild<QueryHistoryPane *>(QStringLiteral("queryHistoryPane"))) {
+        auto *connSel = histPane->findChild<QComboBox *>(QStringLiteral("historyConnectionSelect"));
+        QVERIFY(connSel && connSel->count() > 0);
+        QVERIFY2(!hasCjkChar(connSel->itemText(0)), qPrintable(connSel->itemText(0)));
+    }
+
+    zhAct->trigger();
+    QCoreApplication::processEvents();
+    bool sawChineseToolTab = false;
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (tabs->tabText(i) == QStringLiteral("结构比对"))
+            sawChineseToolTab = true;
+    }
+    QVERIFY(sawChineseToolTab);
+
+    enAct->trigger();
+    QCoreApplication::processEvents();
+    verifyTabAndHeadersClean(QStringLiteral("roundtrip-en_US"));
+    mainWindow.close();
 }
 
 #endif

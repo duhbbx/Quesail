@@ -87,6 +87,7 @@
     "Tab / 编辑缩进宽度": "Tab / 編輯縮排寬度",
     "Tab 宽度": "Tab 寬度",
     "UPDATE 赋值": "UPDATE 賦值",
+    "Visual Studio 调试 -> 性能探查器（CPU 使用率 / 内存使用率快照对比）\n\n": "Visual Studio 除錯 -> 效能探查器（CPU 使用率 / 記憶體使用率快照對比）\n\n",
     "name='示例',score=95 where id=1;": "name='示例',score=95 where id=1;",
     "select t.id,t.name,case when t.score>=60 then '通过' else '待提高' ": "select t.id,t.name,case when t.score>=60 then '通過' else '待提高' ",
     "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围": "stdio HTTP Codex Claude Cursor VS Code 工具能力 呼叫歷史 查詢超時 語句上限 連線授權 資料庫範圍",

@@ -2229,13 +2229,10 @@ MigrationReportAiSummary generateMigrationReportAiSummary(MigrationTaskMemory &m
     const QString srcName = databaseKindName(report.sourceDriver);
     const QString dstName = databaseKindName(report.targetDriver);
 
-    summary.healthConclusion = quesail::trText(QStringLiteral(
-                                   "本次 %1 → %2 迁移任务（ID: %3）综合健康评分 %4 / 100（%5）："
-                                   "共处理 %6 个条目，其中结构对象创建成功 %7 / %8 个，累计迁移数据 %9 行（失败 %10 行），"
-                                   "已沉淀 L1 决策 %11 条与 L2 已验证改写规则 %12 条。"))
+    summary.healthConclusion = quesail::trText(QStringLiteral("本次 %1 → %2 迁移任务（ID: %3）综合健康评分 %4 / 100（%5）：共处理 %6 个条目，其中结构对象创建成功 %7 / %8 个，累计迁移数据 %9 行（失败 %10 行），已沉淀 L1 决策 %11 条与 L2 已验证改写规则 %12 条。"))
                                    .arg(srcName, dstName, report.taskId)
                                    .arg(analysis.healthScore)
-                                   .arg(analysis.healthGrade)
+                                   .arg(quesail::trText(analysis.healthGrade))
                                    .arg(analysis.totalItems)
                                    .arg(analysis.createdObjectCount)
                                    .arg(analysis.schemaObjectCount)

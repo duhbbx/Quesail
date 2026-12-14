@@ -1,4 +1,5 @@
 #include "table_object_model.hpp"
+#include "quesail/i18n.hpp"
 #include <QColor>
 #include <QRegularExpression>
 
@@ -20,19 +21,21 @@ bool hasUniqueConstraintControl(K driver) {
 }
 int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || driver==K::Phoenix || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
-    if(isTablespaceColumn(n))return "表空间";
-    if (kind==O::Index && driver==K::Phoenix && n==5) return "状态代码";
-    if (kind==O::Index && driver==K::Phoenix && n==7) return "查询可用";
-    if (kind==O::Index && driver==K::ClickHouse && n==4) return "粒度";
-    if (kind==O::Index && driver==K::Snowflake && n==4) return "INCLUDE 列";
-    if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql)) {
-        if (n==10) return driver==K::DatabricksSql ? "引用 Catalog" : "引用数据库";
-        if (n==2) return "引用 Schema";
-    }
-    if(kind==O::Index)return QStringList{"名称","字段 / 表达式","唯一",driver==K::Firebird?"索引方向":"索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见","启用"}.value(n);
-    if(kind==O::ForeignKey)return QStringList{"名称","字段",driver==K::Dameng?"引用 Schema":"引用数据库 / Schema","引用表","引用字段","删除时","更新时","可延迟","初始延迟","启用 / 验证"}.value(n);
-    if(kind==O::Check)return QStringList{"名称","表达式","启用 / 验证"}.value(n);
-    return QStringList{"名称","定义摘要","启用"}.value(n);
+    QString raw;
+    if(isTablespaceColumn(n))raw=QStringLiteral("表空间");
+    else if (kind==O::Index && driver==K::Phoenix && n==5) raw=QStringLiteral("状态代码");
+    else if (kind==O::Index && driver==K::Phoenix && n==7) raw=QStringLiteral("查询可用");
+    else if (kind==O::Index && driver==K::ClickHouse && n==4) raw=QStringLiteral("粒度");
+    else if (kind==O::Index && driver==K::Snowflake && n==4) raw=QStringLiteral("INCLUDE 列");
+    else if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql) && n==10)
+        raw=driver==K::DatabricksSql ? QStringLiteral("引用 Catalog") : QStringLiteral("引用数据库");
+    else if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql) && n==2)
+        raw=QStringLiteral("引用 Schema");
+    else if(kind==O::Index)raw=QStringList{"名称","字段 / 表达式","唯一",driver==K::Firebird?"索引方向":"索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见","启用"}.value(n);
+    else if(kind==O::ForeignKey)raw=QStringList{"名称","字段",driver==K::Dameng?"引用 Schema":"引用数据库 / Schema","引用表","引用字段","删除时","更新时","可延迟","初始延迟","启用 / 验证"}.value(n);
+    else if(kind==O::Check)raw=QStringList{"名称","表达式","启用 / 验证"}.value(n);
+    else raw=QStringList{"名称","定义摘要","启用"}.value(n);
+    return raw.isEmpty()?QVariant{}:QVariant(quesail::trText(raw));
 }
 QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isValid() || i.row()>=objects.size())return {};const auto& o=objects[i.row()];int c=i.column();if(role==Qt::ToolTipRole)return o.protectedReason.isEmpty()?o.sql:o.protectedReason;
     if(role==Qt::ForegroundRole && !o.protectedReason.isEmpty())return QColor("#8a7c66");

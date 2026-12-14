@@ -419,6 +419,8 @@ void translateSingleWidget(QWidget *w) {
             if (treeView->header())
                 treeView->header()->viewport()->update();
         }
+        if (view->viewport())
+            view->viewport()->update();
     } else if (auto *combo = qobject_cast<QComboBox *>(w)) {
         for (int i = 0; i < combo->count(); ++i) {
             const QString nextItem = resolveTrackedListSlot(

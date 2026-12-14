@@ -625,7 +625,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
             .arg(memory_.l2VerifiedRules.size())
             .arg(memory_.l3Attempts.size())
             .arg(knowledgeBase_.rules.size())
-            .arg(memory_.archivedReadOnly ? QStringLiteral("（已归档只读）") : QString{}),
+            .arg(memory_.archivedReadOnly ? quesail::trText(QStringLiteral("（已归档只读）")) : QString{}),
         &dlg);
     root->addWidget(summary);
 

@@ -77,6 +77,9 @@ public:
     bool deleteTaskById(const QString &taskId, QString *errorOut = nullptr);
     int deleteTasksByIds(const QStringList &taskIds, QString *errorOut = nullptr);
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     class MigrationTaskListModel;
     class PortraitDetailModel;

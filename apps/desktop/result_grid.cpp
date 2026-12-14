@@ -644,11 +644,11 @@ public:
         if (orientation == Qt::Vertical)
             return section + 1;
         if (section == 0)
-            return QStringLiteral("字段名");
+            return quesail::trText(QStringLiteral("字段名"));
         if (section == 1)
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         if (section == 2)
-            return QStringLiteral("注释");
+            return quesail::trText(QStringLiteral("注释"));
         return quesail::trText(QStringLiteral("行 %1")).arg(section - 2);
     }
 

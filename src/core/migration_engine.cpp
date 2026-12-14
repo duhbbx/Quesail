@@ -9383,21 +9383,17 @@ MigrationReportAnalysis analyzeMigrationReport(const MigrationTaskReport &report
     } else if (report.paused) {
         overallEval = QStringLiteral("迁移过程已按断点暂停，已完成部分已安全落盘并等待续迁。");
     } else if (out.unresolvedErrorCount == 0 && rowDiffTables == 0 && sampleDiffTables == 0 && missingFks == 0) {
-        overallEval = out.warningCount > 0
+        overallEval = quesail::trText(out.warningCount > 0
                           ? QStringLiteral("整体迁移流程顺利完成，核心结构与数据均已准确落地，仅存在少量跨库转换告警需复核。")
-                          : QStringLiteral("整体迁移流程运行顺畅，所有对象结构、表数据、索引外键及一致性校验均高质量通过。");
+                          : QStringLiteral("整体迁移流程运行顺畅，所有对象结构、表数据、索引外键及一致性校验均高质量通过。"));
     } else {
-        overallEval = QStringLiteral("迁移过程已完成主体传输，但检测到未解决错误或校验差异，建议按待处理清单逐项闭环修复后再切流。");
+        overallEval = quesail::trText(QStringLiteral("迁移过程已完成主体传输，但检测到未解决错误或校验差异，建议按待处理清单逐项闭环修复后再切流。"));
     }
 
-    QString targetSpaceStr = out.targetTotalBytes > 0 ? formatMigrationBytes(out.targetTotalBytes) : QStringLiteral("未采集");
-    QString sourceSpaceStr = out.sourceTotalBytes > 0 ? formatMigrationBytes(out.sourceTotalBytes) : QStringLiteral("未采集");
-    out.executiveSummary = quesail::trText(QStringLiteral(
-        "综合评估【%1 · %2分】：%3 共处理 %4 条迁移项（结构对象 %5 个，其中已成功创建 %6 个；数据表 %7 张），"
-        "成功 %8 / 告警 %9 / 失败 %10 / 跳过 %11，累计迁移数据 %12 行（均速 %13 行/秒）。"
-        "总耗时 %14（对象结构 %15、数据迁移 %16、加索引 %17、加约束 %18、加外键 %19、后置校验 %20）；"
-        "空间占用方面，源库约 %21，迁移后目标库实际占用 %22。"))
-        .arg(out.healthGrade)
+    QString targetSpaceStr = out.targetTotalBytes > 0 ? formatMigrationBytes(out.targetTotalBytes) : quesail::trText(QStringLiteral("未采集"));
+    QString sourceSpaceStr = out.sourceTotalBytes > 0 ? formatMigrationBytes(out.sourceTotalBytes) : quesail::trText(QStringLiteral("未采集"));
+    out.executiveSummary = quesail::trText(QStringLiteral("综合评估【%1 · %2分】：%3 共处理 %4 条迁移项（结构对象 %5 个，其中已成功创建 %6 个；数据表 %7 张），成功 %8 / 告警 %9 / 失败 %10 / 跳过 %11，累计迁移数据 %12 行（均速 %13 行/秒）。总耗时 %14（对象结构 %15、数据迁移 %16、加索引 %17、加约束 %18、加外键 %19、后置校验 %20）；空间占用方面，源库约 %21，迁移后目标库实际占用 %22。"))
+        .arg(quesail::trText(out.healthGrade))
         .arg(out.healthScore)
         .arg(overallEval)
         .arg(out.totalItems)

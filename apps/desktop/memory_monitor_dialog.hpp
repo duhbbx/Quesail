@@ -51,6 +51,9 @@ public:
 
     void refreshOverview();
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     void startBackgroundJdbcInspection(bool triggerGc);
     void applyOverview(const quesail::ProcessMemoryInfo &process,
@@ -96,6 +99,8 @@ private:
     quesail::StackProfileResult lastProfile_;
     QVector<quesail::JdbcBridgeMemorySnapshot> lastBridges_;
     WorkspaceMemorySnapshot lastWorkspace_;
+    quesail::ProcessMemoryInfo lastProcess_;
+    bool hasOverview_ = false;
     bool jdbcInspecting_ = false;
     bool profiling_ = false;
 };

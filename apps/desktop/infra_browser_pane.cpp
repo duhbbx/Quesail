@@ -112,17 +112,17 @@ public:
             return {};
         switch (section) {
         case 0:
-            return QStringLiteral("类型");
+            return quesail::trText(QStringLiteral("类型"));
         case 1:
-            return QStringLiteral("名称");
+            return quesail::trText(QStringLiteral("名称"));
         case 2:
-            return QStringLiteral("命名空间");
+            return quesail::trText(QStringLiteral("命名空间"));
         case 3:
-            return QStringLiteral("状态");
+            return quesail::trText(QStringLiteral("状态"));
         case 4:
-            return QStringLiteral("创建时间");
+            return quesail::trText(QStringLiteral("创建时间"));
         case 5:
-            return QStringLiteral("摘要");
+            return quesail::trText(QStringLiteral("摘要"));
         default:
             return {};
         }
@@ -187,7 +187,7 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
             return {};
-        return section == 0 ? QStringLiteral("属性名") : QStringLiteral("属性值");
+        return quesail::trText(section == 0 ? QStringLiteral("属性名") : QStringLiteral("属性值"));
     }
 
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {

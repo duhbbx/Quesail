@@ -357,15 +357,16 @@ protected:
             painter.setBrush(c);
             painter.drawEllipse(QRectF(x, r.top() + 3, 7, 7));
             painter.setPen(QColor(p.textSecondary));
-            const QRect textRect(qRound(x + 11), qRound(r.top() - 1), 90, 16);
+            const int textW = painter.fontMetrics().horizontalAdvance(label) + 4;
+            const QRect textRect(qRound(x + 11), qRound(r.top() - 1), textW, 16);
             painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, label);
-            return x + 11 + painter.fontMetrics().horizontalAdvance(label) + 14;
+            return x + 11 + textW + 14;
         };
 
         qreal lx = r.left();
-        lx = drawLegendItem(lx, connColor, QStringLiteral("活跃连接"));
-        lx = drawLegendItem(lx, queryColor, QStringLiteral("运行中查询"));
-        drawLegendItem(lx, blockColor, QStringLiteral("阻塞会话"));
+        lx = drawLegendItem(lx, connColor, quesail::trText(QStringLiteral("活跃连接")));
+        lx = drawLegendItem(lx, queryColor, quesail::trText(QStringLiteral("运行中查询")));
+        drawLegendItem(lx, blockColor, quesail::trText(QStringLiteral("阻塞会话")));
 
         const QRectF plot = r.adjusted(0, 17, 0, 0);
         if (plot.width() <= 8 || plot.height() <= 8)
