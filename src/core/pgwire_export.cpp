@@ -12,6 +12,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTemporaryFile>
 #include <QUrlQuery>
 
@@ -875,5 +876,391 @@ QVector<SeparateDumpFileEntry> planSeparateTableDumpFiles(const QString& outputD
         out.append({trimmed, dir.filePath(stem + QLatin1Char('.') + ext)});
     }
     return out;
+}
+
+PgDumpVersionCompatibility validatePgDumpVersionCompatibility(int clientMajor, int serverMajor) {
+    PgDumpVersionCompatibility out;
+    if (clientMajor <= 0 || serverMajor <= 0) {
+        out.compatible = false;
+        out.message = QStringLiteral("PostgreSQL 客户端或服务端主版本号无效。");
+        return out;
+    }
+    if (clientMajor < serverMajor) {
+        out.compatible = false;
+        out.message = QStringLiteral("pg_dump 客户端版本 (%1) 低于服务端主版本 (%2)，请升级客户端工具。")
+                          .arg(clientMajor)
+                          .arg(serverMajor);
+        return out;
+    }
+    if (clientMajor > serverMajor) {
+        out.compatible = true;
+        out.warningOnly = true;
+        out.message = QStringLiteral("pg_dump 客户端版本 (%1) 高于服务端版本 (%2)，兼容备份模式已启用。")
+                          .arg(clientMajor)
+                          .arg(serverMajor);
+        return out;
+    }
+    out.compatible = true;
+    out.warningOnly = false;
+    return out;
+}
+
+QStringList candidateLocalClientBinaryDirs(const QString& toolName,
+                                         const QString& osFamily,
+                                         const QString& cpuArch) {
+    const QString tool = toolName.trimmed().toLower();
+    QString os = osFamily.trimmed().toLower();
+    if (os.isEmpty())
+        os = QSysInfo::kernelType().toLower();
+    QString arch = cpuArch.trimmed().toLower();
+    if (arch.isEmpty())
+        arch = QSysInfo::currentCpuArchitecture().toLower();
+
+    const bool isMysqlTool = tool.contains(QLatin1String("mysql"));
+    QStringList dirs;
+    auto addUnique = [&dirs](const QString& dir) {
+        if (!dir.isEmpty() && !dirs.contains(dir))
+            dirs.append(dir);
+    };
+
+    if (os == QLatin1String("darwin") || os == QLatin1String("macos") || os == QLatin1String("osx")) {
+        const bool isArm = (arch == QLatin1String("arm64") || arch == QLatin1String("aarch64"));
+        if (isArm) {
+            addUnique(QStringLiteral("/opt/homebrew/bin"));
+            addUnique(isMysqlTool ? QStringLiteral("/opt/homebrew/opt/mysql-client/bin")
+                                  : QStringLiteral("/opt/homebrew/opt/libpq/bin"));
+            addUnique(QStringLiteral("/opt/homebrew/opt/libpq/bin"));
+            addUnique(QStringLiteral("/opt/homebrew/opt/mysql-client/bin"));
+            addUnique(QStringLiteral("/usr/local/bin"));
+        } else {
+            addUnique(QStringLiteral("/usr/local/bin"));
+            addUnique(isMysqlTool ? QStringLiteral("/usr/local/opt/mysql-client/bin")
+                                  : QStringLiteral("/usr/local/opt/libpq/bin"));
+            addUnique(QStringLiteral("/opt/homebrew/bin"));
+        }
+        addUnique(QStringLiteral("/Applications/Postgres.app/Contents/Versions/latest/bin"));
+        addUnique(QStringLiteral("/usr/bin"));
+    } else if (os == QLatin1String("windows") || os == QLatin1String("winnt")) {
+        if (isMysqlTool) {
+            addUnique(QStringLiteral("C:/Program Files/MySQL/MySQL Server 8.4/bin"));
+            addUnique(QStringLiteral("C:/Program Files/MySQL/MySQL Server 8.0/bin"));
+            addUnique(QStringLiteral("C:/Program Files/MariaDB 11.4/bin"));
+        } else {
+            addUnique(QStringLiteral("C:/Program Files/PostgreSQL/18/bin"));
+            addUnique(QStringLiteral("C:/Program Files/PostgreSQL/17/bin"));
+            addUnique(QStringLiteral("C:/Program Files/PostgreSQL/16/bin"));
+            addUnique(QStringLiteral("C:/Program Files/PostgreSQL/15/bin"));
+        }
+    } else {
+        // Linux (including aarch64/arm64 & x86_64)
+        addUnique(QStringLiteral("/usr/bin"));
+        addUnique(QStringLiteral("/usr/local/bin"));
+        if (!isMysqlTool) {
+            addUnique(QStringLiteral("/usr/lib/postgresql/18/bin"));
+            addUnique(QStringLiteral("/usr/lib/postgresql/17/bin"));
+            addUnique(QStringLiteral("/usr/lib/postgresql/16/bin"));
+            addUnique(QStringLiteral("/usr/lib/postgresql/15/bin"));
+            addUnique(QStringLiteral("/opt/postgresql/bin"));
+        } else {
+            addUnique(QStringLiteral("/opt/mysql/bin"));
+        }
+        if (arch == QLatin1String("aarch64") || arch == QLatin1String("arm64")) {
+            addUnique(QStringLiteral("/usr/lib/aarch64-linux-gnu"));
+        }
+    }
+    return dirs;
+}
+
+QString buildPostgresUniqueConstraintDdl(const QString& schema,
+                                         const QString& tableName,
+                                         const QString& constraintName,
+                                         const QStringList& columns) {
+    const QString tbl = tableName.trimmed();
+    const QString uq = constraintName.trimmed();
+    if (tbl.isEmpty() || uq.isEmpty() || columns.isEmpty())
+        return {};
+
+    auto qPg = [](const QString& id) {
+        QString s = id.trimmed();
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    const QString s = schema.trimmed();
+    const QString target = s.isEmpty() ? qPg(tbl) : (qPg(s) + QLatin1Char('.') + qPg(tbl));
+    QStringList qCols;
+    for (const QString& c : columns) {
+        if (!c.trimmed().isEmpty())
+            qCols.append(qPg(c));
+    }
+    if (qCols.isEmpty())
+        return {};
+
+    return QStringLiteral("ALTER TABLE ONLY %1 ADD CONSTRAINT %2 UNIQUE (%3);")
+        .arg(target, qPg(uq), qCols.join(QStringLiteral(", ")));
+}
+
+QStringList buildPgDumpWholeDatabaseArgs(const QString& databaseName,
+                                         const QString& formatFlag,
+                                         bool cleanBeforeRestore) {
+    const QString db = databaseName.trimmed();
+    if (db.isEmpty() || db.contains(QChar::Null))
+        return {};
+    const QString fmt = formatFlag.trimmed().toLower();
+    const QString safeFmt = (fmt == QLatin1String("p") || fmt == QLatin1String("d") || fmt == QLatin1String("t"))
+                                ? fmt
+                                : QStringLiteral("c");
+
+    QStringList args{QStringLiteral("-F"), safeFmt};
+    if (cleanBeforeRestore && safeFmt == QLatin1String("p"))
+        args << QStringLiteral("--clean") << QStringLiteral("--if-exists");
+    args << QStringLiteral("-d") << db;
+    return args;
+}
+
+QString buildDeterministicPagedExportOrderBy(const QStringList& primaryKeyColumns,
+                                             const QString& fallbackOrderColumn) {
+    auto qCol = [](const QString& id) {
+        QString s = id.trimmed();
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    QStringList cols;
+    for (const QString& pk : primaryKeyColumns) {
+        if (!pk.trimmed().isEmpty())
+            cols.append(qCol(pk));
+    }
+    if (cols.isEmpty() && !fallbackOrderColumn.trimmed().isEmpty())
+        cols.append(qCol(fallbackOrderColumn));
+    if (cols.isEmpty())
+        return {};
+    return QStringLiteral("ORDER BY ") + cols.join(QStringLiteral(", "));
+}
+
+QString buildPostgresTableConstraintsCatalogSql(const QString& schemaName, const QString& tableName) {
+    QString sc = schemaName.trimmed().isEmpty() ? QStringLiteral("public") : schemaName.trimmed();
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || sc.contains(QChar::Null) || tbl.contains(QChar::Null))
+        return {};
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT c.conname, c.contype::text AS contype, pg_catalog.pg_get_constraintdef(c.oid, true) AS definition "
+        "FROM pg_catalog.pg_constraint c "
+        "JOIN pg_catalog.pg_class rel ON rel.oid = c.conrelid "
+        "JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace "
+        "WHERE nsp.nspname = '%1' AND rel.relname = '%2' "
+        "AND c.contype IN ('p', 'u', 'f', 'c', 'x') "
+        "ORDER BY CASE c.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'f' THEN 2 WHEN 'c' THEN 3 ELSE 4 END, c.conname;")
+        .arg(sc, tbl);
+}
+
+QString quoteKingbaseQualifiedObjectName(const QString& schemaName, const QString& objectName) {
+    auto qId = [](const QString& raw) {
+        QString s = raw.trimmed();
+        if (s.isEmpty() || s.contains(QChar::Null))
+            return QString{};
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    const QString obj = qId(objectName);
+    if (obj.isEmpty())
+        return {};
+    const QString sc = qId(schemaName);
+    return sc.isEmpty() ? obj : (sc + QLatin1Char('.') + obj);
+}
+
+QString formatKingbaseExtendedTypeName(const QString& rawTypeName) {
+    const QString trimmed = rawTypeName.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("UNKNOWN");
+    const QString lower = trimmed.toLower();
+    if (lower.contains(QLatin1String("kingbase8.util.kbobject")) || lower == QLatin1String("kbobject"))
+        return QStringLiteral("KBOBJECT");
+    if (lower == QLatin1String("vector"))
+        return QStringLiteral("VECTOR");
+    return trimmed.toUpper();
+}
+
+QString buildKingbaseV8R6SchemaObjectsUnionSql(const QString& schemaName) {
+    QString sc = schemaName.trimmed().isEmpty() ? QStringLiteral("public") : schemaName.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT table_name::text AS object_name, 'TABLE'::text AS object_kind, "
+               "(table_type = 'SYSTEM TABLE')::boolean AS is_system "
+               "FROM information_schema.tables "
+               "WHERE table_schema = '%1' "
+               "UNION ALL "
+               "SELECT routine_name::text AS object_name, routine_type::text AS object_kind, "
+               "false::boolean AS is_system "
+               "FROM information_schema.routines "
+               "WHERE routine_schema = '%1' "
+               "ORDER BY object_kind, object_name;")
+        .arg(sc);
+}
+
+bool isPgVectorExtensionType(const QString& typeName) {
+    const QString t = typeName.trimmed().toLower();
+    static const QRegularExpression vecRe(
+        QStringLiteral("^(?:pg_catalog\\.)?(?:public\\.)?(?:vector|halfvec|sparsevec|bit)(?:\\(\\s*\\d+\\s*\\))?$"));
+    return vecRe.match(t).hasMatch();
+}
+
+namespace {
+QString quotePgIdentLocal(const QString& ident) {
+    QString s = ident.trimmed();
+    s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("\"%1\"").arg(s);
+}
+QString escapePgSqlStrLocal(QString s) {
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return s;
+}
+} // namespace
+
+QString formatPostgresTablePrivilegeGrantDdl(const QString& schema,
+                                             const QString& table,
+                                             const QString& grantee,
+                                             const QStringList& privileges,
+                                             int serverMajorVersion,
+                                             bool withGrantOption) {
+    const QString tbl = table.trimmed();
+    const QString gr = grantee.trimmed();
+    if (tbl.isEmpty() || gr.isEmpty() || tbl.contains(QChar::Null) || gr.contains(QChar::Null))
+        return {};
+    static const QStringList kAllowed = {
+        QStringLiteral("SELECT"), QStringLiteral("INSERT"), QStringLiteral("UPDATE"),
+        QStringLiteral("DELETE"), QStringLiteral("TRUNCATE"), QStringLiteral("REFERENCES"),
+        QStringLiteral("TRIGGER"), QStringLiteral("MAINTAIN"), QStringLiteral("ALL")
+    };
+    QStringList kept;
+    for (const QString& raw : privileges) {
+        const QString u = raw.trimmed().toUpper();
+        if (!kAllowed.contains(u))
+            continue;
+        if (u == QLatin1String("MAINTAIN") && serverMajorVersion > 0 && serverMajorVersion < 17)
+            continue;
+        if (!kept.contains(u))
+            kept << u;
+    }
+    if (kept.isEmpty())
+        return {};
+    const QString sc = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    const QString target = QStringLiteral("%1.%2").arg(quotePgIdentLocal(sc), quotePgIdentLocal(tbl));
+    const QString granteeExpr = gr.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("PUBLIC")
+        : quotePgIdentLocal(gr);
+    return QStringLiteral("GRANT %1 ON TABLE %2 TO %3%4;")
+        .arg(kept.join(QStringLiteral(", ")),
+             target,
+             granteeExpr,
+             withGrantOption ? QStringLiteral(" WITH GRANT OPTION") : QString());
+}
+
+QString formatPostgresRoleConnectionLimitClause(int connectionLimit) {
+    if (connectionLimit < 0)
+        return QStringLiteral("CONNECTION LIMIT -1");
+    return QStringLiteral("CONNECTION LIMIT %1").arg(connectionLimit);
+}
+
+QString formatPostgresDefaultPrivilegesDdl(const QString& forRole,
+                                           const QString& schema,
+                                           const QString& objectClass,
+                                           const QStringList& privileges,
+                                           const QString& grantee) {
+    const QString sc = schema.trimmed();
+    const QString gr = grantee.trimmed();
+    const QString obj = objectClass.trimmed().toUpper();
+    if (sc.isEmpty() || gr.isEmpty() || privileges.isEmpty() ||
+        sc.contains(QChar::Null) || gr.contains(QChar::Null))
+        return {};
+    QStringList privs;
+    for (const QString& p : privileges) {
+        const QString u = p.trimmed().toUpper();
+        if (!u.isEmpty() && !privs.contains(u))
+            privs << u;
+    }
+    if (privs.isEmpty())
+        return {};
+    const QString normalizedClass =
+        (obj == QLatin1String("SEQUENCES") || obj == QLatin1String("FUNCTIONS") ||
+         obj == QLatin1String("ROUTINES") || obj == QLatin1String("TYPES") ||
+         obj == QLatin1String("SCHEMAS"))
+            ? obj
+            : QStringLiteral("TABLES");
+    const QString rolePart = forRole.trimmed().isEmpty()
+        ? QString()
+        : QStringLiteral("FOR ROLE %1 ").arg(quotePgIdentLocal(forRole));
+    const QString granteeExpr = gr.compare(QLatin1String("PUBLIC"), Qt::CaseInsensitive) == 0
+        ? QStringLiteral("PUBLIC")
+        : quotePgIdentLocal(gr);
+    return QStringLiteral("ALTER DEFAULT PRIVILEGES %1IN SCHEMA %2 GRANT %3 ON %4 TO %5;")
+        .arg(rolePart,
+             quotePgIdentLocal(sc),
+             privs.join(QStringLiteral(", ")),
+             normalizedClass,
+             granteeExpr);
+}
+
+QString buildPostgresPartitionListRefreshSql(const QString& schema,
+                                             const QString& parentTable,
+                                             bool tolerantOfMissingParent) {
+    const QString sc = escapePgSqlStrLocal(schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed());
+    const QString pt = escapePgSqlStrLocal(parentTable.trimmed());
+    if (pt.isEmpty())
+        return {};
+    const QString joinKind = tolerantOfMissingParent ? QStringLiteral("LEFT JOIN") : QStringLiteral("INNER JOIN");
+    return QStringLiteral(
+        "SELECT child.relname AS partition_name, ns_child.nspname AS partition_schema "
+        "FROM pg_catalog.pg_class parent "
+        "JOIN pg_catalog.pg_namespace ns_parent ON ns_parent.oid = parent.relnamespace "
+        "%1 pg_catalog.pg_inherits inh ON inh.inhparent = parent.oid "
+        "%1 pg_catalog.pg_class child ON child.oid = inh.inhrelid "
+        "%1 pg_catalog.pg_namespace ns_child ON ns_child.oid = child.relnamespace "
+        "WHERE ns_parent.nspname = '%2' AND parent.relname = '%3' AND child.oid IS NOT NULL "
+        "ORDER BY child.relname;")
+        .arg(joinKind, sc, pt);
+}
+
+QString buildGaussDbColumnMetadataFallbackSql(const QString& schema, const QString& tableName) {
+    const QString sc = escapePgSqlStrLocal(schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed());
+    const QString tbl = escapePgSqlStrLocal(tableName.trimmed());
+    if (tbl.isEmpty())
+        return {};
+    return QStringLiteral(
+        "SELECT a.attnum AS ordinal_position, "
+        "a.attname AS column_name, "
+        "pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type, "
+        "(NOT a.attnotnull) AS is_nullable, "
+        "pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS column_default, "
+        "pg_catalog.col_description(c.oid, a.attnum) AS column_comment "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid "
+        "LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum "
+        "WHERE n.nspname = '%1' AND c.relname = '%2' AND a.attnum > 0 AND NOT a.attisdropped "
+        "ORDER BY a.attnum;")
+        .arg(sc, tbl);
+}
+
+QString buildKingbaseTableAndColumnCommentsSql(const QString& schema,
+                                             const QString& tableName,
+                                             bool preferSysCatalog) {
+    const QString sc = escapePgSqlStrLocal(schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed());
+    const QString tbl = escapePgSqlStrLocal(tableName.trimmed());
+    if (tbl.isEmpty())
+        return {};
+    const QString catNs = preferSysCatalog ? QStringLiteral("sys_catalog") : QStringLiteral("pg_catalog");
+    return QStringLiteral(
+        "SELECT c.relname AS table_name, "
+        "%1.obj_description(c.oid, 'pg_class') AS table_comment, "
+        "a.attname AS column_name, "
+        "%1.col_description(c.oid, a.attnum) AS column_comment, "
+        "%1.format_type(a.atttypid, a.atttypmod) AS data_type "
+        "FROM %1.pg_class c "
+        "JOIN %1.pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN %1.pg_attribute a ON a.attrelid = c.oid "
+        "WHERE n.nspname = '%2' AND c.relname = '%3' AND a.attnum > 0 AND NOT a.attisdropped "
+        "ORDER BY a.attnum;")
+        .arg(catNs, sc, tbl);
 }
 }

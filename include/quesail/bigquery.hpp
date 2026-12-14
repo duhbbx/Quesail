@@ -2,6 +2,7 @@
 
 #include "table_design.hpp"
 #include "background_tasks.hpp"
+#include <QJsonObject>
 #include <QJsonValue>
 
 namespace quesail {
@@ -42,4 +43,9 @@ QString formatBigQueryNestedValuePreview(const QJsonValue& val,
                                          int maxDepth = 8,
                                          int maxChars = 4096);
 QStringList bigQueryRequiredOAuthScopes(bool includesGoogleDriveExternalTables);
+struct BigQuerySessionConfig {
+    bool createSession = false;
+    QString sessionId;
+};
+QJsonObject buildBigQuerySessionJobProperties(const BigQuerySessionConfig& config);
 }

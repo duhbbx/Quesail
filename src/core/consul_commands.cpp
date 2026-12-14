@@ -233,4 +233,18 @@ CatalogResult consulKvCatalog(Database& service,const CatalogNode& parent,const 
     return out;
 }
 
+bool extractConsulStructuredJsonPayload(const QString& rawText, QJsonValue* outStructured) {
+    const QString trimmed = rawText.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    QJsonParseError err;
+    const QJsonDocument direct = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error == QJsonParseError::NoError && (direct.isObject() || direct.isArray())) {
+        if (outStructured)
+            *outStructured = direct.isObject() ? QJsonValue(direct.object()) : QJsonValue(direct.array());
+        return true;
+    }
+    return false;
+}
+
 }

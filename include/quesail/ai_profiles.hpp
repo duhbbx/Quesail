@@ -1,7 +1,9 @@
 #pragma once
 #include "ai_completion.hpp"
 #include "ai_local_cli.hpp"
+#include "database_types.hpp"
 #include <QJsonArray>
+#include <QJsonObject>
 
 namespace quesail {
 
@@ -121,5 +123,46 @@ struct AiProxyConfigValidation {
 };
 
 AiProxyConfigValidation validateAiAssistantProxyUrl(const QString &rawProxyUrl);
+
+struct OpenAiCompatibleUrlPlan {
+    bool valid = false;
+    QString resolvedUrl;
+    bool bypassSystemProxy = false;
+    QString error;
+};
+
+OpenAiCompatibleUrlPlan resolveOpenAiCompatibleRequestUrl(
+    const QString &rawBaseUrl,
+    const QString &endpointSuffix = QStringLiteral("/models"));
+
+OpenAiCompatibleUrlPlan parseFlexibleLlmHostUrl(const QString &rawHostOrUrl);
+bool aiModelRejectsCustomTemperature(const QString &modelName);
+QString normalizeOllamaOrCompatibleChatUrl(const QString &rawBaseUrl);
+QString buildAzureOpenAiChatCompletionsUrl(const QString &resourceEndpoint,
+                                           const QString &deploymentName,
+                                           const QString &apiVersion = QStringLiteral("2024-06-01"));
+QJsonObject buildOpenAiResponsesApiRequest(const QString &model,
+                                           const QString &inputText,
+                                           const QString &instructions = {});
+QString extractOpenAiResponsesOutputText(const QJsonObject &responseRoot);
+QString mergeAiStreamChunkPreservingAnswer(const QString &accumulatedAnswer,
+                                           const QString &incomingChunk);
+QString buildTextToSqlPromptEnvelope(DatabaseKind kind,
+                                     const QStringList &tableSchemas,
+                                     const QString &userQuestion);
+QString diagnoseAiEndpointHttpError(int httpStatusCode,
+                                    const QString &requestUrl,
+                                    const QString &responseSnippet);
+QString buildGeminiGenerateContentUrl(const QString &baseUrl, const QString &modelName);
+QString parseGeminiApiError(const QByteArray &responseBody, int httpStatus);
+QString buildDeepSeekChatEndpointUrl(const QString &baseUrl);
+struct CustomAiProfileDraft {
+    QString name;
+    QString provider;
+    QString baseUrl;
+    QString model;
+    bool valid = false;
+};
+CustomAiProfileDraft normalizeCustomAiProfileForEdit(const QJsonObject &storedObj);
 
 }

@@ -2463,4 +2463,25 @@ OraclePackageCallTarget resolveOraclePackageCallTarget(const QString &qualifiedE
     out.valid = !out.packageName.isEmpty() && !out.memberName.isEmpty();
     return out;
 }
+
+QStringList deduplicateOraclePackageOverloadMembers(const QVector<OraclePackageMemberKey> &members) {
+    QStringList out;
+    QHash<QString, bool> seen;
+    for (const OraclePackageMemberKey &m : members) {
+        const QString name = m.objectName.trimmed();
+        if (name.isEmpty())
+            continue;
+        const QString ov = m.overloadId.trimmed();
+        const QString sub = m.subprogramId.trimmed();
+        const QString key = name.toUpper() + QLatin1Char('|') + ov + QLatin1Char('|') + sub;
+        if (seen.contains(key))
+            continue;
+        seen.insert(key, true);
+        if (!ov.isEmpty())
+            out.append(QStringLiteral("%1#%2").arg(name, ov));
+        else
+            out.append(name);
+    }
+    return out;
+}
 } // namespace quesail

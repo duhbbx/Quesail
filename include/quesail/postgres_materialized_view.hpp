@@ -9,4 +9,8 @@ QString postgresMaterializedViewScript(const SourceDefinition&);
 SourceDesignResult replacePostgresMaterializedView(Database&, const ConnectionProfile&, const SourceDefinition&,
                                                    const CatalogNode&, const QString&, const Cancellation&);
 QString buildPostgresMaterializedViewIndexesSql(const QString& schema, const QString& matViewName);
+QString buildPostgresRefreshMaterializedViewSql(const QString& schema,
+                                                const QString& viewName,
+                                                bool concurrently = false,
+                                                bool withData = true);
 }

@@ -7,4 +7,7 @@ QJsonObject readMysqlTriggerContext(Database &, const ConnectionProfile &, const
 // explicitly changes its event, table, timing, or relative order.
 QString mysqlTriggerRecreateSql(const QString &, const ConnectionProfile &, const QJsonObject &);
 void restoreMysqlTriggerContext(Database &, const SourceDefinition &, const Cancellation &);
+
+QString wrapMysqlTriggerExportWithDelimiter(const QString &triggerCreateSql,
+                                            const QString &delimiter = QStringLiteral("$$"));
 }

@@ -770,4 +770,19 @@ QString formatInformixLocaleJdbcSuffix(const InformixLocaleProperties& props) {
     }
     return suffix;
 }
+
+QString classifyInformixObjectFolder(const QString& tabtype) {
+    const QString t = tabtype.trimmed().toUpper();
+    if (t == QLatin1String("T"))
+        return QStringLiteral("Tables");
+    if (t == QLatin1String("V"))
+        return QStringLiteral("Views");
+    if (t == QLatin1String("P") || t == QLatin1String("S"))
+        return QStringLiteral("Synonyms");
+    if (t == QLatin1String("E"))
+        return QStringLiteral("External Tables");
+    if (t == QLatin1String("Q"))
+        return QStringLiteral("Sequences");
+    return QStringLiteral("Objects");
+}
 }

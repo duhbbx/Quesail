@@ -69,5 +69,11 @@ QVector<VisualJoinEdge> inferForeignKeyJoins(const QVector<VisualTableNode> &tab
  * @brief Generates a dialect-aware SQL SELECT query from a visual query model.
  */
 QString buildVisualQuerySql(const VisualQueryModel &model, DatabaseKind dialect);
+QString buildVisualJoinClauseSql(DatabaseKind kind,
+                                 const QString &joinType,
+                                 const QString &rightTableSql,
+                                 const QString &rightAlias,
+                                 const QString &onCondition,
+                                 const QString &sqlServerJoinHint = {});
 
 } // namespace quesail

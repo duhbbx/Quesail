@@ -18,5 +18,18 @@ struct RabbitMqMessageCommand {
 
 bool rabbitMqStreamAvailable();
 RabbitMqMessageCommand parseRabbitMqMessageCommand(bool readOnly,const QJsonObject&,QueryLimits);
+struct RabbitMqAmqpProperties {
+    QString contentType;
+    QString contentEncoding;
+    int deliveryMode = 1;
+    QString expirationMs;
+    int priority = 0;
+    QString correlationId;
+    QString replyTo;
+    QString messageId;
+    QJsonObject headers;
+};
+QJsonObject serializeRabbitMqAmqpProperties(const RabbitMqAmqpProperties& props);
+RabbitMqAmqpProperties parseRabbitMqAmqpProperties(const QJsonObject& obj);
 
 }

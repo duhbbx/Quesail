@@ -31,5 +31,10 @@ QString tableTaskSql(const ConnectionProfile&,const TableTask&);
 TableTaskResult runTableTask(const ConnectionProfile&,const TableTask&,const Cancellation&,
                              const GenerationProgress& progress = {},
                              const TaskProgressCallback& backgroundProgress = {});
+QStringList buildBatchDropTablesSql(DatabaseKind kind,
+                                    const QString& schema,
+                                    const QStringList& tableNames,
+                                    bool ifExists = true,
+                                    bool cascade = false);
 }
 Q_DECLARE_METATYPE(quesail::TableTaskResult)

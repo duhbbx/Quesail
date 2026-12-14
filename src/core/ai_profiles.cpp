@@ -473,4 +473,267 @@ AiProxyConfigValidation validateAiAssistantProxyUrl(const QString &rawProxyUrl) 
     out.sanitizedDisplayUrl = QStringLiteral("%1://%2:%3").arg(out.scheme, out.host).arg(out.port);
     return out;
 }
+
+OpenAiCompatibleUrlPlan resolveOpenAiCompatibleRequestUrl(const QString &rawBaseUrl,
+                                                            const QString &endpointSuffix) {
+    OpenAiCompatibleUrlPlan out;
+    const QString trimmed = rawBaseUrl.trimmed();
+    const QUrl url = QUrl::fromUserInput(trimmed);
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")) ||
+        url.host().trimmed().isEmpty()) {
+        out.error = QStringLiteral("无效的 OpenAI 兼容服务端点地址。");
+        return out;
+    }
+
+    QString basePath = url.path();
+    while (basePath.endsWith(QLatin1Char('/')))
+        basePath.chop(1);
+
+    QString suffix = endpointSuffix.trimmed();
+    if (!suffix.isEmpty() && !suffix.startsWith(QLatin1Char('/')))
+        suffix.prepend(QLatin1Char('/'));
+
+    // Avoid /v1/v1/... duplication when base URL already ends with /v1
+    if (basePath.endsWith(QLatin1String("/v1"), Qt::CaseInsensitive) &&
+        suffix.startsWith(QLatin1String("/v1/"), Qt::CaseInsensitive)) {
+        suffix = suffix.mid(3);
+    } else if (!basePath.endsWith(QLatin1String("/v1"), Qt::CaseInsensitive) &&
+               (suffix == QLatin1String("/models") || suffix == QLatin1String("/chat/completions"))) {
+        basePath += QStringLiteral("/v1");
+    }
+
+    QUrl resolved = url;
+    resolved.setUserInfo(QString());
+    resolved.setPath(basePath + suffix);
+    resolved.setQuery(QString());
+    resolved.setFragment(QString());
+
+    const QString hostLower = url.host().trimmed().toLower();
+    out.valid = true;
+    out.resolvedUrl = resolved.toString(QUrl::FullyEncoded);
+    out.bypassSystemProxy = (hostLower == QLatin1String("localhost") ||
+                             hostLower == QLatin1String("127.0.0.1") ||
+                             hostLower == QLatin1String("::1") ||
+                             hostLower == QLatin1String("[::1]"));
+    return out;
+}
+
+OpenAiCompatibleUrlPlan parseFlexibleLlmHostUrl(const QString &rawHostOrUrl) {
+    QString trimmed = rawHostOrUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        OpenAiCompatibleUrlPlan empty;
+        empty.error = QStringLiteral("LLM 服务地址不能为空。");
+        return empty;
+    }
+
+    if (!trimmed.contains(QStringLiteral("://"))) {
+        const QString lower = trimmed.toLower();
+        const bool isLocal = lower.startsWith(QLatin1String("localhost")) ||
+                             lower.startsWith(QLatin1String("127.0.0.1")) ||
+                             lower.startsWith(QLatin1String("[::1]")) ||
+                             lower.startsWith(QLatin1String("::1"));
+        trimmed = (isLocal ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
+    }
+    return resolveOpenAiCompatibleRequestUrl(trimmed, QStringLiteral("/models"));
+}
+
+bool aiModelRejectsCustomTemperature(const QString &modelName) {
+    const QString m = modelName.trimmed().toLower();
+    if (m.isEmpty())
+        return false;
+    return m.startsWith(QLatin1String("gpt-5")) ||
+           m.startsWith(QLatin1String("o1")) ||
+           m.startsWith(QLatin1String("o3")) ||
+           m.startsWith(QLatin1String("o4-mini"));
+}
+
+QString normalizeOllamaOrCompatibleChatUrl(const QString &rawBaseUrl) {
+    QString raw = rawBaseUrl.trimmed();
+    if (raw.isEmpty() || raw.contains(QChar::Null))
+        return {};
+    if (!raw.contains(QStringLiteral("://"))) {
+        const QString lower = raw.toLower();
+        const bool isLoopback = lower.startsWith(QLatin1String("localhost")) ||
+                                lower.startsWith(QLatin1String("127.0.0.1")) ||
+                                lower.startsWith(QLatin1String("[::1]"));
+        raw = (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + raw;
+    }
+    const QUrl url(raw);
+    if (!url.isValid() || url.host().isEmpty())
+        return {};
+    QString cleanPath = url.path();
+    while (cleanPath.endsWith(QLatin1Char('/')))
+        cleanPath.chop(1);
+    while (cleanPath.endsWith(QLatin1String("/v1/v1"), Qt::CaseInsensitive))
+        cleanPath.chop(3);
+    if (cleanPath.endsWith(QLatin1String("/chat/completions"), Qt::CaseInsensitive)) {
+        QUrl fixed = url;
+        fixed.setPath(cleanPath);
+        return fixed.toString(QUrl::FullyEncoded);
+    }
+    if (!cleanPath.endsWith(QLatin1String("/v1"), Qt::CaseInsensitive))
+        cleanPath += QStringLiteral("/v1");
+    QUrl fixed = url;
+    fixed.setPath(cleanPath + QStringLiteral("/chat/completions"));
+    return fixed.toString(QUrl::FullyEncoded);
+}
+
+QString buildAzureOpenAiChatCompletionsUrl(const QString &resourceEndpoint,
+                                           const QString &deploymentName,
+                                           const QString &apiVersion) {
+    QString ep = resourceEndpoint.trimmed();
+    const QString dep = deploymentName.trimmed();
+    const QString ver = apiVersion.trimmed().isEmpty() ? QStringLiteral("2024-06-01") : apiVersion.trimmed();
+    if (ep.isEmpty() || dep.isEmpty() || ep.contains(QChar::Null) || dep.contains(QChar::Null))
+        return {};
+    if (!ep.contains(QStringLiteral("://")))
+        ep = QStringLiteral("https://") + ep;
+    while (ep.endsWith(QLatin1Char('/')))
+        ep.chop(1);
+    return QStringLiteral("%1/openai/deployments/%2/chat/completions?api-version=%3")
+        .arg(ep,
+             QString::fromUtf8(QUrl::toPercentEncoding(dep)),
+             QString::fromUtf8(QUrl::toPercentEncoding(ver)));
+}
+
+QJsonObject buildOpenAiResponsesApiRequest(const QString &model,
+                                           const QString &inputText,
+                                           const QString &instructions) {
+    QJsonObject req;
+    req.insert(QStringLiteral("model"), model.trimmed());
+    req.insert(QStringLiteral("input"), inputText);
+    if (!instructions.trimmed().isEmpty())
+        req.insert(QStringLiteral("instructions"), instructions.trimmed());
+    return req;
+}
+
+QString extractOpenAiResponsesOutputText(const QJsonObject &responseRoot) {
+    const QString direct = responseRoot.value(QStringLiteral("output_text")).toString();
+    if (!direct.isEmpty())
+        return direct;
+    QStringList parts;
+    const QJsonArray outputArr = responseRoot.value(QStringLiteral("output")).toArray();
+    for (const QJsonValue &ov : outputArr) {
+        const QJsonArray contents = ov.toObject().value(QStringLiteral("content")).toArray();
+        for (const QJsonValue &cv : contents) {
+            const QJsonObject cObj = cv.toObject();
+            const QString t = cObj.value(QStringLiteral("text")).toString();
+            if (!t.isEmpty())
+                parts.append(t);
+        }
+    }
+    return parts.join(QString());
+}
+
+QString mergeAiStreamChunkPreservingAnswer(const QString &accumulatedAnswer,
+                                           const QString &incomingChunk) {
+    const QString trimmedIn = incomingChunk.trimmed();
+    if (!accumulatedAnswer.isEmpty() &&
+        (trimmedIn.compare(QLatin1String("Thinking..."), Qt::CaseInsensitive) == 0 ||
+         trimmedIn.compare(QLatin1String("Analyzing..."), Qt::CaseInsensitive) == 0)) {
+        return accumulatedAnswer;
+    }
+    QString merged = accumulatedAnswer + incomingChunk;
+    if (merged.endsWith(QLatin1String("Rest AI Error")))
+        merged.chop(13);
+    return merged;
+}
+
+QString buildTextToSqlPromptEnvelope(DatabaseKind kind,
+                                     const QStringList &tableSchemas,
+                                     const QString &userQuestion) {
+    QStringList lines;
+    lines << QStringLiteral("Target Dialect: %1").arg(databaseKindKey(kind));
+    if (!tableSchemas.isEmpty()) {
+        lines << QStringLiteral("Schema Context:");
+        for (int i = 0; i < qMin(tableSchemas.size(), 32); ++i)
+            lines << tableSchemas.at(i).trimmed();
+    }
+    lines << QStringLiteral("Task: %1").arg(userQuestion.trimmed());
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString diagnoseAiEndpointHttpError(int httpStatusCode,
+                                    const QString &requestUrl,
+                                    const QString &responseSnippet) {
+    Q_UNUSED(requestUrl);
+    if (httpStatusCode == 404) {
+        return QStringLiteral("AI 服务端点返回 404 Not Found：请确认 Base URL 是否包含 /v1（或 Azure 部署名/api-version 是否正确）。%1")
+            .arg(responseSnippet.trimmed().left(120));
+    }
+    if (httpStatusCode == 401 || httpStatusCode == 403) {
+        return QStringLiteral("AI 服务端点鉴权失败（HTTP %1）：请检查会话密钥、Bearer Header 或本地模型权限设置。")
+            .arg(httpStatusCode);
+    }
+    if (httpStatusCode == 429) {
+        return QStringLiteral("AI 服务端点触发限流（HTTP 429）：请稍后重试或降低并发请求频率。");
+    }
+    if (httpStatusCode >= 500) {
+        return QStringLiteral("AI 服务端点内部错误（HTTP %1）：请检查模型服务或本地 Ollama 进程状态。")
+            .arg(httpStatusCode);
+    }
+    return {};
+}
+
+QString buildGeminiGenerateContentUrl(const QString &baseUrl, const QString &modelName) {
+    QString base = baseUrl.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("https://generativelanguage.googleapis.com");
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    const QString model = modelName.trimmed().isEmpty() ? QStringLiteral("gemini-2.5-flash") : modelName.trimmed();
+    const QString modelSegment = model.startsWith(QLatin1String("models/"))
+        ? model
+        : (QStringLiteral("models/") + model);
+    if (base.endsWith(QLatin1String("/v1beta")) || base.endsWith(QLatin1String("/v1")))
+        return QStringLiteral("%1/%2:generateContent").arg(base, modelSegment);
+    return QStringLiteral("%1/v1beta/%2:generateContent").arg(base, modelSegment);
+}
+
+QString parseGeminiApiError(const QByteArray &responseBody, int httpStatus) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(responseBody, &err);
+    if (err.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject e = doc.object().value(QStringLiteral("error")).toObject();
+        const QString msg = e.value(QStringLiteral("message")).toString().trimmed();
+        const QString status = e.value(QStringLiteral("status")).toString().trimmed();
+        if (!msg.isEmpty())
+            return status.isEmpty() ? msg : QStringLiteral("[%1] %2").arg(status, msg);
+    }
+    if (httpStatus >= 400)
+        return QStringLiteral("Google Gemini 请求失败（HTTP %1）。").arg(httpStatus);
+    return {};
+}
+
+QString buildDeepSeekChatEndpointUrl(const QString &baseUrl) {
+    QString base = baseUrl.trimmed();
+    if (base.isEmpty())
+        base = QStringLiteral("https://api.deepseek.com");
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    if (base.endsWith(QLatin1String("/chat/completions")))
+        return base;
+    if (base.endsWith(QLatin1String("/v1")))
+        return base + QStringLiteral("/chat/completions");
+    return base + QStringLiteral("/chat/completions");
+}
+
+CustomAiProfileDraft normalizeCustomAiProfileForEdit(const QJsonObject &storedObj) {
+    CustomAiProfileDraft draft;
+    draft.name = storedObj.value(QStringLiteral("name")).toString().trimmed();
+    draft.provider = storedObj.value(QStringLiteral("provider")).toString().trimmed();
+    if (draft.provider.isEmpty())
+        draft.provider = storedObj.value(QStringLiteral("kind")).toString().trimmed();
+    if (draft.provider.isEmpty())
+        draft.provider = QStringLiteral("custom");
+    draft.baseUrl = storedObj.value(QStringLiteral("baseUrl")).toString().trimmed();
+    if (draft.baseUrl.isEmpty())
+        draft.baseUrl = storedObj.value(QStringLiteral("endpoint")).toString().trimmed();
+    draft.model = storedObj.value(QStringLiteral("model")).toString().trimmed();
+    if (draft.model.isEmpty())
+        draft.model = storedObj.value(QStringLiteral("defaultModel")).toString().trimmed();
+    draft.valid = !draft.baseUrl.isEmpty() && !draft.model.isEmpty();
+    return draft;
+}
 }

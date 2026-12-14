@@ -270,4 +270,48 @@ QString exportHanaSchema(const ConnectionProfile& profile,const CatalogNode& nod
         return QString::fromUtf8(error.what());
     }
 }
+
+bool isHanaVectorColumnType(const QString& rawType) {
+    const QString upper = rawType.trimmed().toUpper();
+    return upper == QLatin1String("REAL_VECTOR") ||
+           upper.startsWith(QLatin1String("REAL_VECTOR(")) ||
+           upper == QLatin1String("HALF_VECTOR") ||
+           upper.startsWith(QLatin1String("HALF_VECTOR("));
+}
+
+QString formatHanaVectorTypeDdl(const QString& baseType, int dimensions) {
+    const QString upper = baseType.trimmed().toUpper();
+    const QString normalized = (upper.startsWith(QLatin1String("HALF_VECTOR")))
+        ? QStringLiteral("HALF_VECTOR")
+        : QStringLiteral("REAL_VECTOR");
+    if (dimensions > 0) {
+        const int boundedDim = qBound(1, dimensions, 65000);
+        return QStringLiteral("%1(%2)").arg(normalized).arg(boundedDim);
+    }
+    return normalized;
+}
+
+QString normalizeHanaEditionName(const QString& rawEdition) {
+    const QString cleaned = rawEdition.trimmed();
+    return cleaned.isEmpty() ? QStringLiteral("Standard") : cleaned;
+}
+
+QString buildHanaSortedTriggersSql(const QString& schema) {
+    QString sc = schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (sc.isEmpty()) {
+        return QStringLiteral(
+            "SELECT SCHEMA_NAME, TRIGGER_NAME, SUBJECT_TABLE_SCHEMA, SUBJECT_TABLE_NAME, "
+            "TRIGGER_ACTION_TIME, TRIGGER_EVENT, IS_VALID, IS_ENABLED "
+            "FROM SYS.TRIGGERS "
+            "ORDER BY SCHEMA_NAME ASC, TRIGGER_NAME ASC;");
+    }
+    return QStringLiteral(
+        "SELECT SCHEMA_NAME, TRIGGER_NAME, SUBJECT_TABLE_SCHEMA, SUBJECT_TABLE_NAME, "
+        "TRIGGER_ACTION_TIME, TRIGGER_EVENT, IS_VALID, IS_ENABLED "
+        "FROM SYS.TRIGGERS "
+        "WHERE SCHEMA_NAME = '%1' "
+        "ORDER BY TRIGGER_NAME ASC;")
+        .arg(sc);
+}
 }

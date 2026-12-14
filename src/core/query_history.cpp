@@ -555,4 +555,22 @@ QVector<QueryHistoryEntry> deduplicateRecentHistoryEntries(const QVector<QueryHi
     return out;
 }
 
+QueryHistoryRetentionPolicy normalizeQueryHistoryRetentionPolicy(const QueryHistoryRetentionPolicy &raw) {
+    QueryHistoryRetentionPolicy p = raw;
+    p.maxEntries = qBound(50, raw.maxEntries, 100000);
+    p.maxAgeDays = qBound(1, raw.maxAgeDays, 3650);
+    return p;
+}
+
+QVector<QueryHistoryEntry> sortQueryHistoryByDuration(QVector<QueryHistoryEntry> entries,
+                                                      bool descending) {
+    std::stable_sort(entries.begin(), entries.end(),
+                     [descending](const QueryHistoryEntry &a, const QueryHistoryEntry &b) {
+                         if (a.durationMs != b.durationMs)
+                             return descending ? (a.durationMs > b.durationMs) : (a.durationMs < b.durationMs);
+                         return a.id > b.id;
+                     });
+    return entries;
+}
+
 } // namespace quesail

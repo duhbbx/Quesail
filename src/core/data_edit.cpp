@@ -25,6 +25,7 @@
 #include "quesail/sql_editor_helpers.hpp"
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QTime>
 #include <limits>
 #include "quesail/cql_values.hpp"
 #include "quesail/cql_views.hpp"
@@ -5422,5 +5423,639 @@ QString formatPostgresCompositeTypeLiteral(const QStringList &fieldValues,
             sql += QStringLiteral("::") + quotedParts.join(QLatin1Char('.'));
     }
     return sql;
+}
+
+QString buildClickHouseAlterUpdateSql(const QString &database,
+                                      const QString &tableName,
+                                      const QVector<QPair<QString, QString>> &assignmentsSql,
+                                      const QString &wherePredicateSql) {
+    const QString tbl = tableName.trimmed();
+    const QString whereClause = wherePredicateSql.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        throw std::invalid_argument("ClickHouse ALTER UPDATE requires a non-empty table name.");
+    if (assignmentsSql.isEmpty())
+        throw std::invalid_argument("ClickHouse ALTER UPDATE requires at least one assignment.");
+    if (whereClause.isEmpty())
+        throw std::invalid_argument("ClickHouse ALTER UPDATE requires a non-empty WHERE predicate.");
+
+    QStringList setParts;
+    setParts.reserve(assignmentsSql.size());
+    for (const auto &pair : assignmentsSql) {
+        const QString col = pair.first.trimmed();
+        if (col.isEmpty() || col.contains(QChar::Null))
+            throw std::invalid_argument("ClickHouse ALTER UPDATE assignment column cannot be empty.");
+        setParts.append(QStringLiteral("%1 = %2")
+                            .arg(quoteIdentifier(col, DatabaseKind::ClickHouse), pair.second));
+    }
+
+    const QString db = database.trimmed();
+    const QString target = db.isEmpty()
+                               ? quoteIdentifier(tbl, DatabaseKind::ClickHouse)
+                               : (quoteIdentifier(db, DatabaseKind::ClickHouse) + QLatin1Char('.') +
+                                  quoteIdentifier(tbl, DatabaseKind::ClickHouse));
+    return QStringLiteral("ALTER TABLE %1 UPDATE %2 WHERE %3;")
+        .arg(target, setParts.join(QStringLiteral(", ")), whereClause);
+}
+
+bool isGridCellValueModified(const QVariant &originalValue,
+                             const QVariant &editedValue,
+                             const QString &columnTypeName) {
+    const bool origNull = !originalValue.isValid() || originalValue.isNull();
+    const bool editNull = !editedValue.isValid() || editedValue.isNull();
+    if (origNull != editNull)
+        return true;
+    if (origNull && editNull)
+        return false;
+
+    const QString origText = originalValue.toString();
+    const QString editText = editedValue.toString();
+    if (origText == editText)
+        return false;
+
+    const QString lowerType = columnTypeName.trimmed().toLower();
+    if (lowerType.contains(QLatin1String("json"))) {
+        QJsonParseError errA;
+        QJsonParseError errB;
+        const QJsonDocument docA = QJsonDocument::fromJson(origText.toUtf8(), &errA);
+        const QJsonDocument docB = QJsonDocument::fromJson(editText.toUtf8(), &errB);
+        if (errA.error == QJsonParseError::NoError && errB.error == QJsonParseError::NoError) {
+            return docA.toJson(QJsonDocument::Compact) != docB.toJson(QJsonDocument::Compact);
+        }
+        return true;
+    }
+
+    return true;
+}
+
+QString normalizeClickHouseDateLiteral(const QString &rawDateOrTimestamp,
+                                      const QString &clickHouseTypeName) {
+    QString raw = rawDateOrTimestamp.trimmed();
+    if (raw.isEmpty())
+        return {};
+
+    static const QRegularExpression kDatePrefixRe(
+        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})(?:[T ](\\d{2}:\\d{2}:\\d{2}))?"));
+    const QRegularExpressionMatch m = kDatePrefixRe.match(raw);
+    const QString lowerType = clickHouseTypeName.trimmed().toLower();
+    const bool isDateOnly = (lowerType == QLatin1String("date") ||
+                             lowerType == QLatin1String("date32") ||
+                             lowerType == QLatin1String("nullable(date)") ||
+                             lowerType == QLatin1String("nullable(date32)"));
+    if (m.hasMatch()) {
+        const QString datePart = m.captured(1);
+        const QString timePart = m.captured(2);
+        if (isDateOnly || timePart.isEmpty())
+            return datePart;
+        return datePart + QLatin1Char(' ') + timePart;
+    }
+    return raw;
+}
+
+QString formatJsonCellForGridDisplay(const QVariant &value, bool isNull) {
+    if (isNull || !value.isValid() || value.isNull())
+        return QStringLiteral("(NULL)");
+    const int ut = value.userType();
+    if (ut == QMetaType::QVariantMap || ut == QMetaType::QVariantList) {
+        return QString::fromUtf8(QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact));
+    }
+    return value.toString();
+}
+
+QString formatSqliteJsonbSqlLiteral(const QString &jsonText) {
+    QString escaped = jsonText;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("jsonb('%1')").arg(escaped);
+}
+
+QString stripLeadingSqlCommentsForEditCheck(const QString &sql) {
+    const int n = sql.size();
+    int i = 0;
+    while (i < n) {
+        while (i < n && sql.at(i).isSpace())
+            ++i;
+        if (i >= n)
+            break;
+        if (sql.at(i) == QLatin1Char('#') ||
+            (i + 1 < n && sql.at(i) == QLatin1Char('-') && sql.at(i + 1) == QLatin1Char('-'))) {
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (i + 1 < n && sql.at(i) == QLatin1Char('/') && sql.at(i + 1) == QLatin1Char('*')) {
+            const int end = sql.indexOf(QStringLiteral("*/"), i + 2);
+            if (end < 0)
+                return {};
+            i = end + 2;
+            continue;
+        }
+        break;
+    }
+    return sql.mid(i).trimmed();
+}
+
+QString buildSanitizedServerSideTableFilterWhere(const QString &rawFilterClause) {
+    QString active;
+    const int n = rawFilterClause.size();
+    active.reserve(n);
+
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inBacktick = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+
+    for (int i = 0; i < n; ++i) {
+        const QChar c = rawFilterClause.at(i);
+        const QChar next = (i + 1 < n) ? rawFilterClause.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            if (c == QLatin1Char('\n')) {
+                inLineComment = false;
+                active.append(QLatin1Char('\n'));
+            }
+            continue;
+        }
+        if (inBlockComment) {
+            if (c == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                active.append(QLatin1Char(' '));
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            active.append(c);
+            if (c == QLatin1Char('\'') && next == QLatin1Char('\'')) {
+                active.append(next);
+                ++i;
+            } else if (c == QLatin1Char('\'')) {
+                inSingle = false;
+            }
+            continue;
+        }
+        if (inDouble) {
+            active.append(c);
+            if (c == QLatin1Char('"'))
+                inDouble = false;
+            continue;
+        }
+        if (inBacktick) {
+            active.append(c);
+            if (c == QLatin1Char('`'))
+                inBacktick = false;
+            continue;
+        }
+
+        if (c == QLatin1Char('#') || (c == QLatin1Char('-') && next == QLatin1Char('-'))) {
+            inLineComment = true;
+            if (c == QLatin1Char('-'))
+                ++i;
+            continue;
+        }
+        if (c == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('\''))
+            inSingle = true;
+        else if (c == QLatin1Char('"'))
+            inDouble = true;
+        else if (c == QLatin1Char('`'))
+            inBacktick = true;
+
+        active.append(c);
+    }
+
+    QString out = active.trimmed();
+    while (out.endsWith(QLatin1Char(';')))
+        out.chop(1);
+    return out.trimmed();
+}
+
+QString buildCompositeFkLookupWhereSql(DatabaseKind kind,
+                                       const QStringList &refColumns,
+                                       const QStringList &literalValues) {
+    if (refColumns.isEmpty() || refColumns.size() != literalValues.size())
+        return {};
+    QStringList predicates;
+    predicates.reserve(refColumns.size());
+    for (int i = 0; i < refColumns.size(); ++i) {
+        const QString col = refColumns.at(i).trimmed();
+        const QString val = literalValues.at(i).trimmed();
+        if (col.isEmpty() || val.isEmpty())
+            return {};
+        predicates.append(QStringLiteral("%1 = %2").arg(quoteIdentifier(col, kind), val));
+    }
+    return predicates.join(QStringLiteral(" AND "));
+}
+
+QString formatPostgresEnumArrayLiteral(const QStringList &enumValues,
+                                       const QString &enumTypeName) {
+    QString typeCast;
+    const QString rawType = enumTypeName.trimmed();
+    if (!rawType.isEmpty()) {
+        const QStringList parts = rawType.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+        QStringList quotedParts;
+        for (const QString &p : parts)
+            quotedParts.append(quoteIdentifier(p.trimmed(), DatabaseKind::PostgreSQL));
+        if (!quotedParts.isEmpty())
+            typeCast = QStringLiteral("::") + quotedParts.join(QLatin1Char('.')) + QStringLiteral("[]");
+    }
+
+    if (enumValues.isEmpty())
+        return QStringLiteral("'{}'") + typeCast;
+
+    QStringList elems;
+    elems.reserve(enumValues.size());
+    for (const QString &v : enumValues) {
+        QString escaped = v;
+        escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+        elems.append(QLatin1Char('\'') + escaped + QLatin1Char('\''));
+    }
+    return QStringLiteral("ARRAY[%1]%2").arg(elems.join(QStringLiteral(", ")), typeCast);
+}
+
+QString preserveSmallDecimalPrecisionText(const QString &rawNumericText, int maxScale) {
+    const QString s = rawNumericText.trimmed();
+    static const QRegularExpression kDecRe(QStringLiteral("^([+-]?)(\\d+)(?:\\.(\\d+))?$"));
+    const QRegularExpressionMatch m = kDecRe.match(s);
+    if (!m.hasMatch())
+        return s;
+
+    const QString sign = m.captured(1);
+    const QString intPart = m.captured(2);
+    const QString fracPart = m.captured(3);
+    if (fracPart.isEmpty())
+        return sign + intPart;
+
+    const int scaleCap = qBound(1, maxScale, 38);
+    return sign + intPart + QLatin1Char('.') + fracPart.left(scaleCap);
+}
+
+QString formatUuidFilterLiteralForDialect(DatabaseKind kind, const QString &rawUuid) {
+    const QString u = rawUuid.trimmed();
+    static const QRegularExpression kUuidRe(
+        QStringLiteral("^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"));
+    if (!kUuidRe.match(u).hasMatch())
+        return {};
+    const QString lower = u.toLower();
+    if (usesNativePostgres(kind) || kind == DatabaseKind::CockroachDb)
+        return QStringLiteral("'%1'::uuid").arg(lower);
+    return QStringLiteral("'%1'").arg(lower);
+}
+
+QStringList filterInsertableNonGeneratedColumns(const QVector<TableColumn> &columns) {
+    QStringList out;
+    out.reserve(columns.size());
+    for (const TableColumn &col : columns) {
+        const QString name = col.name.trimmed();
+        if (name.isEmpty() || col.autoIncrement || isColumnGeneratedReadOnly(col))
+            continue;
+        const QString lower = name.toLower();
+        if (lower == QLatin1String("rowid") || lower == QLatin1String("_rowid_") ||
+            lower == QLatin1String("ctid") || lower == QLatin1String("xmin") ||
+            lower == QLatin1String("xmax")) {
+            continue;
+        }
+        out.append(name);
+    }
+    return out;
+}
+
+QString formatOracleTimestampWithTimeZoneLiteral(const QString &isoTimestampWithTz) {
+    QString s = isoTimestampWithTz.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return QStringLiteral("NULL");
+
+    static const QRegularExpression kIsoTzRe(
+        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)(Z|[+-]\\d{2}:?\\d{2})?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = kIsoTzRe.match(s);
+    if (m.hasMatch()) {
+        QString tz = m.captured(3);
+        if (tz.compare(QLatin1String("Z"), Qt::CaseInsensitive) == 0) {
+            tz = QStringLiteral("+00:00");
+        } else if (tz.size() == 5 && (tz.startsWith(QLatin1Char('+')) || tz.startsWith(QLatin1Char('-')))) {
+            tz = tz.left(3) + QLatin1Char(':') + tz.mid(3);
+        }
+        const QString body = m.captured(1) + QLatin1Char(' ') + m.captured(2) +
+                             (tz.isEmpty() ? QString() : (QLatin1Char(' ') + tz));
+        return QStringLiteral("TIMESTAMP '%1'").arg(body);
+    }
+
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("TIMESTAMP '%1'").arg(s);
+}
+
+QString buildSafeTotalRowCountSql(DatabaseKind kind, const QString &baseSelectSql) {
+    QString s = baseSelectSql.trimmed();
+    while (s.endsWith(QLatin1Char(';')))
+        s.chop(1);
+    s = s.trimmed();
+    if (s.isEmpty())
+        return {};
+
+    // SQL Server disallows ORDER BY in subqueries unless paired with TOP/OFFSET/FOR XML
+    if (kind == DatabaseKind::SQLServer) {
+        static const QRegularExpression kTopOrOffsetRe(
+            QStringLiteral("\\b(?:TOP\\s+\\d+|OFFSET\\s+\\d+)\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (!kTopOrOffsetRe.match(s).hasMatch()) {
+            // Strip only a top-level trailing ORDER BY outside parentheses
+            int depth = 0;
+            bool inSingle = false;
+            int lastTopOrderIdx = -1;
+            const QString upper = s.toUpper();
+            for (int i = 0; i < s.size(); ++i) {
+                const QChar c = s.at(i);
+                if (inSingle) {
+                    if (c == QLatin1Char('\'')) inSingle = false;
+                    continue;
+                }
+                if (c == QLatin1Char('\'')) { inSingle = true; continue; }
+                if (c == QLatin1Char('(')) { ++depth; continue; }
+                if (c == QLatin1Char(')') && depth > 0) { --depth; continue; }
+                if (depth == 0 && upper.mid(i, 8) == QLatin1String("ORDER BY") &&
+                    (i == 0 || !upper.at(i - 1).isLetterOrNumber())) {
+                    lastTopOrderIdx = i;
+                }
+            }
+            if (lastTopOrderIdx > 0)
+                s = s.left(lastTopOrderIdx).trimmed();
+        }
+        return QStringLiteral("SELECT COUNT_BIG(*) FROM (%1) AS _quesail_cnt;").arg(s);
+    }
+
+    if (kind == DatabaseKind::Oracle)
+        return QStringLiteral("SELECT COUNT(*) FROM (%1) _quesail_cnt").arg(s);
+    return QStringLiteral("SELECT COUNT(*) FROM (%1) AS _quesail_cnt;").arg(s);
+}
+
+bool canEditNotNullColumnWithNonEmptyInput(bool columnNotNull, const QVariant &newValue) {
+    Q_UNUSED(columnNotNull);
+    return newValue.isValid() && !newValue.isNull();
+}
+
+QString defaultInsertLiteralForColumnType(DatabaseKind kind, const QString &columnType, bool nullable) {
+    Q_UNUSED(kind);
+    const QString lower = columnType.trimmed().toLower();
+    if (lower == QLatin1String("json") || lower == QLatin1String("jsonb")) {
+        return nullable ? QStringLiteral("NULL") : QStringLiteral("{}");
+    }
+    return nullable ? QStringLiteral("NULL") : QString();
+}
+
+QString formatJsonbCellUpdateLiteral(DatabaseKind kind, const QString &jsonText) {
+    QString payload = jsonText.trimmed();
+    if (payload.isEmpty())
+        payload = QStringLiteral("{}");
+    payload.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const bool isPg = (kind == DatabaseKind::PostgreSQL ||
+                       kind == DatabaseKind::Kingbase ||
+                       kind == DatabaseKind::OpenGauss ||
+                       kind == DatabaseKind::GaussDb ||
+                       kind == DatabaseKind::PolarDbPostgres ||
+                       kind == DatabaseKind::CockroachDb ||
+                       kind == DatabaseKind::YugabyteDb ||
+                       kind == DatabaseKind::TimescaleDb);
+    if (isPg)
+        return QStringLiteral("'%1'::jsonb").arg(payload);
+    return QStringLiteral("'%1'").arg(payload);
+}
+
+qint64 safeBlobByteLength(const QVariant &cellValue) {
+    if (!cellValue.isValid() || cellValue.isNull())
+        return 0;
+    if (cellValue.userType() == QMetaType::QByteArray)
+        return cellValue.toByteArray().size();
+    return cellValue.toString().toUtf8().size();
+}
+
+QString normalizeClickHouseTimestampInputForWrite(const QString &rawOrFormattedValue) {
+    QString s = rawOrFormattedValue.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    static const QRegularExpression slashDateRe(
+        QStringLiteral("^(\\d{4})/(\\d{2})/(\\d{2})([T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)?$"));
+    const auto sm = slashDateRe.match(s);
+    if (sm.hasMatch())
+        s = sm.captured(1) + QLatin1Char('-') + sm.captured(2) + QLatin1Char('-') + sm.captured(3) + sm.captured(4);
+    if (s.size() >= 19 && s.at(10) == QLatin1Char('T'))
+        s[10] = QLatin1Char(' ');
+    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive) && s.size() > 11)
+        s.chop(1);
+    return s.trimmed();
+}
+
+QString formatSqlServerBitLiteral(const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    if (value.userType() == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+    if (value.userType() == QMetaType::Int || value.userType() == QMetaType::UInt ||
+        value.userType() == QMetaType::LongLong || value.userType() == QMetaType::ULongLong) {
+        return (value.toLongLong() != 0) ? QStringLiteral("1") : QStringLiteral("0");
+    }
+    const QString s = value.toString().trimmed().toLower();
+    if (s.isEmpty() || s == QLatin1String("null"))
+        return QStringLiteral("NULL");
+    if (s == QLatin1String("1") || s == QLatin1String("true") ||
+        s == QLatin1String("yes") || s == QLatin1String("on") || s == QLatin1String("b'1'"))
+        return QStringLiteral("1");
+    return QStringLiteral("0");
+}
+
+QString formatLocaleIndependentBinaryPkLiteral(DatabaseKind kind, const QByteArray &bytes) {
+    const QString hexUpper = QString::fromLatin1(bytes.toHex().toUpper());
+    const QString hexLower = hexUpper.toLower();
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+        kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb)
+        return QStringLiteral("X'%1'").arg(hexUpper);
+    if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Redshift ||
+        kind == DatabaseKind::Kingbase || kind == DatabaseKind::OpenGauss ||
+        kind == DatabaseKind::GaussDb || kind == DatabaseKind::PolarDbPostgres ||
+        kind == DatabaseKind::CockroachDb || kind == DatabaseKind::YugabyteDb ||
+        kind == DatabaseKind::TimescaleDb)
+        return QStringLiteral("'\\x%1'::bytea").arg(hexLower);
+    if (kind == DatabaseKind::SQLServer)
+        return hexUpper.isEmpty() ? QStringLiteral("0x") : QStringLiteral("0x%1").arg(hexUpper);
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+        kind == DatabaseKind::OceanBaseOracle)
+        return QStringLiteral("HEXTORAW('%1')").arg(hexUpper);
+    return QStringLiteral("X'%1'").arg(hexUpper);
+}
+
+QStringList buildBulkCellUpdateStatements(DatabaseKind kind,
+                                          const QString &qualifiedTableSql,
+                                          const QVector<BulkCellUpdateEntry> &entries) {
+    const QString tbl = qualifiedTableSql.trimmed();
+    if (tbl.isEmpty() || entries.isEmpty())
+        return {};
+    auto qCol = [kind](QString col) {
+        col = col.trimmed();
+        if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+            kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX) {
+            col.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QLatin1Char('`') + col + QLatin1Char('`');
+        }
+        if (kind == DatabaseKind::SQLServer) {
+            col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+            return QLatin1Char('[') + col + QLatin1Char(']');
+        }
+        col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + col + QLatin1Char('"');
+    };
+
+    QVector<QPair<QString, QStringList>> grouped;
+    for (const BulkCellUpdateEntry &e : entries) {
+        const QString pred = e.rowKeyPredicateSql.trimmed();
+        const QString col = e.columnName.trimmed();
+        const QString lit = e.valueLiteralSql.trimmed();
+        if (pred.isEmpty() || col.isEmpty() || lit.isEmpty())
+            continue;
+        const QString assign = QStringLiteral("%1 = %2").arg(qCol(col), lit);
+        bool merged = false;
+        for (auto &pair : grouped) {
+            if (pair.first == pred) {
+                pair.second.append(assign);
+                merged = true;
+                break;
+            }
+        }
+        if (!merged)
+            grouped.append(qMakePair(pred, QStringList{assign}));
+    }
+
+    QStringList stmts;
+    stmts.reserve(grouped.size());
+    for (const auto &pair : grouped) {
+        stmts.append(QStringLiteral("UPDATE %1 SET %2 WHERE %3;")
+                         .arg(tbl, pair.second.join(QStringLiteral(", ")), pair.first));
+    }
+    return stmts;
+}
+
+QStringList resolveEditableRowKeyColumns(DatabaseKind kind,
+                                         const QStringList &primaryKeyCols,
+                                         const QStringList &uniqueKeyCols,
+                                         const QStringList &availableResultCols) {
+    QSet<QString> avail;
+    for (const QString &c : availableResultCols)
+        avail.insert(c.trimmed().toLower());
+
+    auto allPresent = [&](const QStringList &candidate) {
+        if (candidate.isEmpty())
+            return false;
+        for (const QString &k : candidate) {
+            if (!avail.contains(k.trimmed().toLower()))
+                return false;
+        }
+        return true;
+    };
+
+    if (allPresent(primaryKeyCols))
+        return primaryKeyCols;
+    if (allPresent(uniqueKeyCols))
+        return uniqueKeyCols;
+
+    if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Kingbase ||
+        kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+        kind == DatabaseKind::PolarDbPostgres) {
+        if (avail.contains(QStringLiteral("ctid")))
+            return {QStringLiteral("ctid")};
+    } else if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Dameng ||
+               kind == DatabaseKind::OceanBaseOracle || kind == DatabaseKind::SQLite) {
+        if (avail.contains(QStringLiteral("rowid")))
+            return {QStringLiteral("rowid")};
+    }
+    return {};
+}
+
+QString buildSetNullColumnAssignmentSql(DatabaseKind kind,
+                                        const QString &columnName,
+                                        bool columnNullable) {
+    if (!columnNullable)
+        return {};
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX) {
+        col.replace(QLatin1Char('`'), QStringLiteral("``"));
+        return QStringLiteral("`%1` = NULL").arg(col);
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        col.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QStringLiteral("[%1] = NULL").arg(col);
+    }
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("\"%1\" = NULL").arg(col);
+}
+
+QStringList resolveUpdatableColumnsForQueryResult(const QStringList &resultColumns,
+                                                  const QStringList &tableBaseColumns,
+                                                  const QSet<QString> &computedExpressionColumns) {
+    QSet<QString> baseLower;
+    for (const QString &b : tableBaseColumns)
+        baseLower.insert(b.trimmed().toLower());
+    QSet<QString> computedLower;
+    for (const QString &c : computedExpressionColumns)
+        computedLower.insert(c.trimmed().toLower());
+
+    QStringList editable;
+    for (const QString &col : resultColumns) {
+        const QString key = col.trimmed().toLower();
+        if (!key.isEmpty() && baseLower.contains(key) && !computedLower.contains(key))
+            editable.append(col.trimmed());
+    }
+    return editable;
+}
+
+QString formatSqlDurationValue(const QVariant &value, const QString &columnTypeName) {
+    Q_UNUSED(columnTypeName);
+    if (!value.isValid() || value.isNull())
+        return {};
+    if (value.userType() == QMetaType::QTime)
+        return value.toTime().toString(QStringLiteral("HH:mm:ss"));
+    if (value.userType() == QMetaType::QByteArray)
+        return QString::fromUtf8(value.toByteArray()).trimmed();
+    const QString s = value.toString().trimmed();
+    if (!s.isEmpty())
+        return s;
+    if (value.userType() == QMetaType::LongLong || value.userType() == QMetaType::Int) {
+        const qint64 secs = value.toLongLong();
+        const bool neg = secs < 0;
+        const qint64 absSecs = neg ? -secs : secs;
+        const qint64 h = absSecs / 3600;
+        const qint64 m = (absSecs % 3600) / 60;
+        const qint64 sec = absSecs % 60;
+        return QStringLiteral("%1%2:%3:%4")
+            .arg(neg ? QStringLiteral("-") : QString())
+            .arg(h, 2, 10, QLatin1Char('0'))
+            .arg(m, 2, 10, QLatin1Char('0'))
+            .arg(sec, 2, 10, QLatin1Char('0'));
+    }
+    return {};
+}
+
+bool validateSingleRowMutationSafety(const QStringList &primaryKeyColumns,
+                                     const QVariantList &keyValues,
+                                     int expectedAffectedRows,
+                                     QString *errorOut) {
+    if (primaryKeyColumns.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("当前表缺少主键或唯一定位列，已阻止未带主键条件的单行修改/删除操作。");
+        return false;
+    }
+    if (keyValues.size() != primaryKeyColumns.size()) {
+        if (errorOut) *errorOut = QStringLiteral("主键值数量与主键列数量不匹配，无法安全定位唯一记录。");
+        return false;
+    }
+    if (expectedAffectedRows > 1) {
+        if (errorOut) *errorOut = QStringLiteral("预期影响行数为 %1（超过单行安全上限），已阻止执行以防误删。").arg(expectedAffectedRows);
+        return false;
+    }
+    return true;
 }
 }

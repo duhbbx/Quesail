@@ -441,4 +441,90 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
     lookup("SELECT " + names.builtin(profile.driver==DatabaseKind::UxDb ? quoteIdentifier(row.value(3).toString(),profile.driver) : validator) + "($1::oid)",
            {oidText(row.value(1).toString())});
 }
+
+QString buildPostgresProcedureCallPreviewSql(const QString& schema,
+                                             const QString& procName,
+                                             const QVector<PgRoutineParam>& params) {
+    const QString proc = procName.trimmed();
+    if (proc.isEmpty())
+        return {};
+    auto qPg = [](const QString& id) {
+        QString s = id.trimmed();
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    const QString s = schema.trimmed();
+    const QString target = s.isEmpty() ? qPg(proc) : (qPg(s) + QLatin1Char('.') + qPg(proc));
+
+    QStringList argPlaceholders;
+    for (const PgRoutineParam& p : params) {
+        const QString mode = p.mode.trimmed().toUpper();
+        if (mode == QLatin1String("OUT"))
+            continue;
+        if (mode == QLatin1String("INOUT")) {
+            argPlaceholders.append(p.name.trimmed().isEmpty()
+                                       ? QStringLiteral("NULL")
+                                       : QStringLiteral("NULL /* %1 INOUT %2 */").arg(p.name.trimmed(), p.dataType.trimmed()));
+        } else {
+            argPlaceholders.append(p.name.trimmed().isEmpty()
+                                       ? QStringLiteral("NULL")
+                                       : QStringLiteral(":%1").arg(p.name.trimmed()));
+        }
+    }
+    return QStringLiteral("CALL %1(%2);").arg(target, argPlaceholders.join(QStringLiteral(", ")));
+}
+
+QString buildPostgresRoutinesCatalogSql(const QString& schema,
+                                        bool includeProcedures,
+                                        bool includeFunctions) {
+    QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QStringList kinds;
+    if (includeFunctions) kinds << QStringLiteral("'f'");
+    if (includeProcedures) kinds << QStringLiteral("'p'");
+    if (kinds.isEmpty()) kinds << QStringLiteral("'f'") << QStringLiteral("'p'");
+
+    return QStringLiteral(
+               "SELECT p.proname AS routine_name, p.prokind AS routine_kind, "
+               "pg_catalog.pg_get_function_identity_arguments(p.oid) AS identity_args "
+               "FROM pg_catalog.pg_proc p "
+               "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+               "WHERE n.nspname = '%1' AND p.prokind IN (%2) "
+               "ORDER BY p.proname, identity_args;")
+        .arg(s, kinds.join(QStringLiteral(", ")));
+}
+
+QString buildYugabyteMaterializedViewsCatalogSql(const QString& schema) {
+    QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT matviewname, matviewowner, ispopulated, definition "
+               "FROM pg_catalog.pg_matviews "
+               "WHERE schemaname = '%1' "
+               "ORDER BY matviewname;")
+        .arg(s);
+}
+
+bool containsPostgresBeginAtomicRoutineBody(const QString& sql) {
+    static const QRegularExpression beginAtomicRe(
+        QStringLiteral("\\bBEGIN\\s+ATOMIC\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return beginAtomicRe.match(sql).hasMatch();
+}
+
+QString buildEdbCompatibleFunctionsCatalogSql(const QString& schema, int pgMajorVersion) {
+    QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    const QString kindFilter = (pgMajorVersion >= 11)
+        ? QStringLiteral(" AND p.prokind IN ('f', 'w')")
+        : QString();
+    return QStringLiteral(
+        "SELECT p.oid, p.proname, n.nspname AS schema_name, "
+        "pg_catalog.pg_get_function_identity_arguments(p.oid) AS args "
+        "FROM pg_catalog.pg_proc p "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = '%1'%2 "
+        "ORDER BY p.proname, args;")
+        .arg(s, kindFilter);
+}
 }

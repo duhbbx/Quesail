@@ -98,4 +98,40 @@ RabbitMqMessageCommand parseRabbitMqMessageCommand(bool readOnly,const QJsonObje
     return out;
 }
 
+QJsonObject serializeRabbitMqAmqpProperties(const RabbitMqAmqpProperties& props) {
+    QJsonObject obj;
+    if (!props.contentType.trimmed().isEmpty())
+        obj.insert(QStringLiteral("content_type"), props.contentType.trimmed());
+    if (!props.contentEncoding.trimmed().isEmpty())
+        obj.insert(QStringLiteral("content_encoding"), props.contentEncoding.trimmed());
+    obj.insert(QStringLiteral("delivery_mode"), qBound(1, props.deliveryMode, 2));
+    if (!props.expirationMs.trimmed().isEmpty())
+        obj.insert(QStringLiteral("expiration"), props.expirationMs.trimmed());
+    if (props.priority > 0)
+        obj.insert(QStringLiteral("priority"), qBound(0, props.priority, 9));
+    if (!props.correlationId.trimmed().isEmpty())
+        obj.insert(QStringLiteral("correlation_id"), props.correlationId.trimmed());
+    if (!props.replyTo.trimmed().isEmpty())
+        obj.insert(QStringLiteral("reply_to"), props.replyTo.trimmed());
+    if (!props.messageId.trimmed().isEmpty())
+        obj.insert(QStringLiteral("message_id"), props.messageId.trimmed());
+    if (!props.headers.isEmpty())
+        obj.insert(QStringLiteral("headers"), props.headers);
+    return obj;
+}
+
+RabbitMqAmqpProperties parseRabbitMqAmqpProperties(const QJsonObject& obj) {
+    RabbitMqAmqpProperties props;
+    props.contentType = obj.value(QStringLiteral("content_type")).toString().trimmed();
+    props.contentEncoding = obj.value(QStringLiteral("content_encoding")).toString().trimmed();
+    props.deliveryMode = qBound(1, obj.value(QStringLiteral("delivery_mode")).toInt(1), 2);
+    props.expirationMs = obj.value(QStringLiteral("expiration")).toString().trimmed();
+    props.priority = qBound(0, obj.value(QStringLiteral("priority")).toInt(0), 9);
+    props.correlationId = obj.value(QStringLiteral("correlation_id")).toString().trimmed();
+    props.replyTo = obj.value(QStringLiteral("reply_to")).toString().trimmed();
+    props.messageId = obj.value(QStringLiteral("message_id")).toString().trimmed();
+    props.headers = obj.value(QStringLiteral("headers")).toObject();
+    return props;
+}
+
 }

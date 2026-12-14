@@ -8,8 +8,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTemporaryFile>
+#include <stdexcept>
 
 namespace quesail {
 namespace {
@@ -237,5 +239,233 @@ QString exportDuckDbSchemaSql(const ConnectionProfile& profile, const CatalogNod
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QString buildDuckDbS3SecretSql(const DuckDbS3EndpointSpec& spec) {
+    QString name = spec.secretName.trimmed();
+    static const QRegularExpression kSecretNameRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    if (!kSecretNameRe.match(name).hasMatch())
+        throw std::invalid_argument("Invalid DuckDB secret identifier.");
+
+    QString endpoint = spec.endpoint.trimmed();
+    if (endpoint.startsWith(QLatin1String("https://"), Qt::CaseInsensitive))
+        endpoint = endpoint.mid(8);
+    else if (endpoint.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))
+        endpoint = endpoint.mid(7);
+    while (endpoint.endsWith(QLatin1Char('/')))
+        endpoint.chop(1);
+
+    if (endpoint.isEmpty() || endpoint.contains(QChar::Null) ||
+        endpoint.contains(QLatin1Char('\'')) || endpoint.contains(QLatin1Char('@')) ||
+        endpoint.contains(QLatin1Char('\r')) || endpoint.contains(QLatin1Char('\n'))) {
+        throw std::invalid_argument("Invalid DuckDB S3 endpoint host.");
+    }
+
+    QString parts;
+    parts += QStringLiteral("TYPE S3");
+    if (spec.useCredentialChain)
+        parts += QStringLiteral(", PROVIDER CREDENTIAL_CHAIN");
+    parts += QStringLiteral(", ENDPOINT '%1'").arg(endpoint);
+    parts += QStringLiteral(", URL_STYLE '%1'")
+                 .arg(spec.pathStyle ? QStringLiteral("path") : QStringLiteral("vhost"));
+    parts += QStringLiteral(", USE_SSL %1")
+                 .arg(spec.useSsl ? QStringLiteral("true") : QStringLiteral("false"));
+
+    QString region = spec.region.trimmed();
+    if (!region.isEmpty()) {
+        if (region.contains(QLatin1Char('\'')) || region.contains(QChar::Null))
+            throw std::invalid_argument("Invalid DuckDB S3 region.");
+        parts += QStringLiteral(", REGION '%1'").arg(region);
+    }
+
+    return QStringLiteral("CREATE OR REPLACE SECRET \"%1\" (%2);").arg(name, parts);
+}
+
+bool isDuckDbSpatialGeometryType(const QString& columnTypeName) {
+    const QString t = columnTypeName.trimmed().toUpper();
+    return t == QLatin1String("GEOMETRY") || t == QLatin1String("WKB_BLOB") ||
+           t == QLatin1String("POINT_2D") || t == QLatin1String("LINESTRING_2D") ||
+           t == QLatin1String("POLYGON_2D") || t == QLatin1String("BOX_2D");
+}
+
+QString buildDuckDbGeometryWktProjectionExpr(const QString& columnName,
+                                             const QString& columnTypeName) {
+    QString quoted = columnName.trimmed();
+    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    quoted = QLatin1Char('"') + quoted + QLatin1Char('"');
+    if (isDuckDbSpatialGeometryType(columnTypeName))
+        return QStringLiteral("ST_AsText(%1)").arg(quoted);
+    return quoted;
+}
+
+bool isDuckDbNestedDisplayType(const QString& columnType) {
+    const QString t = columnType.trimmed().toUpper();
+    return t.startsWith(QLatin1String("STRUCT(")) ||
+           t.startsWith(QLatin1String("LIST(")) ||
+           t.startsWith(QLatin1String("MAP(")) ||
+           t.startsWith(QLatin1String("UNION(")) ||
+           t.contains(QStringLiteral("[]")) ||
+           t == QLatin1String("UUID");
+}
+
+QString buildDuckDbBlobHexProjectionExpr(const QString& columnName,
+                                         const QString& columnType) {
+    QString quoted = columnName.trimmed();
+    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    quoted = QLatin1Char('"') + quoted + QLatin1Char('"');
+    const QString t = columnType.trimmed().toUpper();
+    if (t == QLatin1String("BLOB") || t == QLatin1String("BYTEA") ||
+        t == QLatin1String("BINARY") || t == QLatin1String("VARBINARY")) {
+        return QStringLiteral("hex(%1)").arg(quoted);
+    }
+    return quoted;
+}
+
+QString buildDuckDbBulkCopyFromSql(const QString& tableName,
+                                   const QString& filePath,
+                                   const QString& format) {
+    const QString tbl = tableName.trimmed();
+    const QString fp = filePath.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null) ||
+        fp.isEmpty() || fp.contains(QChar::Null) ||
+        fp.contains(QLatin1Char('\r')) || fp.contains(QLatin1Char('\n'))) {
+        throw std::invalid_argument("Invalid table name or file path for DuckDB COPY.");
+    }
+
+    QString quotedTbl = tbl;
+    quotedTbl.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    QString escapedPath = fp;
+    escapedPath.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    const QString fmt = format.trimmed().toLower();
+    const QString lowerPath = fp.toLower();
+    if (fmt == QLatin1String("parquet") ||
+        (fmt == QLatin1String("auto") && lowerPath.endsWith(QLatin1String(".parquet")))) {
+        return QStringLiteral("COPY \"%1\" FROM '%2' (FORMAT PARQUET);").arg(quotedTbl, escapedPath);
+    }
+    if (fmt == QLatin1String("csv") ||
+        (fmt == QLatin1String("auto") && lowerPath.endsWith(QLatin1String(".csv")))) {
+        return QStringLiteral("COPY \"%1\" FROM '%2' (FORMAT CSV, HEADER TRUE);").arg(quotedTbl, escapedPath);
+    }
+    return QStringLiteral("COPY \"%1\" FROM '%2' (AUTO_DETECT TRUE);").arg(quotedTbl, escapedPath);
+}
+
+QString formatDuckDbTimestamptzWithUtcOffset(const QString& rawTimestamp) {
+    const QString s = rawTimestamp.trimmed();
+    if (s.isEmpty())
+        return {};
+    static const QRegularExpression kNaiveTsRe(
+        QStringLiteral("^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?$"));
+    if (kNaiveTsRe.match(s).hasMatch())
+        return s + QStringLiteral("+00:00");
+    return s;
+}
+
+bool shouldCloseDuckDbHandleOnDisconnect(const QString& filePath) {
+    const QString p = filePath.trimmed();
+    if (p.isEmpty())
+        return false;
+    return p.compare(QLatin1String(":memory:"), Qt::CaseInsensitive) != 0;
+}
+
+QString buildDuckDbAllSchemasCatalogSql(bool includeInternal) {
+    if (includeInternal) {
+        return QStringLiteral(
+            "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name;");
+    }
+    return QStringLiteral(
+        "SELECT schema_name FROM information_schema.schemata "
+        "WHERE schema_name NOT IN ('information_schema', 'pg_catalog') "
+        "ORDER BY schema_name;");
+}
+
+QString buildDuckDbGeometryWktProjectionExpr(const QString& columnName,
+                                           const QString& columnType) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString quoted = QLatin1Char('"') + col + QLatin1Char('"');
+    const QString t = columnType.trimmed().toUpper();
+    if (t == QLatin1String("GEOMETRY") || t == QLatin1String("WKB_BLOB"))
+        return QStringLiteral("ST_AsText(%1) AS %1").arg(quoted);
+    return quoted;
+}
+
+QString buildDuckDbImportParquetSql(const QString& targetTable,
+                                    const QString& parquetFilePath,
+                                    bool createNewTable) {
+    QString tbl = targetTable.trimmed();
+    QString path = parquetFilePath.trimmed();
+    if (tbl.isEmpty() || path.isEmpty() || tbl.contains(QChar::Null) || path.contains(QChar::Null))
+        return {};
+    tbl.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    path.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (createNewTable)
+        return QStringLiteral("CREATE TABLE \"%1\" AS SELECT * FROM read_parquet('%2');").arg(tbl, path);
+    return QStringLiteral("COPY \"%1\" FROM '%2' (FORMAT PARQUET);").arg(tbl, path);
+}
+
+bool shouldResetDuckDbConnectionAfterCancel(const QString& errorText) {
+    const QString lower = errorText.trimmed().toLower();
+    return lower.contains(QLatin1String("interrupted")) ||
+           lower.contains(QLatin1String("transactioncontext error")) ||
+           lower.contains(QLatin1String("cannot be re-used")) ||
+           lower.contains(QLatin1String("aborted transaction"));
+}
+
+QString applyDuckDbDefaultDataViewLimit(const QString& selectSql, int defaultLimit) {
+    QString trimmed = selectSql.trimmed();
+    if (trimmed.isEmpty())
+        return selectSql;
+    const bool hasSemi = trimmed.endsWith(QLatin1Char(';'));
+    if (hasSemi) {
+        trimmed.chop(1);
+        trimmed = trimmed.trimmed();
+    }
+    static const QRegularExpression hasLimitRe(
+        QStringLiteral("\\bLIMIT\\s+\\d+(?:\\s+OFFSET\\s+\\d+|\\s*,\\s*\\d+)?\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (hasLimitRe.match(trimmed).hasMatch())
+        return selectSql;
+    const int capped = qBound(1, defaultLimit, 100000);
+    return QStringLiteral("%1 LIMIT %2%3").arg(trimmed).arg(capped).arg(hasSemi ? QStringLiteral(";") : QString());
+}
+
+DuckDbVersionCapabilities detectDuckDbVersionCapabilities(const QString& versionString) {
+    DuckDbVersionCapabilities caps;
+    static const QRegularExpression re(QStringLiteral("v?(\\d+)\\.(\\d+)"));
+    const auto m = re.match(versionString.trimmed());
+    if (m.hasMatch()) {
+        caps.majorVersion = m.captured(1).toInt();
+        caps.minorVersion = m.captured(2).toInt();
+    }
+    caps.isV2OrNewer = (caps.majorVersion >= 2);
+    caps.supportsVariantType = (caps.majorVersion > 1) || (caps.majorVersion == 1 && caps.minorVersion >= 4);
+    caps.supportsDuckLake = (caps.majorVersion > 1) || (caps.majorVersion == 1 && caps.minorVersion >= 3);
+    return caps;
+}
+
+bool isDuckDbVariantType(const QString& columnType) {
+    const QString t = columnType.trimmed().toLower();
+    return t == QLatin1String("variant") || t.contains(QLatin1String("variant[]"));
+}
+
+QString buildDuckDbTableCreationFallbackSql(const QString& schema, const QString& tableName) {
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+    tbl.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QString sc = schema.trimmed().isEmpty() ? QStringLiteral("main") : schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT sql FROM duckdb_tables() WHERE schema_name = '%1' AND table_name = '%2';")
+        .arg(sc, tbl);
+}
+
+bool shouldIssueDuckDbInterrupt(bool cancelRequested, qint64 elapsedMs, qint64 timeoutMs) {
+    if (cancelRequested)
+        return true;
+    return timeoutMs > 0 && elapsedMs >= timeoutMs;
 }
 }

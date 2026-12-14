@@ -188,4 +188,54 @@ struct DroppedSqlImportQueue {
 DroppedSqlImportQueue classifyDroppedSqlImportPaths(const QStringList& droppedPaths,
                                                     int maxFiles = 64);
 
+struct LargeSqlScriptExecutionPlan {
+    int batchStatementCount = 50;
+    bool disablePerStatementUiEcho = false;
+    bool disableLiveEditorFolding = false;
+    qint64 maxBufferedResultBytes = 16LL * 1024 * 1024;
+};
+
+LargeSqlScriptExecutionPlan planLargeSqlScriptExecution(qint64 scriptBytes,
+                                                        int estimatedStatements);
+
+struct StatementSpan {
+    int start = -1;
+    int length = 0;
+    bool valid = false;
+};
+
+StatementSpan resolveCurrentStatementSpanWithTrailingSemicolon(const QString& sql,
+                                                                 int cursorOffset);
+QStringList splitDelimitedImportLine(const QString& line,
+                                     const QString& multiCharDelimiter,
+                                     QChar quoteChar = QLatin1Char('"'));
+QVector<QStringList> parseTsvImportRows(const QString& content);
+QString buildImportUpsertSql(DatabaseKind kind,
+                             const QString& tableSql,
+                             const QStringList& columns,
+                             const QStringList& keyColumns,
+                             const QStringList& valueLiterals);
+QString formatSqlServerUnicodeImportLiteral(const QString& value, bool isUnicodeColumn = true);
+struct StreamingJsonImportPlan {
+    qint64 totalBytes = 0;
+    qint64 chunkBytes = 0;
+    int estimatedChunks = 0;
+    bool requiresStreaming = false;
+};
+StreamingJsonImportPlan planStreamingJsonImport(qint64 fileBytes,
+                                                qint64 memoryBudgetBytes = 32 * 1024 * 1024);
+QString stripTrailingCommentsAfterSemicolon(const QString& sql);
+QStringList splitSqlScriptByBlankLines(const QString& sql);
+struct CsvImportValidationIssue {
+    int lineNumber = 0;
+    int expectedColumns = 0;
+    int actualColumns = 0;
+    QString message;
+};
+QVector<CsvImportValidationIssue> validateCsvImportRowWidths(
+    const QString& csvContent,
+    const QString& delimiter = QStringLiteral(","));
+QStringList splitSqliteStatementsPreservingEscapedQuotes(const QString& sql);
+QStringList splitResilientDumpSqlStatements(const QString& rawScript);
+
 }

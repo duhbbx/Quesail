@@ -14,4 +14,11 @@ QString exportNeo4jStructure(const ConnectionProfile&, const CatalogNode&, const
 bool cypherReturnsOnlyNodesHint(const QString& cypher);
 QString buildNeo4jGraphPreviewCypher(const QString& label, int limit = 100);
 
+struct Neo4jBoltHandshakePlan {
+    int majorProtocol = 4;
+    bool supportsMultiDatabase = true;
+    QString defaultDatabase;
+};
+Neo4jBoltHandshakePlan resolveNeo4jBoltCompatibility(const QString& serverVersion);
+
 }

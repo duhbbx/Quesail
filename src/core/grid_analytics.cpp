@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
@@ -2048,6 +2049,419 @@ FetchBatchBudget computeSafeFetchBatchBudget(int avgRowEstimatedBytes,
     budget.recommendedRowsPerFetch = rec;
     budget.reducedForWideRow = (rec < boundedRequested);
     return budget;
+}
+
+QString resolveWinningRowColorToken(const QVector<RowColorizationRule> &rules,
+                                    const QHash<QString, QString> &rowValues) {
+    const RowColorizationRule *winner = nullptr;
+    for (const RowColorizationRule &rule : rules) {
+        if (rule.columnName.trimmed().isEmpty() || rule.semanticToken.trimmed().isEmpty())
+            continue;
+        if (!rowValues.contains(rule.columnName))
+            continue;
+        if (rowValues.value(rule.columnName) != rule.matchValue)
+            continue;
+        if (!winner || rule.priority < winner->priority ||
+            (rule.priority == winner->priority &&
+             QString::compare(rule.ruleId, winner->ruleId, Qt::CaseInsensitive) < 0)) {
+            winner = &rule;
+        }
+    }
+    return winner ? winner->semanticToken : QString();
+}
+
+DistinctFilterValuesPage collectBoundedDistinctColumnValues(
+    const QStringList &columnValues,
+    const QString &searchFilter,
+    int maxDistinct) {
+    DistinctFilterValuesPage page;
+    page.totalScanned = columnValues.size();
+    const int cap = qBound(1, maxDistinct, 5000);
+    const QString filter = searchFilter.trimmed();
+
+    QSet<QString> seen;
+    QStringList matched;
+    for (const QString &val : columnValues) {
+        if (!filter.isEmpty() && !val.contains(filter, Qt::CaseInsensitive))
+            continue;
+        if (!seen.contains(val)) {
+            seen.insert(val);
+            matched.append(val);
+        }
+    }
+
+    std::sort(matched.begin(), matched.end(), [](const QString &a, const QString &b) {
+        const int cmp = QString::compare(a, b, Qt::CaseInsensitive);
+        return cmp != 0 ? (cmp < 0) : (a < b);
+    });
+
+    if (matched.size() > cap) {
+        page.truncated = true;
+        page.values = matched.mid(0, cap);
+    } else {
+        page.values = matched;
+    }
+    return page;
+}
+
+QString sanitizeNumericGroupingSeparators(const QString &formattedNumber) {
+    QString out = formattedNumber;
+    out.replace(QChar(0x00A0), QLatin1Char(' ')); // NBSP
+    out.replace(QChar(0x202F), QLatin1Char(' ')); // NNBSP
+    out.replace(QChar(0x2009), QLatin1Char(' ')); // Thin space
+    // Repair stray non-ASCII grouping characters appearing strictly between ASCII digits
+    static const QRegularExpression kCorruptGroupSep(
+        QStringLiteral("(?<=\\d)[^\\d\\s.,+-](?=\\d{3}\\b)"));
+    out.replace(kCorruptGroupSep, QStringLiteral(" "));
+    return out;
+}
+
+BoundedJsonCellPreview formatBoundedJsonCellPreview(const QString &rawJson,
+                                                    int maxPreviewChars) {
+    BoundedJsonCellPreview out;
+    out.fullByteLength = rawJson.toUtf8().size();
+    const int cap = qBound(32, maxPreviewChars, 262144);
+    if (rawJson.size() <= cap) {
+        out.previewText = rawJson;
+        out.truncated = false;
+    } else {
+        out.previewText = rawJson.left(cap) + QStringLiteral("...");
+        out.truncated = true;
+    }
+    return out;
+}
+
+QString formatNumericCellWithSeparators(const QString &rawNumericText,
+                                        QChar decimalPoint,
+                                        QChar thousandSeparator) {
+    const QString s = rawNumericText.trimmed();
+    static const QRegularExpression kPlainNumRe(
+        QStringLiteral("^([+-]?)(\\d+)(?:\\.(\\d+))?$"));
+    const QRegularExpressionMatch m = kPlainNumRe.match(s);
+    if (!m.hasMatch())
+        return s;
+
+    const QString sign = m.captured(1);
+    const QString intDigits = m.captured(2);
+    const QString fracDigits = m.captured(3);
+
+    QString groupedInt;
+    groupedInt.reserve(intDigits.size() + intDigits.size() / 3);
+    int digitCount = 0;
+    for (int i = intDigits.size() - 1; i >= 0; --i) {
+        if (digitCount > 0 && digitCount % 3 == 0 && !thousandSeparator.isNull())
+            groupedInt.prepend(thousandSeparator);
+        groupedInt.prepend(intDigits.at(i));
+        ++digitCount;
+    }
+
+    QString out = sign + groupedInt;
+    if (!fracDigits.isEmpty())
+        out += decimalPoint + fracDigits;
+    return out;
+}
+
+QString formatTimestampPreservingPrecision(const QString &rawIsoTimestamp, int fractionalDigits) {
+    QString s = rawIsoTimestamp.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    static const QRegularExpression tsRe(
+        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(.*)$"));
+    const auto m = tsRe.match(s);
+    if (!m.hasMatch())
+        return s;
+    const int digits = qBound(0, fractionalDigits, 9);
+    QString frac = m.captured(3);
+    if (digits == 0)
+        return QStringLiteral("%1 %2%3").arg(m.captured(1), m.captured(2), m.captured(4));
+    if (frac.size() < digits)
+        frac += QString(digits - frac.size(), QLatin1Char('0'));
+    else if (frac.size() > digits)
+        frac.truncate(digits);
+    return QStringLiteral("%1 %2.%3%4").arg(m.captured(1), m.captured(2), frac, m.captured(4));
+}
+
+QString formatUtcOffsetLabel(int offsetSeconds) {
+    const int bounded = qBound(-14 * 3600, offsetSeconds, 14 * 3600);
+    if (bounded == 0)
+        return QStringLiteral("UTC");
+    const QChar sign = (bounded < 0) ? QLatin1Char('-') : QLatin1Char('+');
+    const int absSec = qAbs(bounded);
+    const int hrs = absSec / 3600;
+    const int mins = (absSec % 3600) / 60;
+    return QStringLiteral("UTC%1%2:%3")
+        .arg(sign)
+        .arg(hrs, 2, 10, QLatin1Char('0'))
+        .arg(mins, 2, 10, QLatin1Char('0'));
+}
+
+QString formatUtf8JsonValueForInspector(const QByteArray &rawBytes, int maxPrettyBytes) {
+    if (rawBytes.isEmpty())
+        return {};
+    const QString text = QString::fromUtf8(rawBytes);
+    const int cap = qBound(256, maxPrettyBytes, 1024 * 1024);
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(rawBytes, &err);
+    if (err.error == QJsonParseError::NoError && !doc.isNull()) {
+        if (rawBytes.size() <= cap)
+            return QString::fromUtf8(doc.toJson(QJsonDocument::Indented)).trimmed();
+        const QString compact = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+        return compact.left(cap - 3) + QStringLiteral("...");
+    }
+    if (text.size() > cap)
+        return text.left(cap - 3) + QStringLiteral("...");
+    return text;
+}
+
+bool isTextCellSafelyEditableWithoutTruncation(qint64 byteLength, qint64 maxEditableBytes) {
+    return byteLength >= 0 && byteLength <= qMax<qint64>(1024, maxEditableBytes);
+}
+
+QString formatLazyBlobGridPlaceholder(qint64 byteLength, const QString &mimeHint) {
+    const qint64 n = qMax<qint64>(0, byteLength);
+    QString sizeLabel;
+    if (n < 1024)
+        sizeLabel = QStringLiteral("%1 B").arg(n);
+    else if (n < 1024 * 1024)
+        sizeLabel = QStringLiteral("%1 KB").arg(QString::number(static_cast<double>(n) / 1024.0, 'f', 1));
+    else
+        sizeLabel = QStringLiteral("%1 MB").arg(QString::number(static_cast<double>(n) / (1024.0 * 1024.0), 'f', 1));
+    const QString mime = mimeHint.trimmed();
+    if (mime.isEmpty())
+        return QStringLiteral("[BLOB %1]").arg(sizeLabel);
+    return QStringLiteral("[BLOB %1 (%2)]").arg(sizeLabel, mime);
+}
+
+GridNullClassification classifyGridCellNullState(const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return GridNullClassification::SqlNull;
+    const QString s = value.toString();
+    if (s.isEmpty())
+        return GridNullClassification::EmptyString;
+    if (s.compare(QLatin1String("NULL"), Qt::CaseInsensitive) == 0)
+        return GridNullClassification::LiteralNullText;
+    return GridNullClassification::NonEmptyValue;
+}
+
+QString formatQueryManagerMetric(double value, int decimals, QChar groupSep) {
+    const int d = qBound(0, decimals, 6);
+    return formatNumericCellWithSeparators(QString::number(value, 'f', d), QLatin1Char('.'), groupSep);
+}
+
+QString formatArrayCellWithLengthBadge(const QStringList &elements, int maxPreviewChars) {
+    const int cap = qBound(24, maxPreviewChars, 4096);
+    const QString joined = QLatin1Char('[') + elements.join(QStringLiteral(", ")) + QLatin1Char(']');
+    const QString body = (joined.size() > cap) ? (joined.left(cap - 3) + QStringLiteral("...]")) : joined;
+    return QStringLiteral("[%1] %2").arg(elements.size()).arg(body);
+}
+
+QString formatExactNumericGridValue(const QVariant &cellValue) {
+    if (!cellValue.isValid() || cellValue.isNull())
+        return {};
+    const int ut = cellValue.userType();
+    if (ut == QMetaType::LongLong)
+        return QString::number(cellValue.toLongLong());
+    if (ut == QMetaType::ULongLong)
+        return QString::number(cellValue.toULongLong());
+    if (ut == QMetaType::Int)
+        return QString::number(cellValue.toInt());
+    if (ut == QMetaType::UInt)
+        return QString::number(cellValue.toUInt());
+    if (ut == QMetaType::Double)
+        return QString::number(cellValue.toDouble(), 'g', 15);
+    return cellValue.toString().trimmed();
+}
+
+int compareAdaptiveOrderValues(const QVariant &left,
+                               const QVariant &right,
+                               const QString &columnType) {
+    const bool leftNull = !left.isValid() || left.isNull();
+    const bool rightNull = !right.isValid() || right.isNull();
+    if (leftNull != rightNull)
+        return leftNull ? -1 : 1;
+    if (leftNull)
+        return 0;
+
+    const QString t = columnType.trimmed().toLower();
+    const bool integerFamily = t.contains(QLatin1String("int")) ||
+                               t.contains(QLatin1String("serial")) ||
+                               t == QLatin1String("number");
+    if (integerFamily) {
+        bool okL = false, okR = false;
+        const qint64 li = left.toString().trimmed().toLongLong(&okL);
+        const qint64 ri = right.toString().trimmed().toLongLong(&okR);
+        if (okL && okR) {
+            if (li < ri) return -1;
+            if (li > ri) return 1;
+            return 0;
+        }
+    }
+    return QString::compare(left.toString(), right.toString(), Qt::CaseSensitive);
+}
+
+QString formatConsistentGeometryPreview(const QVariant &rawGeometry,
+                                        const QString &fallbackWkt) {
+    const QString wkt = fallbackWkt.trimmed();
+    if (!wkt.isEmpty())
+        return wkt;
+    if (!rawGeometry.isValid() || rawGeometry.isNull())
+        return {};
+    if (rawGeometry.userType() == QMetaType::QByteArray) {
+        const QByteArray bytes = rawGeometry.toByteArray();
+        if (bytes.isEmpty())
+            return {};
+        const QString utf8 = QString::fromUtf8(bytes).trimmed();
+        if (utf8.startsWith(QLatin1String("POINT"), Qt::CaseInsensitive) ||
+            utf8.startsWith(QLatin1String("LINESTRING"), Qt::CaseInsensitive) ||
+            utf8.startsWith(QLatin1String("POLYGON"), Qt::CaseInsensitive) ||
+            utf8.startsWith(QLatin1String("MULTI"), Qt::CaseInsensitive) ||
+            utf8.startsWith(QLatin1String("SRID="), Qt::CaseInsensitive) ||
+            utf8.startsWith(QLatin1Char('{'))) {
+            return utf8;
+        }
+        return QStringLiteral("WKB(0x%1)").arg(QString::fromLatin1(bytes.left(32).toHex().toUpper()));
+    }
+    return rawGeometry.toString().trimmed();
+}
+
+QString formatWideBitColumnValue(const QByteArray &rawBytes, int bitWidth) {
+    if (rawBytes.isEmpty())
+        return QStringLiteral("b'0'");
+    QString bits;
+    bits.reserve(rawBytes.size() * 8);
+    for (unsigned char byteVal : rawBytes) {
+        for (int b = 7; b >= 0; --b)
+            bits.append(((byteVal >> b) & 1) ? QLatin1Char('1') : QLatin1Char('0'));
+    }
+    const int width = qBound(1, bitWidth, bits.size());
+    return QStringLiteral("b'%1'").arg(bits.right(width));
+}
+
+QString previewSerializedValueText(const QByteArray &rawBytes) {
+    if (rawBytes.isEmpty())
+        return {};
+    if (rawBytes.size() >= 2 &&
+        static_cast<unsigned char>(rawBytes.at(0)) == 0xAC &&
+        static_cast<unsigned char>(rawBytes.at(1)) == 0xED) {
+        return QStringLiteral("[Java Serialized Object (%1 bytes)]").arg(rawBytes.size());
+    }
+    const QString utf8 = QString::fromUtf8(rawBytes).trimmed();
+    static const QRegularExpression phpSerRe(QStringLiteral("^(?:a|O|s|i|d|b):\\d+[:;]"));
+    if (phpSerRe.match(utf8).hasMatch()) {
+        return QStringLiteral("[PHP Serialized] %1").arg(utf8.left(256));
+    }
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(rawBytes, &err);
+    if (err.error == QJsonParseError::NoError && !doc.isNull())
+        return QString::fromUtf8(doc.toJson(QJsonDocument::Indented)).trimmed();
+    return utf8;
+}
+
+QString buildPostGisTransformToWgs84Expr(const QString &columnName, int sourceSrid) {
+    QString col = columnName.trimmed();
+    if (col.isEmpty() || col.contains(QChar::Null))
+        return {};
+    col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const QString qCol = QLatin1Char('"') + col + QLatin1Char('"');
+    if (sourceSrid == 4326)
+        return QStringLiteral("ST_AsGeoJSON(%1) AS %1").arg(qCol);
+    if (sourceSrid > 0)
+        return QStringLiteral("ST_AsGeoJSON(ST_Transform(ST_SetSRID(%1, %2), 4326)) AS %1").arg(qCol).arg(sourceSrid);
+    return QStringLiteral("ST_AsGeoJSON(ST_Transform(%1, 4326)) AS %1").arg(qCol);
+}
+
+QVector<DuplicateGroupSummary> findDuplicateGroupsInGrid(
+    const QVector<QVariantList> &rows,
+    const QVector<int> &groupColumnIndices) {
+    QVector<DuplicateGroupSummary> out;
+    if (rows.isEmpty() || groupColumnIndices.isEmpty())
+        return out;
+    QHash<QString, int> keyToIndex;
+    QVector<DuplicateGroupSummary> buckets;
+    for (int r = 0; r < rows.size(); ++r) {
+        const QVariantList &row = rows.at(r);
+        QStringList keyParts;
+        keyParts.reserve(groupColumnIndices.size());
+        for (int colIdx : groupColumnIndices) {
+            if (colIdx < 0 || colIdx >= row.size() || !row.at(colIdx).isValid() || row.at(colIdx).isNull())
+                keyParts << QStringLiteral("<NULL>");
+            else
+                keyParts << row.at(colIdx).toString();
+        }
+        const QString key = keyParts.join(QLatin1Char('\x1f'));
+        auto it = keyToIndex.constFind(key);
+        if (it == keyToIndex.constEnd()) {
+            DuplicateGroupSummary bucket;
+            bucket.groupKey = keyParts.join(QStringLiteral(" | "));
+            bucket.count = 1;
+            bucket.rowIndices.append(r);
+            keyToIndex.insert(key, buckets.size());
+            buckets.append(bucket);
+        } else {
+            DuplicateGroupSummary &bucket = buckets[it.value()];
+            bucket.count += 1;
+            bucket.rowIndices.append(r);
+        }
+    }
+    for (const DuplicateGroupSummary &b : buckets) {
+        if (b.count > 1)
+            out.append(b);
+    }
+    return out;
+}
+
+QVector<int> findEmptyOrNullColumnIndices(const QVector<QVariantList> &rows,
+                                          int columnCount,
+                                          bool treatEmptyStringAsNoData) {
+    QVector<int> emptyCols;
+    if (columnCount <= 0)
+        return emptyCols;
+    if (rows.isEmpty()) {
+        for (int c = 0; c < columnCount; ++c)
+            emptyCols.append(c);
+        return emptyCols;
+    }
+    for (int c = 0; c < columnCount; ++c) {
+        bool hasAnyValue = false;
+        for (const QVariantList &row : rows) {
+            if (c >= row.size())
+                continue;
+            const QVariant &cell = row.at(c);
+            if (!cell.isValid() || cell.isNull())
+                continue;
+            if (treatEmptyStringAsNoData && cell.userType() == QMetaType::QString && cell.toString().isEmpty())
+                continue;
+            hasAnyValue = true;
+            break;
+        }
+        if (!hasAnyValue)
+            emptyCols.append(c);
+    }
+    return emptyCols;
+}
+
+bool isRightAlignedNumericColumnType(const QString &columnTypeName) {
+    const QString t = columnTypeName.trimmed().toLower();
+    if (t.isEmpty())
+        return false;
+    return t.contains(QLatin1String("int")) || t.contains(QLatin1String("decimal")) ||
+           t.contains(QLatin1String("numeric")) || t.contains(QLatin1String("number")) ||
+           t.contains(QLatin1String("float")) || t.contains(QLatin1String("double")) ||
+           t.contains(QLatin1String("real")) || t.contains(QLatin1String("money")) ||
+           t == QLatin1String("serial") || t == QLatin1String("bigserial");
+}
+
+qint64 computeResultRowDisplayNumber(qint64 zeroBasedRowIndex, qint64 pageOffset) {
+    return qMax<qint64>(0, pageOffset) + qMax<qint64>(0, zeroBasedRowIndex) + 1;
+}
+
+QString formatLocalizedDecimalNumber(double value, int decimals, const QString &localeCode) {
+    const int d = qBound(0, decimals, 12);
+    const QString locName = localeCode.trimmed();
+    if (locName.isEmpty())
+        return QString::number(value, 'f', d);
+    const QLocale locale(locName);
+    return locale.toString(value, 'f', d);
 }
 
 } // namespace quesail

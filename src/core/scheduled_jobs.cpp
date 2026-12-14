@@ -491,4 +491,34 @@ ScheduledJobResult runScheduledJobRequest(Database &db, const ConnectionProfile 
     return {};
 }
 
+QString buildOracleSchedulerRunLogSql(const QString &owner,
+                                      const QString &jobName,
+                                      bool useAllViews) {
+    QString own = owner.trimmed();
+    QString job = jobName.trimmed();
+    if (own.contains(QChar::Null) || job.contains(QChar::Null))
+        return {};
+
+    const QString viewName = useAllViews
+                                 ? QStringLiteral("ALL_SCHEDULER_JOB_RUN_DETAILS")
+                                 : QStringLiteral("DBA_SCHEDULER_JOB_RUN_DETAILS");
+    QStringList filters;
+    if (!own.isEmpty()) {
+        own.replace(QLatin1Char('\''), QStringLiteral("''"));
+        filters.append(QStringLiteral("OWNER = '%1'").arg(own));
+    }
+    if (!job.isEmpty()) {
+        job.replace(QLatin1Char('\''), QStringLiteral("''"));
+        filters.append(QStringLiteral("JOB_NAME = '%1'").arg(job));
+    }
+    const QString whereClause = filters.isEmpty()
+                                    ? QString()
+                                    : (QStringLiteral("WHERE ") + filters.join(QStringLiteral(" AND ")) + QLatin1Char(' '));
+    return QStringLiteral(
+               "SELECT LOG_ID, LOG_DATE, OWNER, JOB_NAME, STATUS, ERROR#, ADDITIONAL_INFO "
+               "FROM %1 %2"
+               "ORDER BY LOG_DATE DESC")
+        .arg(viewName, whereClause);
+}
+
 } // namespace quesail

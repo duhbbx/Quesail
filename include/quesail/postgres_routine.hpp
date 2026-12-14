@@ -10,4 +10,19 @@ QueryResult executePostgresRoutine(const ConnectionProfile&, const SourceDefinit
                                    const QHash<int,JdbcRoutineArgument>&, const Cancellation&, bool trace = false);
 QString postgresRoutineValidationPreview(const ConnectionProfile&, const CatalogNode&);
 void validatePostgresRoutine(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+
+struct PgRoutineParam {
+    QString name;
+    QString mode;
+    QString dataType;
+};
+QString buildPostgresProcedureCallPreviewSql(const QString& schema,
+                                             const QString& procName,
+                                             const QVector<PgRoutineParam>& params);
+QString buildPostgresRoutinesCatalogSql(const QString& schema,
+                                        bool includeProcedures = true,
+                                        bool includeFunctions = true);
+QString buildYugabyteMaterializedViewsCatalogSql(const QString& schema);
+bool containsPostgresBeginAtomicRoutineBody(const QString& sql);
+QString buildEdbCompatibleFunctionsCatalogSql(const QString& schema, int pgMajorVersion = 14);
 }

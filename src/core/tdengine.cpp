@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QSaveFile>
+#include <QUrl>
 #include <QVersionNumber>
 #include <cmath>
 
@@ -1043,5 +1044,94 @@ QString exportTdengineSql(const ConnectionProfile& profile, const CatalogNode& s
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+bool isTdengineSupertableType(const QString& tableKind) {
+    const QString k = tableKind.trimmed().toUpper();
+    return k == QLatin1String("SUPER_TABLE") ||
+           k == QLatin1String("STABLE") ||
+           k == QLatin1String("SUPERTABLE");
+}
+
+bool shouldSkipTdengineSupertableDirectDataExport(bool isSupertable) {
+    return isSupertable;
+}
+
+QString buildTdengineSubtableInsertSql(const QString& database,
+                                       const QString& subtableName,
+                                       const QString& supertableName,
+                                       const QStringList& tagValuesSql,
+                                       const QStringList& columns,
+                                       const QStringList& rowValuesSql) {
+    const QString sub = subtableName.trimmed();
+    if (sub.isEmpty() || columns.isEmpty() || columns.size() != rowValuesSql.size())
+        return {};
+
+    auto qTd = [](const QString& id) {
+        QString s = id.trimmed();
+        s.replace(QLatin1Char('`'), QStringLiteral("``"));
+        return QLatin1Char('`') + s + QLatin1Char('`');
+    };
+
+    const QString db = database.trimmed();
+    const QString targetSub = db.isEmpty() ? qTd(sub) : (qTd(db) + QLatin1Char('.') + qTd(sub));
+    const QString sup = supertableName.trimmed();
+
+    QString usingClause;
+    if (!sup.isEmpty() && !tagValuesSql.isEmpty()) {
+        const QString targetSup = db.isEmpty() ? qTd(sup) : (qTd(db) + QLatin1Char('.') + qTd(sup));
+        usingClause = QStringLiteral(" USING %1 TAGS (%2)")
+                          .arg(targetSup, tagValuesSql.join(QStringLiteral(", ")));
+    }
+
+    QStringList quotedCols;
+    quotedCols.reserve(columns.size());
+    for (const QString& c : columns)
+        quotedCols.append(qTd(c));
+
+    return QStringLiteral("INSERT INTO %1%2 (%3) VALUES (%4);")
+        .arg(targetSub, usingClause,
+             quotedCols.join(QStringLiteral(", ")),
+             rowValuesSql.join(QStringLiteral(", ")));
+}
+
+QString buildTdengineCloudRestDisplayUrl(const QString& cloudHost,
+                                         const QString& databaseName) {
+    QString host = cloudHost.trimmed();
+    if (host.isEmpty() || host.contains(QChar::Null) || host.contains(QLatin1Char('@')))
+        return {};
+    if (host.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))
+        host = host.mid(7);
+    else if (host.startsWith(QLatin1String("https://"), Qt::CaseInsensitive))
+        host = host.mid(8);
+    const int slashIdx = host.indexOf(QLatin1Char('/'));
+    if (slashIdx >= 0)
+        host = host.left(slashIdx);
+    if (host.isEmpty())
+        return {};
+    const QString db = databaseName.trimmed();
+    if (db.isEmpty())
+        return QStringLiteral("https://%1/rest/sql").arg(host);
+    return QStringLiteral("https://%1/rest/sql/%2").arg(host, QString::fromUtf8(QUrl::toPercentEncoding(db)));
+}
+
+TdengineEndpointCompat resolveTdengineRestEndpointCompat(const QString& serverVersion,
+                                                       const QString& database) {
+    TdengineEndpointCompat compat;
+    const QString v = serverVersion.trimmed();
+    compat.isLegacyV2 = v.startsWith(QLatin1String("2."));
+    const QString db = database.trimmed();
+    if (compat.isLegacyV2) {
+        compat.requiresDatabaseInUrl = false;
+        compat.restSqlPath = db.isEmpty()
+            ? QStringLiteral("/rest/sql")
+            : QStringLiteral("/rest/sql/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(db)));
+    } else {
+        compat.requiresDatabaseInUrl = !db.isEmpty();
+        compat.restSqlPath = db.isEmpty()
+            ? QStringLiteral("/rest/sql")
+            : QStringLiteral("/rest/sql/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(db)));
+    }
+    return compat;
 }
 }

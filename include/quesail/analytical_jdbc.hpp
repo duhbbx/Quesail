@@ -55,4 +55,15 @@ void requirePhoenixNewRow(Database&,const ConnectionProfile&,const TableDefiniti
 QString phoenixLiteral(QString);
 QString phoenixScalarSql(const QVariant&,const QString& type);
 QStringList analyticalJdbcTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
+QString buildExasolViewsCatalogSql(const QString& schemaName, bool includeSystemViews = false);
+QString applyTeradataPreviewRowLimitSql(const QString& selectSql, int fetchSize);
+struct TrinoResponseError {
+    bool hasError = false;
+    int errorCode = 0;
+    QString errorName;
+    QString errorType;
+    QString message;
+};
+TrinoResponseError extractTrinoJsonResponseError(const QByteArray& responseJson);
+QString buildTrinoUseCatalogSchemaSql(const QString& catalog, const QString& schema = {});
 }

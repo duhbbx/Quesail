@@ -771,4 +771,395 @@ QString formatMongoExtendedJsonForDisplay(const QJsonValue& val, bool pretty, in
         return QString::fromUtf8(encoded.left(cap)) + QStringLiteral("\n...[truncated]");
     return QString::fromUtf8(encoded);
 }
+
+QString chooseMongoCollectionCountStrategy(const QString& filterJson,
+                                           qint64 estimatedDocs,
+                                           bool legacyMongo3x) {
+    QString compact = filterJson.trimmed();
+    compact.remove(QLatin1Char(' '));
+    compact.remove(QLatin1Char('\t'));
+    compact.remove(QLatin1Char('\r'));
+    compact.remove(QLatin1Char('\n'));
+
+    const bool emptyFilter = compact.isEmpty() || compact == QLatin1String("{}");
+    if (!emptyFilter)
+        return QStringLiteral("countDocuments");
+    if (legacyMongo3x)
+        return QStringLiteral("fastMetadataCount");
+    if (estimatedDocs >= 100000)
+        return QStringLiteral("estimatedDocumentCount");
+    return QStringLiteral("countDocuments");
+}
+
+QString normalizeMongoShellQueryToExtendedJson(const QString& shellExpr) {
+    QString out = shellExpr.trimmed();
+    if (out.isEmpty())
+        return {};
+
+    static const QRegularExpression kObjectIdRe(
+        QStringLiteral("\\bObjectId\\(\\s*['\"]([0-9A-Fa-f]{24})['\"]\\s*\\)"));
+    out.replace(kObjectIdRe, QStringLiteral("{\"$oid\":\"\\1\"}"));
+
+    static const QRegularExpression kIsoDateRe(
+        QStringLiteral("\\bISODate\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)"));
+    out.replace(kIsoDateRe, QStringLiteral("{\"$date\":\"\\1\"}"));
+
+    static const QRegularExpression kNumberLongQuotedRe(
+        QStringLiteral("\\bNumberLong\\(\\s*['\"]([+-]?\\d+)['\"]\\s*\\)"));
+    out.replace(kNumberLongQuotedRe, QStringLiteral("{\"$numberLong\":\"\\1\"}"));
+
+    static const QRegularExpression kNumberLongBareRe(
+        QStringLiteral("\\bNumberLong\\(\\s*([+-]?\\d+)\\s*\\)"));
+    out.replace(kNumberLongBareRe, QStringLiteral("{\"$numberLong\":\"\\1\"}"));
+
+    static const QRegularExpression kUnquotedKeyRe(
+        QStringLiteral("([\\{,]\\s*)([A-Za-z_][A-Za-z0-9_$.-]*)\\s*:"));
+    out.replace(kUnquotedKeyRe, QStringLiteral("\\1\"\\2\":"));
+    return out;
+}
+
+int computeBoundedMongoSchemaSampleSize(qint64 collectionDocs, int requestedSample) {
+    if (collectionDocs <= 0)
+        return 0;
+    const int capped = qBound(10, requestedSample, 500);
+    return int(qMin<qint64>(collectionDocs, capped));
+}
+
+QString formatMongoDocumentAsInsertOneSql(const QString& collectionName,
+                                          const QString& canonicalJsonDoc) {
+    QString col = collectionName.trimmed();
+    if (col.isEmpty())
+        return {};
+    col.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    col.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    const QString body = canonicalJsonDoc.trimmed().isEmpty()
+                             ? QStringLiteral("{}")
+                             : canonicalJsonDoc.trimmed();
+    return QStringLiteral("db.getCollection(\"%1\").insertOne(%2);").arg(col, body);
+}
+
+CliNoSqlUriLaunch parseCliNoSqlConnectionUri(const QString& rawUri) {
+    CliNoSqlUriLaunch out;
+    const QUrl url = QUrl::fromUserInput(rawUri.trimmed());
+    if (!url.isValid())
+        return out;
+
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("mongodb") || scheme == QLatin1String("mongodb+srv")) {
+        out.kind = DatabaseKind::MongoDb;
+        out.port = (url.port() > 0) ? url.port() : 27017;
+    } else if (scheme == QLatin1String("redis") || scheme == QLatin1String("rediss")) {
+        out.kind = DatabaseKind::Redis;
+        out.port = (url.port() > 0) ? url.port() : 6379;
+    } else {
+        return out;
+    }
+
+    const QString host = url.host().trimmed();
+    if (host.isEmpty())
+        return out;
+    out.valid = true;
+    out.host = host;
+    QString path = url.path();
+    while (path.startsWith(QLatin1Char('/')))
+        path.remove(0, 1);
+    const int slashIdx = path.indexOf(QLatin1Char('/'));
+    out.database = (slashIdx >= 0) ? path.left(slashIdx) : path;
+
+    QUrl safeUrl = url;
+    safeUrl.setUserInfo(QString());
+    out.sanitizedDisplayUri = safeUrl.toString(QUrl::FullyEncoded);
+    return out;
+}
+
+QJsonObject buildMongoInsertCommand(const QString& collection,
+                                    const QJsonArray& documents,
+                                    bool legacyMongo34Compat) {
+    const QString coll = collection.trimmed();
+    if (coll.isEmpty() || coll.contains(QChar::Null))
+        return {};
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("insert"), coll);
+    cmd.insert(QStringLiteral("documents"), documents);
+    cmd.insert(QStringLiteral("ordered"), true);
+    if (!legacyMongo34Compat)
+        cmd.insert(QStringLiteral("bypassDocumentValidation"), false);
+    return cmd;
+}
+
+QJsonObject buildMongoArrayFieldUpdateDoc(const QString& fieldPath,
+                                          const QJsonArray& newElements,
+                                          const QString& mode) {
+    const QString field = fieldPath.trimmed();
+    if (field.isEmpty() || field.contains(QChar::Null))
+        return {};
+    const QString m = mode.trimmed().toLower();
+    QJsonObject out;
+    if (m == QLatin1String("push")) {
+        QJsonObject eachObj;
+        eachObj.insert(QStringLiteral("$each"), newElements);
+        QJsonObject pushBody;
+        pushBody.insert(field, eachObj);
+        out.insert(QStringLiteral("$push"), pushBody);
+    } else if (m == QLatin1String("pullall")) {
+        QJsonObject pullBody;
+        pullBody.insert(field, newElements);
+        out.insert(QStringLiteral("$pullAll"), pullBody);
+    } else {
+        QJsonObject setBody;
+        setBody.insert(field, newElements);
+        out.insert(QStringLiteral("$set"), setBody);
+    }
+    return out;
+}
+
+QString formatMongoDocumentAsInsertOneSnippet(const QString& collection,
+                                              const QJsonObject& doc,
+                                              bool includeId) {
+    QString coll = collection.trimmed();
+    if (coll.isEmpty() || coll.contains(QChar::Null))
+        return {};
+    QJsonObject cleanDoc = doc;
+    if (!includeId)
+        cleanDoc.remove(QStringLiteral("_id"));
+    coll.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    coll.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    const QString json = QString::fromUtf8(QJsonDocument(cleanDoc).toJson(QJsonDocument::Compact));
+    return QStringLiteral("db.getCollection(\"%1\").insertOne(%2);").arg(coll, json);
+}
+
+namespace {
+QStringList parseSimpleCsvRow(const QString& line) {
+    QStringList out;
+    QString cur;
+    bool inQ = false;
+    for (int i = 0; i < line.size(); ++i) {
+        const QChar c = line.at(i);
+        if (c == QLatin1Char('"')) {
+            if (inQ && i + 1 < line.size() && line.at(i + 1) == QLatin1Char('"')) {
+                cur.append(QLatin1Char('"'));
+                ++i;
+            } else {
+                inQ = !inQ;
+            }
+        } else if (c == QLatin1Char(',') && !inQ) {
+            out.append(cur);
+            cur.clear();
+        } else {
+            cur.append(c);
+        }
+    }
+    out.append(cur);
+    return out;
+}
+} // namespace
+
+QJsonArray parseCsvToMongoDocuments(const QString& csvContent, bool inferScalarTypes) {
+    QJsonArray docs;
+    QString norm = csvContent;
+    norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = norm.split(QLatin1Char('\n'));
+    QStringList headers;
+    for (const QString& ln : lines) {
+        if (ln.trimmed().isEmpty())
+            continue;
+        const QStringList fields = parseSimpleCsvRow(ln);
+        if (headers.isEmpty()) {
+            headers = fields;
+            continue;
+        }
+        QJsonObject obj;
+        for (int c = 0; c < headers.size(); ++c) {
+            const QString key = headers.at(c).trimmed();
+            if (key.isEmpty())
+                continue;
+            const QString raw = (c < fields.size()) ? fields.at(c) : QString();
+            if (!inferScalarTypes) {
+                obj.insert(key, raw);
+                continue;
+            }
+            const QString tr = raw.trimmed();
+            if (tr.compare(QLatin1String("null"), Qt::CaseInsensitive) == 0) {
+                obj.insert(key, QJsonValue(QJsonValue::Null));
+            } else if (tr.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0) {
+                obj.insert(key, true);
+            } else if (tr.compare(QLatin1String("false"), Qt::CaseInsensitive) == 0) {
+                obj.insert(key, false);
+            } else {
+                bool okInt = false;
+                const qint64 iv = tr.toLongLong(&okInt);
+                if (okInt && !tr.isEmpty()) {
+                    obj.insert(key, iv);
+                } else {
+                    bool okDbl = false;
+                    const double dv = tr.toDouble(&okDbl);
+                    if (okDbl && !tr.isEmpty() && tr.contains(QLatin1Char('.')))
+                        obj.insert(key, dv);
+                    else
+                        obj.insert(key, raw);
+                }
+            }
+        }
+        docs.append(obj);
+    }
+    return docs;
+}
+
+QString formatMongoLegacyUuidBinarySubtype3(const QByteArray& raw16Bytes) {
+    if (raw16Bytes.size() != 16)
+        return {};
+    // Legacy BSON subtype 3 UUID stores little-endian first 3 groups on Java/C# clients.
+    QByteArray reordered;
+    reordered.reserve(16);
+    reordered.append(raw16Bytes.at(3));
+    reordered.append(raw16Bytes.at(2));
+    reordered.append(raw16Bytes.at(1));
+    reordered.append(raw16Bytes.at(0));
+    reordered.append(raw16Bytes.at(5));
+    reordered.append(raw16Bytes.at(4));
+    reordered.append(raw16Bytes.at(7));
+    reordered.append(raw16Bytes.at(6));
+    reordered.append(raw16Bytes.mid(8, 8));
+    const QString hex = QString::fromLatin1(reordered.toHex()).toLower();
+    return QStringLiteral("%1-%2-%3-%4-%5")
+        .arg(hex.mid(0, 8), hex.mid(8, 4), hex.mid(12, 4), hex.mid(16, 4), hex.mid(20, 12));
+}
+
+ParsedMongoConnectionUri parseMongoConnectionUri(const QString& uri) {
+    ParsedMongoConnectionUri out;
+    const QString raw = uri.trimmed();
+    if (raw.isEmpty()) {
+        out.error = QStringLiteral("MongoDB 连接 URI 不能为空。");
+        return out;
+    }
+    const bool isSrv = raw.startsWith(QLatin1String("mongodb+srv://"), Qt::CaseInsensitive);
+    const bool isStd = raw.startsWith(QLatin1String("mongodb://"), Qt::CaseInsensitive);
+    if (!isSrv && !isStd) {
+        out.error = QStringLiteral("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头。");
+        return out;
+    }
+    out.srv = isSrv;
+    const QString rest = raw.mid(isSrv ? 14 : 10);
+    const int qIdx = rest.indexOf(QLatin1Char('?'));
+    const QString beforeQuery = (qIdx >= 0) ? rest.left(qIdx) : rest;
+    const QString queryString = (qIdx >= 0) ? rest.mid(qIdx + 1) : QString();
+    const int atIdx = beforeQuery.indexOf(QLatin1Char('@'));
+    const QString hostAndDb = (atIdx >= 0) ? beforeQuery.mid(atIdx + 1) : beforeQuery;
+    const int slashIdx = hostAndDb.indexOf(QLatin1Char('/'));
+    const QString hostsPart = (slashIdx >= 0) ? hostAndDb.left(slashIdx) : hostAndDb;
+    out.database = (slashIdx >= 0) ? QUrl::fromPercentEncoding(hostAndDb.mid(slashIdx + 1).toUtf8()).trimmed() : QString();
+    for (QString h : hostsPart.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        h = h.trimmed();
+        if (!h.isEmpty())
+            out.hosts << h;
+    }
+    if (out.hosts.isEmpty()) {
+        out.error = QStringLiteral("MongoDB URI 缺少主机地址。");
+        return out;
+    }
+    if (!queryString.isEmpty()) {
+        const QUrlQuery q(queryString);
+        const auto items = q.queryItems(QUrl::FullyDecoded);
+        for (const auto& item : items) {
+            if (item.first.compare(QLatin1String("replicaSet"), Qt::CaseInsensitive) == 0)
+                out.replicaSet = item.second;
+            else if (item.first.compare(QLatin1String("authSource"), Qt::CaseInsensitive) == 0)
+                out.authSource = item.second;
+            else if (item.first.compare(QLatin1String("tls"), Qt::CaseInsensitive) == 0 ||
+                     item.first.compare(QLatin1String("ssl"), Qt::CaseInsensitive) == 0) {
+                out.tls = (item.second.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0 ||
+                           item.second == QLatin1String("1"));
+            }
+        }
+    }
+    out.valid = true;
+    return out;
+}
+
+MongoShellStatementInfo analyzeMongoShellStatement(const QString& script,
+                                                   int serverMajorVersion,
+                                                   int serverMinorVersion) {
+    MongoShellStatementInfo info;
+    const QString s = script.trimmed();
+    static const QRegularExpression re(
+        QStringLiteral("^db\\.(?:getCollection\\(['\"]([^'\"]+)['\"]\\)|([A-Za-z0-9_$-]+))\\.([A-Za-z0-9_]+)\\s*\\((.*)\\)\\s*;?$"),
+        QRegularExpression::DotMatchesEverythingOption);
+    const QRegularExpressionMatch m = re.match(s);
+    if (!m.hasMatch())
+        return info;
+    info.recognized = true;
+    info.collection = !m.captured(1).isEmpty() ? m.captured(1) : m.captured(2);
+    info.operation = m.captured(3).trimmed();
+    const QString opLower = info.operation.toLower();
+    info.mutates = (opLower.startsWith(QLatin1String("insert")) ||
+                    opLower.startsWith(QLatin1String("update")) ||
+                    opLower.startsWith(QLatin1String("delete")) ||
+                    opLower.startsWith(QLatin1String("remove")) ||
+                    opLower.startsWith(QLatin1String("replace")) ||
+                    opLower.startsWith(QLatin1String("createindex")) ||
+                    opLower.startsWith(QLatin1String("drop")));
+    const bool legacyCountOnly = (serverMajorVersion < 4) || (serverMajorVersion == 4 && serverMinorVersion == 0 && opLower == QLatin1String("count"));
+    if (opLower == QLatin1String("count") || (opLower == QLatin1String("countdocuments") && serverMajorVersion < 4)) {
+        info.usesLegacyCount = (serverMajorVersion < 4) || legacyCountOnly;
+        info.normalizedCommand = (serverMajorVersion < 4)
+            ? QStringLiteral("count")
+            : QStringLiteral("countDocuments");
+    } else if (opLower == QLatin1String("createindexes") && serverMajorVersion == 3 && serverMinorVersion <= 4) {
+        info.normalizedCommand = QStringLiteral("createIndex");
+    } else if (opLower == QLatin1String("dropindexes") && serverMajorVersion == 3 && serverMinorVersion <= 4) {
+        info.normalizedCommand = QStringLiteral("dropIndex");
+    } else {
+        info.normalizedCommand = info.operation;
+    }
+    return info;
+}
+
+QVector<QJsonObject> projectMongoDocumentFieldsForExport(const QVector<QJsonObject>& docs,
+                                                         const QStringList& selectedFields) {
+    if (selectedFields.isEmpty())
+        return docs;
+    QStringList wanted;
+    for (const QString& f : selectedFields) {
+        const QString cleaned = f.trimmed();
+        if (!cleaned.isEmpty() && !wanted.contains(cleaned))
+            wanted << cleaned;
+    }
+    if (wanted.isEmpty())
+        return docs;
+    QVector<QJsonObject> out;
+    out.reserve(docs.size());
+    for (const QJsonObject& src : docs) {
+        QJsonObject projected;
+        for (const QString& key : wanted) {
+            if (src.contains(key))
+                projected.insert(key, src.value(key));
+        }
+        out.append(projected);
+    }
+    return out;
+}
+
+MongoVersionCompatProfile mongoCompatibilityProfileForVersion(int majorVersion, int minorVersion) {
+    MongoVersionCompatProfile profile;
+    if (majorVersion <= 4) {
+        profile.legacyWireMode = (majorVersion < 4 || minorVersion == 0);
+        profile.supportsCountDocuments = (majorVersion > 4) || (majorVersion == 4 && minorVersion >= 0);
+        if (majorVersion < 4) {
+            profile.supportsCountDocuments = false;
+            profile.supportsTransactions = false;
+            profile.maxWireVersion = 6;
+        } else if (majorVersion == 4 && minorVersion == 0) {
+            profile.supportsTransactions = true;
+            profile.maxWireVersion = 7;
+        } else {
+            profile.maxWireVersion = 9;
+        }
+    } else if (majorVersion == 5) {
+        profile.maxWireVersion = 13;
+    } else {
+        profile.maxWireVersion = 21;
+    }
+    return profile;
+}
 }

@@ -759,4 +759,446 @@ int mergeCommentsIntoErProject(Project& project,
     }
     return updatedCount;
 }
+
+QString buildPostgresTableInheritsClause(const QStringList& parentTableNames,
+                                         const QString& childTableName,
+                                         QString* error) {
+    if (parentTableNames.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("继承父表列表不能为空。");
+        return {};
+    }
+
+    auto quotePgQualified = [](const QString& raw) -> QString {
+        const QStringList parts = raw.trimmed().split(QLatin1Char('.'), Qt::SkipEmptyParts);
+        QStringList quoted;
+        quoted.reserve(parts.size());
+        for (const QString& part : parts)
+            quoted.append(quoteIdentifier(part.trimmed(), DatabaseKind::PostgreSQL));
+        return quoted.join(QLatin1Char('.'));
+    };
+
+    const QString childKey = childTableName.trimmed().toLower();
+    QSet<QString> seenParents;
+    QStringList quotedParents;
+    for (const QString& rawParent : parentTableNames) {
+        const QString p = rawParent.trimmed();
+        if (p.isEmpty() || p.contains(QChar::Null)) {
+            if (error)
+                *error = QStringLiteral("父表名称无效。");
+            return {};
+        }
+        const QString lowerP = p.toLower();
+        if (!childKey.isEmpty() && lowerP == childKey) {
+            if (error)
+                *error = QStringLiteral("表不能继承自身: %1").arg(p);
+            return {};
+        }
+        if (seenParents.contains(lowerP))
+            continue;
+        seenParents.insert(lowerP);
+        quotedParents.append(quotePgQualified(p));
+    }
+
+    if (quotedParents.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("继承父表列表不能为空。");
+        return {};
+    }
+    return QStringLiteral("INHERITS (%1)").arg(quotedParents.join(QStringLiteral(", ")));
+}
+
+QString generateErJoinSelectSql(const Project& project,
+                                const QVector<EntityId>& selectedEntityIds,
+                                bool uppercaseKeywords) {
+    QHash<EntityId, const Entity*> byId;
+    for (const Entity& ent : project.entities) {
+        if (!ent.removed)
+            byId.insert(ent.id, &ent);
+    }
+
+    QVector<const Entity*> selected;
+    QSet<EntityId> seenIds;
+    for (EntityId id : selectedEntityIds) {
+        if (const Entity* ent = byId.value(id, nullptr); ent && !seenIds.contains(id)) {
+            seenIds.insert(id);
+            selected.append(ent);
+        }
+    }
+    if (selected.isEmpty())
+        return {};
+
+    // Generate short unique aliases (first char of table name + numeric disambiguator if needed)
+    QHash<EntityId, QString> aliasById;
+    QSet<QString> usedAliases;
+    for (const Entity* ent : selected) {
+        const QString tbl = ent->table.node.object.trimmed();
+        QString base = (!tbl.isEmpty() && tbl.at(0).isLetter())
+                           ? tbl.left(1).toLower()
+                           : QStringLiteral("t");
+        QString alias = base;
+        int suffix = 2;
+        while (usedAliases.contains(alias))
+            alias = base + QString::number(suffix++);
+        usedAliases.insert(alias);
+        aliasById.insert(ent->id, alias);
+    }
+
+    auto kw = [uppercaseKeywords](const QString& upper) -> QString {
+        return uppercaseKeywords ? upper : upper.toLower();
+    };
+    auto qualifiedTable = [&](const Entity* ent) -> QString {
+        const QString schema = ent->table.node.schema.trimmed();
+        const QString tbl = ent->table.node.object.trimmed();
+        return schema.isEmpty()
+                   ? quoteIdentifier(tbl, project.driver)
+                   : (quoteIdentifier(schema, project.driver) + QLatin1Char('.') +
+                      quoteIdentifier(tbl, project.driver));
+    };
+
+    QStringList selectCols;
+    for (const Entity* ent : selected) {
+        const QString alias = aliasById.value(ent->id);
+        if (ent->table.columns.isEmpty()) {
+            selectCols.append(alias + QStringLiteral(".*"));
+        } else {
+            const int takeCols = qMin(ent->table.columns.size(), 4);
+            for (int c = 0; c < takeCols; ++c) {
+                selectCols.append(alias + QLatin1Char('.') +
+                                  quoteIdentifier(ent->table.columns.at(c).name, project.driver));
+            }
+        }
+    }
+
+    const Entity* root = selected.first();
+    QStringList lines;
+    lines.append(QStringLiteral("%1 %2")
+                     .arg(kw(QStringLiteral("SELECT")), selectCols.join(QStringLiteral(", "))));
+    lines.append(QStringLiteral("%1 %2 %3 %4")
+                     .arg(kw(QStringLiteral("FROM")), qualifiedTable(root),
+                          kw(QStringLiteral("AS")), aliasById.value(root->id)));
+
+    // Build quick lookup from table name lower -> Entity* among selected entities
+    QHash<QString, const Entity*> selectedByNameLower;
+    for (const Entity* ent : selected) {
+        selectedByNameLower.insert(ent->table.node.object.trimmed().toLower(), ent);
+    }
+
+    QSet<EntityId> joined;
+    joined.insert(root->id);
+    while (joined.size() < selected.size()) {
+        bool progressed = false;
+        for (const Entity* candidate : selected) {
+            if (joined.contains(candidate->id))
+                continue;
+
+            // Check FK from candidate -> already-joined table
+            QString onClause;
+            for (const TableObject& obj : candidate->table.objects) {
+                if (obj.kind != TableObjectKind::ForeignKey ||
+                    obj.columns.isEmpty() || obj.referenceColumns.isEmpty()) {
+                    continue;
+                }
+                const Entity* target = selectedByNameLower.value(obj.referenceTable.trimmed().toLower(), nullptr);
+                if (target && joined.contains(target->id)) {
+                    const QString aAlias = aliasById.value(candidate->id);
+                    const QString bAlias = aliasById.value(target->id);
+                    const int pairCount = qMin(obj.columns.size(), obj.referenceColumns.size());
+                    QStringList eqs;
+                    for (int k = 0; k < pairCount; ++k) {
+                        eqs.append(QStringLiteral("%1.%2 = %3.%4")
+                                       .arg(aAlias,
+                                            quoteIdentifier(obj.columns.at(k), project.driver),
+                                            bAlias,
+                                            quoteIdentifier(obj.referenceColumns.at(k), project.driver)));
+                    }
+                    onClause = eqs.join(QStringLiteral(" AND "));
+                    break;
+                }
+            }
+
+            // Or FK from an already-joined table -> candidate
+            if (onClause.isEmpty()) {
+                for (const Entity* existing : selected) {
+                    if (!joined.contains(existing->id))
+                        continue;
+                    for (const TableObject& obj : existing->table.objects) {
+                        if (obj.kind != TableObjectKind::ForeignKey ||
+                            obj.columns.isEmpty() || obj.referenceColumns.isEmpty()) {
+                            continue;
+                        }
+                        if (obj.referenceTable.trimmed().compare(candidate->table.node.object.trimmed(),
+                                                                 Qt::CaseInsensitive) == 0) {
+                            const QString aAlias = aliasById.value(existing->id);
+                            const QString bAlias = aliasById.value(candidate->id);
+                            const int pairCount = qMin(obj.columns.size(), obj.referenceColumns.size());
+                            QStringList eqs;
+                            for (int k = 0; k < pairCount; ++k) {
+                                eqs.append(QStringLiteral("%1.%2 = %3.%4")
+                                               .arg(aAlias,
+                                                    quoteIdentifier(obj.columns.at(k), project.driver),
+                                                    bAlias,
+                                                    quoteIdentifier(obj.referenceColumns.at(k), project.driver)));
+                            }
+                            onClause = eqs.join(QStringLiteral(" AND "));
+                            break;
+                        }
+                    }
+                    if (!onClause.isEmpty())
+                        break;
+                }
+            }
+
+            if (!onClause.isEmpty()) {
+                lines.append(QStringLiteral("%1 %2 %3 %4 %5 %6")
+                                 .arg(kw(QStringLiteral("INNER JOIN")), qualifiedTable(candidate),
+                                      kw(QStringLiteral("AS")), aliasById.value(candidate->id),
+                                      kw(QStringLiteral("ON")), onClause));
+                joined.insert(candidate->id);
+                progressed = true;
+            }
+        }
+
+        if (!progressed) {
+            for (const Entity* candidate : selected) {
+                if (joined.contains(candidate->id))
+                    continue;
+                lines.append(QStringLiteral("%1 %2 %3 %4")
+                                 .arg(kw(QStringLiteral("CROSS JOIN")), qualifiedTable(candidate),
+                                      kw(QStringLiteral("AS")), aliasById.value(candidate->id)));
+                joined.insert(candidate->id);
+                break;
+            }
+        }
+    }
+
+    return lines.join(QLatin1Char('\n')) + QLatin1Char(';');
+}
+
+int resolveErRelationTargetEntityIndex(const Project& project,
+                                       const QString& referenceSchema,
+                                       const QString& referenceTable) {
+    const QString refTbl = referenceTable.trimmed();
+    if (refTbl.isEmpty())
+        return -1;
+    const QString refSch = referenceSchema.trimmed();
+
+    if (!refSch.isEmpty()) {
+        for (int i = 0; i < project.entities.size(); ++i) {
+            const Entity& e = project.entities.at(i);
+            if (!e.removed && e.table.node.schema == refSch && e.table.node.object == refTbl)
+                return i;
+        }
+        for (int i = 0; i < project.entities.size(); ++i) {
+            const Entity& e = project.entities.at(i);
+            if (!e.removed &&
+                e.table.node.schema.compare(refSch, Qt::CaseInsensitive) == 0 &&
+                e.table.node.object.compare(refTbl, Qt::CaseInsensitive) == 0) {
+                return i;
+            }
+        }
+    }
+
+    int nameMatch = -1;
+    for (int i = 0; i < project.entities.size(); ++i) {
+        const Entity& e = project.entities.at(i);
+        if (e.removed)
+            continue;
+        if (e.table.node.object == refTbl)
+            return i;
+        if (nameMatch < 0 && e.table.node.object.compare(refTbl, Qt::CaseInsensitive) == 0)
+            nameMatch = i;
+    }
+    return nameMatch;
+}
+
+ErSearchNavigationState updateErDiagramSearchState(const Project& project,
+                                                   const QString& query,
+                                                   bool searchConfirmed) {
+    ErSearchNavigationState state;
+    const QString q = query.trimmed();
+    state.query = q;
+    if (q.isEmpty())
+        return state;
+
+    for (const Entity& ent : project.entities) {
+        if (ent.removed)
+            continue;
+        if (ent.table.node.object.contains(q, Qt::CaseInsensitive))
+            state.matchedEntityIds.append(ent.id);
+    }
+    if (!state.matchedEntityIds.isEmpty()) {
+        state.activeMatchIndex = 0;
+        state.shouldFocusViewport = searchConfirmed;
+    }
+    return state;
+}
+
+bool isOneToOneForeignKeyRelationship(const TableDefinition& childTable,
+                                      const TableObject& foreignKey) {
+    if (foreignKey.kind != TableObjectKind::ForeignKey || foreignKey.columns.isEmpty())
+        return false;
+
+    QSet<QString> fkCols;
+    for (const QString& c : foreignKey.columns)
+        fkCols.insert(c.trimmed().toLower());
+
+    QSet<QString> pkCols;
+    for (const TableColumn& col : childTable.columns) {
+        if (col.primaryKey > 0)
+            pkCols.insert(col.name.trimmed().toLower());
+    }
+    if (!pkCols.isEmpty() && pkCols == fkCols)
+        return true;
+
+    for (const TableObject& obj : childTable.objects) {
+        if (obj.kind != TableObjectKind::Index || !obj.unique || obj.columns.isEmpty())
+            continue;
+        QSet<QString> idxCols;
+        for (const QString& c : obj.columns)
+            idxCols.insert(c.trimmed().toLower());
+        if (idxCols == fkCols)
+            return true;
+    }
+    return false;
+}
+
+QString sanitizeErSvgExportXmlText(const QString& rawText) {
+    QString out;
+    out.reserve(rawText.size());
+    for (const QChar ch : rawText) {
+        const ushort u = ch.unicode();
+        if (u < 0x20 && ch != QLatin1Char('\t') && ch != QLatin1Char('\n') && ch != QLatin1Char('\r'))
+            continue;
+        if (ch == QLatin1Char('&'))      out += QStringLiteral("&amp;");
+        else if (ch == QLatin1Char('<')) out += QStringLiteral("&lt;");
+        else if (ch == QLatin1Char('>')) out += QStringLiteral("&gt;");
+        else if (ch == QLatin1Char('"')) out += QStringLiteral("&quot;");
+        else if (ch == QLatin1Char('\'')) out += QStringLiteral("&apos;");
+        else out.append(ch);
+    }
+    return out;
+}
+
+CrowsFootMultiplicity resolveFkChildMultiplicity(bool fkColumnNullable, bool fkColumnUnique) {
+    if (fkColumnUnique)
+        return fkColumnNullable ? CrowsFootMultiplicity::ZeroOrOne : CrowsFootMultiplicity::ExactlyOne;
+    return fkColumnNullable ? CrowsFootMultiplicity::ZeroOrMore : CrowsFootMultiplicity::OneOrMore;
+}
+
+bool erForeignKeyTargetsTable(const QString &fkTargetSchema,
+                              const QString &fkTargetTable,
+                              const QString &candidateSchema,
+                              const QString &candidateTable,
+                              const QString &defaultSchema) {
+    const QString fkTbl = fkTargetTable.trimmed();
+    const QString candTbl = candidateTable.trimmed();
+    if (fkTbl.isEmpty() || candTbl.isEmpty() || fkTbl.compare(candTbl, Qt::CaseInsensitive) != 0)
+        return false;
+    const QString effFkSchema = fkTargetSchema.trimmed().isEmpty() ? defaultSchema.trimmed() : fkTargetSchema.trimmed();
+    const QString effCandSchema = candidateSchema.trimmed().isEmpty() ? defaultSchema.trimmed() : candidateSchema.trimmed();
+    return effFkSchema.compare(effCandSchema, Qt::CaseInsensitive) == 0;
+}
+
+QStringList filterErDiagramSourceSchemas(const QStringList &allSchemas,
+                                         DatabaseKind kind,
+                                         bool includeSystemSchemas) {
+    Q_UNUSED(kind);
+    if (includeSystemSchemas)
+        return allSchemas;
+    static const QSet<QString> kSystemSchemas = {
+        QStringLiteral("information_schema"), QStringLiteral("pg_catalog"),
+        QStringLiteral("pg_toast"), QStringLiteral("mysql"),
+        QStringLiteral("performance_schema"), QStringLiteral("sys"),
+        QStringLiteral("ndbinfo"), QStringLiteral("system"),
+        QStringLiteral("ctxsys"), QStringLiteral("mdsys"),
+        QStringLiteral("xdb"), QStringLiteral("wmsys")
+    };
+    QStringList out;
+    for (const QString &s : allSchemas) {
+        const QString t = s.trimmed();
+        if (!t.isEmpty() && !kSystemSchemas.contains(t.toLower()))
+            out.append(t);
+    }
+    return out;
+}
+
+QJsonArray serializeHiddenErRelationships(const QSet<QString> &hiddenEdgeIds) {
+    QStringList sorted = hiddenEdgeIds.values();
+    std::sort(sorted.begin(), sorted.end());
+    QJsonArray arr;
+    for (const QString &id : sorted) {
+        if (!id.trimmed().isEmpty())
+            arr.append(id);
+    }
+    return arr;
+}
+
+QSet<QString> parseHiddenErRelationships(const QJsonArray &arr) {
+    QSet<QString> out;
+    for (const QJsonValue &v : arr) {
+        const QString id = v.toString().trimmed();
+        if (!id.isEmpty())
+            out.insert(id);
+    }
+    return out;
+}
+
+int resolveLiveErSchemaColorSlot(const QString &schemaName,
+                                 const QString &primarySchema,
+                                 bool colorizeOtherSchemas,
+                                 int paletteSlotCount) {
+    if (!colorizeOtherSchemas || paletteSlotCount <= 0)
+        return 0;
+    const QString sc = schemaName.trimmed();
+    if (sc.isEmpty() || sc.compare(primarySchema.trimmed(), Qt::CaseInsensitive) == 0)
+        return 0;
+    const uint h = qHash(sc.toLower());
+    return 1 + static_cast<int>(h % static_cast<uint>(paletteSlotCount));
+}
+
+QVector<ErCustomDataType> upsertErCustomDataType(QVector<ErCustomDataType> types,
+                                                 const ErCustomDataType &type) {
+    const QString name = type.name.trimmed();
+    if (name.isEmpty())
+        return types;
+    for (ErCustomDataType &existing : types) {
+        if (existing.schema.compare(type.schema, Qt::CaseInsensitive) == 0 &&
+            existing.name.compare(name, Qt::CaseInsensitive) == 0) {
+            existing = type;
+            return types;
+        }
+    }
+    types.append(type);
+    return types;
+}
+
+bool validateErDiagramBuildInputs(const QStringList &tableNames,
+                                  const QVector<QPair<QString, QString>> &foreignKeyPairs,
+                                  QStringList *warningsOut) {
+    if (warningsOut)
+        warningsOut->clear();
+    QSet<QString> knownTables;
+    for (const QString &t : tableNames) {
+        const QString cleaned = t.trimmed().toLower();
+        if (!cleaned.isEmpty())
+            knownTables.insert(cleaned);
+    }
+    if (knownTables.isEmpty()) {
+        if (warningsOut)
+            warningsOut->append(QStringLiteral("ER 图无可渲染的数据表。"));
+        return false;
+    }
+    for (const auto &fk : foreignKeyPairs) {
+        const QString src = fk.first.trimmed().toLower();
+        const QString dst = fk.second.trimmed().toLower();
+        if (src.isEmpty() || dst.isEmpty() || !knownTables.contains(src) || !knownTables.contains(dst)) {
+            if (warningsOut) {
+                warningsOut->append(QStringLiteral("忽略悬空外键引用：%1 -> %2")
+                                        .arg(fk.first.trimmed(), fk.second.trimmed()));
+            }
+        }
+    }
+    return true;
+}
 }

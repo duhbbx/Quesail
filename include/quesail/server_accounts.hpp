@@ -134,4 +134,33 @@ QString buildMysqlSetDefaultRoleSql(const QString &granteeLiteral,
                                     bool allRoles = false,
                                     bool none = false);
 
+QString buildPgDefaultPrivilegesCatalogSql(const QString &schema = {});
+QStringList includePostgresPublicMetaRole(const QStringList &roles);
+QString formatPostgresPolicyRolesDisplay(const QStringList &policyRoles);
+bool shouldShowPostgresRoleMembersTab(bool isGroupOrLoginRole);
+QString buildOracleTablePrivilegesCatalogSql(const QString &owner,
+                                             const QString &tableName,
+                                             bool fallbackToUserTabPrivs = true);
+QString buildMariaDbCreateRoleSql(const QString &roleName, const QString &adminRole = {});
+bool isForcedPasswordChangeLoginError(DatabaseKind kind, const QString &serverError);
+QStringList buildOracleRolePrivilegeDiffSql(const QString &grantee,
+                                            const QStringList &beforeGrants,
+                                            const QStringList &afterGrants);
+struct OracleUserAlterSpec {
+    QString username;
+    QString defaultTablespace;
+    QString temporaryTablespace;
+    QString profile;
+    bool changeAccountLock = false;
+    bool lockAccount = false;
+    bool expirePassword = false;
+    QString quotaTablespace;
+    QString quotaSpec;
+};
+QString buildOracleAlterUserPreviewSql(const OracleUserAlterSpec &spec);
+bool canManageServerConnections(const QString &userRole, bool explicitManageServersPrivilege);
+bool canAccessSharedServerSavedCredentials(const QString &ownerUserId,
+                                           const QString &currentUserId,
+                                           bool isSharedServer);
+
 } // namespace quesail

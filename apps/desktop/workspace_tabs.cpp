@@ -3,6 +3,8 @@
 #include "components.hpp"
 
 #include <QCursor>
+#include <QDir>
+#include <QFileInfo>
 #include <QHash>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -977,6 +979,256 @@ bool shouldConfirmBeforeClosingQueryTab(bool hasUnsavedEdits,
                                         const QString &draftSql,
                                         bool confirmEnabled) {
     return confirmEnabled && hasUnsavedEdits && !draftSql.trimmed().isEmpty();
+}
+
+QString resolveOpenedSqlFileSavePath(const QString &originalFilePath,
+                                     const QString &tempWorkingCopyPath) {
+    const QString orig = originalFilePath.trimmed();
+    if (!orig.isEmpty())
+        return QDir::cleanPath(orig);
+    const QString tmp = tempWorkingCopyPath.trimmed();
+    return tmp.isEmpty() ? QString() : QDir::cleanPath(tmp);
+}
+
+bool isVolatileCacheDirectoryPath(const QString &dirPath) {
+    QString norm = QDir::fromNativeSeparators(QDir::cleanPath(dirPath.trimmed())).toLower();
+    if (norm.isEmpty())
+        return true;
+    if (!norm.endsWith(QLatin1Char('/')))
+        norm.append(QLatin1Char('/'));
+    return norm.contains(QLatin1String("/caches/")) ||
+           norm.contains(QLatin1String("/.cache/")) ||
+           norm.contains(QLatin1String("/appdata/local/temp/")) ||
+           norm.startsWith(QLatin1String("/tmp/")) ||
+           norm.startsWith(QLatin1String("/private/tmp/")) ||
+           norm.startsWith(QLatin1String("/var/tmp/"));
+}
+
+QString resolvePersistentQueryStorageDir(const QString &preferredDir,
+                                         const QString &appDataDir) {
+    const QString pref = preferredDir.trimmed();
+    if (!pref.isEmpty() && !isVolatileCacheDirectoryPath(pref))
+        return QDir::cleanPath(pref);
+    const QString appRoot = appDataDir.trimmed();
+    if (appRoot.isEmpty())
+        return QString();
+    return QDir(QDir::cleanPath(appRoot)).filePath(QStringLiteral("saved_queries"));
+}
+
+QString computeTableFilterBookmarkKey(const TableFilterBookmark &bookmark) {
+    return bookmark.tableName.trimmed().toLower() + QLatin1Char('|') +
+           bookmark.filterSql.trimmed() + QLatin1Char('|') +
+           bookmark.sortSql.trimmed();
+}
+
+int selectTargetResultTabIndexForNewQuery(int activeTabIndex,
+                                          const QVector<bool> &pinnedFlags) {
+    if (activeTabIndex < 0 || activeTabIndex >= pinnedFlags.size())
+        return -1;
+    if (pinnedFlags.at(activeTabIndex))
+        return -1;
+    return activeTabIndex;
+}
+
+QVector<ClosedTabRecord> pushClosedTabHistory(const QVector<ClosedTabRecord> &history,
+                                              const ClosedTabRecord &closedTab,
+                                              int maxHistory) {
+    const int cap = qBound(1, maxHistory, 100);
+    QVector<ClosedTabRecord> out;
+    out.reserve(qMin(cap, history.size() + 1));
+    if (!closedTab.sqlText.trimmed().isEmpty() || !closedTab.title.trimmed().isEmpty())
+        out.append(closedTab);
+    for (const ClosedTabRecord &item : history) {
+        if (out.size() >= cap)
+            break;
+        out.append(item);
+    }
+    return out;
+}
+
+bool shouldOpenSeparateResultTabsForMultiQuery(int statementCount,
+                                               bool multiResultSeparateTabsEnabled) {
+    return multiResultSeparateTabsEnabled && statementCount > 1;
+}
+
+QString resolveSavedQueryTargetPathWithoutDuplicate(const QString &existingBoundFilePath,
+                                                    const QString &requestedSavePath) {
+    const QString bound = existingBoundFilePath.trimmed();
+    if (!bound.isEmpty())
+        return QDir::cleanPath(bound);
+    const QString req = requestedSavePath.trimmed();
+    return req.isEmpty() ? QString() : QDir::cleanPath(req);
+}
+
+StatusBarConnectionBadge buildStatusBarConnectionBadge(const QString &connectionName,
+                                                       quesail::ConnectionEnvironment env,
+                                                       bool editingStoredRoutine) {
+    Q_UNUSED(editingStoredRoutine);
+    StatusBarConnectionBadge badge;
+    badge.displayName = connectionName.trimmed();
+    badge.environment = env;
+    badge.showProductionWarningFrame = (env == quesail::ConnectionEnvironment::Production);
+    return badge;
+}
+
+QString clearConnectionDeleteActionLabel() {
+    return QStringLiteral("删除连接");
+}
+
+WorkspaceSplitLayoutState moveTabToSplitPane(WorkspaceSplitLayoutState state,
+                                             const QString &tabId,
+                                             int targetPaneIndex,
+                                             WorkspaceSplitOrientation orientation) {
+    const QString id = tabId.trimmed();
+    if (id.isEmpty())
+        return state;
+
+    state.primaryTabIds.removeAll(id);
+    state.secondaryTabIds.removeAll(id);
+
+    const int pane = (targetPaneIndex == 1) ? 1 : 0;
+    if (pane == 1) {
+        state.secondaryTabIds.append(id);
+        state.orientation = (orientation == WorkspaceSplitOrientation::Single)
+                                ? WorkspaceSplitOrientation::Horizontal
+                                : orientation;
+    } else {
+        state.primaryTabIds.append(id);
+        if (state.secondaryTabIds.isEmpty())
+            state.orientation = WorkspaceSplitOrientation::Single;
+    }
+    state.activePaneIndex = pane;
+    return state;
+}
+
+DetachedWindowContext syncDetachedWindowContext(DetachedWindowContext ctx,
+                                                const QString &newDatabase,
+                                                const QString &newSchema) {
+    const QString db = newDatabase.trimmed();
+    if (!db.isEmpty())
+        ctx.activeDatabase = db;
+    const QString sc = newSchema.trimmed();
+    if (!sc.isEmpty())
+        ctx.activeSchema = sc;
+    return ctx;
+}
+
+QStringList preserveOpenEditorTabsAcrossReconnect(const QStringList &openTabIds,
+                                                  const QString &reconnectedConnectionId,
+                                                  bool keepEditorsOnViewSwitch) {
+    Q_UNUSED(reconnectedConnectionId);
+    if (!keepEditorsOnViewSwitch)
+        return {};
+    QStringList kept;
+    QSet<QString> seen;
+    for (const QString &id : openTabIds) {
+        const QString trimmed = id.trimmed();
+        if (!trimmed.isEmpty() && !seen.contains(trimmed)) {
+            seen.insert(trimmed);
+            kept.append(trimmed);
+        }
+    }
+    return kept;
+}
+
+bool shouldDisplayAiUiAffordances(bool aiFeaturesEnabled, bool hasConfiguredAiProfile) {
+    Q_UNUSED(hasConfiguredAiProfile);
+    return aiFeaturesEnabled;
+}
+
+bool shouldShowTabBarQuickActionButtons(int openTabCount, bool compactMode) {
+    Q_UNUSED(compactMode);
+    return openTabCount >= 0;
+}
+
+QString resolvePasteTargetTabId(const QString &focusedWindowActiveTabId,
+                                const QString &mainWindowActiveTabId) {
+    const QString focused = focusedWindowActiveTabId.trimmed();
+    if (!focused.isEmpty())
+        return focused;
+    return mainWindowActiveTabId.trimmed();
+}
+
+QString normalizeCustomWorkspaceTabTitle(const QString &requestedTitle,
+                                         const QString &fallbackTitle,
+                                         int maxChars) {
+    QString title = requestedTitle.trimmed();
+    title.remove(QLatin1Char('\r')).remove(QLatin1Char('\n'));
+    if (title.isEmpty())
+        title = fallbackTitle.trimmed();
+    if (title.isEmpty())
+        title = QStringLiteral("Query");
+    const int cap = qBound(8, maxChars, 256);
+    if (title.size() > cap)
+        return title.left(cap - 3) + QStringLiteral("...");
+    return title;
+}
+
+QString formatStickyDatabaseHeaderLabel(const QString &connectionName,
+                                        const QString &activeDatabase,
+                                        const QString &activeSchema) {
+    QStringList parts;
+    if (!connectionName.trimmed().isEmpty())
+        parts << connectionName.trimmed();
+    if (!activeDatabase.trimmed().isEmpty())
+        parts << activeDatabase.trimmed();
+    if (!activeSchema.trimmed().isEmpty())
+        parts << activeSchema.trimmed();
+    return parts.join(QStringLiteral(" / "));
+}
+
+QVector<ResultTabPinEntry> reorderPinnedResultTabs(const QVector<ResultTabPinEntry> &tabs) {
+    QVector<ResultTabPinEntry> pinned;
+    QVector<ResultTabPinEntry> unpinned;
+    for (const ResultTabPinEntry &tab : tabs) {
+        if (tab.pinned)
+            pinned.append(tab);
+        else
+            unpinned.append(tab);
+    }
+    pinned.reserve(pinned.size() + unpinned.size());
+    for (const ResultTabPinEntry &tab : unpinned)
+        pinned.append(tab);
+    return pinned;
+}
+
+QStringList closableResultTabIds(const QVector<ResultTabPinEntry> &tabs, const QString &keepTabId) {
+    QStringList ids;
+    for (const ResultTabPinEntry &tab : tabs) {
+        if (tab.pinned)
+            continue;
+        if (!keepTabId.isEmpty() && tab.tabId == keepTabId)
+            continue;
+        if (!tab.tabId.isEmpty())
+            ids << tab.tabId;
+    }
+    return ids;
+}
+
+QString defaultDraftExtensionForTabKind(const QString &tabKind) {
+    const QString k = tabKind.trimmed().toLower();
+    if (k == QLatin1String("procedure") || k == QLatin1String("stored_procedure"))
+        return QStringLiteral(".proc.sql");
+    if (k == QLatin1String("function") || k == QLatin1String("routine"))
+        return QStringLiteral(".routine.sql");
+    if (k == QLatin1String("view") || k == QLatin1String("materialized_view"))
+        return QStringLiteral(".view.sql");
+    return QStringLiteral(".sql");
+}
+
+SchemaTabViewState restoreSchemaTabViewStateAfterChildTab(
+    const QHash<QString, SchemaTabViewState> &cache,
+    const QString &schemaName) {
+    const QString key = schemaName.trimmed();
+    if (cache.contains(key))
+        return cache.value(key);
+    for (auto it = cache.constBegin(); it != cache.constEnd(); ++it) {
+        if (it.key().compare(key, Qt::CaseInsensitive) == 0)
+            return it.value();
+    }
+    SchemaTabViewState fallback;
+    fallback.schemaName = key;
+    return fallback;
 }
 
 } // namespace quesail::ui

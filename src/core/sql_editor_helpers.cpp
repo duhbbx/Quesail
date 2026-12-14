@@ -1324,4 +1324,487 @@ DuplicateLineEdit duplicateEditorLineAtCursor(const QString &text,
     return res;
 }
 
+QString sanitizeClipboardTextForSqlEditorPaste(const QString &rawClipboardText) {
+    QString out;
+    out.reserve(rawClipboardText.size());
+    const int n = rawClipboardText.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = rawClipboardText.at(i);
+        const ushort u = ch.unicode();
+        if (ch == QLatin1Char('\r')) {
+            if (i + 1 < n && rawClipboardText.at(i + 1) == QLatin1Char('\n'))
+                ++i;
+            out.append(QLatin1Char('\n'));
+        } else if (u == 0x2028 || u == 0x2029) {
+            out.append(QLatin1Char('\n'));
+        } else if (u == 0x00A0 || u == 0x202F || u == 0x2007) {
+            out.append(QLatin1Char(' '));
+        } else if (u == 0x200B || u == 0x200C || u == 0x200D ||
+                   u == 0x200E || u == 0x200F || u == 0xFEFF) {
+            continue;
+        } else {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
+int findPreviousSqlStatementOffset(const QString &sql, int cursorOffset) {
+    if (sql.isEmpty())
+        return 0;
+    int pos = qBound(0, cursorOffset, sql.size());
+
+    // Skip trailing whitespace/semicolon before cursor when moving backwards
+    while (pos > 0 && (sql.at(pos - 1).isSpace() || sql.at(pos - 1) == QLatin1Char(';')))
+        --pos;
+
+    int stmtStart = 0;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLineComment = false;
+    bool inBlockComment = false;
+    QVector<int> starts;
+    bool currentHasToken = false;
+    int pendingStart = -1;
+
+    const int n = sql.size();
+    for (int i = 0; i < pos; ++i) {
+        const QChar c = sql.at(i);
+        const QChar next = (i + 1 < n) ? sql.at(i + 1) : QChar();
+
+        if (inLineComment) {
+            if (c == QLatin1Char('\n'))
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (c == QLatin1Char('*') && next == QLatin1Char('/')) {
+                inBlockComment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (c == QLatin1Char('\'') && next == QLatin1Char('\'')) ++i;
+            else if (c == QLatin1Char('\'')) inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (c == QLatin1Char('"')) inDouble = false;
+            continue;
+        }
+
+        if (c == QLatin1Char('-') && next == QLatin1Char('-')) {
+            inLineComment = true;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('/') && next == QLatin1Char('*')) {
+            inBlockComment = true;
+            ++i;
+            continue;
+        }
+        if (c.isSpace())
+            continue;
+
+        if (c == QLatin1Char(';')) {
+            if (currentHasToken && pendingStart >= 0)
+                starts.append(pendingStart);
+            currentHasToken = false;
+            pendingStart = -1;
+            continue;
+        }
+
+        if (!currentHasToken) {
+            currentHasToken = true;
+            pendingStart = i;
+        }
+        if (c == QLatin1Char('\'')) inSingle = true;
+        else if (c == QLatin1Char('"')) inDouble = true;
+    }
+
+    if (currentHasToken && pendingStart >= 0)
+        starts.append(pendingStart);
+
+    if (starts.isEmpty())
+        return stmtStart;
+    if (starts.size() >= 2 && starts.last() >= qMax(0, cursorOffset - 1))
+        return starts.at(starts.size() - 2);
+    return starts.last();
+}
+
+QString suggestFirstLetterTableAlias(const QString &tableName,
+                                    const QStringList &usedAliases) {
+    QString raw = tableName.trimmed();
+    if (raw.contains(QLatin1Char('.')))
+        raw = raw.section(QLatin1Char('.'), -1);
+    raw.remove(QLatin1Char('"')).remove(QLatin1Char('`'))
+       .remove(QLatin1Char('[')).remove(QLatin1Char(']'));
+    raw = raw.trimmed();
+
+    QString base;
+    const QStringList tokens = raw.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+    for (const QString &tok : tokens) {
+        if (!tok.isEmpty() && tok.at(0).isLetter())
+            base.append(tok.at(0).toLower());
+    }
+    if (base.isEmpty()) {
+        for (const QChar &ch : raw) {
+            if (ch.isLetter()) {
+                base.append(ch.toLower());
+                break;
+            }
+        }
+    }
+    if (base.isEmpty())
+        base = QStringLiteral("t");
+
+    QSet<QString> usedLower;
+    for (const QString &u : usedAliases)
+        usedLower.insert(u.trimmed().toLower());
+
+    if (!usedLower.contains(base))
+        return base;
+    for (int i = 2; i < 1000; ++i) {
+        const QString candidate = base + QString::number(i);
+        if (!usedLower.contains(candidate))
+            return candidate;
+    }
+    return base;
+}
+
+bool sqlTableReferenceAlreadyHasAlias(const QString &tableReferenceClause) {
+    const QString trimmed = tableReferenceClause.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    const auto tokens = sql::lex(trimmed.toStdString());
+    QVector<QString> upperWords;
+    for (const auto &tok : tokens) {
+        if (tok.kind == sql::TokenKind::Whitespace ||
+            tok.kind == sql::TokenKind::LineComment ||
+            tok.kind == sql::TokenKind::BlockComment)
+            continue;
+        if (tok.kind == sql::TokenKind::Symbol && tok.text == ".") {
+            upperWords.append(QStringLiteral("."));
+            continue;
+        }
+        if (tok.kind == sql::TokenKind::Word ||
+            tok.kind == sql::TokenKind::QuotedIdentifier) {
+            upperWords.append(QString::fromStdString(tok.text).toUpper());
+        }
+    }
+    if (upperWords.isEmpty())
+        return false;
+    int idx = 0;
+    if (upperWords.at(0) == QLatin1String("FROM") ||
+        upperWords.at(0) == QLatin1String("JOIN"))
+        ++idx;
+    if (idx >= upperWords.size())
+        return false;
+    // Skip schema.table dotted name chain
+    ++idx;
+    while (idx + 1 < upperWords.size() && upperWords.at(idx) == QLatin1String("."))
+        idx += 2;
+    if (idx >= upperWords.size())
+        return false;
+    if (upperWords.at(idx) == QLatin1String("AS"))
+        return (idx + 1 < upperWords.size());
+    static const QSet<QString> kNonAliasKeywords = {
+        QStringLiteral("WHERE"), QStringLiteral("JOIN"), QStringLiteral("INNER"),
+        QStringLiteral("LEFT"), QStringLiteral("RIGHT"), QStringLiteral("FULL"),
+        QStringLiteral("CROSS"), QStringLiteral("ON"), QStringLiteral("USING"),
+        QStringLiteral("GROUP"), QStringLiteral("ORDER"), QStringLiteral("HAVING"),
+        QStringLiteral("LIMIT"), QStringLiteral("OFFSET"), QStringLiteral("UNION"),
+        QStringLiteral("SET"), QStringLiteral("VALUES")
+    };
+    return !kNonAliasKeywords.contains(upperWords.at(idx));
+}
+
+QString wrapPastedTextToColumnWidth(const QString &rawText, int maxLineWidth) {
+    if (rawText.isEmpty())
+        return {};
+    const int width = qBound(20, maxLineWidth, 500);
+    QString norm = rawText;
+    norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList srcLines = norm.split(QLatin1Char('\n'));
+    QStringList wrapped;
+    for (const QString &line : srcLines) {
+        if (line.size() <= width) {
+            wrapped.append(line);
+            continue;
+        }
+        int pos = 0;
+        while (pos < line.size()) {
+            const int remaining = line.size() - pos;
+            if (remaining <= width) {
+                wrapped.append(line.mid(pos));
+                break;
+            }
+            int splitAt = -1;
+            for (int k = pos + width; k > pos; --k) {
+                if (line.at(k).isSpace()) {
+                    splitAt = k;
+                    break;
+                }
+            }
+            if (splitAt > pos) {
+                wrapped.append(line.mid(pos, splitAt - pos).trimmed());
+                pos = splitAt + 1;
+                while (pos < line.size() && line.at(pos) == QLatin1Char(' '))
+                    ++pos;
+            } else {
+                wrapped.append(line.mid(pos, width));
+                pos += width;
+            }
+        }
+    }
+    return wrapped.join(QLatin1Char('\n'));
+}
+
+bool isClickHouseWithFillReadQuery(const QString &sql) {
+    const auto tokens = sql::lex(sql.trimmed().toStdString());
+    QStringList words;
+    for (const auto &tok : tokens) {
+        if (tok.kind == sql::TokenKind::Word)
+            words.append(QString::fromStdString(tok.text).toUpper());
+    }
+    if (words.isEmpty() || (words.first() != QLatin1String("SELECT") && words.first() != QLatin1String("WITH")))
+        return false;
+    for (int i = 0; i + 1 < words.size(); ++i) {
+        if (words.at(i) == QLatin1String("WITH") && words.at(i + 1) == QLatin1String("FILL"))
+            return true;
+    }
+    return false;
+}
+
+QString toggleSqlLineComments(const QString &selectedSql,
+                              bool insertSpaceAfterDashes) {
+    if (selectedSql.isEmpty())
+        return selectedSql;
+    const QStringList lines = selectedSql.split(QLatin1Char('\n'));
+    bool anyUncommented = false;
+    for (const QString &line : lines) {
+        const QString tr = line.trimmed();
+        if (!tr.isEmpty() && !tr.startsWith(QLatin1String("--"))) {
+            anyUncommented = true;
+            break;
+        }
+    }
+    const QString prefix = insertSpaceAfterDashes ? QStringLiteral("-- ") : QStringLiteral("--");
+    QStringList out;
+    out.reserve(lines.size());
+    for (const QString &line : lines) {
+        if (line.trimmed().isEmpty()) {
+            out.append(line);
+            continue;
+        }
+        if (anyUncommented) {
+            int indent = 0;
+            while (indent < line.size() && (line.at(indent) == QLatin1Char(' ') || line.at(indent) == QLatin1Char('\t')))
+                ++indent;
+            out.append(line.left(indent) + prefix + line.mid(indent));
+        } else {
+            int indent = 0;
+            while (indent < line.size() && (line.at(indent) == QLatin1Char(' ') || line.at(indent) == QLatin1Char('\t')))
+                ++indent;
+            QString rest = line.mid(indent);
+            if (rest.startsWith(QLatin1String("-- ")))
+                rest.remove(0, 3);
+            else if (rest.startsWith(QLatin1String("--")))
+                rest.remove(0, 2);
+            out.append(line.left(indent) + rest);
+        }
+    }
+    return out.join(QLatin1Char('\n'));
+}
+
+QString duplicateEditorSelectionOrLine(const QString &text,
+                                     int selectionStart,
+                                     int selectionEnd,
+                                     int *outNewStart,
+                                     int *outNewEnd) {
+    const int n = text.size();
+    const int s = qBound(0, selectionStart, n);
+    const int e = qBound(0, selectionEnd, n);
+    const int lo = qMin(s, e);
+    const int hi = qMax(s, e);
+    if (lo < hi) {
+        const QString slice = text.mid(lo, hi - lo);
+        if (outNewStart) *outNewStart = hi;
+        if (outNewEnd) *outNewEnd = hi + slice.size();
+        return text.left(hi) + slice + text.mid(hi);
+    }
+    int lineStart = text.lastIndexOf(QLatin1Char('\n'), (lo > 0 ? lo - 1 : 0));
+    if (lo == 0 || text.at(lo - 1) == QLatin1Char('\n'))
+        lineStart = lo;
+    else
+        lineStart = (lineStart < 0) ? 0 : lineStart + 1;
+    int lineEnd = text.indexOf(QLatin1Char('\n'), lo);
+    if (lineEnd < 0)
+        lineEnd = n;
+    const QString lineText = text.mid(lineStart, lineEnd - lineStart);
+    const QString inserted = QLatin1Char('\n') + lineText;
+    if (outNewStart) *outNewStart = lineEnd + 1;
+    if (outNewEnd) *outNewEnd = lineEnd + 1 + lineText.size();
+    return text.left(lineEnd) + inserted + text.mid(lineEnd);
+}
+
+QString trimTrailingSpacesPerLine(const QString &sql) {
+    if (sql.isEmpty())
+        return sql;
+    QStringList lines = sql.split(QLatin1Char('\n'));
+    for (QString &line : lines) {
+        const bool hadCr = line.endsWith(QLatin1Char('\r'));
+        int end = hadCr ? line.size() - 1 : line.size();
+        while (end > 0) {
+            const QChar ch = line.at(end - 1);
+            if (ch == QLatin1Char(' ') || ch == QLatin1Char('\t'))
+                --end;
+            else
+                break;
+        }
+        line = hadCr ? (line.left(end) + QLatin1Char('\r')) : line.left(end);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString sanitizePlainTextForClipboardCopy(const QString &text) {
+    QString cleaned = text;
+    cleaned.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    cleaned.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    cleaned.replace(QChar(0x00A0), QLatin1Char(' '));
+    cleaned.remove(QChar(0x200B));
+    cleaned.remove(QChar(0xFEFF));
+    return cleaned;
+}
+
+QString transformTextForAdvancedPaste(const QString &clipboardText, AdvancedPasteMode mode) {
+    const QString normalized = sanitizePlainTextForClipboardCopy(clipboardText);
+    const QStringList rawLines = normalized.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QStringList items;
+    for (const QString &raw : rawLines) {
+        const QString trimmed = raw.trimmed();
+        if (!trimmed.isEmpty())
+            items << trimmed;
+    }
+    if (items.isEmpty())
+        return {};
+    auto quoteSql = [](QString v) {
+        v.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("'%1'").arg(v);
+    };
+    switch (mode) {
+    case AdvancedPasteMode::QuotedCsv: {
+        QStringList quoted;
+        for (const QString &it : items)
+            quoted << quoteSql(it);
+        return quoted.join(QStringLiteral(", "));
+    }
+    case AdvancedPasteMode::SqlInClause: {
+        QStringList quoted;
+        for (const QString &it : items)
+            quoted << quoteSql(it);
+        return QStringLiteral("(%1)").arg(quoted.join(QStringLiteral(", ")));
+    }
+    case AdvancedPasteMode::MultiRowValues: {
+        QStringList rows;
+        for (const QString &it : items) {
+            const QStringList cols = it.split(QLatin1Char('\t'), Qt::KeepEmptyParts);
+            QStringList cellSql;
+            for (const QString &c : cols)
+                cellSql << quoteSql(c.trimmed());
+            rows << QStringLiteral("(%1)").arg(cellSql.join(QStringLiteral(", ")));
+        }
+        return rows.join(QStringLiteral(",\n"));
+    }
+    }
+    return {};
+}
+
+QString computeRoutineEditorNextLineIndent(const QString &previousLine, int indentWidth) {
+    int baseSpaces = 0;
+    for (int i = 0; i < previousLine.size(); ++i) {
+        if (previousLine.at(i) == QLatin1Char(' '))
+            ++baseSpaces;
+        else if (previousLine.at(i) == QLatin1Char('\t'))
+            baseSpaces += qBound(1, indentWidth, 8);
+        else
+            break;
+    }
+    const QString trimmed = previousLine.trimmed();
+    const QString upper = trimmed.toUpper();
+    const bool increasesIndent =
+        upper.endsWith(QLatin1String("BEGIN")) ||
+        upper.endsWith(QLatin1String("THEN")) ||
+        upper.endsWith(QLatin1String("LOOP")) ||
+        upper.endsWith(QLatin1String("ELSE")) ||
+        upper.endsWith(QLatin1String("CASE")) ||
+        upper.endsWith(QLatin1String("DECLARE")) ||
+        upper.endsWith(QLatin1String("AS $$")) ||
+        upper.endsWith(QLatin1String("$$"));
+    const int total = increasesIndent ? (baseSpaces + qBound(1, indentWidth, 8)) : baseSpaces;
+    return QString(total, QLatin1Char(' '));
+}
+
+QString extractSelectedSqlStatementsInclusive(const QString &fullText,
+                                              int selectionStart,
+                                              int selectionEnd) {
+    const int n = fullText.size();
+    const int lo = qBound(0, qMin(selectionStart, selectionEnd), n);
+    const int hi = qBound(0, qMax(selectionStart, selectionEnd), n);
+    if (lo == hi)
+        return {};
+    return fullText.mid(lo, hi - lo).trimmed();
+}
+
+QString normalizeMultilineEditorPaste(const QString &clipboardText) {
+    return sanitizePlainTextForClipboardCopy(clipboardText);
+}
+
+QString selectSqlWordIncludingTempPrefix(const QString &text,
+                                          int cursorOffset,
+                                          int *outStart,
+                                          int *outEnd) {
+    const int n = text.size();
+    if (n == 0)
+        return {};
+    int pos = qBound(0, cursorOffset, n - 1);
+    auto isWordChar = [](QChar ch) {
+        return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') || ch == QLatin1Char('#');
+    };
+    if (!isWordChar(text.at(pos)) && pos > 0 && isWordChar(text.at(pos - 1)))
+        --pos;
+    if (!isWordChar(text.at(pos)))
+        return {};
+    int s = pos;
+    while (s > 0 && isWordChar(text.at(s - 1)))
+        --s;
+    int e = pos + 1;
+    while (e < n && isWordChar(text.at(e)))
+        ++e;
+    if (outStart) *outStart = s;
+    if (outEnd) *outEnd = e;
+    return text.mid(s, e - s);
+}
+
+bool validateExternalEditorCommand(const QString &editorCommandPath, QString *errorOut) {
+    const QString cmd = editorCommandPath.trimmed();
+    if (cmd.isEmpty() || cmd.contains(QChar::Null)) {
+        if (errorOut) *errorOut = QStringLiteral("外部编辑器可执行文件路径不能为空。");
+        return false;
+    }
+    return true;
+}
+
+QStringList buildSqlOpenDialogFilters(bool includeExtensionlessAllFiles) {
+    QStringList filters = {
+        QStringLiteral("SQL 脚本 (*.sql *.ddl *.dml)"),
+        QStringLiteral("文本脚本 (*.txt)")
+    };
+    if (includeExtensionlessAllFiles)
+        filters << QStringLiteral("所有文件 (*)");
+    return filters;
+}
+
 } // namespace quesail

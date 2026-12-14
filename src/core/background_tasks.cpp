@@ -228,4 +228,32 @@ bool shouldReuseOpenCursorForNextPage(bool cursorOpen,
            fetchedRowsSoFar >= 0 && fetchedRowsSoFar < rowCap;
 }
 
+bool shouldShowErrorDialogMessage(const QString& errorText) {
+    return !errorText.trimmed().isEmpty();
+}
+
+bool shouldClearLoadingSpinnerAfterTimeout(bool isLoading,
+                                           bool timedOut,
+                                           bool cancelled,
+                                           bool finished) {
+    if (!isLoading)
+        return false;
+    return timedOut || cancelled || finished;
+}
+
+WatchdogTimeoutDecision evaluateOperationWatchdogTimeout(const QString& operationKind,
+                                                         qint64 elapsedSeconds,
+                                                         qint64 limitSeconds) {
+    WatchdogTimeoutDecision dec;
+    const qint64 effectiveLimit = qMax<qint64>(10, limitSeconds);
+    if (elapsedSeconds >= effectiveLimit) {
+        dec.timedOut = true;
+        dec.shouldAutoCancel = true;
+        const QString op = operationKind.trimmed().isEmpty() ? QStringLiteral("后台操作") : operationKind.trimmed();
+        dec.message = QStringLiteral("%1 已运行 %2 秒并超过预设超时阈值（%3 秒），已自动触发中止。")
+            .arg(op).arg(elapsedSeconds).arg(effectiveLimit);
+    }
+    return dec;
+}
+
 }

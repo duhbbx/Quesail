@@ -53,6 +53,7 @@ struct CatalogDependencyReference {
 // complete SQL parser.
 QVector<CatalogDependencyReference> extractCatalogDependencyReferences(
     const QString &sql, DatabaseKind, const QString &defaultSchema = {});
+QString formatHumanReadableDependencyKind(const QString &rawKindCode);
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::CatalogDependencyObject)

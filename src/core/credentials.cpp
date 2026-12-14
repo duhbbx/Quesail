@@ -83,4 +83,41 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
     }
     fail("容器中找不到已配置的密码环境变量，请改用手动密码。");
 }
+
+bool verifyMasterPasswordRotation(bool oldPasswordVerified,
+                                  const QString& newPassword,
+                                  const QString& confirmPassword,
+                                  QString* errorOut) {
+    if (!oldPasswordVerified) {
+        if (errorOut) *errorOut = QStringLiteral("旧主密码验证未通过，无法更改主密码。");
+        return false;
+    }
+    if (newPassword.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("新主密码不能为空。");
+        return false;
+    }
+    if (newPassword != confirmPassword) {
+        if (errorOut) *errorOut = QStringLiteral("两次输入的新主密码不一致。");
+        return false;
+    }
+    return true;
+}
+
+QString selectPlatformSecretBackend(const QString& platformName, bool hasLibSecretDbus) {
+    const QString os = platformName.trimmed().toLower();
+    if (os.contains(QLatin1String("mac")) || os.contains(QLatin1String("darwin")))
+        return QStringLiteral("macos-keychain");
+    if (os.contains(QLatin1String("win")))
+        return QStringLiteral("windows-credential-manager");
+    return hasLibSecretDbus ? QStringLiteral("linux-secret-service")
+                              : QStringLiteral("encrypted-local-vault");
+}
+
+bool resolveSharedServerPassfilePolicy(bool isSharedServer,
+                                      bool isServerOwner,
+                                      bool allowOwnerPassfile) {
+    if (!isSharedServer)
+        return true;
+    return isServerOwner && allowOwnerPassfile;
+}
 }

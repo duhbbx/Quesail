@@ -143,6 +143,16 @@ QVector<QStringList> projectImportRowsWithDefaults(const QVector<QStringList> &s
                                                    const QVector<ImportColumnMappingEntry> &mappings,
                                                    int maxRows = 50000);
 
+struct CsvImportRowIntegrityReport {
+    qint64 parsedRows = 0;
+    qint64 skippedBlankRows = 0;
+    qint64 malformedQuoteRows = 0;
+    bool consistent = true;
+};
+
+CsvImportRowIntegrityReport auditCsvRecordStreamIntegrity(const QString &csvContent,
+                                                          QChar delimiter = QLatin1Char(','));
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::LocalFileFormat)

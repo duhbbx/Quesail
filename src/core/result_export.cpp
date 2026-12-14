@@ -32,6 +32,8 @@
 #include <QDateTime>
 #include <QTime>
 #include <QSaveFile>
+#include <QFileInfo>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -2155,5 +2157,986 @@ QStringList filterSafeMysqlDumpExtraFlags(const QStringList& rawFlags,
         }
     }
     return accepted;
+}
+
+QStringList appendMysqlDumpCompressionFlag(const QStringList& baseArgs,
+                                           bool enableCompression) {
+    QStringList out = baseArgs;
+    if (!enableCompression)
+        return out;
+    for (const QString& arg : out) {
+        const QString trimmed = arg.trimmed();
+        if (trimmed == QLatin1String("--compress") || trimmed == QLatin1String("-C"))
+            return out;
+    }
+    out.append(QStringLiteral("--compress"));
+    return out;
+}
+
+QStringList formatExportColumnHeadersWithDescriptions(const QStringList& columnNames,
+                                                      const QStringList& columnDescriptions,
+                                                      ExportHeaderFormat format) {
+    QStringList out;
+    out.reserve(columnNames.size());
+    for (int i = 0; i < columnNames.size(); ++i) {
+        const QString name = columnNames.at(i);
+        const QString desc = (i < columnDescriptions.size()) ? columnDescriptions.at(i).trimmed() : QString();
+        if (format == ExportHeaderFormat::DescriptionOnly) {
+            out.append(desc.isEmpty() ? name : desc);
+        } else if (format == ExportHeaderFormat::NameAndDescription) {
+            if (!desc.isEmpty() && desc != name)
+                out.append(QStringLiteral("%1 (%2)").arg(name, desc));
+            else
+                out.append(name);
+        } else {
+            out.append(name);
+        }
+    }
+    return out;
+}
+
+QString formatGridSelectionAsCsvSafely(const QStringList& headers,
+                                        const QVector<QStringList>& rows,
+                                        const QVector<int>& selectedRows,
+                                        const QVector<int>& selectedCols,
+                                        bool includeHeaders,
+                                        QChar delimiter) {
+    if (rows.isEmpty() || selectedRows.isEmpty() || selectedCols.isEmpty())
+        return {};
+
+    QVector<int> validRows;
+    validRows.reserve(selectedRows.size());
+    QSet<int> seenRows;
+    for (int r : selectedRows) {
+        if (r >= 0 && r < rows.size() && !seenRows.contains(r)) {
+            seenRows.insert(r);
+            validRows.append(r);
+        }
+    }
+
+    int maxCols = headers.size();
+    for (int r : validRows)
+        maxCols = qMax(maxCols, rows.at(r).size());
+
+    QVector<int> validCols;
+    validCols.reserve(selectedCols.size());
+    QSet<int> seenCols;
+    for (int c : selectedCols) {
+        if (c >= 0 && c < maxCols && !seenCols.contains(c)) {
+            seenCols.insert(c);
+            validCols.append(c);
+        }
+    }
+
+    if (validRows.isEmpty() || validCols.isEmpty())
+        return {};
+
+    auto quoteField = [delimiter](const QString& text) -> QString {
+        if (!text.contains(delimiter) && !text.contains(QLatin1Char('"')) &&
+            !text.contains(QLatin1Char('\n')) && !text.contains(QLatin1Char('\r'))) {
+            return text;
+        }
+        QString escaped = text;
+        escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    };
+
+    QStringList lines;
+    if (includeHeaders && !headers.isEmpty()) {
+        QStringList hdrFields;
+        hdrFields.reserve(validCols.size());
+        for (int c : validCols)
+            hdrFields.append(quoteField(c < headers.size() ? headers.at(c) : QString()));
+        lines.append(hdrFields.join(delimiter));
+    }
+
+    for (int r : validRows) {
+        const QStringList& row = rows.at(r);
+        QStringList rowFields;
+        rowFields.reserve(validCols.size());
+        for (int c : validCols)
+            rowFields.append(quoteField(c < row.size() ? row.at(c) : QString()));
+        lines.append(rowFields.join(delimiter));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString formatExportTemporalCellThreadSafe(int year,
+                                           int month,
+                                           int day,
+                                           int hour,
+                                           int minute,
+                                           int second,
+                                           bool* valid) {
+    auto setInvalid = [valid]() -> QString {
+        if (valid)
+            *valid = false;
+        return {};
+    };
+
+    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1)
+        return setInvalid();
+
+    static const int kDaysInMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool isLeap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    const int maxDay = (month == 2 && isLeap) ? 29 : kDaysInMonth[month - 1];
+    if (day > maxDay)
+        return setInvalid();
+
+    const bool hasTime = (hour >= 0 || minute >= 0 || second >= 0);
+    if (hasTime) {
+        const int h = (hour < 0) ? 0 : hour;
+        const int m = (minute < 0) ? 0 : minute;
+        const int s = (second < 0) ? 0 : second;
+        if (h > 23 || m > 59 || s > 59)
+            return setInvalid();
+        if (valid)
+            *valid = true;
+        return QStringLiteral("%1-%2-%3 %4:%5:%6")
+            .arg(year, 4, 10, QLatin1Char('0'))
+            .arg(month, 2, 10, QLatin1Char('0'))
+            .arg(day, 2, 10, QLatin1Char('0'))
+            .arg(h, 2, 10, QLatin1Char('0'))
+            .arg(m, 2, 10, QLatin1Char('0'))
+            .arg(s, 2, 10, QLatin1Char('0'));
+    }
+
+    if (valid)
+        *valid = true;
+    return QStringLiteral("%1-%2-%3")
+        .arg(year, 4, 10, QLatin1Char('0'))
+        .arg(month, 2, 10, QLatin1Char('0'))
+        .arg(day, 2, 10, QLatin1Char('0'));
+}
+
+QString buildExportRowLimitClause(DatabaseKind kind, qint64 maxRows) {
+    if (maxRows <= 0)
+        return {};
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("TOP %1").arg(maxRows);
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::Db2 || kind == DatabaseKind::Informix)
+        return QStringLiteral("FETCH FIRST %1 ROWS ONLY").arg(maxRows);
+    return QStringLiteral("LIMIT %1").arg(maxRows);
+}
+
+QString formatPostgresJsonbSqlLiteral(const QVariant& value) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL::jsonb");
+
+    QString jsonText;
+    const int ut = value.userType();
+    if (ut == QMetaType::QVariantMap || ut == QMetaType::QVariantList) {
+        const QJsonDocument doc = QJsonDocument::fromVariant(value);
+        jsonText = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+    } else if (ut == QMetaType::Bool) {
+        jsonText = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    } else {
+        jsonText = value.toString();
+    }
+
+    jsonText.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("'%1'::jsonb").arg(jsonText);
+}
+
+QString formatArrayValueForCsvExport(const QString& rawArrayLiteral, CsvArrayExportStyle style) {
+    const QString trimmed = rawArrayLiteral.trimmed();
+    QString inner = trimmed;
+    if ((trimmed.startsWith(QLatin1Char('{')) && trimmed.endsWith(QLatin1Char('}'))) ||
+        (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']')))) {
+        if (trimmed.size() >= 2)
+            inner = trimmed.mid(1, trimmed.size() - 2).trimmed();
+    }
+
+    switch (style) {
+    case CsvArrayExportStyle::SquareBrackets:
+        return QLatin1Char('[') + inner + QLatin1Char(']');
+    case CsvArrayExportStyle::BareCsv:
+        return inner;
+    case CsvArrayExportStyle::CurlyBraces:
+    default:
+        return QLatin1Char('{') + inner + QLatin1Char('}');
+    }
+}
+
+bool shouldCommitExportStagingFile(bool exportSucceeded,
+                                   qint64 bytesWritten,
+                                   bool allowEmptyResult) {
+    if (!exportSucceeded || bytesWritten < 0)
+        return false;
+    if (bytesWritten == 0 && !allowEmptyResult)
+        return false;
+    return true;
+}
+
+QStringList preferredMysqlFamilyDumpBinaries(DatabaseKind kind) {
+    if (kind == DatabaseKind::MariaDB)
+        return {QStringLiteral("mariadb-dump"), QStringLiteral("mysqldump")};
+    return {QStringLiteral("mysqldump"), QStringLiteral("mariadb-dump")};
+}
+
+QString formatBinaryCellForJsonExport(const QByteArray& bytes, bool base64Encoding) {
+    if (base64Encoding)
+        return QString::fromLatin1(bytes.toBase64());
+    return QStringLiteral("0x") + QString::fromLatin1(bytes.toHex());
+}
+
+QString formatTimestampPreservingFractionalSeconds(const QString& rawTimestamp,
+                                                   int maxFractionDigits) {
+    QString s = rawTimestamp.trimmed();
+    if (s.isEmpty())
+        return {};
+    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive))
+        s.chop(1);
+
+    static const QRegularExpression kTsRe(
+        QStringLiteral("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(.*)$"));
+    const QRegularExpressionMatch m = kTsRe.match(s);
+    if (!m.hasMatch())
+        return s;
+
+    const QString datePart = m.captured(1);
+    const QString timePart = m.captured(2);
+    const QString frac = m.captured(3);
+    const QString suffix = m.captured(4).trimmed();
+    const int cap = qBound(0, maxFractionDigits, 9);
+
+    QString out = datePart + QLatin1Char(' ') + timePart;
+    if (!frac.isEmpty() && cap > 0)
+        out += QLatin1Char('.') + frac.left(cap);
+    if (!suffix.isEmpty())
+        out += suffix;
+    return out;
+}
+
+QString expandExportFilenameTemplate(const QString& templateStr,
+                                     const QString& table,
+                                     const QString& schema,
+                                     const QString& database,
+                                     const QString& dateStamp) {
+    auto sanitizeSegment = [](const QString& raw) {
+        QString out;
+        out.reserve(raw.size());
+        for (const QChar ch : raw.trimmed()) {
+            if (ch == QLatin1Char('/') || ch == QLatin1Char('\\') || ch == QLatin1Char(':') ||
+                ch == QLatin1Char('*') || ch == QLatin1Char('?') || ch == QLatin1Char('"') ||
+                ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|') ||
+                ch.unicode() < 0x20) {
+                out.append(QLatin1Char('_'));
+            } else {
+                out.append(ch);
+            }
+        }
+        out.replace(QStringLiteral(".."), QStringLiteral("__"));
+        return out;
+    };
+
+    QString out = templateStr;
+    out.replace(QStringLiteral("${table}"), sanitizeSegment(table));
+    out.replace(QStringLiteral("${schema}"), sanitizeSegment(schema));
+    out.replace(QStringLiteral("${database}"), sanitizeSegment(database));
+    out.replace(QStringLiteral("${date}"), sanitizeSegment(dateStamp));
+    return out;
+}
+
+int recommendedMultiRowInsertBatchSize(DatabaseKind kind, int columnCount) {
+    const int cols = qMax(1, columnCount);
+    if (kind == DatabaseKind::SQLite)
+        return qBound(1, 900 / cols, 500);
+    if (kind == DatabaseKind::SQLServer)
+        return qBound(1, 2000 / cols, 500);
+    if (kind == DatabaseKind::Oracle)
+        return qBound(1, 1000 / cols, 250);
+    if (kind == DatabaseKind::Redshift || kind == DatabaseKind::PostgreSQL)
+        return qBound(1, 30000 / cols, 500);
+    return 500;
+}
+
+QString escapeSqlStringLiteralForDialect(DatabaseKind kind, const QString& rawText) {
+    QString out;
+    out.reserve(rawText.size() + 8);
+    out.append(QLatin1Char('\''));
+    const bool backslashEscapes = isMySqlFamily(kind);
+    for (const QChar ch : rawText) {
+        if (ch == QLatin1Char('\'')) {
+            out.append(QStringLiteral("''"));
+        } else if (backslashEscapes && ch == QLatin1Char('\\')) {
+            out.append(QStringLiteral("\\\\"));
+        } else if (backslashEscapes && ch == QLatin1Char('\r')) {
+            out.append(QStringLiteral("\\r"));
+        } else if (backslashEscapes && ch == QLatin1Char('\n')) {
+            out.append(QStringLiteral("\\n"));
+        } else {
+            out.append(ch);
+        }
+    }
+    out.append(QLatin1Char('\''));
+    return out;
+}
+
+QStringList buildMysqlDumpOptionalFlags(bool includeRoutines,
+                                        bool includeTriggers,
+                                        bool includeEvents,
+                                        bool quietProgress) {
+    QStringList flags;
+    if (includeRoutines)
+        flags.append(QStringLiteral("--routines"));
+    flags.append(includeTriggers ? QStringLiteral("--triggers") : QStringLiteral("--skip-triggers"));
+    if (includeEvents)
+        flags.append(QStringLiteral("--events"));
+    if (quietProgress)
+        flags.append(QStringLiteral("--skip-comments"));
+    return flags;
+}
+
+QString preserveExportPatternExtension(const QString& previousPattern,
+                                       const QString& newBasePattern) {
+    const QString prev = previousPattern.trimmed();
+    const QString next = newBasePattern.trimmed();
+    if (next.isEmpty())
+        return prev;
+
+    static const QStringList kExts{
+        QStringLiteral(".backup"), QStringLiteral(".sql"), QStringLiteral(".dump"),
+        QStringLiteral(".csv"), QStringLiteral(".xlsx"), QStringLiteral(".json")
+    };
+    for (const QString& ext : kExts) {
+        if (next.endsWith(ext, Qt::CaseInsensitive))
+            return next;
+    }
+    for (const QString& ext : kExts) {
+        if (prev.endsWith(ext, Qt::CaseInsensitive))
+            return next + ext;
+    }
+    return next;
+}
+
+QString formatCsvCellPreservingXmlAndCommas(const QString& cellText, QChar delimiter) {
+    const bool needsQuote = cellText.contains(delimiter) ||
+                            cellText.contains(QLatin1Char('"')) ||
+                            cellText.contains(QLatin1Char('\r')) ||
+                            cellText.contains(QLatin1Char('\n')) ||
+                            cellText.contains(QLatin1Char('<')) ||
+                            cellText.contains(QLatin1Char('>'));
+    if (!needsQuote)
+        return cellText;
+    QString escaped = cellText;
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + escaped + QLatin1Char('"');
+}
+
+XlsxDecimalCellValue formatExactDecimalCellForXlsx(const QString& rawDecimalText) {
+    XlsxDecimalCellValue res;
+    res.text = rawDecimalText.trimmed();
+    static const QRegularExpression kNumRe(QStringLiteral("^[+-]?(\\d+)(?:\\.(\\d+))?$"));
+    const QRegularExpressionMatch m = kNumRe.match(res.text);
+    if (!m.hasMatch())
+        return res;
+
+    QString digits = m.captured(1) + m.captured(2);
+    int firstNonZero = 0;
+    while (firstNonZero < digits.size() && digits.at(firstNonZero) == QLatin1Char('0'))
+        ++firstNonZero;
+    const int sigDigits = digits.size() - firstNonZero;
+    res.storeAsTextToPreservePrecision = (sigDigits > 15);
+    return res;
+}
+
+QString quotePostgresColumnWithEmbeddedDoubleQuotes(const QString& columnName) {
+    QString s = columnName;
+    s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + s + QLatin1Char('"');
+}
+
+QString escapeSnowflakeSqlStringLiteral(const QString& rawText) {
+    QString out = rawText;
+    out.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    out.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + out + QLatin1Char('\'');
+}
+
+QString formatSqlInsertValueOrNull(DatabaseKind kind, const QVariant& value) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    const int ut = value.userType();
+    if (ut == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+    if (ut == QMetaType::Int || ut == QMetaType::UInt ||
+        ut == QMetaType::LongLong || ut == QMetaType::ULongLong ||
+        ut == QMetaType::Double) {
+        return value.toString();
+    }
+    return escapeSqlStringLiteralForDialect(kind, value.toString());
+}
+
+QStringList orderPostgresSchemaDdlObjects(const QStringList& schemas,
+                                          const QStringList& typesAndEnums,
+                                          const QStringList& sequences,
+                                          const QStringList& tables,
+                                          const QStringList& constraintsAndIndexes,
+                                          const QStringList& views,
+                                          const QStringList& routinesAndTriggers) {
+    QStringList ordered;
+    ordered << schemas << typesAndEnums << sequences << tables
+            << constraintsAndIndexes << views << routinesAndTriggers;
+    return ordered;
+}
+
+QString sanitizeCsvOutputLineEndings(const QString& csvText, bool useCrlf) {
+    QString normalized = csvText;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (useCrlf)
+        normalized.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
+    return normalized;
+}
+
+QString resolveSqlInsertExportTableName(const QString& explicitTableName,
+                                        const QString& sourceQuerySql,
+                                        const QString& fallbackName) {
+    const QString exp = explicitTableName.trimmed();
+    if (!exp.isEmpty() && exp.compare(QLatin1String("UnknownTable"), Qt::CaseInsensitive) != 0)
+        return exp;
+
+    static const QRegularExpression fromTableRe(
+        QStringLiteral("\\bFROM\\s+((?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_$]*[`\"\\]]?\\.)?"
+                       "[`\"\\[]?[A-Za-z_][A-Za-z0-9_$]*[`\"\\]]?)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = fromTableRe.match(sourceQuerySql);
+    if (m.hasMatch()) {
+        QString candidate = m.captured(1).trimmed();
+        candidate.remove(QLatin1Char('`')).remove(QLatin1Char('"'))
+                 .remove(QLatin1Char('[')).remove(QLatin1Char(']'));
+        if (!candidate.isEmpty() &&
+            candidate.compare(QLatin1String("UnknownTable"), Qt::CaseInsensitive) != 0)
+            return candidate;
+    }
+    const QString fb = fallbackName.trimmed();
+    return fb.isEmpty() ? QStringLiteral("exported_rows") : fb;
+}
+
+QString buildPostgresDatabaseExportHeaderSql(const QString& databaseName,
+                                             bool includeCreateDatabase,
+                                             const QString& encoding) {
+    QString db = databaseName.trimmed();
+    QString enc = encoding.trimmed().isEmpty() ? QStringLiteral("UTF8") : encoding.trimmed();
+    enc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    QStringList lines;
+    if (includeCreateDatabase && !db.isEmpty() && !db.contains(QChar::Null)) {
+        db.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        lines << QStringLiteral("CREATE DATABASE \"%1\" WITH ENCODING = '%2';").arg(db, enc);
+    }
+    lines << QStringLiteral("SET standard_conforming_strings = on;");
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString wrapExportDefaultFunctionExpression(DatabaseKind kind, const QString& defaultExpr) {
+    Q_UNUSED(kind);
+    const QString s = defaultExpr.trimmed();
+    if (s.isEmpty())
+        return s;
+    if (s.startsWith(QLatin1Char('(')) && s.endsWith(QLatin1Char(')')))
+        return s;
+    if (s.startsWith(QLatin1Char('\'')) || s.compare(QLatin1String("NULL"), Qt::CaseInsensitive) == 0)
+        return s;
+    const bool looksLikeFunc = s.contains(QLatin1Char('(')) && s.endsWith(QLatin1Char(')'));
+    const bool isMysql8FuncAlias = s.compare(QLatin1String("CURRENT_TIMESTAMP"), Qt::CaseInsensitive) == 0;
+    if (looksLikeFunc || isMysql8FuncAlias)
+        return QLatin1Char('(') + s + QLatin1Char(')');
+    return s;
+}
+
+QStringList supportedExportCodePages() {
+    return {
+        QStringLiteral("UTF-8"),
+        QStringLiteral("UTF-8-BOM"),
+        QStringLiteral("Windows-1250"),
+        QStringLiteral("Windows-1252"),
+        QStringLiteral("GB18030"),
+        QStringLiteral("Shift-JIS"),
+    };
+}
+
+QString normalizeExportCodePageName(const QString& rawName) {
+    const QString key = rawName.trimmed().toUpper();
+    if (key == QLatin1String("WIN1250") || key == QLatin1String("CP1250") ||
+        key == QLatin1String("WINDOWS-1250"))
+        return QStringLiteral("Windows-1250");
+    if (key == QLatin1String("WIN1252") || key == QLatin1String("CP1252") ||
+        key == QLatin1String("WINDOWS-1252"))
+        return QStringLiteral("Windows-1252");
+    if (key == QLatin1String("UTF8") || key == QLatin1String("UTF-8"))
+        return QStringLiteral("UTF-8");
+    if (key == QLatin1String("UTF-8-BOM") || key == QLatin1String("UTF8BOM"))
+        return QStringLiteral("UTF-8-BOM");
+    if (key == QLatin1String("GBK") || key == QLatin1String("GB18030"))
+        return QStringLiteral("GB18030");
+    if (key == QLatin1String("SHIFT-JIS") || key == QLatin1String("SJIS"))
+        return QStringLiteral("Shift-JIS");
+    return QStringLiteral("UTF-8");
+}
+
+QString exportDatabaseOverviewReport(const QString& serverLabel,
+                                     const QVector<DatabaseOverviewRow>& rows,
+                                     const QString& format) {
+    const QString fmt = format.trimmed().toLower();
+    if (fmt == QLatin1String("json")) {
+        QJsonArray arr;
+        for (const auto& r : rows) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("name"), r.name);
+            obj.insert(QStringLiteral("tableCount"), r.tableCount);
+            obj.insert(QStringLiteral("estimatedBytes"), r.estimatedBytes);
+            obj.insert(QStringLiteral("defaultCharset"), r.defaultCharset);
+            arr.append(obj);
+        }
+        QJsonObject root;
+        root.insert(QStringLiteral("server"), serverLabel);
+        root.insert(QStringLiteral("databases"), arr);
+        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+    if (fmt == QLatin1String("csv")) {
+        QStringList out{QStringLiteral("database,table_count,estimated_bytes,default_charset")};
+        for (const auto& r : rows) {
+            QString name = r.name;
+            name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+            QString cs = r.defaultCharset;
+            cs.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+            out << QStringLiteral("\"%1\",%2,%3,\"%4\"")
+                       .arg(name)
+                       .arg(r.tableCount)
+                       .arg(r.estimatedBytes)
+                       .arg(cs);
+        }
+        return out.join(QLatin1Char('\n'));
+    }
+    QStringList md;
+    md << QStringLiteral("# Server Overview: %1").arg(serverLabel)
+       << QStringLiteral("| Database | Tables | Bytes | Charset |")
+       << QStringLiteral("| --- | ---: | ---: | --- |");
+    for (const auto& r : rows) {
+        md << QStringLiteral("| %1 | %2 | %3 | %4 |")
+                  .arg(r.name)
+                  .arg(r.tableCount)
+                  .arg(r.estimatedBytes)
+                  .arg(r.defaultCharset);
+    }
+    return md.join(QLatin1Char('\n'));
+}
+
+QJsonObject serializeSavedExportPreset(const SavedExportPreset& preset) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("name"), preset.name);
+    obj.insert(QStringLiteral("format"), preset.format);
+    obj.insert(QStringLiteral("outputDirectory"), preset.outputDirectory);
+    obj.insert(QStringLiteral("encoding"), normalizeExportCodePageName(preset.encoding));
+    obj.insert(QStringLiteral("includeHeaders"), preset.includeHeaders);
+    obj.insert(QStringLiteral("includeCreateDatabase"), preset.includeCreateDatabase);
+    obj.insert(QStringLiteral("singleFilePerDatabase"), preset.singleFilePerDatabase);
+    return obj;
+}
+
+SavedExportPreset parseSavedExportPreset(const QJsonObject& obj) {
+    SavedExportPreset p;
+    p.name = obj.value(QStringLiteral("name")).toString();
+    p.format = obj.value(QStringLiteral("format")).toString(QStringLiteral("sql"));
+    p.outputDirectory = obj.value(QStringLiteral("outputDirectory")).toString();
+    p.encoding = normalizeExportCodePageName(obj.value(QStringLiteral("encoding")).toString(QStringLiteral("UTF-8")));
+    p.includeHeaders = obj.value(QStringLiteral("includeHeaders")).toBool(true);
+    p.includeCreateDatabase = obj.value(QStringLiteral("includeCreateDatabase")).toBool(false);
+    p.singleFilePerDatabase = obj.value(QStringLiteral("singleFilePerDatabase")).toBool(false);
+    return p;
+}
+
+QString buildConsolidatedDatabaseSqlExport(const QString& databaseName,
+                                           const QStringList& ddlStatements,
+                                           const QStringList& insertStatements,
+                                           bool wrapInTransaction) {
+    QStringList out;
+    if (!databaseName.trimmed().isEmpty())
+        out << QStringLiteral("-- Quesail Database Export: %1").arg(databaseName.trimmed());
+    if (wrapInTransaction)
+        out << QStringLiteral("BEGIN;");
+    for (const QString& s : ddlStatements) {
+        const QString t = s.trimmed();
+        if (!t.isEmpty())
+            out << (t.endsWith(QLatin1Char(';')) ? t : t + QLatin1Char(';'));
+    }
+    for (const QString& s : insertStatements) {
+        const QString t = s.trimmed();
+        if (!t.isEmpty())
+            out << (t.endsWith(QLatin1Char(';')) ? t : t + QLatin1Char(';'));
+    }
+    if (wrapInTransaction)
+        out << QStringLiteral("COMMIT;");
+    return out.join(QLatin1Char('\n'));
+}
+
+QString formatHtmlExportCellText(const QString& rawText, bool useNbspForBlank) {
+    if (rawText.isEmpty())
+        return useNbspForBlank ? QStringLiteral("&nbsp;") : QString();
+    QString out = rawText;
+    out.replace(QLatin1Char('&'), QStringLiteral("&amp;"));
+    out.replace(QLatin1Char('<'), QStringLiteral("&lt;"));
+    out.replace(QLatin1Char('>'), QStringLiteral("&gt;"));
+    out.replace(QLatin1Char('"'), QStringLiteral("&quot;"));
+    return out;
+}
+
+QString formatCsvCellWithLineBreakPolicy(const QString& rawCell,
+                                         CsvLineBreakPolicy policy,
+                                         const QString& delimiter) {
+    QString val = rawCell;
+    if (policy == CsvLineBreakPolicy::ReplaceWithSpace) {
+        val.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+        val.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        val.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    } else if (policy == CsvLineBreakPolicy::EscapeBackslash) {
+        val.replace(QStringLiteral("\r\n"), QStringLiteral("\\n"));
+        val.replace(QLatin1Char('\r'), QStringLiteral("\\r"));
+        val.replace(QLatin1Char('\n'), QStringLiteral("\\n"));
+    }
+    const bool needsQuote = val.contains(QLatin1Char('"')) ||
+                            val.contains(QLatin1Char('\n')) ||
+                            val.contains(QLatin1Char('\r')) ||
+                            (!delimiter.isEmpty() && val.contains(delimiter));
+    if (!needsQuote)
+        return val;
+    val.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + val + QLatin1Char('"');
+}
+
+QString formatQueryResultForClipboard(const QStringList& columns,
+                                      const QVector<QStringList>& rows,
+                                      const QString& format) {
+    const QString fmt = format.trimmed().toLower();
+    if (fmt == QLatin1String("json")) {
+        QJsonArray arr;
+        for (const QStringList& row : rows) {
+            QJsonObject obj;
+            for (int c = 0; c < columns.size(); ++c) {
+                obj.insert(columns.at(c), c < row.size() ? QJsonValue(row.at(c)) : QJsonValue());
+            }
+            arr.append(obj);
+        }
+        return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    }
+    if (fmt == QLatin1String("markdown")) {
+        QStringList out;
+        out << (QStringLiteral("| ") + columns.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+        QStringList seps;
+        for (int i = 0; i < columns.size(); ++i)
+            seps << QStringLiteral("---");
+        out << (QStringLiteral("| ") + seps.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+        for (const QStringList& row : rows) {
+            QStringList cells;
+            for (int c = 0; c < columns.size(); ++c) {
+                QString v = (c < row.size()) ? row.at(c) : QString();
+                v.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+                cells << v;
+            }
+            out << (QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+        }
+        return out.join(QLatin1Char('\n'));
+    }
+    const QString sep = (fmt == QLatin1String("csv")) ? QStringLiteral(",") : QStringLiteral("\t");
+    QStringList lines;
+    if (!columns.isEmpty()) {
+        if (fmt == QLatin1String("csv")) {
+            QStringList hdr;
+            for (const QString& c : columns)
+                hdr << formatCsvCellWithLineBreakPolicy(c, CsvLineBreakPolicy::Preserve, sep);
+            lines << hdr.join(sep);
+        } else {
+            lines << columns.join(sep);
+        }
+    }
+    for (const QStringList& row : rows) {
+        QStringList cells;
+        for (int c = 0; c < columns.size(); ++c) {
+            const QString raw = (c < row.size()) ? row.at(c) : QString();
+            if (fmt == QLatin1String("csv")) {
+                cells << formatCsvCellWithLineBreakPolicy(raw, CsvLineBreakPolicy::Preserve, sep);
+            } else {
+                QString clean = raw;
+                clean.replace(QLatin1Char('\t'), QLatin1Char(' '));
+                clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
+                clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
+                cells << clean;
+            }
+        }
+        lines << cells.join(sep);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString buildPrintableDataDictionaryHtml(const QString& databaseName,
+                                         const QVector<QPair<QString, QStringList>>& tableColumns) {
+    auto escHtml = [](const QString& s) { return formatHtmlExportCellText(s, false); };
+    QStringList html;
+    html << QStringLiteral("<!DOCTYPE html>")
+         << QStringLiteral("<html><head><meta charset=\"utf-8\">")
+         << QStringLiteral("<title>%1 - Data Dictionary</title>").arg(escHtml(databaseName))
+         << QStringLiteral("<style>body{font-family:sans-serif;} @media print{section{page-break-inside:avoid;}}</style>")
+         << QStringLiteral("</head><body>")
+         << QStringLiteral("<h1>Database: %1</h1>").arg(escHtml(databaseName));
+    for (const auto& entry : tableColumns) {
+        html << QStringLiteral("<section><h2>%1</h2><ul>").arg(escHtml(entry.first));
+        for (const QString& col : entry.second)
+            html << QStringLiteral("<li>%1</li>").arg(escHtml(col));
+        html << QStringLiteral("</ul></section>");
+    }
+    html << QStringLiteral("</body></html>");
+    return html.join(QLatin1Char('\n'));
+}
+
+QJsonObject exportRowsAsGeoJsonFeatureCollection(const QStringList& columns,
+                                                 const QVector<QStringList>& rows,
+                                                 int geometryColumnIndex) {
+    QJsonArray features;
+    static const QRegularExpression pointRe(
+        QStringLiteral("^\\s*POINT\\s*\\(\\s*([-+]?\\d+(?:\\.\\d+)?)\\s+([-+]?\\d+(?:\\.\\d+)?)\\s*\\)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    for (const QStringList& row : rows) {
+        QJsonObject props;
+        QJsonObject geomObj;
+        for (int c = 0; c < columns.size(); ++c) {
+            const QString val = (c < row.size()) ? row.at(c) : QString();
+            if (c == geometryColumnIndex) {
+                const QString trimmed = val.trimmed();
+                if (trimmed.startsWith(QLatin1Char('{'))) {
+                    const QJsonDocument gDoc = QJsonDocument::fromJson(trimmed.toUtf8());
+                    if (gDoc.isObject())
+                        geomObj = gDoc.object();
+                } else {
+                    const auto pm = pointRe.match(trimmed);
+                    if (pm.hasMatch()) {
+                        geomObj.insert(QStringLiteral("type"), QStringLiteral("Point"));
+                        geomObj.insert(QStringLiteral("coordinates"),
+                                       QJsonArray{pm.captured(1).toDouble(), pm.captured(2).toDouble()});
+                    }
+                }
+            } else {
+                props.insert(columns.at(c), val);
+            }
+        }
+        QJsonObject feat;
+        feat.insert(QStringLiteral("type"), QStringLiteral("Feature"));
+        feat.insert(QStringLiteral("geometry"), geomObj.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(geomObj));
+        feat.insert(QStringLiteral("properties"), props);
+        features.append(feat);
+    }
+    QJsonObject fc;
+    fc.insert(QStringLiteral("type"), QStringLiteral("FeatureCollection"));
+    fc.insert(QStringLiteral("features"), features);
+    return fc;
+}
+
+QJsonArray exportRowsAsJsonArray(const QStringList& columns,
+                                 const QVector<QStringList>& rows) {
+    QJsonArray arr;
+    for (const QStringList& row : rows) {
+        QJsonObject obj;
+        for (int c = 0; c < columns.size(); ++c) {
+            obj.insert(columns.at(c), c < row.size() ? QJsonValue(row.at(c)) : QJsonValue());
+        }
+        arr.append(obj);
+    }
+    return arr;
+}
+
+QString formatColumnAsSqlInList(const QStringList& values, bool quoteAsString) {
+    if (values.isEmpty())
+        return QStringLiteral("()");
+    QStringList parts;
+    parts.reserve(values.size());
+    for (const QString& raw : values) {
+        if (!quoteAsString) {
+            parts.append(raw.trimmed().isEmpty() ? QStringLiteral("NULL") : raw.trimmed());
+        } else {
+            QString esc = raw;
+            esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+            parts.append(QLatin1Char('\'') + esc + QLatin1Char('\''));
+        }
+    }
+    return QLatin1Char('(') + parts.join(QStringLiteral(", ")) + QLatin1Char(')');
+}
+
+QString formatRowsWithCopyAsParameters(const QStringList& columns,
+                                       const QVector<QStringList>& rows,
+                                       const CopyAsParameters& params) {
+    const QString delim = params.delimiter.isEmpty() ? QStringLiteral("\t") : params.delimiter;
+    const QString rowSep = params.rowSeparator.isEmpty() ? QStringLiteral("\n") : params.rowSeparator;
+    auto quoteField = [&](const QString& s) {
+        const bool needQ = !params.quoteChar.isNull() &&
+                           (s.contains(delim) || s.contains(params.quoteChar) ||
+                            s.contains(QLatin1Char('\n')) || s.contains(QLatin1Char('\r')));
+        if (!needQ)
+            return s;
+        QString esc = s;
+        esc.replace(params.quoteChar, QString(2, params.quoteChar));
+        return QString(params.quoteChar) + esc + params.quoteChar;
+    };
+
+    QStringList lines;
+    if (params.includeHeaders && !columns.isEmpty()) {
+        QStringList hdr;
+        for (const QString& c : columns)
+            hdr.append(quoteField(c));
+        lines.append(hdr.join(delim));
+    }
+    for (const QStringList& row : rows) {
+        QStringList cells;
+        for (int c = 0; c < columns.size(); ++c) {
+            if (c >= row.size())
+                cells.append(params.nullLiteral);
+            else
+                cells.append(quoteField(row.at(c)));
+        }
+        lines.append(cells.join(delim));
+    }
+    return lines.join(rowSep);
+}
+
+QString buildSafeOverwriteStagingPath(const QString& targetFilePath) {
+    const QString p = targetFilePath.trimmed();
+    if (p.isEmpty() || p.contains(QChar::Null))
+        return {};
+    const QFileInfo fi(p);
+    return fi.dir().filePath(QStringLiteral(".%1.quesail.tmp").arg(fi.fileName()));
+}
+
+QString buildSingleTableSqlExport(DatabaseKind kind,
+                                  const QString& createTableDdl,
+                                  const QString& tableName,
+                                  const QStringList& columns,
+                                  const QVector<QVariantList>& rows,
+                                  const SingleTableSqlExportOptions& options) {
+    QStringList blocks;
+    const QString cleanTable = tableName.trimmed();
+    if (cleanTable.isEmpty())
+        return {};
+    auto qIdent = [kind](QString id) {
+        id = id.trimmed();
+        if (quesail::isMySqlFamily(kind) || kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QStringLiteral("`%1`").arg(id);
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    if (options.includeDropTable)
+        blocks << QStringLiteral("DROP TABLE IF EXISTS %1;").arg(qIdent(cleanTable));
+    if (options.includeStructure && !createTableDdl.trimmed().isEmpty()) {
+        QString ddl = createTableDdl.trimmed();
+        if (!options.includePrimaryKey) {
+            static const QRegularExpression pkLineRe(
+                QStringLiteral(",?\\s*\\n?\\s*(?:CONSTRAINT\\s+[`\"\\[]?[A-Za-z0-9_]+[`\"\\]]?\\s+)?PRIMARY\\s+KEY\\s*\\([^)]*\\)"),
+                QRegularExpression::CaseInsensitiveOption);
+            ddl.remove(pkLineRe);
+            static const QRegularExpression inlinePkRe(
+                QStringLiteral("\\s+PRIMARY\\s+KEY\\b"),
+                QRegularExpression::CaseInsensitiveOption);
+            ddl.remove(inlinePkRe);
+            static const QRegularExpression trailingCommaRe(QStringLiteral(",(\\s*\\))"));
+            ddl.replace(trailingCommaRe, QStringLiteral("\\1"));
+        }
+        if (!ddl.endsWith(QLatin1Char(';')))
+            ddl += QLatin1Char(';');
+        blocks << ddl;
+    }
+    if (options.includeData && !columns.isEmpty() && !rows.isEmpty()) {
+        QStringList quotedCols;
+        for (const QString& c : columns)
+            quotedCols << qIdent(c);
+        const QString colList = quotedCols.join(QStringLiteral(", "));
+        const QString qTable = qIdent(cleanTable);
+        for (const QVariantList& row : rows) {
+            QStringList vals;
+            vals.reserve(columns.size());
+            for (int c = 0; c < columns.size(); ++c)
+                vals << literal(c < row.size() ? row.at(c) : QVariant(), kind);
+            blocks << QStringLiteral("INSERT INTO %1 (%2) VALUES (%3);").arg(qTable, colList, vals.join(QStringLiteral(", ")));
+        }
+    }
+    return blocks.join(QStringLiteral("\n\n"));
+}
+
+bool shouldPrefixSpreadsheetFormulaGuard(const QString& cellText) {
+    if (cellText.isEmpty())
+        return false;
+    const QChar first = cellText.at(0);
+    if (first == QLatin1Char('\t') || first == QLatin1Char('\r'))
+        return true;
+    if (first == QLatin1Char('=') || first == QLatin1Char('@') || first == QLatin1Char('+')) {
+        // Pure positive numeric / ISO date literals should not trigger formula guard.
+        static const QRegularExpression safePlusNumber(QStringLiteral("^\\+\\d+(?:\\.\\d+)?$"));
+        if (first == QLatin1Char('+') && safePlusNumber.match(cellText.trimmed()).hasMatch())
+            return false;
+        return true;
+    }
+    if (first == QLatin1Char('-')) {
+        static const QRegularExpression safeIsoDateOrNum(
+            QStringLiteral("^-\\d+(?:\\.\\d+)?$"));
+        if (safeIsoDateOrNum.match(cellText.trimmed()).hasMatch())
+            return false;
+        return true;
+    }
+    return false;
+}
+
+QString escapeMySqlCopyAsSqlLiteral(const QString& rawValue) {
+    QString s = rawValue;
+    s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    s.replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    s.replace(QLatin1Char('\r'), QStringLiteral("\\r"));
+    s.replace(QLatin1Char('\n'), QStringLiteral("\\n"));
+    s.replace(QLatin1Char('\t'), QStringLiteral("\\t"));
+    return QStringLiteral("'%1'").arg(s);
+}
+
+bool verifyNonEmptyCsvExportPayload(const QString& csvPayload,
+                                    int expectedHeaderColumns,
+                                    int expectedDataRows) {
+    if (expectedHeaderColumns <= 0 && expectedDataRows <= 0)
+        return true;
+    const QString cleaned = csvPayload.trimmed();
+    if (cleaned.isEmpty())
+        return false;
+    const QStringList lines = cleaned.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    if (expectedHeaderColumns > 0 && lines.isEmpty())
+        return false;
+    if (expectedDataRows > 0 && lines.size() < 2)
+        return false;
+    return true;
+}
+
+QString formatCopiedColumnNames(const QStringList& columnNames,
+                                const QString& separator,
+                                bool quoteIdentifiers) {
+    QStringList out;
+    out.reserve(columnNames.size());
+    for (QString col : columnNames) {
+        col = col.trimmed();
+        if (col.isEmpty())
+            continue;
+        if (quoteIdentifiers) {
+            col.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+            col = QStringLiteral("\"%1\"").arg(col);
+        }
+        out << col;
+    }
+    return out.join(separator);
+}
+
+QString formatRowsWithCustomRowDelimiter(const QVector<QStringList>& rows,
+                                        const QString& columnDelimiter,
+                                        const QString& rowDelimiter) {
+    const QString rowSep = rowDelimiter.isEmpty() ? QStringLiteral("\n") : rowDelimiter;
+    QStringList renderedRows;
+    renderedRows.reserve(rows.size());
+    for (const QStringList& r : rows)
+        renderedRows << r.join(columnDelimiter);
+    return renderedRows.join(rowSep);
 }
 }

@@ -44,5 +44,7 @@ struct NacosEndpointNormalization {
 
 NacosEndpointNormalization normalizeNacosApiPaths(const QString &contextPath,
                                                   bool preferV1Auth = true);
+QString resolveNacosConfigListApiPath(const QString &contextPath, int nacosMajorVersion = 3);
+bool extractStructuredJsonPayload(const QString &rawText, QJsonValue *outStructured = nullptr);
 
 }

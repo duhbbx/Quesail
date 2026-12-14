@@ -445,4 +445,28 @@ QString buildVisualQuerySql(const VisualQueryModel &model, DatabaseKind dialect)
     return lines.join(QLatin1Char('\n'));
 }
 
+QString buildVisualJoinClauseSql(DatabaseKind kind,
+                                 const QString &joinType,
+                                 const QString &rightTableSql,
+                                 const QString &rightAlias,
+                                 const QString &onCondition,
+                                 const QString &sqlServerJoinHint) {
+    const QString tbl = rightTableSql.trimmed();
+    const QString on = onCondition.trimmed();
+    if (tbl.isEmpty() || on.isEmpty())
+        return {};
+    const QString jt = joinType.trimmed().isEmpty() ? QStringLiteral("INNER") : joinType.trimmed().toUpper();
+    QString hintClause;
+    const QString hint = sqlServerJoinHint.trimmed().toUpper();
+    if (kind == DatabaseKind::SQLServer &&
+        (hint == QLatin1String("HASH") || hint == QLatin1String("LOOP") ||
+         hint == QLatin1String("MERGE") || hint == QLatin1String("REMOTE"))) {
+        hintClause = hint + QLatin1Char(' ');
+    }
+    const QString aliasPart = rightAlias.trimmed().isEmpty()
+        ? tbl
+        : QStringLiteral("%1 %2").arg(tbl, rightAlias.trimmed());
+    return QStringLiteral("%1 %2JOIN %3 ON %4").arg(jt, hintClause, aliasPart, on);
+}
+
 } // namespace quesail

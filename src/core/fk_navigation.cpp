@@ -626,4 +626,22 @@ QString buildFkRelatedFieldFilterSql(DatabaseKind dialect,
              rhsPredicate);
 }
 
+QString formatCrossSchemaFkTargetLabel(const QString &currentSchema,
+                                       const QString &targetSchema,
+                                       const QString &targetTable,
+                                       const QString &targetColumn) {
+    const QString tgtSch = targetSchema.trimmed();
+    const QString curSch = currentSchema.trimmed();
+    const QString tbl = targetTable.trimmed();
+    const QString col = targetColumn.trimmed();
+    if (tbl.isEmpty())
+        return {};
+    const bool includeSchema = !tgtSch.isEmpty() &&
+                               (curSch.isEmpty() || tgtSch.compare(curSch, Qt::CaseInsensitive) != 0);
+    const QString qualifiedTable = includeSchema ? QStringLiteral("%1.%2").arg(tgtSch, tbl) : tbl;
+    if (col.isEmpty())
+        return qualifiedTable;
+    return QStringLiteral("%1(%2)").arg(qualifiedTable, col);
+}
+
 } // namespace quesail

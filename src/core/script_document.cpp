@@ -490,4 +490,59 @@ QString formatScriptPickerEntryLabel(const QString& scriptFileName,
         return quesail::trText(QStringLiteral("%1  [未绑定连接]")).arg(file);
     return QStringLiteral("%1  [%2]").arg(file, scopeParts.join(QStringLiteral(" / ")));
 }
+
+QString decodeSavedSqlScriptSafely(const QByteArray& fileBytes, bool* strippedBom) {
+    if (strippedBom)
+        *strippedBom = false;
+    if (fileBytes.isEmpty())
+        return {};
+    QString text;
+    if (fileBytes.startsWith("\xEF\xBB\xBF")) {
+        if (strippedBom) *strippedBom = true;
+        text = QString::fromUtf8(fileBytes.mid(3));
+    } else if (fileBytes.size() >= 2 &&
+               static_cast<unsigned char>(fileBytes.at(0)) == 0xFF &&
+               static_cast<unsigned char>(fileBytes.at(1)) == 0xFE) {
+        if (strippedBom) *strippedBom = true;
+        const int chars = (fileBytes.size() - 2) / 2;
+        text.reserve(chars);
+        for (int i = 2; i + 1 < fileBytes.size(); i += 2) {
+            const ushort u = static_cast<unsigned char>(fileBytes.at(i)) |
+                             (static_cast<unsigned char>(fileBytes.at(i + 1)) << 8);
+            text.append(QChar(u));
+        }
+    } else if (fileBytes.size() >= 2 &&
+               static_cast<unsigned char>(fileBytes.at(0)) == 0xFE &&
+               static_cast<unsigned char>(fileBytes.at(1)) == 0xFF) {
+        if (strippedBom) *strippedBom = true;
+        const int chars = (fileBytes.size() - 2) / 2;
+        text.reserve(chars);
+        for (int i = 2; i + 1 < fileBytes.size(); i += 2) {
+            const ushort u = (static_cast<unsigned char>(fileBytes.at(i)) << 8) |
+                             static_cast<unsigned char>(fileBytes.at(i + 1));
+            text.append(QChar(u));
+        }
+    } else {
+        text = QString::fromUtf8(fileBytes);
+    }
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return text;
+}
+
+bool requiresSavePromptOnClose(bool isDirty, const QString& content, bool hasUnsavedDraft) {
+    if (isDirty)
+        return true;
+    return hasUnsavedDraft && !content.trimmed().isEmpty();
+}
+
+bool validateSavedScriptFileReference(const QString& scriptFilePath, QString* diagnosticOut) {
+    const QString p = scriptFilePath.trimmed();
+    if (p.isEmpty() || !QFileInfo::exists(p)) {
+        if (diagnosticOut)
+            *diagnosticOut = QStringLiteral("关联脚本文件已移动或不存在：%1").arg(p);
+        return false;
+    }
+    return true;
+}
 }

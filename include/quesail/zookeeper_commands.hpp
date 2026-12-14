@@ -24,4 +24,17 @@ bool isZooKeeperMutation(const QString& operation);
 bool validZooKeeperPath(const QString& path);
 ZooKeeperCommand parseZooKeeperCommand(const ConnectionProfile&, const QString& script);
 
+QString rewriteZooKeeperConnectStringForTunnel(const QString& rawConnectString,
+                                             const QString& localTunnelHost,
+                                             int localTunnelPort);
+struct ZooKeeperConnectionTuning {
+    int connectTimeoutMs = 5000;
+    int sessionTimeoutMs = 15000;
+    bool lazyLoadChildren = true;
+    int maxInitialChildren = 500;
+};
+ZooKeeperConnectionTuning normalizeZooKeeperConnectionTuning(int connectTimeoutMs,
+                                                             int sessionTimeoutMs,
+                                                             bool lazyLoadChildren = true);
+
 }

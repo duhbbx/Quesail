@@ -645,4 +645,42 @@ QByteArray renderChartSvg(const ChartSeriesData &data, const ChartSpec &spec,
     return buffer;
 }
 
+int computePieChartLabelLeftMarginPx(const QStringList &labels,
+                                     int avgCharWidthPx,
+                                     int minMarginPx,
+                                     int maxMarginPx) {
+    const int minM = qMax(8, minMarginPx);
+    const int maxM = qMax(minM, maxMarginPx);
+    const int charW = qBound(4, avgCharWidthPx, 24);
+    int maxLen = 0;
+    for (const QString &l : labels) {
+        maxLen = qMax(maxLen, l.trimmed().size());
+    }
+    const int needed = 16 + maxLen * charW;
+    return qBound(minM, needed, maxM);
+}
+
+QVector<double> computeChartXAxisTickPositions(int pointCount,
+                                               double plotLeft,
+                                               double plotWidth) {
+    QVector<double> positions;
+    if (pointCount <= 0 || plotWidth <= 0.0)
+        return positions;
+    if (pointCount == 1) {
+        positions.append(plotLeft + plotWidth * 0.5);
+        return positions;
+    }
+    if (pointCount == 2) {
+        positions.append(plotLeft + plotWidth * 0.25);
+        positions.append(plotLeft + plotWidth * 0.75);
+        return positions;
+    }
+    positions.reserve(pointCount);
+    const double step = plotWidth / static_cast<double>(pointCount);
+    for (int i = 0; i < pointCount; ++i) {
+        positions.append(plotLeft + (static_cast<double>(i) + 0.5) * step);
+    }
+    return positions;
+}
+
 } // namespace quesail

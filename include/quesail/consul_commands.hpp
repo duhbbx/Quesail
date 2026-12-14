@@ -17,5 +17,6 @@ ConsulKvRequest consulKvRequest(const ConnectionProfile&, const QJsonObject&);
 QueryResult decodeConsulKv(const ConsulKvRequest&, int status, const QByteArray&, QueryLimits, const Cancellation&);
 QJsonObject consulKvCommand(const CatalogNode&);
 CatalogResult consulKvCatalog(Database&, const CatalogNode&, const Cancellation&);
+bool extractConsulStructuredJsonPayload(const QString& rawText, QJsonValue* outStructured = nullptr);
 
 }

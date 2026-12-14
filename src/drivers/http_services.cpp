@@ -2770,4 +2770,84 @@ void validateHttpService(const ConnectionProfile &profile) {
 std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile) {
     return std::make_unique<HttpServiceDatabase>(profile);
 }
+
+int detectInfluxDbMajorVersion(const QString &versionHeaderOrBanner) {
+    const QString v = versionHeaderOrBanner.trimmed();
+    if (v.startsWith(QLatin1String("v3")) || v.startsWith(QLatin1String("3.")))
+        return 3;
+    if (v.startsWith(QLatin1String("v2")) || v.startsWith(QLatin1String("2.")))
+        return 2;
+    if (v.startsWith(QLatin1String("v1")) || v.startsWith(QLatin1String("1.")))
+        return 1;
+    const int dot = v.indexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        bool ok = false;
+        const int maj = v.left(dot).remove(QLatin1Char('v'), Qt::CaseInsensitive).toInt(&ok);
+        if (ok && maj > 0)
+            return maj;
+    }
+    return 0;
+}
+
+QVector<QVariantList> parseInfluxDb2FluxCsvTable(const QByteArray &csvPayload,
+                                                 QStringList *outColumns) {
+    QVector<QVariantList> rows;
+    if (outColumns)
+        outColumns->clear();
+    QString text = QString::fromUtf8(csvPayload);
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QStringList activeHeaders;
+    auto parseCsvLine = [](const QString &line) {
+        QStringList cells;
+        QString cur;
+        bool inQuote = false;
+        for (int i = 0; i < line.size(); ++i) {
+            const QChar ch = line.at(i);
+            if (inQuote) {
+                if (ch == QLatin1Char('"')) {
+                    if (i + 1 < line.size() && line.at(i + 1) == QLatin1Char('"')) {
+                        cur.append(QLatin1Char('"'));
+                        ++i;
+                    } else {
+                        inQuote = false;
+                    }
+                } else {
+                    cur.append(ch);
+                }
+            } else if (ch == QLatin1Char('"')) {
+                inQuote = true;
+            } else if (ch == QLatin1Char(',')) {
+                cells << cur;
+                cur.clear();
+            } else {
+                cur.append(ch);
+            }
+        }
+        cells << cur;
+        return cells;
+    };
+    for (const QString &rawLine : lines) {
+        if (rawLine.trimmed().isEmpty()) {
+            activeHeaders.clear();
+            continue;
+        }
+        if (rawLine.startsWith(QLatin1Char('#')))
+            continue;
+        const QStringList cells = parseCsvLine(rawLine);
+        if (activeHeaders.isEmpty()) {
+            activeHeaders = cells;
+            if (outColumns && outColumns->isEmpty())
+                *outColumns = activeHeaders;
+            continue;
+        }
+        QVariantList row;
+        row.reserve(cells.size());
+        for (const QString &c : cells)
+            row << c;
+        rows.append(row);
+    }
+    return rows;
+}
 }

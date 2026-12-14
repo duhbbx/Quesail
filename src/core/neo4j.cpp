@@ -118,4 +118,25 @@ QString buildNeo4jGraphPreviewCypher(const QString& label, int limit) {
         .arg(nodePattern)
         .arg(capped);
 }
+
+Neo4jBoltHandshakePlan resolveNeo4jBoltCompatibility(const QString& serverVersion) {
+    Neo4jBoltHandshakePlan plan;
+    QString v = serverVersion.trimmed();
+    if (v.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
+        v.remove(0, 1);
+
+    const QString majorPart = v.split(QLatin1Char('.')).first();
+    bool ok = false;
+    const int major = majorPart.toInt(&ok);
+    if (ok && major > 0 && major < 4) {
+        plan.majorProtocol = 3;
+        plan.supportsMultiDatabase = false;
+        plan.defaultDatabase.clear();
+    } else {
+        plan.majorProtocol = 4;
+        plan.supportsMultiDatabase = true;
+        plan.defaultDatabase = QStringLiteral("neo4j");
+    }
+    return plan;
+}
 }

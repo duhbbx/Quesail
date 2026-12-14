@@ -23,4 +23,7 @@ QStringList timescalePartitionSql(const CatalogNode&, const QVector<TimescaleDim
 QString timescaleNewHypertableSql(const TableDefinition&, const QString& extensionSchema = {});
 std::optional<SourceDefinition> readTimescaleContinuousAggregate(Database&, const CatalogNode&, const Cancellation&);
 QString timescaleContinuousTemplate(const CatalogNode&);
+
+QString buildTimescaleHypertableSizeSql(const QString& schema, const QString& tableName);
+QString normalizeTimescaleTimestampValue(const QVariant& rawValue);
 }

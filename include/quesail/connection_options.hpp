@@ -1,9 +1,11 @@
 #pragma once
 #include "database_types.hpp"
+#include <QHash>
 #include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QJsonObject>
+#include <QVector>
 #include <optional>
 #include <tuple>
 namespace quesail {
@@ -424,4 +426,156 @@ QString diagnoseOracleConnectionDescriptorError(const QString &errorMessage);
 
 QByteArray extractPemCertificateDerBytes(const QString &pemText, QString *error = nullptr);
 QString normalizePostgresSslMode(const QString &rawMode);
+
+struct LocalSocketEndpointCheck {
+    bool valid = false;
+    bool passwordlessAllowed = true;
+    QString normalizedSocketPath;
+    QString error;
+};
+
+LocalSocketEndpointCheck validateMysqlUnixSocketEndpoint(const QString &socketPath,
+                                                          bool allowEmptyPassword = true);
+QStringList defaultMysqlUnixSocketCandidates();
+QString buildMongoTlsCaUriQuery(const QString &caFilePath,
+                                bool allowInvalidHostnames = false,
+                                QString *error = nullptr);
+
+struct SnowflakeKeyPairValidation {
+    bool valid = false;
+    QString authenticator;
+    QString error;
+};
+
+SnowflakeKeyPairValidation validateSnowflakeKeyPairAuthOptions(const QString &account,
+                                                                 const QString &username,
+                                                                 const QString &privateKeyPath);
+int normalizeKeepAliveIntervalSeconds(int rawSeconds);
+QHash<QString, QString> parseEscapedCliConnectionParams(const QString &rawParamString);
+QString formatEscapedCliConnectionParamValue(const QString &rawValue);
+
+struct SqlServerEncryptionConfig {
+    QString encryptMode;
+    bool trustServerCertificate = false;
+    QString hostNameInCertificate;
+};
+
+SqlServerEncryptionConfig normalizeSqlServerEncryptionConfig(const QString &rawEncryptMode,
+                                                             bool trustServerCert,
+                                                             const QString &hostNameInCert = {});
+bool needsLegacyMysqlNativeAuthFallback(const QString &serverVersionOrError);
+
+struct CliDatabaseFileOpenPlan {
+    bool delegateToExistingInstance = false;
+    QString normalizedFilePath;
+    DatabaseKind inferredKind = DatabaseKind::Unknown;
+};
+
+CliDatabaseFileOpenPlan planCliDatabaseFileOpen(const QString &filePath,
+                                                 bool anotherInstanceRunning);
+
+QVector<QByteArray> extractAllPemCertificatesDer(const QString &pemBundleText,
+                                                 QString *error = nullptr);
+QStringList orderDualStackConnectAddresses(const QStringList &resolvedAddresses,
+                                           bool preferIpv4Fallback = true);
+bool isAzureMysqlFlexibleServerHost(const QString &host);
+QString recommendedAzureMysqlSslMode(const QString &host);
+QString formatConnectionTimeoutDiagnostic(const QString &host,
+                                          int port,
+                                          int timeoutSeconds);
+
+QString formatOceanBaseUserWithTenant(const QString &username,
+                                      const QString &tenant,
+                                      const QString &cluster = {});
+bool requiresGaussDbSm3AuthDriver(const QString &serverErrorOrMethod);
+bool isValidSnowflakeOktaAuthenticatorUrl(const QString &authenticator);
+struct CassandraSocketOptions {
+    int connectTimeoutMs = 5000;
+    int readTimeoutMs = 12000;
+    bool keepAlive = true;
+    bool tcpNoDelay = true;
+};
+CassandraSocketOptions normalizeCassandraSocketOptions(const CassandraSocketOptions &raw);
+QString buildPostgresUtf8ClientEncodingSql();
+QString diagnoseSqliteDatabaseLockedError(const QString &errorText,
+                                          const QString &dbPath);
+
+QString redactCliConnectionArgForLogging(const QString &rawCliArg);
+int requiredPrivateKeyFilePosixMode();
+bool shouldMaskPasswordFieldInput(bool isCommandLinePasswordSource);
+QString normalizeWindowsUncProfilePath(const QString &rawPath);
+bool supportsSocksProxyForDatabase(DatabaseKind kind);
+QString formatSocks5ProxyEndpoint(const QString &host, int port);
+QString resolvePostgresDefaultSslMode(DatabaseKind kind, const QString &configuredSslMode);
+struct SqlServerReconnectDecision {
+    bool shouldReconnect = false;
+    int delayMs = 0;
+    QString reason;
+};
+SqlServerReconnectDecision evaluateSqlServerAutoReconnect(const QString &errorText,
+                                                          int attemptCount,
+                                                          int maxAttempts = 3);
+bool shouldOverrideMysqlGroupConcatMaxLen(int userRequestedBytes);
+QString buildIsolatedConnectionPoolKey(const QString &profileId,
+                                       const QString &host,
+                                       int port,
+                                       const QString &user,
+                                       const QString &database,
+                                       const QString &credentialFingerprint);
+struct TlsProfileValidation {
+    bool valid = false;
+    bool legacyProtocolWarning = false;
+    QString error;
+    QString warning;
+};
+TlsProfileValidation validateTlsCertificateAndProtocol(const QString &sslMode,
+                                                       const QString &caOrTruststorePath,
+                                                       const QString &minTlsVersion = QStringLiteral("TLSv1.2"));
+QJsonObject redactSensitiveFieldsFromJsonObject(const QJsonObject &obj);
+bool clickHouseRequiresExternalBrowserAuth(const QString &authMethod);
+QString normalizeServerImportSslMode(const QString &rawSslMode);
+QStringList addSchemaIncludeFilterRule(QStringList existingRules,
+                                       const QString &newRule,
+                                       int maxRules = 500);
+QString encodePostgresConnStringComponent(const QString &rawComponent);
+struct MysqlSocketUriParts {
+    bool valid = false;
+    QString user;
+    QString database;
+    QString socketPath;
+};
+MysqlSocketUriParts parseMysqlSocketUri(const QString &rawUri);
+QString diagnoseDockerPostgresConnectionError(const QString &errorText,
+                                              const QString &host,
+                                              int port);
+QString quoteSqlServerIdentifierAlways(const QString &identifier);
+QString keepAlivePingQueryForKind(DatabaseKind kind);
+QString buildGaussDbMultiNodeJdbcParams(const QStringList &hostPorts,
+                                        const QString &database,
+                                        bool mCompatibilityMode = false,
+                                        const QString &targetServerType = QStringLiteral("master"));
+QVector<QPair<QString, QString>> normalizeMariaDb106SslOptions(const QString &serverVersion,
+                                                             const QString &sslMode,
+                                                             bool allowSelfSigned);
+struct ParsedMySqlConnectionUrl {
+    bool valid = false;
+    QString host;
+    int port = 3306;
+    QString database;
+    QHash<QString, QString> queryParams;
+    QString error;
+};
+ParsedMySqlConnectionUrl parseMySqlConnectionUrlSafe(const QString &url);
+bool evaluateConnectionHealthAfterResume(qint64 idleSecondsSinceLastQuery,
+                                         bool systemSlept,
+                                         int serverWaitTimeoutSec = 300);
+bool canForceCloseUnreachableConnection(bool isConnecting, bool isUnreachable, qint64 waitMs);
+QString diagnoseMalformedPacketError(DatabaseKind kind, const QString &errorText);
+bool validatePreConnectCommandHook(const QString &commandLine, QString *warningOut = nullptr);
+QString formatCopyableRedactedConnectionUrl(DatabaseKind kind,
+                                            const QString &host,
+                                            int port,
+                                            const QString &database,
+                                            const QString &username);
+QString formatMissingDriverLibraryHint(DatabaseKind kind);
 }

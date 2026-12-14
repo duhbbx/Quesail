@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/types.hpp"
+#include <QJsonArray>
 #include <QMap>
 
 namespace quesail {
@@ -66,5 +67,41 @@ struct KafkaSocksProxyResult {
     QString error;
 };
 KafkaSocksProxyResult buildKafkaSocksProxyConfig(const KafkaSocksProxySpec &spec);
+
+QStringList normalizeKafkaBootstrapServers(const QString &rawBootstrapSpec,
+                                         QString *error = nullptr);
+struct KafkaTlsClientConfig {
+    QString caCertPath;
+    QString clientCertPath;
+    QString clientKeyPath;
+    bool verifyHostname = true;
+};
+QMap<QString, QString> buildKafkaSslClientProperties(const KafkaTlsClientConfig &cfg,
+                                                     QString *error = nullptr);
+QVector<KafkaMessageRecord> sortKafkaMessagesByTimestamp(const QVector<KafkaMessageRecord> &messages,
+                                                         bool descending = true);
+bool kafkaVersionUsesLegacyZookeeperDiscovery(const QString &brokerVersion);
+struct KafkaAwsMskIamConfig {
+    QString region;
+    QString awsProfile;
+    QString roleArn;
+    QString securityProtocol = QStringLiteral("SASL_SSL");
+    QString saslMechanism = QStringLiteral("AWS_MSK_IAM");
+    bool valid = false;
+    QString error;
+};
+KafkaAwsMskIamConfig buildKafkaAwsMskIamConfig(const QString &region,
+                                               const QString &awsProfile = {},
+                                               const QString &roleArn = {});
+struct KafkaConsumerGroupTopicSummary {
+    QString groupId;
+    QString topic;
+    qint64 totalLag = 0;
+    int activeMembers = 0;
+};
+QVector<KafkaConsumerGroupTopicSummary> aggregateKafkaTopicConsumerGroups(
+    const QJsonArray &groupsJson,
+    const QString &topicFilter = {});
+int clampKafkaBootstrapTimeoutMs(int requestedMs);
 
 }

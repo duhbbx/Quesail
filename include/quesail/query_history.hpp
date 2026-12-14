@@ -64,6 +64,16 @@ QByteArray exportQueryHistoryJson(const QVector<QueryHistoryEntry> &entries);
 QVector<QueryHistoryEntry> deduplicateRecentHistoryEntries(const QVector<QueryHistoryEntry> &entries,
                                                            int maxResults = 100);
 
+struct QueryHistoryRetentionPolicy {
+    int maxEntries = 2000;
+    int maxAgeDays = 90;
+    bool saveFailedQueries = true;
+    bool deduplicateConsecutive = true;
+};
+QueryHistoryRetentionPolicy normalizeQueryHistoryRetentionPolicy(const QueryHistoryRetentionPolicy &raw);
+QVector<QueryHistoryEntry> sortQueryHistoryByDuration(QVector<QueryHistoryEntry> entries,
+                                                      bool descending = true);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::QueryHistoryStatus)

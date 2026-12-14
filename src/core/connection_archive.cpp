@@ -239,4 +239,22 @@ WorkspaceProfiles mergeConnectionArchive(WorkspaceProfiles current, WorkspacePro
     }
     return current;
 }
+
+QJsonObject serializeConnectionProtectionMeta(const ConnectionProtectionExportMeta& meta) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("readOnly"), meta.readOnly);
+    obj.insert(QStringLiteral("safeModeEnabled"), meta.safeModeEnabled);
+    const QString tag = meta.environmentTag.trimmed();
+    if (!tag.isEmpty())
+        obj.insert(QStringLiteral("environmentTag"), tag);
+    return obj;
+}
+
+ConnectionProtectionExportMeta parseConnectionProtectionMeta(const QJsonObject& obj) {
+    ConnectionProtectionExportMeta meta;
+    meta.readOnly = obj.value(QStringLiteral("readOnly")).toBool(false);
+    meta.safeModeEnabled = obj.value(QStringLiteral("safeModeEnabled")).toBool(false);
+    meta.environmentTag = obj.value(QStringLiteral("environmentTag")).toString().trimmed();
+    return meta;
+}
 }

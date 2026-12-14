@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
 #include <QPair>
 #include <QString>
@@ -62,5 +63,22 @@ ShortcutAssignmentResult assignShortcutResolvingConflict(KeymapProfile &profile,
                                                          bool clearConflicts = true);
 
 QString normalizeShortcutSequenceInput(const QString &rawSequence);
+QString defaultCopyCellValueShortcut(bool macOs = false);
+
+QString formatActionTooltipWithActiveShortcut(const QString &actionLabel,
+                                              const KeymapProfile &activeProfile,
+                                              const QString &actionId);
+bool isAltGrPrintableConflictSequence(const QString &sequence);
+bool isAllowedCustomActionShortcut(const QString &sequence,
+                                   bool allowCtrlEnter = true,
+                                   bool allowEscape = true);
+QHash<QString, QString> defaultDialogAndCopyShortcuts(
+    bool macOs = false,
+    const QString &defaultCopyFormat = QStringLiteral("tsv"));
+QStringList redoShortcutsForPreset(const QString &presetId, bool isMacOs = false);
+bool unbindActionShortcut(QHash<QString, QString> &shortcutMap, const QString &actionId);
+bool shouldAllowGlobalShortcutInMode(const QString &sequence,
+                                    bool vimNormalMode,
+                                    bool inMapOrSecondaryPane);
 
 } // namespace quesail

@@ -123,4 +123,31 @@ ZooKeeperCommand parseZooKeeperCommand(const ConnectionProfile& profile,const QS
     return out;
 }
 
+QString rewriteZooKeeperConnectStringForTunnel(const QString& rawConnectString,
+                                             const QString& localTunnelHost,
+                                             int localTunnelPort) {
+    const QString raw = rawConnectString.trimmed();
+    const QString host = localTunnelHost.trimmed().isEmpty()
+                             ? QStringLiteral("127.0.0.1")
+                             : localTunnelHost.trimmed();
+    if (raw.isEmpty() || localTunnelPort < 1 || localTunnelPort > 65535)
+        return raw;
+
+    const int slashIdx = raw.indexOf(QLatin1Char('/'));
+    const QString chroot = (slashIdx >= 0) ? raw.mid(slashIdx).trimmed() : QString();
+    return QStringLiteral("%1:%2%3").arg(host).arg(localTunnelPort).arg(chroot);
+}
+
+ZooKeeperConnectionTuning normalizeZooKeeperConnectionTuning(int connectTimeoutMs,
+                                                             int sessionTimeoutMs,
+                                                             bool lazyLoadChildren) {
+    ZooKeeperConnectionTuning out;
+    out.connectTimeoutMs = (connectTimeoutMs <= 0) ? 5000 : qBound(1000, connectTimeoutMs, 30000);
+    const int minSession = out.connectTimeoutMs * 2;
+    out.sessionTimeoutMs = (sessionTimeoutMs <= 0) ? qMax(15000, minSession) : qBound(minSession, sessionTimeoutMs, 120000);
+    out.lazyLoadChildren = lazyLoadChildren;
+    out.maxInitialChildren = lazyLoadChildren ? 500 : 5000;
+    return out;
+}
+
 }

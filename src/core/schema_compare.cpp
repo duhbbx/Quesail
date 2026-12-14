@@ -1705,4 +1705,127 @@ QString assembleOrderedSchemaExportScript(const SchemaExportObjectBundle &bundle
     return sections.join(QStringLiteral("\n\n"));
 }
 
+bool postgresRoutineChangeRequiresDropAndRecreate(const QString &oldReturnType,
+                                                  const QString &newReturnType,
+                                                  const QStringList &oldOutParams,
+                                                  const QStringList &newOutParams) {
+    auto norm = [](const QString &s) {
+        return s.simplified().toLower();
+    };
+    if (norm(oldReturnType) != norm(newReturnType))
+        return true;
+    if (oldOutParams.size() != newOutParams.size())
+        return true;
+    for (int i = 0; i < oldOutParams.size(); ++i) {
+        if (norm(oldOutParams.at(i)) != norm(newOutParams.at(i)))
+            return true;
+    }
+    return false;
+}
+
+QStringList buildSchemaDiffCliArgs(const SchemaDiffCliSpec &spec) {
+    const QString src = spec.sourceProfile.trimmed();
+    const QString dst = spec.targetProfile.trimmed();
+    if (src.isEmpty() || dst.isEmpty() || src.contains(QChar::Null) || dst.contains(QChar::Null) ||
+        src.contains(QLatin1Char('\n')) || dst.contains(QLatin1Char('\n'))) {
+        throw std::invalid_argument("Schema diff CLI requires valid source and target profiles.");
+    }
+
+    QStringList args{
+        QStringLiteral("--source"), src,
+        QStringLiteral("--target"), dst,
+    };
+    if (!spec.sourceSchema.trimmed().isEmpty())
+        args << QStringLiteral("--source-schema") << spec.sourceSchema.trimmed();
+    if (!spec.targetSchema.trimmed().isEmpty())
+        args << QStringLiteral("--target-schema") << spec.targetSchema.trimmed();
+    if (!spec.outputSqlPath.trimmed().isEmpty())
+        args << QStringLiteral("--output") << spec.outputSqlPath.trimmed();
+    if (spec.ignoreWhitespace)
+        args << QStringLiteral("--ignore-whitespace");
+    if (spec.includeDrops)
+        args << QStringLiteral("--include-drops");
+    return args;
+}
+
+QString normalizePostgresSerialEquivalentType(const QString &typeName,
+                                              const QString &defaultExpr) {
+    const QString t = typeName.simplified().toLower();
+    const QString def = defaultExpr.trimmed().toLower();
+    if (t == QLatin1String("smallserial") || t == QLatin1String("serial2") ||
+        ((t == QLatin1String("smallint") || t == QLatin1String("int2")) &&
+         def.contains(QLatin1String("nextval(")))) {
+        return QStringLiteral("serial2");
+    }
+    if (t == QLatin1String("serial") || t == QLatin1String("serial4") ||
+        ((t == QLatin1String("integer") || t == QLatin1String("int") || t == QLatin1String("int4")) &&
+         def.contains(QLatin1String("nextval(")))) {
+        return QStringLiteral("serial4");
+    }
+    if (t == QLatin1String("bigserial") || t == QLatin1String("serial8") ||
+        ((t == QLatin1String("bigint") || t == QLatin1String("int8")) &&
+         def.contains(QLatin1String("nextval(")))) {
+        return QStringLiteral("serial8");
+    }
+    return t;
+}
+
+QStringList buildPostgresSchemaEnsureAndOwnerDdl(const QString &schemaName,
+                                                 const QString &ownerName) {
+    const QString s = schemaName.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    auto qPg = [](const QString &id) {
+        QString q = id;
+        q.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + q + QLatin1Char('"');
+    };
+    const QString qs = qPg(s);
+    QStringList stmts{QStringLiteral("CREATE SCHEMA IF NOT EXISTS %1;").arg(qs)};
+    const QString own = ownerName.trimmed();
+    if (!own.isEmpty() && !own.contains(QChar::Null))
+        stmts.append(QStringLiteral("ALTER SCHEMA %1 OWNER TO %2;").arg(qs, qPg(own)));
+    return stmts;
+}
+
+bool isSchemaCompareCancellationRequested(const Cancellation &cancel) {
+    return cancel && cancel->load();
+}
+
+QVector<DdlDiffLine> computeDdlLineDiffHunks(const QString &sourceDdl, const QString &targetDdl) {
+    const QStringList srcLines = sourceDdl.split(QLatin1Char('\n'));
+    const QStringList tgtLines = targetDdl.split(QLatin1Char('\n'));
+    const int n = srcLines.size();
+    const int m = tgtLines.size();
+    QVector<QVector<int>> lcs(n + 1, QVector<int>(m + 1, 0));
+    for (int i = n - 1; i >= 0; --i) {
+        for (int j = m - 1; j >= 0; --j) {
+            if (srcLines.at(i) == tgtLines.at(j))
+                lcs[i][j] = 1 + lcs[i + 1][j + 1];
+            else
+                lcs[i][j] = qMax(lcs[i + 1][j], lcs[i][j + 1]);
+        }
+    }
+    QVector<DdlDiffLine> out;
+    int i = 0, j = 0;
+    while (i < n && j < m) {
+        if (srcLines.at(i) == tgtLines.at(j)) {
+            out.append({DdlDiffLineKind::Equal, srcLines.at(i)});
+            ++i;
+            ++j;
+        } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+            out.append({DdlDiffLineKind::Removed, srcLines.at(i)});
+            ++i;
+        } else {
+            out.append({DdlDiffLineKind::Added, tgtLines.at(j)});
+            ++j;
+        }
+    }
+    while (i < n)
+        out.append({DdlDiffLineKind::Removed, srcLines.at(i++)});
+    while (j < m)
+        out.append({DdlDiffLineKind::Added, tgtLines.at(j++)});
+    return out;
+}
+
 } // namespace quesail

@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/database_types.hpp"
 #include <QByteArray>
+#include <QPair>
 #include <QStringList>
 #include <QVector>
 
@@ -155,4 +156,75 @@ RedisListRangeWindow computeRedisListRangeWindow(qint64 totalLength,
                                                  int pageIndex,
                                                  int pageSize,
                                                  bool descending = false);
+
+bool isRedisTimeSeriesType(const QString& typeName);
+QStringList buildRedisTimeSeriesRangeArgs(const QString& key,
+                                          const QString& fromTs = QStringLiteral("-"),
+                                          const QString& toTs = QStringLiteral("+"),
+                                          int count = 500);
+QString extractRedisClusterHashTag(const QString& key);
+QStringList splitRedisKeyTreeSegmentsPreservingHashTags(const QString& key,
+                                                       QChar delimiter = QLatin1Char(':'));
+bool shouldFallbackFromRedisCommandIntrospection(const QString& serverError);
+
+int clampRedisScanMaxKeysLimit(int requestedMaxKeys);
+bool shouldSendRedisSelectDbCommand(int dbIndex, bool isClusterMode);
+QStringList filterAndCollectRedisKeys(const QStringList& allKeys,
+                                       const QStringList& patternsOrKeys);
+struct ManagedRedisEndpointProfile {
+    QString provider;
+    bool clusterMode = false;
+    bool tlsRequired = false;
+    int defaultPort = 6379;
+    QString sniHost;
+};
+ManagedRedisEndpointProfile detectManagedRedisEndpointProfile(const QString& host, int port = 0);
+QString normalizeRedisKeySearchPattern(const QString& rawSearch, bool escapeGlobMeta = false);
+QString unescapeJsonUnicodeEscapesToUtf8(const QString& rawJsonText);
+struct RedisHierarchicalScanBudget {
+    int scanCount = 200;
+    int maxKeysPerBatch = 1000;
+    int maxDepth = 4;
+    bool incremental = true;
+};
+struct RedisHierarchicalScanPlan {
+    bool shouldLoadChildren = false;
+    QString matchPattern;
+    int countArg = 200;
+    int maxKeysToCollect = 1000;
+};
+RedisHierarchicalScanPlan planRedisHierarchicalScan(const QString& prefix,
+                                                    const QString& delimiter,
+                                                    int currentDepth,
+                                                    const RedisHierarchicalScanBudget& budget = {});
+bool isRedisGetRangeOutOfBoundsError(const QString& errorText);
+QStringList buildRedisBoundedStringPreviewCommand(const QString& key,
+                                                  qint64 knownLength,
+                                                  qint64 maxBytes = 65536);
+struct RedisHScanNextStep {
+    QString nextCursor;
+    bool hasMore = false;
+    QStringList commandArgs;
+};
+RedisHScanNextStep buildRedisHScanNextStep(const QString& key,
+                                           const QString& previousCursor,
+                                           const QString& pattern = QStringLiteral("*"),
+                                           int count = 200);
+struct RedisFuzzySearchScanPlan {
+    bool shouldContinue = false;
+    QStringList scanCommandArgs;
+};
+RedisFuzzySearchScanPlan planRedisFuzzySearchScanStep(const QString& keyword,
+                                                      const QString& cursor,
+                                                      int collectedSoFar,
+                                                      int targetLimit = 500,
+                                                      int scanCount = 500);
+bool isRedisClientSetNameUnsupportedError(const QString& errorText);
+QPair<QString, int> resolveRedisEffectiveEndpoint(const QString& configuredHost,
+                                                  int configuredPort,
+                                                  bool sshTunnelActive,
+                                                  const QString& tunnelLocalHost,
+                                                  int tunnelLocalPort);
+QByteArray formatPortableRedisRestoreScript(const QVector<QPair<QString, QString>>& stringEntries);
+bool shouldPipeFormatterPayloadViaStdin(qint64 payloadBytes, qint64 maxCommandLineBytes = 4096);
 }

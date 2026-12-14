@@ -1,7 +1,9 @@
 #pragma once
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QStringList>
+#include <QVector>
 #include <optional>
 namespace quesail {
 struct CatalogNode;
@@ -98,4 +100,66 @@ std::optional<QString> decodeMongoBinaryUuidBase64(const QString& base64Data,
 QString formatMongoExtendedJsonForDisplay(const QJsonValue& val,
                                           bool pretty = true,
                                           int maxOutputBytes = 262144);
+
+QString chooseMongoCollectionCountStrategy(const QString& filterJson,
+                                           qint64 estimatedDocs,
+                                           bool legacyMongo3x = false);
+QString normalizeMongoShellQueryToExtendedJson(const QString& shellExpr);
+
+int computeBoundedMongoSchemaSampleSize(qint64 collectionDocs,
+                                        int requestedSample = 100);
+QString formatMongoDocumentAsInsertOneSql(const QString& collectionName,
+                                          const QString& canonicalJsonDoc);
+struct CliNoSqlUriLaunch {
+    bool valid = false;
+    DatabaseKind kind = DatabaseKind::Unknown;
+    QString sanitizedDisplayUri;
+    QString host;
+    int port = 0;
+    QString database;
+};
+CliNoSqlUriLaunch parseCliNoSqlConnectionUri(const QString& rawUri);
+QJsonObject buildMongoInsertCommand(const QString& collection,
+                                    const QJsonArray& documents,
+                                    bool legacyMongo34Compat = false);
+QJsonObject buildMongoArrayFieldUpdateDoc(const QString& fieldPath,
+                                          const QJsonArray& newElements,
+                                          const QString& mode = QStringLiteral("set"));
+QString formatMongoDocumentAsInsertOneSnippet(const QString& collection,
+                                              const QJsonObject& doc,
+                                              bool includeId = false);
+QJsonArray parseCsvToMongoDocuments(const QString& csvContent,
+                                    bool inferScalarTypes = true);
+QString formatMongoLegacyUuidBinarySubtype3(const QByteArray& raw16Bytes);
+struct ParsedMongoConnectionUri {
+    bool valid = false;
+    bool srv = false;
+    QStringList hosts;
+    QString database;
+    QString replicaSet;
+    QString authSource;
+    bool tls = false;
+    QString error;
+};
+ParsedMongoConnectionUri parseMongoConnectionUri(const QString& uri);
+struct MongoShellStatementInfo {
+    bool recognized = false;
+    QString collection;
+    QString operation;
+    bool mutates = false;
+    bool usesLegacyCount = false;
+    QString normalizedCommand;
+};
+MongoShellStatementInfo analyzeMongoShellStatement(const QString& script,
+                                                   int serverMajorVersion = 5,
+                                                   int serverMinorVersion = 0);
+QVector<QJsonObject> projectMongoDocumentFieldsForExport(const QVector<QJsonObject>& docs,
+                                                         const QStringList& selectedFields);
+struct MongoVersionCompatProfile {
+    bool legacyWireMode = false;
+    bool supportsCountDocuments = true;
+    bool supportsTransactions = true;
+    int maxWireVersion = 13;
+};
+MongoVersionCompatProfile mongoCompatibilityProfileForVersion(int majorVersion, int minorVersion);
 }

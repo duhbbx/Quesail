@@ -11,6 +11,7 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 #include <algorithm>
+#include <cmath>
 
 static void initQuesailThemesResource() {
     Q_INIT_RESOURCE(themes);
@@ -648,6 +649,49 @@ void resetCustomThemes() {
     customThemesStorage().clear();
     if (!builtinThemeIds().contains(currentThemeIdStorage()))
         currentThemeIdStorage() = QStringLiteral("light");
+}
+
+double computeWcagContrastRatio(const QColor &fg, const QColor &bg) {
+    if (!fg.isValid() || !bg.isValid())
+        return 1.0;
+    auto channelLum = [](double c) {
+        return (c <= 0.03928) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
+    };
+    auto relLum = [&](const QColor &color) {
+        return 0.2126 * channelLum(color.redF()) +
+               0.7152 * channelLum(color.greenF()) +
+               0.0722 * channelLum(color.blueF());
+    };
+    const double l1 = relLum(fg);
+    const double l2 = relLum(bg);
+    const double lighter = qMax(l1, l2);
+    const double darker = qMin(l1, l2);
+    return (lighter + 0.05) / (darker + 0.05);
+}
+
+bool hasSufficientChartContrast(const QColor &barColor,
+                                const QColor &backgroundColor,
+                                double minRatio) {
+    return computeWcagContrastRatio(barColor, backgroundColor) >= qMax(1.0, minRatio);
+}
+
+QString resolveEffectiveEditorThemeMode(const QString &appThemeId, bool isDarkAppTheme) {
+    if (isDarkAppTheme)
+        return QStringLiteral("dark");
+    const QString id = appThemeId.trimmed().toLower();
+    if (id.contains(QLatin1String("dark")))
+        return QStringLiteral("dark");
+    if (id.contains(QLatin1String("green")))
+        return QStringLiteral("light-green");
+    if (id.contains(QLatin1String("yellow")))
+        return QStringLiteral("light-yellow");
+    return QStringLiteral("light");
+}
+
+bool verifyThemeContrastAccessibility(const QColor &foreground,
+                                      const QColor &background,
+                                      double minContrastRatio) {
+    return computeWcagContrastRatio(foreground, background) >= qMax(1.0, minContrastRatio);
 }
 
 } // namespace quesail

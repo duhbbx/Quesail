@@ -160,6 +160,11 @@ struct UpdateTransferTimeouts {
     int readTimeoutMs = 60000;
 };
 UpdateTransferTimeouts normalizeUpdateTransferTimeouts(const UpdateTransferTimeouts &raw);
+QString formatManualUpdateCheckStatus(bool checkSucceeded,
+                                      bool updateAvailable,
+                                      const QString &latestVersion,
+                                      const QString &errorText);
+bool shouldPresentUpdateNoticeNonModally(bool userInActiveEditor);
 
 } // namespace quesail
 

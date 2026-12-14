@@ -3,9 +3,11 @@
 #include "quesail/types.hpp"
 #include "workspace_tab_settings.hpp"
 #include <QColor>
+#include <QHash>
 #include <QList>
 #include <QPointer>
 #include <QTabWidget>
+#include <QVector>
 #include <functional>
 
 class QFrame;
@@ -148,5 +150,98 @@ bool updateTabConnectionContextInPlace(QVector<TabConnectionContext> &openTabs,
 bool shouldConfirmBeforeClosingQueryTab(bool hasUnsavedEdits,
                                         const QString &draftSql,
                                         bool confirmEnabled = true);
+
+QString resolveOpenedSqlFileSavePath(const QString &originalFilePath,
+                                     const QString &tempWorkingCopyPath = {});
+bool isVolatileCacheDirectoryPath(const QString &dirPath);
+QString resolvePersistentQueryStorageDir(const QString &preferredDir,
+                                         const QString &appDataDir);
+
+struct TableFilterBookmark {
+    QString id;
+    QString tableName;
+    QString label;
+    QString filterSql;
+    QString sortSql;
+};
+
+QString computeTableFilterBookmarkKey(const TableFilterBookmark &bookmark);
+
+int selectTargetResultTabIndexForNewQuery(int activeTabIndex,
+                                          const QVector<bool> &pinnedFlags);
+
+struct ClosedTabRecord {
+    QString title;
+    QString sqlText;
+    QString profileId;
+    QString database;
+};
+QVector<ClosedTabRecord> pushClosedTabHistory(const QVector<ClosedTabRecord> &history,
+                                              const ClosedTabRecord &closedTab,
+                                              int maxHistory = 20);
+bool shouldOpenSeparateResultTabsForMultiQuery(int statementCount,
+                                               bool multiResultSeparateTabsEnabled);
+
+QString resolveSavedQueryTargetPathWithoutDuplicate(const QString &existingBoundFilePath,
+                                                    const QString &requestedSavePath);
+struct StatusBarConnectionBadge {
+    QString displayName;
+    quesail::ConnectionEnvironment environment = quesail::ConnectionEnvironment::Unspecified;
+    bool showProductionWarningFrame = false;
+};
+StatusBarConnectionBadge buildStatusBarConnectionBadge(const QString &connectionName,
+                                                       quesail::ConnectionEnvironment env,
+                                                       bool editingStoredRoutine = false);
+QString clearConnectionDeleteActionLabel();
+enum class WorkspaceSplitOrientation { Single = 0, Horizontal, Vertical };
+struct WorkspaceSplitLayoutState {
+    WorkspaceSplitOrientation orientation = WorkspaceSplitOrientation::Single;
+    QStringList primaryTabIds;
+    QStringList secondaryTabIds;
+    int activePaneIndex = 0;
+};
+WorkspaceSplitLayoutState moveTabToSplitPane(WorkspaceSplitLayoutState state,
+                                             const QString &tabId,
+                                             int targetPaneIndex,
+                                             WorkspaceSplitOrientation orientation = WorkspaceSplitOrientation::Horizontal);
+struct DetachedWindowContext {
+    QString connectionId;
+    QString activeDatabase;
+    QString activeSchema;
+    QString searchFilterText;
+};
+DetachedWindowContext syncDetachedWindowContext(DetachedWindowContext ctx,
+                                                const QString &newDatabase,
+                                                const QString &newSchema = {});
+QStringList preserveOpenEditorTabsAcrossReconnect(const QStringList &openTabIds,
+                                                  const QString &reconnectedConnectionId,
+                                                  bool keepEditorsOnViewSwitch = true);
+bool shouldDisplayAiUiAffordances(bool aiFeaturesEnabled, bool hasConfiguredAiProfile);
+bool shouldShowTabBarQuickActionButtons(int openTabCount, bool compactMode = false);
+QString resolvePasteTargetTabId(const QString &focusedWindowActiveTabId,
+                                const QString &mainWindowActiveTabId);
+QString normalizeCustomWorkspaceTabTitle(const QString &requestedTitle,
+                                         const QString &fallbackTitle,
+                                         int maxChars = 64);
+QString formatStickyDatabaseHeaderLabel(const QString &connectionName,
+                                        const QString &activeDatabase,
+                                        const QString &activeSchema = {});
+struct ResultTabPinEntry {
+    QString tabId;
+    QString title;
+    bool pinned = false;
+};
+QVector<ResultTabPinEntry> reorderPinnedResultTabs(const QVector<ResultTabPinEntry> &tabs);
+QStringList closableResultTabIds(const QVector<ResultTabPinEntry> &tabs, const QString &keepTabId = {});
+QString defaultDraftExtensionForTabKind(const QString &tabKind);
+struct SchemaTabViewState {
+    QString schemaName;
+    QStringList cachedObjectNames;
+    QString filterText;
+    int scrollRow = 0;
+};
+SchemaTabViewState restoreSchemaTabViewStateAfterChildTab(
+    const QHash<QString, SchemaTabViewState> &cache,
+    const QString &schemaName);
 
 } // namespace quesail::ui

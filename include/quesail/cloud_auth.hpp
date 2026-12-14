@@ -3,8 +3,10 @@
 #include "quesail/cancellation.hpp"
 
 #include <QJsonObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 namespace quesail {
 
@@ -170,5 +172,50 @@ struct AwsSsmPortForwardSpec {
 };
 
 QStringList buildAwsSsmPortForwardArgs(const AwsSsmPortForwardSpec &spec);
+
+enum class CloudAuthPromptKind {
+    DatabasePassword = 0,
+    AwsProfileOrIam,
+    OAuthBrowser,
+    ClientCertificate
+};
+
+CloudAuthPromptKind resolveCloudAuthPromptKind(bool useAwsIam,
+                                               bool useOAuth,
+                                               bool useClientCert);
+QString diagnoseAwsRdsPgHbaNoEncryptionError(const QString &serverError,
+                                             const QString &host);
+QStringList parseAwsCredentialsProfileNames(const QString &iniContent);
+QStringList buildAwsSsmPortForwardCommandArgs(const QString &targetInstanceId,
+                                              const QString &remoteHost,
+                                              int remotePort,
+                                              int localPort,
+                                              const QString &awsProfile = {},
+                                              const QString &region = {});
+struct CloudSqlPostgresTarget {
+    bool valid = false;
+    bool isInstanceConnectionName = false;
+    QString project;
+    QString region;
+    QString instance;
+    QString host;
+    int port = 5432;
+};
+CloudSqlPostgresTarget normalizeCloudSqlPostgresTarget(const QString &hostOrInstanceName,
+                                                       int port = 5432);
+QVector<QPair<QString, QString>> buildPostgresKerberosGssOptions(
+    const QString &gssEncMode = QStringLiteral("prefer"),
+    const QString &krbSrvName = QStringLiteral("postgres"));
+struct AwsSsoRoleCredentialsCheck {
+    bool ok = false;
+    bool timedOut = false;
+    bool tokenExpired = false;
+    int effectiveTimeoutMs = 15000;
+    QString diagnostic;
+};
+AwsSsoRoleCredentialsCheck evaluateAwsSsoGetRoleCredentialsResult(
+    int httpStatus,
+    const QString &errorText,
+    int configuredTimeoutMs = 15000);
 
 } // namespace quesail

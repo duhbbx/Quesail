@@ -28,4 +28,22 @@ QString tdengineFunctionCall(const SourceDefinition&);
 SourceDefinition readTdengineSource(Database&, const CatalogNode&, const Cancellation&);
 SourceDesignResult applyTdengineSource(const ConnectionProfile&, const SourceDefinition&, const CatalogNode&,
                                        const QString&, bool remove, const Cancellation&);
+
+bool isTdengineSupertableType(const QString& tableKind);
+bool shouldSkipTdengineSupertableDirectDataExport(bool isSupertable);
+QString buildTdengineSubtableInsertSql(const QString& database,
+                                       const QString& subtableName,
+                                       const QString& supertableName,
+                                       const QStringList& tagValuesSql,
+                                       const QStringList& columns,
+                                       const QStringList& rowValuesSql);
+QString buildTdengineCloudRestDisplayUrl(const QString& cloudHost,
+                                         const QString& databaseName);
+struct TdengineEndpointCompat {
+    bool isLegacyV2 = false;
+    QString restSqlPath;
+    bool requiresDatabaseInUrl = false;
+};
+TdengineEndpointCompat resolveTdengineRestEndpointCompat(const QString& serverVersion,
+                                                       const QString& database = {});
 }

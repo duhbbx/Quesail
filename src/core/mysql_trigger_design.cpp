@@ -106,4 +106,22 @@ void restoreMysqlTriggerContext(Database &db, const SourceDefinition &definition
     const auto collation = definition.creationContext["collation"].toString();
     if (!collation.isEmpty()) read(db, "SET SESSION collation_connection=" + literal(collation), cancel);
 }
+
+QString wrapMysqlTriggerExportWithDelimiter(const QString &triggerCreateSql,
+                                            const QString &delimiter) {
+    QString body = triggerCreateSql.trimmed();
+    if (body.isEmpty())
+        return {};
+    while (body.endsWith(QLatin1Char(';')))
+        body.chop(1);
+    body = body.trimmed();
+
+    QString delim = delimiter.trimmed();
+    if (delim.isEmpty() || delim == QLatin1String(";") ||
+        delim.contains(QLatin1Char('\r')) || delim.contains(QLatin1Char('\n'))) {
+        delim = QStringLiteral("$$");
+    }
+
+    return QStringLiteral("DELIMITER %1\n%2%1\nDELIMITER ;").arg(delim, body);
+}
 }

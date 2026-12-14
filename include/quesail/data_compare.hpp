@@ -2,6 +2,7 @@
 
 #include "catalog.hpp"
 #include <QMetaType>
+#include <QPair>
 #include <QStringList>
 #include <QVariant>
 #include <QVector>
@@ -77,6 +78,13 @@ QString formatDataCompareBatchSql(DatabaseKind kind,
 bool dataCompareValuesEqual(const QVariant &left,
                             const QVariant &right,
                             const DataCompareOptions &options);
+QVector<QPair<int, int>> mapColumnsByNameForTableCopy(const QStringList &sourceColumns,
+                                                      const QStringList &targetColumns);
+QString buildCrossDialectDataCompareSelectSql(DatabaseKind kind,
+                                              const QString &schema,
+                                              const QString &tableName,
+                                              const QStringList &keyColumns,
+                                              const QStringList &compareColumns);
 
 } // namespace quesail
 

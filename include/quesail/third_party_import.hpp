@@ -42,5 +42,12 @@ QVector<ThirdPartyImportItem> parseSqlarkConnectionsJson(const QByteArray &jsonB
                                                          QStringList *warnings = nullptr);
 void normalizeImportedConnectionForSecretStorage(ConnectionProfile &profile,
                                                  bool wantsSavedPassword = false);
+QVector<ThirdPartyImportItem> parseIdeaNonStandardDataSourcesXml(const QByteArray& xmlBytes,
+                                                                 QStringList* warnings = nullptr);
+DatabaseKind resolveDbeaverImportedDatabaseKind(const QString& driverId, const QString& jdbcUrl);
+QString remapImportedCrossPlatformPath(const QString& rawPath,
+                                       const QString& targetHomeDir,
+                                       bool targetIsUnix = true);
+QByteArray normalizeNavicatConnectionFileContent(const QByteArray& rawBytes);
 
 } // namespace quesail

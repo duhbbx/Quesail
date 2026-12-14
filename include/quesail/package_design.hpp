@@ -58,4 +58,11 @@ struct OraclePackageCallTarget {
 };
 OraclePackageCallTarget resolveOraclePackageCallTarget(const QString &qualifiedExpression,
                                                        const QString &defaultSchema = {});
+
+struct OraclePackageMemberKey {
+    QString objectName;
+    QString overloadId;
+    QString subprogramId;
+};
+QStringList deduplicateOraclePackageOverloadMembers(const QVector<OraclePackageMemberKey> &members);
 } // namespace quesail

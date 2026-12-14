@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QMap>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 #include <algorithm>
 
@@ -433,5 +434,79 @@ QString exportSnowflakeNamespace(const ConnectionProfile& profile, const Catalog
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+QString buildSnowflakeDynamicTablesSql(const QString& databaseName, const QString& schemaName) {
+    QString db = databaseName.trimmed();
+    QString sc = schemaName.trimmed();
+    if (db.isEmpty() || sc.isEmpty() || db.contains(QChar::Null) || sc.contains(QChar::Null))
+        return {};
+    db.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    sc.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("SHOW DYNAMIC TABLES IN SCHEMA \"%1\".\"%2\";").arg(db, sc);
+}
+
+QString buildSnowflakeDynamicTableDdlSql(const QString& databaseName,
+                                         const QString& schemaName,
+                                         const QString& tableName) {
+    QString db = databaseName.trimmed();
+    QString sc = schemaName.trimmed();
+    QString tbl = tableName.trimmed();
+    if (db.isEmpty() || sc.isEmpty() || tbl.isEmpty() ||
+        db.contains(QChar::Null) || sc.contains(QChar::Null) || tbl.contains(QChar::Null))
+        return {};
+    db.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    sc.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    tbl.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    QString qualified = QStringLiteral("\"%1\".\"%2\".\"%3\"").arg(db, sc, tbl);
+    qualified.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("SELECT GET_DDL('DYNAMIC TABLE', '%1');").arg(qualified);
+}
+
+SnowflakePatCreationSpec buildSnowflakeCreatePatSql(const QString& userName,
+                                                    const QString& tokenName,
+                                                    int daysToExpiry,
+                                                    const QString& roleRestriction) {
+    SnowflakePatCreationSpec spec;
+    spec.secretResultColumn = QStringLiteral("token_secret");
+    spec.mustNeverPersistSecret = true;
+    QString u = userName.trimmed();
+    QString tok = tokenName.trimmed();
+    if (u.isEmpty() || tok.isEmpty() || u.contains(QChar::Null) || tok.contains(QChar::Null))
+        return spec;
+    u.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    tok.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    const int boundedDays = qBound(1, daysToExpiry, 365);
+    QString roleClause;
+    QString role = roleRestriction.trimmed();
+    if (!role.isEmpty() && !role.contains(QChar::Null)) {
+        role.replace(QLatin1Char('\''), QStringLiteral("''"));
+        roleClause = QStringLiteral(" ROLE_RESTRICTION = '%1'").arg(role);
+    }
+    spec.sql = QStringLiteral("ALTER USER \"%1\" ADD PROGRAMMATIC ACCESS TOKEN \"%2\" DAYS_TO_EXPIRY = %3%4;")
+                   .arg(u, tok)
+                   .arg(boundedDays)
+                   .arg(roleClause);
+    return spec;
+}
+
+bool snowflakeAuthenticatorRequiresSystemBrowser(const QString& authenticator) {
+    return authenticator.trimmed().compare(QStringLiteral("externalbrowser"), Qt::CaseInsensitive) == 0;
+}
+
+bool hasBalancedSnowflakeForLoopBlocks(const QString& procSql) {
+    static const QRegularExpression forOpenRe(
+        QStringLiteral("\\bFOR\\b.+?\\bDO\\b"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression forCloseRe(
+        QStringLiteral("\\bEND\\s+FOR\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    int opens = 0;
+    auto itOpen = forOpenRe.globalMatch(procSql);
+    while (itOpen.hasNext()) { itOpen.next(); ++opens; }
+    int closes = 0;
+    auto itClose = forCloseRe.globalMatch(procSql);
+    while (itClose.hasNext()) { itClose.next(); ++closes; }
+    return opens == closes;
 }
 }

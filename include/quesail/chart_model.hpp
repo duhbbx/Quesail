@@ -40,4 +40,12 @@ ChartSeriesData buildChartSeries(const QueryResult &result, const ChartSpec &spe
 QByteArray renderChartSvg(const ChartSeriesData &data, const ChartSpec &spec,
                           int width = 900, int height = 500);
 
+int computePieChartLabelLeftMarginPx(const QStringList &labels,
+                                     int avgCharWidthPx = 7,
+                                     int minMarginPx = 24,
+                                     int maxMarginPx = 220);
+QVector<double> computeChartXAxisTickPositions(int pointCount,
+                                               double plotLeft,
+                                               double plotWidth);
+
 } // namespace quesail

@@ -10,4 +10,22 @@ QString buildRedshiftExternalTablesSql(const QString& schemaName);
 QString buildRedshiftDatasharesCatalogSql(bool inboundOnly = false);
 QString buildRedshiftTablesFallbackSql(const QString& schemaName,
                                        bool hasSvvTableInfoPrivilege = false);
+QString buildRedshiftExternalColumnsSql(const QString& schemaName,
+                                        const QString& tableName);
+QString buildRedshiftSetDefaultSchemaSql(const QString& schemaName,
+                                         bool includePublicFallback = true);
+QString buildRedshiftExternalTablesTreeSql(const QString& schemaName = {});
+QString buildRedshiftMaterializedViewsSql(const QString& schemaName);
+QString buildRedshiftDropMaterializedViewSql(const QString& schemaName,
+                                             const QString& viewName,
+                                             bool ifExists = true,
+                                             bool cascade = false);
+QString formatRedshiftExtendedColumnType(const QString& rawTypeName);
+QString buildRedshiftDatabaseIsolatedSchemasSql(const QString& databaseName = {});
+bool isRedshiftSvvTableInfoPermissionError(const QString& errorText);
+QString buildRedshiftTableInfoFallbackSql(const QString& schema);
+QString buildRedshiftTableCreateFallbackSql(const QString& schema, const QString& tableName);
+QString validateRedshiftAuthOptions(const QString& authMode,
+                                    const QString& region,
+                                    const QString& clusterOrWorkgroup);
 }

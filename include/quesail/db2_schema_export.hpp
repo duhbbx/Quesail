@@ -2,6 +2,8 @@
 
 #include "background_tasks.hpp"
 #include "catalog.hpp"
+#include <QPair>
+#include <QVector>
 
 namespace quesail {
 QString exportDb2SchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
@@ -17,4 +19,10 @@ QString formatDb2TimestampValue(const QString& rawTimestamp, int fractionalScale
 QString buildDb2SystemShortNamesCatalogSql(const QString& schema,
                                            const QString& tableName = {});
 QString normalizeDb2DecimalColumnType(int precision, int scale);
+QVector<QPair<QString, QString>> buildDb2ApplicationNameProperties(
+    const QString& appName = QStringLiteral("Quesail"));
+QString normalizeDb2JdbcUrl(const QString& rawUrl);
+QString buildDb2DirectCatalogSearchSql(const QString& schemaPattern,
+                                       const QString& namePattern,
+                                       bool includeRoutines = true);
 }

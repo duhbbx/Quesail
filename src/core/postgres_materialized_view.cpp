@@ -584,4 +584,24 @@ QString buildPostgresMaterializedViewIndexesSql(const QString& schema, const QSt
         "ORDER BY idx.relname;")
         .arg(literal(s), literal(mv));
 }
+
+QString buildPostgresRefreshMaterializedViewSql(const QString& schema,
+                                                const QString& viewName,
+                                                bool concurrently,
+                                                bool withData) {
+    QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    QString v = viewName.trimmed();
+    if (v.isEmpty() || s.contains(QChar::Null) || v.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    v.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    QString sql = QStringLiteral("REFRESH MATERIALIZED VIEW ");
+    if (concurrently)
+        sql += QStringLiteral("CONCURRENTLY ");
+    sql += QStringLiteral("\"%1\".\"%2\"").arg(s, v);
+    if (!withData)
+        sql += QStringLiteral(" WITH NO DATA");
+    sql += QLatin1Char(';');
+    return sql;
+}
 }

@@ -217,4 +217,183 @@ QString buildRedshiftTablesFallbackSql(const QString& schemaName,
         "ORDER BY c.relname;")
         .arg(s);
 }
+
+QString buildRedshiftExternalColumnsSql(const QString& schemaName,
+                                        const QString& tableName) {
+    QString s = schemaName.trimmed();
+    QString t = tableName.trimmed();
+    if (s.isEmpty() || t.isEmpty() || s.contains(QChar::Null) || t.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    t.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+               "SELECT columnname, external_type, columnnum, part_key "
+               "FROM pg_catalog.svv_external_columns "
+               "WHERE schemaname = '%1' AND tablename = '%2' "
+               "ORDER BY columnnum;")
+        .arg(s, t);
+}
+
+QString buildRedshiftSetDefaultSchemaSql(const QString& schemaName,
+                                         bool includePublicFallback) {
+    QString s = schemaName.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    if (includePublicFallback)
+        return QStringLiteral("SET search_path TO \"%1\", \"$user\", public;").arg(s);
+    return QStringLiteral("SET search_path TO \"%1\";").arg(s);
+}
+
+QString buildRedshiftExternalTablesTreeSql(const QString& schemaName) {
+    QString s = schemaName.trimmed();
+    if (s.contains(QChar::Null))
+        return {};
+    if (s.isEmpty()) {
+        return QStringLiteral(
+            "SELECT schemaname, tablename, location, input_format "
+            "FROM pg_catalog.svv_external_tables "
+            "ORDER BY schemaname, tablename;");
+    }
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT schemaname, tablename, location, input_format "
+        "FROM pg_catalog.svv_external_tables "
+        "WHERE schemaname = '%1' "
+        "ORDER BY schemaname, tablename;")
+        .arg(s);
+}
+
+QString buildRedshiftMaterializedViewsSql(const QString& schemaName) {
+    QString s = schemaName.trimmed();
+    if (s.isEmpty() || s.contains(QChar::Null))
+        return {};
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT n.nspname AS schema_name, c.relname AS view_name, "
+        "COALESCE(mv.state, 0) AS refresh_state "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "LEFT JOIN pg_catalog.stv_mv_info mv ON mv.schema = n.nspname AND mv.name = c.relname "
+        "WHERE n.nspname = '%1' AND c.relkind = 'm' "
+        "ORDER BY c.relname;")
+        .arg(s);
+}
+
+QString buildRedshiftDropMaterializedViewSql(const QString& schemaName,
+                                             const QString& viewName,
+                                             bool ifExists,
+                                             bool cascade) {
+    QString s = schemaName.trimmed();
+    QString v = viewName.trimmed();
+    if (v.isEmpty() || s.contains(QChar::Null) || v.contains(QChar::Null))
+        return {};
+    v.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    QString target;
+    if (!s.isEmpty()) {
+        s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        target = QStringLiteral("\"%1\".\"%2\"").arg(s, v);
+    } else {
+        target = QStringLiteral("\"%1\"").arg(v);
+    }
+    return QStringLiteral("DROP MATERIALIZED VIEW %1%2%3;")
+        .arg(ifExists ? QStringLiteral("IF EXISTS ") : QString{},
+             target,
+             cascade ? QStringLiteral(" CASCADE") : QString{});
+}
+
+QString formatRedshiftExtendedColumnType(const QString& rawTypeName) {
+    const QString trimmed = rawTypeName.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("UNKNOWN");
+    const QString lower = trimmed.toLower();
+    if (lower.contains(QLatin1String("redshift.util.redshiftobject")) ||
+        lower == QLatin1String("super") ||
+        lower.endsWith(QLatin1String(".super")))
+        return QStringLiteral("SUPER");
+    if (lower == QLatin1String("varbyte") || lower == QLatin1String("binary varying"))
+        return QStringLiteral("VARBYTE");
+    if (lower == QLatin1String("geometry"))
+        return QStringLiteral("GEOMETRY");
+    if (lower == QLatin1String("geography"))
+        return QStringLiteral("GEOGRAPHY");
+    if (lower == QLatin1String("hllsketch"))
+        return QStringLiteral("HLLSKETCH");
+    if (lower == QLatin1String("time with time zone") || lower == QLatin1String("timetz"))
+        return QStringLiteral("TIMETZ");
+    if (lower == QLatin1String("timestamp with time zone") || lower == QLatin1String("timestamptz"))
+        return QStringLiteral("TIMESTAMPTZ");
+    if (trimmed.contains(QLatin1Char('.'))) {
+        const QString tail = trimmed.section(QLatin1Char('.'), -1).trimmed();
+        return tail.isEmpty() ? QStringLiteral("SUPER") : tail.toUpper();
+    }
+    return trimmed.toUpper();
+}
+
+QString buildRedshiftDatabaseIsolatedSchemasSql(const QString& databaseName) {
+    QString db = databaseName.trimmed();
+    if (db.contains(QChar::Null))
+        return {};
+    if (db.isEmpty()) {
+        return QStringLiteral(
+            "SELECT schema_name, database_name, schema_type "
+            "FROM pg_catalog.svv_all_schemas "
+            "WHERE database_name = current_database() "
+            "ORDER BY schema_name;");
+    }
+    db.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT schema_name, database_name, schema_type "
+        "FROM pg_catalog.svv_all_schemas "
+        "WHERE database_name = '%1' "
+        "ORDER BY schema_name;")
+        .arg(db);
+}
+
+bool isRedshiftSvvTableInfoPermissionError(const QString& errorText) {
+    const QString l = errorText.trimmed().toLower();
+    return l.contains(QLatin1String("svv_table_info")) &&
+           (l.contains(QLatin1String("permission denied")) ||
+            l.contains(QLatin1String("must be superuser")) ||
+            l.contains(QLatin1String("access denied")));
+}
+
+QString buildRedshiftTableInfoFallbackSql(const QString& schema) {
+    QString sc = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT n.nspname AS schema, c.relname AS \"table\", c.reltuples::bigint AS tbl_rows "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = '%1' AND c.relkind IN ('r', 'p', 'f') "
+        "ORDER BY c.relname;")
+        .arg(sc);
+}
+
+QString buildRedshiftTableCreateFallbackSql(const QString& schema, const QString& tableName) {
+    QString tbl = tableName.trimmed();
+    if (tbl.isEmpty() || tbl.contains(QChar::Null))
+        return {};
+    auto qPg = [](QString id) {
+        id = id.trimmed();
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    const QString sc = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
+    return QStringLiteral("SHOW TABLE %1.%2;").arg(qPg(sc), qPg(tbl));
+}
+
+QString validateRedshiftAuthOptions(const QString& authMode,
+                                    const QString& region,
+                                    const QString& clusterOrWorkgroup) {
+    const QString mode = authMode.trimmed().toLower();
+    if (mode.contains(QLatin1String("iam")) || mode.contains(QLatin1String("sso")) ||
+        mode.contains(QLatin1String("serverless"))) {
+        if (region.trimmed().isEmpty())
+            return QStringLiteral("Redshift IAM / Serverless 认证需要填写 AWS Region。");
+        if (clusterOrWorkgroup.trimmed().isEmpty())
+            return QStringLiteral("Redshift IAM / Serverless 认证需要填写 Cluster ID 或 Workgroup 名称。");
+    }
+    return {};
+}
 }

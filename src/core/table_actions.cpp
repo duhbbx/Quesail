@@ -4423,4 +4423,44 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
     }
     return out;
 }
+
+QStringList buildBatchDropTablesSql(DatabaseKind kind,
+                                    const QString& schema,
+                                    const QStringList& tableNames,
+                                    bool ifExists,
+                                    bool cascade) {
+    QStringList statements;
+    const bool backtick = (isMySqlFamily(kind) ||
+                           kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks ||
+                           kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Hive ||
+                           kind == DatabaseKind::DatabricksSql);
+    auto qIdent = [backtick](QString id) {
+        id = id.trimmed();
+        if (backtick) {
+            id.replace(QLatin1Char('`'), QStringLiteral("``"));
+            return QStringLiteral("`%1`").arg(id);
+        }
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    const QString sc = schema.trimmed();
+    const QString ifExistsClause = (ifExists && kind != DatabaseKind::Oracle && kind != DatabaseKind::OceanBaseOracle)
+        ? QStringLiteral("IF EXISTS ")
+        : QString();
+    const QString cascadeClause = (cascade && (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Kingbase ||
+                                               kind == DatabaseKind::GaussDb || kind == DatabaseKind::OpenGauss ||
+                                               kind == DatabaseKind::CockroachDb))
+        ? QStringLiteral(" CASCADE")
+        : QString();
+    for (const QString& raw : tableNames) {
+        const QString t = raw.trimmed();
+        if (t.isEmpty() || t.contains(QChar::Null))
+            continue;
+        const QString target = sc.isEmpty()
+            ? qIdent(t)
+            : QStringLiteral("%1.%2").arg(qIdent(sc), qIdent(t));
+        statements << QStringLiteral("DROP TABLE %1%2%3;").arg(ifExistsClause, target, cascadeClause);
+    }
+    return statements;
+}
 }

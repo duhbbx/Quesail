@@ -115,4 +115,7 @@ QString formatScriptPickerEntryLabel(const QString& scriptFileName,
                                      const QString& connectionName,
                                      const QString& databaseName,
                                      const QString& schemaName = {});
+QString decodeSavedSqlScriptSafely(const QByteArray& fileBytes, bool* strippedBom = nullptr);
+bool requiresSavePromptOnClose(bool isDirty, const QString& content, bool hasUnsavedDraft);
+bool validateSavedScriptFileReference(const QString& scriptFilePath, QString* diagnosticOut = nullptr);
 }

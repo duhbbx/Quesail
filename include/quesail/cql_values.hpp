@@ -24,4 +24,5 @@ std::optional<CqlConsistencyLevel> parseCqlConsistencyLevel(const QString& raw);
 QString formatCqlConsistencyLevel(CqlConsistencyLevel level);
 bool isValidCqlWriteConsistency(CqlConsistencyLevel level, QString* reason = nullptr);
 QString buildCqlConsistencyCommand(CqlConsistencyLevel level);
+QString formatCqlUuidCanonicalString(const QVariant& rawValue);
 }

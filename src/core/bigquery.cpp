@@ -788,4 +788,22 @@ QStringList bigQueryRequiredOAuthScopes(bool includesGoogleDriveExternalTables) 
     return scopes;
 }
 
+QJsonObject buildBigQuerySessionJobProperties(const BigQuerySessionConfig& config) {
+    QJsonObject obj;
+    const QString sid = config.sessionId.trimmed();
+    if (config.createSession && sid.isEmpty()) {
+        obj.insert(QStringLiteral("createSession"), true);
+        return obj;
+    }
+    if (!sid.isEmpty() && !sid.contains(QChar::Null)) {
+        QJsonObject prop;
+        prop.insert(QStringLiteral("key"), QStringLiteral("session_id"));
+        prop.insert(QStringLiteral("value"), sid);
+        QJsonArray arr;
+        arr.append(prop);
+        obj.insert(QStringLiteral("connectionProperties"), arr);
+    }
+    return obj;
+}
+
 }

@@ -60,4 +60,49 @@ struct SeparateDumpFileEntry {
 QVector<SeparateDumpFileEntry> planSeparateTableDumpFiles(const QString& outputDir,
                                                           const QStringList& tableNames,
                                                           const QString& extension = QStringLiteral("sql"));
+
+struct PgDumpVersionCompatibility {
+    bool compatible = false;
+    bool warningOnly = false;
+    QString message;
+};
+
+PgDumpVersionCompatibility validatePgDumpVersionCompatibility(int clientMajor, int serverMajor);
+QStringList candidateLocalClientBinaryDirs(const QString& toolName,
+                                         const QString& osFamily = {},
+                                         const QString& cpuArch = {});
+
+QString buildPostgresUniqueConstraintDdl(const QString& schema,
+                                         const QString& tableName,
+                                         const QString& constraintName,
+                                         const QStringList& columns);
+QStringList buildPgDumpWholeDatabaseArgs(const QString& databaseName,
+                                         const QString& formatFlag = QStringLiteral("c"),
+                                         bool cleanBeforeRestore = false);
+QString buildDeterministicPagedExportOrderBy(const QStringList& primaryKeyColumns,
+                                             const QString& fallbackOrderColumn = {});
+QString buildPostgresTableConstraintsCatalogSql(const QString& schemaName, const QString& tableName);
+QString quoteKingbaseQualifiedObjectName(const QString& schemaName, const QString& objectName);
+QString formatKingbaseExtendedTypeName(const QString& rawTypeName);
+QString buildKingbaseV8R6SchemaObjectsUnionSql(const QString& schemaName);
+bool isPgVectorExtensionType(const QString& typeName);
+QString formatPostgresTablePrivilegeGrantDdl(const QString& schema,
+                                             const QString& table,
+                                             const QString& grantee,
+                                             const QStringList& privileges,
+                                             int serverMajorVersion = 17,
+                                             bool withGrantOption = false);
+QString formatPostgresRoleConnectionLimitClause(int connectionLimit);
+QString formatPostgresDefaultPrivilegesDdl(const QString& forRole,
+                                           const QString& schema,
+                                           const QString& objectClass,
+                                           const QStringList& privileges,
+                                           const QString& grantee);
+QString buildPostgresPartitionListRefreshSql(const QString& schema,
+                                             const QString& parentTable,
+                                             bool tolerantOfMissingParent = true);
+QString buildGaussDbColumnMetadataFallbackSql(const QString& schema, const QString& tableName);
+QString buildKingbaseTableAndColumnCommentsSql(const QString& schema,
+                                             const QString& tableName,
+                                             bool preferSysCatalog = false);
 }

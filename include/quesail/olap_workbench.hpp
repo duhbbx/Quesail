@@ -68,4 +68,19 @@ ClickHouseTypeInfo inspectClickHouseColumnType(const QString& rawType);
 bool shouldSkipDefaultOrderByForPreview(DatabaseKind kind,
                                         qint64 estimatedRows = -1,
                                         bool userRequestedSort = false);
+QString buildDorisAlterTableCommentSql(const QString& database,
+                                       const QString& tableName,
+                                       const QString& comment);
+QString buildDorisCatalogTablesSql(const QString& catalogName, const QString& databaseName);
+struct OlapMysqlCompatProfile {
+    bool disableCompression = false;
+    bool disablePreparedStatements = false;
+    bool legacyHandshake = false;
+    QString recommendedConnectNote;
+};
+OlapMysqlCompatProfile olapMysqlCompatProfile(DatabaseKind kind, const QString& serverVersion);
+QString buildDorisUsersAndGrantsCatalogSql();
+QString formatDorisExternalCatalogTableRef(const QString& catalogName,
+                                           const QString& databaseName,
+                                           const QString& tableName);
 }

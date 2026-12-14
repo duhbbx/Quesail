@@ -109,5 +109,18 @@ bool shouldReuseOpenCursorForNextPage(bool cursorOpen,
                                       bool connectionHealthy,
                                       qint64 fetchedRowsSoFar,
                                       qint64 maxCursorRows = 500000);
+bool shouldShowErrorDialogMessage(const QString& errorText);
+bool shouldClearLoadingSpinnerAfterTimeout(bool isLoading,
+                                           bool timedOut,
+                                           bool cancelled,
+                                           bool finished);
+struct WatchdogTimeoutDecision {
+    bool timedOut = false;
+    bool shouldAutoCancel = false;
+    QString message;
+};
+WatchdogTimeoutDecision evaluateOperationWatchdogTimeout(const QString& operationKind,
+                                                         qint64 elapsedSeconds,
+                                                         qint64 limitSeconds);
 
 }

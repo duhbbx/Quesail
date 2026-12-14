@@ -1,9 +1,13 @@
 #pragma once
 
 #include "table_design.hpp"
+#include <QJsonArray>
+#include <QPair>
 #include <QPointF>
 #include <QRectF>
+#include <QSet>
 #include <QHash>
+#include <QVector>
 #include <optional>
 
 namespace quesail::er {
@@ -135,4 +139,55 @@ ErFkArrowStyle resolveErFkArrowStyle(bool sourceColumnUnique,
 int mergeCommentsIntoErProject(Project& project,
                                const QHash<QString, QString>& tableCommentsByName,
                                const QHash<QString, QHash<QString, QString>>& columnCommentsByTable);
+
+QString buildPostgresTableInheritsClause(const QStringList& parentTableNames,
+                                         const QString& childTableName,
+                                         QString* error = nullptr);
+QString generateErJoinSelectSql(const Project& project,
+                                const QVector<EntityId>& selectedEntityIds,
+                                bool uppercaseKeywords = true);
+int resolveErRelationTargetEntityIndex(const Project& project,
+                                       const QString& referenceSchema,
+                                       const QString& referenceTable);
+
+struct ErSearchNavigationState {
+    QString query;
+    QVector<EntityId> matchedEntityIds;
+    int activeMatchIndex = -1;
+    bool shouldFocusViewport = false;
+};
+
+ErSearchNavigationState updateErDiagramSearchState(const Project& project,
+                                                   const QString& query,
+                                                   bool searchConfirmed = false);
+
+bool isOneToOneForeignKeyRelationship(const TableDefinition& childTable,
+                                      const TableObject& foreignKey);
+QString sanitizeErSvgExportXmlText(const QString& rawText);
+enum class CrowsFootMultiplicity { ZeroOrOne = 0, ExactlyOne, ZeroOrMore, OneOrMore };
+CrowsFootMultiplicity resolveFkChildMultiplicity(bool fkColumnNullable, bool fkColumnUnique);
+bool erForeignKeyTargetsTable(const QString &fkTargetSchema,
+                              const QString &fkTargetTable,
+                              const QString &candidateSchema,
+                              const QString &candidateTable,
+                              const QString &defaultSchema = QStringLiteral("public"));
+QStringList filterErDiagramSourceSchemas(const QStringList &allSchemas,
+                                         DatabaseKind kind,
+                                         bool includeSystemSchemas = false);
+QJsonArray serializeHiddenErRelationships(const QSet<QString> &hiddenEdgeIds);
+QSet<QString> parseHiddenErRelationships(const QJsonArray &arr);
+int resolveLiveErSchemaColorSlot(const QString &schemaName,
+                                 const QString &primarySchema,
+                                 bool colorizeOtherSchemas,
+                                 int paletteSlotCount = 6);
+struct ErCustomDataType {
+    QString schema;
+    QString name;
+    QString baseDefinition;
+};
+QVector<ErCustomDataType> upsertErCustomDataType(QVector<ErCustomDataType> types,
+                                                 const ErCustomDataType &type);
+bool validateErDiagramBuildInputs(const QStringList &tableNames,
+                                  const QVector<QPair<QString, QString>> &foreignKeyPairs,
+                                  QStringList *warningsOut = nullptr);
 }

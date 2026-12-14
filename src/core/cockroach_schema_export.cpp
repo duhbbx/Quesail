@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryFile>
@@ -332,5 +333,71 @@ QString exportCockroachSchemaSql(const ConnectionProfile& profile,const CatalogN
     } catch (const std::exception& error) {
         return QString::fromUtf8(error.what());
     }
+}
+
+CockroachIndexDefinition parseCockroachIndexStoringClause(const QString& createIndexSql) {
+    CockroachIndexDefinition def;
+    const QString sql = createIndexSql.trimmed();
+    static const QRegularExpression re(
+        QStringLiteral("^CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?\"?([^\"]+?)\"?\\s+ON\\s+.+?\\(([^)]+)\\)"
+                       "(?:\\s+(?:STORING|INCLUDE)\\s*\\(([^)]+)\\))?"
+                       "(?:\\s+WHERE\\s+(.+?))?;?$"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const QRegularExpressionMatch m = re.match(sql);
+    if (!m.hasMatch())
+        return def;
+    def.unique = !m.captured(1).trimmed().isEmpty();
+    def.name = m.captured(2).trimmed();
+    auto cleanColList = [](const QString& raw) {
+        QStringList out;
+        for (QString c : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            c = c.trimmed();
+            if (!c.isEmpty())
+                out << c;
+        }
+        return out;
+    };
+    def.keyColumns = cleanColList(m.captured(3));
+    if (!m.captured(4).trimmed().isEmpty())
+        def.storingColumns = cleanColList(m.captured(4));
+    def.wherePredicate = m.captured(5).trimmed();
+    return def;
+}
+
+QString formatCockroachCreateIndexSql(const QString& tableName, const CockroachIndexDefinition& def) {
+    QString tbl = tableName.trimmed();
+    QString idx = def.name.trimmed();
+    if (tbl.isEmpty() || idx.isEmpty() || def.keyColumns.isEmpty())
+        return {};
+    auto qIdent = [](QString id) {
+        id = id.trimmed();
+        if (id.startsWith(QLatin1Char('"')) && id.endsWith(QLatin1Char('"')) && id.size() >= 2)
+            id = id.mid(1, id.size() - 2);
+        id.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"%1\"").arg(id);
+    };
+    QStringList keys;
+    for (const QString& k : def.keyColumns) {
+        if (!k.trimmed().isEmpty())
+            keys << qIdent(k);
+    }
+    if (keys.isEmpty())
+        return {};
+    QString out = QStringLiteral("CREATE %1INDEX %2 ON %3 (%4)")
+        .arg(def.unique ? QStringLiteral("UNIQUE ") : QString(),
+             qIdent(idx),
+             qIdent(tbl),
+             keys.join(QStringLiteral(", ")));
+    QStringList storing;
+    for (const QString& s : def.storingColumns) {
+        if (!s.trimmed().isEmpty())
+            storing << qIdent(s);
+    }
+    if (!storing.isEmpty())
+        out += QStringLiteral(" STORING (%1)").arg(storing.join(QStringLiteral(", ")));
+    if (!def.wherePredicate.trimmed().isEmpty())
+        out += QStringLiteral(" WHERE %1").arg(def.wherePredicate.trimmed());
+    out += QLatin1Char(';');
+    return out;
 }
 }

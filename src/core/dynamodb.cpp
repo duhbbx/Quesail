@@ -333,4 +333,27 @@ DynamoRequest dynamoRequest(const QJsonObject& command,int maxRows,bool readOnly
         return mutateItem(operation,command,table);
     fail("DynamoDB 支持表目录、Scan、Query、GetItem、项目变更及只读 PartiQL。");
 }
+
+DynamoRequest buildDynamoListTablesRequest(const QString& exclusiveStartTableName,
+                                           int limit) {
+    QJsonObject body;
+    body.insert(QStringLiteral("Limit"), qBound(1, limit, 100));
+    const QString startName = exclusiveStartTableName.trimmed();
+    if (!startName.isEmpty() && !startName.contains(QChar::Null))
+        body.insert(QStringLiteral("ExclusiveStartTableName"), startName);
+    return {QByteArrayLiteral("ListTables"), body};
+}
+
+DynamoListTablesPage parseDynamoListTablesResponse(const QJsonObject& responseObj) {
+    DynamoListTablesPage page;
+    const QJsonArray arr = responseObj.value(QStringLiteral("TableNames")).toArray();
+    for (const QJsonValue& v : arr) {
+        const QString name = v.toString();
+        if (!name.isEmpty())
+            page.tableNames << name;
+    }
+    page.lastEvaluatedTableName = responseObj.value(QStringLiteral("LastEvaluatedTableName")).toString();
+    page.hasMore = !page.lastEvaluatedTableName.isEmpty();
+    return page;
+}
 }

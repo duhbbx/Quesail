@@ -1707,4 +1707,28 @@ CatalogDependencyResult readCatalogDependencies(Database &database, const Connec
     result.cancelled = result.cancelled || cancel->load();
     return result;
 }
+
+QString formatHumanReadableDependencyKind(const QString &rawKindCode) {
+    const QString k = rawKindCode.trimmed().toLower();
+    if (k == QLatin1String("r") || k == QLatin1String("t0") || k == QLatin1String("u") ||
+        k == QLatin1String("table"))
+        return QStringLiteral("Table");
+    if (k == QLatin1String("v") || k == QLatin1String("view"))
+        return QStringLiteral("View");
+    if (k == QLatin1String("m") || k == QLatin1String("mv") ||
+        k == QLatin1String("materialized view"))
+        return QStringLiteral("Materialized View");
+    if (k == QLatin1String("f") || k == QLatin1String("fk"))
+        return QStringLiteral("Foreign Key");
+    if (k == QLatin1String("p") || k == QLatin1String("proc") ||
+        k == QLatin1String("fn") || k == QLatin1String("function"))
+        return QStringLiteral("Routine");
+    if (k == QLatin1String("t") || k == QLatin1String("tr") || k == QLatin1String("trigger"))
+        return QStringLiteral("Trigger");
+    if (k == QLatin1String("s0") || k == QLatin1String("s") || k == QLatin1String("sequence"))
+        return QStringLiteral("Sequence");
+    if (k == QLatin1String("y") || k == QLatin1String("sn") || k == QLatin1String("synonym"))
+        return QStringLiteral("Synonym");
+    return rawKindCode.trimmed();
+}
 } // namespace quesail

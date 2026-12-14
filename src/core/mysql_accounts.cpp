@@ -395,4 +395,154 @@ void applyMySqlAccountChange(Database &db, const ConnectionProfile &profile,
     }
 }
 
+QString buildMysqlExpiredPasswordResetSql(DatabaseKind kind,
+                                          const QString &username,
+                                          const QString &host,
+                                          bool isSelfReset) {
+    QString u = username.trimmed();
+    QString h = host.trimmed().isEmpty() ? QStringLiteral("%") : host.trimmed();
+    u.replace(QLatin1Char('\''), QStringLiteral("''"));
+    h.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    if (isSelfReset) {
+        if (kind == DatabaseKind::MariaDB)
+            return QStringLiteral("SET PASSWORD = PASSWORD(?);");
+        return QStringLiteral("ALTER USER USER() IDENTIFIED BY ?;");
+    }
+    if (u.isEmpty())
+        return {};
+    return QStringLiteral("ALTER USER '%1'@'%2' IDENTIFIED BY ?;").arg(u, h);
+}
+
+QString buildMysqlCreateUserWithAuthPluginSql(const QString &username,
+                                              const QString &host,
+                                              const QString &authPlugin) {
+    QString u = username.trimmed();
+    if (u.isEmpty() || u.contains(QChar::Null))
+        return {};
+    QString h = host.trimmed().isEmpty() ? QStringLiteral("%") : host.trimmed();
+    u.replace(QLatin1Char('\''), QStringLiteral("''"));
+    h.replace(QLatin1Char('\''), QStringLiteral("''"));
+
+    const QString p = authPlugin.trimmed().toLower();
+    QString safePlugin = QStringLiteral("mysql_native_password");
+    if (p == QLatin1String("caching_sha2_password") || p == QLatin1String("ed25519") ||
+        p == QLatin1String("sha256_password") || p == QLatin1String("mysql_native_password")) {
+        safePlugin = p;
+    }
+
+    return QStringLiteral("CREATE USER IF NOT EXISTS '%1'@'%2' IDENTIFIED WITH %3 BY ?;")
+        .arg(u, h, safePlugin);
+}
+
+bool mysqlAccountExistsInCatalog(const QVector<MySqlAccountKey> &existingAccounts,
+                                 const QString &user,
+                                 const QString &host) {
+    const QString u = user.trimmed();
+    const QString h = host.trimmed();
+    for (const MySqlAccountKey &acc : existingAccounts) {
+        if (acc.user == u && acc.host.compare(h, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+QString buildMariaDbFallbackCurrentDatabaseSql(const QString &configuredDatabase) {
+    QString db = configuredDatabase.trimmed();
+    if (!db.isEmpty() && !db.contains(QChar::Null)) {
+        db.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("SELECT '%1' AS database_name;").arg(db);
+    }
+    return QStringLiteral("SELECT DATABASE() AS database_name;");
+}
+
+QString buildMariaDbDatabaseEventPrivilegeSql(const QString &databaseName,
+                                              const QString &user,
+                                              const QString &host,
+                                              bool grant) {
+    QString db = databaseName.trimmed();
+    QString u = user.trimmed();
+    QString h = host.trimmed().isEmpty() ? QStringLiteral("%") : host.trimmed();
+    if (db.isEmpty() || u.isEmpty() || db.contains(QChar::Null) || u.contains(QChar::Null) || h.contains(QChar::Null))
+        return {};
+    db.replace(QLatin1Char('`'), QStringLiteral("``"));
+    u.replace(QLatin1Char('\''), QStringLiteral("''"));
+    h.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (grant)
+        return QStringLiteral("GRANT EVENT ON `%1`.* TO '%2'@'%3';").arg(db, u, h);
+    return QStringLiteral("REVOKE EVENT ON `%1`.* FROM '%2'@'%3';").arg(db, u, h);
+}
+
+QString buildMysqlAccountLockDdl(const QString &user,
+                                 const QString &host,
+                                 bool lockAccount) {
+    QString u = user.trimmed();
+    QString h = host.trimmed().isEmpty() ? QStringLiteral("%") : host.trimmed();
+    if (u.isEmpty() || u.contains(QChar::Null) || h.contains(QChar::Null))
+        return {};
+    u.replace(QLatin1Char('\''), QStringLiteral("''"));
+    h.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral("ALTER USER '%1'@'%2' ACCOUNT %3;")
+        .arg(u, h, lockAccount ? QStringLiteral("LOCK") : QStringLiteral("UNLOCK"));
+}
+
+QString buildMySqlObjectPrivilegesQuery(const QString &schema, const QString &objectName) {
+    QString sc = schema.trimmed();
+    QString obj = objectName.trimmed();
+    if (sc.isEmpty() || obj.isEmpty() || sc.contains(QChar::Null) || obj.contains(QChar::Null))
+        return {};
+    sc.replace(QLatin1Char('\''), QStringLiteral("''"));
+    obj.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QStringLiteral(
+        "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE, 'TABLE' AS SCOPE "
+        "FROM information_schema.TABLE_PRIVILEGES "
+        "WHERE TABLE_SCHEMA = '%1' AND TABLE_NAME = '%2' "
+        "UNION ALL "
+        "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, CONCAT(PRIVILEGE_TYPE, '(', COLUMN_NAME, ')'), IS_GRANTABLE, 'COLUMN' AS SCOPE "
+        "FROM information_schema.COLUMN_PRIVILEGES "
+        "WHERE TABLE_SCHEMA = '%1' AND TABLE_NAME = '%2' "
+        "UNION ALL "
+        "SELECT GRANTEE, TABLE_SCHEMA, '*' AS TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE, 'SCHEMA' AS SCOPE "
+        "FROM information_schema.SCHEMA_PRIVILEGES "
+        "WHERE TABLE_SCHEMA = '%1' "
+        "ORDER BY SCOPE, GRANTEE, PRIVILEGE_TYPE;")
+        .arg(sc, obj);
+}
+
+MySqlParsedGrantEntry parseMySqlGrantStatementSafe(const QString &grantSql) {
+    MySqlParsedGrantEntry entry;
+    const QString s = grantSql.trimmed();
+    static const QRegularExpression re(
+        QStringLiteral("^GRANT\\s+(.+?)\\s+ON\\s+(?:(PROCEDURE|FUNCTION)\\s+)?(.+?)\\s+TO\\s+(.+?)(?:\\s+WITH\\s+.+)?;?$"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const QRegularExpressionMatch m = re.match(s);
+    if (!m.hasMatch())
+        return entry;
+    for (const QString &p : m.captured(1).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const QString cleaned = p.trimmed().toUpper();
+        if (!cleaned.isEmpty())
+            entry.privileges << cleaned;
+    }
+    const QString routineKw = m.captured(2).trimmed().toUpper();
+    entry.isRoutineGrant = !routineKw.isEmpty();
+    entry.objectType = routineKw.isEmpty() ? QStringLiteral("TABLE") : routineKw;
+    entry.target = m.captured(3).trimmed();
+    entry.grantee = m.captured(4).trimmed();
+    return entry;
+}
+
+QString buildMariaDbCatalogPrivilegesFallbackSql(bool includeRoutines) {
+    QString sql = QStringLiteral(
+        "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE "
+        "FROM information_schema.TABLE_PRIVILEGES");
+    if (includeRoutines) {
+        sql += QStringLiteral(
+            " UNION ALL "
+            "SELECT GRANTEE, TABLE_SCHEMA, '' AS TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE "
+            "FROM information_schema.SCHEMA_PRIVILEGES");
+    }
+    sql += QLatin1Char(';');
+    return sql;
+}
+
 } // namespace quesail

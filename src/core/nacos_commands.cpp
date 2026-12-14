@@ -482,4 +482,43 @@ NacosEndpointNormalization normalizeNacosApiPaths(const QString &contextPath,
     return res;
 }
 
+QString resolveNacosConfigListApiPath(const QString &contextPath, int nacosMajorVersion) {
+    const NacosEndpointNormalization norm = normalizeNacosApiPaths(contextPath, true);
+    if (nacosMajorVersion >= 3)
+        return norm.basePath + QStringLiteral("/v3/admin/cs/config/list");
+    return norm.basePath + QStringLiteral("/v1/cs/configs");
+}
+
+bool extractStructuredJsonPayload(const QString &rawText, QJsonValue *outStructured) {
+    const QString trimmed = rawText.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    QJsonParseError err;
+    const QJsonDocument direct = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error == QJsonParseError::NoError && (direct.isObject() || direct.isArray())) {
+        if (outStructured)
+            *outStructured = direct.isObject() ? QJsonValue(direct.object()) : QJsonValue(direct.array());
+        return true;
+    }
+    const int objIdx = trimmed.indexOf(QLatin1Char('{'));
+    const int arrIdx = trimmed.indexOf(QLatin1Char('['));
+    int start = -1;
+    if (objIdx >= 0 && arrIdx >= 0)
+        start = qMin(objIdx, arrIdx);
+    else
+        start = qMax(objIdx, arrIdx);
+    if (start < 0)
+        return false;
+    const QChar closeCh = (trimmed.at(start) == QLatin1Char('{')) ? QLatin1Char('}') : QLatin1Char(']');
+    const int end = trimmed.lastIndexOf(closeCh);
+    if (end <= start)
+        return false;
+    const QJsonDocument embedded = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || (!embedded.isObject() && !embedded.isArray()))
+        return false;
+    if (outStructured)
+        *outStructured = embedded.isObject() ? QJsonValue(embedded.object()) : QJsonValue(embedded.array());
+    return true;
+}
+
 }

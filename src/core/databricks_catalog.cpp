@@ -755,4 +755,54 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
     }
 }
 
+DatabricksOAuthU2mValidation validateDatabricksOAuthU2mConfig(const QString& workspaceHost,
+                                                              const QString& httpPath) {
+    DatabricksOAuthU2mValidation out;
+    QString host = workspaceHost.trimmed();
+    if (host.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)) {
+        out.error = QStringLiteral("Databricks OAuth U2M 仅支持 HTTPS 工作区地址。");
+        return out;
+    }
+    if (host.startsWith(QLatin1String("https://"), Qt::CaseInsensitive))
+        host = host.mid(8);
+    while (host.endsWith(QLatin1Char('/')))
+        host.chop(1);
+
+    if (host.isEmpty() || host.contains(QChar::Null) || host.contains(QLatin1Char(' ')) ||
+        host.contains(QLatin1Char('@')) || host.contains(QStringLiteral(".."))) {
+        out.error = QStringLiteral("Databricks 工作区主机名无效。");
+        return out;
+    }
+
+    const QString path = httpPath.trimmed();
+    if (!path.startsWith(QLatin1String("/sql/")) || path.contains(QChar::Null) ||
+        path.contains(QStringLiteral(".."))) {
+        out.error = QStringLiteral("Databricks SQL Warehouse HTTP 路径应以 /sql/ 开头。");
+        return out;
+    }
+
+    out.valid = true;
+    out.authorizationEndpoint = QStringLiteral("https://%1/oidc/v1/authorize").arg(host);
+    return out;
+}
+
+QString buildAzureDatabricksSchemasSql(const QString& catalogName) {
+    QString cat = catalogName.trimmed();
+    if (cat.contains(QChar::Null))
+        return {};
+    if (cat.isEmpty())
+        return QStringLiteral("SHOW SCHEMAS;");
+    cat.replace(QLatin1Char('`'), QStringLiteral("``"));
+    return QStringLiteral("SHOW SCHEMAS IN `%1`;").arg(cat);
+}
+
+QString resolveDatabricksSafeCatalogName(const QString& reportedCatalog,
+                                         const QString& fallbackCatalog) {
+    const QString cleaned = reportedCatalog.trimmed();
+    if (!cleaned.isEmpty())
+        return cleaned;
+    const QString fb = fallbackCatalog.trimmed();
+    return fb.isEmpty() ? QStringLiteral("hive_metastore") : fb;
+}
+
 }

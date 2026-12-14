@@ -2,6 +2,7 @@
 
 #include "types.hpp"
 #include "quesail/sql.hpp"
+#include <optional>
 
 namespace quesail {
 
@@ -146,4 +147,39 @@ SessionTransactionState resolveDisplayedTransactionState(TransactionCommitMode c
 
 QString buildPostgresMetadataLockSafePrefix(int lockTimeoutMs = 2000,
                                             int statementTimeoutMs = 5000);
+
+TransactionCommitMode enforceProductionDefaultCommitMode(
+    ConnectionEnvironment environment,
+    std::optional<TransactionCommitMode> explicitOverride = std::nullopt);
+
+struct ServerExecutionWarning {
+    QString code;
+    QString message;
+    bool nonFatal = true;
+};
+
+QVector<ServerExecutionWarning> extractServerExecutionWarnings(
+    DatabaseKind kind,
+    const QStringList& rawServerMessages);
+
+QString buildRollbackToSavepointSql(DatabaseKind kind, const QString& savepointName);
+enum class TransactionBoundaryAction {
+    None = 0,
+    Begin,
+    Commit,
+    Rollback,
+    Savepoint,
+    RollbackToSavepoint
+};
+TransactionBoundaryAction classifyTransactionControlStatement(const QString& sql);
+bool shouldUseAutoCommitForReadOnlyTableBrowse(bool userDisabledAutoCommit,
+                                              bool isPureReadBrowse);
+bool requiresSafeModeUnlockForStatement(const QString& sql);
+bool isReadOnlyPostgresCteQuery(const QString& sql);
+QString formatStableRollbackTimerLabel(qint64 elapsedMs);
+bool isValidPostgresDefaultPrivilegesDdl(const QString& sql);
+bool shouldSkipImplicitTransactionOpen(DatabaseKind kind, const QString& sql);
+QString rewriteSelectRowLimitForDialect(DatabaseKind kind, const QString& selectSql, int limit);
+bool isQueryInterruptedByUserError(DatabaseKind kind, const QString& errorText);
+QString deriveResultTabTitleFromStatement(const QString& sql, int fallbackIndex = 1);
 }

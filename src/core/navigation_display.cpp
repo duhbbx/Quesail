@@ -1182,4 +1182,487 @@ QStringList upsertSavedSearchPattern(const QStringList &existingPatterns,
     return out;
 }
 
+QStringList reorderConnectionIds(const QStringList &currentOrder,
+                                 const QString &movedId,
+                                 int targetIndex) {
+    QStringList out = currentOrder;
+    const int fromIdx = out.indexOf(movedId);
+    if (fromIdx < 0)
+        return out;
+    const int boundedTarget = qBound(0, targetIndex, out.size() - 1);
+    if (fromIdx == boundedTarget)
+        return out;
+    const QString item = out.takeAt(fromIdx);
+    out.insert(boundedTarget, item);
+    return out;
+}
+
+QVector<ConnectionSidebarEntry> groupAndSortConnections(
+    const QVector<ConnectionSidebarEntry> &entries,
+    ConnectionGroupSortMode sortMode) {
+    QVector<ConnectionSidebarEntry> out = entries;
+    std::stable_sort(out.begin(), out.end(),
+                     [sortMode](const ConnectionSidebarEntry &a, const ConnectionSidebarEntry &b) {
+                         const QString ga = a.group.trimmed();
+                         const QString gb = b.group.trimmed();
+                         if (ga.isEmpty() != gb.isEmpty())
+                             return !ga.isEmpty(); // Named groups before ungrouped
+                         const int groupCmp = QString::compare(ga, gb, Qt::CaseInsensitive);
+                         if (groupCmp != 0)
+                             return groupCmp < 0;
+
+                         if (sortMode == ConnectionGroupSortMode::CustomOrder) {
+                             if (a.customOrder != b.customOrder) {
+                                 if (a.customOrder < 0) return false;
+                                 if (b.customOrder < 0) return true;
+                                 return a.customOrder < b.customOrder;
+                             }
+                         }
+                         const int nameCmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+                         return (sortMode == ConnectionGroupSortMode::NameDesc) ? (nameCmp > 0)
+                                                                                : (nameCmp < 0);
+                     });
+    return out;
+}
+
+QVector<ConnectionSidebarEntry> rankConnectionsForQuickSwitch(
+    const QVector<ConnectionSidebarEntry> &entries,
+    const QString &query,
+    const QStringList &recentIds,
+    int maxResults) {
+    const QString q = query.trimmed().toLower();
+    const int cap = qBound(1, maxResults, 200);
+
+    QHash<QString, int> recentBoost;
+    for (int i = 0; i < recentIds.size(); ++i) {
+        if (!recentBoost.contains(recentIds.at(i)))
+            recentBoost.insert(recentIds.at(i), (recentIds.size() - i) * 5);
+    }
+
+    struct Scored {
+        ConnectionSidebarEntry entry;
+        int score = 0;
+        int originalIndex = 0;
+    };
+    QVector<Scored> matches;
+    matches.reserve(entries.size());
+
+    for (int idx = 0; idx < entries.size(); ++idx) {
+        const ConnectionSidebarEntry &e = entries.at(idx);
+        int score = recentBoost.value(e.id, 0);
+        if (!q.isEmpty()) {
+            const QString nameL = e.name.toLower();
+            const QString groupL = e.group.toLower();
+            const QString hostL = e.host.toLower();
+            const QString kindL = e.kindLabel.toLower();
+            if (nameL == q) {
+                score += 1000;
+            } else if (nameL.startsWith(q)) {
+                score += 600;
+            } else if (nameL.contains(q)) {
+                score += 350;
+            } else if (groupL.contains(q) || hostL.contains(q) || kindL.contains(q)) {
+                score += 200;
+            } else {
+                // Subsequence match on connection name
+                int qi = 0;
+                for (int ni = 0; ni < nameL.size() && qi < q.size(); ++ni) {
+                    if (nameL.at(ni) == q.at(qi))
+                        ++qi;
+                }
+                if (qi < q.size())
+                    continue;
+                score += 100;
+            }
+        }
+        matches.append({e, score, idx});
+    }
+
+    std::stable_sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
+        if (a.score != b.score)
+            return a.score > b.score;
+        const int cmp = QString::compare(a.entry.name, b.entry.name, Qt::CaseInsensitive);
+        return cmp != 0 ? (cmp < 0) : (a.originalIndex < b.originalIndex);
+    });
+
+    QVector<ConnectionSidebarEntry> out;
+    const int take = qMin(cap, matches.size());
+    out.reserve(take);
+    for (int i = 0; i < take; ++i)
+        out.append(matches.at(i).entry);
+    return out;
+}
+
+QStringList filterAndSortTableNames(const QStringList &tables,
+                                    const QString &filterQuery,
+                                    bool ascending) {
+    const QString q = filterQuery.trimmed();
+    QStringList filtered;
+    filtered.reserve(tables.size());
+    for (const QString &t : tables) {
+        if (q.isEmpty() || t.contains(q, Qt::CaseInsensitive))
+            filtered.append(t);
+    }
+
+    std::sort(filtered.begin(), filtered.end(), [ascending](const QString &a, const QString &b) {
+        int cmp = QString::compare(a, b, Qt::CaseInsensitive);
+        if (cmp == 0)
+            cmp = QString::compare(a, b, Qt::CaseSensitive);
+        return ascending ? (cmp < 0) : (cmp > 0);
+    });
+    return filtered;
+}
+
+QStringList populateFilterColumnCandidates(const QStringList &gridColumns,
+                                         const QStringList &schemaMetadataColumns) {
+    const QStringList &source = !gridColumns.isEmpty() ? gridColumns : schemaMetadataColumns;
+    QStringList out;
+    out.reserve(source.size());
+    QSet<QString> seen;
+    for (const QString &raw : source) {
+        const QString col = raw.trimmed();
+        if (!col.isEmpty() && !seen.contains(col)) {
+            seen.insert(col);
+            out.append(col);
+        }
+    }
+    return out;
+}
+
+QString formatNavigatorIdentifierLabel(const QString &identifier,
+                                       DatabaseKind kind,
+                                       bool showQuotesWhenNeeded) {
+    const QString id = identifier.trimmed();
+    if (!showQuotesWhenNeeded || id.isEmpty())
+        return id;
+
+    const bool hasWhitespaceOrSpecial = std::any_of(id.cbegin(), id.cend(), [](QChar ch) {
+        return !ch.isLetterOrNumber() && ch != QLatin1Char('_');
+    });
+    const bool startsWithDigit = id.at(0).isDigit();
+    const bool hasUppercase = std::any_of(id.cbegin(), id.cend(), [](QChar ch) {
+        return ch.isLetter() && ch.isUpper();
+    });
+    const bool foldsLowerByDefault =
+        (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Redshift ||
+         kind == DatabaseKind::CockroachDb || kind == DatabaseKind::YugabyteDb ||
+         kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::Kingbase ||
+         kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+         kind == DatabaseKind::PolarDbPostgres);
+
+    if (!hasWhitespaceOrSpecial && !startsWithDigit && !(foldsLowerByDefault && hasUppercase))
+        return id;
+
+    QString esc = id;
+    if (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX ||
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Hive ||
+        kind == DatabaseKind::SparkSql || kind == DatabaseKind::DatabricksSql ||
+        kind == DatabaseKind::BigQuery) {
+        esc.replace(QLatin1Char('`'), QStringLiteral("``"));
+        return QLatin1Char('`') + esc + QLatin1Char('`');
+    }
+    if (kind == DatabaseKind::SQLServer) {
+        esc.replace(QLatin1Char(']'), QStringLiteral("]]"));
+        return QLatin1Char('[') + esc + QLatin1Char(']');
+    }
+    esc.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + esc + QLatin1Char('"');
+}
+
+QStringList sortSchemasDeterministically(const QStringList &schemas,
+                                         const QString &activeSchema,
+                                         bool pinActiveFirst) {
+    QStringList sorted;
+    sorted.reserve(schemas.size());
+    QSet<QString> seen;
+    for (const QString &s : schemas) {
+        const QString t = s.trimmed();
+        if (!t.isEmpty() && !seen.contains(t)) {
+            seen.insert(t);
+            sorted.append(t);
+        }
+    }
+    const QString active = activeSchema.trimmed();
+    std::stable_sort(sorted.begin(), sorted.end(), [&](const QString &a, const QString &b) {
+        if (pinActiveFirst && !active.isEmpty()) {
+            const bool aActive = (a.compare(active, Qt::CaseInsensitive) == 0);
+            const bool bActive = (b.compare(active, Qt::CaseInsensitive) == 0);
+            if (aActive != bActive)
+                return aActive;
+        }
+        const int ci = QString::compare(a, b, Qt::CaseInsensitive);
+        if (ci != 0)
+            return ci < 0;
+        return a < b;
+    });
+    return sorted;
+}
+
+QVector<VirtualTableGroup> assignTableToVirtualGroup(QVector<VirtualTableGroup> groups,
+                                                     const QString &groupName,
+                                                     const QString &tableName) {
+    const QString grp = groupName.trimmed();
+    const QString tbl = tableName.trimmed();
+    if (grp.isEmpty() || tbl.isEmpty())
+        return groups;
+
+    for (VirtualTableGroup &g : groups) {
+        if (g.groupName.compare(grp, Qt::CaseInsensitive) == 0) {
+            for (const QString &existing : g.tableNames) {
+                if (existing.compare(tbl, Qt::CaseInsensitive) == 0)
+                    return groups;
+            }
+            g.tableNames.append(tbl);
+            return groups;
+        }
+    }
+    VirtualTableGroup created;
+    created.groupName = grp;
+    created.tableNames.append(tbl);
+    groups.append(created);
+    return groups;
+}
+
+DatabaseListWindow sliceNavigatorDatabaseWindow(const QStringList &allDatabases,
+                                                const QString &filterQuery,
+                                                int offset,
+                                                int pageSize) {
+    DatabaseListWindow win;
+    const QString q = filterQuery.trimmed();
+    QStringList filtered;
+    for (const QString &db : allDatabases) {
+        if (q.isEmpty() || db.contains(q, Qt::CaseInsensitive))
+            filtered.append(db);
+    }
+    win.totalCount = filtered.size();
+    const int cappedPage = qBound(1, pageSize, 500);
+    win.offset = qBound(0, offset, win.totalCount);
+    win.visibleItems = filtered.mid(win.offset, cappedPage);
+    win.hasMore = (win.offset + win.visibleItems.size() < win.totalCount);
+    return win;
+}
+
+QStringList insertCatalogNodeIntoSortedList(QStringList existingNames,
+                                            const QString &newlyCreatedName,
+                                            bool ascending) {
+    const QString added = newlyCreatedName.trimmed();
+    if (added.isEmpty())
+        return existingNames;
+    for (const QString &item : existingNames) {
+        if (item.compare(added, Qt::CaseInsensitive) == 0)
+            return existingNames;
+    }
+    existingNames.append(added);
+    std::stable_sort(existingNames.begin(), existingNames.end(), [ascending](const QString &a, const QString &b) {
+        const int ci = QString::compare(a, b, Qt::CaseInsensitive);
+        if (ci != 0)
+            return ascending ? (ci < 0) : (ci > 0);
+        return ascending ? (a < b) : (a > b);
+    });
+    return existingNames;
+}
+
+TableOverviewSortState preserveTableOverviewSortOnRefresh(const TableOverviewSortState &beforeRefresh) {
+    TableOverviewSortState out = beforeRefresh;
+    out.sortColumn = qMax(0, beforeRefresh.sortColumn);
+    return out;
+}
+
+std::optional<int> findNavigatorNodeIndexSafe(const QStringList &nodePaths,
+                                              const QString &targetPath) {
+    const QString target = targetPath.trimmed();
+    if (target.isEmpty())
+        return std::nullopt;
+    for (int i = 0; i < nodePaths.size(); ++i) {
+        if (nodePaths.at(i).compare(target, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return std::nullopt;
+}
+
+QVector<NavigatorBookmark> filterNavigatorBookmarks(const QVector<NavigatorBookmark> &bookmarks,
+                                                    const QString &searchQuery,
+                                                    bool hideStale) {
+    const QString needle = searchQuery.trimmed().toLower();
+    QVector<NavigatorBookmark> out;
+    out.reserve(bookmarks.size());
+    for (const NavigatorBookmark &bm : bookmarks) {
+        if (hideStale && !bm.existsInCatalog)
+            continue;
+        if (!needle.isEmpty()) {
+            const bool matched =
+                bm.label.toLower().contains(needle) ||
+                bm.objectName.toLower().contains(needle) ||
+                bm.schema.toLower().contains(needle) ||
+                bm.database.toLower().contains(needle) ||
+                bm.objectKind.toLower().contains(needle);
+            if (!matched)
+                continue;
+        }
+        out.append(bm);
+    }
+    return out;
+}
+
+QVector<NavigatorBookmark> pruneStaleNavigatorBookmarks(const QVector<NavigatorBookmark> &bookmarks,
+                                                        const QSet<QString> &liveObjectKeys) {
+    QVector<NavigatorBookmark> out;
+    out.reserve(bookmarks.size());
+    for (NavigatorBookmark bm : bookmarks) {
+        const QString key = QStringLiteral("%1/%2/%3/%4")
+            .arg(bm.connectionId, bm.database, bm.schema, bm.objectName)
+            .toLower();
+        bm.existsInCatalog = liveObjectKeys.contains(key);
+        if (bm.existsInCatalog)
+            out.append(bm);
+    }
+    return out;
+}
+
+QVector<VirtualTableFolder> groupTablesIntoVirtualFolders(const QStringList &tableNames,
+                                                          const QHash<QString, QString> &customAssignments,
+                                                          bool autoGroupByPrefix) {
+    QHash<QString, QStringList> buckets;
+    QStringList folderOrder;
+    auto addToBucket = [&](const QString &folder, const QString &table) {
+        if (!buckets.contains(folder))
+            folderOrder << folder;
+        buckets[folder].append(table);
+    };
+    for (const QString &raw : tableNames) {
+        const QString tbl = raw.trimmed();
+        if (tbl.isEmpty())
+            continue;
+        QString folder = customAssignments.value(tbl).trimmed();
+        if (folder.isEmpty() && autoGroupByPrefix) {
+            const int usIdx = tbl.indexOf(QLatin1Char('_'));
+            if (usIdx > 0)
+                folder = tbl.left(usIdx);
+        }
+        if (folder.isEmpty())
+            folder = QStringLiteral("Ungrouped");
+        addToBucket(folder, tbl);
+    }
+    QVector<VirtualTableFolder> out;
+    out.reserve(folderOrder.size());
+    for (const QString &folder : folderOrder) {
+        VirtualTableFolder vtf;
+        vtf.folderName = folder;
+        vtf.tables = buckets.value(folder);
+        out.append(vtf);
+    }
+    return out;
+}
+
+QVector<ObjectOverviewRow> filterObjectOverviewRows(const QVector<ObjectOverviewRow> &rows,
+                                                    const QString &query,
+                                                    const QString &kindFilter) {
+    const QString needle = query.trimmed().toLower();
+    const QString kFilter = kindFilter.trimmed().toLower();
+    QVector<ObjectOverviewRow> out;
+    out.reserve(rows.size());
+    for (const ObjectOverviewRow &row : rows) {
+        if (!kFilter.isEmpty() && row.kind.trimmed().toLower() != kFilter)
+            continue;
+        if (!needle.isEmpty()) {
+            const bool matched =
+                row.name.toLower().contains(needle) ||
+                row.engineOrType.toLower().contains(needle) ||
+                row.comment.toLower().contains(needle);
+            if (!matched)
+                continue;
+        }
+        out.append(row);
+    }
+    return out;
+}
+
+QVector<CrossSchemaSearchEntry> searchObjectsAcrossSchemasFuzzy(
+    const QVector<CrossSchemaSearchEntry> &entries,
+    const QString &query,
+    bool includeProcedures,
+    int maxResults) {
+    const QString needle = query.trimmed().toLower();
+    const int cap = qBound(1, maxResults, 500);
+    QVector<CrossSchemaSearchEntry> out;
+    out.reserve(qMin(cap, entries.size()));
+    for (const CrossSchemaSearchEntry &entry : entries) {
+        if (!includeProcedures &&
+            (entry.kind.compare(QLatin1String("PROCEDURE"), Qt::CaseInsensitive) == 0 ||
+             entry.kind.compare(QLatin1String("FUNCTION"), Qt::CaseInsensitive) == 0)) {
+            continue;
+        }
+        if (!needle.isEmpty()) {
+            const QString qualified = (entry.schema.trimmed().isEmpty()
+                ? entry.name
+                : (entry.schema + QLatin1Char('.') + entry.name)).toLower();
+            if (!qualified.contains(needle) && !entry.name.toLower().contains(needle))
+                continue;
+        }
+        out.append(entry);
+        if (out.size() >= cap)
+            break;
+    }
+    return out;
+}
+
+bool toggleNavigatorBranchExpanded(QSet<QString> &expandedPaths, const QString &nodePath) {
+    const QString path = nodePath.trimmed();
+    if (path.isEmpty())
+        return false;
+    if (expandedPaths.contains(path)) {
+        expandedPaths.remove(path);
+        return false;
+    }
+    expandedPaths.insert(path);
+    return true;
+}
+
+QVector<QStringList> sortMetadataPanelRows(QVector<QStringList> rows,
+                                           int sortColumn,
+                                           bool ascending) {
+    if (sortColumn < 0 || rows.size() < 2)
+        return rows;
+    std::stable_sort(rows.begin(), rows.end(), [sortColumn, ascending](const QStringList &a, const QStringList &b) {
+        const QString left = (sortColumn < a.size()) ? a.at(sortColumn) : QString();
+        const QString right = (sortColumn < b.size()) ? b.at(sortColumn) : QString();
+        const int cmp = left.compare(right, Qt::CaseInsensitive);
+        return ascending ? (cmp < 0) : (cmp > 0);
+    });
+    return rows;
+}
+
+int computeDragAutoscrollDeltaPx(int pointerY, int viewportHeight, int edgeMarginPx) {
+    if (viewportHeight <= 0 || edgeMarginPx <= 0)
+        return 0;
+    const int margin = qMin(edgeMarginPx, viewportHeight / 3);
+    if (pointerY < margin)
+        return -qBound(4, (margin - pointerY) / 2 + 4, 24);
+    if (pointerY > viewportHeight - margin)
+        return qBound(4, (pointerY - (viewportHeight - margin)) / 2 + 4, 24);
+    return 0;
+}
+
+QStringList filterDatabaseSwitcherItems(const QStringList &databases,
+                                        const QString &query,
+                                        const QString &activeDatabase) {
+    const QString needle = query.trimmed().toLower();
+    const QString active = activeDatabase.trimmed();
+    QStringList prioritized;
+    QStringList others;
+    for (const QString &raw : databases) {
+        const QString db = raw.trimmed();
+        if (db.isEmpty())
+            continue;
+        if (!needle.isEmpty() && !db.toLower().contains(needle))
+            continue;
+        if (!active.isEmpty() && db.compare(active, Qt::CaseInsensitive) == 0)
+            prioritized << db;
+        else
+            others << db;
+    }
+    return prioritized + others;
+}
+
 } // namespace quesail

@@ -2020,4 +2020,158 @@ bool agentToolRequiresUserApproval(const QJsonObject &policy,
         return assessAgentSqlWriteRisk(driver, trimmedSql).requiresConfirmation;
     return false;
 }
+
+McpConnectionPermissionLevel resolveMcpPermissionForConnection(
+    const QHash<QString, McpConnectionPermissionLevel> &perConnectionPolicy,
+    const QString &profileId,
+    McpConnectionPermissionLevel defaultLevel) {
+    const QString id = profileId.trimmed();
+    if (id.isEmpty())
+        return McpConnectionPermissionLevel::Deny;
+    if (perConnectionPolicy.contains(id))
+        return perConnectionPolicy.value(id);
+    return defaultLevel;
+}
+
+QJsonObject ensureMcpToolDefinitionCompatibility(QJsonObject toolSchema,
+                                                 bool readOnlyHint) {
+    if (!toolSchema.contains(QStringLiteral("inputSchema"))) {
+        QJsonObject emptySchema;
+        emptySchema.insert(QStringLiteral("type"), QStringLiteral("object"));
+        emptySchema.insert(QStringLiteral("properties"), QJsonObject{});
+        toolSchema.insert(QStringLiteral("inputSchema"), emptySchema);
+    }
+    if (!toolSchema.contains(QStringLiteral("resultType"))) {
+        toolSchema.insert(QStringLiteral("resultType"), QStringLiteral("json"));
+    }
+    QJsonObject annotations = toolSchema.value(QStringLiteral("annotations")).toObject();
+    if (!annotations.contains(QStringLiteral("readOnlyHint")))
+        annotations.insert(QStringLiteral("readOnlyHint"), readOnlyHint);
+    toolSchema.insert(QStringLiteral("annotations"), annotations);
+    return toolSchema;
+}
+
+QJsonObject buildMcpToolStructuredEnvelope(const QString &toolName,
+                                           const QJsonValue &payload,
+                                           bool truncated) {
+    QJsonObject structured;
+    structured.insert(QStringLiteral("tool"), toolName.trimmed());
+    structured.insert(QStringLiteral("truncated"), truncated);
+    structured.insert(QStringLiteral("data"), payload);
+    QJsonObject envelope;
+    envelope.insert(QStringLiteral("structuredContent"), structured);
+    return envelope;
+}
+
+bool isStrictlyReadOnlyMcpQueryToolCall(const QString &sql) {
+    QString s = sql.trimmed();
+    while (s.endsWith(QLatin1Char(';')))
+        s.chop(1);
+    s = s.trimmed();
+    if (s.isEmpty())
+        return false;
+    bool inSingle = false;
+    bool inDouble = false;
+    for (int i = 0; i < s.size(); ++i) {
+        const QChar c = s.at(i);
+        if (c == QLatin1Char('\'') && !inDouble) inSingle = !inSingle;
+        else if (c == QLatin1Char('"') && !inSingle) inDouble = !inDouble;
+        else if (c == QLatin1Char(';') && !inSingle && !inDouble)
+            return false; // reject multi-statement
+    }
+    static const QRegularExpression headRe(
+        QStringLiteral("^\\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (!headRe.match(s).hasMatch())
+        return false;
+    static const QRegularExpression writeRe(
+        QStringLiteral("\\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|MERGE|INTO\\s+OUTFILE|COPY\\b.*\\bTO)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return !writeRe.match(s).hasMatch();
+}
+
+bool validateMcpQueryDatabaseScope(const QString &sql,
+                                   const QString &allowedDatabase,
+                                   QString *offendingDatabase) {
+    const QString allowed = allowedDatabase.trimmed();
+    if (allowed.isEmpty())
+        return true;
+
+    // Collect CTE names and alias names so cte_name.col / alias.col never triggers DATABASE_OUT_OF_SCOPE
+    QSet<QString> localNames;
+    static const QRegularExpression cteRe(
+        QStringLiteral("(?:\\bWITH\\s+|,)\\s*(?:RECURSIVE\\s+)?\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\s+AS\\s*\\("),
+        QRegularExpression::CaseInsensitiveOption);
+    auto cteIt = cteRe.globalMatch(sql);
+    while (cteIt.hasNext())
+        localNames.insert(cteIt.next().captured(1).toLower());
+
+    // Only check three-part db.schema.table or two-part FROM/JOIN db.table when not matching local alias/CTE or allowed DB
+    static const QRegularExpression threePartRe(
+        QStringLiteral("\\bFROM\\s+\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\.\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\.\"?([A-Za-z_][A-Za-z0-9_$]*)\"?|\\bJOIN\\s+\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\.\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\.\"?([A-Za-z_][A-Za-z0-9_$]*)\"?"),
+        QRegularExpression::CaseInsensitiveOption);
+    auto tpIt = threePartRe.globalMatch(sql);
+    while (tpIt.hasNext()) {
+        const auto m = tpIt.next();
+        const QString dbRef = !m.captured(1).isEmpty() ? m.captured(1) : m.captured(4);
+        if (!dbRef.isEmpty() && dbRef.compare(allowed, Qt::CaseInsensitive) != 0 &&
+            !localNames.contains(dbRef.toLower())) {
+            if (offendingDatabase)
+                *offendingDatabase = dbRef;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool mcpSilentModeMustStillRequireApproval(bool silentModeEnabled,
+                                           bool approvalRequiredForUnsafe,
+                                           const QString &sql) {
+    Q_UNUSED(silentModeEnabled);
+    if (!approvalRequiredForUnsafe)
+        return false;
+    return !isStrictlyReadOnlyMcpQueryToolCall(sql);
+}
+
+int clampMcpQueryMaxRows(int requestedRows, int defaultRows, int hardMaxRows) {
+    const int hardMax = qBound(10, hardMaxRows, 10000);
+    const int def = qBound(1, defaultRows, hardMax);
+    if (requestedRows <= 0)
+        return def;
+    return qBound(1, requestedRows, hardMax);
+}
+
+QString resolveMcpTargetConnectionId(const QString &requestedConnectionRef,
+                                     const QVector<QPair<QString, QString>> &idAndNamePairs) {
+    const QString ref = requestedConnectionRef.trimmed();
+    if (ref.isEmpty())
+        return {};
+    for (const auto &pair : idAndNamePairs) {
+        if (pair.first.trimmed() == ref)
+            return pair.first.trimmed();
+    }
+    for (const auto &pair : idAndNamePairs) {
+        if (pair.second.trimmed().compare(ref, Qt::CaseInsensitive) == 0)
+            return pair.first.trimmed();
+    }
+    return {};
+}
+
+McpAuthReadiness evaluateMcpConnectionAuthReadiness(DatabaseKind kind,
+                                                    CredentialSource credSource,
+                                                    bool hasResolvedPassword) {
+    McpAuthReadiness res;
+    if (kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb ||
+        credSource == CredentialSource::Passwordless) {
+        res.ready = true;
+        return res;
+    }
+    if (!hasResolvedPassword) {
+        res.ready = false;
+        res.reason = QStringLiteral("连接未解锁或缺少已保存密码；若服务端允许免密登录，请在连接配置中显式开启无密码模式。");
+        return res;
+    }
+    res.ready = true;
+    return res;
+}
 }

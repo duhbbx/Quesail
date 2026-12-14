@@ -1381,4 +1381,74 @@ QString formatOpenOfficeCompatibleXlsxCellRef(int rowZeroBased, int colZeroBased
     return colLetters + QString::number(rowZeroBased + 1);
 }
 
+QString formatBinaryCellForXlsxExport(const QByteArray &bytes, int maxBytes) {
+    if (bytes.isEmpty())
+        return QStringLiteral("0x");
+    const int cap = qBound(16, maxBytes, 65536);
+    if (bytes.size() <= cap)
+        return QStringLiteral("0x") + QString::fromLatin1(bytes.toHex().toUpper());
+    return QStringLiteral("0x") + QString::fromLatin1(bytes.left(cap).toHex().toUpper()) + QStringLiteral("...");
+}
+
+namespace {
+bool isValidStrictUtf8Bytes(const QByteArray &bytes) {
+    const auto *data = reinterpret_cast<const unsigned char *>(bytes.constData());
+    const int n = bytes.size();
+    int i = 0;
+    while (i < n) {
+        const unsigned char b = data[i];
+        if (b <= 0x7F) {
+            ++i;
+            continue;
+        }
+        int expectedLen = 0;
+        quint32 cp = 0;
+        if ((b & 0xE0) == 0xC0) {
+            expectedLen = 2;
+            cp = b & 0x1F;
+            if (cp < 2) return false; // overlong
+        } else if ((b & 0xF0) == 0xE0) {
+            expectedLen = 3;
+            cp = b & 0x0F;
+        } else if ((b & 0xF8) == 0xF0) {
+            expectedLen = 4;
+            cp = b & 0x07;
+        } else {
+            return false;
+        }
+        if (i + expectedLen > n)
+            return false;
+        for (int k = 1; k < expectedLen; ++k) {
+            const unsigned char cont = data[i + k];
+            if ((cont & 0xC0) != 0x80)
+                return false;
+            cp = (cp << 6) | (cont & 0x3F);
+        }
+        if ((expectedLen == 3 && cp < 0x800) ||
+            (expectedLen == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return false;
+        }
+        i += expectedLen;
+    }
+    return true;
+}
+} // namespace
+
+QString decodeSpreadsheetImportTextSafely(const QByteArray &rawBytes,
+                                          bool *usedFallbackEncoding) {
+    if (usedFallbackEncoding)
+        *usedFallbackEncoding = false;
+    QByteArray payload = rawBytes;
+    if (payload.startsWith("\xEF\xBB\xBF")) {
+        payload.remove(0, 3);
+        return QString::fromUtf8(payload);
+    }
+    if (isValidStrictUtf8Bytes(payload))
+        return QString::fromUtf8(payload);
+    if (usedFallbackEncoding)
+        *usedFallbackEncoding = true;
+    return QString::fromLatin1(payload);
+}
+
 } // namespace quesail

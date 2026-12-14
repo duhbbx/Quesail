@@ -2168,4 +2168,62 @@ QVector<QStringList> projectImportRowsWithDefaults(const QVector<QStringList> &s
     return projected;
 }
 
+CsvImportRowIntegrityReport auditCsvRecordStreamIntegrity(const QString &csvContent,
+                                                          QChar delimiter) {
+    Q_UNUSED(delimiter);
+    CsvImportRowIntegrityReport report;
+    if (csvContent.isEmpty())
+        return report;
+
+    bool inQuotes = false;
+    bool currentRecordHasContent = false;
+    const int n = csvContent.size();
+
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = csvContent.at(i);
+        const QChar next = (i + 1 < n) ? csvContent.at(i + 1) : QChar();
+
+        if (inQuotes) {
+            currentRecordHasContent = true;
+            if (ch == QLatin1Char('"')) {
+                if (next == QLatin1Char('"')) {
+                    ++i; // Escaped quote inside quoted field
+                } else {
+                    inQuotes = false;
+                }
+            }
+            continue;
+        }
+
+        if (ch == QLatin1Char('"')) {
+            inQuotes = true;
+            currentRecordHasContent = true;
+            continue;
+        }
+
+        if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
+            if (ch == QLatin1Char('\r') && next == QLatin1Char('\n'))
+                ++i;
+            if (currentRecordHasContent)
+                ++report.parsedRows;
+            else
+                ++report.skippedBlankRows;
+            currentRecordHasContent = false;
+            continue;
+        }
+
+        if (!ch.isSpace())
+            currentRecordHasContent = true;
+    }
+
+    if (inQuotes) {
+        report.malformedQuoteRows += 1;
+        report.consistent = false;
+    }
+    if (currentRecordHasContent)
+        ++report.parsedRows;
+
+    return report;
+}
+
 } // namespace quesail

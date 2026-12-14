@@ -1,5 +1,9 @@
 #pragma once
 #include "quesail/database.hpp"
+#include <QPair>
+#include <QStringList>
+#include <QVariantList>
+#include <QVector>
 
 namespace quesail {
 enum class HttpServiceAuth { Basic, BasicOrApiKey, ApiKey, Bearer, ChromaToken, ConsulToken, Influx, Nacos, Dynamo };
@@ -18,4 +22,7 @@ bool usesTimeSeriesHttpQuery(DatabaseKind kind);
 void validateHttpService(const ConnectionProfile &profile);
 std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile);
 std::unique_ptr<Database> connectMqtt(const ConnectionProfile &profile);
+int detectInfluxDbMajorVersion(const QString &versionHeaderOrBanner);
+QVector<QVariantList> parseInfluxDb2FluxCsvTable(const QByteArray &csvPayload,
+                                                 QStringList *outColumns = nullptr);
 }

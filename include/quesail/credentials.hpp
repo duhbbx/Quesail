@@ -6,4 +6,12 @@ namespace quesail {
 bool useSessionCredentialsOnly(ConnectionProfile&);
 ConnectionProfile resolveCredentials(const ConnectionProfile&);
 QJsonArray localDockerContainers();
+bool verifyMasterPasswordRotation(bool oldPasswordVerified,
+                                  const QString& newPassword,
+                                  const QString& confirmPassword,
+                                  QString* errorOut = nullptr);
+QString selectPlatformSecretBackend(const QString& platformName, bool hasLibSecretDbus);
+bool resolveSharedServerPassfilePolicy(bool isSharedServer,
+                                      bool isServerOwner,
+                                      bool allowOwnerPassfile);
 }

@@ -34,4 +34,7 @@ struct ConnectionAccountPreset {
 QJsonArray serializeConnectionAccountPresets(const QVector<ConnectionAccountPreset> &presets);
 QVector<ConnectionAccountPreset> parseConnectionAccountPresets(const QJsonArray &array,
                                                                QString *warning = nullptr);
+QVector<ConnectionProfile> sortSavedConnectionsByName(QVector<ConnectionProfile> profiles,
+                                                      bool ascending = true,
+                                                      bool groupByFolder = true);
 }
