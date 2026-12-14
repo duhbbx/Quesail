@@ -165,6 +165,41 @@ protected:
     }
 };
 
+std::optional<ResultModel::FilterOperator> toResultFilterOp(quesail::DataFilter df) {
+    using Op = ResultModel::FilterOperator;
+    switch (df) {
+    case quesail::DataFilter::Equal: return Op::Equals;
+    case quesail::DataFilter::NotEqual: return Op::NotEquals;
+    case quesail::DataFilter::Contains: return Op::Contains;
+    case quesail::DataFilter::StartsWith: return Op::StartsWith;
+    case quesail::DataFilter::Less: return Op::Less;
+    case quesail::DataFilter::AtMost: return Op::AtMost;
+    case quesail::DataFilter::Greater: return Op::Greater;
+    case quesail::DataFilter::AtLeast: return Op::AtLeast;
+    case quesail::DataFilter::IsNull: return Op::IsNull;
+    case quesail::DataFilter::IsNotNull: return Op::IsNotNull;
+    case quesail::DataFilter::None: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+quesail::DataFilter toDataFilterOp(ResultModel::FilterOperator op) {
+    using Op = ResultModel::FilterOperator;
+    switch (op) {
+    case Op::Equals: return quesail::DataFilter::Equal;
+    case Op::NotEquals: return quesail::DataFilter::NotEqual;
+    case Op::Contains: return quesail::DataFilter::Contains;
+    case Op::StartsWith: return quesail::DataFilter::StartsWith;
+    case Op::Less: return quesail::DataFilter::Less;
+    case Op::AtMost: return quesail::DataFilter::AtMost;
+    case Op::Greater: return quesail::DataFilter::Greater;
+    case Op::AtLeast: return quesail::DataFilter::AtLeast;
+    case Op::IsNull: return quesail::DataFilter::IsNull;
+    case Op::IsNotNull: return quesail::DataFilter::IsNotNull;
+    }
+    return quesail::DataFilter::None;
+}
+
 } // namespace
 
 void QueryPane::connectControls() {
@@ -217,6 +252,85 @@ void QueryPane::connectControls() {
     };
     connect(model, &QAbstractItemModel::layoutChanged, this, refreshResultModelView);
     connect(model, &QAbstractItemModel::modelReset, this, refreshResultModelView);
+    if (resultFilterColumn_ && resultFilterOp_ && resultFilterValue_) {
+        rebuildResultFilterOperatorItems();
+        connect(resultFilterColumn_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+            const int col = resultFilterColumn_->currentData().toInt();
+            if (col >= 0 && static_cast<quesail::DataFilter>(resultFilterOp_->currentData().toInt()) == quesail::DataFilter::None) {
+                if (const int idx = resultFilterOp_->findData(int(DataPane::defaultFilterOperator())); idx >= 0)
+                    resultFilterOp_->setCurrentIndex(idx);
+                if (resultFilterValue_->isEnabled())
+                    resultFilterValue_->setFocus();
+            }
+            updateResultColumnActions();
+        });
+        connect(resultFilterOp_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            updateResultColumnActions();
+        });
+        connect(resultFilterOp_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+            quesail::ui::ContextMenu menu(resultFilterOp_);
+            auto* defaultMenu = menu.addMenu(QStringLiteral("设为默认筛选条件"));
+            const auto currentDefault = DataPane::defaultFilterOperator();
+            for (const auto& [label, op] : DataPane::orderedFilterOperations()) {
+                auto* act = defaultMenu->addAction(label, this, [this, op] {
+                    DataPane::setDefaultFilterOperator(op);
+                    rebuildResultFilterOperatorItems();
+                });
+                act->setCheckable(true);
+                act->setChecked(op == currentDefault);
+            }
+            menu.execAt(resultFilterOp_->mapToGlobal(pos), resultFilterOp_);
+        });
+        connect(resultFilterValue_, &QLineEdit::returnPressed, this, &QueryPane::applyInlineResultFilter);
+        connect(resultFilterApply_, &QToolButton::clicked, this, &QueryPane::applyInlineResultFilter);
+        connect(resultFilterClear_, &QToolButton::clicked, this, &QueryPane::clearInlineResultFilter);
+        connect(resultSortColumn_, QOverload<int>::of(&QComboBox::activated), this, &QueryPane::applyInlineResultSort);
+        connect(resultSortDirection_, QOverload<int>::of(&QComboBox::activated), this, &QueryPane::applyInlineResultSort);
+        connect(resultAdvancedCriteria_, &QToolButton::clicked, this, [this] {
+            if (resultFilter_)
+                resultFilter_->click();
+        });
+        connect(resultFilterHistory_, &QToolButton::clicked, this, [this] {
+            using Icon = quesail::ui::QuickActionIcon;
+            auto* grid = activeResultGrid();
+            const QString key = resultFilterHistoryKey(grid);
+            const auto history = DataPane::loadFilterHistory(key);
+            quesail::ui::ContextMenu menu(this);
+            if (history.isEmpty()) {
+                auto* emptyAct = menu.addAction(QStringLiteral("暂无筛选历史"));
+                emptyAct->setEnabled(false);
+            } else {
+                for (const auto& entry : history) {
+                    const QString opText = DataPane::filterOperatorLabel(entry.op);
+                    const QString caption = entry.value.isEmpty()
+                        ? QStringLiteral("%1 · %2").arg(entry.column, opText)
+                        : QStringLiteral("%1 · %2 · %3").arg(entry.column, opText, entry.value.left(48));
+                    quesail::ui::addIconAction(menu, Icon::Filter, caption, this, [this, entry] {
+                        auto* g = activeResultGrid();
+                        auto* src = editableSourceModel(g);
+                        if (!g || !src)
+                            return;
+                        int matchedCol = -1;
+                        for (int c = 0; c < src->columnCount(); ++c) {
+                            if (src->headerData(c, Qt::Horizontal, Qt::UserRole).toString() == entry.column) {
+                                matchedCol = c;
+                                break;
+                            }
+                        }
+                        if (matchedCol < 0)
+                            return;
+                        if (const auto mapped = toResultFilterOp(entry.op))
+                            applyResultQuickFilter(g, ResultModel::Filter{matchedCol, *mapped, entry.value});
+                    });
+                }
+                menu.addSeparator();
+                quesail::ui::addIconAction(menu, Icon::Erase, QStringLiteral("清空筛选历史"), this, [key] {
+                    DataPane::clearFilterHistory(key);
+                });
+            }
+            menu.execAt(resultFilterHistory_->mapToGlobal(QPoint(0, resultFilterHistory_->height())), resultFilterHistory_);
+        });
+    }
     connect(resultFilter_, &QToolButton::clicked, this, [this] {
         if (resultEditor_ && !hasResultEdits() && !committingResultEdits()) {
             closeCleanResultEditor();
@@ -752,6 +866,12 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
             colComments = rm->columnComments();
+        } else if (auto *dm = dynamic_cast<DataGridModel *>(grid->model())) {
+            if (cur.column() >= 0 && cur.column() < dm->schema.columns.size())
+                colTypeHint = dm->schema.columns.at(cur.column()).type;
+            colComments.reserve(dm->schema.columns.size());
+            for (const auto &col : dm->schema.columns)
+                colComments.append(col.comment);
         }
         inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
     }
@@ -990,6 +1110,15 @@ void QueryPane::resetResultDetails() {
     }
     if (inspectorDrawer_)
         inspectorDrawer_->clear();
+    if (resultFilterColumn_ && resultFilterOp_ && resultFilterValue_ && resultSortColumn_ && resultSortDirection_) {
+        const QSignalBlocker b1(resultFilterColumn_), b2(resultFilterOp_), b3(resultFilterValue_),
+            b4(resultSortColumn_), b5(resultSortDirection_);
+        resultFilterColumn_->setCurrentIndex(0);
+        resultFilterOp_->setCurrentIndex(0);
+        resultFilterValue_->clear();
+        resultSortColumn_->setCurrentIndex(0);
+        resultSortDirection_->setCurrentIndex(0);
+    }
     closeCleanResultEditor();
     updateResultColumnActions();
     analysisOutcome_ = {};
@@ -1027,8 +1156,8 @@ void QueryPane::updateResultColumnActions() {
     }
     resultFilter_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
     if (resultLocateSearch_) {
-        resultLocateSearch_->setEnabled(available && !executing && !previewing_);
-        if (resultSearchBar_ && !available)
+        resultLocateSearch_->setEnabled((available || (resultEditor_ && grid == table)) && !executing && !previewing_);
+        if (resultSearchBar_ && !grid)
             resultSearchBar_->hide();
     }
     resultSort_->setEnabled((available || cleanInlineEditor) && !executing && !previewing_);
@@ -1054,6 +1183,293 @@ void QueryPane::updateResultColumnActions() {
         resultSource_->setText(dataSource_->editableSnapshot ? QString("编辑结果") : QString("编辑源表"));
         resultSource_->setToolTip((dataSource_->editableSnapshot ? QString("编辑本次结果中的 %1 记录")
             : QString("在新标签页重新读取并编辑 %1")).arg(location.join(" / ")));
+    }
+    syncResultFilterBar();
+}
+
+ResultModel* QueryPane::editableSourceModel(QTableView* grid) const {
+    if (!grid)
+        return nullptr;
+    if (resultEditor_ && grid == table)
+        return model;
+    return dynamic_cast<ResultModel*>(grid->model());
+}
+
+void QueryPane::rebuildResultFilterOperatorItems() {
+    if (!resultFilterOp_)
+        return;
+    const auto previous = resultFilterOp_->count() > 0
+        ? resultFilterOp_->currentData()
+        : QVariant(int(quesail::DataFilter::None));
+    const QSignalBlocker block(resultFilterOp_);
+    resultFilterOp_->clear();
+    resultFilterOp_->addItem(quesail::trText(QStringLiteral("不筛选")), int(quesail::DataFilter::None));
+    QString defaultLabel;
+    const auto preferred = DataPane::defaultFilterOperator();
+    for (const auto& [label, op] : DataPane::orderedFilterOperations()) {
+        const QString trLabel = quesail::trText(label);
+        resultFilterOp_->addItem(trLabel, int(op));
+        if (op == preferred)
+            defaultLabel = trLabel;
+    }
+    const int idx = resultFilterOp_->findData(previous);
+    resultFilterOp_->setCurrentIndex(idx >= 0 ? idx : 0);
+    resultFilterOp_->setToolTip(defaultLabel.isEmpty()
+        ? quesail::trText(QStringLiteral("右键可设置默认筛选条件"))
+        : quesail::trText(QStringLiteral("当前默认筛选条件：%1（右键可修改）")).arg(defaultLabel));
+}
+
+QString QueryPane::resultFilterHistoryKey(const QTableView* grid) const {
+    if (grid == table && dataSource_ && !dataSource_->object.isEmpty()) {
+        return QStringLiteral("queryResult/%1/%2/%3/%4")
+            .arg(profileId, dataSource_->database, dataSource_->schema, dataSource_->object);
+    }
+    const auto* src = editableSourceModel(const_cast<QTableView*>(grid));
+    QByteArray sig;
+    if (src)
+        sig = src->result().columns.join(QLatin1Char('\0')).toUtf8();
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(sig, QCryptographicHash::Sha256).toHex().left(16));
+    return QStringLiteral("queryResult/%1/%2").arg(profileId, digest);
+}
+
+void QueryPane::syncResultFilterBar() {
+    if (!resultFilterBar_)
+        return;
+    auto* grid = activeResultGrid();
+    const auto* src = editableSourceModel(grid);
+    if (!grid || !src || src->columnCount() == 0) {
+        resultFilterBar_->hide();
+        return;
+    }
+    resultFilterBar_->show();
+    const bool blockedByEdits = (resultEditor_ && grid == table && (hasResultEdits() || committingResultEdits()));
+    const bool interactive = !executing && !previewing_ && !blockedByEdits;
+    const bool multiOrWhere = !src->whereFilter().isEmpty() || src->filters().size() > 1;
+    const bool multiSort = src->sortColumns().size() > 1;
+    const QSignalBlocker bCol(resultFilterColumn_), bOp(resultFilterOp_), bVal(resultFilterValue_),
+        bSortCol(resultSortColumn_), bSortDir(resultSortDirection_);
+
+    QHash<QString, int> nameCounts;
+    for (int i = 0; i < src->columnCount(); ++i)
+        nameCounts[src->headerData(i, Qt::Horizontal, Qt::UserRole).toString()]++;
+
+    const int prevFilterCol = resultFilterColumn_->currentData().toInt();
+    const int prevSortCol = resultSortColumn_->currentData().toInt();
+
+    QStringList desiredLabels;
+    desiredLabels.reserve(src->columnCount());
+    for (int i = 0; i < src->columnCount(); ++i) {
+        const QString colName = src->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
+        desiredLabels << (nameCounts.value(colName) > 1
+            ? quesail::trText(QStringLiteral("%1 · 第 %2 列")).arg(colName).arg(i + 1)
+            : colName);
+    }
+
+    const QString filterColDefault = quesail::trText(QStringLiteral("筛选字段"));
+    const QString sortColDefault = quesail::trText(QStringLiteral("默认顺序"));
+    bool needRebuildCols = (resultFilterColumn_->count() != src->columnCount() + 1) ||
+                           (resultSortColumn_->count() != src->columnCount() + 1) ||
+                           (resultFilterColumn_->count() > 0 && resultFilterColumn_->itemText(0) != filterColDefault) ||
+                           (resultSortColumn_->count() > 0 && resultSortColumn_->itemText(0) != sortColDefault);
+    if (!needRebuildCols) {
+        for (int i = 0; i < desiredLabels.size(); ++i) {
+            if (resultFilterColumn_->itemText(i + 1) != desiredLabels.at(i)) {
+                needRebuildCols = true;
+                break;
+            }
+        }
+    }
+    if (needRebuildCols) {
+        resultFilterColumn_->clear();
+        resultFilterColumn_->addItem(filterColDefault, -1);
+        resultSortColumn_->clear();
+        resultSortColumn_->addItem(sortColDefault, -1);
+        for (int i = 0; i < desiredLabels.size(); ++i) {
+            resultFilterColumn_->addItem(desiredLabels.at(i), i);
+            resultSortColumn_->addItem(desiredLabels.at(i), i);
+        }
+    }
+
+    if (const auto single = src->filter()) {
+        resultFilterColumn_->setCurrentIndex(qMax(0, resultFilterColumn_->findData(single->column)));
+        resultFilterOp_->setCurrentIndex(qMax(0, resultFilterOp_->findData(int(toDataFilterOp(single->op)))));
+        resultFilterValue_->setText(single->text);
+    } else if (!multiOrWhere && src->filters().isEmpty()) {
+        if (prevFilterCol >= 0 && prevFilterCol < src->columnCount())
+            resultFilterColumn_->setCurrentIndex(qMax(0, resultFilterColumn_->findData(prevFilterCol)));
+        else
+            resultFilterColumn_->setCurrentIndex(0);
+    }
+
+    if (src->sortColumns().size() == 1) {
+        resultSortColumn_->setCurrentIndex(qMax(0, resultSortColumn_->findData(src->sortColumns().first().column)));
+        resultSortDirection_->setCurrentIndex(src->sortColumns().first().order == Qt::DescendingOrder ? 1 : 0);
+    } else if (src->sortColumns().isEmpty()) {
+        if (prevSortCol >= 0 && prevSortCol < src->columnCount())
+            resultSortColumn_->setCurrentIndex(qMax(0, resultSortColumn_->findData(prevSortCol)));
+        else {
+            resultSortColumn_->setCurrentIndex(0);
+            resultSortDirection_->setCurrentIndex(0);
+        }
+    }
+
+    const auto selectedOp = static_cast<quesail::DataFilter>(resultFilterOp_->currentData().toInt());
+    const bool needsValue = selectedOp != quesail::DataFilter::IsNull &&
+                            selectedOp != quesail::DataFilter::IsNotNull;
+    resultFilterColumn_->setEnabled(interactive && !multiOrWhere);
+    resultFilterOp_->setEnabled(interactive && !multiOrWhere);
+    resultFilterValue_->setEnabled(interactive && !multiOrWhere && needsValue);
+    resultFilterHistory_->setEnabled(interactive);
+    resultFilterApply_->setEnabled(interactive && (!multiOrWhere || !multiSort));
+    resultFilterClear_->setEnabled(interactive && src->hasFilter());
+    resultSortColumn_->setEnabled(interactive && !multiSort);
+    resultSortDirection_->setEnabled(interactive && !multiSort && resultSortColumn_->currentData().toInt() >= 0);
+    resultAdvancedCriteria_->setEnabled(interactive);
+    if (blockedByEdits) {
+        resultFilterBar_->setToolTip(quesail::trText(QStringLiteral("有未提交修改，请先提交或放弃修改后再筛选或排序")));
+    } else {
+        resultFilterBar_->setToolTip(QString{});
+    }
+    resultAdvancedCriteria_->setToolTip((multiOrWhere || multiSort)
+        ? quesail::trText(QStringLiteral("已应用多条件筛选或排序，点击查看或修改"))
+        : quesail::trText(QStringLiteral("设置多条件筛选（AND / OR）、自定义 WHERE 或多列排序")));
+}
+
+void QueryPane::applyInlineResultFilter() {
+    auto* grid = activeResultGrid();
+    auto* src = editableSourceModel(grid);
+    if (!grid || !src || executing || previewing_ || hasResultEdits() || committingResultEdits())
+        return;
+
+    const int filterCol = resultFilterColumn_->currentData().toInt();
+    const auto dfOp = static_cast<quesail::DataFilter>(resultFilterOp_->currentData().toInt());
+    const QString filterText = resultFilterValue_->text();
+    const int sortCol = resultSortColumn_->currentData().toInt();
+    const Qt::SortOrder sortOrder = resultSortDirection_->currentIndex() == 1
+        ? Qt::DescendingOrder : Qt::AscendingOrder;
+
+    std::optional<ResultModel::Filter> nextFilter;
+    if (filterCol >= 0 && filterCol < src->columnCount()) {
+        if (const auto mapped = toResultFilterOp(dfOp)) {
+            const bool needsText = *mapped != ResultModel::FilterOperator::IsNull &&
+                                   *mapped != ResultModel::FilterOperator::IsNotNull;
+            nextFilter = ResultModel::Filter{filterCol, *mapped, needsText ? filterText : QString{}};
+            const QString colName = src->headerData(filterCol, Qt::Horizontal, Qt::UserRole).toString();
+            if (!colName.isEmpty()) {
+                DataPane::recordFilterHistory(resultFilterHistoryKey(grid),
+                                              {colName, dfOp, needsText ? filterText : QString{}});
+            }
+        }
+    }
+
+    const bool canReopen = resultEditor_ && grid == table && dataSource_ && dataSource_->editableSnapshot;
+    const auto target = canReopen ? dataSource_ : std::nullopt;
+    if (resultEditor_ && grid == table)
+        closeCleanResultEditor();
+
+    if (src->whereFilter().isEmpty() && src->filters().size() <= 1)
+        src->setFilter(nextFilter);
+    if (src->sortColumns().size() <= 1)
+        src->setSortColumn(sortCol, sortOrder, false);
+
+    if (target && !resultEditor_)
+        emit autoEditResultRequested(*target);
+    updateResultColumnActions();
+}
+
+void QueryPane::applyInlineResultSort() {
+    auto* grid = activeResultGrid();
+    auto* src = editableSourceModel(grid);
+    if (!grid || !src || executing || previewing_ || hasResultEdits() || committingResultEdits())
+        return;
+    const int sortCol = resultSortColumn_->currentData().toInt();
+    const Qt::SortOrder sortOrder = resultSortDirection_->currentIndex() == 1
+        ? Qt::DescendingOrder : Qt::AscendingOrder;
+
+    const bool canReopen = resultEditor_ && grid == table && dataSource_ && dataSource_->editableSnapshot;
+    const auto target = canReopen ? dataSource_ : std::nullopt;
+    if (resultEditor_ && grid == table)
+        closeCleanResultEditor();
+
+    src->setSortColumn(sortCol, sortOrder, false);
+
+    if (target && !resultEditor_)
+        emit autoEditResultRequested(*target);
+    updateResultColumnActions();
+}
+
+void QueryPane::clearInlineResultFilter() {
+    if (resultFilterColumn_ && resultFilterOp_ && resultFilterValue_) {
+        const QSignalBlocker bCol(resultFilterColumn_), bOp(resultFilterOp_), bVal(resultFilterValue_);
+        resultFilterColumn_->setCurrentIndex(0);
+        resultFilterOp_->setCurrentIndex(0);
+        resultFilterValue_->clear();
+    }
+    auto* grid = activeResultGrid();
+    auto* src = editableSourceModel(grid);
+    if (!grid || !src || executing || previewing_ || hasResultEdits() || committingResultEdits())
+        return;
+    const bool canReopen = resultEditor_ && grid == table && dataSource_ && dataSource_->editableSnapshot;
+    const auto target = canReopen ? dataSource_ : std::nullopt;
+    if (resultEditor_ && grid == table)
+        closeCleanResultEditor();
+
+    src->setFilters({});
+
+    if (target && !resultEditor_)
+        emit autoEditResultRequested(*target);
+    updateResultColumnActions();
+}
+
+void QueryPane::applyResultQuickFilter(QTableView* grid, std::optional<ResultModel::Filter> filter) {
+    auto* src = editableSourceModel(grid);
+    if (!grid || !src || executing || previewing_ || hasResultEdits() || committingResultEdits())
+        return;
+    if (filter && filter->column >= 0 && filter->column < src->columnCount()) {
+        const auto dfOp = toDataFilterOp(filter->op);
+        const QString colName = src->headerData(filter->column, Qt::Horizontal, Qt::UserRole).toString();
+        if (!colName.isEmpty() && dfOp != quesail::DataFilter::None)
+            DataPane::recordFilterHistory(resultFilterHistoryKey(grid), {colName, dfOp, filter->text});
+    }
+    const bool canReopen = resultEditor_ && grid == table && dataSource_ && dataSource_->editableSnapshot;
+    const auto target = canReopen ? dataSource_ : std::nullopt;
+    if (resultEditor_ && grid == table)
+        closeCleanResultEditor();
+    src->setFilter(filter);
+    if (target && !resultEditor_)
+        emit autoEditResultRequested(*target);
+    updateResultColumnActions();
+}
+
+void QueryPane::linkResultColumnToFilterBar(QTableView* grid, int column, const QVariant& initialValue) {
+    auto* src = editableSourceModel(grid);
+    if (!grid || !src || column < 0 || column >= src->columnCount() ||
+        !resultFilterBar_ || !resultFilterColumn_ || !resultFilterOp_ || !resultFilterValue_)
+        return;
+    syncResultFilterBar();
+    const auto preferred = DataPane::defaultFilterOperator();
+    {
+        const QSignalBlocker bCol(resultFilterColumn_), bOp(resultFilterOp_);
+        if (const int colIdx = resultFilterColumn_->findData(column); colIdx >= 0)
+            resultFilterColumn_->setCurrentIndex(colIdx);
+        if (const int opIdx = resultFilterOp_->findData(int(preferred)); opIdx >= 0)
+            resultFilterOp_->setCurrentIndex(opIdx);
+    }
+    const bool needsVal = preferred != quesail::DataFilter::None &&
+                          preferred != quesail::DataFilter::IsNull &&
+                          preferred != quesail::DataFilter::IsNotNull;
+    if (initialValue.isValid() && !initialValue.isNull() && needsVal)
+        resultFilterValue_->setText(initialValue.toString());
+    else
+        resultFilterValue_->clear();
+    resultFilterBar_->show();
+    resultFilterValue_->setEnabled(!hasResultEdits() && !committingResultEdits() && needsVal);
+    if (resultFilterValue_->isEnabled()) {
+        resultFilterValue_->setFocus();
+        resultFilterValue_->selectAll();
+    } else {
+        resultFilterOp_->setFocus();
     }
 }
 
@@ -1119,13 +1535,54 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
         return;
     resultReadDelegate_ = table->itemDelegate();
     resultEditor_ = new CachedQueryRowsEditor(*table, *model, service, profile, snapshot, std::move(resolveProfile));
-    static_cast<QVBoxLayout*>(resultArea->layout())->insertWidget(1, resultEditor_);
+    auto* resultLayout = static_cast<QVBoxLayout*>(resultArea->layout());
+    const int searchIdx = resultSearchBar_ ? resultLayout->indexOf(resultSearchBar_) : -1;
+    resultLayout->insertWidget(searchIdx >= 0 ? searchIdx : 1, resultEditor_);
     replacePrimaryResultModel(resultEditor_->model());
+    if (table->horizontalHeader()) {
+        const auto& order = model->sortColumns();
+        table->horizontalHeader()->setSortIndicatorShown(!order.isEmpty());
+        if (!order.isEmpty())
+            table->horizontalHeader()->setSortIndicator(order.first().column, order.first().order);
+    }
     resultEditor_->attach();
     connect(resultEditor_, &CachedQueryRowsEditor::activityChanged, this, &QueryPane::resultEditActivityChanged);
     connect(resultEditor_->model(), &DataGridModel::pendingChanged, this, [this] {
         updateWorkspaceActivity(activity_);
+        updateResultColumnActions();
         emit resultEditActivityChanged();
+    });
+    connect(resultEditor_->model(), &QAbstractItemModel::dataChanged, this, [this] {
+        if (inspectorDrawer_ && inspectorDrawer_->isVisible() && resultTabs->currentWidget() == table)
+            updateSelectionInspector(table);
+        if (resultLocateSearch_ && resultLocateSearch_->isChecked())
+            updateResultSearchHighlight();
+    });
+    connect(resultEditor_, &CachedQueryRowsEditor::committed, this, [this](const quesail::DataCommitResult&) {
+        if (!resultEditor_)
+            return;
+        if (!unmaskedPrimaryResult_.columns.isEmpty())
+            resultEditor_->applyCommittedTo(unmaskedPrimaryResult_);
+        auto updated = model->result();
+        resultEditor_->applyCommittedTo(updated);
+        model->setResultPreservingView(std::move(updated));
+    });
+    connect(resultEditor_, &CachedQueryRowsEditor::refreshRequested, this, [this] {
+        if (!hasResultEdits() && !committingResultEdits() && canRun(activity_.exclusiveOperation))
+            emit runRequested();
+    });
+    connect(resultEditor_, &CachedQueryRowsEditor::openSourceTableRequested, this, [this] {
+        if (!dataSource_ || committingResultEdits())
+            return;
+        if (hasResultEdits()) {
+            const auto answer = quesail::ui::MessageDialog::question(
+                window(), QStringLiteral("打开表数据页"),
+                QStringLiteral("当前结果中有尚未提交的修改，在独立数据页打开不会携带未提交草稿。是否仍要打开？"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer != QMessageBox::Yes)
+                return;
+        }
+        emit openSourceDataPaneRequested(*dataSource_);
     });
     connect(resultEditor_, &CachedQueryRowsEditor::closed, this, [this](const QString& status, bool stale) {
         auto* closing = std::exchange(resultEditor_, nullptr);
@@ -1181,8 +1638,84 @@ void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
         source->setShowColumnComments(showColumnComments_);
     quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
         if (resultEditor_ && grid == table) {
+            using Icon = quesail::ui::QuickActionIcon;
+            if (index.isValid()) {
+                const bool editClean = !hasResultEdits() && !committingResultEdits();
+                const int col = index.column();
+                const auto* dm = resultEditor_->model();
+                const QVariant val = dm->data(index, Qt::UserRole);
+                const bool isNullVal = !val.isValid() || val.isNull();
+                const QString valText = val.userType() == QMetaType::QByteArray
+                    ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
+                menu.addSeparator();
+                auto* freqAct = quesail::ui::addIconAction(menu, Icon::Bi, "列值分布与排序", grid, [this, grid, col, editClean] {
+                    quesail::ui::showColumnValueFrequencyDialog(grid, col, editClean
+                        ? std::function<void(const QString&, bool)>([this, grid, col](const QString& value, bool isNull) {
+                              applyResultQuickFilter(grid, ResultModel::Filter{
+                                  col,
+                                  isNull ? ResultModel::FilterOperator::IsNull : ResultModel::FilterOperator::Equals,
+                                  isNull ? QString{} : value});
+                          })
+                        : std::function<void(const QString&, bool)>{});
+                });
+                freqAct->setObjectName(QStringLiteral("gridColumnValueFrequency"));
+                auto* filterMenu = quesail::ui::addIconMenu(menu, Icon::Filter, "按当前值筛选结果");
+                filterMenu->setEnabled(editClean);
+                if (editClean) {
+                    quesail::ui::addIconAction(*filterMenu, Icon::Filter, "筛选此列", grid, [this, grid, col] {
+                        linkResultColumnToFilterBar(grid, col);
+                    });
+                    if (!isNullVal) {
+                        quesail::ui::addIconAction(*filterMenu, Icon::Edit, "在筛选栏编辑当前值", grid, [this, grid, col, valText] {
+                            linkResultColumnToFilterBar(grid, col, valText);
+                        });
+                    }
+                    filterMenu->addSeparator();
+                    if (!isNullVal) {
+                        quesail::ui::addIconAction(*filterMenu, Icon::Filter, "等于当前值", grid, [this, grid, col, valText] {
+                            applyResultQuickFilter(grid, ResultModel::Filter{col, ResultModel::FilterOperator::Equals, valText});
+                        });
+                        quesail::ui::addIconAction(*filterMenu, Icon::Filter, "不等于当前值", grid, [this, grid, col, valText] {
+                            applyResultQuickFilter(grid, ResultModel::Filter{col, ResultModel::FilterOperator::NotEquals, valText});
+                        });
+                        if (!valText.isEmpty()) {
+                            quesail::ui::addIconAction(*filterMenu, Icon::Filter, "包含当前值", grid, [this, grid, col, valText] {
+                                applyResultQuickFilter(grid, ResultModel::Filter{col, ResultModel::FilterOperator::Contains, valText});
+                            });
+                        }
+                    }
+                    quesail::ui::addIconAction(*filterMenu, Icon::Filter, "为 NULL", grid, [this, grid, col] {
+                        applyResultQuickFilter(grid, ResultModel::Filter{col, ResultModel::FilterOperator::IsNull, {}});
+                    });
+                    quesail::ui::addIconAction(*filterMenu, Icon::Filter, "非 NULL", grid, [this, grid, col] {
+                        applyResultQuickFilter(grid, ResultModel::Filter{col, ResultModel::FilterOperator::IsNotNull, {}});
+                    });
+                    filterMenu->addSeparator();
+                    auto* clearAct = quesail::ui::addIconAction(*filterMenu, Icon::Undo, "清除结果筛选", grid, [this, grid] {
+                        applyResultQuickFilter(grid, std::nullopt);
+                    });
+                    clearAct->setEnabled(model && model->hasFilter());
+                }
+            }
             resultEditor_->appendCellActions(menu, index);
             return;
+        }
+        if (auto* rm = dynamic_cast<ResultModel*>(grid->model()); rm && index.isValid()) {
+            using Icon = quesail::ui::QuickActionIcon;
+            menu.addSeparator();
+            const int col = index.column();
+            const QVariant val = rm->data(index, Qt::UserRole);
+            const bool isNullVal = !val.isValid() || val.isNull();
+            const QString valText = val.userType() == QMetaType::QByteArray
+                ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
+            quesail::ui::addIconAction(menu, Icon::Filter, "筛选此列", grid, [this, grid, col] {
+                linkResultColumnToFilterBar(grid, col);
+            });
+            if (!isNullVal) {
+                quesail::ui::addIconAction(menu, Icon::Edit, "在筛选栏编辑当前值", grid, [this, grid, col, valText] {
+                    linkResultColumnToFilterBar(grid, col, valText);
+                });
+            }
         }
         using namespace quesail;
         using Icon = ui::QuickActionIcon;
@@ -1350,12 +1883,30 @@ void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
         if (!order.isEmpty()) header->setSortIndicator(order.front().column, order.front().order);
         updateResultColumnActions();
     });
-    connect(header, &QHeaderView::sectionClicked, this, [this, source](int column) {
+    connect(header, &QHeaderView::sectionClicked, this, [this, grid, header, source](int column) {
         if (executing || previewing_) return;
+        if (grid == table && resultEditor_ && (hasResultEdits() || committingResultEdits())) {
+            const auto& order = source->sortColumns();
+            header->setSortIndicatorShown(!order.isEmpty());
+            if (!order.isEmpty())
+                header->setSortIndicator(order.front().column, order.front().order);
+            return;
+        }
         const auto& order = source->sortColumns();
         const auto descending = !order.isEmpty() && order.front().column == column &&
             order.front().order == Qt::AscendingOrder;
-        source->setSortColumn(column, descending ? Qt::DescendingOrder : Qt::AscendingOrder);
+        const auto nextOrder = descending ? Qt::DescendingOrder : Qt::AscendingOrder;
+        if (resultEditor_ && grid == table) {
+            const bool reopen = dataSource_ && dataSource_->editableSnapshot;
+            const auto target = reopen ? dataSource_ : std::nullopt;
+            closeCleanResultEditor();
+            source->setSortColumn(column, nextOrder);
+            if (target && !resultEditor_)
+                emit autoEditResultRequested(*target);
+            updateResultColumnActions();
+            return;
+        }
+        source->setSortColumn(column, nextOrder);
     });
     connect(header, &QHeaderView::customContextMenuRequested, this, [this, grid, header](const QPoint& position) {
         showResultSortMenu(*grid, header->logicalIndexAt(position), header->mapToGlobal(position));
@@ -1366,16 +1917,34 @@ void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
 
 void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& screenPosition) {
     if (executing || previewing_ || column < 0) return;
-    const auto source = QPointer<ResultModel>(dynamic_cast<ResultModel*>(grid.model()));
+    const auto source = QPointer<ResultModel>(editableSourceModel(&grid));
     if (!source || column >= source->columnCount()) return;
+    const bool blockedByEdits = (resultEditor_ && &grid == table && (hasResultEdits() || committingResultEdits()));
     using Icon = quesail::ui::QuickActionIcon;
     quesail::ui::ContextMenu menu(&grid);
     const auto name = source->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
     menu.addSection(quesail::trText(QString("第 %1 列  %2")).arg(column + 1).arg(name));
+    if (blockedByEdits) {
+        auto* notice = menu.addAction(QStringLiteral("请先提交或放弃未保存修改后再排序"));
+        notice->setEnabled(false);
+        menu.execAt(screenPosition, &grid);
+        return;
+    }
+    const auto applySort = [this, &grid, source](int col, Qt::SortOrder direction, bool append) {
+        if (!source || executing || previewing_ || hasResultEdits() || committingResultEdits())
+            return;
+        const bool reopen = resultEditor_ && &grid == table && dataSource_ && dataSource_->editableSnapshot;
+        const auto target = reopen ? dataSource_ : std::nullopt;
+        if (resultEditor_ && &grid == table)
+            closeCleanResultEditor();
+        source->setSortColumn(col, direction, append);
+        if (target && !resultEditor_)
+            emit autoEditResultRequested(*target);
+        updateResultColumnActions();
+    };
     const auto sort = [&](const QString& text, Icon icon, Qt::SortOrder direction, bool append) {
-        return quesail::ui::addIconAction(menu, icon, text, &grid, [this, source, column, direction, append] {
-            if (source && !executing && !previewing_)
-                source->setSortColumn(column, direction, append);
+        return quesail::ui::addIconAction(menu, icon, text, &grid, [applySort, column, direction, append] {
+            applySort(column, direction, append);
         });
     };
     sort("升序", Icon::Up, Qt::AscendingOrder, false)->setObjectName("resultSortAscending");
@@ -1384,8 +1953,8 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
         sort("追加升序", Icon::Up, Qt::AscendingOrder, true);
         sort("追加降序", Icon::Down, Qt::DescendingOrder, true);
         menu.addSeparator();
-        quesail::ui::addIconAction(menu, Icon::Undo, "恢复查询顺序", &grid, [this, source] {
-            if (source && !executing && !previewing_) source->setSortColumn(-1, Qt::AscendingOrder);
+        quesail::ui::addIconAction(menu, Icon::Undo, "恢复查询顺序", &grid, [applySort] {
+            applySort(-1, Qt::AscendingOrder, false);
         })->setObjectName("resultSortReset");
     }
     menu.execAt(screenPosition, &grid);
@@ -1393,14 +1962,16 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
 
 void QueryPane::editResultFilter(QTableView& grid) {
     if (executing || previewing_) return;
-    const auto source = QPointer<ResultModel>(dynamic_cast<ResultModel*>(grid.model()));
+    const auto source = QPointer<ResultModel>(editableSourceModel(&grid));
     if (!source || source->columnCount() == 0) return;
+    if (resultEditor_ && &grid == table && (hasResultEdits() || committingResultEdits()))
+        return;
     using Op = ResultModel::FilterOperator;
     using Icon = quesail::ui::QuickActionIcon;
     quesail::ui::Dialog dialog(&grid);
     dialog.setObjectName("queryResultFilterDialog");
     dialog.setWindowTitle("筛选查询结果");
-    dialog.setMinimumWidth(430);
+    dialog.setMinimumWidth(560);
     auto* layout = new QVBoxLayout(&dialog);
     const bool searchHits = quesail::supportsSearchIndexManagement(resultExportDriver) &&
         source->result().columns == QStringList{"文档 ID","结果"};
@@ -1414,42 +1985,53 @@ void QueryPane::editResultFilter(QTableView& grid) {
         (resultExportDriver==quesail::DatabaseKind::HBase && resultColumns.value(1)=="单元格（JSON，值为 Base64）");
     const int documentColumn = searchHits || dynamoDocuments || httpDocuments ? 1 : quesail::isMongoFamily(resultExportDriver) ? 0 : -1;
     const bool documentFilter = documentColumn>=0;
+    auto* topBar = new QHBoxLayout;
     auto* mode = (documentFilter || quesail::supportsCachedSqlWhere(resultExportDriver)) ? new quesail::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new quesail::ui::MultiLineInput(&dialog) : nullptr;
     if (mode) {
         mode->setObjectName("queryResultFilterMode");
         mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
-        layout->addWidget(mode);
+        topBar->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
         where->setPlaceholderText(searchHits && quesail::isSearchService(resultExportDriver) ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
             documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})" :
             "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);
+    }
+    auto* matchMode = new quesail::ui::Select(&dialog);
+    matchMode->setObjectName("queryResultFilterMatch");
+    matchMode->setAccessibleName("条件匹配方式");
+    matchMode->addItems({"满足所有条件（AND）", "满足任一条件（OR）"});
+    matchMode->setCurrentIndex(source->matchAny() ? 1 : 0);
+    topBar->addStretch();
+    topBar->addWidget(matchMode);
+    layout->addLayout(topBar);
+    if (where)
         layout->addWidget(where);
-    }
+
     auto* basic = new QWidget(&dialog);
-    auto* form = new QFormLayout(basic);
-    auto* columns = new quesail::ui::Select(&dialog);
-    columns->setObjectName("queryResultFilterColumn");
-    for (int i = 0; i < source->columnCount(); ++i) {
-        const auto label = source->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
-        columns->addItem(quesail::trText(QString("%1  ·  第 %2 列")).arg(label).arg(i + 1), i);
-    }
-    form->addRow("字段", columns);
-    auto* operations = new quesail::ui::Select(&dialog);
-    operations->setObjectName("queryResultFilterOperator");
-    operations->addItem("包含文本", int(Op::Contains));
-    operations->addItem("文本等于", int(Op::Equals));
-    operations->addItem("文本不等于", int(Op::NotEquals));
-    operations->addItem("以文本开头", int(Op::StartsWith));
-    operations->addItem("为 NULL", int(Op::IsNull));
-    operations->addItem("非 NULL", int(Op::IsNotNull));
-    form->addRow("条件", operations);
-    auto* value = new quesail::ui::TextInput(&dialog);
-    value->setObjectName("queryResultFilterValue");
-    value->setClearButtonEnabled(true);
-    form->addRow("值", value);
+    auto* basicLayout = new QVBoxLayout(basic);
+    basicLayout->setContentsMargins(0, 0, 0, 0);
+    basicLayout->setSpacing(6);
+    auto* conditionRowsLayout = new QVBoxLayout;
+    conditionRowsLayout->setContentsMargins(0, 0, 0, 0);
+    conditionRowsLayout->setSpacing(6);
+    basicLayout->addLayout(conditionRowsLayout);
+    auto* addConditionBtn = new quesail::ui::Button("添加条件", "addQueryResultCondition", Icon::Add);
+    basicLayout->addWidget(addConditionBtn, 0, Qt::AlignLeft);
     layout->addWidget(basic);
+
+    struct ConditionRow {
+        QWidget* widget = nullptr;
+        quesail::ui::Select* columns = nullptr;
+        quesail::ui::Select* operations = nullptr;
+        quesail::ui::TextInput* value = nullptr;
+    };
+    QVector<ConditionRow> conditionRows;
+    QComboBox* primaryColumns = nullptr;
+    QComboBox* primaryOperations = nullptr;
+    QLineEdit* primaryValue = nullptr;
+
     auto* note = new QLabel("仅筛选当前已缓存的行。文本比较忽略大小写。", &dialog);
     note->setObjectName("muted");
     note->setWordWrap(true);
@@ -1472,19 +2054,104 @@ void QueryPane::editResultFilter(QTableView& grid) {
     const auto update = [&] {
         const bool sql = mode && mode->currentIndex() == 1;
         basic->setVisible(!sql);
+        matchMode->setVisible(!sql && conditionRows.size() > 1);
         if (where) where->setVisible(sql);
+        addConditionBtn->setEnabled(!sql && conditionRows.size() < quesail::maxDataFilterTerms);
         note->setText(sql ? "仅匹配当前缓存。可用比较、NULL 和逻辑条件，文本按区分大小写的二进制规则比较。" :
-                            "仅筛选当前已缓存的行。文本比较忽略大小写。");
+                            "仅筛选当前已缓存的行。文本比较忽略大小写；数值字段支持范围比较。");
         if (sql) {
             apply->setEnabled(!where->toPlainText().trimmed().isEmpty());
             return;
         }
-        const auto op = Op(operations->currentData().toInt());
-        value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
-        apply->setEnabled(!value->isEnabled() || op == Op::Equals || op == Op::NotEquals || !value->text().isEmpty());
+        bool ready = !conditionRows.isEmpty();
+        for (const auto& row : conditionRows) {
+            const auto op = Op(row.operations->currentData().toInt());
+            const bool needsText = op != Op::IsNull && op != Op::IsNotNull;
+            row.value->setEnabled(needsText);
+            const bool rowOk = !needsText || op == Op::Equals || op == Op::NotEquals || !row.value->text().isEmpty();
+            if (!rowOk)
+                ready = false;
+        }
+        apply->setEnabled(ready);
     };
-    connect(operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
-    connect(value, &QLineEdit::textChanged, &dialog, update);
+
+    const auto addConditionRow = [&](const ResultModel::Filter& initial, bool primary) {
+        if (conditionRows.size() >= quesail::maxDataFilterTerms)
+            return;
+        ConditionRow cr;
+        cr.widget = new QWidget(basic);
+        auto* rowLayout = new QHBoxLayout(cr.widget);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(6);
+        cr.columns = new quesail::ui::Select(cr.widget);
+        cr.columns->setObjectName(primary ? "queryResultFilterColumn" : "queryResultFilterColumnExtra");
+        for (int i = 0; i < source->columnCount(); ++i) {
+            const auto label = source->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
+            cr.columns->addItem(quesail::trText(QString("%1  ·  第 %2 列")).arg(label).arg(i + 1), i);
+        }
+        if (initial.column >= 0 && initial.column < source->columnCount())
+            cr.columns->setCurrentIndex(initial.column);
+        cr.operations = new quesail::ui::Select(cr.widget);
+        cr.operations->setObjectName(primary ? "queryResultFilterOperator" : "queryResultFilterOperatorExtra");
+        cr.operations->addItem("包含文本", int(Op::Contains));
+        cr.operations->addItem("文本等于", int(Op::Equals));
+        cr.operations->addItem("文本不等于", int(Op::NotEquals));
+        cr.operations->addItem("以文本开头", int(Op::StartsWith));
+        cr.operations->addItem("小于", int(Op::Less));
+        cr.operations->addItem("小于等于", int(Op::AtMost));
+        cr.operations->addItem("大于", int(Op::Greater));
+        cr.operations->addItem("大于等于", int(Op::AtLeast));
+        cr.operations->addItem("为 NULL", int(Op::IsNull));
+        cr.operations->addItem("非 NULL", int(Op::IsNotNull));
+        if (const int opIdx = cr.operations->findData(int(initial.op)); opIdx >= 0)
+            cr.operations->setCurrentIndex(opIdx);
+        cr.value = new quesail::ui::TextInput(cr.widget);
+        cr.value->setObjectName(primary ? "queryResultFilterValue" : "queryResultFilterValueExtra");
+        cr.value->setPlaceholderText("筛选值");
+        cr.value->setClearButtonEnabled(true);
+        cr.value->setText(initial.text);
+        rowLayout->addWidget(cr.columns, 2);
+        rowLayout->addWidget(cr.operations, 1);
+        rowLayout->addWidget(cr.value, 2);
+        if (!primary) {
+            auto* removeBtn = new quesail::ui::Button("移除", "removeQueryResultCondition", Icon::Remove);
+            rowLayout->addWidget(removeBtn);
+            connect(removeBtn, &QToolButton::clicked, &dialog, [&, w = cr.widget] {
+                const auto it = std::find_if(conditionRows.begin(), conditionRows.end(),
+                                             [w](const ConditionRow& entry) { return entry.widget == w; });
+                if (it != conditionRows.end())
+                    conditionRows.erase(it);
+                w->hide();
+                conditionRowsLayout->removeWidget(w);
+                w->deleteLater();
+                update();
+            });
+        } else {
+            primaryColumns = cr.columns;
+            primaryOperations = cr.operations;
+            primaryValue = cr.value;
+        }
+        connect(cr.operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
+        connect(cr.value, &QLineEdit::textChanged, &dialog, update);
+        conditionRows.append(cr);
+        conditionRowsLayout->addWidget(cr.widget);
+        update();
+    };
+
+    const auto existing = source->filters();
+    if (!existing.isEmpty()) {
+        for (int i = 0; i < existing.size(); ++i)
+            addConditionRow(existing.at(i), i == 0);
+    } else {
+        ResultModel::Filter seed;
+        seed.column = grid.currentIndex().isValid() ? grid.currentIndex().column() : 0;
+        addConditionRow(seed, true);
+    }
+    connect(addConditionBtn, &QToolButton::clicked, &dialog, [&] {
+        ResultModel::Filter seed;
+        seed.column = grid.currentIndex().isValid() ? grid.currentIndex().column() : 0;
+        addConditionRow(seed, false);
+    });
     if (mode) connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     if (where) connect(where, &QPlainTextEdit::textChanged, &dialog, update);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1493,28 +2160,25 @@ void QueryPane::editResultFilter(QTableView& grid) {
     if (where && !source->whereFilter().isEmpty()) {
         where->setPlainText(source->whereFilter());
         mode->setCurrentIndex(1);
-    } else if (source->filter()) {
-        const auto& filter = *source->filter();
-        columns->setCurrentIndex(filter.column);
-        operations->setCurrentIndex(operations->findData(int(filter.op)));
-        value->setText(filter.text);
-    } else if (grid.currentIndex().isValid()) {
-        columns->setCurrentIndex(grid.currentIndex().column());
     }
     update();
     if (where && mode->currentIndex() == 1) where->setFocus();
-    else value->setFocus();
-    if (dialog.exec() != QDialog::Accepted || !source || source != grid.model() || executing || previewing_)
+    else if (primaryValue) primaryValue->setFocus();
+    if (dialog.exec() != QDialog::Accepted || !source || executing || previewing_)
+        return;
+    if (resultEditor_ && &grid == table && (hasResultEdits() || committingResultEdits()))
         return;
     if (resultFilterCancellation_) resultFilterCancellation_->store(true);
     if (!cleared && where && mode->currentIndex() == 1) {
+        if (resultEditor_ && &grid == table)
+            closeCleanResultEditor();
         auto token = resultFilterCancellation_ = quesail::cancellation();
         auto snapshot = source->result();
         const auto expression = where->toPlainText().trimmed();
         const auto driver = resultExportDriver;
         const QPointer<QueryPane> pane(this);
         emit statusRequested("正在筛选已缓存结果…");
-        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token, documentColumn] {
+        QThreadPool::globalInstance()->start([pane, source, &grid, snapshot = std::move(snapshot), expression, driver, token, documentColumn] {
             QVector<int> rows;
             QString error;
             try {
@@ -1523,7 +2187,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
             }
             catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
             QMetaObject::invokeMethod(QCoreApplication::instance(),
-                [pane, source, snapshot, expression, token, rows = std::move(rows), error] {
+                [pane, source, &grid, snapshot, expression, token, rows = std::move(rows), error] {
                     if (!pane || !source || token->load() || pane->executing || pane->previewing_ ||
                         source->result().rows.constData() != snapshot.rows.constData()) return;
                     if (!error.isEmpty()) {
@@ -1531,14 +2195,38 @@ void QueryPane::editResultFilter(QTableView& grid) {
                         return;
                     }
                     const auto count = rows.size();
+                    const bool reopen = pane->resultEditor_ && &grid == pane->table &&
+                                        pane->dataSource_ && pane->dataSource_->editableSnapshot;
+                    const auto target = reopen ? pane->dataSource_ : std::nullopt;
+                    if (pane->resultEditor_ && &grid == pane->table)
+                        pane->closeCleanResultEditor();
                     source->setWhereFilter(expression, rows);
+                    if (target && !pane->resultEditor_)
+                        emit pane->autoEditResultRequested(*target);
+                    pane->updateResultColumnActions();
                     emit pane->statusRequested(quesail::trText(QString("匹配 %1 行")).arg(count));
                 }, Qt::QueuedConnection);
         });
         return;
     }
-    source->setFilter(cleared ? std::nullopt : std::optional(ResultModel::Filter{
-        columns->currentData().toInt(), Op(operations->currentData().toInt()), value->text()}));
+    QVector<ResultModel::Filter> nextFilters;
+    if (!cleared) {
+        nextFilters.reserve(conditionRows.size());
+        for (const auto& row : conditionRows) {
+            nextFilters.append(ResultModel::Filter{
+                row.columns->currentData().toInt(),
+                Op(row.operations->currentData().toInt()),
+                row.value->text()});
+        }
+    }
+    const bool reopen = resultEditor_ && &grid == table && dataSource_ && dataSource_->editableSnapshot;
+    const auto target = reopen ? dataSource_ : std::nullopt;
+    if (resultEditor_ && &grid == table)
+        closeCleanResultEditor();
+    source->setFilters(std::move(nextFilters), matchMode->currentIndex() == 1);
+    if (target && !resultEditor_)
+        emit autoEditResultRequested(*target);
+    updateResultColumnActions();
 }
 
 void QueryPane::materializeResultPage() {
@@ -1833,18 +2521,20 @@ void QueryPane::updateResultSearchHighlight() {
         return;
     auto* grid = activeResultGrid();
     auto* rm = grid ? dynamic_cast<ResultModel*>(grid->model()) : nullptr;
+    auto* dm = grid ? dynamic_cast<DataGridModel*>(grid->model()) : nullptr;
     const QString query = resultSearchInput_ ? resultSearchInput_->text() : QString{};
-    if (!rm) {
-        resultSearchCount_->setText(QStringLiteral("0 匹配"));
+    if (!rm && !dm) {
+        resultSearchCount_->setText(quesail::trText(QStringLiteral("0 匹配")));
         if (resultSearchPrev_) resultSearchPrev_->setEnabled(false);
         if (resultSearchNext_) resultSearchNext_->setEnabled(false);
         return;
     }
-    rm->setSearchHighlight(query, false);
-    const auto& matches = rm->searchMatches();
-    const int curIdx = rm->currentSearchMatchIndex();
+    if (rm) rm->setSearchHighlight(query, false);
+    else dm->setSearchHighlight(query, false);
+    const auto& matches = rm ? rm->searchMatches() : dm->searchMatches();
+    const int curIdx = rm ? rm->currentSearchMatchIndex() : dm->currentSearchMatchIndex();
     if (matches.isEmpty()) {
-        resultSearchCount_->setText(query.isEmpty() ? QStringLiteral("0 匹配") : QStringLiteral("无匹配"));
+        resultSearchCount_->setText(quesail::trText(query.isEmpty() ? QStringLiteral("0 匹配") : QStringLiteral("无匹配")));
         if (resultSearchPrev_) resultSearchPrev_->setEnabled(false);
         if (resultSearchNext_) resultSearchNext_->setEnabled(false);
         return;
@@ -1854,7 +2544,7 @@ void QueryPane::updateResultSearchHighlight() {
     if (resultSearchNext_) resultSearchNext_->setEnabled(true);
     if (curIdx >= 0 && curIdx < matches.size()) {
         const auto m = matches.at(curIdx);
-        const QModelIndex idx = rm->index(m.row, m.column);
+        const QModelIndex idx = grid->model()->index(m.row, m.column);
         if (idx.isValid()) {
             grid->setCurrentIndex(idx);
             grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
@@ -1865,15 +2555,16 @@ void QueryPane::updateResultSearchHighlight() {
 void QueryPane::stepResultSearchMatch(int delta) {
     auto* grid = activeResultGrid();
     auto* rm = grid ? dynamic_cast<ResultModel*>(grid->model()) : nullptr;
-    if (!rm || !resultSearchCount_)
+    auto* dm = grid ? dynamic_cast<DataGridModel*>(grid->model()) : nullptr;
+    if ((!rm && !dm) || !resultSearchCount_)
         return;
-    const auto next = rm->navigateSearchMatch(delta);
+    const auto next = rm ? rm->navigateSearchMatch(delta) : dm->navigateSearchMatch(delta);
     if (!next)
         return;
-    const auto& matches = rm->searchMatches();
-    resultSearchCount_->setText(QStringLiteral("%1 / %2")
-        .arg(rm->currentSearchMatchIndex() + 1).arg(matches.size()));
-    const QModelIndex idx = rm->index(next->row, next->column);
+    const auto& matches = rm ? rm->searchMatches() : dm->searchMatches();
+    const int curIdx = rm ? rm->currentSearchMatchIndex() : dm->currentSearchMatchIndex();
+    resultSearchCount_->setText(QStringLiteral("%1 / %2").arg(curIdx + 1).arg(matches.size()));
+    const QModelIndex idx = grid->model()->index(next->row, next->column);
     if (idx.isValid()) {
         grid->setCurrentIndex(idx);
         grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
@@ -2172,6 +2863,12 @@ void QueryPane::changeEvent(QEvent *event) {
                     limit->setItemText(i, QString::number(n) + rowSuffix);
             }
         }
+        rebuildResultFilterOperatorItems();
+        if (resultSortDirection_ && resultSortDirection_->count() >= 2) {
+            resultSortDirection_->setItemText(0, quesail::trText(QStringLiteral("升序")));
+            resultSortDirection_->setItemText(1, quesail::trText(QStringLiteral("降序")));
+        }
+        syncResultFilterBar();
         if (transactionStatus)
             updateTransaction(stop && stop->isEnabled());
         if (refreshCheckStatus_)

@@ -21,8 +21,11 @@
 #include "schema_compare_pane.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
+#include "sqlite_fixture.hpp"
+#include "ui_i18n_filter.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/agent_access.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/analytical_jdbc.hpp"
@@ -94,6 +97,7 @@
 #include "quesail/postgres_routine.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_context.hpp"
+#include "quesail/query_data_source.hpp"
 #include "quesail/query_history.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/query_plan.hpp"
@@ -356,6 +360,7 @@ private slots:
     void testSprintBWFeatures();
     void testSprintBWBugFixesAndRegressions();
     void testDamengLiveDiagnosticsAndInsertHelperFastPath();
+    void testQueryResultViewingAndEditingParity();
 };
 
 void WorkbenchRegressionTest::testMetadataSchemaTableSearch() {
@@ -2186,10 +2191,12 @@ void WorkbenchRegressionTest::testSprintDAiTemperatureAndGridEnhancements() {
 
     QVERIFY(gridModel.setData(gridModel.index(1, 1), QVariant(QStringLiteral("active")), Qt::EditRole));
     gridModel.rows[1].touched.insert(1);
-    QCOMPARE(gridModel.data(gridModel.index(1, 1), Qt::BackgroundRole).value<QColor>(), QColor("#fff2ce"));
+    const QColor touchedBg = gridModel.data(gridModel.index(1, 1), Qt::BackgroundRole).value<QColor>();
+    QVERIFY(touchedBg.isValid() && touchedBg != matchColor);
 
     gridModel.deleteRows({2});
-    QCOMPARE(gridModel.data(gridModel.index(2, 1), Qt::BackgroundRole).value<QColor>(), QColor("#fbe8e6"));
+    const QColor deletedBg = gridModel.data(gridModel.index(2, 1), Qt::BackgroundRole).value<QColor>();
+    QVERIFY(deletedBg.isValid() && deletedBg != matchColor && deletedBg != touchedBg);
     QCOMPARE(gridModel.data(gridModel.index(0, 1), Qt::BackgroundRole).value<QColor>(), matchColor);
 }
 
@@ -6133,7 +6140,7 @@ void WorkbenchRegressionTest::testSprintUBugFixesAndRegressions() {
         QVERIFY(!quesail::ui::WorkspaceTabs::matchesTabFilter(QStringLiteral("prod · orders_report"), QStringLiteral("billing")));
 
         quesail::ui::WorkspaceTabs tabs;
-        tabs.resize(800, 300);
+        tabs.resize(1100, 300);
         tabs.insertWorkspace(new QWidget, QIcon(), QStringLiteral("query_alpha"));
         tabs.insertWorkspace(new QWidget, QIcon(), QStringLiteral("orders_daily"));
         tabs.insertWorkspace(new QWidget, QIcon(), QStringLiteral("orders_monthly"));
@@ -17146,6 +17153,314 @@ void WorkbenchRegressionTest::testSprintBWBugFixesAndRegressions() {
         QVERIFY(quesail::requiresSavePromptOnClose(false, "SELECT 1;", true));
         QVERIFY(!quesail::validateSavedScriptFileReference("/nonexistent/missing_script.sql", &err));
         QVERIFY(!quesail::validateExternalEditorCommand("", &err));
+    }
+}
+
+void WorkbenchRegressionTest::testQueryResultViewingAndEditingParity() {
+    using namespace quesail;
+    using Op = ResultModel::FilterOperator;
+
+    // 1. ResultModel: numeric range filtering (<, <=, >, >=), multi-condition AND/OR, multi-column sort.
+    {
+        ResultModel model;
+        QueryResult res;
+        res.columns = {"id", "name", "score"};
+        res.columnTypes = {"INTEGER", "TEXT", "DOUBLE"};
+        res.rows = {
+            {1, QStringLiteral("alpha"), 10.5},
+            {2, QStringLiteral("beta"), 25.0},
+            {10, QStringLiteral("gamma"), 5.5},
+            {QVariant{}, QStringLiteral("delta"), QVariant{}}
+        };
+        model.setResult(res);
+
+        model.setFilter(ResultModel::Filter{0, Op::Greater, QStringLiteral("2")});
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.index(0, 0).data(Qt::UserRole).toInt(), 10);
+
+        model.setFilter(ResultModel::Filter{2, Op::AtLeast, QStringLiteral("10.5")});
+        QCOMPARE(model.rowCount(), 2);
+
+        model.setFilters({
+            {0, Op::Greater, QStringLiteral("1")},
+            {2, Op::Less, QStringLiteral("20")}
+        }, false);
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.index(0, 1).data(Qt::UserRole).toString(), QStringLiteral("gamma"));
+
+        model.setFilters({
+            {0, Op::Equals, QStringLiteral("1")},
+            {0, Op::IsNull, {}}
+        }, true);
+        QCOMPARE(model.rowCount(), 2);
+
+        model.setFilters({});
+        model.setSortColumns({{2, Qt::DescendingOrder}, {0, Qt::AscendingOrder}});
+        QCOMPARE(model.index(0, 1).data(Qt::UserRole).toString(), QStringLiteral("beta"));
+        QCOMPARE(model.index(3, 1).data(Qt::UserRole).toString(), QStringLiteral("delta"));
+    }
+
+    // 2. QueryPane inline filter/sort bar + multi-condition filter dialog + language switch.
+    {
+        QueryPane pane({}, WorkspaceTabKind::Query);
+        pane.resize(1100, 700);
+        pane.show();
+
+        auto* bar = pane.findChild<QWidget*>("queryResultFilterBar");
+        auto* filterCol = pane.findChild<QComboBox*>("queryResultInlineFilterColumn");
+        auto* filterOp = pane.findChild<QComboBox*>("queryResultInlineFilterOp");
+        auto* filterVal = pane.findChild<QLineEdit*>("queryResultInlineFilterValue");
+        auto* applyBtn = pane.findChild<QToolButton*>("applyQueryResultInlineFilter");
+        auto* clearBtn = pane.findChild<QToolButton*>("clearQueryResultInlineFilter");
+        auto* sortCol = pane.findChild<QComboBox*>("queryResultInlineSortColumn");
+        auto* sortDir = pane.findChild<QComboBox*>("queryResultInlineSortDirection");
+        auto* advBtn = pane.findChild<QToolButton*>("queryResultAdvancedCriteria");
+        QVERIFY(bar && filterCol && filterOp && filterVal && applyBtn && clearBtn && sortCol && sortDir && advBtn);
+        QVERIFY(bar->isHidden());
+
+        QueryResult res;
+        res.columns = {"id", "label", "amount"};
+        res.columnTypes = {"INTEGER", "TEXT", "DOUBLE"};
+        res.rows = {
+            {1, QStringLiteral("one"), 15.0},
+            {2, QStringLiteral("two"), 40.0},
+            {10, QStringLiteral("ten"), 8.0}
+        };
+        pane.model->setResult(res);
+        QVERIFY(bar->isVisible());
+        QCOMPARE(filterCol->count(), 4);
+
+        filterCol->setCurrentIndex(filterCol->findData(0));
+        filterOp->setCurrentIndex(filterOp->findData(int(DataFilter::Greater)));
+        filterVal->setText(QStringLiteral("2"));
+        applyBtn->click();
+        QCOMPARE(pane.model->rowCount(), 1);
+        QCOMPARE(pane.model->index(0, 1).data(Qt::UserRole).toString(), QStringLiteral("ten"));
+
+        clearBtn->click();
+        QCOMPARE(pane.model->rowCount(), 3);
+
+        sortCol->setCurrentIndex(sortCol->findData(2));
+        sortDir->setCurrentIndex(1);
+        emit sortCol->activated(sortCol->currentIndex());
+        QCOMPARE(pane.model->index(0, 0).data(Qt::UserRole).toInt(), 2);
+
+        // Multi-condition OR via filter dialog.
+        bool dialogVerified = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("queryResultFilterDialog");
+            if (!dialog) return;
+            auto* c0 = dialog->findChild<QComboBox*>("queryResultFilterColumn");
+            auto* o0 = dialog->findChild<QComboBox*>("queryResultFilterOperator");
+            auto* v0 = dialog->findChild<QLineEdit*>("queryResultFilterValue");
+            auto* addCond = dialog->findChild<QToolButton*>("addQueryResultCondition");
+            auto* matchCombo = dialog->findChild<QComboBox*>("queryResultFilterMatch");
+            auto* okBtn = dialog->findChild<QPushButton*>("applyQueryResultFilter");
+            if (!c0 || !o0 || !v0 || !addCond || !matchCombo || !okBtn) {
+                dialog->reject();
+                return;
+            }
+            c0->setCurrentIndex(0);
+            o0->setCurrentIndex(o0->findData(int(Op::Equals)));
+            v0->setText(QStringLiteral("1"));
+            addCond->click();
+            auto extraCols = dialog->findChildren<QComboBox*>("queryResultFilterColumnExtra");
+            auto extraOps = dialog->findChildren<QComboBox*>("queryResultFilterOperatorExtra");
+            auto extraVals = dialog->findChildren<QLineEdit*>("queryResultFilterValueExtra");
+            if (extraCols.size() == 1 && extraOps.size() == 1 && extraVals.size() == 1) {
+                extraCols.first()->setCurrentIndex(0);
+                extraOps.first()->setCurrentIndex(extraOps.first()->findData(int(Op::Greater)));
+                extraVals.first()->setText(QStringLiteral("5"));
+                matchCombo->setCurrentIndex(1); // OR
+                dialogVerified = true;
+                okBtn->click();
+            } else {
+                dialog->reject();
+            }
+        });
+        advBtn->click();
+        QVERIFY(dialogVerified);
+        QCOMPARE(pane.model->rowCount(), 2);
+
+        // Language switch retranslates inline sort defaults cleanly.
+        const auto savedLang = quesail::currentUiLanguage();
+        quesail::ui::installUiAutoTranslator(qApp);
+        quesail::setCurrentUiLanguage(quesail::UiLanguage::EnUs);
+        QEvent langEv(QEvent::LanguageChange);
+        QApplication::sendEvent(&pane, &langEv);
+        QApplication::sendPostedEvents();
+        QVERIFY(!sortCol->itemText(0).contains(QStringLiteral("默认")));
+        quesail::setCurrentUiLanguage(savedLang);
+        QApplication::sendEvent(&pane, &langEv);
+        QApplication::sendPostedEvents();
+    }
+
+    // 3. DataGridModel: duplicateRows, theme-safe backgrounds, search highlight, commit result patch.
+    {
+        TableDefinition schema;
+        schema.node.object = QStringLiteral("orders");
+        TableColumn idCol;
+        idCol.name = QStringLiteral("id");
+        idCol.type = QStringLiteral("INTEGER");
+        idCol.primaryKey = 1;
+        idCol.autoIncrement = true;
+        TableColumn nameCol;
+        nameCol.name = QStringLiteral("title");
+        nameCol.type = QStringLiteral("TEXT");
+        TableColumn genCol;
+        genCol.name = QStringLiteral("computed");
+        genCol.type = QStringLiteral("TEXT");
+        genCol.generatedExpression = QStringLiteral("upper(title)");
+        schema.columns = {idCol, nameCol, genCol};
+
+        DataPageResult page;
+        page.schema = schema;
+        page.editable = true;
+        page.result.columns = {"id", "title", "computed"};
+        page.result.rows = {
+            {1, QStringLiteral("alpha"), QStringLiteral("ALPHA")},
+            {2, QStringLiteral("beta"), QStringLiteral("BETA")}
+        };
+
+        DataGridModel dm;
+        dm.setPage(page);
+        QCOMPARE(dm.duplicateRows({0}), 1);
+        QCOMPARE(dm.rowCount(), 3);
+        QCOMPARE(dm.rows.at(2).state, DataRowState::Inserted);
+        QCOMPARE(dm.index(2, 0).data(Qt::DisplayRole).toString(), QStringLiteral("DEFAULT"));
+        QCOMPARE(dm.index(2, 1).data(Qt::EditRole).toString(), QStringLiteral("alpha"));
+        QCOMPARE(dm.index(2, 2).data(Qt::DisplayRole).toString(), QStringLiteral("DEFAULT"));
+
+        const QString savedTheme = quesail::currentThemeId();
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        const QColor lightInserted = dm.index(2, 1).data(Qt::BackgroundRole).value<QColor>();
+        quesail::setCurrentThemeId(QStringLiteral("dark"));
+        const QColor darkInserted = dm.index(2, 1).data(Qt::BackgroundRole).value<QColor>();
+        quesail::setCurrentThemeId(savedTheme);
+        QVERIFY(lightInserted.isValid() && darkInserted.isValid() && lightInserted != darkInserted);
+
+        dm.setSearchHighlight(QStringLiteral("beta"));
+        QCOMPARE(dm.searchMatches().size(), 2); // title="beta" + computed="BETA" (case-insensitive)
+        QCOMPARE(dm.currentSearchMatchIndex(), 0);
+        QVERIFY(dm.navigateSearchMatch(1).has_value());
+        QCOMPARE(dm.currentSearchMatchIndex(), 1);
+
+        QVERIFY(dm.setData(dm.index(0, 1), QStringLiteral("alpha-v2")));
+        QVERIFY(dm.setData(dm.index(2, 0), 99));
+        dm.deleteRows({1});
+        QueryResult base = page.result;
+        dm.applyCommittedChangesToResult(base, {0, 1});
+        QCOMPARE(base.rows.size(), 2);
+        QCOMPARE(base.rows.at(0).at(1).toString(), QStringLiteral("alpha-v2"));
+        QCOMPARE(base.rows.at(1).at(0).toInt(), 99);
+    }
+
+    // 4. CachedQueryRowsEditor + QueryPane parity: duplicate, paste, editable viewCell,
+    // search highlight in edit mode, inspector drawer types/comments, and committed patch.
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("sqlite-parity");
+        profile.name = QStringLiteral("Parity SQLite");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = quesail::test::sqliteFixture(dir.path());
+
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        QVERIFY(db->execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, note TEXT)", {}, cancel).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO items (id, title, note) VALUES (1, 'first', 'memo-1'), (2, 'second', NULL)", {}, cancel).error.isEmpty());
+        const auto rawRes = db->execute("SELECT * FROM items;", {}, cancel);
+        QVERIFY(rawRes.error.isEmpty());
+        const auto resolvedDs = queryDataSource(*db, profile, QStringLiteral("SELECT * FROM items;"), cancel, &rawRes);
+        QVERIFY(resolvedDs && resolvedDs->editableSnapshot);
+        db.reset();
+
+        QueryService service;
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.database = profile.database;
+        pane.resize(1200, 800);
+        pane.show();
+
+        QueryOutcome outcome;
+        outcome.results << rawRes;
+        outcome.result = rawRes;
+        outcome.dataSource = resolvedDs;
+        pane.applyOutcome(outcome, QStringLiteral("2 行"), &profile, {});
+
+        auto resolve = [profile] { return std::optional<ConnectionProfile>(profile); };
+        pane.editResultRows(service, profile, *resolvedDs->editableSnapshot, resolve, false);
+        QVERIFY(pane.editingResultRows());
+
+        auto* editor = pane.findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(editor);
+        auto* dupBtn = editor->findChild<QToolButton*>("duplicateCachedQueryRow");
+        auto* pasteBtn = editor->findChild<QToolButton*>("pasteCachedQueryRows");
+        auto* cellBtn = editor->findChild<QToolButton*>("viewCachedQueryCell");
+        auto* refreshBtn = editor->findChild<QToolButton*>("refreshCachedQueryRows");
+        auto* openSourceBtn = editor->findChild<QToolButton*>("openCachedQuerySourceTable");
+        auto* commitBtn = editor->findChild<QToolButton*>("commitCachedQueryRows");
+        QVERIFY(dupBtn && pasteBtn && cellBtn && refreshBtn && openSourceBtn && commitBtn);
+
+        QSignalSpy openSourceSpy(&pane, &QueryPane::openSourceDataPaneRequested);
+        openSourceBtn->click();
+        QCOMPARE(openSourceSpy.size(), 1);
+
+        // Inspector drawer works during edit mode with column types and comments.
+        auto* inspectorBtn = pane.findChild<QToolButton*>("queryResultInspector");
+        QVERIFY(inspectorBtn);
+        inspectorBtn->click();
+        auto* drawer = pane.findChild<quesail::ui::CellInspectorDrawer*>("cellInspectorDrawer");
+        QVERIFY(drawer && drawer->isVisible());
+        pane.table->setCurrentIndex(editor->model()->index(0, 1));
+        QApplication::processEvents();
+
+        // Search highlight works in edit mode.
+        auto* locateBtn = pane.findChild<QToolButton*>("queryResultLocateSearch");
+        auto* searchInput = pane.findChild<QLineEdit*>("queryResultSearchInput");
+        auto* searchCount = pane.findChild<QLabel*>("queryResultSearchCount");
+        QVERIFY(locateBtn && searchInput && searchCount && locateBtn->isEnabled());
+        locateBtn->setChecked(true);
+        searchInput->setText(QStringLiteral("memo-1"));
+        QCOMPARE(searchCount->text(), QStringLiteral("1 / 1"));
+        locateBtn->setChecked(false);
+
+        // Editable cell dialog writes back to DataGridModel.
+        pane.table->setCurrentIndex(editor->model()->index(0, 1));
+        bool cellEdited = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dlg = pane.findChild<QDialog*>("resultCellDialog");
+            if (!dlg) return;
+            auto* txt = dlg->findChild<QPlainTextEdit*>("resultCellText");
+            auto* applyCell = dlg->findChild<QPushButton*>("resultCellApply");
+            if (txt && !txt->isReadOnly() && applyCell) {
+                txt->setPlainText(QStringLiteral("first-via-dialog"));
+                cellEdited = true;
+                applyCell->click();
+            } else {
+                dlg->reject();
+            }
+        });
+        cellBtn->click();
+        QVERIFY(cellEdited);
+        QCOMPARE(editor->model()->index(0, 1).data(Qt::EditRole).toString(), QStringLiteral("first-via-dialog"));
+
+        // Duplicate row copies values into a staged new row, then commit updates pane->model.
+        dupBtn->click();
+        QCOMPARE(editor->model()->rowCount(), 3);
+        QCOMPARE(editor->model()->index(2, 1).data(Qt::EditRole).toString(), QStringLiteral("first-via-dialog"));
+        QVERIFY(editor->model()->setData(editor->model()->index(2, 0), 3));
+
+        QSignalSpy commitSpy(&service, &QueryService::dataCommitCompleted);
+        commitBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(commitSpy.size(), 1, 5000);
+        QVERIFY2(qvariant_cast<DataCommitResult>(commitSpy.first().at(1)).error.isEmpty(),
+                 qPrintable(qvariant_cast<DataCommitResult>(commitSpy.first().at(1)).error));
+        QTRY_VERIFY(!pane.editingResultRows());
+        QCOMPARE(pane.model->rowCount(), 3);
+        QCOMPARE(pane.model->index(0, 1).data(Qt::UserRole).toString(), QStringLiteral("first-via-dialog"));
+        QCOMPARE(pane.model->index(2, 0).data(Qt::UserRole).toInt(), 3);
     }
 }
 

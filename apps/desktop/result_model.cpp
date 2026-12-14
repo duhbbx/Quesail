@@ -15,26 +15,6 @@ using Operator = ResultModel::FilterOperator;
 
 bool isNull(const QVariant& cell) { return !cell.isValid() || cell.isNull(); }
 
-bool matches(const QVariant& value, const ResultModel::Filter& filter) {
-    if (filter.op == Operator::IsNull) return isNull(value);
-    if (filter.op == Operator::IsNotNull) return !isNull(value);
-    if (filter.op == Operator::NotEquals) {
-        if (isNull(value)) return true;
-        const auto text = value.userType() == QMetaType::QByteArray
-            ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
-        return text.compare(filter.text, Qt::CaseInsensitive) != 0;
-    }
-    if (isNull(value)) return false;
-    const auto text = value.userType() == QMetaType::QByteArray
-        ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
-    switch (filter.op) {
-    case Operator::Contains: return text.contains(filter.text, Qt::CaseInsensitive);
-    case Operator::Equals: return text.compare(filter.text, Qt::CaseInsensitive) == 0;
-    case Operator::StartsWith: return text.startsWith(filter.text, Qt::CaseInsensitive);
-    default: return false;
-    }
-}
-
 struct Number {
     bool negative = false;
     quint64 whole = 0;
@@ -104,6 +84,61 @@ int compareValues(const QVariant& a, const QVariant& b, Qt::SortOrder direction)
     }
     return direction == Qt::AscendingOrder ? (order < 0 ? -1 : order > 0 ? 1 : 0) :
         (order < 0 ? 1 : order > 0 ? -1 : 0);
+}
+
+std::optional<QVariant> parseNumericFilterText(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return std::nullopt;
+    bool ok = false;
+    const qlonglong signedVal = trimmed.toLongLong(&ok);
+    if (ok)
+        return QVariant::fromValue(signedVal);
+    const qulonglong unsignedVal = trimmed.toULongLong(&ok);
+    if (ok)
+        return QVariant::fromValue(unsignedVal);
+    const double doubleVal = trimmed.toDouble(&ok);
+    if (ok && std::isfinite(doubleVal))
+        return QVariant::fromValue(doubleVal);
+    return std::nullopt;
+}
+
+bool matches(const QVariant& value, const ResultModel::Filter& filter) {
+    if (filter.op == Operator::IsNull) return isNull(value);
+    if (filter.op == Operator::IsNotNull) return !isNull(value);
+    if (filter.op == Operator::NotEquals) {
+        if (isNull(value)) return true;
+        const auto text = value.userType() == QMetaType::QByteArray
+            ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
+        return text.compare(filter.text, Qt::CaseInsensitive) != 0;
+    }
+    if (isNull(value)) return false;
+    const auto text = value.userType() == QMetaType::QByteArray
+        ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
+    switch (filter.op) {
+    case Operator::Contains: return text.contains(filter.text, Qt::CaseInsensitive);
+    case Operator::Equals: return text.compare(filter.text, Qt::CaseInsensitive) == 0;
+    case Operator::StartsWith: return text.startsWith(filter.text, Qt::CaseInsensitive);
+    case Operator::Less:
+    case Operator::AtMost:
+    case Operator::Greater:
+    case Operator::AtLeast: {
+        int cmp = 0;
+        const auto parsedNum = number(value) ? parseNumericFilterText(filter.text) : std::nullopt;
+        if (parsedNum) {
+            cmp = compareValues(value, *parsedNum, Qt::AscendingOrder);
+        } else {
+            cmp = text.compare(filter.text, Qt::CaseInsensitive);
+            if (cmp == 0)
+                cmp = text.compare(filter.text, Qt::CaseSensitive);
+        }
+        if (filter.op == Operator::Less) return cmp < 0;
+        if (filter.op == Operator::AtMost) return cmp <= 0;
+        if (filter.op == Operator::Greater) return cmp > 0;
+        return cmp >= 0;
+    }
+    default: return false;
+    }
 }
 
 bool looksLikeIsoDatePrefix(QStringView sv) {
@@ -284,7 +319,8 @@ void ResultModel::setResult(quesail::QueryResult result) {
     beginResetModel();
     result_ = std::move(result);
     columnComments_.clear();
-    filter_.reset();
+    filters_.clear();
+    matchAny_ = false;
     whereFilter_.clear();
     whereRows_.clear();
     sort_.clear();
@@ -648,10 +684,42 @@ void ResultModel::setSortColumn(int column, Qt::SortOrder order, bool append) {
     endResetModel();
 }
 
+void ResultModel::setSortColumns(QVector<SortColumn> order) {
+    const int cols = columnCount();
+    QVector<SortColumn> cleaned;
+    cleaned.reserve(order.size());
+    for (const auto& entry : order) {
+        if (entry.column < 0 || entry.column >= cols)
+            continue;
+        const bool dup = std::any_of(cleaned.cbegin(), cleaned.cend(), [&](const auto& existing) {
+            return existing.column == entry.column;
+        });
+        if (!dup)
+            cleaned << entry;
+    }
+    beginResetModel();
+    sort_ = std::move(cleaned);
+    rebuildView();
+    endResetModel();
+}
+
 void ResultModel::setFilter(std::optional<Filter> filter) {
     if (filter && (filter->column < 0 || filter->column >= columnCount())) return;
+    QVector<Filter> next;
+    if (filter)
+        next << *filter;
+    setFilters(std::move(next), false);
+}
+
+void ResultModel::setFilters(QVector<Filter> filters, bool matchAny) {
+    const int cols = columnCount();
+    for (const auto& f : filters) {
+        if (f.column < 0 || f.column >= cols)
+            return;
+    }
     beginResetModel();
-    filter_ = std::move(filter);
+    filters_ = std::move(filters);
+    matchAny_ = matchAny;
     whereFilter_.clear();
     whereRows_.clear();
     rebuildView();
@@ -662,7 +730,8 @@ void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
     if (std::any_of(rows.cbegin(), rows.cend(), [&](int row) { return row < 0 || row >= result_.rows.size(); }))
         return;
     beginResetModel();
-    filter_.reset();
+    filters_.clear();
+    matchAny_ = false;
     whereFilter_ = std::move(expression);
     whereRows_ = std::move(rows);
     rebuildView();
@@ -677,11 +746,32 @@ void ResultModel::rebuildView() {
     }
     if (!whereFilter_.isEmpty()) {
         displayRows_ = whereRows_;
-    } else {
+    } else if (filters_.isEmpty()) {
         displayRows_.reserve(result_.rows.size());
         for (int row = 0; row < result_.rows.size(); ++row)
-            if (!filter_ || matches(result_.rows[row].value(filter_->column), *filter_))
+            displayRows_ << row;
+    } else {
+        displayRows_.reserve(result_.rows.size());
+        for (int row = 0; row < result_.rows.size(); ++row) {
+            const auto& cells = result_.rows[row];
+            bool ok = matchAny_ ? false : true;
+            for (const auto& f : filters_) {
+                const bool m = matches(cells.value(f.column), f);
+                if (matchAny_) {
+                    if (m) {
+                        ok = true;
+                        break;
+                    }
+                } else {
+                    if (!m) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok)
                 displayRows_ << row;
+        }
     }
     if (sort_.isEmpty()) {
         rebuildSearchMatches();

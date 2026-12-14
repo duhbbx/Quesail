@@ -15,6 +15,7 @@ namespace quesail::ui { class ObjectGrid; }
 
 class QAction;
 class QComboBox;
+class QEvent;
 class QLineEdit;
 class QToolButton;
 class QTimer;
@@ -36,6 +37,7 @@ public:
     void setPage(const quesail::DataPageResult&);
     bool canAddRow() const;
     void addRow();
+    int duplicateRows(const QVector<int>& sourceRows);
     static QVector<QStringList> parseTabularClipboardRows(const QString &text);
     int pasteRowsAsNew(const QVector<QStringList> &tabularRows, bool firstRowIsHeader = false);
     bool canDeleteStagedRows(const QVector<int>&) const;
@@ -48,6 +50,7 @@ public:
     void discard();
     int pendingCount()const;
     QVector<quesail::DataRowChange> changes()const;
+    void applyCommittedChangesToResult(quesail::QueryResult& base, const QVector<int>& sourceRows) const;
     quesail::QueryResult exportResult()const;
     void setColumnFormat(int column, ResultModel::ColumnDisplayFormat format);
     ResultModel::ColumnDisplayFormat columnFormat(int column) const;
@@ -58,6 +61,11 @@ public:
     bool showColumnComments() const { return showColumnComments_; }
     void setShowInvisibleChars(bool show);
     bool showInvisibleChars() const { return showInvisibleChars_; }
+    void setSearchHighlight(const QString& query, bool caseSensitive = false);
+    const QString& searchHighlightQuery() const { return searchHighlightQuery_; }
+    const QVector<ResultModel::SearchMatch>& searchMatches() const { return searchMatches_; }
+    int currentSearchMatchIndex() const { return currentSearchMatchIndex_; }
+    std::optional<ResultModel::SearchMatch> navigateSearchMatch(int delta);
 signals:
     void pendingChanged();
 private:
@@ -67,7 +75,13 @@ private:
     std::optional<QVariant> highlightedMatchValue_;
     bool showColumnComments_ = true;
     bool showInvisibleChars_ = false;
+    QString searchHighlightQuery_;
+    bool searchCaseSensitive_ = false;
+    QVector<ResultModel::SearchMatch> searchMatches_;
+    QSet<quint64> searchMatchKeys_;
+    int currentSearchMatchIndex_ = -1;
     void rebuildColumnFormatCache();
+    void rebuildSearchMatches();
 };
 
 class CachedQueryRowsEditor final : public QWidget {
@@ -84,20 +98,32 @@ public:
     bool dirty() const { return model_->pendingCount() > 0; }
     bool busy() const { return preparing_ || !requestId_.isEmpty(); }
     void updateActions();
+    void applyCommittedTo(quesail::QueryResult& base) const;
 signals:
     void closed(const QString& status, bool stale);
+    void committed(const quesail::DataCommitResult& result);
+    void refreshRequested();
+    void openSourceTableRequested();
     void activityChanged();
+protected:
+    void changeEvent(QEvent* event) override;
 private:
     quesail::ui::ObjectGrid& grid_;
     quesail::QueryService& service_;
     quesail::DatabaseKind driver_;
     ResolveProfile resolveProfile_;
     DataGridModel* model_;
-    QToolButton *insert_, *remove_, *commit_, *discard_, *close_, *stop_;
+    QString tableName_;
+    QVector<int> sourceRows_;
+    QToolButton *insert_, *duplicate_ = nullptr, *paste_ = nullptr, *remove_, *commit_, *discard_,
+        *inspectCell_ = nullptr, *refresh_ = nullptr, *openSource_ = nullptr, *stop_, *close_;
     QLabel* status_;
     QString requestId_;
-    bool preparing_ = false, stale_ = false;
+    bool preparing_ = false, stale_ = false, preserveStatusMessage_ = false;
     QVector<int> selectedRows() const;
+    void focusNewInsertedRow(int firstRow);
+    void pasteClipboardRows();
+    void updateStatusSummary();
     void commit();
     void finish(const QString&, const quesail::DataCommitResult&);
 };
@@ -146,6 +172,7 @@ public:
     static quesail::DataFilter defaultFilterOperator();
     static void setDefaultFilterOperator(quesail::DataFilter op);
     static QVector<QPair<QString, quesail::DataFilter>> orderedFilterOperations();
+    static QString filterOperatorLabel(quesail::DataFilter op);
     static QVector<FilterHistoryEntry> loadFilterHistory(const QString &tableKey);
     static void recordFilterHistory(const QString &tableKey, const FilterHistoryEntry &entry);
     static void clearFilterHistory(const QString &tableKey);

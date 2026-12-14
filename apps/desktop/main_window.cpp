@@ -1606,6 +1606,19 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     };
     connect(pane, &QueryPane::editSourceTableRequested, this,
             [openEditableResult](const quesail::QueryDataSource &source) { openEditableResult(source, true); });
+    connect(pane, &QueryPane::openSourceDataPaneRequested, this,
+            [this, pane](const quesail::QueryDataSource &source) {
+                const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                    [&](const auto& p) { return p.id == pane->profileId; });
+                if (profile == profiles_.cend() || service_.operationBusy())
+                    return;
+                quesail::CatalogNode node;
+                node.kind = "table";
+                node.database = source.database;
+                node.schema = source.schema;
+                node.name = node.object = source.object;
+                createDataPane(*profile, node)->openSavedView({{"filterExpression", source.filter}});
+            });
     connect(pane, &QueryPane::autoEditResultRequested, this,
             [openEditableResult](const quesail::QueryDataSource &source) { openEditableResult(source, false); });
     connect(pane, &QueryPane::resultEditActivityChanged, this, &MainWindow::refreshWorkspaceActivity);

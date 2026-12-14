@@ -8,6 +8,7 @@
 #include "data_pane.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/operation_timing.hpp"
@@ -558,6 +559,14 @@ QVector<int> selectedDataRows(const QTableView& grid) {
         rows.insert(grid.currentIndex().row());
     return QVector<int>(rows.cbegin(), rows.cend());
 }
+
+QColor blendThemeColor(const QColor& base, const QColor& accent, qreal ratio) {
+    const qreal t = qBound<qreal>(0.0, ratio, 1.0);
+    return QColor::fromRgbF(
+        base.redF() * (1.0 - t) + accent.redF() * t,
+        base.greenF() * (1.0 - t) + accent.greenF() * t,
+        base.blueF() * (1.0 - t) + accent.blueF() * t);
+}
 }
 
 CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, const ResultModel& result,
@@ -565,7 +574,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
                                            const quesail::EditableQuerySnapshot& snapshot,
                                            ResolveProfile resolveProfile)
     : grid_(grid), service_(service), driver_(profile.driver), resolveProfile_(std::move(resolveProfile)),
-      model_(new DataGridModel(this)) {
+      model_(new DataGridModel(this)), tableName_(snapshot.table.node.object) {
     namespace ui = quesail::ui;
     using Icon = ui::QuickActionIcon;
     setObjectName("queryResultEditor");
@@ -577,22 +586,29 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     strip->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto* tools = strip->row();
     insert_ = new ui::Button("新增记录", "insertCachedQueryRow", Icon::Add);
+    duplicate_ = new ui::Button("复制行", "duplicateCachedQueryRow", Icon::Copy);
+    duplicate_->setToolTip("复制当前选中记录为待提交的新行（跳过自增列与生成列）");
+    paste_ = new ui::Button("粘贴新行", "pasteCachedQueryRows", Icon::Import);
+    paste_->setToolTip("从剪贴板解析制表符或逗号分隔的多行数据并粘贴为待提交新行");
     const bool quest = driver_ == quesail::DatabaseKind::QuestDb;
     remove_ = new ui::Button(quest ? "移除新增草稿" : "删除所选行", "deleteCachedQueryRows", Icon::Remove);
     commit_ = new ui::Button("提交修改", "commitCachedQueryRows", Icon::Check);
-    ui::setButtonIcon(commit_, Icon::Check, Qt::white);
+    ui::setButtonIcon(commit_, Icon::Check, QColor(quesail::activeThemeSpec().colors.textSelected));
     commit_->setProperty("primary", true);
     discard_ = new ui::Button("放弃修改", "discardCachedQueryRows", Icon::Undo);
+    inspectCell_ = new ui::Button("查看单元格", "viewCachedQueryCell", Icon::Views);
+    refresh_ = new ui::Button("刷新", "refreshCachedQueryRows", Icon::Refresh);
+    openSource_ = new ui::Button("在数据页打开", "openCachedQuerySourceTable", Icon::Tables);
+    openSource_->setToolTip("在完整表数据视图中打开源表");
     stop_ = new ui::Button("停止", "stopCachedQueryCommit", Icon::Stop);
     close_ = new ui::Button("退出编辑", "closeCachedQueryRows", Icon::Close);
-    for (auto* button : {insert_, remove_, commit_, discard_, stop_})
+    for (auto* button : {insert_, duplicate_, paste_, remove_, commit_, discard_, inspectCell_, refresh_, openSource_, stop_})
         tools->addWidget(button);
     tools->addStretch();
     tools->addWidget(close_);
-    strip->complete({insert_, remove_, commit_, discard_, stop_, close_});
+    strip->complete({insert_, duplicate_, paste_, remove_, commit_, discard_, inspectCell_, refresh_, openSource_, stop_, close_});
     layout->addWidget(strip);
-    status_ = new QLabel(quesail::trText(QString("直接编辑当前结果。新增记录写入 %1，提交时会核对原记录。"))
-                             .arg(snapshot.table.node.object));
+    status_ = new QLabel;
     status_->setObjectName("queryResultEditStatus");
     status_->setTextFormat(Qt::PlainText);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -603,9 +619,13 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     quesail::DataPageResult page;
     page.schema = snapshot.table;
     page.result = result.displayedResult();
-    if (!snapshot.versions.isEmpty())
-        for (int row = 0; row < result.rowCount(); ++row)
-            page.versions << snapshot.versions.value(result.sourceRow(row));
+    sourceRows_.reserve(result.rowCount());
+    for (int row = 0; row < result.rowCount(); ++row) {
+        const int srcRow = result.sourceRow(row);
+        sourceRows_ << srcRow;
+        if (!snapshot.versions.isEmpty())
+            page.versions << snapshot.versions.value(srcRow);
+    }
     const auto& table = page.schema;
     const bool trino = driver_ == quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(driver_);
     const bool streaming = quesail::isStreamingSql(driver_);
@@ -630,26 +650,44 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     }
     model_->setPage(page);
     connect(insert_, &QToolButton::clicked, this, [this] {
+        finishCellEditing();
         const int row = model_->rowCount();
         model_->addRow();
-        if (model_->rowCount() == row) return;
-        for (int column = 0; column < model_->columnCount(); ++column) {
-            const auto index = model_->index(row, column);
-            if (!grid_.isColumnHidden(column) && (index.flags() & Qt::ItemIsEditable)) {
-                grid_.setCurrentIndex(index);
-                grid_.scrollTo(index);
-                grid_.setFocus();
-                return;
-            }
-        }
-        grid_.scrollToBottom();
+        focusNewInsertedRow(row);
     });
-    connect(remove_, &QToolButton::clicked, this, [this] { model_->deleteRows(selectedRows()); });
+    connect(duplicate_, &QToolButton::clicked, this, [this] {
+        finishCellEditing();
+        const int firstNew = model_->rowCount();
+        const int added = model_->duplicateRows(selectedRows());
+        if (added > 0)
+            focusNewInsertedRow(firstNew);
+    });
+    connect(paste_, &QToolButton::clicked, this, &CachedQueryRowsEditor::pasteClipboardRows);
+    connect(remove_, &QToolButton::clicked, this, [this] {
+        finishCellEditing();
+        model_->deleteRows(selectedRows());
+    });
     connect(discard_, &QToolButton::clicked, this, [this] {
+        finishCellEditing();
         model_->discard();
-        if (!stale_) status_->setText("已放弃未提交的修改。");
+        if (!stale_) {
+            preserveStatusMessage_ = true;
+            status_->setText(quesail::trText(QStringLiteral("已放弃未提交的修改。")));
+        }
     });
     connect(commit_, &QToolButton::clicked, this, &CachedQueryRowsEditor::commit);
+    connect(inspectCell_, &QToolButton::clicked, this, [this] {
+        if (grid_.currentIndex().isValid())
+            quesail::ui::inspectCell(&grid_, grid_.currentIndex());
+    });
+    connect(refresh_, &QToolButton::clicked, this, [this] {
+        if (!busy() && !dirty())
+            emit refreshRequested();
+    });
+    connect(openSource_, &QToolButton::clicked, this, [this] {
+        if (!busy())
+            emit openSourceTableRequested();
+    });
     connect(close_, &QToolButton::clicked, this, [this] {
         finishCellEditing();
         if (!dirty() && !busy()) emit closed(stale_ ? status_->text() : QString{}, stale_);
@@ -657,15 +695,89 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     connect(stop_, &QToolButton::clicked, this, [this] {
         if (requestId_.isEmpty()) return;
         service_.cancel();
-        status_->setText("正在停止提交…");
+        preserveStatusMessage_ = true;
+        status_->setText(quesail::trText(QStringLiteral("正在停止提交…")));
     });
-    connect(model_, &DataGridModel::pendingChanged, this, &CachedQueryRowsEditor::updateActions);
+    connect(model_, &DataGridModel::pendingChanged, this, [this] {
+        preserveStatusMessage_ = false;
+        updateActions();
+    });
     connect(&service_, &quesail::QueryService::dataCommitCompleted, this, &CachedQueryRowsEditor::finish);
+    updateStatusSummary();
+}
+
+void CachedQueryRowsEditor::focusNewInsertedRow(int firstRow) {
+    if (firstRow < 0 || firstRow >= model_->rowCount())
+        return;
+    for (int column = 0; column < model_->columnCount(); ++column) {
+        const auto index = model_->index(firstRow, column);
+        if (!grid_.isColumnHidden(column) && (index.flags() & Qt::ItemIsEditable)) {
+            grid_.setCurrentIndex(index);
+            grid_.scrollTo(index);
+            grid_.setFocus();
+            return;
+        }
+    }
+    grid_.scrollToBottom();
+}
+
+void CachedQueryRowsEditor::pasteClipboardRows() {
+    if (busy() || stale_ || !model_->canAddRow())
+        return;
+    finishCellEditing();
+    const QString clipText = QApplication::clipboard() ? QApplication::clipboard()->text() : QString{};
+    const auto parsedRows = DataGridModel::parseTabularClipboardRows(clipText);
+    if (parsedRows.isEmpty()) {
+        preserveStatusMessage_ = true;
+        status_->setText(quesail::trText(QStringLiteral("剪贴板中没有可粘贴的表格数据。")));
+        return;
+    }
+    const int firstNew = model_->rowCount();
+    const int pasted = model_->pasteRowsAsNew(parsedRows, false);
+    if (pasted > 0) {
+        preserveStatusMessage_ = true;
+        status_->setText(quesail::trText(QStringLiteral("已粘贴 %1 条新行（待提交）")).arg(pasted));
+        focusNewInsertedRow(firstNew);
+    }
+}
+
+void CachedQueryRowsEditor::updateStatusSummary() {
+    if (stale_ || !requestId_.isEmpty() || preserveStatusMessage_)
+        return;
+    int inserted = 0, modified = 0, deleted = 0;
+    for (const auto& row : model_->rows) {
+        if (row.state == quesail::DataRowState::Inserted) ++inserted;
+        else if (row.state == quesail::DataRowState::Modified) ++modified;
+        else if (row.state == quesail::DataRowState::Deleted) ++deleted;
+    }
+    if (inserted + modified + deleted > 0) {
+        status_->setText(quesail::trText(QStringLiteral("待提交：新增 %1 · 修改 %2 · 删除 %3（目标表 %4）"))
+                             .arg(inserted).arg(modified).arg(deleted).arg(tableName_));
+    } else {
+        status_->setText(quesail::trText(QStringLiteral("直接编辑 %1 · 双击单元格修改，支持新增、复制行、粘贴新行与删除"))
+                             .arg(tableName_));
+    }
 }
 
 void CachedQueryRowsEditor::attach() {
     grid_.setItemDelegate(new CellDelegate(&grid_, this));
     connect(grid_.selectionModel(), &QItemSelectionModel::selectionChanged, this, &CachedQueryRowsEditor::updateActions);
+    connect(grid_.selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex& current, const QModelIndex&) {
+                if (current.isValid() && current.row() < model_->rows.size() &&
+                    current.column() < model_->schema.columns.size()) {
+                    const auto& row = model_->rows.at(current.row());
+                    const bool defaultValue = row.defaulted.contains(current.column()) ||
+                        (row.state == quesail::DataRowState::Inserted && !row.touched.contains(current.column()));
+                    const auto& value = row.values.at(current.column());
+                    model_->setHighlightedMatchValue((defaultValue || nullValue(value))
+                                                         ? std::nullopt
+                                                         : std::optional<QVariant>(value));
+                } else {
+                    model_->setHighlightedMatchValue(std::nullopt);
+                }
+                updateActions();
+            });
     updateActions();
 }
 
@@ -681,6 +793,14 @@ void CachedQueryRowsEditor::updateActions() {
                                    : QAbstractItemView::NoEditTriggers);
     insert_->setEnabled(editable && model_->canAddRow());
     const auto rows = selectedRows();
+    const bool hasCopyableSource = std::any_of(rows.cbegin(), rows.cend(), [this](int r) {
+        return r >= 0 && r < model_->rows.size() &&
+               model_->rows.at(r).state != quesail::DataRowState::Deleted;
+    });
+    if (duplicate_)
+        duplicate_->setEnabled(editable && model_->canAddRow() && hasCopyableSource);
+    if (paste_)
+        paste_->setEnabled(editable && model_->canAddRow());
     bool removable = !rows.isEmpty();
     if (removable && driver_ == quesail::DatabaseKind::QuestDb)
         removable = rows.size() == 1 && model_->rows[rows.front()].state == quesail::DataRowState::Inserted;
@@ -692,16 +812,60 @@ void CachedQueryRowsEditor::updateActions() {
     remove_->setEnabled(editable && removable);
     const auto state = rows.size() == 1 ? model_->rows[rows.front()].state : quesail::DataRowState::Clean;
     remove_->setText(state == quesail::DataRowState::Inserted || driver_ == quesail::DatabaseKind::QuestDb
-        ? QStringLiteral("移除新增草稿") : state == quesail::DataRowState::Deleted
-        ? QStringLiteral("撤销删除") : QStringLiteral("删除所选行"));
+        ? quesail::trText(QStringLiteral("移除新增草稿")) : state == quesail::DataRowState::Deleted
+        ? quesail::trText(QStringLiteral("撤销删除"))
+        : rows.size() > 1 ? quesail::trText(QStringLiteral("删除 %1 行")).arg(rows.size())
+                          : quesail::trText(QStringLiteral("删除所选行")));
     commit_->setEnabled(editable && !service_.busy() && dirty());
     discard_->setEnabled(idle && dirty());
+    if (inspectCell_)
+        inspectCell_->setEnabled(idle && grid_.currentIndex().isValid());
+    if (refresh_)
+        refresh_->setEnabled(idle && !dirty());
+    if (openSource_)
+        openSource_->setEnabled(idle);
     close_->setEnabled(idle && !dirty());
     stop_->setEnabled(!requestId_.isEmpty());
+    updateStatusSummary();
 }
 
 void CachedQueryRowsEditor::appendCellActions(QMenu& menu, const QModelIndex& index) {
-    if (!busy() && !stale_ && (index.flags() & Qt::ItemIsEditable)) {
+    if (busy() || stale_)
+        return;
+    using Icon = quesail::ui::QuickActionIcon;
+    menu.addSeparator();
+    auto* addAct = quesail::ui::addIconAction(menu, Icon::Add, "新增记录", this, [this] {
+        finishCellEditing();
+        const int row = model_->rowCount();
+        model_->addRow();
+        focusNewInsertedRow(row);
+    });
+    addAct->setEnabled(model_->canAddRow());
+    const auto rows = selectedRows();
+    const bool hasCopyable = std::any_of(rows.cbegin(), rows.cend(), [this](int r) {
+        return r >= 0 && r < model_->rows.size() &&
+               model_->rows.at(r).state != quesail::DataRowState::Deleted;
+    });
+    auto* dupAct = quesail::ui::addIconAction(menu, Icon::Copy, "复制所选行", this, [this] {
+        finishCellEditing();
+        const int firstNew = model_->rowCount();
+        const int added = model_->duplicateRows(selectedRows());
+        if (added > 0)
+            focusNewInsertedRow(firstNew);
+    });
+    dupAct->setObjectName(QStringLiteral("duplicateCachedQueryRowsAction"));
+    dupAct->setEnabled(model_->canAddRow() && hasCopyable);
+    const QString clipText = QApplication::clipboard() ? QApplication::clipboard()->text() : QString{};
+    const auto parsedRows = DataGridModel::parseTabularClipboardRows(clipText);
+    auto* pasteAct = quesail::ui::addIconAction(menu, Icon::Import, "粘贴为新行", this, &CachedQueryRowsEditor::pasteClipboardRows);
+    pasteAct->setObjectName(QStringLiteral("pasteCachedQueryRowsAction"));
+    pasteAct->setEnabled(model_->canAddRow() && !parsedRows.isEmpty());
+    auto* delAct = quesail::ui::addIconAction(menu, Icon::Remove, remove_->text(), this, [this] {
+        finishCellEditing();
+        model_->deleteRows(selectedRows());
+    });
+    delAct->setEnabled(remove_->isEnabled());
+    if (index.isValid() && (index.flags() & Qt::ItemIsEditable)) {
         menu.addSeparator();
         const auto selected = grid_.selectionModel() ? grid_.selectionModel()->selectedIndexes() : QModelIndexList{};
         appendDataEditActions(menu, *model_, index, driver_, selected);
@@ -718,8 +882,13 @@ void CachedQueryRowsEditor::finishCellEditing() {
 void CachedQueryRowsEditor::invalidate() {
     finishCellEditing();
     stale_ = true;
-    status_->setText("查询上下文已变化。请退出编辑并重新运行查询。");
+    preserveStatusMessage_ = true;
+    status_->setText(quesail::trText(QStringLiteral("查询上下文已变化。请退出编辑并重新运行查询。")));
     updateActions();
+}
+
+void CachedQueryRowsEditor::applyCommittedTo(quesail::QueryResult& base) const {
+    model_->applyCommittedChangesToResult(base, sourceRows_);
 }
 
 void CachedQueryRowsEditor::commit() {
@@ -733,16 +902,21 @@ void CachedQueryRowsEditor::commit() {
     });
     const auto target = resolveProfile_();
     if (stale_ || !target) {
-        if (!stale_) status_->setText("连接未就绪，修改仍保留。");
+        if (!stale_) {
+            preserveStatusMessage_ = true;
+            status_->setText(quesail::trText(QStringLiteral("连接未就绪，修改仍保留。")));
+        }
         return;
     }
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (!service_.commitData(*target, model_->schema, model_->changes(), id)) {
-        status_->setText("正在执行另一项数据库操作，请稍后重试。");
+        preserveStatusMessage_ = true;
+        status_->setText(quesail::trText(QStringLiteral("正在执行另一项数据库操作，请稍后重试。")));
         return;
     }
     requestId_ = id;
-    status_->setText("正在提交结果中的数据修改…");
+    preserveStatusMessage_ = true;
+    status_->setText(quesail::trText(QStringLiteral("正在提交结果中的数据修改…")));
 }
 
 void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitResult& result) {
@@ -751,18 +925,31 @@ void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitR
     if (result.commitUnknown || ((result.cancelled || !result.error.isEmpty()) &&
                                  (result.inserted || result.updated || result.deleted) && !result.rolledBack)) {
         stale_ = true;
+        preserveStatusMessage_ = true;
         status_->setText(quesail::trText(QStringLiteral("%1\n提交结果需要核对。请退出编辑并重新运行查询。")).arg(result.error));
     } else if (result.error.isEmpty() && !result.cancelled) {
+        emit committed(result);
         emit closed(quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3。重新运行查询可查看最新结果。"))
                         .arg(result.inserted).arg(result.updated).arg(result.deleted), true);
         return;
     } else if (result.cancelled) {
-        status_->setText("提交已停止，修改仍保留。");
+        preserveStatusMessage_ = true;
+        status_->setText(quesail::trText(QStringLiteral("提交已停止，修改仍保留。")));
     } else {
+        preserveStatusMessage_ = true;
         status_->setText(result.error);
     }
     updateActions();
     emit activityChanged();
+}
+
+void CachedQueryRowsEditor::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event && event->type() == QEvent::LanguageChange) {
+        quesail::ui::setButtonIcon(commit_, quesail::ui::QuickActionIcon::Check,
+                                   QColor(quesail::activeThemeSpec().colors.textSelected));
+        updateActions();
+    }
 }
 
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
@@ -802,18 +989,30 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         return text.size() > 150 ? text.left(150) + QStringLiteral("…") : text;
     }
     if(role==Qt::BackgroundRole){
-        if(row.state==quesail::DataRowState::Deleted)return QColor("#fbe8e6");
-        if(row.state==quesail::DataRowState::Inserted)return QColor("#e7f4ec");
-        if(row.touched.contains(i.column()))return QColor("#fff2ce");
+        const auto spec = quesail::activeThemeSpec();
+        const QColor surface(spec.colors.bgSurface);
+        if (!searchHighlightQuery_.isEmpty() && !searchMatches_.isEmpty()) {
+            const quint64 cellKey = (quint64(i.row()) << 32) | quint32(i.column());
+            if (searchMatchKeys_.contains(cellKey)) {
+                const bool focused = currentSearchMatchIndex_ >= 0 &&
+                    currentSearchMatchIndex_ < searchMatches_.size() &&
+                    searchMatches_.at(currentSearchMatchIndex_).row == i.row() &&
+                    searchMatches_.at(currentSearchMatchIndex_).column == i.column();
+                return blendThemeColor(surface, QColor(spec.colors.warning),
+                                       focused ? (spec.isDark ? 0.55 : 0.45) : (spec.isDark ? 0.28 : 0.24));
+            }
+        }
+        const qreal stateBlend = spec.isDark ? 0.24 : 0.16;
+        if(row.state==quesail::DataRowState::Deleted) return blendThemeColor(surface, QColor(spec.colors.danger), stateBlend);
+        if(row.state==quesail::DataRowState::Inserted) return blendThemeColor(surface, QColor(spec.colors.success), stateBlend);
+        if(row.touched.contains(i.column())) return blendThemeColor(surface, QColor(spec.colors.warning), stateBlend);
         if(highlightMatchingValues_ && highlightedMatchValue_.has_value() && !defaultValue && !nullValue(value) &&
            ResultModel::sameHighlightValue(value, *highlightedMatchValue_)) {
-            const bool dark = QApplication::instance() &&
-                QApplication::palette().color(QPalette::Window).lightness() < 128;
-            return ResultModel::matchingCellBackground(dark);
+            return ResultModel::matchingCellBackground(spec.isDark);
         }
     }
     if(role==Qt::FontRole && row.state==quesail::DataRowState::Deleted){QFont f;f.setStrikeOut(true);return f;}
-    if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor("#8291a1");
+    if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor(quesail::activeThemeSpec().colors.textMuted);
     return {};
 }
 QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
@@ -884,6 +1083,7 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
     if(value.userType()==QMetaType::QByteArray?value.toByteArray().size()>65536:value.toString().size()>32768)return false;
     auto& row=rows[i.row()];row.values[i.column()]=value;row.defaulted.remove(i.column());row.touched.insert(i.column());
     if(row.state!=quesail::DataRowState::Inserted){if(sameValue(value,row.original[i.column()]))row.touched.remove(i.column());row.state=row.touched.isEmpty()?quesail::DataRowState::Clean:quesail::DataRowState::Modified;}
+    if(!searchHighlightQuery_.isEmpty())rebuildSearchMatches();
     emit dataChanged(i,i);emit headerDataChanged(Qt::Vertical,i.row(),i.row());emit pendingChanged();return true;
 }
 void DataGridModel::rebuildColumnFormatCache() {
@@ -944,12 +1144,60 @@ void DataGridModel::setShowInvisibleChars(bool show) {
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
                          {Qt::DisplayRole, Qt::ToolTipRole});
 }
-void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();endResetModel();emit pendingChanged();}
+void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();rebuildSearchMatches();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {
     const auto pending = pendingCount();
     return (editable && pending < 1000) || (canInsertSingleRow && !pending);
 }
-void DataGridModel::addRow(){if(!canAddRow())return;int index=rows.size();beginInsertRows({},index,index);quesail::DataRowChange row;row.state=quesail::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
+void DataGridModel::addRow(){if(!canAddRow())return;int index=rows.size();beginInsertRows({},index,index);quesail::DataRowChange row;row.state=quesail::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;if(!searchHighlightQuery_.isEmpty())rebuildSearchMatches();endInsertRows();emit pendingChanged();}
+
+int DataGridModel::duplicateRows(const QVector<int>& sourceRows) {
+    if (!canAddRow() || schema.columns.isEmpty() || sourceRows.isEmpty())
+        return 0;
+    QVector<int> ordered = sourceRows;
+    std::sort(ordered.begin(), ordered.end());
+    ordered.erase(std::unique(ordered.begin(), ordered.end()), ordered.end());
+    QVector<quesail::DataRowChange> added;
+    for (int srcIdx : ordered) {
+        if (srcIdx < 0 || srcIdx >= rows.size())
+            continue;
+        if (pendingCount() + added.size() >= 1000 ||
+            (!editable && canInsertSingleRow && (pendingCount() > 0 || !added.isEmpty())))
+            break;
+        const auto& src = rows.at(srcIdx);
+        if (src.state == quesail::DataRowState::Deleted)
+            continue;
+        quesail::DataRowChange copy;
+        copy.state = quesail::DataRowState::Inserted;
+        copy.values.resize(schema.columns.size());
+        for (int c = 0; c < schema.columns.size(); ++c) {
+            const auto& col = schema.columns.at(c);
+            if (col.autoIncrement || !col.protectedReason.isEmpty() || !col.generatedExpression.isEmpty())
+                continue;
+            const bool srcDefault = src.defaulted.contains(c) ||
+                (src.state == quesail::DataRowState::Inserted && !src.touched.contains(c));
+            if (srcDefault)
+                continue;
+            if (c < src.values.size()) {
+                copy.values[c] = src.values.at(c);
+                copy.touched.insert(c);
+            }
+        }
+        added.push_back(std::move(copy));
+    }
+    if (added.isEmpty())
+        return 0;
+    const int first = rows.size();
+    const int last = first + added.size() - 1;
+    beginInsertRows({}, first, last);
+    for (auto& r : added)
+        rows << std::move(r);
+    if (!searchHighlightQuery_.isEmpty())
+        rebuildSearchMatches();
+    endInsertRows();
+    emit pendingChanged();
+    return added.size();
+}
 
 QVector<QStringList> DataGridModel::parseTabularClipboardRows(const QString &text) {
     QVector<QStringList> parsed;
@@ -1087,6 +1335,8 @@ int DataGridModel::pasteRowsAsNew(const QVector<QStringList> &tabularRows, bool 
     beginInsertRows({}, first, last);
     for (auto &row : added)
         rows << std::move(row);
+    if (!searchHighlightQuery_.isEmpty())
+        rebuildSearchMatches();
     endInsertRows();
     emit pendingChanged();
     return added.size();
@@ -1188,8 +1438,11 @@ void DataGridModel::deleteRows(QVector<int> selection) {
         }
         changed = true;
     }
-    if (changed)
+    if (changed) {
+        if (!searchHighlightQuery_.isEmpty())
+            rebuildSearchMatches();
         emit pendingChanged();
+    }
 }
 bool DataGridModel::isCellModified(const QModelIndex& index) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= rows.size() ||
@@ -1213,6 +1466,7 @@ void DataGridModel::restoreCell(const QModelIndex& i){
         row.touched.remove(i.column());
         row.defaulted.remove(i.column());
         row.values[i.column()] = {};
+        if (!searchHighlightQuery_.isEmpty()) rebuildSearchMatches();
         emit dataChanged(i, i);
         emit headerDataChanged(Qt::Vertical, i.row(), i.row());
         emit pendingChanged();
@@ -1224,6 +1478,7 @@ void DataGridModel::restoreCell(const QModelIndex& i){
     row.touched.remove(i.column());
     row.values[i.column()] = row.original[i.column()];
     row.state = row.touched.isEmpty() ? quesail::DataRowState::Clean : quesail::DataRowState::Modified;
+    if (!searchHighlightQuery_.isEmpty()) rebuildSearchMatches();
     emit dataChanged(i, i);
     emit headerDataChanged(Qt::Vertical, i.row(), i.row());
     emit pendingChanged();
@@ -1281,13 +1536,97 @@ void DataGridModel::useDefault(const QModelIndex& index) {
         row.state=quesail::DataRowState::Modified;
     }
     row.values[index.column()]={};
+    if (!searchHighlightQuery_.isEmpty()) rebuildSearchMatches();
     emit dataChanged(index,index);
     emit headerDataChanged(Qt::Vertical,index.row(),index.row());
     emit pendingChanged();
 }
-void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==quesail::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=quesail::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}endResetModel();emit pendingChanged();}
+void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==quesail::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=quesail::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}if(!searchHighlightQuery_.isEmpty())rebuildSearchMatches();endResetModel();emit pendingChanged();}
 int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=quesail::DataRowState::Clean)++n;return n;}
 QVector<quesail::DataRowChange> DataGridModel::changes()const{QVector<quesail::DataRowChange> out;for(auto row:rows)if(row.state!=quesail::DataRowState::Clean)out<<row;return out;}
+
+void DataGridModel::applyCommittedChangesToResult(quesail::QueryResult& base, const QVector<int>& sourceRows) const {
+    QVector<int> deletedIndices;
+    QVector<QVector<QVariant>> appendedRows;
+    for (int r = 0; r < rows.size(); ++r) {
+        const auto& change = rows.at(r);
+        if (change.state == quesail::DataRowState::Inserted) {
+            appendedRows << change.values;
+            continue;
+        }
+        if (r >= sourceRows.size())
+            continue;
+        const int baseIdx = sourceRows.at(r);
+        if (baseIdx < 0 || baseIdx >= base.rows.size())
+            continue;
+        if (change.state == quesail::DataRowState::Modified)
+            base.rows[baseIdx] = change.values;
+        else if (change.state == quesail::DataRowState::Deleted)
+            deletedIndices << baseIdx;
+    }
+    std::sort(deletedIndices.begin(), deletedIndices.end(), std::greater<int>{});
+    deletedIndices.erase(std::unique(deletedIndices.begin(), deletedIndices.end()), deletedIndices.end());
+    for (int idx : deletedIndices)
+        base.rows.removeAt(idx);
+    for (auto& row : appendedRows)
+        base.rows << std::move(row);
+}
+
+void DataGridModel::rebuildSearchMatches() {
+    searchMatches_.clear();
+    searchMatchKeys_.clear();
+    currentSearchMatchIndex_ = -1;
+    if (searchHighlightQuery_.isEmpty())
+        return;
+    const int nRows = rowCount();
+    const int nCols = columnCount();
+    const Qt::CaseSensitivity cs = searchCaseSensitive_ ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    constexpr int kMaxSearchMatches = 10000;
+    for (int r = 0; r < nRows && searchMatches_.size() < kMaxSearchMatches; ++r) {
+        for (int c = 0; c < nCols && searchMatches_.size() < kMaxSearchMatches; ++c) {
+            const QString cellText = data(index(r, c), Qt::DisplayRole).toString();
+            if (cellText.contains(searchHighlightQuery_, cs)) {
+                searchMatches_.append({r, c});
+                searchMatchKeys_.insert((quint64(r) << 32) | quint32(c));
+            }
+        }
+    }
+    if (!searchMatches_.isEmpty())
+        currentSearchMatchIndex_ = 0;
+}
+
+void DataGridModel::setSearchHighlight(const QString& query, bool caseSensitive) {
+    if (searchHighlightQuery_ == query && searchCaseSensitive_ == caseSensitive)
+        return;
+    searchHighlightQuery_ = query;
+    searchCaseSensitive_ = caseSensitive;
+    rebuildSearchMatches();
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::BackgroundRole});
+}
+
+std::optional<ResultModel::SearchMatch> DataGridModel::navigateSearchMatch(int delta) {
+    if (searchMatches_.isEmpty())
+        return std::nullopt;
+    const int previous = currentSearchMatchIndex_;
+    const int n = searchMatches_.size();
+    int next = previous < 0 ? 0 : (previous + delta) % n;
+    if (next < 0)
+        next += n;
+    currentSearchMatchIndex_ = next;
+    if (previous >= 0 && previous < n) {
+        const auto& m = searchMatches_.at(previous);
+        const QModelIndex idx = index(m.row, m.column);
+        if (idx.isValid())
+            emit dataChanged(idx, idx, {Qt::BackgroundRole});
+    }
+    const auto& cur = searchMatches_.at(currentSearchMatchIndex_);
+    const QModelIndex curIdx = index(cur.row, cur.column);
+    if (curIdx.isValid())
+        emit dataChanged(curIdx, curIdx, {Qt::BackgroundRole});
+    return cur;
+}
+
 quesail::QueryResult DataGridModel::exportResult()const{quesail::QueryResult result;for(auto c:schema.columns){result.columns<<c.name;result.columnTypes<<c.type;}for(auto row:rows)if(row.state!=quesail::DataRowState::Deleted)result.rows<<row.values;return result;}
 DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNode &n,
                    quesail::QueryService &service, ResolveProfile resolveProfile,
@@ -1646,6 +1985,27 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                 });
             pasteRowsAct->setObjectName(QStringLiteral("pasteRowsAsNew"));
             pasteRowsAct->setEnabled(!busy_ && model->canAddRow() && !parsedRows.isEmpty());
+        }
+        {
+            const auto selectedRows = selectedRowsForDeletion();
+            const bool hasCopyable = std::any_of(selectedRows.cbegin(), selectedRows.cend(), [this](int r) {
+                return r >= 0 && r < model->rows.size() &&
+                       model->rows.at(r).state != quesail::DataRowState::Deleted;
+            });
+            auto* duplicateRowsAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制所选行", this,
+                [this, selectedRows] {
+                    finishCellEditing();
+                    const int firstNew = model->rowCount();
+                    const int added = model->duplicateRows(selectedRows);
+                    if (added > 0) {
+                        const auto newIdx = model->index(firstNew, 0);
+                        grid->setCurrentIndex(newIdx);
+                        grid->scrollTo(newIdx);
+                        summary->setText(quesail::trText(QStringLiteral("已复制 %1 条新行（待提交）")).arg(added));
+                    }
+                });
+            duplicateRowsAct->setObjectName(QStringLiteral("duplicateDataRowsAsNew"));
+            duplicateRowsAct->setEnabled(!busy_ && model->canAddRow() && hasCopyable);
         }
         quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Tables, "转置视图", this, [this] {
             quesail::ui::showTransposedResultDialog(grid);
@@ -2480,6 +2840,14 @@ void DataPane::setDefaultFilterOperator(quesail::DataFilter op) {
 
 QVector<QPair<QString, quesail::DataFilter>> DataPane::orderedFilterOperations() {
     return orderedFilterOpsList();
+}
+
+QString DataPane::filterOperatorLabel(quesail::DataFilter op) {
+    for (const auto& [label, kind] : filterOperations()) {
+        if (kind == op)
+            return quesail::trText(label);
+    }
+    return {};
 }
 
 void DataPane::rebuildFilterOperatorItems() {

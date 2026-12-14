@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "cell_inspector_drawer.hpp"
 #include "components.hpp"
+#include "data_pane.hpp"
 #include "database_action_form.hpp"
 #include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
@@ -461,38 +462,6 @@ void copySelectionAs(QTableView* grid, CopyAsFormat format) {
         quesail::ui::MessageDialog::information(grid, "选择范围过大", QString::fromUtf8(e.what()));
     }
 }
-void inspectCell(QTableView* grid,const QModelIndex& index){
-    if(!index.isValid())return;
-    const auto value=index.data(Qt::UserRole);const auto name=grid->model()->headerData(index.column(),Qt::Horizontal,Qt::UserRole).toString();
-    Dialog dialog(grid);dialog.setObjectName("resultCellDialog");
-    const auto title = name + quesail::trText(QString(" · 第 %1 行")).arg(index.row()+1);
-    dialog.setWindowTitle(title);dialog.resize(760,540);
-    const bool binary=value.userType()==QMetaType::QByteArray,isNull=!value.isValid() || value.isNull();
-    const auto summary = isNull?QString("NULL"):binary?quesail::trText(QString("二进制 · %1 字节")).arg(value.toByteArray().size()):quesail::trText(QString("文本 · %1 字符")).arg(value.toString().size());
-    auto* layout = databaseActionForm::layout(dialog, title, summary, "database");
-    auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
-    auto* tabs=new QTabWidget;panel->addWidget(tabs,1);
-    const auto spec = quesail::activeThemeSpec();
-    auto add=[&](QString tabTitle,QString text,QString object){auto* editor=new QPlainTextEdit;editor->setObjectName(object);editor->setReadOnly(true);editor->setLineWrapMode(QPlainTextEdit::NoWrap);editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));editor->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:8px 10px; selection-background-color:%4; selection-color:%5; }").arg(spec.editor.background, spec.editor.foreground, spec.colors.border, spec.editor.selectionBg, spec.editor.selectionFg));editor->setPlainText(text);tabs->addTab(editor,tabTitle);};
-    add(binary?"十六进制":"文本",binary?QString::fromLatin1(value.toByteArray().toHex(' ')):valueText(value),"resultCellText");
-    if(!isNull && !binary){QJsonParseError error;const auto json=QJsonDocument::fromJson(value.toString().toUtf8(),&error);if(error.error==QJsonParseError::NoError && !json.isNull())add("JSON",QString::fromUtf8(json.toJson(QJsonDocument::Indented)),"resultCellJson");}
-    auto* footer = databaseActionForm::footerBar(layout);
-    auto* copy = new PushButton("复制原值", &dialog);
-    copy->setAutoDefault(false);
-    auto* copied = databaseActionForm::message("已复制");
-    copied->hide();
-    auto* close = new PushButton("关闭", &dialog);
-    close->setProperty("primary", true);
-    close->setDefault(true);
-    footer->addWidget(copy);
-    footer->addWidget(copied);
-    footer->addStretch();
-    footer->addWidget(close);
-    QObject::connect(copy,&QPushButton::clicked,&dialog,[value, copied]{QApplication::clipboard()->setText(valueText(value)); copied->show();});
-    QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
-    dialog.exec();
-}
-
 constexpr int kDefaultResultRowHeight = 24;
 constexpr int kMinResultRowHeight = 20;
 constexpr int kMaxResultRowHeight = 320;
@@ -539,6 +508,89 @@ int fittedResultRowHeight(QTableView* grid, int row) {
     }
     return qBound(kDefaultResultRowHeight, best, kMaxResultRowHeight);
 }
+}
+
+void inspectCell(QTableView* grid,const QModelIndex& index){
+    if(!grid || !index.isValid() || !index.model())return;
+    QPointer<QAbstractItemModel> modelPtr = grid->model();
+    QPersistentModelIndex persistent(index);
+    const auto value=index.data(Qt::UserRole);const auto name=modelPtr->headerData(index.column(),Qt::Horizontal,Qt::UserRole).toString();
+    const bool editable = (index.flags() & Qt::ItemIsEditable) != 0;
+    Dialog dialog(grid);dialog.setObjectName("resultCellDialog");
+    const auto title = name + quesail::trText(QString(" · 第 %1 行")).arg(index.row()+1);
+    dialog.setWindowTitle(title);dialog.resize(760,540);
+    const bool binary=value.userType()==QMetaType::QByteArray,isNull=!value.isValid() || value.isNull();
+    const auto summary = isNull?QString("NULL"):binary?quesail::trText(QString("二进制 · %1 字节")).arg(value.toByteArray().size()):quesail::trText(QString("文本 · %1 字符")).arg(value.toString().size());
+    auto* layout = databaseActionForm::layout(dialog, title, summary, "database");
+    auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
+    auto* tabs=new QTabWidget;panel->addWidget(tabs,1);
+    const auto spec = quesail::activeThemeSpec();
+    auto add=[&](QString tabTitle,QString text,QString object,bool readOnly){
+        auto* editor=new QPlainTextEdit;
+        editor->setObjectName(object);
+        editor->setReadOnly(readOnly);
+        editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+        editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        editor->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:8px 10px; selection-background-color:%4; selection-color:%5; }").arg(spec.editor.background, spec.editor.foreground, spec.colors.border, spec.editor.selectionBg, spec.editor.selectionFg));
+        editor->setPlainText(text);
+        tabs->addTab(editor,tabTitle);
+        return editor;
+    };
+    const QString initialEditorText = editable
+        ? (isNull ? QString{} : index.data(Qt::EditRole).toString())
+        : (binary ? QString::fromLatin1(value.toByteArray().toHex(' ')) : valueText(value));
+    auto* mainEditor = add(binary?"十六进制":"文本", initialEditorText, "resultCellText", !editable);
+    if (editable && isNull)
+        mainEditor->setPlaceholderText(QStringLiteral("NULL"));
+    if(!isNull && !binary){QJsonParseError error;const auto json=QJsonDocument::fromJson(value.toString().toUtf8(),&error);if(error.error==QJsonParseError::NoError && !json.isNull())add("JSON",QString::fromUtf8(json.toJson(QJsonDocument::Indented)),"resultCellJson", true);}
+    auto* feedback = databaseActionForm::message({});
+    feedback->hide();
+    panel->addWidget(feedback);
+    auto* footer = databaseActionForm::footerBar(layout);
+    auto* copy = new PushButton("复制原值", &dialog);
+    copy->setAutoDefault(false);
+    auto* copied = databaseActionForm::message("已复制");
+    copied->hide();
+    footer->addWidget(copy);
+    footer->addWidget(copied);
+    footer->addStretch();
+    if (editable) {
+        auto* setNullBtn = new PushButton("设为 NULL", &dialog);
+        setNullBtn->setObjectName(QStringLiteral("resultCellSetNull"));
+        setNullBtn->setAutoDefault(false);
+        auto* applyBtn = new PushButton("应用修改", &dialog);
+        applyBtn->setObjectName(QStringLiteral("resultCellApply"));
+        applyBtn->setProperty("primary", true);
+        applyBtn->setAutoDefault(false);
+        footer->addWidget(setNullBtn);
+        footer->addWidget(applyBtn);
+        QObject::connect(setNullBtn, &QPushButton::clicked, &dialog, [modelPtr, persistent, &dialog] {
+            if (modelPtr && persistent.isValid())
+                modelPtr->setData(persistent, QVariant{});
+            dialog.accept();
+        });
+        QObject::connect(applyBtn, &QPushButton::clicked, &dialog, [modelPtr, persistent, mainEditor, feedback, &dialog] {
+            if (!modelPtr || !persistent.isValid()) {
+                dialog.reject();
+                return;
+            }
+            if (!modelPtr->setData(persistent, mainEditor->toPlainText())) {
+                feedback->setText(quesail::trText(QStringLiteral("值格式无效或超出允许长度，未能写入单元格")));
+                feedback->show();
+                return;
+            }
+            dialog.accept();
+        });
+    }
+    auto* close = new PushButton("关闭", &dialog);
+    if (!editable) {
+        close->setProperty("primary", true);
+        close->setDefault(true);
+    }
+    footer->addWidget(close);
+    QObject::connect(copy,&QPushButton::clicked,&dialog,[value, copied]{QApplication::clipboard()->setText(valueText(value)); copied->show();});
+    QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
+    dialog.exec();
 }
 
 void retainResultColumnVisibility(QTableView& grid) {
@@ -979,6 +1031,40 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
                 invisibleAct->setCheckable(true);
                 invisibleAct->setChecked(resultModel->showInvisibleChars());
+            } else if (auto* dataModel = dynamic_cast<DataGridModel*>(grid->model())) {
+                const int col = index.column();
+                const QVariant val = dataModel->data(index, Qt::UserRole);
+                auto* formatMenu = addIconMenu(menu, Icon::Edit, "列显示格式");
+                const auto currentFmt = dataModel->columnFormat(col);
+                const auto addFmt = [&](const QString& label, ResultModel::ColumnDisplayFormat fmt) {
+                    auto* act = formatMenu->addAction(label, grid, [dataModel, col, fmt] {
+                        dataModel->setColumnFormat(col, fmt);
+                    });
+                    act->setCheckable(true);
+                    act->setChecked(currentFmt == fmt);
+                };
+                addFmt("默认格式", ResultModel::ColumnDisplayFormat::Default);
+                addFmt("Unix 时间戳 (秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixSeconds);
+                addFmt("Unix 时间戳 (毫秒 · 本地)", ResultModel::ColumnDisplayFormat::UnixMilliseconds);
+                addFmt("Unix 时间戳 (秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixSecondsUtc);
+                addFmt("Unix 时间戳 (毫秒 · UTC)", ResultModel::ColumnDisplayFormat::UnixMillisecondsUtc);
+                addFmt("日期 (DD/MM/YYYY)", ResultModel::ColumnDisplayFormat::DateDmy);
+                addFmt("日期时间 (DD/MM/YYYY HH:mm:ss)", ResultModel::ColumnDisplayFormat::DateTimeDmy);
+                addFmt("UUID (RAW(16) / BINARY(16))", ResultModel::ColumnDisplayFormat::Uuid);
+                formatMenu->addSeparator();
+                auto* highlightAct = formatMenu->addAction("高亮相同值单元格", grid, [dataModel, val](bool checked) {
+                    dataModel->setHighlightMatchingValues(checked);
+                    if (checked)
+                        dataModel->setHighlightedMatchValue(val);
+                });
+                highlightAct->setCheckable(true);
+                highlightAct->setChecked(dataModel->highlightMatchingValuesEnabled());
+                auto* invisibleAct = menu.addAction("显示零宽与不可见字符", grid, [dataModel](bool checked) {
+                    dataModel->setShowInvisibleChars(checked);
+                });
+                invisibleAct->setObjectName(QStringLiteral("gridToggleInvisibleChars"));
+                invisibleAct->setCheckable(true);
+                invisibleAct->setChecked(dataModel->showInvisibleChars());
             }
             menu.addSeparator();
             addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);

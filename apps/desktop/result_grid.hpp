@@ -25,6 +25,7 @@ inline constexpr int kColumnCommentRole = Qt::UserRole + 4;
 // Read-only query grids share native cell inspection, menus and bounded copy.
 void configureResultGrid(ObjectGrid*, std::function<void(QMenu&, const QModelIndex&)> = {});
 // Both browse and edit grids use the same presentation controls.
+void inspectCell(QTableView* grid, const QModelIndex& index);
 void retainResultColumnVisibility(QTableView&);
 void editResultColumns(QTableView&);
 void jumpToResultColumn(QTableView&);

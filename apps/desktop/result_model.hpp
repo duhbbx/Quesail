@@ -11,7 +11,7 @@ class ResultModel final : public QAbstractTableModel {
 public:
     using QAbstractTableModel::QAbstractTableModel;
     enum class ColumnDisplayFormat { Default, UnixSeconds, UnixMilliseconds, UnixSecondsUtc, UnixMillisecondsUtc, Uuid, DateDmy, DateTimeDmy };
-    enum class FilterOperator { Contains, Equals, NotEquals, StartsWith, IsNull, IsNotNull };
+    enum class FilterOperator { Contains, Equals, NotEquals, StartsWith, Less, AtMost, Greater, AtLeast, IsNull, IsNotNull };
     struct Filter {
         int column = -1;
         FilterOperator op = FilterOperator::Contains;
@@ -57,17 +57,21 @@ public:
     int sourceRow(int row) const { return hasView() ? displayRows_.at(row) : row; }
     quesail::QueryResult displayedResult() const;
     const QVector<SortColumn>& sortColumns() const { return sort_; }
-    const std::optional<Filter>& filter() const { return filter_; }
+    const std::optional<Filter> filter() const { return filters_.size() == 1 ? std::optional<Filter>(filters_.first()) : std::nullopt; }
+    const QVector<Filter>& filters() const { return filters_; }
+    bool matchAny() const { return matchAny_; }
     const QString& whereFilter() const { return whereFilter_; }
     void setSortColumn(int column, Qt::SortOrder order, bool append = false);
+    void setSortColumns(QVector<SortColumn> order);
     void setFilter(std::optional<Filter>);
+    void setFilters(QVector<Filter> filters, bool matchAny = false);
     void setWhereFilter(QString, QVector<int>);
     void setSearchHighlight(const QString& query, bool caseSensitive = false);
     const QString& searchHighlightQuery() const { return searchHighlightQuery_; }
     const QVector<SearchMatch>& searchMatches() const { return searchMatches_; }
     int currentSearchMatchIndex() const { return currentSearchMatchIndex_; }
     std::optional<SearchMatch> navigateSearchMatch(int delta);
-    bool hasFilter() const { return filter_.has_value() || !whereFilter_.isEmpty(); }
+    bool hasFilter() const { return !filters_.isEmpty() || !whereFilter_.isEmpty(); }
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
     void rebuildView();
@@ -75,7 +79,8 @@ private:
     void rebuildSearchMatches();
     bool isDarkPalette() const;
     quesail::QueryResult result_;
-    std::optional<Filter> filter_;
+    QVector<Filter> filters_;
+    bool matchAny_ = false;
     QString whereFilter_;
     QVector<int> whereRows_;
     QVector<SortColumn> sort_;
