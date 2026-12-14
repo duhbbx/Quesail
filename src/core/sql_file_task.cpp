@@ -520,7 +520,8 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
 
     const auto dialect = connectionScriptDialect(baseProfile);
     const QByteArray bytes = script.toUtf8();
-    const auto spans = sql::splitStatements(bytes.toStdString(), dialect,
+    const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
+    const auto spans = sql::splitStatements(sourceView, dialect,
         {sql::ScriptLimits{}.bytes, std::size_t(std::clamp(task.statementLimit, 1, maxSqlFileStatements))});
 
     for (int i = 0; i < targets.size(); ++i) {
@@ -554,7 +555,7 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
                     dbFailed = true;
                     break;
                 }
-                const auto sourceSql = sql::statementSource(bytes.toStdString(), span, dialect);
+                const auto sourceSql = sql::statementSource(sourceView, span, dialect);
                 const QString statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size())).trimmed();
                 if (statement.isEmpty())
                     continue;
@@ -656,11 +657,12 @@ ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
 
     const sql::Dialect dialect = scriptDialect(kind);
     const QByteArray bytes = script.toUtf8();
-    const auto spans = sql::splitStatements(bytes.toStdString(), dialect, sql::ScriptLimits{});
+    const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
+    const auto spans = sql::splitStatements(sourceView, dialect, sql::ScriptLimits{});
 
     plan.statements.reserve(int(spans.size()));
     for (const auto& span : spans) {
-        const auto view = sql::statementSource(bytes.toStdString(), span, dialect);
+        const auto view = sql::statementSource(sourceView, span, dialect);
         const QString stmt = QString::fromUtf8(view.data(), int(view.size())).trimmed();
         if (!stmt.isEmpty())
             plan.statements.append(stmt);
@@ -674,7 +676,7 @@ ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
 
     for (int i = 0; i < plan.statements.size(); ++i) {
         const QByteArray stmtBytes = plan.statements.at(i).toUtf8();
-        if (!isStrictlyReadOnlyStatement(stmtBytes.toStdString(), dialect)) {
+        if (!isStrictlyReadOnlyStatement(std::string_view(stmtBytes.constData(), size_t(stmtBytes.size())), dialect)) {
             plan.eligibleForParallel = false;
             plan.recommendedWorkers = 1;
             plan.fallbackReason = quesail::trText(QStringLiteral("第 %1 条语句包含写入、DDL 或会话状态变更，需按顺序执行")).arg(i + 1);
@@ -701,10 +703,11 @@ SqlFilePreflightSummary inspectSqlFilePreflight(const QString& filePath,
 
         const sql::Dialect dialect = scriptDialect(kind);
         const QByteArray bytes = doc.text.toUtf8();
-        const auto spans = sql::splitStatements(bytes.toStdString(), dialect, sql::ScriptLimits{});
+        const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
+        const auto spans = sql::splitStatements(sourceView, dialect, sql::ScriptLimits{});
         const int previewLimit = std::clamp(maxPreviewStatements, 0, 20);
         for (const auto& span : spans) {
-            const auto view = sql::statementSource(bytes.toStdString(), span, dialect);
+            const auto view = sql::statementSource(sourceView, span, dialect);
             const QString stmt = QString::fromUtf8(view.data(), int(view.size())).trimmed();
             if (stmt.isEmpty())
                 continue;

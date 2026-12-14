@@ -2043,6 +2043,10 @@ LocalSocketEndpointCheck validateMysqlUnixSocketEndpoint(const QString &socketPa
         out.error = QStringLiteral("Unix Socket 路径必须是绝对路径。");
         return out;
     }
+    if (raw.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+        out.error = QStringLiteral("Unix Socket 路径不能包含目录穿越。");
+        return out;
+    }
     const QString cleaned = QDir::cleanPath(raw);
     if (cleaned.contains(QStringLiteral("/../")) || cleaned.endsWith(QStringLiteral("/.."))) {
         out.error = QStringLiteral("Unix Socket 路径不能包含目录穿越。");

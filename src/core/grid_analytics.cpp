@@ -904,7 +904,7 @@ ColumnProfileSummary computeColumnProfile(const QueryResult &result,
         profile.fillRatePercent = (static_cast<double>(profile.nonNullCount) * 100.0) / static_cast<double>(profile.totalRows);
         profile.nullRatePercent = 100.0 - profile.fillRatePercent;
     }
-    profile.distinctCount = freq.distinctCount;
+    profile.distinctCount = summary.distinctValues;
     if (profile.nonNullCount > 0) {
         profile.cardinalityPercent =
             (static_cast<double>(profile.distinctCount) * 100.0) / static_cast<double>(profile.nonNullCount);
@@ -1269,7 +1269,7 @@ TimestampPreview formatUnixTimestampPreview(const QVariant &value) {
 }
 
 QString formatEpochMillisUtc(qint64 epochMs) {
-    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(epochMs, QTimeZone::utc());
+    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(epochMs, QTimeZone::utc()).toUTC();
     if (!dt.isValid())
         return {};
     return dt.toString(Qt::ISODateWithMs);
@@ -1932,7 +1932,7 @@ NonPrintableUnicodeReport visualizeNonPrintableUnicode(const QString &text, int 
             report.hasHiddenChars = true;
             ++report.controlCharCount;
             report.visualizedText.append(
-                QStringLiteral("<0x%1>").arg(u, 2, 16, QLatin1Char('0')).toUpper());
+                QStringLiteral("<0x%1>").arg(QString::number(u, 16).rightJustified(2, QLatin1Char('0')).toUpper()));
         } else {
             report.visualizedText.append(ch);
         }

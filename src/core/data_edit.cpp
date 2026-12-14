@@ -5836,6 +5836,8 @@ QString normalizeClickHouseTimestampInputForWrite(const QString &rawOrFormattedV
     QString s = rawOrFormattedValue.trimmed();
     if (s.isEmpty() || s.contains(QChar::Null))
         return {};
+    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive) && s.size() > 11)
+        s.chop(1);
     static const QRegularExpression slashDateRe(
         QStringLiteral("^(\\d{4})/(\\d{2})/(\\d{2})([T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)?$"));
     const auto sm = slashDateRe.match(s);
@@ -5843,8 +5845,6 @@ QString normalizeClickHouseTimestampInputForWrite(const QString &rawOrFormattedV
         s = sm.captured(1) + QLatin1Char('-') + sm.captured(2) + QLatin1Char('-') + sm.captured(3) + sm.captured(4);
     if (s.size() >= 19 && s.at(10) == QLatin1Char('T'))
         s[10] = QLatin1Char(' ');
-    if (s.endsWith(QLatin1Char('Z'), Qt::CaseInsensitive) && s.size() > 11)
-        s.chop(1);
     return s.trimmed();
 }
 

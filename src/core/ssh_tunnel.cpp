@@ -2311,13 +2311,13 @@ QVector<SshConfigHostEntry> parseOpenSshConfigText(const QString &configText) {
 QString resolveSshAgentSocketPath(const QString &configuredSocketPath,
                                   const QString &envSshAuthSock) {
     auto sanitize = [](QString raw) -> QString {
+        for (const QChar ch : raw) {
+            if (ch.unicode() < 32 || ch.unicode() == 127)
+                return {};
+        }
         raw = raw.trimmed();
         if (raw.isEmpty())
             return {};
-        for (const QChar ch : raw) {
-            if (ch.unicode() < 32)
-                return {};
-        }
         if (raw == QLatin1String("~"))
             return QDir::homePath();
         if (raw.startsWith(QLatin1String("~/")))

@@ -1133,6 +1133,10 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
             const QString w = wordAt(i);
             if (w == QLatin1String("(")) ++depth;
             else if (w == QLatin1String(")") && depth > 0) --depth;
+            else if (depth == 0 && (isWord(i, QLatin1String("FROM")) || isWord(i, QLatin1String("JOIN")))) {
+                out.reason = QStringLiteral("Multi-table UPDATE cannot be safely rewritten to single-table dry-run SELECT.");
+                return out;
+            }
             else if (depth == 0 && isWord(i, QLatin1String("WHERE"))) {
                 whereKw = i;
                 break;

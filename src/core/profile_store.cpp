@@ -372,6 +372,8 @@ QVector<ConnectionAccountPreset> parseConnectionAccountPresets(const QJsonArray 
         const QJsonObject obj = val.toObject();
         for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
             const QString k = it.key().toLower();
+            if (k == QLatin1String("passwordless"))
+                continue;
             if (k.contains(QLatin1String("password")) || k.contains(QLatin1String("passwd")) ||
                 k.contains(QLatin1String("secret")) || k.contains(QLatin1String("token"))) {
                 strippedSecret = true;

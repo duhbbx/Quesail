@@ -1594,11 +1594,32 @@ bool catalogObjectExistsNormalized(const QVector<MetadataObject> &objects,
     return s;
   };
   QString targetSchema = unquoteIdent(schema);
-  QString targetName = unquoteIdent(name);
-  if (targetSchema.isEmpty() && targetName.contains(QLatin1Char('.'))) {
-    const int dot = targetName.lastIndexOf(QLatin1Char('.'));
-    targetSchema = unquoteIdent(targetName.left(dot));
-    targetName = unquoteIdent(targetName.mid(dot + 1));
+  const QString rawName = name.trimmed();
+  QString targetName;
+  int dotOutsideQuotes = -1;
+  if (targetSchema.isEmpty()) {
+    QChar activeQuote;
+    for (int i = 0; i < rawName.size(); ++i) {
+      const QChar c = rawName.at(i);
+      if (!activeQuote.isNull()) {
+        if (c == activeQuote) {
+          if (i + 1 < rawName.size() && rawName.at(i + 1) == activeQuote)
+            ++i;
+          else
+            activeQuote = QChar();
+        }
+      } else if (c == QLatin1Char('"') || c == QLatin1Char('`')) {
+        activeQuote = c;
+      } else if (c == QLatin1Char('.')) {
+        dotOutsideQuotes = i;
+      }
+    }
+  }
+  if (targetSchema.isEmpty() && dotOutsideQuotes >= 0) {
+    targetSchema = unquoteIdent(rawName.left(dotOutsideQuotes));
+    targetName = unquoteIdent(rawName.mid(dotOutsideQuotes + 1));
+  } else {
+    targetName = unquoteIdent(rawName);
   }
   const QString targetKind = kind.trimmed();
   if (targetName.isEmpty())

@@ -2662,6 +2662,7 @@ private slots:
             db.answer=[&](const QString& q){
                 if(q.startsWith("SHOW CREATE"))return rows({{n.object,ddl,"utf8mb4","utf8mb4_bin"}},
                     {"View","Create View","character_set_client","collation_connection"});
+                if(q.contains("mv_infos"))return rows({});
                 return rows({{n.object,"VIEW"}});
             };
             QCOMPARE(tableQualifiedName(p,n),QString("`owned.db`.`quoted.view`"));

@@ -1819,15 +1819,20 @@ QVector<int> findAllNullColumnIndices(const QAbstractItemModel* model, int maxSc
             const QModelIndex idx = model->index(r, c);
             const QVariant editVal = model->data(idx, Qt::EditRole);
             if (editVal.isValid() && !editVal.isNull()) {
-                allNull = false;
-                break;
-            }
-            const QVariant dispVal = model->data(idx, Qt::DisplayRole);
-            if (dispVal.isValid() && !dispVal.isNull()) {
-                const QString txt = dispVal.toString();
-                if (!txt.isEmpty() && txt != QLatin1String("<NULL>")) {
+                const bool isNullSentinel = (editVal.userType() == QMetaType::QString &&
+                                             editVal.toString() == QLatin1String("<NULL>"));
+                if (!isNullSentinel) {
                     allNull = false;
                     break;
+                }
+            } else {
+                const QVariant dispVal = model->data(idx, Qt::DisplayRole);
+                if (dispVal.isValid() && !dispVal.isNull()) {
+                    const QString txt = dispVal.toString();
+                    if (!txt.isEmpty() && txt != QLatin1String("<NULL>") && txt != QLatin1String("NULL")) {
+                        allNull = false;
+                        break;
+                    }
                 }
             }
         }

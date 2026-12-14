@@ -1059,7 +1059,7 @@ int DataGridModel::pasteRowsAsNew(const QVector<QStringList> &tabularRows, bool 
 
     QVector<quesail::DataRowChange> added;
     for (int r = startRow; r < tabularRows.size(); ++r) {
-        if (pendingCount() + added.size() >= 1000 || (canInsertSingleRow && (pendingCount() > 0 || !added.isEmpty())))
+        if (pendingCount() + added.size() >= 1000 || (!editable && canInsertSingleRow && (pendingCount() > 0 || !added.isEmpty())))
             break;
         const auto &cells = tabularRows.at(r);
         quesail::DataRowChange change;

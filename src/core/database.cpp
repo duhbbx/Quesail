@@ -1834,8 +1834,11 @@ QString normalizeIndentedInListSql(const QString& sql) {
                 ++inListParenDepth;
             out.append(ch);
         } else if (ch == QLatin1Char(')')) {
-            if (inListParenDepth > 0)
+            if (inListParenDepth > 0) {
                 --inListParenDepth;
+                if (!out.isEmpty() && out.at(out.size() - 1) == QLatin1Char(' '))
+                    out.chop(1);
+            }
             out.append(ch);
         } else if (inListParenDepth > 0 && ch.isSpace()) {
             if (!out.isEmpty() && out.at(out.size() - 1) != QLatin1Char(' ') &&
@@ -1927,7 +1930,7 @@ DuckDbVersionMismatchHint diagnoseDuckDbVersionMismatch(const QString &errorMess
         return hint;
 
     static const QRegularExpression pairRe(
-        QStringLiteral("version\\s+number\\s+(\\d+)[^\\n]*?(?:only\\s+(?:read|supports?)\\s+version(?:\\s+number)?\\s+(\\d+))?"),
+        QStringLiteral("version\\s+number\\s+(\\d+)(?:[^\\n]*?only\\s+(?:read|supports?)\\s+version(?:\\s+number)?\\s+(\\d+))?"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression storageRe(
         QStringLiteral("(?:storage|serialization)\\s+version\\s+(\\d+)"),

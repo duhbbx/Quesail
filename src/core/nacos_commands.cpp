@@ -411,8 +411,9 @@ CatalogResult nacosCatalog(Database& service,const ConnectionProfile& profile,
 }
 
 QString nacosPinEntryKey(const QString &namespaceId, const QString &group, const QString &dataId) {
-    return QStringLiteral("%1\x1f%2\x1f%3")
-        .arg(namespaceId.trimmed(), group.trimmed(), dataId.trimmed());
+    const QString ns = namespaceId.trimmed().isEmpty() ? QStringLiteral("public") : namespaceId.trimmed();
+    const QString grp = group.trimmed().isEmpty() ? QStringLiteral("DEFAULT_GROUP") : group.trimmed();
+    return QStringLiteral("%1\x1f%2\x1f%3").arg(ns, grp, dataId.trimmed());
 }
 
 QStringList loadPinnedNacosConfigs(const QString &profileId) {
@@ -458,8 +459,10 @@ void sortNacosCatalogNodesPinnedFirst(const QString &profileId, QVector<CatalogN
         return;
     QSet<QString> pinnedSet(pinned.cbegin(), pinned.cend());
     std::stable_sort(nodes.begin(), nodes.end(), [&](const CatalogNode &a, const CatalogNode &b) {
-        const bool aPinned = pinnedSet.contains(nacosPinEntryKey(a.database, a.schema, a.object));
-        const bool bPinned = pinnedSet.contains(nacosPinEntryKey(b.database, b.schema, b.object));
+        const QString &aDataId = a.object.isEmpty() ? a.name : a.object;
+        const QString &bDataId = b.object.isEmpty() ? b.name : b.object;
+        const bool aPinned = pinnedSet.contains(nacosPinEntryKey(a.database, a.schema, aDataId));
+        const bool bPinned = pinnedSet.contains(nacosPinEntryKey(b.database, b.schema, bDataId));
         return aPinned && !bPinned;
     });
 }

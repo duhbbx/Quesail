@@ -631,7 +631,7 @@ QString inferSqliteColumnTypeFromSamples(const QStringList &sampleValues) {
   static const QRegularExpression strictIntRe(
       QStringLiteral("\\A[+-]?(?:0|[1-9]\\d*)\\z"));
   static const QRegularExpression strictRealRe(
-      QStringLiteral("\\A[+-]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?\\z"));
+      QStringLiteral("\\A[+-]?(?:(?:0|[1-9]\\d*)(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?\\z"));
   bool sawValue = false;
   bool allInt = true;
   bool allReal = true;

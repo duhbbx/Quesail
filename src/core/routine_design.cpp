@@ -241,7 +241,7 @@ QString normalizeGaussDbRoutineSlashes(const QString& rawDdl) {
     if (out.contains(QChar::Null))
         out.remove(QChar::Null);
     // Collapse accidental standalone trailing `//` terminators emitted by older GaussDB metadata drivers into single `/`
-    static const QRegularExpression kDoubledLineSlash(QStringLiteral("(?m)^\\s*//\\s*$"));
+    static const QRegularExpression kDoubledLineSlash(QStringLiteral("(?m)^[ \\t]*//[ \\t]*(?=\\r?$)"));
     out.replace(kDoubledLineSlash, QStringLiteral("/"));
     return out;
 }

@@ -133,13 +133,14 @@ void DebugController::execute(quesail::ConnectionProfile profile, QString sql) {
                        : profile.driver == quesail::DatabaseKind::SQLServer
                            ? quesail::sql::Dialect::SQLServer
                            : quesail::sql::Dialect::SQLite;
+        const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
         auto spans =
-            quesail::sql::splitStatements(bytes.toStdString(), dialect);
+            quesail::sql::splitStatements(sourceView, dialect);
         quesail::QueryResult result;
         for (const auto &span : spans) {
             if (cancel_->load())
                 break;
-            auto statement = quesail::sql::statementSource(bytes.toStdString(),
+            auto statement = quesail::sql::statementSource(sourceView,
                                                            span, dialect);
             result = db->executeDefinition(
                 QString::fromUtf8(statement.data(), int(statement.size())),

@@ -231,7 +231,9 @@ std::optional<ConnectionProfile> parseObClientCommand(const QString& commandLine
 
     ConnectionProfile profile;
     profile.driver = DatabaseKind::OceanBase;
+    profile.host.clear();
     profile.port = 2881;
+    profile.tls = false;
 
     for (int i = startIdx; i < tokens.size(); ++i) {
         const QString& tok = tokens.at(i);

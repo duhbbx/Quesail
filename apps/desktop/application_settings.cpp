@@ -787,6 +787,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
     }
     for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
         const QString k = it.key().toLower();
+        if (k == QLatin1String("deferpasswordpromptuntilstartupcomplete") && it.value().isBool())
+            continue;
         if (k.contains(QStringLiteral("password")) || k.contains(QStringLiteral("secret")) ||
             k.contains(QStringLiteral("apikey")) || k.contains(QStringLiteral("token"))) {
             if (errorReason)

@@ -254,7 +254,7 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
 
 QString loadLastResultExportFilter(const QString &availableFilters) {
   const QStringList choices = availableFilters.split(QStringLiteral(";;"), Qt::SkipEmptyParts);
-  QSettings settings(QStringLiteral("Quesail"), QStringLiteral("Quesail"));
+  QSettings settings;
   const QString saved = settings.value(QStringLiteral("exports/lastResultFormatFilter")).toString().trimmed();
   if (!saved.isEmpty() && choices.contains(saved))
     return saved;
@@ -265,7 +265,7 @@ void saveLastResultExportFilter(const QString &selectedFilter) {
   const QString clean = selectedFilter.trimmed();
   if (clean.isEmpty())
     return;
-  QSettings settings(QStringLiteral("Quesail"), QStringLiteral("Quesail"));
+  QSettings settings;
   settings.setValue(QStringLiteral("exports/lastResultFormatFilter"), clean);
 }
 

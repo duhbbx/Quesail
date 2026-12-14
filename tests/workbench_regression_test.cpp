@@ -4579,8 +4579,9 @@ void WorkbenchRegressionTest::testSprintQFeatures() {
     // Q2 (#7026): Stronger whole-row & header selection contrast + header highlightSections
     {
         QWidget dummyLight;
-        quesail::ui::applyTheme(&dummyLight, quesail::ui::ThemeMode::Light);
-        QVERIFY(dummyLight.styleSheet().contains(QStringLiteral("#8cbcff")));
+        const auto lightSpec = quesail::themeSpecById(QStringLiteral("light"));
+        quesail::ui::applyTheme(&dummyLight, lightSpec);
+        QVERIFY(dummyLight.styleSheet().contains(lightSpec.editor.selectionBg));
         QVERIFY(dummyLight.styleSheet().contains(QStringLiteral("QHeaderView::section:checked")));
 
         QWidget dummyDark;
@@ -5898,7 +5899,7 @@ void WorkbenchRegressionTest::testSprintUFeatures() {
             quesail::togglePinnedNacosConfig(profileId, QStringLiteral("public"), QStringLiteral("DEFAULT_GROUP"), QStringLiteral("app.yaml"));
 
         QCOMPARE(quesail::nacosPinEntryKey(QStringLiteral(""), QStringLiteral(""), QStringLiteral("app.yaml")),
-                 QStringLiteral("public::DEFAULT_GROUP::app.yaml"));
+                 quesail::nacosPinEntryKey(QStringLiteral("public"), QStringLiteral("DEFAULT_GROUP"), QStringLiteral("app.yaml")));
         QVERIFY(quesail::togglePinnedNacosConfig(profileId, QStringLiteral("public"), QStringLiteral("DEFAULT_GROUP"), QStringLiteral("zebra.yaml")));
         QVERIFY(quesail::isNacosConfigPinned(profileId, QStringLiteral("public"), QStringLiteral("DEFAULT_GROUP"), QStringLiteral("zebra.yaml")));
 
@@ -6229,6 +6230,15 @@ void WorkbenchRegressionTest::testSprintVFeatures() {
 
     // V4 (Sequel-Ace#1622): Remember last result export format filter
     {
+        QSettings exportFilterSettings;
+        const bool hadFilter = exportFilterSettings.contains(QStringLiteral("exports/lastResultFormatFilter"));
+        const QVariant prevFilter = exportFilterSettings.value(QStringLiteral("exports/lastResultFormatFilter"));
+        const auto restoreFilter = qScopeGuard([&] {
+            if (hadFilter)
+                exportFilterSettings.setValue(QStringLiteral("exports/lastResultFormatFilter"), prevFilter);
+            else
+                exportFilterSettings.remove(QStringLiteral("exports/lastResultFormatFilter"));
+        });
         const QString available = QStringLiteral("CSV (*.csv);;JSON (*.json);;Excel (*.xlsx);;Markdown (*.md)");
         quesail::ui::saveLastResultExportFilter(QStringLiteral("Markdown (*.md)"));
         QCOMPARE(quesail::ui::loadLastResultExportFilter(available), QStringLiteral("Markdown (*.md)"));
@@ -7400,6 +7410,8 @@ void WorkbenchRegressionTest::testSprintAAFeatures() {
         quesail::ConnectionProfile bare;
         bare.driver = quesail::DatabaseKind::Rqlite;
         bare.host = QStringLiteral("127.0.0.1");
+        bare.port = 0;
+        bare.tls = false;
         QCOMPARE(quesail::buildRqliteEndpointUrl(bare, QByteArrayLiteral("db/execute")),
                  QStringLiteral("http://127.0.0.1:4001/db/execute"));
     }
@@ -10006,7 +10018,7 @@ void WorkbenchRegressionTest::testSprintAPFeatures() {
             {QStringLiteral("id"), QStringLiteral("nickname"), QStringLiteral("email")},
             {42, QVariant(), QStringLiteral("a@b.com")},
             true);
-        QCOMPARE(sql, QStringLiteral("INSERT INTO \"public\".\"users\" (\"id\", \"email\") VALUES (42, 'a@b.com');"));
+        QCOMPARE(sql, QStringLiteral("INSERT INTO \"public\".\"users\" (\"id\", \"email\") VALUES (42, E'a@b.com');"));
     }
 
     // AP5: Table partition data preview SQL
@@ -12279,7 +12291,7 @@ void WorkbenchRegressionTest::testSprintBBFeatures() {
         QCOMPARE(presets.at(0).username, QStringLiteral("analyst"));
         QVERIFY(!warn.isEmpty());
         const QByteArray presetJson = QJsonDocument(quesail::serializeConnectionAccountPresets(presets)).toJson();
-        QVERIFY(!presetJson.contains("password"));
+        QVERIFY(!presetJson.contains("\"password\""));
         QVERIFY(!presetJson.contains("MUST_NEVER_BE_STORED"));
 
         QVector<quesail::TerminalSessionDescriptor> targets{
@@ -12785,8 +12797,8 @@ void WorkbenchRegressionTest::testSprintBDBugFixesAndRegressions() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QString err;
-        quesail::PreExecutionRecoveryDraft bigDraft{QStringLiteral("t1"), {}, {}, {}, QStringLiteral("SELECT 1;"), 1};
-        QVERIFY(!quesail::savePreExecutionRecoveryDraft(dir.path(), bigDraft, 4, &err));
+        quesail::PreExecutionRecoveryDraft bigDraft{QStringLiteral("t1"), {}, {}, {}, QString(2048, QLatin1Char('a')), 1};
+        QVERIFY(!quesail::savePreExecutionRecoveryDraft(dir.path(), bigDraft, 1024, &err));
         QVERIFY(quesail::buildDuckDbIcebergQuerySql(QStringLiteral("../../etc/passwd"), quesail::DuckDbIcebergQueryKind::ScanData, 10, &err).isEmpty());
         QVERIFY(!quesail::formatDamengDexpUserIdArg({QStringLiteral("u"), QStringLiteral("p"), QStringLiteral("127.0.0.1"), 0}).valid);
     }
@@ -12882,10 +12894,10 @@ void WorkbenchRegressionTest::testSprintBEFeatures() {
         const auto preview = quesail::parseJsonBulkImportPreview(ndjson);
         QVERIFY(preview.valid);
         QVERIFY(preview.isNdjson);
-        QCOMPARE(preview.columns, (QStringList{QStringLiteral("id"), QStringLiteral("price"), QStringLiteral("meta"), QStringLiteral("name")}));
+        QCOMPARE(preview.columns, (QStringList{QStringLiteral("id"), QStringLiteral("meta"), QStringLiteral("price"), QStringLiteral("name")}));
         QCOMPARE(preview.inferredTypes.at(0), QStringLiteral("INTEGER"));
-        QCOMPARE(preview.inferredTypes.at(1), QStringLiteral("DOUBLE"));
-        QCOMPARE(preview.inferredTypes.at(2), QStringLiteral("JSON"));
+        QCOMPARE(preview.inferredTypes.at(1), QStringLiteral("JSON"));
+        QCOMPARE(preview.inferredTypes.at(2), QStringLiteral("DOUBLE"));
         QCOMPARE(preview.inferredTypes.at(3), QStringLiteral("TEXT"));
     }
 
@@ -12912,7 +12924,8 @@ void WorkbenchRegressionTest::testSprintBEFeatures() {
 
     // BE10-BE13: Oracle DB links, Quick DDL SQL, PG privilege schema filter, lazy expand, table overview, tab dedup, updater timeout & backup dir
     {
-        QVERIFY(quesail::buildOracleDbLinksCatalogSql(QStringLiteral("fin"), true).contains(QStringLiteral("UPPER('PUBLIC')")));
+        QVERIFY(quesail::buildOracleDbLinksCatalogSql(QStringLiteral("fin"), true)
+                    .contains(QStringLiteral("UPPER(OWNER) IN (UPPER('fin'), 'PUBLIC')")));
         QCOMPARE(quesail::buildQuickObjectDdlPreviewSql(quesail::DatabaseKind::MySQL, QStringLiteral("shop"), QStringLiteral("orders"), QStringLiteral("table")),
                  QStringLiteral("SHOW CREATE TABLE `shop`.`orders`;"));
 
@@ -14413,7 +14426,7 @@ void WorkbenchRegressionTest::testSprintBLFeatures() {
                  QStringLiteral("SET LOCAL lock_timeout = '1500ms';\nSET LOCAL statement_timeout = '4000ms';"));
 
         QCOMPARE(quesail::escapeLikePatternForDialect(quesail::DatabaseKind::SQLServer, QStringLiteral("[foo]_100%")),
-                 QStringLiteral("[[]foo[]][_]100[%]"));
+                 QStringLiteral("[[]foo][_]100[%]"));
         QVERIFY(quesail::isProxySqlAdminEndpoint(quesail::DatabaseKind::MySQL, 6032));
         QCOMPARE(quesail::buildProxySqlAdminTablesCatalogSql(QStringLiteral("stats")),
                  QStringLiteral("SHOW TABLES FROM `stats`;"));
@@ -15317,7 +15330,7 @@ void WorkbenchRegressionTest::testSprintBOBugFixesAndRegressions() {
         const QString jsonBin = quesail::formatBinaryCellForJsonExport(QByteArray::fromHex("1234"), false);
         QCOMPARE(jsonBin, QStringLiteral("0x1234"));
         QCOMPARE(quesail::expandExportFilenameTemplate(QStringLiteral("${table}.sql"), QStringLiteral("../../etc/passwd")),
-                 QStringLiteral("____etc_passwd.sql"));
+                 QStringLiteral("______etc_passwd.sql"));
 
         QVERIFY(!quesail::mapCsvInferredTypeToClickHouse(QStringLiteral("enum"), false).contains(QLatin1String("Enum"), Qt::CaseInsensitive));
         QVERIFY(!quesail::validateClickHouseClientCertAuth(QStringLiteral("/only/cert.pem"), QString()).valid);

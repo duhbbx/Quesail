@@ -299,9 +299,13 @@ bool isDamengLegacyV6Version(const QString& serverVersion) {
     const QString v = serverVersion.trimmed().toUpper();
     if (v.isEmpty())
         return false;
-    return v.startsWith(QLatin1String("6.")) ||
-           v.contains(QLatin1String("DM6")) ||
-           v.contains(QLatin1String("V6."));
+    if (v.contains(QLatin1String("DM6")))
+        return true;
+    if (v.contains(QLatin1String("DM7")) || v.contains(QLatin1String("DM8")) ||
+        v.contains(QLatin1String("V7.")) || v.contains(QLatin1String("V8.")))
+        return false;
+    static const QRegularExpression kV6Re(QStringLiteral("(?:^|[\\sV_-])6\\.\\d+"));
+    return kV6Re.match(v).hasMatch();
 }
 
 QString buildDamengVersionAwareTablesSql(const QString& schema, const QString& serverVersion) {

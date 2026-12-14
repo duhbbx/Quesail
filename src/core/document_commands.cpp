@@ -684,6 +684,7 @@ DocumentDbIamValidation buildDocumentDbIamQuery(const DocumentDbIamOptions& opti
 
     res.valid = true;
     res.queryString = query.toString(QUrl::FullyEncoded);
+    res.queryString.replace(QLatin1String("authSource=$external"), QLatin1String("authSource=%24external"));
     return res;
 }
 

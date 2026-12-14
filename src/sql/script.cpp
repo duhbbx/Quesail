@@ -73,6 +73,8 @@ std::optional<std::size_t> postgresRoutineEnd(std::string_view source, const std
             if (returnStartsExpression) return {};
             singularReturn = true;
         }
+        else if (!parentheses && word(i, "EXECUTE") && word(next(i + 1), "AS"))
+            i = next(i + 1);
         else if (!parentheses && (word(i, "AS") || word(i, "IS"))) break;
     }
     if (i >= separator) return {};

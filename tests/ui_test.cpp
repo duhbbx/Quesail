@@ -469,7 +469,7 @@ private slots:
         painter.end();
         const int firstX = qCeil(firstRect.left() + firstCode.blockFormat().leftMargin());
         const int lastX = qFloor(firstRect.right());
-        const auto codeBackground = QColor("#edf3f8").rgb();
+        const auto codeBackground = QColor(quesail::activeThemeSpec().colors.bgSubtle).rgb();
         QVERIFY(firstX >= 0 && firstX < lastX && lastX <= background.width());
         for (int y = qCeil(firstRect.top()) + 1; y < qFloor(lastRect.bottom()) - 1; ++y) {
             const auto *pixels = reinterpret_cast<const QRgb *>(background.constScanLine(y));
@@ -9788,17 +9788,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
     void queryEditorPaintsContinuousMultilineSelection() {
         SqlEditor editor;
+        quesail::ui::applyTheme(&editor);
         const QString sql = QStringLiteral("            DO $sample$\n            DECLARE\n            n integer;\n            sequence_name text;\n            -- 注释\n");
         editor.setPlainText(sql);
         editor.resize(510, 260);
         editor.show();
         QApplication::setActiveWindow(&editor);
         editor.setFocus();
-        const QColor selected("#dceafa");
-        auto colors = editor.palette();
-        colors.setColor(QPalette::Highlight, selected);
-        colors.setColor(QPalette::HighlightedText, QColor("#18324b"));
-        editor.setPalette(colors);
+        const QColor selected(quesail::activeThemeSpec().editor.selectionBg);
         editor.selectAll();
         QCoreApplication::processEvents();
         const auto image = editor.viewport()->grab().toImage();
@@ -10137,13 +10134,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QPainter painter(&row);
             tree->itemDelegate()->paint(&painter, option, navigation->indexFor(item));
         };
+        const auto &themeColors = quesail::activeThemeSpec().colors;
         for (const bool selected : {false, true}) {
             option.state = QStyle::State_Enabled;
             option.state.setFlag(QStyle::State_Selected, selected);
             paintRow(table);
-            QVERIFY(containsColor(QColor("#65717e")));
+            QVERIFY(containsColor(QColor(themeColors.textMuted)));
             paintRow(columns);
-            QVERIFY(containsColor(QColor("#296b98")));
+            QVERIFY(containsColor(QColor(themeColors.accentText)));
         }
     }
 
@@ -10276,6 +10274,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
+        const auto organization = QCoreApplication::organizationName();
+        const auto format = QSettings::defaultFormat();
+        const auto restoreSettings = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(organization);
+            QSettings::setDefaultFormat(format);
+        });
+        QCoreApplication::setOrganizationName("Quesail-ExportPrefs-UI-Test");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         QVERIFY(QDir(directory.path()).mkdir("exports"));
         const auto folder = directory.filePath("exports");
         MainWindow window(withSqliteFixture(directory.path()));
@@ -10829,9 +10836,10 @@ a
             const auto point = choices->viewport()->mapTo(popup, QPoint(rect.x() + 8, rect.center().y()));
             return image.pixelColor(qRound(point.x() * scale), qRound(point.y() * scale));
         };
-        QCOMPARE(rowBackground(0), QColor("#deedfc"));
-        QCOMPARE(rowBackground(2), QColor("#edf3f8"));
-        QCOMPARE(rowBackground(3), QColor(Qt::white));
+        const auto &themeColors = quesail::activeThemeSpec().colors;
+        QCOMPARE(rowBackground(0), QColor(themeColors.accentSoft));
+        QCOMPARE(rowBackground(2), QColor(themeColors.bgHover));
+        QCOMPARE(rowBackground(3), QColor(themeColors.bgSurface));
         if (const auto path = qEnvironmentVariable("QUESAIL_SELECT_SCREENSHOT"); !path.isEmpty())
             QVERIFY(popup->grab().save(path));
         QTest::keyClick(choices, Qt::Key_Escape);

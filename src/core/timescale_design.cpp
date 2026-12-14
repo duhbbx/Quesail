@@ -229,7 +229,7 @@ QString normalizeTimescaleTimestampValue(const QVariant& rawValue) {
         ut == QMetaType::Int || ut == QMetaType::UInt) {
         const qint64 num = rawValue.toLongLong();
         const qint64 ms = (qAbs(num) < 100000000000LL) ? (num * 1000LL) : num;
-        const QDateTime dt = QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc());
+        const QDateTime dt = QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc()).toUTC();
         return dt.isValid() ? dt.toString(Qt::ISODateWithMs) : QString::number(num);
     }
     return rawValue.toString().trimmed();

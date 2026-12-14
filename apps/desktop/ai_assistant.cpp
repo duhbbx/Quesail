@@ -739,7 +739,7 @@ public:
                 continue;
             }
             const auto language = format.stringProperty(QTextFormat::BlockCodeLanguage).section(' ', 0, 0).toLower();
-            format.setBackground(QColor(ed.background));
+            format.setBackground(QColor(c.bgSubtle));
             const auto sharesLanguage = [&format](const QTextBlock &neighbor) {
                 return isCodeBlock(neighbor) &&
                     neighbor.blockFormat().property(QTextFormat::BlockCodeLanguage) ==

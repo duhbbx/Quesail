@@ -1424,7 +1424,7 @@ int findPreviousSqlStatementOffset(const QString &sql, int cursorOffset) {
     }
 
     if (currentHasToken && pendingStart >= 0)
-        starts.append(pendingStart);
+        return starts.isEmpty() ? pendingStart : starts.last();
 
     if (starts.isEmpty())
         return stmtStart;
@@ -1519,7 +1519,7 @@ bool sqlTableReferenceAlreadyHasAlias(const QString &tableReferenceClause) {
 QString wrapPastedTextToColumnWidth(const QString &rawText, int maxLineWidth) {
     if (rawText.isEmpty())
         return {};
-    const int width = qBound(20, maxLineWidth, 500);
+    const int width = qBound(1, maxLineWidth, 500);
     QString norm = rawText;
     norm.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     norm.replace(QLatin1Char('\r'), QLatin1Char('\n'));

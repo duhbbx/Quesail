@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSet>
 #include <QShortcut>
@@ -85,10 +86,52 @@ public:
   }
 protected:
   bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override {
-    if (expression_.trimmed().isEmpty())
+    if (expression_.trimmed().isEmpty() || !sourceModel())
       return true;
-    const QModelIndex idx = sourceModel()->index(sourceRow, 0, sourceParent);
-    return NavigationPane::matchesObjectFilterPattern(idx.data(Qt::DisplayRole).toString(), expression_, false);
+    const int totalCols = sourceModel()->columnCount(sourceParent);
+    if (totalCols <= 0)
+      return true;
+    const int keyCol = filterKeyColumn();
+    const int firstCol = (keyCol >= 0 && keyCol < totalCols) ? keyCol : 0;
+    const int lastCol = (keyCol >= 0 && keyCol < totalCols) ? keyCol : (totalCols - 1);
+
+    QStringList includes;
+    QStringList excludes;
+    static const QRegularExpression kSep(QStringLiteral("[,;]"));
+    const QStringList tokens = expression_.split(kSep, Qt::SkipEmptyParts);
+    for (const QString &rawTok : tokens) {
+      const QString tok = rawTok.trimmed();
+      if (tok.isEmpty())
+        continue;
+      if (tok.startsWith(QLatin1Char('!'))) {
+        const QString ex = tok.mid(1).trimmed();
+        if (!ex.isEmpty())
+          excludes.append(ex);
+      } else {
+        includes.append(tok);
+      }
+    }
+
+    auto columnMatches = [&](int col, const QString &expr) {
+      const QModelIndex idx = sourceModel()->index(sourceRow, col, sourceParent);
+      return NavigationPane::matchesObjectFilterPattern(idx.data(Qt::DisplayRole).toString(), expr, false);
+    };
+
+    for (const QString &ex : excludes) {
+      for (int col = firstCol; col <= lastCol; ++col) {
+        if (columnMatches(col, ex))
+          return false;
+      }
+    }
+    if (includes.isEmpty())
+      return true;
+    for (const QString &inc : includes) {
+      for (int col = firstCol; col <= lastCol; ++col) {
+        if (columnMatches(col, inc))
+          return true;
+      }
+    }
+    return false;
   }
 private:
   QString expression_;

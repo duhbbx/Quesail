@@ -610,12 +610,24 @@ void WorkspaceTabs::fitTabs() {
 
     const auto* rightLayout = rightTools_->layout();
     const auto margins = rightLayout->contentsMargins();
-    const int filterToolsWidth =
-        (tabFilterButton_ ? tabFilterButton_->sizeHint().width() : 0) +
-        (tabFilterInput_ && tabFilterInput_->isVisible() ? tabFilterInput_->sizeHint().width() : 0);
+    const int spacing = qMax(0, rightLayout->spacing());
+    int rightVisibleCount = 0;
+    int rightControlsWidth = 0;
+    auto addRightTool = [&](QWidget* w) {
+        if (w && !w->isHidden()) {
+            rightControlsWidth += w->sizeHint().width();
+            ++rightVisibleCount;
+        }
+    };
+    if (!settings_.newButtonOnLeft)
+        addRightTool(newQuery_);
+    addRightTool(tabFilterInput_);
+    addRightTool(tabFilterButton_);
+    if (rightVisibleCount > 1)
+        rightControlsWidth += spacing * (rightVisibleCount - 1);
     const int controlsWidth = settings_.newButtonOnLeft
-        ? (leftTools_->sizeHint().width() + filterToolsWidth)
-        : (newQuery_->sizeHint().width() + filterToolsWidth);
+        ? (leftTools_->sizeHint().width() + rightControlsWidth)
+        : rightControlsWidth;
     int remaining = contentsRect().width() - controlsWidth - margins.left() - margins.right() - 8;
     const QString activeFilter = tabFilterText_.trimmed();
     QList<int> candidates;
@@ -647,7 +659,7 @@ void WorkspaceTabs::fitTabs() {
                 return isUnsaved(a);
             return lastUsed(a) > lastUsed(b);
         });
-        const int gap = settings_.newButtonOnLeft ? 0 : rightLayout->spacing();
+        const int gap = rightVisibleCount > 0 ? spacing : 0;
         int reserved = 0;
         for (;;) {
             QList<int> fitted;

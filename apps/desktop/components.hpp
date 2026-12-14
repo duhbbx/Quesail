@@ -747,7 +747,7 @@ class OverflowStrip : public QWidget {
         });
     }
     void fit() {
-        if (buttons_.isEmpty())
+        if (buttons_.isEmpty() || !isVisible())
             return;
         const auto margins = row_->contentsMargins();
         const int gap = row_->spacing();
@@ -782,19 +782,25 @@ class OverflowStrip : public QWidget {
         if (status_) {
             const int usedWithoutStatus = needed - minStatusReserve;
             const int leftover = available - usedWithoutStatus - gap;
-            const int statusCap = qMin(460, qMax(120, leftover));
-            status_->setMaximumWidth(statusCap);
             status_->setVisible(leftover >= 120);
-            if (auto *lbl = qobject_cast<QLabel *>(status_)) {
-                const QString full = lbl->property("_fullStatusText").toString();
-                if (!full.isEmpty())
-                    lbl->setText(lbl->fontMetrics().elidedText(full, Qt::ElideRight, statusCap));
+            if (leftover >= 120) {
+                const int statusCap = qMin(460, leftover);
+                status_->setMaximumWidth(statusCap);
+                if (auto *lbl = qobject_cast<QLabel *>(status_)) {
+                    const QString full = lbl->property("_fullStatusText").toString();
+                    if (!full.isEmpty())
+                        lbl->setText(lbl->fontMetrics().elidedText(full, Qt::ElideRight, statusCap));
+                }
             }
         }
         more_->setVisible(visible < eligible.size());
     }
 
 protected:
+    void showEvent(QShowEvent *e) override {
+        QWidget::showEvent(e);
+        schedule();
+    }
     void resizeEvent(QResizeEvent *e) override {
         QWidget::resizeEvent(e);
         schedule();
