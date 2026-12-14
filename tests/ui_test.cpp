@@ -14806,6 +14806,76 @@ a
         const auto* trigger = designer.findChild<SqlEditor*>("tableTriggerSql");
         QVERIFY(trigger && trigger->toPlainText().contains("CREATE OR REPLACE TRIGGER"));
     }
+    void damengAndSqlDialectsEnableFormatConvertAndAst() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        ConnectionProfile dm;
+        dm.id = "owned-dameng-tools";
+        dm.name = "Fixture DM8 Tools";
+        dm.driver = DatabaseKind::Dameng;
+
+        ConnectionProfile influx;
+        influx.id = "owned-influx3-tools";
+        influx.name = "Fixture InfluxDB 3";
+        influx.driver = DatabaseKind::InfluxDb3;
+
+        ConnectionProfile cassandra;
+        cassandra.id = "owned-cassandra-tools";
+        cassandra.name = "Fixture Cassandra";
+        cassandra.driver = DatabaseKind::Cassandra;
+
+        ConnectionProfile redis;
+        redis.id = "owned-redis-tools";
+        redis.name = "Fixture Redis";
+        redis.driver = DatabaseKind::Redis;
+
+        ProfileStore(localStorePath(directory.path())).save({dm, influx, cassandra, redis});
+        MainWindow window(withSqliteFixture(directory.path()));
+        window.show();
+        auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
+        QVERIFY(pane);
+
+        const auto selectProfile = [&](const QString& id) {
+            const int idx = pane->connection->findData(id);
+            QVERIFY(idx >= 0);
+            pane->connection->setCurrentIndex(idx);
+        };
+
+        selectProfile(dm.id);
+        QVERIFY(pane->format->isEnabled());
+        QVERIFY(pane->conversion->isEnabled());
+        QVERIFY(pane->parseAst->isEnabled());
+        QVERIFY(pane->optimize->isEnabled());
+
+        pane->editor->setPlainText(QStringLiteral("SELECT\n\n  \"id\"\nFROM \"test\".\"testddd\";"));
+        pane->format->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->property("sqlFormatting").toBool() &&
+                                 !pane->editor->toPlainText().contains(QStringLiteral("\n\n")) &&
+                                 pane->editor->toPlainText().contains(QStringLiteral("SELECT")) &&
+                                 pane->editor->toPlainText().contains(QStringLiteral("testddd")),
+                                 3000);
+
+        QSignalSpy done(&window, &MainWindow::queryFinished);
+        pane->parseAst->click();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
+        QCOMPARE(pane->resultTabs->currentWidget(), pane->astView);
+        pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());
+        QVERIFY(pane->generatedSql->toPlainText().contains(QStringLiteral("SELECT")));
+        QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+
+        for (const auto& sqlId : {influx.id, cassandra.id}) {
+            selectProfile(sqlId);
+            QVERIFY(pane->format->isEnabled());
+            QVERIFY(pane->conversion->isEnabled());
+            QVERIFY(pane->parseAst->isEnabled());
+        }
+
+        selectProfile(redis.id);
+        QVERIFY(!pane->format->isEnabled());
+        QVERIFY(!pane->conversion->isEnabled());
+        QVERIFY(!pane->parseAst->isEnabled());
+        QVERIFY(!pane->optimize->isEnabled());
+    }
     void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
         quesail::ConnectionProfile profile;
         profile.name = "本机 MySQL 测试";

@@ -3431,7 +3431,8 @@ void MainWindow::formatWorkspaceEditor(SourcePane *source) {
     }
     const auto dialect = quesail::compilerDialectFor(driver)
             .value_or(quesail::sql::compiler::Dialect::SQLite);
-    if (p != profiles_.end() && quesail::isCommandDatabase(p->driver))
+    if (p != profiles_.end() && quesail::isCommandDatabase(p->driver) &&
+        p->driver != quesail::DatabaseKind::InfluxDb3)
         return;
     const auto db = query ? query->sessionDatabase : workspace->database,
                schema = query ? query->schema : source ? source->node.schema : QString{};

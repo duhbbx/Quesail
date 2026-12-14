@@ -831,13 +831,15 @@ void QueryPane::updateSqlActions() {
     }
     const bool command = quesail::isCommandDatabase(statementDriver_);
     const bool cql = quesail::isCqlFamily(statementDriver_);
-    const bool hasCompiler = !command && !cql && statementDriver_ != quesail::DatabaseKind::Dameng;
+    const bool influxSql = statementDriver_ == quesail::DatabaseKind::InfluxDb3;
+    const bool hasCompiler =
+        (!command || influxSql) && (!cql || quesail::compilerProfileFor(statementDriver_).has_value());
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
                         (!command || quesail::isMongoFamily(statementDriver_)) && !cql);
     format->setEnabled(sourceAvailable && (hasCompiler || jsonFormatSupported));
     conversion->setEnabled(sourceAvailable && hasCompiler);
-    optimize->setEnabled(sourceAvailable && !command && !cql);
+    optimize->setEnabled(sourceAvailable && (!command || influxSql) && !cql);
     if (auto *save = findChild<QToolButton *>("saveSqlFile"))
         save->setEnabled(scriptReady());
     if (auto *library = findChild<QToolButton *>("saveSqlToLibrary"))
