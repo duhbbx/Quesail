@@ -106,8 +106,34 @@ def build_download_matrix_markdown(
         ver = re.escape(version)
     else:
         ver = f"(?:{re.escape(version)}|{re.escape(base_ver)})"
-    find = lambda pat: _find_matching(files, pat)
-    link = lambda label, pat: _asset_link(repo, tag, label, find(pat))
+
+    def link(label: str, pattern_tmpl: str) -> str:
+        pat = pattern_tmpl.replace("{VER}", ver)
+        return _asset_link(repo, tag, label, _find_matching(files, pat))
+
+    def row(name: str, left: str, right: str, notes: str) -> str:
+        return f"| {name} | {left} | {right} | {notes} |"
+
+    windows_rows = [
+        ("**Windows 11 (x64)**", "Setup.exe", r"Quesail-{VER}-Win11-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win11-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
+        ("**Windows 10 (x64)**", "Setup.exe", r"Quesail-{VER}-Win10-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win10-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
+        ("**Windows 8 / 8.1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win8-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win8-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
+        ("**Windows 7 SP1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win7-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win7-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
+    ]
+    macos_rows = [
+        ("**Apple Silicon (M1–M4, arm64)** *(Recommended)*", "Setup.pkg", r"Quesail-{VER}-macOS-Arm-Setup\.pkg", "Portable.zip", r"Quesail-{VER}-macOS-Arm-Portable\.zip", "Native arm64 build"),
+        ("**Intel (x86_64)**", "Setup.pkg", r"Quesail-{VER}-macOS-Intel-Setup\.pkg", "Portable.zip", r"Quesail-{VER}-macOS-Intel-Portable\.zip", "Native Intel Mac build"),
+        ("**Universal (arm64 + x86_64)**", "Setup.pkg", r"Quesail-{VER}-macOS-Universal-Setup\.pkg", "Portable.zip", r"Quesail-{VER}-macOS-Universal-Portable\.zip", "Single fat binary for any Mac"),
+    ]
+    linux_rows = [
+        ("**Universal Linux** *(Recommended, glibc >= 2.34)*", None, None, "Linux-x86_64-Portable.tar.gz", r"Quesail-{VER}-Linux-x86_64-Portable\.tar\.gz", "Built on Rocky 9 (`glibc 2.34`); works across Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc."),
+        ("**Ubuntu 24.04 LTS**", ".deb", r"Quesail-{VER}-Ubuntu-24\.04-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-ubuntu-[^/]*-Portable\.tar\.gz", "Native `.deb` (`sudo apt install ./Quesail-*.deb`)"),
+        ("**Debian 12 (Bookworm)**", ".deb", r"Quesail-{VER}-Debian-12-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-Portable\.tar\.gz", "Native `.deb`"),
+        ("**Debian 13 (Trixie)**", ".deb", r"Quesail-{VER}-Debian-13-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-13-[^/]*-Portable\.tar\.gz", "Native `.deb`"),
+        ("**RHEL / Rocky / AlmaLinux 9**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-Portable\.tar\.gz", "Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Fedora**", ".rpm", r"Quesail-{VER}-Fedora-[^/]*\.rpm", "Portable.tar.gz", r"Quesail-{VER}-fedora-[^/]*-Portable\.tar\.gz", "Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Arch Linux / Manjaro**", ".pkg.tar.zst", r"quesail-{VER}-[^/]*\.pkg\.tar\.zst", "Portable.tar.gz", r"Quesail-{VER}-archlinux-[^/]*-Portable\.tar\.gz", "Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`)"),
+    ]
 
     lines = [
         "## Download Matrix",
@@ -115,33 +141,35 @@ def build_download_matrix_markdown(
         "### Windows (x64)",
         "| System | Installer (Recommended for daily use) | Portable (No install, extract & run `quesail.exe`) | Notes |",
         "|---|---|---|---|",
-        f"| **Windows 11 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win11-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win11-x64-Portable\.zip')} | Modern Qt 6.8 MSVC edition |",
-        f"| **Windows 10 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win10-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win10-x64-Portable\.zip')} | Modern Qt 6.8 MSVC edition |",
-        f"| **Windows 8 / 8.1 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win8-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win8-x64-Portable\.zip')} | Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite) |",
-        f"| **Windows 7 SP1 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win7-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win7-x64-Portable\.zip')} | Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite) |",
+    ]
+    for name, l_lbl, l_pat, r_lbl, r_pat, notes in windows_rows:
+        lines.append(row(name, link(l_lbl, l_pat), link(r_lbl, r_pat), notes))
+
+    lines.extend([
         "",
         "### macOS",
         "| Architecture | Installer (`.pkg`) | Portable (`.zip`, extract `Quesail.app`) | Notes |",
         "|---|---|---|---|",
-        f"| **Apple Silicon (M1–M4, arm64)** *(Recommended)* | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Arm-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Arm-Portable\.zip')} | Native arm64 build |",
-        f"| **Intel (x86_64)** | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Intel-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Intel-Portable\.zip')} | Native Intel Mac build |",
-        f"| **Universal (arm64 + x86_64)** | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Universal-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Universal-Portable\.zip')} | Single fat binary for any Mac |",
+    ])
+    for name, l_lbl, l_pat, r_lbl, r_pat, notes in macos_rows:
+        lines.append(row(name, link(l_lbl, l_pat), link(r_lbl, r_pat), notes))
+
+    lines.extend([
         "",
         "### Linux (x86_64)",
         "| Distribution | Native Package | Portable (`.tar.gz`, unpack & run `./Quesail`) | Notes |",
         "|---|---|---|---|",
-        f"| **Universal Linux** *(Recommended, glibc >= 2.34)* | — | {link('Linux-x86_64-Portable.tar.gz', rf'Quesail-{ver}-Linux-x86_64-Portable\.tar\.gz')} | Built on Rocky 9 (`glibc 2.34`); works across Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc. |",
-        f"| **Ubuntu 24.04 LTS** | {link('.deb', rf'Quesail-{ver}-Ubuntu-24\.04-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-ubuntu-[^/]*-Portable\.tar\.gz')} | Native `.deb` (`sudo apt install ./Quesail-*.deb`) |",
-        f"| **Debian 12 (Bookworm)** | {link('.deb', rf'Quesail-{ver}-Debian-12-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-debian-12-[^/]*-Portable\.tar\.gz')} | Native `.deb` |",
-        f"| **Debian 13 (Trixie)** | {link('.deb', rf'Quesail-{ver}-Debian-13-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-debian-13-[^/]*-Portable\.tar\.gz')} | Native `.deb` |",
-        f"| **RHEL / Rocky / AlmaLinux 9** | {link('.rpm', rf'Quesail-{ver}-RockyLinux-9[^/]*\.rpm')} | {link('Portable.tar.gz', rf'Quesail-{ver}-rocky9-[^/]*-Portable\.tar\.gz')} | Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`) |",
-        f"| **Fedora** | {link('.rpm', rf'Quesail-{ver}-Fedora-[^/]*\.rpm')} | {link('Portable.tar.gz', rf'Quesail-{ver}-fedora-[^/]*-Portable\.tar\.gz')} | Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`) |",
-        f"| **Arch Linux / Manjaro** | {link('.pkg.tar.zst', rf'quesail-{ver}-[^/]*\.pkg\.tar\.zst')} | {link('Portable.tar.gz', rf'Quesail-{ver}-archlinux-[^/]*-Portable\.tar\.gz')} | Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`) |",
+    ])
+    for name, l_lbl, l_pat, r_lbl, r_pat, notes in linux_rows:
+        left_cell = link(l_lbl, l_pat) if l_lbl and l_pat else "—"
+        lines.append(row(name, left_cell, link(r_lbl, r_pat), notes))
+
+    lines.extend([
         "",
         "### Checksums & Manifest",
         f"- [SHA256SUMS.txt](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt) — verify downloads with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c` on macOS)",
         f"- [quesail-release-manifest.json](https://github.com/{repo}/releases/download/{tag}/quesail-release-manifest.json) — machine-readable release & update manifest",
-    ]
+    ])
     return "\n".join(lines) + "\n"
 
 
