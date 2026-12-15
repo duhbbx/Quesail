@@ -185,8 +185,9 @@ jobs:
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=None \
             -DQUESAIL_BUNDLE_HIREDIS=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+            -DCMAKE_CXX_FLAGS="-O1 -g1 -ffunction-sections -fdata-sections -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-O1 -g1 -ffunction-sections -fdata-sections -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections -Wl,--no-relax"
           cmake --build build-asan --parallel "$(nproc)" \
             --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests
           ccache -s || true

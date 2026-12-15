@@ -670,7 +670,7 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     }
     if (spec.driverClass == "org.apache.ignite.IgniteJdbcThinDriver") {
         auto bundle=requiredJdbcBundle();
-        bundle.vmOptions={"--add-opens=java.base/java.nio=ALL-UNNAMED"};
+        bundle.vmOptions = QStringList{QStringLiteral("--add-opens=java.base/java.nio=ALL-UNNAMED")};
         appendVmOptions(bundle);
         auto bridge = std::make_shared<Bridge>(std::move(bundle));
         registerBridge(bridge);
