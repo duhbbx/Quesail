@@ -8,6 +8,7 @@
 #include <QJsonParseError>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -270,6 +271,68 @@ private slots:
                                     .arg(comp.value(QStringLiteral("id")).toString())));
         }
 #endif
+    }
+
+    void prepareReleaseDryRunAndPrereleaseManifestWork() {
+        QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        if (python.isEmpty())
+            python = QStandardPaths::findExecutable(QStringLiteral("python"));
+        if (python.isEmpty())
+            QSKIP("Python interpreter not found");
+
+        QProcess prepareProc;
+        prepareProc.setWorkingDirectory(sourceRoot_);
+        prepareProc.start(python, {
+            QDir(sourceRoot_).filePath(QStringLiteral("scripts/prepare-release.py")),
+            QStringLiteral("--type"), QStringLiteral("beta"),
+            QStringLiteral("--dry-run"),
+        });
+        QVERIFY(prepareProc.waitForFinished(15000));
+        QCOMPARE(prepareProc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(prepareProc.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(prepareProc.readAllStandardError())));
+        const QString prepareOut = QString::fromUtf8(prepareProc.readAllStandardOutput());
+        QVERIFY(prepareOut.contains(QStringLiteral("-beta.")));
+        QVERIFY(prepareOut.contains(QStringLiteral("## 重点更新 / Highlights")));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString assetDir = tempDir.filePath(QStringLiteral("assets"));
+        QVERIFY(writeSampleFile(assetDir + QStringLiteral("/Quesail-0.61.0-Win11-x64-Portable.zip"), QByteArray("zip")));
+        QVERIFY(writeSampleFile(assetDir + QStringLiteral("/Quesail-0.61.0-macOS-Arm-Portable.zip"), QByteArray("mac")));
+        QVERIFY(writeSampleFile(assetDir + QStringLiteral("/Quesail-0.61.0-Linux-x86_64-Portable.tar.gz"), QByteArray("lin")));
+        const QString notesIn = tempDir.filePath(QStringLiteral("notes.md"));
+        const QString notesOut = tempDir.filePath(QStringLiteral("combined.md"));
+        QVERIFY(writeSampleFile(notesIn, QByteArray("# Quesail 0.61.0-beta.1\n\n- Beta preview\n")));
+
+        QProcess manifestProc;
+        manifestProc.setWorkingDirectory(sourceRoot_);
+        manifestProc.start(python, {
+            QDir(sourceRoot_).filePath(QStringLiteral("scripts/generate-release-manifest.py")),
+            QStringLiteral("--dir"), assetDir,
+            QStringLiteral("--version"), QStringLiteral("0.61.0-beta.1"),
+            QStringLiteral("--asset-version"), QStringLiteral("0.61.0"),
+            QStringLiteral("--channel"), QStringLiteral("beta"),
+            QStringLiteral("--repo"), QStringLiteral("duhbbx/Quesail"),
+            QStringLiteral("--tag"), QStringLiteral("v0.61.0-beta.1"),
+            QStringLiteral("--notes"), notesIn,
+            QStringLiteral("--write-release-notes"), notesOut,
+        });
+        QVERIFY(manifestProc.waitForFinished(15000));
+        QCOMPARE(manifestProc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(manifestProc.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(manifestProc.readAllStandardError())));
+
+        const QByteArray manifestRaw = readRequiredFile(assetDir, QStringLiteral("quesail-release-manifest.json"), nullptr);
+        const QJsonObject manifest = QJsonDocument::fromJson(manifestRaw).object();
+        QCOMPARE(manifest.value(QStringLiteral("version")).toString(), QStringLiteral("0.61.0-beta.1"));
+        QCOMPARE(manifest.value(QStringLiteral("channel")).toString(), QStringLiteral("beta"));
+        QCOMPARE(manifest.value(QStringLiteral("artifacts")).toArray().size(), 3);
+
+        const QString combined = QString::fromUtf8(readRequiredFile(tempDir.path(), QStringLiteral("combined.md"), nullptr));
+        QVERIFY(combined.contains(QStringLiteral("Quesail-0.61.0-Win11-x64-Portable.zip")));
+        QVERIFY(combined.contains(QStringLiteral("Quesail-0.61.0-macOS-Arm-Portable.zip")));
+        QVERIFY(combined.contains(QStringLiteral("Quesail-0.61.0-Linux-x86_64-Portable.tar.gz")));
     }
 
 private:

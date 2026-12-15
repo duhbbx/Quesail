@@ -1,0 +1,46 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - duplicate
+      - question
+      - invalid
+      - wontfix
+    authors:
+      - dependabot
+      - renovate
+
+  categories:
+    - title: "重点更新 / Highlights"
+      labels:
+        - highlight
+        - breaking-change
+    - title: "新功能 / Features"
+      labels:
+        - feature
+        - enhancement
+        - feat
+    - title: "问题修复 / Bug Fixes"
+      labels:
+        - bug
+        - fix
+        - hotfix
+    - title: "性能优化 / Performance"
+      labels:
+        - perf
+        - performance
+    - title: "界面与国际化 / UI & Localization"
+      labels:
+        - ui
+        - i18n
+        - theme
+    - title: "驱动与打包 / Drivers & Packaging"
+      labels:
+        - drivers
+        - packaging
+    - title: "安全 / Security"
+      labels:
+        - security
+    - title: "其他改进 / Other Changes"
+      labels:
+        - "*"

@@ -93,7 +93,11 @@ fi
 mkdir -p "$stage_dir/Contents/Resources/translations"
 ditto "$("$qtpaths_executable" --query QT_INSTALL_TRANSLATIONS)/qtbase_zh_CN.qm" "$stage_dir/Contents/Resources/translations/qtbase_zh_CN.qm"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$stage_dir/Contents/Info.plist")"
-if [[ -f "docs/release-$version.md" ]]; then
+version_suffix="$(sed -nE 's/^QUESAIL_VERSION_SUFFIX:STRING=(.*)$/\1/p' "$build_dir/CMakeCache.txt" | head -n 1)"
+full_version="$version${version_suffix:+-$version_suffix}"
+if [[ -f "docs/release-$full_version.md" ]]; then
+  ditto "docs/release-$full_version.md" "$stage_dir/Contents/Resources/release-notes.md"
+elif [[ -f "docs/release-$version.md" ]]; then
   ditto "docs/release-$version.md" "$stage_dir/Contents/Resources/release-notes.md"
 fi
 mkdir -p "$stage_dir/Contents/Resources/licenses"

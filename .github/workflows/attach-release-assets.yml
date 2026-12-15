@@ -27,18 +27,22 @@ jobs:
           RELEASE: ${{ inputs.release_tag }}
           BUILD_RUN: ${{ inputs.run_id }}
         run: |
-          [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          version="${RELEASE#v}"
+          if [[ ! "$RELEASE" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-((beta|rc)\.[0-9]+))?$ || ! "$BUILD_RUN" =~ ^[0-9]+$ ]]; then
+            echo "Invalid release tag ($RELEASE) or build run ID ($BUILD_RUN)" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
           tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE" --jq '.sha')"
           workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
             jq -er --arg repository "$GITHUB_REPOSITORY" --arg sha "$tag_sha" --arg tag "$RELEASE" '
               select(.head_repository.full_name == $repository and .head_sha == $sha and
                      .status == "completed" and .conclusion == "success") |
               (.path | split("@")[0]) as $path |
-              if $path == ".github/workflows/build.yml" and .head_branch == "main"
+              if $path == ".github/workflows/build.yml" and
+                 (.head_branch == "main" or (.head_branch | startswith("release/")))
                  and (.event == "push" or .event == "workflow_dispatch") then "desktop"
               elif $path == ".github/workflows/vendor-build.yml" and .event == "workflow_dispatch"
-                   and (.head_branch == "main" or .head_branch == $tag) then "vendor"
+                   and (.head_branch == "main" or (.head_branch | startswith("release/")) or .head_branch == $tag) then "vendor"
               else error("Unexpected build workflow or ref") end
             ')"
           dir="$(mktemp -d)"

@@ -2,7 +2,7 @@ name: Quality, Security & DB Integration
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
   pull_request:
   schedule:
     - cron: '0 3 * * 1'
@@ -33,7 +33,7 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/check-staged-secrets.py scripts/generate-release-manifest.py
+          python3 -m py_compile scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

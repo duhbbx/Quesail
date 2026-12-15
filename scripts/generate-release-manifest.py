@@ -94,8 +94,18 @@ def _asset_link(repo: str, tag: str, label: str, match: tuple[str, int] | None) 
     return f"[{label}]({url}) (`{format_size(size)}`)"
 
 
-def build_download_matrix_markdown(version: str, repo: str, tag: str, files: dict[str, int]) -> str:
-    ver = re.escape(version)
+def build_download_matrix_markdown(
+    version: str,
+    repo: str,
+    tag: str,
+    files: dict[str, int],
+    asset_version: str | None = None,
+) -> str:
+    base_ver = asset_version or version.split("-", 1)[0]
+    if base_ver == version:
+        ver = re.escape(version)
+    else:
+        ver = f"(?:{re.escape(version)}|{re.escape(base_ver)})"
     find = lambda pat: _find_matching(files, pat)
     link = lambda label, pat: _asset_link(repo, tag, label, find(pat))
 
@@ -138,9 +148,10 @@ def build_download_matrix_markdown(version: str, repo: str, tag: str, files: dic
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Quesail release checksums and update manifest.")
     parser.add_argument("--dir", required=True, help="Directory containing release artifacts")
-    parser.add_argument("--version", required=True, help="Release version (e.g. 0.59.90)")
+    parser.add_argument("--version", required=True, help="Release version (e.g. 0.61.0 or 0.61.0-beta.1)")
+    parser.add_argument("--asset-version", default="", help="Optional numeric asset filename version (defaults to SemVer core)")
     parser.add_argument("--repo", required=True, help="GitHub repository owner/name")
-    parser.add_argument("--tag", required=True, help="Release git tag (e.g. v0.59.90)")
+    parser.add_argument("--tag", required=True, help="Release git tag (e.g. v0.61.0 or v0.61.0-beta.1)")
     parser.add_argument("--notes", default="", help="Optional path to release notes markdown file")
     parser.add_argument("--channel", default="stable", choices=("stable", "beta"))
     parser.add_argument("--write-release-notes", default="", help="Optional output markdown path with release notes + download matrix")
@@ -197,7 +208,13 @@ def main() -> int:
         encoding="utf-8",
     )
     if args.write_release_notes:
-        matrix_md = build_download_matrix_markdown(args.version, args.repo, args.tag, artifact_sizes)
+        matrix_md = build_download_matrix_markdown(
+            args.version,
+            args.repo,
+            args.tag,
+            artifact_sizes,
+            asset_version=args.asset_version or None,
+        )
         combined = f"{notes_text.rstrip()}\n\n{matrix_md}" if notes_text.strip() else matrix_md
         pathlib.Path(args.write_release_notes).write_text(combined, encoding="utf-8")
     print(f"Generated checksums and manifest for {len(artifacts)} artifact(s) in {out_dir}")

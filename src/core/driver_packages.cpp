@@ -431,7 +431,7 @@ DriverDownload driverDownload(DriverPackage package) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
         const auto prefix = package == DriverPackage::Java ? "JRE" : "Driver-Redis";
-        return {QString("Quesail-%1-%2-%3.tar.gz").arg(quesail::versionString(), prefix, platform), {},
+        return {QString("Quesail-%1-%2-%3.tar.gz").arg(quesail::coreVersionString(), prefix, platform), {},
                 {}, package == DriverPackage::Java ? 180 * mib : 8 * mib, true};
     }
     }

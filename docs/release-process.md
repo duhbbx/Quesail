@@ -1,0 +1,92 @@
+# Quesail 发版与协作规范（Cadence A）
+
+Quesail 采用 **固定发版列车（Release Train / Cadence A）**，日常主干开发不再消耗正式版本号，同时确保每周预览、每两周大版本以及随时紧急修复均有清晰的自动化流程。
+
+---
+
+## 一、版本号策略（SemVer + Snapshot）
+
+| 场景 | Git 分支 | `CMakeLists.txt` 版本 / 后缀 | 对外版本号 / Tag | 客户端更新通道 |
+|---|---|---|---|---|
+| **日常开发** | `main` | `VERSION X.Y.0` + `QUESAIL_VERSION_SUFFIX="dev"` | `X.Y.0-dev` | 不推送（仅供开发 / PR 校验） |
+| **每周预览版（单周周五）** | `main` | `VERSION X.Y.0` + `QUESAIL_VERSION_SUFFIX="beta.N"` | `vX.Y.0-beta.N`（GitHub Pre-release） | `Beta` 通道 |
+| **每两周正式版（双周周五）** | `main` → `release/X.Y` | `VERSION X.Y.0` + `QUESAIL_VERSION_SUFFIX=""` | `vX.Y.0` | `Stable` 通道 |
+| **紧急修复包（Hotfix）** | `release/X.Y` | `VERSION X.Y.(Z+1)` + `QUESAIL_VERSION_SUFFIX=""` | `vX.Y.(Z+1)` | `Stable` 通道加急推送 |
+
+- **数字三段号（`coreVersionString()` / CMake `PROJECT_VERSION`）** 始终保持纯数字 `X.Y.Z`（`Z < 100`），用于 macOS `CFBundleShortVersionString`、Windows 安装包和 Linux `.deb`/`.rpm`。
+- **完整版本号（`versionString()`）** 在开发或预发布期自动拼接后缀（如 `0.61.0-dev`、`0.61.0-beta.1`），正式版无后缀（`0.61.0`）。
+- 普通功能/修复 PR **禁止**修改 `CMakeLists.txt` 中的版本号或后缀（由 `.github/workflows/pr-title.yml` 自动拦截）。
+
+---
+
+## 二、PR 与提交规范（自动生成 Release Notes 的基础）
+
+所有合入 `main` 的 PR 标题和直接提交须遵循 **Conventional Commits**：
+
+```text
+<type>(<optional-scope>): <summary>
+```
+
+常用类型：
+- `feat(...)`：新功能（归入 **新功能 / Features**）
+- `fix(...)` / `hotfix(...)`：问题修复（归入 **问题修复 / Bug Fixes**）
+- `perf(...)`：性能优化（归入 **性能优化 / Performance**）
+- `feat!(...)` / `fix!(...)`：破坏性/重大变更（归入 **非兼容变更 / Breaking Changes**）
+- `docs:` / `refactor:` / `chore:`：文档、重构、维护（部分归入 **其他改进**，`ci:` / `test:` / `style:` / `chore(release):` 自动从用户更新说明中过滤）
+
+---
+
+## 三、标准发版操作流程
+
+### 1. 第 1 周周五：发布每周 Beta 预览版（`vX.Y.0-beta.1`）
+
+```bash
+python3 scripts/prepare-release.py --type beta
+# 1. 审阅并按需润色生成的 docs/release-X.Y.0-beta.1.md 顶部“重点更新”
+git add CMakeLists.txt docs/release-X.Y.0-beta.1.md
+git commit -m "chore(release): prepare vX.Y.0-beta.1"
+git tag vX.Y.0-beta.1
+git push origin HEAD vX.Y.0-beta.1
+```
+
+推送 Tag 后，`.github/workflows/release.yml` 会自动：
+1. 校验 Tag、`CMakeLists.txt` 版本/后缀与 `docs/release-*.md` 是否一致；
+2. 构建全平台桌面端包与 Portable 免安装包；
+3. 自动标注为 GitHub **Pre-release**，生成下载矩阵、`SHA256SUMS.txt` 与 `"channel": "beta"` 的 `quesail-release-manifest.json`。
+
+### 2. 第 2 周周五：发布每两周正式版（`vX.Y.0`）
+
+```bash
+python3 scripts/prepare-release.py --type stable
+# 1. 审阅并润色生成的 docs/release-X.Y.0.md（默认汇总自上个正式版以来的全部提交）
+git add CMakeLists.txt docs/release-X.Y.0.md
+git commit -m "chore(release): prepare vX.Y.0"
+git tag vX.Y.0
+git branch release/X.Y vX.Y.0
+git push origin HEAD vX.Y.0 release/X.Y
+
+# 2. 立即把 main 切到下一个开发快照周期（例如 0.62.0-dev）
+python3 scripts/prepare-release.py --type next-dev
+git add CMakeLists.txt
+git commit -m "chore(release): start X.(Y+1).0-dev snapshot"
+git push origin HEAD
+```
+
+### 3. 随时发布紧急修复包（Hotfix `vX.Y.Z`）
+
+当线上正式版发现严重问题需要绕过 `main` 未完成功能单独发布补丁时：
+
+```bash
+# 1. 先在 main 上提交或合并修复 PR，拿到修复 commit SHA
+git switch release/X.Y
+git cherry-pick <fix-commit-sha>
+
+# 2. 生成增量补丁版本与 Release Note
+python3 scripts/prepare-release.py --type hotfix
+git add CMakeLists.txt docs/release-X.Y.1.md
+git commit -m "chore(release): prepare vX.Y.1"
+git tag vX.Y.1
+git push origin release/X.Y vX.Y.1
+```
+
+推送到 `release/X.Y` 会自动触发全平台 CI 校验，推送 `vX.Y.1` Tag 会自动发布到 `Stable` 更新通道。

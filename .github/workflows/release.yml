@@ -4,10 +4,12 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v0.59.90)
+        description: Release tag (e.g. v0.61.0 or v0.61.0-beta.1)
         required: true
         type: string
 
@@ -22,6 +24,9 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      base_version: ${{ steps.meta.outputs.base_version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       notes_path: ${{ steps.meta.outputs.notes_path }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -29,12 +34,26 @@ jobs:
           fetch-depth: 0
       - id: meta
         run: |
-          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${{ github.ref_name }}"
+          fi
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-((beta|rc)\.[0-9]+))?$ ]]; then
+            echo "Invalid release tag format: $tag (expected vX.Y.Z, vX.Y.Z-beta.N, or vX.Y.Z-rc.N)" >&2
+            exit 1
+          fi
+          base_version="${BASH_REMATCH[1]}"
+          suffix="${BASH_REMATCH[3]:-}"
           version="${tag#v}"
           cmake_ver="$(sed -nE 's/^project\(Quesail VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
-          if [[ "$cmake_ver" != "$version" ]]; then
-            echo "Tag $tag ($version) does not match CMakeLists.txt version ($cmake_ver)" >&2
+          cmake_suffix="$(sed -nE 's/^set\(QUESAIL_VERSION_SUFFIX "([^"]*)".*/\1/p' CMakeLists.txt | head -n 1)"
+          if [[ "$cmake_ver" != "$base_version" ]]; then
+            echo "Tag $tag base version ($base_version) does not match CMakeLists.txt version ($cmake_ver)" >&2
+            exit 1
+          fi
+          if [[ "$cmake_suffix" != "$suffix" ]]; then
+            echo "Tag $tag suffix ('$suffix') does not match CMakeLists.txt QUESAIL_VERSION_SUFFIX ('$cmake_suffix')" >&2
             exit 1
           fi
           notes="docs/release-$version.md"
@@ -42,8 +61,17 @@ jobs:
             echo "Missing release notes file: $notes" >&2
             exit 1
           fi
+          channel="stable"
+          is_prerelease="false"
+          if [[ -n "$suffix" ]]; then
+            channel="beta"
+            is_prerelease="true"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "base_version=$base_version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "notes_path=$notes" >> "$GITHUB_OUTPUT"
       - name: Run secret & UI/i18n/theme checks
         run: |
@@ -70,6 +98,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-tag.outputs.tag }}
           VERSION: ${{ needs.verify-tag.outputs.version }}
+          BASE_VERSION: ${{ needs.verify-tag.outputs.base_version }}
+          CHANNEL: ${{ needs.verify-tag.outputs.channel }}
+          IS_PRERELEASE: ${{ needs.verify-tag.outputs.is_prerelease }}
           NOTES_PATH: ${{ needs.verify-tag.outputs.notes_path }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -81,11 +112,11 @@ jobs:
             filename="$(basename "$asset")"
             artifact="$(basename "$(dirname "$asset")")"
             case "$filename" in
-              "quesail_${VERSION}_"*.deb)
+              "quesail_${BASE_VERSION}_"*.deb)
                 case "$artifact" in
-                  Quesail-ubuntu-x64) filename="Quesail-$VERSION-Ubuntu-24.04-amd64.deb" ;;
-                  Quesail-debian-x64) filename="Quesail-$VERSION-Debian-13-amd64.deb" ;;
-                  Quesail-debian12-x64) filename="Quesail-$VERSION-Debian-12-amd64.deb" ;;
+                  Quesail-ubuntu-x64) filename="Quesail-$BASE_VERSION-Ubuntu-24.04-amd64.deb" ;;
+                  Quesail-debian-x64) filename="Quesail-$BASE_VERSION-Debian-13-amd64.deb" ;;
+                  Quesail-debian12-x64) filename="Quesail-$BASE_VERSION-Debian-12-amd64.deb" ;;
                   *) continue ;;
                 esac ;;
               test-results-*.xml)
@@ -98,8 +129,8 @@ jobs:
           done < <(find "$stage/download" -type f -print0)
 
           shopt -s nullglob
-          rocky_portables=("$stage/upload/Quesail-${VERSION}-rocky9-"*"-x86_64-Portable.tar.gz")
-          universal_linux="$stage/upload/Quesail-${VERSION}-Linux-x86_64-Portable.tar.gz"
+          rocky_portables=("$stage/upload/Quesail-${BASE_VERSION}-rocky9-"*"-x86_64-Portable.tar.gz")
+          universal_linux="$stage/upload/Quesail-${BASE_VERSION}-Linux-x86_64-Portable.tar.gz"
           if (( ${#rocky_portables[@]} > 0 )) && [[ ! -e "$universal_linux" ]]; then
             install -m 644 "${rocky_portables[0]}" "$universal_linux"
           fi
@@ -107,17 +138,25 @@ jobs:
           python3 scripts/generate-release-manifest.py \
             --dir "$stage/upload" \
             --version "$VERSION" \
+            --asset-version "$BASE_VERSION" \
+            --channel "$CHANNEL" \
             --repo "$GITHUB_REPOSITORY" \
             --tag "$TAG" \
             --notes "$NOTES_PATH" \
             --write-release-notes "$stage/release-notes.md"
 
+          prerelease_flag=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$stage/upload/"* --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --notes-file "$stage/release-notes.md" --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file "$stage/release-notes.md" "${prerelease_flag[@]}" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "$stage/upload/"* \
               --title "Quesail $VERSION" \
               --notes-file "$stage/release-notes.md" \
+              "${prerelease_flag[@]}" \
               --repo "$GITHUB_REPOSITORY"
           fi

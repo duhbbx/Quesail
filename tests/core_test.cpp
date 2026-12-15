@@ -26,6 +26,7 @@
 #include "quesail/document_commands.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/auto_updater.hpp"
 #include "quesail/version.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/table_design.hpp"
@@ -1280,6 +1281,13 @@ private slots:
         QVERIFY(parse(url, "unchecked", 1024).url.isEmpty());
         QVERIFY(parse(url, hash, archive.maxBytes + 1).url.isEmpty());
         QVERIFY(parse(url, hash, 1024, true).url.isEmpty());
+        QVERIFY(quesail::versionString().startsWith(quesail::coreVersionString()));
+        QVERIFY(QRegularExpression(QStringLiteral("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                    .match(quesail::coreVersionString()).hasMatch());
+        QVERIFY(quesail::compareSemVer(QStringLiteral("0.60.32"), QStringLiteral("0.61.0-dev")) < 0);
+        QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-dev"), QStringLiteral("0.61.0")) < 0);
+        QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-beta.1"), QStringLiteral("0.61.0-beta.2")) < 0);
+        QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-beta.1"), QStringLiteral("0.61.0")) < 0);
     }
 
     void redisCommandsAndNativeFixture() {

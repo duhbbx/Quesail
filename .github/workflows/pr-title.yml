@@ -1,0 +1,53 @@
+name: PR Governance
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-checks:
+    name: Validate PR Title & Snapshot Version Policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Check Conventional Commits PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          title = os.environ["PR_TITLE"].strip()
+          pattern = re.compile(
+              r"^(feat|fix|perf|refactor|docs|style|test|build|ci|chore|revert)"
+              r"(\([a-z0-9._/-]+\))?(!)?:\s+.+$"
+          )
+          if not pattern.match(title):
+              sys.stderr.write(
+                  f"PR title does not follow Conventional Commits: {title!r}\n"
+                  "Examples:\n"
+                  "  feat(oracle): support clientless JDBC Thin mode\n"
+                  "  fix(grid): preserve column filter selection on refresh\n"
+                  "  chore(release): prepare v0.61.0\n"
+              )
+              sys.exit(1)
+          print(f"PR title OK: {title}")
+          PY
+      - name: Ensure feature/fix PRs do not bump CMake version on main
+        if: ${{ !startsWith(github.event.pull_request.title, 'chore(release):') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --unified=0 "$BASE_SHA" "$HEAD_SHA" -- CMakeLists.txt | \
+             grep -E '^[+-](project\(Quesail VERSION |set\(QUESAIL_VERSION_SUFFIX )'; then
+            echo "Normal feature/fix PRs must keep main on its current -dev snapshot version." >&2
+            echo "Only 'chore(release): ...' PRs should modify project(Quesail VERSION ...) or QUESAIL_VERSION_SUFFIX." >&2
+            exit 1
+          fi
+          echo "CMake version & snapshot policy check OK."
