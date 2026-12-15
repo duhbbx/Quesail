@@ -713,6 +713,28 @@ public:
         setObjectName("toolbarPopup");
         setMinimumWidth(160);
         setSeparatorsCollapsible(true);
+        preparePopupWindow(*this);
+    }
+
+    void setVisible(bool visible) override {
+        if (visible) {
+            ensurePolished();
+            const QRect rect = targetGeometry();
+            if (rect.isValid())
+                setGeometry(rect);
+        }
+        QMenu::setVisible(visible);
+        if (visible) {
+            const QRect rect = targetGeometry();
+            if (rect.isValid()) {
+                if (geometry() != rect)
+                    setGeometry(rect);
+            } else {
+                const QSize target = sizeHint();
+                if (target.isValid() && size() != target)
+                    resize(target);
+            }
+        }
     }
 
 protected:
@@ -721,29 +743,29 @@ protected:
         QMenu::paintEvent(event);
     }
 
-    void showEvent(QShowEvent *event) override {
-        QMenu::showEvent(event);
-        ensurePolished();
+private:
+    QRect targetGeometry() const {
         const QSize target = sizeHint();
-        if (target.isValid() && size() != target)
-            resize(target);
-        if (!anchor_->isVisible())
-            return; // Qt places nested menus opened from overflow.
+        if (!target.isValid() || !anchor_ || !anchor_->isVisible())
+            return {};
         const auto anchor = QRect(anchor_->mapToGlobal(QPoint{}), anchor_->size());
         const auto *display = QGuiApplication::screenAt(anchor.center());
         if (!display)
-            return;
+            display = anchor_->screen();
+        if (!display)
+            return QRect(pos(), target);
         const auto screen = display->availableGeometry().adjusted(4, 4, -4, -4);
         constexpr int gap = 4;
-        const int left = alignment_ == Qt::AlignRight ? anchor.right() + 1 - width() : anchor.left();
+        const int left = alignment_ == Qt::AlignRight ? anchor.right() + 1 - target.width() : anchor.left();
         const int below = anchor.bottom() + 1 + gap;
-        const int above = anchor.top() - height() - gap;
-        const int top = below + height() > screen.bottom() + 1 && above >= screen.top() ? above : below;
-        move(qBound(screen.left(), left, qMax(screen.left(), screen.right() + 1 - width())),
-             qBound(screen.top(), top, qMax(screen.top(), screen.bottom() + 1 - height())));
+        const int above = anchor.top() - target.height() - gap;
+        const int top = below + target.height() > screen.bottom() + 1 && above >= screen.top() ? above : below;
+        return QRect(
+            qBound(screen.left(), left, qMax(screen.left(), screen.right() + 1 - target.width())),
+            qBound(screen.top(), top, qMax(screen.top(), screen.bottom() + 1 - target.height())),
+            target.width(), target.height());
     }
 
-private:
     QToolButton *anchor_;
     Qt::AlignmentFlag alignment_;
 };
