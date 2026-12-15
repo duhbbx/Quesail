@@ -26,6 +26,8 @@
 #include <QtEndian>
 #include <QTemporaryFile>
 #include <QUuid>
+#include <deque>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -3201,6 +3203,434 @@ QPair<QString, int> resolveSshTunnelTargetHostPort(DatabaseKind kind,
     else if (kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey)
         defPort = 6379;
     return {host, defPort};
+}
+
+namespace {
+
+template <typename Fn>
+auto runWithPooledSessionRetry(SshSessionPool &pool,
+                               const ConnectionProfile &profile,
+                               const Cancellation &cancel,
+                               const std::function<SshSessionPool::Lease()> &openFreshFn,
+                               const std::function<void()> &recordReconnect,
+                               Fn &&fn) {
+    if (cancel && cancel->load())
+        throw std::runtime_error("操作已取消");
+    auto lease = pool.acquire(profile, cancel);
+    try {
+        auto value = fn(*lease);
+        if (cancel && cancel->load())
+            lease.discard();
+        return value;
+    } catch (...) {
+        const bool canRetry = lease.reused() && !(cancel && cancel->load());
+        lease.discard();
+        if (!canRetry)
+            throw;
+        recordReconnect();
+        auto fresh = openFreshFn();
+        try {
+            auto value = fn(*fresh);
+            if (cancel && cancel->load())
+                fresh.discard();
+            return value;
+        } catch (...) {
+            fresh.discard();
+            throw;
+        }
+    }
+}
+
+} // namespace
+
+QString sshSessionPoolKey(const ConnectionProfile &profile) {
+    QCryptographicHash secretDigest(QCryptographicHash::Sha256);
+    const auto feedSecret = [&secretDigest](const QString &value) {
+        const QByteArray utf8 = value.toUtf8();
+        secretDigest.addData(QByteArray::number(utf8.size()));
+        secretDigest.addData(QByteArrayLiteral(":"));
+        secretDigest.addData(utf8);
+        secretDigest.addData(QByteArrayLiteral(";"));
+    };
+    feedSecret(profile.ssh.password);
+    feedSecret(profile.ssh.passphrase);
+    for (const auto &hop : profile.sshJumps) {
+        feedSecret(hop.password);
+        feedSecret(hop.passphrase);
+    }
+
+    const int keepAliveSec = profile.ssh.sessionOptions ? profile.ssh.sessionOptions->keepAliveSeconds : -1;
+    const int opTimeoutSec = profile.ssh.sessionOptions ? profile.ssh.sessionOptions->operationTimeout : -1;
+    const int compressFlag = (profile.ssh.sessionOptions && profile.ssh.sessionOptions->compression) ? 1 : 0;
+    QStringList parts{
+        profile.id,
+        profile.ssh.host,
+        QString::number(profile.ssh.port),
+        profile.ssh.user,
+        QString::number(int(profile.ssh.authentication)),
+        profile.ssh.keyFile,
+        profile.ssh.hostKey,
+        profile.ssh.jumpIds.join(QLatin1Char(',')),
+        QString::number(keepAliveSec),
+        QString::number(opTimeoutSec),
+        QString::number(compressFlag),
+        QString::number(profile.ssh.x11Forwarding ? 1 : 0)
+    };
+    for (const auto &hop : profile.sshJumps) {
+        parts.append(QStringLiteral("%1:%2:%3:%4:%5")
+                         .arg(hop.host)
+                         .arg(hop.port)
+                         .arg(hop.user, QString::number(int(hop.authentication)), hop.hostKey));
+    }
+    parts.append(QString::fromLatin1(secretDigest.result().toHex()));
+    return parts.join(QLatin1Char('|'));
+}
+
+SshSessionPool::Lease::Lease(SshSessionPool *pool,
+                             QString profileId,
+                             QString key,
+                             std::unique_ptr<SshSession> session,
+                             std::chrono::steady_clock::time_point lastKeepAlive,
+                             quint64 clearGeneration,
+                             quint64 profileGeneration,
+                             bool reused)
+    : pool_(pool),
+      profileId_(std::move(profileId)),
+      key_(std::move(key)),
+      session_(std::move(session)),
+      lastKeepAlive_(lastKeepAlive),
+      clearGeneration_(clearGeneration),
+      profileGeneration_(profileGeneration),
+      reused_(reused) {}
+
+SshSessionPool::Lease::Lease(Lease &&other) noexcept
+    : pool_(std::exchange(other.pool_, nullptr)),
+      profileId_(std::move(other.profileId_)),
+      key_(std::move(other.key_)),
+      session_(std::move(other.session_)),
+      lastKeepAlive_(other.lastKeepAlive_),
+      clearGeneration_(other.clearGeneration_),
+      profileGeneration_(other.profileGeneration_),
+      reused_(other.reused_),
+      tainted_(std::exchange(other.tainted_, true)) {}
+
+SshSessionPool::Lease &SshSessionPool::Lease::operator=(Lease &&other) noexcept {
+    if (this == &other)
+        return *this;
+    if (pool_) {
+        pool_->release(std::move(profileId_), std::move(key_), std::move(session_),
+                       lastKeepAlive_, clearGeneration_, profileGeneration_, tainted_);
+    }
+    pool_ = std::exchange(other.pool_, nullptr);
+    profileId_ = std::move(other.profileId_);
+    key_ = std::move(other.key_);
+    session_ = std::move(other.session_);
+    lastKeepAlive_ = other.lastKeepAlive_;
+    clearGeneration_ = other.clearGeneration_;
+    profileGeneration_ = other.profileGeneration_;
+    reused_ = other.reused_;
+    tainted_ = std::exchange(other.tainted_, true);
+    return *this;
+}
+
+SshSessionPool::Lease::~Lease() {
+    if (pool_) {
+        pool_->release(std::move(profileId_), std::move(key_), std::move(session_),
+                       lastKeepAlive_, clearGeneration_, profileGeneration_, tainted_);
+    }
+}
+
+SshSessionPool::SshSessionPool(SshSessionPoolOptions options)
+    : options_(std::move(options)) {
+    if (!options_.factory) {
+        options_.factory = [](const ConnectionProfile &profile, const Cancellation &cancel) {
+            return openSshSession(profile, cancel);
+        };
+    }
+}
+
+SshSessionPool::~SshSessionPool() {
+    clear();
+}
+
+void SshSessionPool::pruneLocked(std::chrono::steady_clock::time_point now,
+                                 std::vector<std::unique_ptr<SshSession>> &dispose) {
+    if (options_.idleTimeoutMs <= 0)
+        return;
+    const auto ttl = std::chrono::milliseconds(options_.idleTimeoutMs);
+    for (auto it = idle_.begin(); it != idle_.end();) {
+        if ((now - it->lastUsed) >= ttl) {
+            dispose.push_back(std::move(it->session));
+            ++evictions_;
+            it = idle_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+SshSessionPool::Lease SshSessionPool::openFresh(const ConnectionProfile &profile,
+                                                const QString &key,
+                                                const Cancellation &cancel) {
+    if (cancel && cancel->load())
+        throw std::runtime_error("操作已取消");
+    quint64 clearGen = 0;
+    quint64 profileGen = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++misses_;
+        ++activeLeases_;
+        clearGen = clearGeneration_;
+        profileGen = profileGenerations_.value(profile.id, 0);
+    }
+    std::unique_ptr<SshSession> session;
+    try {
+        session = options_.factory(profile, cancel);
+        if (!session)
+            throw std::runtime_error("无法建立 SSH 会话");
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        --activeLeases_;
+        throw;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    return Lease(this, profile.id, key, std::move(session), now, clearGen, profileGen, false);
+}
+
+SshSessionPool::Lease SshSessionPool::acquire(const ConnectionProfile &profile, const Cancellation &cancel) {
+    if (cancel && cancel->load())
+        throw std::runtime_error("操作已取消");
+    const QString key = sshSessionPoolKey(profile);
+    for (;;) {
+        std::vector<std::unique_ptr<SshSession>> dispose;
+        IdleEntry candidate;
+        bool foundCandidate = false;
+        quint64 clearGen = 0;
+        quint64 profileGen = 0;
+        const auto now = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pruneLocked(now, dispose);
+            for (auto it = idle_.rbegin(); it != idle_.rend(); ++it) {
+                if (it->key == key) {
+                    const auto baseIt = std::next(it).base();
+                    candidate = std::move(*baseIt);
+                    idle_.erase(baseIt);
+                    foundCandidate = true;
+                    ++activeLeases_;
+                    clearGen = clearGeneration_;
+                    profileGen = profileGenerations_.value(profile.id, 0);
+                    break;
+                }
+            }
+        }
+        dispose.clear();
+        if (!foundCandidate)
+            return openFresh(profile, key, cancel);
+
+        bool alive = true;
+        if (options_.keepAliveIntervalMs >= 0 &&
+            (now - candidate.lastKeepAlive) >= std::chrono::milliseconds(options_.keepAliveIntervalMs)) {
+            try {
+                candidate.session->keepAlive();
+                candidate.lastKeepAlive = std::chrono::steady_clock::now();
+            } catch (...) {
+                alive = false;
+            }
+        }
+        if (!alive) {
+            candidate.session.reset();
+            std::lock_guard<std::mutex> lock(mutex_);
+            --activeLeases_;
+            ++evictions_;
+            if (cancel && cancel->load())
+                throw std::runtime_error("操作已取消");
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++hits_;
+        }
+        return Lease(this, profile.id, key, std::move(candidate.session), candidate.lastKeepAlive,
+                     clearGen, profileGen, true);
+    }
+}
+
+void SshSessionPool::release(QString profileId,
+                             QString key,
+                             std::unique_ptr<SshSession> session,
+                             std::chrono::steady_clock::time_point lastKeepAlive,
+                             quint64 clearGeneration,
+                             quint64 profileGeneration,
+                             bool tainted) {
+    std::vector<std::unique_ptr<SshSession>> dispose;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (activeLeases_ > 0)
+            --activeLeases_;
+        const bool stillValidGeneration = (clearGeneration == clearGeneration_) &&
+            (profileGeneration == profileGenerations_.value(profileId, 0));
+        if (tainted || !session || !stillValidGeneration ||
+            options_.maxIdlePerHost <= 0 || options_.maxTotalIdle <= 0) {
+            if (session)
+                dispose.push_back(std::move(session));
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            pruneLocked(now, dispose);
+            idle_.push_back(IdleEntry{std::move(profileId), key, std::move(session), now, lastKeepAlive});
+
+            int sameHostCount = 0;
+            for (const auto &entry : idle_) {
+                if (entry.key == key)
+                    ++sameHostCount;
+            }
+            while (sameHostCount > options_.maxIdlePerHost) {
+                for (auto it = idle_.begin(); it != idle_.end(); ++it) {
+                    if (it->key == key) {
+                        dispose.push_back(std::move(it->session));
+                        ++evictions_;
+                        idle_.erase(it);
+                        --sameHostCount;
+                        break;
+                    }
+                }
+            }
+            while (int(idle_.size()) > options_.maxTotalIdle && !idle_.empty()) {
+                dispose.push_back(std::move(idle_.front().session));
+                ++evictions_;
+                idle_.pop_front();
+            }
+        }
+    }
+    dispose.clear();
+}
+
+SshExecResult SshSessionPool::execCommand(const ConnectionProfile &profile,
+                                          const QString &command,
+                                          const Cancellation &cancel,
+                                          qint64 maxBytes) {
+    const QString key = sshSessionPoolKey(profile);
+    if (cancel && cancel->load())
+        throw std::runtime_error("操作已取消");
+    auto lease = acquire(profile, cancel);
+    try {
+        auto result = lease->execCommand(command, cancel, maxBytes);
+        if (result.cancelled || (cancel && cancel->load()))
+            lease.discard();
+        return result;
+    } catch (...) {
+        const bool canRetry = lease.reused() && !(cancel && cancel->load());
+        lease.discard();
+        if (!canRetry)
+            throw;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++reconnects_;
+        }
+        auto fresh = openFresh(profile, key, cancel);
+        try {
+            auto result = fresh->execCommand(command, cancel, maxBytes);
+            if (result.cancelled || (cancel && cancel->load()))
+                fresh.discard();
+            return result;
+        } catch (...) {
+            fresh.discard();
+            throw;
+        }
+    }
+}
+
+SftpFileSnapshot SshSessionPool::readFile(const ConnectionProfile &profile,
+                                          const QString &remote,
+                                          const Cancellation &cancel) {
+    const QString key = sshSessionPoolKey(profile);
+    return runWithPooledSessionRetry(
+        *this, profile, cancel,
+        [this, &profile, &key, &cancel] { return openFresh(profile, key, cancel); },
+        [this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++reconnects_;
+        },
+        [&remote](SshSession &session) { return session.readFile(remote); });
+}
+
+std::optional<SftpFileSnapshot> SshSessionPool::saveFile(const ConnectionProfile &profile,
+                                                         const QString &remote,
+                                                         const QByteArray &content,
+                                                         const std::optional<SftpFileSnapshot> &expected,
+                                                         SftpFileSnapshot *savedVersion,
+                                                         const Cancellation &cancel) {
+    const QString key = sshSessionPoolKey(profile);
+    return runWithPooledSessionRetry(
+        *this, profile, cancel,
+        [this, &profile, &key, &cancel] { return openFresh(profile, key, cancel); },
+        [this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++reconnects_;
+        },
+        [&remote, &content, &expected, savedVersion](SshSession &session) {
+            return session.saveFile(remote, content, expected, savedVersion);
+        });
+}
+
+void SshSessionPool::invalidateProfile(const QString &profileId) {
+    if (profileId.isEmpty())
+        return;
+    std::vector<std::unique_ptr<SshSession>> dispose;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        profileGenerations_[profileId] = profileGenerations_.value(profileId, 0) + 1;
+        for (auto it = idle_.begin(); it != idle_.end();) {
+            if (it->profileId == profileId) {
+                dispose.push_back(std::move(it->session));
+                ++evictions_;
+                it = idle_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    dispose.clear();
+}
+
+void SshSessionPool::pruneIdle() {
+    std::vector<std::unique_ptr<SshSession>> dispose;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pruneLocked(std::chrono::steady_clock::now(), dispose);
+    }
+    dispose.clear();
+}
+
+void SshSessionPool::clear() {
+    std::vector<std::unique_ptr<SshSession>> dispose;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++clearGeneration_;
+        while (!idle_.empty()) {
+            dispose.push_back(std::move(idle_.front().session));
+            ++evictions_;
+            idle_.pop_front();
+        }
+    }
+    dispose.clear();
+}
+
+SshSessionPoolStats SshSessionPool::stats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    SshSessionPoolStats out;
+    out.idleSessions = int(idle_.size());
+    out.activeLeases = activeLeases_;
+    out.hits = hits_;
+    out.misses = misses_;
+    out.reconnects = reconnects_;
+    out.evictions = evictions_;
+    return out;
+}
+
+SshSessionPool &sharedSshSessionPool() {
+    static SshSessionPool pool;
+    return pool;
 }
 
 }

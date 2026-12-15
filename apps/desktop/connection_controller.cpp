@@ -216,6 +216,7 @@ void ConnectionController::runDialog(const quesail::ConnectionProfile &original,
             continue;
         }
         profiles_ = std::move(updated.connections);
+        quesail::sharedSshSessionPool().invalidateProfile(profile.id);
 
         auto comparable = profile;
         comparable.name = original.name;

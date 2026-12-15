@@ -12,6 +12,7 @@
 #include "quesail/agent_management.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_data_source.hpp"
+#include "quesail/ssh_session.hpp"
 #include "query_snippet_controller.hpp"
 #include "database_job.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -926,7 +927,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     auto *newShortcut = new QShortcut(QKeySequence::AddTab, this);
     connect(newShortcut, &QShortcut::activated, this, [this] { newQuery(); });
 }
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+    quesail::sharedSshSessionPool().clear();
+}
 
 void MainWindow::paintEvent(QPaintEvent *event) {
     QMainWindow::paintEvent(event);
@@ -3471,6 +3474,7 @@ void MainWindow::eraseConnection(const QString &id) {
                   updated.end());
     store_.save(updated);
     navigation_->setSshConnected(id, false);
+    quesail::sharedSshSessionPool().invalidateProfile(id);
     for (auto *pane : sshPanes())
         if (pane->usesProfile(id)) pane->disconnectSession();
     metadata_->removeProfile(id);
