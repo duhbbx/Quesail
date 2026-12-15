@@ -88,7 +88,7 @@ jobs:
   publish-release:
     needs: [verify-tag, build-desktop]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: read
@@ -134,6 +134,42 @@ jobs:
           universal_linux="$stage/upload/Quesail-${BASE_VERSION}-Linux-x86_64-Portable.tar.gz"
           if (( ${#rocky_portables[@]} > 0 )) && [[ ! -e "$universal_linux" ]]; then
             install -m 644 "${rocky_portables[0]}" "$universal_linux"
+          fi
+
+          python3 scripts/bundle-offline-drivers.py fetch \
+            --tier oss \
+            --out-dir "$stage/oss-drivers" \
+            --out-archive "$stage/upload/Quesail-${BASE_VERSION}-Drivers-Offline-OSS.tar.gz"
+
+          win11_portable="$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Portable.zip"
+          if [[ -f "$win11_portable" ]]; then
+            win_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz" ]] && \
+              win_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz")
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz" ]] && \
+              win_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz")
+            python3 scripts/bundle-offline-drivers.py assemble-full \
+              --platform windows \
+              --tier oss \
+              --portable "$win11_portable" \
+              --drivers-dir "$stage/oss-drivers/components" \
+              "${win_args[@]}" \
+              --output "$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Full-OSS-Portable.zip"
+          fi
+
+          if [[ -f "$universal_linux" ]]; then
+            linux_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz" ]] && \
+              linux_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz")
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz" ]] && \
+              linux_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz")
+            python3 scripts/bundle-offline-drivers.py assemble-full \
+              --platform linux \
+              --tier oss \
+              --portable "$universal_linux" \
+              --drivers-dir "$stage/oss-drivers/components" \
+              "${linux_args[@]}" \
+              --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-x86_64-Full-OSS-Portable.tar.gz"
           fi
 
           python3 scripts/generate-release-manifest.py \
