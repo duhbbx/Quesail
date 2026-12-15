@@ -255,7 +255,7 @@ QString defaultRuleForFieldHint(const QString &name, const QString &type, QStrin
         return QStringLiteral("phone");
     }
     if (n == QLatin1String("uuid") || n == QLatin1String("trace_id") || n == QLatin1String("request_id")) {
-        if (paramOut) *paramOut = {};
+        if (paramOut) paramOut->clear();
         return QStringLiteral("uuid");
     }
     if (n == QLatin1String("tags") || n == QLatin1String("labels") || t == QLatin1String("array")) {
