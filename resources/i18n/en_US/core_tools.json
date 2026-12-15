@@ -927,6 +927,7 @@
     "无法合并终端输出": "Unable to merge terminal output",
     "无法启动 %1 CLI 进程: %2": "Unable to start %1 CLI process: %2",
     "无法启动 AI CLI。请确认可执行文件路径和权限。": "Unable to start AI CLI. Please verify the executable path and permissions.",
+    "无法启动 Java 辅助进程：检测到当前 Windows 7/8 系统缺少通用 C 运行库（UCRT / ucrtbase.dll）。请先安装微软系统更新补丁 KB2999226（Windows 7 需 SP1）或 Visual C++ 2015–2022 Redistributable 运行库后重试。": "Cannot start the Java helper process: Universal C Runtime (UCRT / ucrtbase.dll) is missing on this Windows 7/8 system. Install Microsoft Update KB2999226 (Windows 7 SP1 required) or Visual C++ 2015-2022 Redistributable, then try again.",
     "无法启动 Linux perf 采样进程": "Unable to start Linux perf sampling process",
     "无法启动 git 命令，请确认已安装 Git": "Unable to start git command. Please confirm Git is installed",
     "无法启动 macOS /usr/bin/sample 工具": "Unable to start macOS /usr/bin/sample tool",

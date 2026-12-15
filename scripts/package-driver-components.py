@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import re
 import tarfile
+import zipfile
 from pathlib import Path
 
 
@@ -18,11 +19,27 @@ def write_asset(source: Path, paths: list[Path], output: Path) -> None:
     )
 
 
+def write_zip_asset(source: Path, paths: list[Path], output: Path) -> None:
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for root_path in paths:
+            if root_path.is_file():
+                archive.write(root_path, arcname=root_path.relative_to(source).as_posix())
+                continue
+            for item in sorted(root_path.rglob("*")):
+                if item.is_file():
+                    archive.write(item, arcname=item.relative_to(source).as_posix())
+    with output.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    output.with_suffix(output.suffix + ".sha256").write_text(
+        f"{digest}  {output.name}\n", encoding="ascii"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("platform", choices=("macos-arm64", "macos-x86_64", "windows-x86_64", "linux-x86_64", "linux-arm64"))
+    parser.add_argument("platform", choices=("macos-arm64", "macos-x86_64", "windows-x86_64", "windows7-x86_64", "linux-x86_64", "linux-arm64"))
     args = parser.parse_args()
     cache = (args.build / "CMakeCache.txt").read_text(encoding="utf-8")
     version = re.search(r"^CMAKE_PROJECT_VERSION:STATIC=(\d+\.\d+\.\d+)$", cache, re.MULTILINE)
@@ -33,7 +50,10 @@ def main() -> None:
     runtime = args.build / "jdbc" / "runtime"
     java = "java.exe" if args.platform.startswith("windows") else "java"
     if (runtime / "bin" / java).is_file() and (runtime / "release").is_file():
-        write_asset(runtime, sorted(runtime.iterdir()), args.output / f"{stem}-JRE-{args.platform}.tar.gz")
+        if args.platform == "windows7-x86_64":
+            write_zip_asset(runtime, sorted(runtime.iterdir()), args.output / f"{stem}-JRE-{args.platform}.zip")
+        else:
+            write_asset(runtime, sorted(runtime.iterdir()), args.output / f"{stem}-JRE-{args.platform}.tar.gz")
     redis = args.build / "driver-runtime" / "redis"
     library = {
         "macos": "libquesail-hiredis.dylib",

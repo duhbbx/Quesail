@@ -501,4 +501,5 @@ private slots:
     void unifiedDataGeneratorAndSearchContextMenus();
     void dataGeneratorMultiTableFkOrderingAndBatchGeneration();
     void dataGeneratorPresetsRoundTripAndValidation();
+    void dataGeneratorSwitchConnectionsWithoutJdbc();
 };

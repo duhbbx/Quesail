@@ -7,6 +7,7 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/memory_diagnostics.hpp"
 #include "quesail/profile_store.hpp"
@@ -16,6 +17,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QLibraryInfo>
@@ -23,15 +25,60 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QTranslator>
+#include <exception>
+
+namespace {
+class QuesailApplication final : public QApplication {
+public:
+    using QApplication::QApplication;
+
+    bool notify(QObject *receiver, QEvent *event) override {
+        try {
+            return QApplication::notify(receiver, event);
+        } catch (const std::exception &error) {
+            handleUncaughtException(QString::fromUtf8(error.what()));
+            return false;
+        } catch (...) {
+            handleUncaughtException(quesail::trText(QStringLiteral("未知内部异常")));
+            return false;
+        }
+    }
+
+private:
+    void handleUncaughtException(const QString &detail) {
+        quesail::logMessage(quesail::LogLevel::Error, QStringLiteral("app"),
+                            QStringLiteral("Uncaught exception in Qt event dispatch: %1").arg(detail));
+        if (handlingException_)
+            return;
+        const QScopedValueRollback<bool> guard(handlingException_, true);
+        if (QGuiApplication::platformName() == QLatin1String("offscreen") || showingDialog_)
+            return;
+        QTimer::singleShot(0, this, [this, detail] {
+            if (showingDialog_)
+                return;
+            const QScopedValueRollback<bool> dialogGuard(showingDialog_, true);
+            QWidget *parent = QApplication::activeWindow();
+            quesail::ui::MessageDialog::warning(
+                parent,
+                quesail::trText(QStringLiteral("操作遇到异常")),
+                quesail::trText(QStringLiteral("操作遇到未处理异常，已阻止程序闪退：\n%1")).arg(detail));
+        });
+    }
+
+    bool handlingException_ = false;
+    bool showingDialog_ = false;
+};
+} // namespace
 
 int main(int argc, char **argv) {
     StartupTiming startup;
     QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
-    QApplication app(argc, argv);
+    QuesailApplication app(argc, argv);
     app.setStyle(new quesail::ui::ChromeStyle);
     quesail::ui::MenuPopupStyle menuPopupStyle;
     // installEventFilter 把 &menuPopupStyle 注册到应用对象上，意味着整个应用中所有被发送到 app 的事件，

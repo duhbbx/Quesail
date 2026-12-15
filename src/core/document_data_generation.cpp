@@ -2,6 +2,7 @@
 
 #include "generation_regex.hpp"
 #include "generation_rules.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/document_commands.hpp"
@@ -140,7 +141,7 @@ QTimeZone utcTimeZone() {
 #endif
 }
 
-QJsonValue generateTemporalValue(const QString &param, std::mt19937_64 &rng) {
+QJsonValue generateTemporalValue(const QString &param, DataGenerationTargetKind targetKind, std::mt19937_64 &rng) {
     const QTimeZone utc = utcTimeZone();
     qint64 startSecs = QDateTime(QDate::currentDate().addDays(-30), QTime(0, 0), utc).toSecsSinceEpoch();
     qint64 endSecs = QDateTime(QDate::currentDate(), QTime(23, 59, 59), utc).toSecsSinceEpoch();
@@ -164,7 +165,10 @@ QJsonValue generateTemporalValue(const QString &param, std::mt19937_64 &rng) {
         }
     }
     std::uniform_int_distribution<qint64> dist(startSecs, std::max(startSecs, endSecs));
-    return QDateTime::fromSecsSinceEpoch(dist(rng), utc).toString(Qt::ISODate);
+    const QDateTime generated = QDateTime::fromSecsSinceEpoch(dist(rng), utc);
+    if (targetKind == DataGenerationTargetKind::Relational)
+        return generated.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    return generated.toString(Qt::ISODate);
 }
 
 void setNestedJsonPath(QJsonObject &root, const QString &path, const QJsonValue &value) {
@@ -379,7 +383,7 @@ QJsonValue generateFieldValue(const DocumentFieldSpec &field,
         return QJsonObject{{QStringLiteral("lat"), lat}, {QStringLiteral("lon"), lon}};
     }
     if (rule == QLatin1String("temporal"))
-        return generateTemporalValue(param, rng);
+        return generateTemporalValue(param, targetKind, rng);
     if (rule == QLatin1String("choice"))
         return pickWeightedChoice(param.isEmpty() ? QStringLiteral("active@60;pending@40") : param,
                                   rng, QStringLiteral("active"));
@@ -657,6 +661,74 @@ QString formatMongoInsertScript(const QString &collection,
     return QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Indented));
 }
 
+QString normalizeRelationalTemporalCell(const QString &raw, const QString &colType) {
+    static const QRegularExpression isoTimestampRe(
+        QStringLiteral(R"(\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?)(?:Z|[+-][0-9]{2}:[0-9]{2})?\z)"));
+    const auto upper = colType.trimmed().section(QLatin1Char('('), 0, 0).trimmed().toUpper();
+    const bool isDate = upper == QLatin1String("DATE");
+    const bool isTimestamp = upper.startsWith(QLatin1String("TIMESTAMP")) ||
+                             upper.startsWith(QLatin1String("DATETIME"));
+    if (!isDate && !isTimestamp)
+        return raw;
+    const auto m = isoTimestampRe.match(raw.trimmed());
+    if (!m.hasMatch())
+        return raw;
+    if (isDate)
+        return m.captured(1);
+    return m.captured(1) + QLatin1Char(' ') + m.captured(2);
+}
+
+QString fallbackRelationalSqlLiteral(const QVariant &value, DatabaseKind driver) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    const int mt = value.userType();
+    if (mt == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+    if (mt == QMetaType::Int || mt == QMetaType::UInt ||
+        mt == QMetaType::LongLong || mt == QMetaType::ULongLong ||
+        mt == QMetaType::Double) {
+        if (mt == QMetaType::Double) {
+            const double d = value.toDouble();
+            if (!std::isfinite(d))
+                return QStringLiteral("NULL");
+        }
+        return value.toString();
+    }
+    return escapeSqlStringLiteralForDialect(driver, value.toString());
+}
+
+QString fallbackRelationalInsertSql(DatabaseKind driver,
+                                    const CatalogNode &table,
+                                    const QueryResult &rows) {
+    QStringList tableParts;
+    if (!table.schema.trimmed().isEmpty())
+        tableParts << quoteIdentifier(table.schema.trimmed(), driver);
+    else if (isMySqlFamily(driver) && !table.database.trimmed().isEmpty())
+        tableParts << quoteIdentifier(table.database.trimmed(), driver);
+    const QString targetName = table.object.trimmed().isEmpty() ? QStringLiteral("sample_table") : table.object.trimmed();
+    tableParts << quoteIdentifier(targetName, driver);
+    const QString qualifiedTable = tableParts.join(QLatin1Char('.'));
+
+    QStringList quotedCols;
+    quotedCols.reserve(rows.columns.size());
+    for (const auto &col : rows.columns)
+        quotedCols << quoteIdentifier(col, driver);
+    const QString prefix = QStringLiteral("INSERT INTO %1 (%2) VALUES (")
+                               .arg(qualifiedTable, quotedCols.join(QStringLiteral(", ")));
+
+    QString out;
+    for (const auto &row : rows.rows) {
+        QStringList vals;
+        vals.reserve(rows.columns.size());
+        for (int c = 0; c < rows.columns.size(); ++c) {
+            const QVariant val = c < row.size() ? row.at(c) : QVariant{};
+            vals << fallbackRelationalSqlLiteral(val, driver);
+        }
+        out += prefix + vals.join(QStringLiteral(", ")) + QStringLiteral(");\n");
+    }
+    return out;
+}
+
 QString formatRelationalInsertSql(DatabaseKind driver,
                                   const CatalogNode &table,
                                   const TableDefinition &def,
@@ -669,15 +741,27 @@ QString formatRelationalInsertSql(DatabaseKind driver,
     sliced.columnTypes = rows.columnTypes;
     const int limit = qBound(1, maxRows, int(rows.rows.size()));
     sliced.rows.reserve(limit);
-    for (int i = 0; i < limit; ++i)
-        sliced.rows.push_back(rows.rows.at(i));
+    for (int i = 0; i < limit; ++i) {
+        QVector<QVariant> row = rows.rows.at(i);
+        for (int c = 0; c < row.size(); ++c) {
+            if (row.at(c).userType() == QMetaType::QString) {
+                const QString colType = c < sliced.columnTypes.size() ? sliced.columnTypes.at(c) : QString{};
+                row[c] = normalizeRelationalTemporalCell(row.at(c).toString(), colType);
+            }
+        }
+        sliced.rows.push_back(std::move(row));
+    }
 
     ExportOptions opts;
     opts.minimalIdentifierQuoting = false;
-    const TableInsertProjection proj = projectTableInsert(sliced, def, driver);
-    const QString targetName = table.object.trimmed().isEmpty() ? QStringLiteral("sample_table") : table.object.trimmed();
-    return QString::fromUtf8(exportInsertRows(proj.result, driver, table.schema, targetName,
-                                              cancellation(), proj.identityInsert, table.database, opts));
+    try {
+        const TableInsertProjection proj = projectTableInsert(sliced, def, driver);
+        const QString targetName = table.object.trimmed().isEmpty() ? QStringLiteral("sample_table") : table.object.trimmed();
+        return QString::fromUtf8(exportInsertRows(proj.result, driver, table.schema, targetName,
+                                                  cancellation(), proj.identityInsert, table.database, opts));
+    } catch (const std::exception &) {
+        return fallbackRelationalInsertSql(driver, table, sliced);
+    }
 }
 
 DocumentGenerationResult executeDocumentDataGeneration(const ConnectionProfile &profile,

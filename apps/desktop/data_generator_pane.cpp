@@ -234,7 +234,11 @@ QString formatPreviewOutcomeSql(quesail::DatabaseKind driver,
             vals.push_back(idx < row.size() ? row.at(idx) : QVariant{});
         projected.rows.push_back(std::move(vals));
     }
-    return quesail::formatRelationalInsertSql(driver, node, def, projected, maxRows);
+    try {
+        return quesail::formatRelationalInsertSql(driver, node, def, projected, maxRows);
+    } catch (const std::exception &e) {
+        return quesail::trText(QStringLiteral("-- 预览生成失败：%1")).arg(QString::fromUtf8(e.what()));
+    }
 }
 
 } // namespace
@@ -1164,12 +1168,22 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
 
 void DataGeneratorPane::populateDefaultStarterFields() {
     if (currentTargetKind() == quesail::DataGenerationTargetKind::Relational) {
+        const auto drv = currentDriver();
+        const QString textType = (drv == quesail::DatabaseKind::DuckDb)
+            ? QStringLiteral("VARCHAR")
+            : QStringLiteral("VARCHAR(120)");
+        const QString shortTextType = (drv == quesail::DatabaseKind::DuckDb)
+            ? QStringLiteral("VARCHAR")
+            : QStringLiteral("VARCHAR(32)");
+        const QString timestampType = (drv == quesail::DatabaseKind::SQLServer)
+            ? QStringLiteral("DATETIME2")
+            : QStringLiteral("TIMESTAMP");
         const QVector<quesail::DocumentFieldSpec> starter{
             {QStringLiteral("id"), QStringLiteral("BIGINT"), QStringLiteral("sequence"), QStringLiteral("1"), 0},
-            {QStringLiteral("title"), QStringLiteral("VARCHAR(120)"), QStringLiteral("series"), QStringLiteral("row_"), 0},
-            {QStringLiteral("status"), QStringLiteral("VARCHAR(32)"), QStringLiteral("choice"), QStringLiteral("active@60;pending@25;closed@15"), 0},
+            {QStringLiteral("title"), textType, QStringLiteral("series"), QStringLiteral("row_"), 0},
+            {QStringLiteral("status"), shortTextType, QStringLiteral("choice"), QStringLiteral("active@60;pending@25;closed@15"), 0},
             {QStringLiteral("amount"), QStringLiteral("DECIMAL(12,2)"), QStringLiteral("number"), QStringLiteral("10..999.99"), 0},
-            {QStringLiteral("created_at"), QStringLiteral("TIMESTAMP"), QStringLiteral("temporal"),
+            {QStringLiteral("created_at"), timestampType, QStringLiteral("temporal"),
              quesail::documentGenerationRuleExample(QStringLiteral("temporal")), 0}
         };
         populateDocumentFields(starter);
@@ -1432,26 +1446,31 @@ void DataGeneratorPane::refreshLocalPreviewSnippet() {
         previewEditor_->setPlainText({});
         return;
     }
-    if (targetKind == quesail::DataGenerationTargetKind::Relational) {
-        if (relTableLoaded_) return; // Avoid overwriting real preview rows on unrelated clicks
+    try {
+        if (targetKind == quesail::DataGenerationTargetKind::Relational) {
+            if (relTableLoaded_) return; // Avoid overwriting real preview rows on unrelated clicks
+            const int sampleCount = qBound(1, int(spec.count), 5);
+            const auto docs = quesail::generateDocumentBatch(spec, 0, sampleCount);
+            const quesail::TableDefinition def = buildSyntheticRelationalTable(spec.targetObject, spec.fields);
+            quesail::CatalogNode node;
+            node.kind = QStringLiteral("table");
+            node.database = spec.database;
+            node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
+            const auto qres = documentsToQueryResult(spec.fields, docs);
+            previewEditor_->setPlainText(quesail::formatRelationalInsertSql(currentDriver(), node, def, qres, 5));
+            return;
+        }
         const int sampleCount = qBound(1, int(spec.count), 5);
         const auto docs = quesail::generateDocumentBatch(spec, 0, sampleCount);
-        const quesail::TableDefinition def = buildSyntheticRelationalTable(spec.targetObject, spec.fields);
-        quesail::CatalogNode node;
-        node.kind = QStringLiteral("table");
-        node.database = spec.database;
-        node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
-        const auto qres = documentsToQueryResult(spec.fields, docs);
-        previewEditor_->setPlainText(quesail::formatRelationalInsertSql(currentDriver(), node, def, qres, 5));
-        return;
-    }
-    const int sampleCount = qBound(1, int(spec.count), 5);
-    const auto docs = quesail::generateDocumentBatch(spec, 0, sampleCount);
-    if (targetKind == quesail::DataGenerationTargetKind::Elasticsearch) {
-        previewEditor_->setPlainText(quesail::formatElasticsearchBulkNdjson(spec.targetObject, docs, spec, 0));
-    } else {
-        const bool mongosh = mongoOutputMode_->currentData().toString() == QLatin1String("script_mongosh");
-        previewEditor_->setPlainText(quesail::formatMongoInsertScript(spec.targetObject, docs, spec.mongoOrdered, mongosh));
+        if (targetKind == quesail::DataGenerationTargetKind::Elasticsearch) {
+            previewEditor_->setPlainText(quesail::formatElasticsearchBulkNdjson(spec.targetObject, docs, spec, 0));
+        } else {
+            const bool mongosh = mongoOutputMode_->currentData().toString() == QLatin1String("script_mongosh");
+            previewEditor_->setPlainText(quesail::formatMongoInsertScript(spec.targetObject, docs, spec.mongoOrdered, mongosh));
+        }
+    } catch (const std::exception &e) {
+        previewEditor_->setPlainText(
+            quesail::trText(QStringLiteral("-- 预览生成失败：%1")).arg(QString::fromUtf8(e.what())));
     }
 }
 
@@ -1488,22 +1507,29 @@ void DataGeneratorPane::startGeneration(bool preview) {
                 return;
             }
         }
-        auto spec = buildDocumentSpec(true);
-        const qint64 take = preview ? qMin(spec.count, qint64(5)) : qBound(qint64(1), spec.count, qint64(5000));
-        const auto docs = quesail::generateDocumentBatch(spec, 0, int(take));
-        const quesail::TableDefinition def = buildSyntheticRelationalTable(spec.targetObject, spec.fields);
-        quesail::CatalogNode node;
-        node.kind = QStringLiteral("table");
-        node.database = spec.database;
-        node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
-        const QString sql = quesail::formatRelationalInsertSql(currentDriver(), node, def,
-                                                               documentsToQueryResult(spec.fields, docs), int(take));
-        fullGeneratedScript_ = sql;
-        previewEditor_->setPlainText(sql);
-        statusLabel_->setText(preview
-            ? quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 预览（未写入数据库）。")).arg(take)
-            : quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 脚本。")).arg(take));
-        updateActionStates();
+        try {
+            auto spec = buildDocumentSpec(true);
+            const qint64 take = preview ? qMin(spec.count, qint64(5)) : qBound(qint64(1), spec.count, qint64(5000));
+            const auto docs = quesail::generateDocumentBatch(spec, 0, int(take));
+            const quesail::TableDefinition def = buildSyntheticRelationalTable(spec.targetObject, spec.fields);
+            quesail::CatalogNode node;
+            node.kind = QStringLiteral("table");
+            node.database = spec.database;
+            node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
+            const QString sql = quesail::formatRelationalInsertSql(currentDriver(), node, def,
+                                                                   documentsToQueryResult(spec.fields, docs), int(take));
+            fullGeneratedScript_ = sql;
+            previewEditor_->setPlainText(sql);
+            statusLabel_->setText(preview
+                ? quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 预览（未写入数据库）。")).arg(take)
+                : quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 脚本。")).arg(take));
+            updateActionStates();
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(msg));
+            previewEditor_->setPlainText(quesail::trText(QStringLiteral("-- 生成失败：%1")).arg(msg));
+            updateActionStates();
+        }
         return;
     }
 

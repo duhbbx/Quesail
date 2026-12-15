@@ -125,6 +125,7 @@
     "Mongo Shell 风格": "Mongo Shell Style",
     "MongoDB 命令与参数补全": "MongoDB Command & Parameter Completion",
     "MongoDB 命令有错误": "MongoDB command contains errors",
+    "MongoDB 工作台": "MongoDB Workbench",
     "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换": "In MySQL / MariaDB, Schema is the same as Database; use the database list on the left to switch",
     "MySQL 区间单位": "MySQL Interval Unit",
     "MySQL/MariaDB 联邦源表需要可见的 InnoDB 基表且在列数限制内": "MySQL/MariaDB federated source table requires a visible InnoDB base table within the column count limit",

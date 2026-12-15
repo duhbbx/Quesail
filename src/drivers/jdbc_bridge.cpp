@@ -100,6 +100,8 @@ Bundle requiredJdbcBundle(const QString& customJava = {}) {
     auto bundle = jdbcBundle(customJava);
     if (bundle.bridge.isEmpty())
         fail("此构建未包含 JDBC 连接组件");
+    if (!quesail::windowsUcrtAvailable())
+        fail(quesail::missingWindowsUcrtMessage());
     if (bundle.java.isEmpty())
         fail(customJava.isEmpty() ? "请在「工具 → 驱动与运行时」选择并保存可用的 Java 运行时"
                                   : "此连接选择的 Java 运行时不可用");
@@ -309,7 +311,9 @@ private:
         process.start();
         if (!process.waitForStarted(4000)) {
             std::lock_guard lock(mutex_);
-            disconnectLocked("无法启动 Java 辅助进程，请在驱动管理中检查运行时路径、启动参数和环境配置。");
+            disconnectLocked(!quesail::windowsUcrtAvailable()
+                ? quesail::missingWindowsUcrtMessage()
+                : quesail::trText(QStringLiteral("无法启动 Java 辅助进程，请在驱动管理中检查运行时路径、启动参数和环境配置。")));
             return;
         }
         pid_.store(process.processId());
@@ -318,7 +322,7 @@ private:
             connected_ = true;
             ready_.notify_all();
         }
-        QByteArray incoming, sending;
+        QByteArray incoming, sending, stderrTail;
         qsizetype sent = 0;
         while (healthy() && process.state() != QProcess::NotRunning) {
             if (sending.isEmpty()) {
@@ -340,9 +344,14 @@ private:
             }
             process.waitForReadyRead(sending.isEmpty() ? 15 : 1);
             incoming += process.readAllStandardOutput();
-            process.readAllStandardError();
+            stderrTail += process.readAllStandardError();
+            if (stderrTail.size() > 4096)
+                stderrTail = stderrTail.right(4096);
             processIncoming(incoming);
         }
+        stderrTail += process.readAllStandardError();
+        if (stderrTail.size() > 4096)
+            stderrTail = stderrTail.right(4096);
         if (process.state() != QProcess::NotRunning) {
             process.closeWriteChannel();
             if (!process.waitForFinished(400)) {
@@ -351,9 +360,22 @@ private:
             }
         }
         std::lock_guard lock(mutex_);
-        if (!failed_)
+        if (!failed_) {
+#ifdef Q_OS_WIN
+            const int exitCode = process.exitCode();
+            const QByteArray lowerErr = stderrTail.toLower();
+            if (!quesail::windowsUcrtAvailable() ||
+                exitCode == static_cast<int>(0xC0000135u) ||
+                exitCode == static_cast<int>(0xC0000139u) ||
+                lowerErr.contains("ucrtbase") ||
+                lowerErr.contains("api-ms-win-crt")) {
+                disconnectLocked(quesail::missingWindowsUcrtMessage());
+                return;
+            }
+#endif
             disconnectLocked(quesail::trText(QString("Java 辅助进程已退出（退出码 %1），请检查驱动管理中的启动配置。"))
                                  .arg(process.exitCode()));
+        }
     }
 
     Bundle bundle_;

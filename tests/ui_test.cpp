@@ -6563,4 +6563,74 @@ void UiTest::dataGeneratorPresetsRoundTripAndValidation() {
     }
 }
 
+void UiTest::dataGeneratorSwitchConnectionsWithoutJdbc() {
+    using namespace quesail;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dataDir = dir.path();
+
+    auto makeProfile = [](const QString &id, const QString &name, DatabaseKind kind, int port) {
+        ConnectionProfile p;
+        p.id = id;
+        p.name = name;
+        p.driver = kind;
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = port;
+        p.user = QStringLiteral("tester");
+        p.credentialSource = CredentialSource::Passwordless;
+        p.jdbcDriverJar.clear();
+        return p;
+    };
+
+    ConnectionProfile sqlite;
+    sqlite.id = QStringLiteral("dg-sqlite");
+    sqlite.name = QStringLiteral("SQLite");
+    sqlite.driver = DatabaseKind::SQLite;
+    sqlite.database = dir.filePath(QStringLiteral("local.db"));
+
+    ConnectionProfile dameng = makeProfile(QStringLiteral("dg-dameng"), QStringLiteral("Dameng 8"), DatabaseKind::Dameng, 5236);
+    ConnectionProfile oracle = makeProfile(QStringLiteral("dg-oracle"), QStringLiteral("Oracle"), DatabaseKind::Oracle, 1521);
+    ConnectionProfile sqlServer = makeProfile(QStringLiteral("dg-sqlserver"), QStringLiteral("SQL Server"), DatabaseKind::SQLServer, 1433);
+    ConnectionProfile kingbase = makeProfile(QStringLiteral("dg-kingbase"), QStringLiteral("Kingbase"), DatabaseKind::Kingbase, 54321);
+    ConnectionProfile gaussdb = makeProfile(QStringLiteral("dg-gaussdb"), QStringLiteral("GaussDB"), DatabaseKind::GaussDb, 8000);
+    ConnectionProfile trino = makeProfile(QStringLiteral("dg-trino"), QStringLiteral("Trino"), DatabaseKind::Trino, 8080);
+    ConnectionProfile duckdb;
+    duckdb.id = QStringLiteral("dg-duckdb");
+    duckdb.name = QStringLiteral("DuckDB");
+    duckdb.driver = DatabaseKind::DuckDb;
+    duckdb.database = dir.filePath(QStringLiteral("duck.db"));
+    ConnectionProfile customJdbc = makeProfile(QStringLiteral("dg-customjdbc"), QStringLiteral("Custom JDBC"), DatabaseKind::CustomJdbc, 0);
+    customJdbc.jdbcDriverClass = QStringLiteral("org.example.Driver");
+    customJdbc.jdbcConnectionUrl = QStringLiteral("jdbc:example://127.0.0.1:1234/db");
+
+    const QVector<ConnectionProfile> supported{sqlite, dameng, oracle, sqlServer, kingbase, gaussdb, trino, duckdb};
+    QVector<ConnectionProfile> profiles = supported;
+    profiles.push_back(customJdbc);
+    QueryService service;
+    DataGeneratorPane pane(&profiles, {}, service, dataDir, {}, {}, {});
+    pane.resize(1100, 760);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("dgConnectionSelect"));
+    auto *previewEditor = pane.findChild<SqlEditor *>(QStringLiteral("dgPreviewEditor"));
+    auto *previewBtn = pane.findChild<QToolButton *>(QStringLiteral("dgPreviewBtn"));
+    QVERIFY(connSelect && previewEditor && previewBtn);
+    QCOMPARE(connSelect->findData(customJdbc.id), -1);
+
+    for (const auto &p : supported) {
+        const int idx = connSelect->findData(p.id);
+        QVERIFY2(idx >= 0, qPrintable(p.name));
+        connSelect->setCurrentIndex(idx);
+        QApplication::processEvents();
+        const QString preview = previewEditor->toPlainText();
+        QVERIFY2(preview.contains(QLatin1String("INSERT INTO")),
+                 qPrintable(p.name + QStringLiteral(" preview: ") + preview));
+        previewBtn->click();
+        QApplication::processEvents();
+        QVERIFY2(previewEditor->toPlainText().contains(QLatin1String("INSERT INTO")),
+                 qPrintable(p.name + QStringLiteral(" button preview: ") + previewEditor->toPlainText()));
+    }
+}
+
 QTEST_MAIN(UiTest)

@@ -519,14 +519,46 @@ class DriverManagerPane final : public WorkspacePane {
         const auto payload = stage_->filePath("payload");
         if (!QDir().mkdir(payload)) { reset("无法创建组件解压目录"); return; }
 #ifdef Q_OS_WIN
-        const auto tar = QStandardPaths::findExecutable("tar.exe", {qEnvironmentVariable("SystemRoot") + "/System32"});
+        const auto system32 = qEnvironmentVariable("SystemRoot") + "/System32";
+        const auto tar = QStandardPaths::findExecutable("tar.exe", {system32});
+        if (tar.isEmpty() && download_.asset.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+            auto ps = QStandardPaths::findExecutable("powershell.exe", {system32 + "/WindowsPowerShell/v1.0"});
+            if (ps.isEmpty()) ps = QStandardPaths::findExecutable("powershell.exe");
+            if (ps.isEmpty()) {
+                reset(quesail::trText(QStringLiteral("系统缺少 tar 或 PowerShell，无法解压组件")));
+                return;
+            }
+            status_->setText("下载校验通过，正在解压");
+            progress_->setRange(0, 0);
+            if (extract_) {
+                auto env = QProcessEnvironment::systemEnvironment();
+                env.insert("QUESAIL_ZIP", assetPath());
+                env.insert("QUESAIL_DEST", payload);
+                extract_->setProcessEnvironment(env);
+                extract_->start(ps, {
+                    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                    "$z=$env:QUESAIL_ZIP; $d=$env:QUESAIL_DEST; "
+                    "if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) { "
+                    "Expand-Archive -LiteralPath $z -DestinationPath $d -Force "
+                    "} else { "
+                    "try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; "
+                    "[System.IO.Compression.ZipFile]::ExtractToDirectory($z, $d) } "
+                    "catch { $s=New-Object -ComObject Shell.Application; "
+                    "$s.NameSpace($d).CopyHere($s.NameSpace($z).Items(), 16) } }"
+                });
+            }
+            return;
+        }
 #else
         const auto tar = QStandardPaths::findExecutable("tar", {"/usr/bin", "/bin"});
 #endif
         if (tar.isEmpty()) { reset("系统缺少 tar，无法解压组件"); return; }
         status_->setText("下载校验通过，正在解压");
         progress_->setRange(0, 0);
-        if (extract_) extract_->start(tar, {"-xzf", assetPath(), "--no-same-owner", "-C", payload});
+        if (extract_) {
+            extract_->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
+            extract_->start(tar, {"-xzf", assetPath(), "--no-same-owner", "-C", payload});
+        }
     }
 
     void install(DriverPackage package) {
@@ -648,21 +680,29 @@ class DriverManagerPane final : public WorkspacePane {
         const bool managed = preference.source == JavaRuntimeSource::Managed;
         const bool jdbc = quesail::jdbcBridgeSupported();
         const bool downloadable = !quesail::driverDownload(DriverPackage::Java).asset.isEmpty();
+        const int jreMajor = quesail::managedJavaMajorVersion();
         QString statusText;
         if (!jdbc)
-            statusText = "此构建未包含 JDBC 连接组件。";
+            statusText = quesail::trText(QStringLiteral("此构建未包含 JDBC 连接组件。"));
         else if (managed)
             statusText = executable.isEmpty()
-                ? (downloadable ? "JRE 25 未安装。首次安装托管 JDBC 驱动时会自动下载。"
-                                : "当前平台暂无托管 JRE，请选择系统 Java 或自定义路径。")
-                : "JRE 25 已安装";
+                ? (downloadable ? quesail::trText(QStringLiteral("JRE %1 未安装。首次安装托管 JDBC 驱动时会自动下载。")).arg(jreMajor)
+                                : quesail::trText(QStringLiteral("当前平台暂无托管 JRE，请选择系统 Java 或自定义路径。")))
+                : quesail::trText(QStringLiteral("JRE %1 已安装")).arg(jreMajor);
         else if (!executable.isEmpty())
             statusText = QString("Java %1  ·  %2")
                              .arg(quesail::javaRuntimeVersion(executable), executable);
         else
             statusText = preference.source == JavaRuntimeSource::System
-                ? "未找到系统 Java 17 或更新版本。"
-                : "请选择 Java 17 或更新版本的可执行文件或安装目录。";
+                ? quesail::trText(QStringLiteral("未找到系统 Java 17 或更新版本。"))
+                : quesail::trText(QStringLiteral("请选择 Java 17 或更新版本的可执行文件或安装目录。"));
+        if (jdbc && !quesail::windowsUcrtAvailable()) {
+            statusText = quesail::trText(QStringLiteral(
+                "%1\n提示：当前 Windows 7/8 系统缺少通用 C 运行库（UCRT / ucrtbase.dll）。"
+                "Quesail 主程序可正常运行，但使用 Java 17 连接 JDBC 数据库前，"
+                "请先安装微软补丁 KB2999226（Windows 7 需 SP1）或 Visual C++ 2015–2022 Redistributable。"))
+                             .arg(statusText);
+        }
         javaStatus_->setText(statusText);
         javaStatus_->setToolTip(executable);
         javaPathRow_->setVisible(preference.source == JavaRuntimeSource::Custom);

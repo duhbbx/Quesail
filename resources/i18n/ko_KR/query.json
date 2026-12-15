@@ -125,6 +125,7 @@
     "Mongo Shell 风格": "Mongo Shell 스타일",
     "MongoDB 命令与参数补全": "MongoDB 명령 및 매개변수 완성",
     "MongoDB 命令有错误": "MongoDB 명령에 오류가 있습니다",
+    "MongoDB 工作台": "MongoDB 워크벤치",
     "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换": "MySQL / MariaDB에서는 스키마가 데이터베이스와 동일합니다. 왼쪽의 데이터베이스 목록에서 전환하십시오",
     "MySQL 区间单位": "MySQL 간격 단위",
     "MySQL/MariaDB 联邦源表需要可见的 InnoDB 基表且在列数限制内": "MySQL/MariaDB 페더레이션 원본 테이블에는 열 수 제한 내의 표시 가능한 InnoDB 기본 테이블이 필요합니다",

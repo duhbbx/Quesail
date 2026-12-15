@@ -125,6 +125,7 @@
     "Mongo Shell 风格": "Mongo Shell 风格",
     "MongoDB 命令与参数补全": "MongoDB 命令与参数补全",
     "MongoDB 命令有错误": "MongoDB 命令有错误",
+    "MongoDB 工作台": "MongoDB 工作台",
     "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换": "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换",
     "MySQL 区间单位": "MySQL 区间单位",
     "MySQL/MariaDB 联邦源表需要可见的 InnoDB 基表且在列数限制内": "MySQL/MariaDB 联邦源表需要可见的 InnoDB 基表且在列数限制内",

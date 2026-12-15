@@ -120,8 +120,8 @@ def build_download_matrix_markdown(
     windows_rows = [
         ("**Windows 11 (x64)**", "Setup.exe", r"Quesail-{VER}-Win11-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win11-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
         ("**Windows 10 (x64)**", "Setup.exe", r"Quesail-{VER}-Win10-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win10-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
-        ("**Windows 8 / 8.1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win8-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win8-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
-        ("**Windows 7 SP1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win7-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win7-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
+        ("**Windows 8 / 8.1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win8-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win8-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite + JDBC bridge with on-demand JRE 17)"),
+        ("**Windows 7 SP1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win7-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win7-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed for app; built-in SQLite + JDBC bridge with on-demand JRE 17; Java 17 needs KB2999226 on bare Win7)"),
     ]
     macos_rows = [
         ("**Apple Silicon (M1–M4, arm64)** *(Recommended)*", "Setup.pkg", r"Quesail-{VER}-macOS-Arm-Setup\.pkg", "Portable.zip", r"Quesail-{VER}-macOS-Arm-Portable\.zip", "Native arm64 build"),
@@ -191,6 +191,7 @@ def build_download_matrix_markdown(
         link("macOS arm64", r"Quesail-{VER}-JRE-macos-arm64\.tar\.gz"),
         link("macOS x86_64", r"Quesail-{VER}-JRE-macos-x86_64\.tar\.gz"),
         link("Windows x64", r"Quesail-{VER}-JRE-windows-x86_64\.tar\.gz"),
+        link("Windows 7/8 x64 (JRE 17)", r"Quesail-{VER}-JRE-windows7-x86_64\.zip"),
         link("Linux x86_64", r"Quesail-{VER}-JRE-linux-x86_64\.tar\.gz"),
         link("Linux arm64", r"Quesail-{VER}-JRE-linux-arm64\.tar\.gz"),
     ])

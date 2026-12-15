@@ -52,4 +52,8 @@ DriverDownload githubDriverAsset(DriverDownload, const QByteArray& releaseJson);
 QString redisPackageLibraryName();
 bool jdbcBridgeSupported();
 bool managedRedisSupported();
+bool isLegacyWindowsBuild();
+int managedJavaMajorVersion();
+bool windowsUcrtAvailable();
+QString missingWindowsUcrtMessage();
 }

@@ -125,6 +125,7 @@
     "Mongo Shell 风格": "Estilo Mongo Shell",
     "MongoDB 命令与参数补全": "Autocompletado de comandos y parámetros de MongoDB",
     "MongoDB 命令有错误": "El comando de MongoDB contiene errores",
+    "MongoDB 工作台": "Banco de trabajo MongoDB",
     "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换": "En MySQL / MariaDB, el Esquema equivale a la Base de datos; use la lista de bases de datos a la izquierda para cambiar",
     "MySQL 区间单位": "Unidad de intervalo de MySQL",
     "MySQL/MariaDB 联邦源表需要可见的 InnoDB 基表且在列数限制内": "La tabla de origen federada de MySQL/MariaDB requiere una tabla base InnoDB visible dentro del límite de columnas",

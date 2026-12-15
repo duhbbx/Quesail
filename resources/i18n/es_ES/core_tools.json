@@ -927,6 +927,7 @@
     "无法合并终端输出": "No se pudo combinar la salida de terminal",
     "无法启动 %1 CLI 进程: %2": "No se pudo iniciar el proceso %1 CLI: %2",
     "无法启动 AI CLI。请确认可执行文件路径和权限。": "No se pudo iniciar AI CLI. Verifique la ruta del ejecutable y los permisos.",
+    "无法启动 Java 辅助进程：检测到当前 Windows 7/8 系统缺少通用 C 运行库（UCRT / ucrtbase.dll）。请先安装微软系统更新补丁 KB2999226（Windows 7 需 SP1）或 Visual C++ 2015–2022 Redistributable 运行库后重试。": "No se puede iniciar el proceso auxiliar de Java: falta el tiempo de ejecución C universal (UCRT / ucrtbase.dll) en este sistema Windows 7/8. Instale la actualización del sistema Microsoft KB2999226 (requiere Windows 7 SP1) o Visual C++ 2015-2022 Redistributable e inténtelo de nuevo.",
     "无法启动 Linux perf 采样进程": "No se pudo iniciar el proceso de muestreo Linux perf",
     "无法启动 git 命令，请确认已安装 Git": "No se pudo iniciar el comando git; confirme que Git esté instalado",
     "无法启动 macOS /usr/bin/sample 工具": "No se pudo iniciar la herramienta macOS /usr/bin/sample",
