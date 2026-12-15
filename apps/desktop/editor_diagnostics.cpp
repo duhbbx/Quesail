@@ -462,7 +462,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (entry.second && t.definition && !t.name.empty() && !t.query && !t.workingTableOf &&
             !t.pseudo && !t.sqlServerTableVariable && !t.sqlServerTriggerRowset &&
             !t.oracleDatabaseLink && !t.informixLocation && !t.firebirdProcedure &&
-            !t.sqlServerTableFunction && !t.postgresTableFunction && !t.oracleRowSource &&
+            !t.sqlServerFunction && !t.postgresTableFunction && !t.oracleRowSource &&
             (t.oracleSynonym == OracleSynonymResolution::None ||
              t.oracleSynonym == OracleSynonymResolution::Resolved))
           entry.first->second = catalog.relationRow(*t.definition).value_or(-1);
