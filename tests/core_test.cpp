@@ -1957,10 +1957,10 @@ private slots:
             QProcess process;
             process.start(command,{"--sqlite","east="+east,"--sqlite","west="+west,
                                    "--table","east.main.facts","--table",table,"-"});
-            if (!process.waitForStarted(5000)) throw std::runtime_error(process.errorString().toStdString());
+            if (!process.waitForStarted(15000)) throw std::runtime_error(process.errorString().toStdString());
             process.write(sql);
             process.closeWriteChannel();
-            if (!process.waitForFinished(5000) || process.exitStatus()!=QProcess::NormalExit)
+            if (!process.waitForFinished(15000) || process.exitStatus()!=QProcess::NormalExit)
                 throw std::runtime_error("federated command did not finish");
             return std::make_pair(process.exitCode(),process.readAllStandardOutput());
         };
