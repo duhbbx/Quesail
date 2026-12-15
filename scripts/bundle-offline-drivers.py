@@ -29,7 +29,12 @@ import urllib.error
 import urllib.request
 import zipfile
 
-MAVEN_BASE = "https://repo.maven.apache.org/maven2/"
+DEFAULT_MAVEN_MIRRORS = (
+    "https://maven-central.storage-download.googleapis.com/maven2/",
+    "https://repo1.maven.org/maven2/",
+    "https://repo.maven.apache.org/maven2/",
+)
+MAVEN_BASE = DEFAULT_MAVEN_MIRRORS[0]
 DEFAULT_MAX_BYTES = 24 * 1024 * 1024
 MIB = 1024 * 1024
 RETRIES = 3
@@ -310,64 +315,91 @@ def safe_extract_zip(zip_path: pathlib.Path, dest_dir: pathlib.Path) -> None:
                     shutil.copyfileobj(src, out, length=1024 * 1024)
 
 
-def download_verified(spec: DriverSpec, dest_file: pathlib.Path, mirror: str, cache_dir: pathlib.Path | None) -> int:
+def resolve_mirrors(mirror: str) -> list[str]:
+    trimmed = mirror.strip()
+    if trimmed:
+        return [trimmed]
+    return list(DEFAULT_MAVEN_MIRRORS)
+
+
+def retry_delay_seconds(exc: Exception, attempt: int) -> float:
+    if isinstance(exc, urllib.error.HTTPError) and exc.headers:
+        retry_after = exc.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return max(0.5, min(10.0, float(retry_after.strip())))
+            except ValueError:
+                pass
+    return min(10.0, 1.5 * attempt)
+
+
+def download_verified(spec: DriverSpec, dest_file: pathlib.Path, mirror: str, cache_dir: pathlib.Path | None) -> tuple[int, str]:
+    mirrors = resolve_mirrors(mirror)
     if dest_file.is_file() and sha256_file(dest_file) == spec.sha256:
-        return dest_file.stat().st_size
+        return dest_file.stat().st_size, spec.download_url(mirrors[0])
 
     cache_file = (cache_dir / spec.key / spec.asset) if cache_dir else None
     if cache_file and cache_file.is_file() and sha256_file(cache_file) == spec.sha256:
         dest_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(cache_file, dest_file)
-        return dest_file.stat().st_size
+        return dest_file.stat().st_size, spec.download_url(mirrors[0])
 
-    url = spec.download_url(mirror)
-    last_err: Exception | None = None
+    errors: list[str] = []
     dest_file.parent.mkdir(parents=True, exist_ok=True)
 
-    for attempt in range(1, RETRIES + 1):
-        tmp_path = dest_file.with_suffix(dest_file.suffix + ".part")
-        if tmp_path.exists():
-            tmp_path.unlink()
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Quesail-Driver-Bundler/1.0"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                content_len = resp.headers.get("Content-Length")
-                if content_len and int(content_len) > spec.max_bytes:
-                    raise RuntimeError(
-                        f"{spec.asset}: server reports {content_len} bytes, exceeding limit {spec.max_bytes}"
-                    )
-                h = hashlib.sha256()
-                total = 0
-                with tmp_path.open("wb") as out:
-                    while True:
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > spec.max_bytes:
-                            raise RuntimeError(
-                                f"{spec.asset}: downloaded stream exceeded limit {spec.max_bytes} bytes"
-                            )
-                        out.write(chunk)
-                        h.update(chunk)
-            digest = h.hexdigest()
-            if digest != spec.sha256:
-                raise RuntimeError(
-                    f"SHA-256 mismatch for {spec.asset} from {url}: got {digest}, expected {spec.sha256}"
-                )
-            tmp_path.replace(dest_file)
-            if cache_file:
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(dest_file, cache_file)
-            return total
-        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
-            last_err = exc
+    for mirror_base in mirrors:
+        url = spec.download_url(mirror_base)
+        for attempt in range(1, RETRIES + 1):
+            tmp_path = dest_file.with_suffix(dest_file.suffix + ".part")
             if tmp_path.exists():
                 tmp_path.unlink()
-            if attempt < RETRIES:
-                time.sleep(1.5 * attempt)
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Quesail-Driver-Bundler/1.0"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    content_len = resp.headers.get("Content-Length")
+                    if content_len and int(content_len) > spec.max_bytes:
+                        raise RuntimeError(
+                            f"{spec.asset}: server reports {content_len} bytes, exceeding limit {spec.max_bytes}"
+                        )
+                    h = hashlib.sha256()
+                    total = 0
+                    with tmp_path.open("wb") as out:
+                        while True:
+                            chunk = resp.read(256 * 1024)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > spec.max_bytes:
+                                raise RuntimeError(
+                                    f"{spec.asset}: downloaded stream exceeded limit {spec.max_bytes} bytes"
+                                )
+                            out.write(chunk)
+                            h.update(chunk)
+                digest = h.hexdigest()
+                if digest != spec.sha256:
+                    raise RuntimeError(
+                        f"SHA-256 mismatch for {spec.asset} from {url}: got {digest}, expected {spec.sha256}"
+                    )
+                tmp_path.replace(dest_file)
+                if cache_file:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dest_file, cache_file)
+                return total, url
+            except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+                errors.append(f"{url} (attempt {attempt}): {exc}")
+                if tmp_path.exists():
+                    tmp_path.unlink()
+                if isinstance(exc, urllib.error.HTTPError):
+                    if exc.code == 404:
+                        break
+                    if exc.code in (403, 429) and attempt >= 2:
+                        break
+                if attempt < RETRIES:
+                    time.sleep(retry_delay_seconds(exc, attempt))
 
-    raise RuntimeError(f"Failed to download verified {spec.key} ({spec.asset}) from {url}: {last_err}")
+    raise RuntimeError(
+        f"Failed to download verified {spec.key} ({spec.asset}) across {len(mirrors)} mirror(s): {'; '.join(errors)}"
+    )
 
 
 def render_offline_readme(tier: str, drivers: list[dict[str, object]]) -> str:
@@ -463,6 +495,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             return 0
 
     if args.json:
+        display_mirror = resolve_mirrors(args.mirror)[0]
         payload = [
             {
                 "key": s.key,
@@ -470,7 +503,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                 "tier": s.tier,
                 "license": s.license_name,
                 "asset": s.asset,
-                "url": s.download_url(args.mirror),
+                "url": s.download_url(display_mirror),
                 "sha256": s.sha256,
                 "maxBytes": s.max_bytes,
             }
@@ -503,17 +536,18 @@ def fetch_to_dir(
     comp_dir.mkdir(parents=True, exist_ok=True)
     rel_files: list[pathlib.Path] = []
     manifest_drivers: list[dict[str, object]] = []
+    mirrors = resolve_mirrors(mirror)
 
     for spec in specs:
         dest = comp_dir / spec.key / spec.asset
-        size = download_verified(spec, dest, mirror=mirror, cache_dir=cache_dir)
+        size, used_url = download_verified(spec, dest, mirror=mirror, cache_dir=cache_dir)
         rel_files.append(pathlib.Path("components") / spec.key / spec.asset)
         manifest_drivers.append({
             "key": spec.key,
             "tier": spec.tier,
             "license": spec.license_name,
             "asset": spec.asset,
-            "url": spec.download_url(mirror),
+            "url": used_url,
             "sha256": spec.sha256,
             "byteSize": size,
         })
@@ -525,7 +559,8 @@ def fetch_to_dir(
             {
                 "tier": tier,
                 "generatedAtIso": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "mirror": mirror,
+                "mirror": mirrors[0],
+                "mirrors": mirrors,
                 "drivers": manifest_drivers,
             },
             indent=2,
@@ -873,7 +908,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list", help="List and verify drivers declared in src/core/driver_packages.cpp")
     p_list.add_argument("--tier", choices=("oss", "proprietary", "all"), default="all")
     p_list.add_argument("--only", default="", help="Comma-separated driver keys")
-    p_list.add_argument("--mirror", default=MAVEN_BASE, help="Maven base URL")
+    p_list.add_argument("--mirror", default="", help="Custom Maven base URL (default: auto-fallback across official Central mirrors)")
     p_list.add_argument("--verify-catalog", action="store_true", help="Assert 100%% coverage & valid hashes")
     p_list.add_argument("--show-table", action="store_true", help="Also print driver table with --verify-catalog")
     p_list.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -887,7 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also fetch vendor-licensed proprietary drivers (Oracle, DB2, Dameng, Kingbase, GaussDB, IRIS)",
     )
     p_fetch.add_argument("--only", default="", help="Comma-separated driver keys")
-    p_fetch.add_argument("--mirror", default=MAVEN_BASE, help="Maven repository base URL")
+    p_fetch.add_argument("--mirror", default="", help="Custom Maven base URL (default: auto-fallback across official Central mirrors)")
     p_fetch.add_argument("--cache-dir", default="", help="Optional download cache directory")
     p_fetch.add_argument("--out-dir", default="", help="Target output directory (writes components/, manifest.json, README.txt)")
     p_fetch.add_argument("--out-archive", default="", help="Optional output .tar.gz path")
@@ -898,7 +933,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_install.add_argument("--tier", choices=("oss", "all"), default="oss")
     p_install.add_argument("--include-proprietary", action="store_true", help="Include proprietary drivers when fetching online")
     p_install.add_argument("--only", default="", help="Comma-separated driver keys")
-    p_install.add_argument("--mirror", default=MAVEN_BASE, help="Maven repository base URL")
+    p_install.add_argument("--mirror", default="", help="Custom Maven base URL (default: auto-fallback across official Central mirrors)")
     p_install.add_argument("--cache-dir", default="", help="Optional download cache directory")
     p_install.add_argument("--target-dir", default="", help="Override Quesail components directory")
     p_install.set_defaults(func=cmd_install)
