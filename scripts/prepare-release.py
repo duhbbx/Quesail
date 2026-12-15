@@ -29,12 +29,15 @@ NOISE_SCOPES = {"release", "ci", "deps"}
 
 
 def run_git(repo_root: pathlib.Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-c", f"safe.directory={repo_root}", "-C", str(repo_root), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"git executable unavailable: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
@@ -64,7 +67,10 @@ def write_cmake(cmake_path: pathlib.Path, version_core: str, suffix: str) -> Non
 
 
 def list_tags(repo_root: pathlib.Path, pattern: str = "v[0-9]*") -> list[str]:
-    out = run_git(repo_root, "tag", "--list", pattern, "--sort=-v:refname").strip()
+    try:
+        out = run_git(repo_root, "tag", "--list", pattern, "--sort=-v:refname").strip()
+    except RuntimeError:
+        return []
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
