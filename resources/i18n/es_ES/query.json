@@ -124,6 +124,7 @@
     "Consul ACL 响应不完整，请重新读取。": "La respuesta ACL de Consul está incompleta; vuelva a cargarla.",
     "Cost 变化": "Cambio de Cost",
     "Ctrl/Cmd+点击 打开数据 · Shift 打开设计": "Ctrl/Cmd+Clic para abrir datos · Shift para abrir diseño",
+    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+clic para ver la definición de la vista",
     "Cypher 语法由 Neo4j 校验": "Neo4j valida la sintaxis de Cypher",
     "DBMS_DEBUG.DEBUG_ON；再调用目标例程。将 ID ": "DBMS_DEBUG.DEBUG_ON; luego invoque la rutina de destino. Pase el ID ",
     "DynamoDB 属性值": "Valor de atributo de DynamoDB",
@@ -502,6 +503,7 @@
     "在数据页打开": "Abrir en pestaña Datos",
     "在新查询中打开": "Abrir en nueva consulta",
     "在新标签页重新读取并编辑 %1": "Volver a leer y editar %1 en una nueva pestaña",
+    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "El SQL se comprueba localmente. El subrayado ondulado rojo indica errores de sintaxis o de objetos y el ámbar indica advertencias. Pase el cursor para ver los detalles. Los metadatos incompletos no permiten determinar si un objeto existe.",
     "在此目录新增子目录": "Añadir subdirectorio aquí",
     "在此目录新增键": "Añadir clave aquí",
     "在测试库创建临时调试对象。输入参数按例程类型转换，勾选 NULL ": "Crea objetos de depuración temporales en la base de datos de prueba. Los parámetros de entrada se convierten según los tipos de la rutina; marque NULL ",
@@ -960,6 +962,7 @@
     "查看引用此行": "Ver filas que hacen referencia a esta",
     "查看当前表格浏览、筛选与排序对应的 SELECT 查询语句": "Ver la sentencia SELECT correspondiente a la navegación, el filtrado y la ordenación actuales de la tabla",
     "查看此历史版本": "Ver esta versión histórica",
+    "查看视图定义": "Ver definición de la vista",
     "查看调试轨迹": "Ver traza de depuración",
     "查询上下文列表已更新": "Lista de contextos de consulta actualizada",
     "查询上下文已切换，SQL 草稿已保留": "Contexto de consulta cambiado; borrador SQL conservado",
@@ -1057,6 +1060,7 @@
     "测试库 ": "Base de pruebas ",
     "测试库 %1 / %2": "Base de datos de prueba %1 / %2",
     "浏览表数据": "Examinar datos de la tabla",
+    "浏览视图数据": "Ver datos de la vista",
     "消息": "Mensajes",
     "添加排序字段": "Añadir columna de ordenación",
     "添加条件": "Añadir condición",
@@ -1196,6 +1200,7 @@
     "缓存上限": "Límite de caché",
     "编辑 Payload": "Editar payload",
     "编辑向量": "Editar vector",
+    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "El editor procesa automáticamente los delimitadores del script. Coloque el cursor dentro de una sentencia SQL.",
     "编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。": "El contenido del editor ha cambiado o esta vez solo se analizó la selección. Vuelva a analizar todo el SQL antes de ubicar.",
     "编辑文档": "Editar documento",
     "编辑时预查": "Comprobación previa al editar",
@@ -1460,11 +1465,6 @@
     "）：返回调用者；PostgreSQL 通过逐过程推进实现": "): volver al llamador; PostgreSQL lo implementa avanzando procedimiento a procedimiento",
     "）：进入被调用例程": "): entrar en la rutina llamada",
     "，还有更多": ", y más",
-    "；可切换原文或原始结果查看。": "; puede cambiar al texto original o a los resultados sin procesar para verlo.",
-    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+clic para ver la definición de la vista",
-    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "El SQL se comprueba localmente. El subrayado ondulado rojo indica errores de sintaxis o de objetos y el ámbar indica advertencias. Pase el cursor para ver los detalles. Los metadatos incompletos no permiten determinar si un objeto existe.",
-    "查看视图定义": "Ver definición de la vista",
-    "浏览视图数据": "Ver datos de la vista",
-    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "El editor procesa automáticamente los delimitadores del script. Coloque el cursor dentro de una sentencia SQL."
+    "；可切换原文或原始结果查看。": "; puede cambiar al texto original o a los resultados sin procesar para verlo."
   }
 }

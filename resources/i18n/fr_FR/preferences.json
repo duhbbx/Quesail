@@ -134,6 +134,7 @@
     "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15": "Client partagé : %13 · Sessions JDBC actives : %14 · Pilote : %15",
     "共享模式: %1": "Mode partagé : %1",
     "关键字大小写": "Casse des mots-clés",
+    "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Même si cette option est désactivée, F6 permet de rechercher des séquences. NEXTVAL et CURRVAL restent proposés après le nom de la séquence suivi d’un point.",
     "关闭后，候选列表显示时按回车换行，按 Tab 接受候选。": "Si cette option est désactivée, la touche Entrée insère une nouvelle ligne et la touche Tab accepte la suggestion lorsque la liste est affichée.",
     "其他文件": "Autres fichiers",
     "内存与参数": "Mémoire et paramètres",
@@ -206,6 +207,8 @@
     "安装托管 Java 25": "Installer Java 25 géré",
     "完成安装包校验后可生成阶段化安装与回滚计划。": "Un plan d'installation par étapes et de restauration peut être généré après la vérification de l'installateur.",
     "对齐 AS 别名": "Aligner les alias AS",
+    "对齐 SELECT 列行尾注释": "Aligner les commentaires de fin de ligne des colonnes SELECT",
+    "对齐 SELECT 别名": "Aligner les alias SELECT",
     "对齐等号": "Aligner les signes =",
     "对齐等号，值右对齐": "Aligner les signes =, aligner les valeurs à droite",
     "导入 JSON": "Importer JSON",
@@ -275,6 +278,8 @@
     "执行前确认": "Confirmer avant l'exécution",
     "括号内空格": "Espaces à l'intérieur des parenthèses",
     "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Appuyez sur Ctrl+Space, Alt+/ ou Alt+Esc pour déclencher manuellement.",
+    "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Complétion manuelle avec F6, Ctrl+Espace, Alt+/ ou Alt+Échap.",
+    "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Complétion manuelle avec F6, Option+Espace, Option+/, Option+Échap ou Ctrl+Espace.",
     "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Appuyez sur Option+Space, Option+/, Option+Esc ou Ctrl+Space pour déclencher manuellement.",
     "按当前方言和格式设置格式化显示 SQL": "Afficher le SQL formaté selon le dialecte et les paramètres de format actuels",
     "按空格时将常用 SQL 关键字转为大写": "Mettre les mots-clés SQL courants en majuscules avec la touche Espace",
@@ -447,6 +452,7 @@
     "缺少统计时的表行数": "Nombre de lignes de table en l'absence de statistiques",
     "自动保持": "Conservation automatique",
     "自动更新已连接数据库的元数据": "Mettre à jour automatiquement les métadonnées des bases de données connectées",
+    "自动补全时提示 Oracle 序列名": "Suggérer les noms de séquences Oracle lors de la saisie automatique",
     "自动补全激活延迟": "Délai d'activation de la complétion automatique",
     "自动补全的最短前缀": "Préfixe minimal pour la complétion automatique",
     "自定义路径": "Chemin personnalisé",
@@ -538,12 +544,6 @@
     "默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。": "Les valeurs par défaut s'appliquent aux nouvelles sessions SSH. Chaque connexion peut les remplacer dans ses propres paramètres.",
     "默认继承 Quesail 的环境。同名变量覆盖继承值；勾选“不传入”可移除该变量。不会修改系统环境。": "Hérite par défaut de l'environnement de Quesail. Les variables de même nom remplacent les valeurs héritées ; cochez « Ne pas transmettre » pour supprimer une variable. L'environnement système n'est pas modifié.",
     "（已提交 %1 / 上限 %2）": "(Validé %1 / Limite %2)",
-    "（当前系统未安装）": "(Non installé sur ce système)",
-    "对齐 SELECT 列行尾注释": "Aligner les commentaires de fin de ligne des colonnes SELECT",
-    "对齐 SELECT 别名": "Aligner les alias SELECT",
-    "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Complétion manuelle avec F6, Ctrl+Espace, Alt+/ ou Alt+Échap.",
-    "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Complétion manuelle avec F6, Option+Espace, Option+/, Option+Échap ou Ctrl+Espace.",
-    "自动补全时提示 Oracle 序列名": "Suggérer les noms de séquences Oracle lors de la saisie automatique",
-    "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Même si cette option est désactivée, F6 permet de rechercher des séquences. NEXTVAL et CURRVAL restent proposés après le nom de la séquence suivi d’un point."
+    "（当前系统未安装）": "(Non installé sur ce système)"
   }
 }

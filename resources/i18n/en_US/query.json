@@ -124,6 +124,7 @@
     "Consul ACL 响应不完整，请重新读取。": "Consul ACL response is incomplete; please reload.",
     "Cost 变化": "Cost Delta",
     "Ctrl/Cmd+点击 打开数据 · Shift 打开设计": "Ctrl/Cmd+Click to open data · Shift to open design",
+    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+click to show the view definition",
     "Cypher 语法由 Neo4j 校验": "Cypher syntax is validated by Neo4j",
     "DBMS_DEBUG.DEBUG_ON；再调用目标例程。将 ID ": "DBMS_DEBUG.DEBUG_ON; then invoke the target routine. Pass ID ",
     "DynamoDB 属性值": "DynamoDB Attribute Value",
@@ -502,6 +503,7 @@
     "在数据页打开": "Open in Data Tab",
     "在新查询中打开": "Open in New Query",
     "在新标签页重新读取并编辑 %1": "Reload and edit %1 in a new tab",
+    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "SQL is checked locally. Red waves indicate syntax or object errors. Amber waves indicate warnings. Hover for details. Incomplete metadata cannot establish whether an object exists.",
     "在此目录新增子目录": "Add Subdirectory Here",
     "在此目录新增键": "Add Key Here",
     "在测试库创建临时调试对象。输入参数按例程类型转换，勾选 NULL ": "Creates temporary debug objects in the test database. Input parameters are converted according to the routine's types; check NULL ",
@@ -960,6 +962,7 @@
     "查看引用此行": "View Referencing Rows",
     "查看当前表格浏览、筛选与排序对应的 SELECT 查询语句": "View the SELECT statement corresponding to the current table browsing, filtering and sorting",
     "查看此历史版本": "View This Historical Version",
+    "查看视图定义": "Show view definition",
     "查看调试轨迹": "View Debug Trace",
     "查询上下文列表已更新": "Query context list updated",
     "查询上下文已切换，SQL 草稿已保留": "Query context switched; SQL draft preserved",
@@ -1057,6 +1060,7 @@
     "测试库 ": "Test database ",
     "测试库 %1 / %2": "Test DB %1 / %2",
     "浏览表数据": "Browse Table Data",
+    "浏览视图数据": "Browse view data",
     "消息": "Messages",
     "添加排序字段": "Add Sort Column",
     "添加条件": "Add Condition",
@@ -1196,6 +1200,7 @@
     "缓存上限": "Cache Limit",
     "编辑 Payload": "Edit Payload",
     "编辑向量": "Edit Vector",
+    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "The editor handles script delimiters automatically. Move the cursor into a SQL statement.",
     "编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。": "The editor content has changed, or only the selection was parsed this time. Please parse all SQL again before locating.",
     "编辑文档": "Edit Document",
     "编辑时预查": "Pre-check While Editing",
@@ -1460,11 +1465,6 @@
     "）：返回调用者；PostgreSQL 通过逐过程推进实现": "): Return to the caller; PostgreSQL implements this by stepping over",
     "）：进入被调用例程": "): Step into the called routine",
     "，还有更多": ", and more",
-    "；可切换原文或原始结果查看。": "; you can switch to the original text or raw results to view it.",
-    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+click to show the view definition",
-    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "SQL is checked locally. Red waves indicate syntax or object errors. Amber waves indicate warnings. Hover for details. Incomplete metadata cannot establish whether an object exists.",
-    "查看视图定义": "Show view definition",
-    "浏览视图数据": "Browse view data",
-    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "The editor handles script delimiters automatically. Move the cursor into a SQL statement."
+    "；可切换原文或原始结果查看。": "; you can switch to the original text or raw results to view it."
   }
 }

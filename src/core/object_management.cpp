@@ -809,7 +809,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             } catch (const std::exception& error) {
                 if (cancel->load()) throw;
                 details.incompleteDefinition = true;
-                details.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+                details.warning = quesail::trText(QStringLiteral("未能读取服务器原始 DDL：%1")).arg(QString::fromUtf8(error.what()));
             }
         }
         if (details.sql.isEmpty()) details.sql = definition.rawSql;
@@ -1541,7 +1541,7 @@ CatalogObjectDetails genericJdbcObjectDetails(Database& db,const ConnectionProfi
                 } catch (const std::exception& error) {
                     if (cancel->load()) throw;
                     out.incompleteDefinition = true;
-                    out.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+                    out.warning = quesail::trText(QStringLiteral("未能读取服务器原始 DDL：%1")).arg(QString::fromUtf8(error.what()));
                 }
             }
             return out;
