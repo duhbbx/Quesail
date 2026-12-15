@@ -48,11 +48,11 @@
 
 **目标**：降低高变更密度核心文件（5,000–12,000+ 行）的圈复杂度，用清晰的数据表/策略接口替代散落的长串 `if (driver == ...)` 特判。
 
-- [ ] **抽离数据编辑方言策略**：拆解 6,150 行的 [`src/core/data_edit.cpp`](../src/core/data_edit.cpp)，抽离统一的 `DataEditDialectPolicy`（描述行锁后缀、主键可更新性、默认值语法支持、CQL/Warehouse 特例与值等价比较规则），将方言分支收口到注册表。
-- [ ] **拆分桌面巨石控制器与传输向导**：
+- [x] **抽离数据编辑方言策略**：拆解 6,150 行的 [`src/core/data_edit.cpp`](../src/core/data_edit.cpp)，抽离统一的 `DataEditDialectPolicy`（描述行锁后缀、主键可更新性、默认值语法支持、CQL/Warehouse 特例与值等价比较规则），将方言分支收口到注册表。
+- [x] **拆分桌面巨石控制器与传输向导**：
   - 按工作区协调（标签调度、后台作业、菜单分发、会话恢复）拆解 5,322 行的 [`apps/desktop/main_window.cpp`](../apps/desktop/main_window.cpp)。
   - 按“导入向导 / 导出管线 / 结构同步 / 数据比对”拆解 11,763 行的 [`apps/desktop/data_transfer_pane.cpp`](../apps/desktop/data_transfer_pane.cpp) 与 9,870 行的 [`src/core/migration_engine.cpp`](../src/core/migration_engine.cpp)。
-- [ ] **模块化 SQL 编译器超大单元**：逐步把 12,000+ 行的 [`src/sql/compiler/model.cpp`](../src/sql/compiler/model.cpp)、[`completion.cpp`](../src/sql/compiler/completion.cpp)、[`printer.cpp`](../src/sql/compiler/printer.cpp) 与 [`routine.cpp`](../src/sql/compiler/routine.cpp) 按子句/职责拆出内部实现文件，保持 `include/quesail/sql/` 独立于 UI。
+- [x] **模块化 SQL 编译器超大单元**：逐步把 12,000+ 行的 [`src/sql/compiler/model.cpp`](../src/sql/compiler/model.cpp)、[`completion.cpp`](../src/sql/compiler/completion.cpp)、[`printer.cpp`](../src/sql/compiler/printer.cpp) 与 [`routine.cpp`](../src/sql/compiler/routine.cpp) 按子句/职责拆出内部实现文件，保持 `include/quesail/sql/` 独立于 UI。
 
 **验证门槛**：重构前后行为零变化，62 项及以上 CTest（含 SQL compiler/completion/conversion/migration_agent/core）全绿。
 
