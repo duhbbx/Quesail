@@ -40,23 +40,26 @@ else
   DIFF_ARGS=(--diff)
 fi
 
-run_check "[1/6] Checking dynamic .arg() i18n wrapping..." \
+run_check "[1/7] Checking dynamic .arg() i18n wrapping..." \
   python3 scripts/wrap-i18n-arg.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[2/6] Checking C++ source strings vs zh_CN i18n packs..." \
+run_check "[2/7] Checking C++ source strings vs zh_CN i18n packs..." \
   python3 scripts/extract-i18n.py --check ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[3/6] Validating 8-locale modular i18n completeness & CJK leaks..." \
+run_check "[3/7] Validating 8-locale modular i18n completeness & CJK leaks..." \
   python3 scripts/check-i18n.py --require-complete --check-cjk-leaks ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[4/6] Checking repo-wide drawText, HTML, item-widget & concat i18n..." \
+run_check "[4/7] Checking repo-wide drawText, HTML, item-widget & concat i18n..." \
   python3 scripts/check-i18n-code.py "${DIFF_ARGS[@]}" --all-strict ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"}
 
-run_check "[5/6] Validating JSON theme packs & contrast..." \
+run_check "[5/7] Validating JSON theme packs & contrast..." \
   python3 scripts/check-themes.py
 
-run_check "[6/6] Checking incremental desktop code for hardcoded colors..." \
+run_check "[6/7] Checking incremental desktop code for hardcoded colors..." \
   python3 scripts/check-theme-hardcode.py "${DIFF_ARGS[@]}"
+
+run_check "[7/7] Checking Qt 5.15 / C++17 legacy compatibility..." \
+  python3 scripts/check-qt5-compat.py "${DIFF_ARGS[@]}"
 
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="

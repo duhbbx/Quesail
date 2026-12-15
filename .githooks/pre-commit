@@ -2,5 +2,22 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+blocked_files=()
+while IFS= read -r file; do
+  case "$file" in
+    local-vms.md|*.pem|*.key|*.p12|*.jks|*.keystore|secrets.json|credentials*.json|.env|.env.*)
+      blocked_files+=("$file")
+      ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+if [[ ${#blocked_files[@]} -gt 0 ]]; then
+  echo "Blocked sensitive or local-only file(s) in staging area:" >&2
+  printf '  - %s\n' "${blocked_files[@]}" >&2
+  exit 1
+fi
+
 python3 "$ROOT_DIR/scripts/check-staged-secrets.py" --staged
 exec "$ROOT_DIR/scripts/check-ui-standards.sh" --staged
