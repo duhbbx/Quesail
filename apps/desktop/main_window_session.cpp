@@ -1,5 +1,8 @@
 #include "main_window_internal.hpp"
 #include "mongo_workbench_pane.hpp"
+#include "mq_workbench_pane.hpp"
+#include "graph_workbench_pane.hpp"
+#include "olap_ts_workbench_pane.hpp"
 
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -533,6 +536,15 @@ void MainWindow::restoreSession() {
             else continue;
         } else if (kind == "mongoWorkbench") {
             if (auto *pane = openMongoWorkbench(id)) pane->restoreView(q);
+            else continue;
+        } else if (kind == "mqWorkbench") {
+            if (auto *pane = openMqWorkbench(id)) pane->restoreView(q);
+            else continue;
+        } else if (kind == "graphWorkbench") {
+            if (auto *pane = openGraphWorkbench(id)) pane->restoreView(q);
+            else continue;
+        } else if (kind == "olapTsWorkbench") {
+            if (auto *pane = openOlapTsWorkbench(id)) pane->restoreView(q);
             else continue;
         } else if (kind == "ssh") {
             const auto parseViewMode = [](const QJsonObject &obj) {

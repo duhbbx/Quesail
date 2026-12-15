@@ -13,6 +13,10 @@
 #include "redis_browser_pane.hpp"
 #include "redis_workspace_tools.hpp"
 #include "search_workbench_pane.hpp"
+#include "mongo_workbench_pane.hpp"
+#include "mq_workbench_pane.hpp"
+#include "graph_workbench_pane.hpp"
+#include "olap_ts_workbench_pane.hpp"
 #include "er_pane.hpp"
 #include "event_workspace.hpp"
 #include "object_design_pane.hpp"
@@ -156,6 +160,10 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     if(auto* redis=dynamic_cast<RedisBrowserPane*>(pane))redis->disconnect();
     if(auto* console=dynamic_cast<RedisConsolePane*>(pane))console->disconnect();
     if(auto* search=dynamic_cast<SearchWorkbenchPane*>(pane))search->disconnect();
+    if(auto* mongo=dynamic_cast<MongoWorkbenchPane*>(pane))mongo->disconnect();
+    if(auto* mq=dynamic_cast<MqWorkbenchPane*>(pane))mq->disconnect();
+    if(auto* graph=dynamic_cast<GraphWorkbenchPane*>(pane))graph->disconnect();
+    if(auto* olap=dynamic_cast<OlapTsWorkbenchPane*>(pane))olap->disconnect();
     if (sourcePane_ && sourceWorkspace(sourcePane_) == pane && sourcePane_->loading) {
         sourcePane_.clear();
         service_.cancel();

@@ -5,8 +5,11 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTest>
+#include <QTimer>
 #include <QToolButton>
 
 #include <algorithm>
@@ -215,6 +218,79 @@ private slots:
             QVERIFY2(spinArrows.bounds.width() <= 12,
                      qPrintable(QString("Oversized spin arrows width: %1").arg(spinArrows.bounds.width())));
         }
+    }
+
+    void toolbarMenuOpensAtFullSizeOnFirstShow() {
+        quesail::ui::setCurrentThemeMode(quesail::ui::ThemeMode::Dark);
+        quesail::ui::MenuPopupStyle popupStyle;
+        qApp->installEventFilter(&popupStyle);
+        const auto removeFilter = qScopeGuard([&] { qApp->removeEventFilter(&popupStyle); });
+        qApp->setStyleSheet(quesail::ui::menuStyleSheet(quesail::ui::ThemeMode::Dark));
+
+        QMainWindow window;
+        quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Dark);
+        auto *stack = new QStackedWidget(&window);
+        auto *placeholder = new QWidget;
+        auto *page = new QWidget;
+
+        auto *staticBtn = new QToolButton(page);
+        staticBtn->setText(QStringLiteral("API Presets"));
+        staticBtn->setGeometry(32, 32, 120, 30);
+        auto *staticMenu = quesail::ui::attachToolbarMenu(staticBtn, Qt::AlignLeft);
+        for (const char *label : {"Cluster Health GET /_cluster/health",
+                                  "Cluster Stats GET /_cluster/stats",
+                                  "Node Status GET /_cat/nodes?v",
+                                  "Global Search POST /_search",
+                                  "Analyze Text POST /_analyze"}) {
+            staticMenu->addAction(QString::fromLatin1(label));
+        }
+
+        auto *dynamicBtn = new QToolButton(page);
+        dynamicBtn->setText(QStringLiteral("Templates"));
+        dynamicBtn->setGeometry(180, 32, 120, 30);
+        auto *dynamicMenu = quesail::ui::attachToolbarMenu(dynamicBtn, Qt::AlignLeft);
+        connect(dynamicMenu, &QMenu::aboutToShow, dynamicMenu, [dynamicMenu] {
+            dynamicMenu->clear();
+            for (const char *label : {"Dynamic Item 1 - GET /_cluster/health",
+                                      "Dynamic Item 2 - GET /_cluster/stats",
+                                      "Dynamic Item 3 - GET /_cat/nodes?v",
+                                      "Dynamic Item 4 - POST /_search"}) {
+                dynamicMenu->addAction(QString::fromLatin1(label));
+            }
+        });
+
+        stack->addWidget(placeholder);
+        stack->addWidget(page);
+        window.setCentralWidget(stack);
+        window.resize(480, 360);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        stack->setCurrentWidget(page);
+        QApplication::processEvents();
+
+        auto captureFirstOpen = [](QToolButton *button, QMenu *menu) {
+            QSize actualSize;
+            QSize hintSize;
+            QTimer::singleShot(80, menu, [&] {
+                actualSize = menu->size();
+                hintSize = menu->sizeHint();
+                menu->close();
+            });
+            button->showMenu();
+            return qMakePair(actualSize, hintSize);
+        };
+
+        const auto [staticActual, staticHint] = captureFirstOpen(staticBtn, staticMenu);
+        QVERIFY2(staticActual.isValid() && staticActual == staticHint && staticActual.height() >= 100,
+                 qPrintable(QString("Static ToolbarMenu clipped on first open: actual=%1x%2 hint=%3x%4")
+                                .arg(staticActual.width()).arg(staticActual.height())
+                                .arg(staticHint.width()).arg(staticHint.height())));
+
+        const auto [dynamicActual, dynamicHint] = captureFirstOpen(dynamicBtn, dynamicMenu);
+        QVERIFY2(dynamicActual.isValid() && dynamicActual == dynamicHint && dynamicActual.height() >= 100,
+                 qPrintable(QString("Dynamic ToolbarMenu clipped on first open: actual=%1x%2 hint=%3x%4")
+                                .arg(dynamicActual.width()).arg(dynamicActual.height())
+                                .arg(dynamicHint.width()).arg(dynamicHint.height())));
     }
 };
 

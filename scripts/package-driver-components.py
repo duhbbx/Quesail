@@ -58,6 +58,7 @@ def main() -> None:
     library = {
         "macos": "libquesail-hiredis.dylib",
         "windows": "quesail-hiredis.dll",
+        "windows7": "quesail-hiredis.dll",
         "linux": "libquesail-hiredis.so",
     }[args.platform.split("-")[0]]
     if (redis / library).is_file() and (redis / "COPYING").is_file():

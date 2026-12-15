@@ -1,5 +1,11 @@
 #include "main_window_internal.hpp"
 #include "mongo_workbench_pane.hpp"
+#include "mq_workbench_pane.hpp"
+#include "graph_workbench_pane.hpp"
+#include "olap_ts_workbench_pane.hpp"
+#include "quesail/mq_workbench.hpp"
+#include "quesail/graph_workbench.hpp"
+#include "quesail/olap_ts_workbench.hpp"
 #include "quesail/driver_packages.hpp"
 
 using quesail::desktop::main_window_detail::button;
@@ -960,10 +966,19 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     connect(pane, &QueryPane::mongoWorkbenchRequested, this, [this](const QString &targetId, const QString &db) {
         if (!targetId.isEmpty()) openMongoWorkbench(targetId, {}, db);
     });
+    connect(pane, &QueryPane::mqWorkbenchRequested, this, [this](const QString &targetId) {
+        if (!targetId.isEmpty()) openMqWorkbench(targetId);
+    });
+    connect(pane, &QueryPane::graphWorkbenchRequested, this, [this](const QString &targetId, const QString &db) {
+        if (!targetId.isEmpty()) openGraphWorkbench(targetId, db);
+    });
+    connect(pane, &QueryPane::olapTsWorkbenchRequested, this, [this](const QString &targetId, const QString &db) {
+        if (!targetId.isEmpty()) openOlapTsWorkbench(targetId, {}, db);
+    });
     {
         const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                             [&](const auto &cand) { return cand.id == pane->profileId; });
-        pane->updateMongoWorkbenchAction(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver);
+        pane->updateWorkbenchActions(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver);
     }
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
             [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
@@ -1739,6 +1754,133 @@ MongoWorkbenchPane *MainWindow::openMongoWorkbench(const QString &id,
                                          quesail::ui::databaseIcon(entry->driver));
     tabs_->setCurrentIndex(tabIndex);
     pane->openSection(section.isEmpty() ? QStringLiteral("collections") : section, database, collection);
+    return pane;
+}
+
+MqWorkbenchPane *MainWindow::openMqWorkbench(const QString &id,
+                                             const QString &section,
+                                             const QString &target) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && quesail::supportsMqWorkbench(profile.driver);
+    });
+    if (entry == profiles_.cend())
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = dynamic_cast<MqWorkbenchPane *>(tabs_->widget(i))) {
+            if (existing->profileId == id) {
+                tabs_->setCurrentIndex(i);
+                if (!section.isEmpty() || !target.isEmpty())
+                    existing->openSection(section, target);
+                return existing;
+            }
+        }
+    }
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == quesail::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new MqWorkbenchPane(
+        profile,
+        service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id](const QString &draft) {
+            newQuery(draft, id, {}, quesail::WorkspaceTabKind::Query, {}, true, false);
+        },
+        [this, id] {
+            if (navigation_) navigation_->queueRefresh(id);
+        },
+        tabs_);
+    connect(pane, &MqWorkbenchPane::generateDataRequested, this,
+            [pane](const QString &targetName) {
+                pane->openSection(QStringLiteral("publish"), targetName);
+            });
+    const int tabIndex = addWorkspaceTab(pane, quesail::trText(QStringLiteral("%1 · 消息队列工作台")).arg(entry->name),
+                                         quesail::ui::databaseIcon(entry->driver));
+    tabs_->setCurrentIndex(tabIndex);
+    pane->openSection(section.isEmpty() ? QStringLiteral("overview") : section, target);
+    return pane;
+}
+
+GraphWorkbenchPane *MainWindow::openGraphWorkbench(const QString &id,
+                                                   const QString &database,
+                                                   const QString &initialQuery) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && quesail::supportsGraphWorkbench(profile.driver);
+    });
+    if (entry == profiles_.cend())
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = dynamic_cast<GraphWorkbenchPane *>(tabs_->widget(i))) {
+            if (existing->profileId == id) {
+                tabs_->setCurrentIndex(i);
+                if (!initialQuery.isEmpty())
+                    existing->setInitialQuery(initialQuery, database, false);
+                else if (!database.isEmpty())
+                    existing->openDatabase(database, true);
+                return existing;
+            }
+        }
+    }
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == quesail::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new GraphWorkbenchPane(
+        profile,
+        service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id](const QString &draft) {
+            newQuery(draft, id, {}, quesail::WorkspaceTabKind::Query, {}, true, false);
+        },
+        tabs_);
+    const int tabIndex = addWorkspaceTab(pane, quesail::trText(QStringLiteral("%1 · 图谱工作台")).arg(entry->name),
+                                         quesail::ui::databaseIcon(entry->driver));
+    tabs_->setCurrentIndex(tabIndex);
+    if (!initialQuery.isEmpty())
+        pane->setInitialQuery(initialQuery, database, false);
+    else
+        pane->openDatabase(database, true);
+    return pane;
+}
+
+OlapTsWorkbenchPane *MainWindow::openOlapTsWorkbench(const QString &id,
+                                                     const QString &section,
+                                                     const QString &database,
+                                                     const QString &table) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && quesail::supportsOlapTsWorkbench(profile.driver);
+    });
+    if (entry == profiles_.cend())
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = dynamic_cast<OlapTsWorkbenchPane *>(tabs_->widget(i))) {
+            if (existing->profileId == id) {
+                tabs_->setCurrentIndex(i);
+                if (!section.isEmpty() || !database.isEmpty() || !table.isEmpty())
+                    existing->openSection(section, database, table);
+                return existing;
+            }
+        }
+    }
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == quesail::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new OlapTsWorkbenchPane(
+        profile,
+        service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id](const QString &db, const QString &sql) {
+            newQuery(sql, id, db, quesail::WorkspaceTabKind::Query, {}, true, false);
+        },
+        tabs_);
+    const QString titleKey = quesail::olapTsWorkbenchMode(entry->driver) == quesail::OlapTsWorkbenchMode::TimeSeries
+        ? QStringLiteral("%1 · 时序工作台")
+        : QStringLiteral("%1 · OLAP 工作台");
+    const int tabIndex = addWorkspaceTab(pane, quesail::trText(titleKey).arg(entry->name),
+                                         quesail::ui::databaseIcon(entry->driver));
+    tabs_->setCurrentIndex(tabIndex);
+    pane->openSection(section, database, table);
     return pane;
 }
 

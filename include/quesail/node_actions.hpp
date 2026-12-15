@@ -1,4 +1,7 @@
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/graph_workbench.hpp"
+#include "quesail/mq_workbench.hpp"
+#include "quesail/olap_ts_workbench.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/package_design.hpp"
 #include "trigger_design.hpp"
@@ -32,7 +35,7 @@
 #include "table_design.hpp"
 #include <QUuid>
 namespace quesail {
-enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, OpenScheduledJobs, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, ToggleFavoriteTable, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, BatchCompileInvalid, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, OpenSearchWorkbench, OpenMongoWorkbench, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
+enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, OpenScheduledJobs, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, ToggleFavoriteTable, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, BatchCompileInvalid, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, OpenSearchWorkbench, OpenMongoWorkbench, OpenMqWorkbench, OpenGraphWorkbench, OpenOlapTsWorkbench, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -164,6 +167,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(isSearchService(driver))a<<A::OpenSearchWorkbench;
         if(isMongoFamily(driver))a<<A::OpenMongoWorkbench;
+        if(supportsMqWorkbench(driver))a<<A::OpenMqWorkbench;
+        if(supportsGraphWorkbench(driver))a<<A::OpenGraphWorkbench;
+        if(supportsOlapTsWorkbench(driver))a<<A::OpenOlapTsWorkbench;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
@@ -551,9 +557,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "messageResource" || kind == "serviceBusSubscription") return {A::Preview,A::CopyName};
     }
     if (driver == DatabaseKind::Nats) {
-        if (kind=="natsStreams") return {A::Preview,A::Refresh,A::CopyName};
-        if (kind=="natsStream") return {A::Preview,A::NatsCommands,A::Refresh,A::CopyName};
-        if (kind=="natsConsumer" || kind=="natsInfo") return {A::Preview,A::CopyName};
+        if (kind=="natsStreams") return {A::OpenMqWorkbench,A::Preview,A::Refresh,A::CopyName};
+        if (kind=="natsStream") return {A::OpenMqWorkbench,A::Preview,A::NatsCommands,A::Refresh,A::CopyName};
+        if (kind=="natsConsumer" || kind=="natsInfo") return {A::OpenMqWorkbench,A::Preview,A::CopyName};
     }
     if (driver==DatabaseKind::DynamoDb) {
         if (kind=="dynamoTables") return {A::Preview,A::DynamoManageTable,A::Refresh};
@@ -638,17 +644,17 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isHttpMetadataService(driver))
         return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};
     if(driver==DatabaseKind::NebulaGraph) {
-        if(kind=="nebulaSpace") return {A::NewQuery,A::Definition,A::DesignGraphObject,A::Refresh,A::CopyName};
-        if(kind=="nebulaTag" || kind=="nebulaEdge") return {A::Preview,A::Definition,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
-        if(kind=="nebulaTags" || kind=="nebulaEdges") return {A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="nebulaSpace") return {A::OpenGraphWorkbench,A::NewQuery,A::Definition,A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="nebulaTag" || kind=="nebulaEdge") return {A::OpenGraphWorkbench,A::Preview,A::Definition,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="nebulaTags" || kind=="nebulaEdges") return {A::OpenGraphWorkbench,A::DesignGraphObject,A::Refresh,A::CopyName};
         return {A::CopyName};
     }
     if(driver==DatabaseKind::Neo4j) {
-        if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
+        if(kind=="database") return {A::OpenGraphWorkbench,opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
             A::NewQuery,A::DumpDatabaseSql,A::DropNamespace,A::DropCascade,A::Refresh,A::CopyName};
-        if(kind=="neoLabel" || kind=="neoType") return {A::Preview,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="neoLabel" || kind=="neoType") return {A::OpenGraphWorkbench,A::Preview,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
         if(kind=="neoLabels" || kind=="neoTypes" || kind=="neoIndexes" || kind=="neoConstraints")
-            return {A::DesignGraphObject,A::Refresh,A::CopyName};
+            return {A::OpenGraphWorkbench,A::DesignGraphObject,A::Refresh,A::CopyName};
         if(kind=="neoIndex" || kind=="neoConstraint") return {A::Definition,A::DesignGraphObject,A::Refresh,A::CopyName};
         return {A::CopyName};
     }
@@ -658,20 +664,20 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if (driver==DatabaseKind::RocketMq) {
-        if (kind=="rocketQueue") return {A::Preview,A::RocketMqCommands,A::CopyName};
-        if (kind=="rocketTopic") return {A::Preview,A::RocketMqCommands,A::Refresh,A::CopyName};
+        if (kind=="rocketQueue") return {A::OpenMqWorkbench,A::Preview,A::RocketMqCommands,A::CopyName};
+        if (kind=="rocketTopic") return {A::OpenMqWorkbench,A::Preview,A::RocketMqCommands,A::Refresh,A::CopyName};
         if (QStringList{"rocketTopics","rocketGroups","rocketOffsets"}.contains(kind))
-            return {A::Preview,A::Refresh,A::CopyName};
+            return {A::OpenMqWorkbench,A::Preview,A::Refresh,A::CopyName};
         if (QStringList{"rocketBrokers","rocketQueues","rocketGroup"}.contains(kind))
-            return {A::Preview,A::CopyName};
+            return {A::OpenMqWorkbench,A::Preview,A::CopyName};
         return {A::CopyName};
     }
     if (driver==DatabaseKind::Kafka) {
-        if (kind=="kafkaTopic") return {A::Preview,A::KafkaCommands,A::Refresh,A::CopyName};
-        if (kind=="kafkaPartition") return {A::Preview,A::KafkaCommands,A::CopyName};
-        if (kind=="kafkaTopics") return {A::Preview,A::KafkaCommands,A::Refresh,A::CopyName};
-        if (kind=="kafkaGroups") return {A::Preview,A::Refresh,A::CopyName};
-        if (kind=="kafkaBrokers" || kind=="kafkaGroup") return {A::Preview,A::CopyName};
+        if (kind=="kafkaTopic") return {A::OpenMqWorkbench,A::Preview,A::KafkaCommands,A::Refresh,A::CopyName};
+        if (kind=="kafkaPartition") return {A::OpenMqWorkbench,A::Preview,A::KafkaCommands,A::CopyName};
+        if (kind=="kafkaTopics") return {A::OpenMqWorkbench,A::Preview,A::KafkaCommands,A::Refresh,A::CopyName};
+        if (kind=="kafkaGroups") return {A::OpenMqWorkbench,A::Preview,A::Refresh,A::CopyName};
+        if (kind=="kafkaBrokers" || kind=="kafkaGroup") return {A::OpenMqWorkbench,A::Preview,A::CopyName};
         return {A::CopyName};
     }
     if(isEtcd(driver)) {
@@ -682,10 +688,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(driver==DatabaseKind::RabbitMq) {
         if(QStringList{"rabbitVhosts","rabbitVhost","rabbitQueues","rabbitExchanges"}.contains(kind))
-            return {A::Preview,A::Refresh,A::CopyName};
-        if(kind=="rabbitQueue" || kind=="rabbitExchange") return {A::Preview,A::RabbitMqCommands,A::CopyName};
+            return {A::OpenMqWorkbench,A::Preview,A::Refresh,A::CopyName};
+        if(kind=="rabbitQueue" || kind=="rabbitExchange") return {A::OpenMqWorkbench,A::Preview,A::RabbitMqCommands,A::CopyName};
         if(QStringList{"rabbitOverview","rabbitBindings","rabbitConsumers"}.contains(kind))
-            return {A::Preview,A::CopyName};
+            return {A::OpenMqWorkbench,A::Preview,A::CopyName};
         return {};
     }
     if(isRedisFamily(driver)) {
@@ -1467,6 +1473,10 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         (supportsCatalogDdl(driver,n,CatalogDdl::Create) || supportsCatalogDdl(driver,n,CatalogDdl::Drop))) {
         const auto refresh=actions.indexOf(A::Refresh);
         actions.insert(refresh<0 ? actions.size() : refresh,A::GenerateSql);
+    }
+    if (supportsOlapTsWorkbench(driver) && !actions.contains(A::OpenOlapTsWorkbench) &&
+        QStringList{"database","schema","tables","table","view","materializedView","tdStables","tdChildren","tdStreams","iotdbDevices","iotdbTableDevices","iotdbDevice","cnosStreams","cnosStream"}.contains(n.kind)) {
+        actions.prepend(A::OpenOlapTsWorkbench);
     }
     if (supportsObjectDependencies(driver,n.kind) && supportsObjectProperties(driver,n.kind)) {
         const auto at = actions.contains(A::ObjectProperties)

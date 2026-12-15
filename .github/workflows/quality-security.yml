@@ -172,7 +172,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 pkg-config ccache \
+            build-essential cmake ninja-build python3 pkg-config ccache lld \
             qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc-dev
@@ -184,8 +184,13 @@ jobs:
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=None \
             -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_SANITIZERS=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" \
+            -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -Wl,--gc-sections"
           cmake --build build-asan --parallel "$(nproc)" \
+            --target quesail_core quesail_desktop_ui quesail_desktop_editor quesail_desktop_infra quesail_desktop_transfer quesail_desktop_design quesail_desktop_core
+          cmake --build build-asan --parallel 1 \
             --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests
           ccache -s || true
       - name: Run sanitizer tests with JUnit XML
@@ -250,7 +255,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 pkg-config ccache \
+            build-essential cmake ninja-build python3 pkg-config ccache lld \
             qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
             libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
             libhiredis-dev libssh2-1-dev unixodbc unixodbc-dev odbc-postgresql

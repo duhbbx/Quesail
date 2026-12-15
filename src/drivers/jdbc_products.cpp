@@ -232,7 +232,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         if (!p.hivePrincipal.isEmpty()) {
             spec.url += ";principal=" + p.hivePrincipal;
             spec.javaExecutable = p.hiveJava;
-            spec.vmOptions = {"-Djavax.security.auth.useSubjectCredsOnly=false"};
+            spec.vmOptions = QStringList{QStringLiteral("-Djavax.security.auth.useSubjectCredsOnly=false")};
             if (!p.hiveKrb5Config.isEmpty())
                 spec.vmOptions << "-Djava.security.krb5.conf=" + QFileInfo(p.hiveKrb5Config).absoluteFilePath();
         }
