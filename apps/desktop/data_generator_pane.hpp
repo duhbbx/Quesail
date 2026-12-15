@@ -6,6 +6,8 @@
 #include "quesail/table_actions.hpp"
 #include "quesail/types.hpp"
 
+#include <QHash>
+#include <QJsonArray>
 #include <QVector>
 #include <functional>
 #include <optional>
@@ -81,6 +83,21 @@ private:
     void openGeneratedInWorkbench();
     void importGenerationConfig();
     void exportGenerationConfig();
+    void refreshPresetList(const QString &selectName = {});
+    QJsonObject buildPresetJson(const QString &name) const;
+    void applyPresetJson(const QJsonObject &preset);
+    void saveCurrentPreset();
+    void loadSelectedPreset();
+    void deleteSelectedPreset();
+    bool isMultiTableMode() const;
+    void updateRelationalModeUi();
+    qint64 defaultMultiTableRowCount() const;
+    void syncMultiTableListFromAvailable();
+    void applyDefaultRowCountToMultiTables(bool onlyNonCustom);
+    int checkedMultiTableCount() const;
+    void sortMultiTablesByForeignKeysAsync();
+    void applyMultiTableSortResult(const QVector<quesail::TableDefinition> &defs, const QString &error);
+    void startMultiTableGeneration(bool preview);
     std::optional<quesail::ConnectionProfile> resolveSelectedProfile(bool authenticateIfNeeded);
     quesail::DatabaseKind currentDriver() const;
     quesail::DataGenerationTargetKind currentTargetKind() const;
@@ -101,14 +118,26 @@ private:
     QLabel *objectLabel_ = nullptr;
     quesail::ui::Select *objectSelect_ = nullptr;
     quesail::ui::Button *loadSchemaBtn_ = nullptr;
+    quesail::ui::Select *presetSelect_ = nullptr;
+    quesail::ui::Button *savePresetBtn_ = nullptr;
+    quesail::ui::Button *loadPresetBtn_ = nullptr;
+    quesail::ui::Button *deletePresetBtn_ = nullptr;
 
     QStackedWidget *configStack_ = nullptr;
 
     // Relational config controls (stack page 0)
+    quesail::ui::Select *relGenMode_ = nullptr;
     quesail::ui::Select *relSizeMode_ = nullptr;
     quesail::ui::TextInput *relSizeInput_ = nullptr;
     quesail::ui::TextInput *relSeedInput_ = nullptr;
     quesail::ui::Select *relOutputMode_ = nullptr;
+    QWidget *relMultiTablePanel_ = nullptr;
+    quesail::ui::Button *multiSelectAllBtn_ = nullptr;
+    quesail::ui::Button *multiSelectNoneBtn_ = nullptr;
+    quesail::ui::Button *multiApplyRowsBtn_ = nullptr;
+    quesail::ui::Button *sortByFkBtn_ = nullptr;
+    QTableWidget *relMultiTableList_ = nullptr;
+    QLabel *relMultiOrderHint_ = nullptr;
 
     // Elasticsearch config controls (stack page 1)
     quesail::ui::TextInput *esCountInput_ = nullptr;
@@ -155,15 +184,20 @@ private:
     QFrame *previewCard_ = nullptr;
 
     bool loadingSchema_ = false;
+    bool sortingMultiTables_ = false;
     bool running_ = false;
     bool relTableLoaded_ = false;
     quesail::CatalogNode activeNode_;
     std::optional<quesail::TableDefinition> relTableDef_;
+    QVector<quesail::CatalogNode> relAvailableTables_;
+    QHash<QString, quesail::TableDefinition> relCachedTableDefs_;
     QString fullGeneratedScript_;
     QString pendingDesiredScope_;
     QString pendingDesiredObject_;
+    QJsonArray pendingMultiTablePreset_;
     quesail::Cancellation cancel_;
     QVector<QThread *> activeWorkers_;
     quint64 connectionRequestSeq_ = 0;
     quint64 objectRequestSeq_ = 0;
+    quint64 multiTableRequestSeq_ = 0;
 };

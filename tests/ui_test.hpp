@@ -499,4 +499,6 @@ private slots:
     void elasticsearchWorkbenchEndToEnd();
     void elasticsearchRestConsoleAndDslCompletion();
     void unifiedDataGeneratorAndSearchContextMenus();
+    void dataGeneratorMultiTableFkOrderingAndBatchGeneration();
+    void dataGeneratorPresetsRoundTripAndValidation();
 };

@@ -1,4 +1,5 @@
 #include "ui_test.hpp"
+#include "quesail/generation_configuration.hpp"
 
 void UiTest::checkDialogAfterMouseRelease(QWidget* target,const QPoint& point,const QString& identity) {
     int opened = 0;
@@ -6175,6 +6176,391 @@ void UiTest::scriptDdlDeclarationsParticipateInEditorChecks() {
   server = compilerServerVersions(DatabaseKind::Oracle, DatabaseVersion::Auto, DatabaseVersion::Oracle19, "19.28.0");
   checked = checkEditorSql(oracle, DatabaseKind::Oracle, {}, {}, token, {}, false, server);
   QVERIFY(checked.diagnostics.isEmpty());
+}
+
+void UiTest::dataGeneratorMultiTableFkOrderingAndBatchGeneration() {
+    using namespace quesail;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto dataDir = withSqliteFixture(directory.path());
+
+    ConnectionProfile sqlite;
+    sqlite.id = QStringLiteral("dg-multi-sqlite");
+    sqlite.name = QStringLiteral("Multi FK SQLite");
+    sqlite.driver = DatabaseKind::SQLite;
+    sqlite.database = directory.filePath(QStringLiteral("fk_batch.db"));
+    {
+        sqlite3 *handle = nullptr;
+        QCOMPARE(sqlite3_open(sqlite.database.toUtf8().constData(), &handle), SQLITE_OK);
+        sqlite3_close(handle);
+        auto db = connectDatabase(sqlite);
+        const QString ddl = QStringLiteral(
+            "PRAGMA foreign_keys = ON;"
+            "CREATE TABLE departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);"
+            "CREATE TABLE employees (id INTEGER PRIMARY KEY AUTOINCREMENT, dept_id INTEGER NOT NULL REFERENCES departments(id), full_name TEXT NOT NULL);"
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, emp_id INTEGER NOT NULL REFERENCES employees(id), title TEXT NOT NULL);");
+        for (const QString &stmt : ddl.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            const auto res = db->execute(stmt, {}, cancellation());
+            QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        }
+    }
+
+    QVector<ConnectionProfile> profiles{sqlite};
+    QueryService service;
+    int mutatedCount = 0;
+    DataGeneratorPane pane(
+        &profiles,
+        [&](const QString &id) -> std::optional<ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id) return p;
+            }
+            return std::nullopt;
+        },
+        service,
+        dataDir,
+        {},
+        {},
+        [&](const QString &id) {
+            if (id == sqlite.id) ++mutatedCount;
+        });
+    pane.resize(1100, 760);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    QString unexpectedModalText;
+    QTimer modalWatchdog;
+    connect(&modalWatchdog, &QTimer::timeout, &pane, [&] {
+        if (auto *dlg = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+            unexpectedModalText = dlg->windowTitle() + QStringLiteral(": ") + dlg->text();
+            qWarning().noquote() << "Unexpected MessageDialog:" << unexpectedModalText;
+            dlg->reject();
+        }
+    });
+    modalWatchdog.start(50);
+
+    auto *relGenMode = pane.findChild<QComboBox *>(QStringLiteral("dgRelGenMode"));
+    auto *multiTableList = pane.findChild<QTableWidget *>(QStringLiteral("dgRelMultiTableList"));
+    auto *sortBtn = pane.findChild<QToolButton *>(QStringLiteral("dgSortByFkBtn"));
+    auto *orderHint = pane.findChild<QLabel *>(QStringLiteral("dgRelMultiOrderHint"));
+    auto *previewBtn = pane.findChild<QToolButton *>(QStringLiteral("dgPreviewBtn"));
+    auto *runBtn = pane.findChild<QToolButton *>(QStringLiteral("dgRunBtn"));
+    auto *previewEditor = pane.findChild<SqlEditor *>(QStringLiteral("dgPreviewEditor"));
+    QVERIFY(relGenMode && multiTableList && sortBtn && orderHint && previewBtn && runBtn && previewEditor);
+
+    QTRY_VERIFY_WITH_TIMEOUT(multiTableList->rowCount() == 3, 5000);
+    relGenMode->setCurrentIndex(relGenMode->findData(QStringLiteral("multi")));
+    QVERIFY(multiTableList->isVisible());
+
+    // Configure per-table row counts: departments=3, employees=6, tasks=9
+    for (int r = 0; r < multiTableList->rowCount(); ++r) {
+        const QString tbl = multiTableList->item(r, 0)->text();
+        if (tbl == QLatin1String("departments"))
+            multiTableList->item(r, 1)->setText(QStringLiteral("3"));
+        else if (tbl == QLatin1String("employees"))
+            multiTableList->item(r, 1)->setText(QStringLiteral("6"));
+        else if (tbl == QLatin1String("tasks"))
+            multiTableList->item(r, 1)->setText(QStringLiteral("9"));
+    }
+
+    // Verify missing/unchecked parent warning when departments is unchecked
+    for (int r = 0; r < multiTableList->rowCount(); ++r) {
+        if (multiTableList->item(r, 0)->text() == QLatin1String("departments"))
+            multiTableList->item(r, 0)->setCheckState(Qt::Unchecked);
+    }
+    sortBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(orderHint->text().contains(QStringLiteral("departments")) &&
+                                 orderHint->text().contains(QStringLiteral("警告")),
+                             5000);
+
+    // Re-check departments and sort -> departments -> employees -> tasks
+    for (int r = 0; r < multiTableList->rowCount(); ++r) {
+        if (multiTableList->item(r, 0)->text() == QLatin1String("departments"))
+            multiTableList->item(r, 0)->setCheckState(Qt::Checked);
+    }
+    sortBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        orderHint->text().contains(QStringLiteral("departments -> employees -> tasks")) &&
+            !orderHint->text().contains(QStringLiteral("警告")),
+        5000);
+    QCOMPARE(multiTableList->item(0, 0)->text(), QStringLiteral("departments"));
+    QCOMPARE(multiTableList->item(1, 0)->text(), QStringLiteral("employees"));
+    QCOMPARE(multiTableList->item(2, 0)->text(), QStringLiteral("tasks"));
+    QCOMPARE(multiTableList->item(0, 2)->text(), QStringLiteral("1"));
+    QCOMPARE(multiTableList->item(1, 2)->text(), QStringLiteral("2"));
+    QCOMPARE(multiTableList->item(2, 2)->text(), QStringLiteral("3"));
+    QVERIFY(multiTableList->item(1, 3)->text().contains(QStringLiteral("departments")));
+    QVERIFY(multiTableList->item(2, 3)->text().contains(QStringLiteral("employees")));
+
+    // Preview does not mutate DB and orders SQL parent -> child
+    previewBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("INSERT INTO")), 5000);
+    const QString previewSql = previewEditor->toPlainText();
+    const int posDept = previewSql.indexOf(QStringLiteral("departments"));
+    const int posEmp = previewSql.indexOf(QStringLiteral("employees"));
+    const int posTask = previewSql.indexOf(QStringLiteral("tasks"));
+    QVERIFY(posDept >= 0 && posDept < posEmp && posEmp < posTask);
+    {
+        auto db = connectDatabase(sqlite);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM departments"), {}, cancellation()).rows[0][0].toInt(), 0);
+    }
+
+    // Execute batch generation in topological order and verify DB counts & FK integrity
+    runBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(mutatedCount == 1, 8000);
+    {
+        auto db = connectDatabase(sqlite);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM departments"), {}, cancellation()).rows[0][0].toInt(), 3);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM employees"), {}, cancellation()).rows[0][0].toInt(), 6);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM tasks"), {}, cancellation()).rows[0][0].toInt(), 9);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM employees e LEFT JOIN departments d ON d.id = e.dept_id WHERE d.id IS NULL"),
+                             {}, cancellation()).rows[0][0].toInt(), 0);
+        QCOMPARE(db->execute(QStringLiteral("SELECT count(*) FROM tasks t LEFT JOIN employees e ON e.id = t.emp_id WHERE e.id IS NULL"),
+                             {}, cancellation()).rows[0][0].toInt(), 0);
+    }
+
+    // Verify reverse-alphabetical FK reordering (z_parent before a_child) & cycle detection warning
+    ConnectionProfile cycleDb;
+    cycleDb.id = QStringLiteral("dg-multi-cycle");
+    cycleDb.name = QStringLiteral("Cycle FK SQLite");
+    cycleDb.driver = DatabaseKind::SQLite;
+    cycleDb.database = directory.filePath(QStringLiteral("fk_cycle.db"));
+    {
+        sqlite3 *handle = nullptr;
+        QCOMPARE(sqlite3_open(cycleDb.database.toUtf8().constData(), &handle), SQLITE_OK);
+        sqlite3_close(handle);
+        auto db = connectDatabase(cycleDb);
+        const QString ddl = QStringLiteral(
+            "CREATE TABLE z_parent (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);"
+            "CREATE TABLE a_child (id INTEGER PRIMARY KEY AUTOINCREMENT, p_id INTEGER REFERENCES z_parent(id));"
+            "CREATE TABLE cyc_a (id INTEGER PRIMARY KEY, b_id INTEGER REFERENCES cyc_b(id));"
+            "CREATE TABLE cyc_b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES cyc_a(id));");
+        for (const QString &stmt : ddl.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+            QVERIFY(db->execute(stmt, {}, cancellation()).error.isEmpty());
+    }
+    profiles.append(cycleDb);
+    pane.refreshConnections();
+    auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("dgConnectionSelect"));
+    QVERIFY(connSelect);
+    connSelect->setCurrentIndex(connSelect->findData(cycleDb.id));
+    QTRY_VERIFY_WITH_TIMEOUT(multiTableList->rowCount() == 4, 5000);
+    sortBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(orderHint->text().contains(QStringLiteral("警告")) &&
+                                 orderHint->text().contains(QStringLiteral("cyc_")),
+                             5000);
+    int zParentRow = -1;
+    int aChildRow = -1;
+    for (int r = 0; r < multiTableList->rowCount(); ++r) {
+        const QString tbl = multiTableList->item(r, 0)->text();
+        if (tbl == QLatin1String("z_parent")) zParentRow = r;
+        if (tbl == QLatin1String("a_child")) aChildRow = r;
+    }
+    QVERIFY(zParentRow >= 0 && aChildRow >= 0 && zParentRow < aChildRow);
+}
+
+void UiTest::dataGeneratorPresetsRoundTripAndValidation() {
+    using namespace quesail;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto dataDir = withSqliteFixture(directory.path());
+
+    // 1. Core LocalStore preset API validation & password sanitization
+    {
+        LocalStore store(localStorePath(dataDir));
+        const QJsonObject validPreset{
+            {QStringLiteral("format"), QStringLiteral("quesail-data-generator-preset")},
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("targetKind"), QStringLiteral("elasticsearch")},
+            {QStringLiteral("driver"), QStringLiteral("elasticsearch")},
+            {QStringLiteral("scope"), QStringLiteral("")},
+            {QStringLiteral("object"), QStringLiteral("orders")},
+            {QStringLiteral("password"), QStringLiteral("MUST_NEVER_BE_STORED")},
+            {QStringLiteral("config"), QJsonObject{
+                {QStringLiteral("count"), 50},
+                {QStringLiteral("sshPassword"), QStringLiteral("ALSO_NEVER_STORED")}
+            }},
+            {QStringLiteral("fields"), QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("title")},
+                            {QStringLiteral("fieldType"), QStringLiteral("text")},
+                            {QStringLiteral("ruleKind"), QStringLiteral("series")},
+                            {QStringLiteral("ruleParam"), QStringLiteral("ord_")},
+                            {QStringLiteral("nullPercent"), 0}}
+            }}
+        };
+        QVERIFY(saveDataGeneratorPreset(store, QStringLiteral("es-core"), validPreset, false));
+        QVERIFY(!saveDataGeneratorPreset(store, QStringLiteral("es-core"), validPreset, false));
+        QVERIFY(saveDataGeneratorPreset(store, QStringLiteral("es-core"), validPreset, true));
+
+        const auto storedBytes = store.document(QStringLiteral("data-generator-presets"));
+        QVERIFY(storedBytes.has_value());
+        QVERIFY(!storedBytes->contains("MUST_NEVER_BE_STORED"));
+        QVERIFY(!storedBytes->contains("ALSO_NEVER_BE_STORED"));
+        QVERIFY(!storedBytes->contains("\"password\""));
+
+        // Invalid name / format / version / targetKind / > 1 MiB rejection
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 saveDataGeneratorPreset(store, QStringLiteral("   "), validPreset, true));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 saveDataGeneratorPreset(store, QString(121, QLatin1Char('a')), validPreset, true));
+        QJsonObject badFormat = validPreset;
+        badFormat.insert(QStringLiteral("format"), QStringLiteral("unknown-format"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 saveDataGeneratorPreset(store, QStringLiteral("bad-fmt"), badFormat, true));
+        QJsonObject badKind = validPreset;
+        badKind.insert(QStringLiteral("targetKind"), QStringLiteral("redis"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 saveDataGeneratorPreset(store, QStringLiteral("bad-kind"), badKind, true));
+        QJsonObject huge = validPreset;
+        huge.insert(QStringLiteral("config"), QJsonObject{{QStringLiteral("blob"), QString(1100 * 1024, QLatin1Char('x'))}});
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 saveDataGeneratorPreset(store, QStringLiteral("huge"), huge, true));
+
+        QVERIFY(deleteDataGeneratorPreset(store, QStringLiteral("es-core")));
+        QVERIFY(!deleteDataGeneratorPreset(store, QStringLiteral("es-core")));
+        QVERIFY(dataGeneratorPresets(store).isEmpty());
+
+        // Legacy v1 GenerationConfiguration delete helper
+        GenerationConfiguration legacyCfg{{GenerationSizeMode::Rows, QStringLiteral("10"), 42, false}, {}};
+        QVERIFY(saveGenerationConfiguration(store, QStringLiteral("legacy-1"), legacyCfg, false));
+        QVERIFY(generationConfigurations(store).contains(QStringLiteral("legacy-1")));
+        QVERIFY(deleteGenerationConfiguration(store, QStringLiteral("legacy-1")));
+        QVERIFY(!generationConfigurations(store).contains(QStringLiteral("legacy-1")));
+    }
+
+    // 2. Multi-engine DataGeneratorPane preset UI Save / Load / Delete across Relational, ES, MongoDB
+    ConnectionProfile relProfile;
+    relProfile.id = QStringLiteral("preset-sqlite");
+    relProfile.name = QStringLiteral("Preset SQLite");
+    relProfile.driver = DatabaseKind::SQLite;
+    relProfile.database = directory.filePath(QStringLiteral("preset.db"));
+
+    ConnectionProfile esProfile;
+    esProfile.id = QStringLiteral("preset-es");
+    esProfile.name = QStringLiteral("Preset ES");
+    esProfile.driver = DatabaseKind::Elasticsearch;
+    esProfile.host = QStringLiteral("127.0.0.1");
+    esProfile.port = 9200;
+    esProfile.credentialSource = CredentialSource::Passwordless;
+
+    ConnectionProfile mongoProfile;
+    mongoProfile.id = QStringLiteral("preset-mongo");
+    mongoProfile.name = QStringLiteral("Preset Mongo");
+    mongoProfile.driver = DatabaseKind::MongoDb;
+    mongoProfile.host = QStringLiteral("127.0.0.1");
+    mongoProfile.port = 27017;
+    mongoProfile.database = QStringLiteral("app");
+    mongoProfile.credentialSource = CredentialSource::Passwordless;
+
+    QVector<ConnectionProfile> profiles{relProfile, esProfile, mongoProfile};
+    QueryService service;
+    DataGeneratorPane pane(&profiles, {}, service, dataDir, {}, {}, {});
+    pane.resize(1100, 760);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    QString unexpectedModalText;
+    QTimer modalWatchdog;
+    connect(&modalWatchdog, &QTimer::timeout, &pane, [&] {
+        if (auto *dlg = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+            unexpectedModalText = dlg->windowTitle() + QStringLiteral(": ") + dlg->text();
+            qWarning().noquote() << "Unexpected MessageDialog:" << unexpectedModalText;
+            dlg->reject();
+        }
+    });
+    modalWatchdog.start(50);
+
+    auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("dgConnectionSelect"));
+    auto *configStack = pane.findChild<QStackedWidget *>(QStringLiteral("dgConfigStack"));
+    auto *objectSelect = pane.findChild<QComboBox *>(QStringLiteral("dgObjectSelect"));
+    auto *presetSelect = pane.findChild<QComboBox *>(QStringLiteral("dgPresetSelect"));
+    auto *savePresetBtn = pane.findChild<QToolButton *>(QStringLiteral("dgSavePresetBtn"));
+    auto *loadPresetBtn = pane.findChild<QToolButton *>(QStringLiteral("dgLoadPresetBtn"));
+    auto *deletePresetBtn = pane.findChild<QToolButton *>(QStringLiteral("dgDeletePresetBtn"));
+    QVERIFY(connSelect && configStack && objectSelect && presetSelect && savePresetBtn && loadPresetBtn && deletePresetBtn);
+
+    auto saveWithName = [&](const QString &name) {
+        bool accepted = false;
+        QTimer::singleShot(20, &pane, [&] {
+            if (auto *dlg = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                dlg->setTextValue(name);
+                dlg->accept();
+                accepted = true;
+            }
+        });
+        savePresetBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(accepted, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(presetSelect->findData(name) >= 0, 3000);
+    };
+
+    // Save Relational preset
+    connSelect->setCurrentIndex(connSelect->findData(relProfile.id));
+    QCOMPARE(configStack->currentIndex(), 0);
+    objectSelect->setEditText(QStringLiteral("employees"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->setText(QStringLiteral("25"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgRelSeedInput"))->setText(QStringLiteral("77"));
+    saveWithName(QStringLiteral("rel-preset"));
+
+    // Save Elasticsearch preset
+    connSelect->setCurrentIndex(connSelect->findData(esProfile.id));
+    QCOMPARE(configStack->currentIndex(), 1);
+    objectSelect->setEditText(QStringLiteral("logs-2026"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("42"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgEsIdPrefix"))->setText(QStringLiteral("es_"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgEsRouting"))->setText(QStringLiteral("tenant"));
+    saveWithName(QStringLiteral("es-preset"));
+
+    // Save MongoDB preset
+    connSelect->setCurrentIndex(connSelect->findData(mongoProfile.id));
+    QCOMPARE(configStack->currentIndex(), 2);
+    objectSelect->setEditText(QStringLiteral("events"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgMongoCount"))->setText(QStringLiteral("88"));
+    pane.findChild<QLineEdit *>(QStringLiteral("dgMongoIdPrefix"))->setText(QStringLiteral("mg_"));
+    pane.findChild<QCheckBox *>(QStringLiteral("dgMongoOrdered"))->setChecked(false);
+    saveWithName(QStringLiteral("mongo-preset"));
+
+    // Load Relational preset while currently on MongoDB -> switches engine & restores fields
+    presetSelect->setCurrentIndex(presetSelect->findData(QStringLiteral("rel-preset")));
+    loadPresetBtn->click();
+    QCOMPARE(configStack->currentIndex(), 0);
+    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("employees"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->text(), QStringLiteral("25"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgRelSeedInput"))->text(), QStringLiteral("77"));
+
+    // Load ES preset
+    presetSelect->setCurrentIndex(presetSelect->findData(QStringLiteral("es-preset")));
+    loadPresetBtn->click();
+    QCOMPARE(configStack->currentIndex(), 1);
+    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("logs-2026"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->text(), QStringLiteral("42"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgEsIdPrefix"))->text(), QStringLiteral("es_"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgEsRouting"))->text(), QStringLiteral("tenant"));
+
+    // Load MongoDB preset
+    presetSelect->setCurrentIndex(presetSelect->findData(QStringLiteral("mongo-preset")));
+    loadPresetBtn->click();
+    QCOMPARE(configStack->currentIndex(), 2);
+    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("events"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgMongoCount"))->text(), QStringLiteral("88"));
+    QCOMPARE(pane.findChild<QLineEdit *>(QStringLiteral("dgMongoIdPrefix"))->text(), QStringLiteral("mg_"));
+    QVERIFY(!pane.findChild<QCheckBox *>(QStringLiteral("dgMongoOrdered"))->isChecked());
+
+    // Verify sessionState / restoreView
+    const QJsonObject savedSession = pane.sessionState();
+    DataGeneratorPane restoredPane(&profiles, {}, service, dataDir, {}, {}, {});
+    restoredPane.restoreView(savedSession);
+    QCOMPARE(restoredPane.findChild<QStackedWidget *>(QStringLiteral("dgConfigStack"))->currentIndex(), 2);
+    QCOMPARE(restoredPane.findChild<QLineEdit *>(QStringLiteral("dgMongoCount"))->text(), QStringLiteral("88"));
+
+    // Delete ES preset and verify removal in UI and LocalStore
+    presetSelect->setCurrentIndex(presetSelect->findData(QStringLiteral("es-preset")));
+    deletePresetBtn->click();
+    QCOMPARE(presetSelect->findData(QStringLiteral("es-preset")), -1);
+    {
+        const LocalStore store(localStorePath(dataDir));
+        const QJsonObject presets = dataGeneratorPresets(store);
+        QVERIFY(!presets.contains(QStringLiteral("es-preset")));
+        QVERIFY(presets.contains(QStringLiteral("rel-preset")));
+        QVERIFY(presets.contains(QStringLiteral("mongo-preset")));
+    }
 }
 
 QTEST_MAIN(UiTest)
