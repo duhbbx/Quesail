@@ -1166,4 +1166,492 @@ MongoVersionCompatProfile mongoCompatibilityProfileForVersion(int majorVersion, 
     }
     return profile;
 }
+
+namespace {
+bool validateMongoCommandCollection(const QString& collection, QString* error) {
+    const QString coll = collection.trimmed();
+    if (coll.isEmpty() || coll.contains(QChar::Null)) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("集合名称不能为空且不能包含空字符"));
+        return false;
+    }
+    if (coll.toUtf8().size() > 255) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("集合名称长度不能超过 255 字节"));
+        return false;
+    }
+    return true;
+}
+
+bool parseMongoJsonObjectParam(const QString& rawJson,
+                               const QString& fieldLabel,
+                               bool allowEmpty,
+                               QJsonObject& outObj,
+                               QString* error) {
+    const QString trimmed = rawJson.trimmed();
+    if (trimmed.isEmpty()) {
+        if (allowEmpty) {
+            outObj = QJsonObject{};
+            return true;
+        }
+        if (error)
+            *error = quesail::trText(QStringLiteral("%1 不能为空")).arg(fieldLabel);
+        return false;
+    }
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error) {
+            const QString reason = err.error != QJsonParseError::NoError
+                ? err.errorString()
+                : quesail::trText(QStringLiteral("需要 JSON 对象"));
+            *error = quesail::trText(QStringLiteral("%1 JSON 格式无效：%2")).arg(fieldLabel, reason);
+        }
+        return false;
+    }
+    outObj = doc.object();
+    if (!validateMongoExtendedJsonTree(outObj, error))
+        return false;
+    return true;
+}
+
+QString autoMongoIndexName(const QJsonObject& keys) {
+    QStringList parts;
+    for (auto it = keys.constBegin(); it != keys.constEnd(); ++it) {
+        QString valStr;
+        if (it.value().isString())
+            valStr = it.value().toString();
+        else if (it.value().isDouble())
+            valStr = QString::number(static_cast<qint64>(it.value().toDouble()));
+        else
+            valStr = QStringLiteral("1");
+        parts << (it.key() + QLatin1Char('_') + valStr);
+    }
+    return parts.join(QLatin1Char('_'));
+}
+
+qint64 extractMongoExplainInt64(const QJsonValue& val) {
+    if (val.isDouble())
+        return static_cast<qint64>(val.toDouble());
+    if (val.isString()) {
+        bool ok = false;
+        const qint64 n = val.toString().toLongLong(&ok);
+        return ok ? n : -1;
+    }
+    if (val.isObject()) {
+        const QJsonObject obj = val.toObject();
+        if (obj.contains(QStringLiteral("$numberLong"))) {
+            bool ok = false;
+            const qint64 n = obj.value(QStringLiteral("$numberLong")).toString().toLongLong(&ok);
+            return ok ? n : -1;
+        }
+        if (obj.contains(QStringLiteral("$numberInt"))) {
+            bool ok = false;
+            const qint64 n = obj.value(QStringLiteral("$numberInt")).toString().toLongLong(&ok);
+            return ok ? n : -1;
+        }
+    }
+    return -1;
+}
+
+void collectMongoExplainPlanStages(const QJsonObject& node,
+                                   int depth,
+                                   MongoExplainSummary& out) {
+    if (depth > 64 || node.isEmpty())
+        return;
+    const QJsonObject queryPlan = node.value(QStringLiteral("queryPlan")).toObject();
+    if (!queryPlan.isEmpty()) {
+        collectMongoExplainPlanStages(queryPlan, depth + 1, out);
+        return;
+    }
+    const QString stage = node.value(QStringLiteral("stage")).toString().trimmed();
+    if (!stage.isEmpty()) {
+        if (out.winningStage.isEmpty())
+            out.winningStage = stage;
+        if (!out.stages.contains(stage))
+            out.stages.append(stage);
+        if (stage == QLatin1String("COLLSCAN"))
+            out.isCollectionScan = true;
+    }
+    const QString idxName = node.value(QStringLiteral("indexName")).toString().trimmed();
+    if (!idxName.isEmpty() && out.indexName.isEmpty())
+        out.indexName = idxName;
+
+    static const QStringList childKeys{
+        QStringLiteral("inputStage"), QStringLiteral("inputStages"),
+        QStringLiteral("outerStage"), QStringLiteral("innerStage"),
+        QStringLiteral("thenStage"), QStringLiteral("elseStage"),
+        QStringLiteral("child"), QStringLiteral("children"),
+        QStringLiteral("shards")
+    };
+    for (const QString& key : childKeys) {
+        const QJsonValue child = node.value(key);
+        if (child.isObject()) {
+            collectMongoExplainPlanStages(child.toObject(), depth + 1, out);
+        } else if (child.isArray()) {
+            const QJsonArray arr = child.toArray();
+            for (const QJsonValue& item : arr) {
+                const QJsonObject obj = item.toObject();
+                const QJsonValue wp = obj.value(QStringLiteral("winningPlan"));
+                collectMongoExplainPlanStages(wp.isObject() ? wp.toObject() : obj, depth + 1, out);
+            }
+        }
+    }
+}
+
+void extractMongoExplainStatsBlock(const QJsonObject& stats, MongoExplainSummary& out) {
+    if (stats.isEmpty())
+        return;
+    if (out.nReturned < 0)
+        out.nReturned = extractMongoExplainInt64(stats.value(QStringLiteral("nReturned")));
+    if (out.docsExamined < 0)
+        out.docsExamined = extractMongoExplainInt64(stats.value(QStringLiteral("totalDocsExamined")));
+    if (out.keysExamined < 0)
+        out.keysExamined = extractMongoExplainInt64(stats.value(QStringLiteral("totalKeysExamined")));
+    if (out.executionTimeMillis < 0) {
+        out.executionTimeMillis = extractMongoExplainInt64(stats.value(QStringLiteral("executionTimeMillis")));
+        if (out.executionTimeMillis < 0)
+            out.executionTimeMillis = extractMongoExplainInt64(stats.value(QStringLiteral("executionTimeMillisEstimate")));
+    }
+}
+} // namespace
+
+QJsonObject mongoFindCommand(const QString& collection,
+                             const QString& filterJson,
+                             const QString& projectionJson,
+                             const QString& sortJson,
+                             int limit,
+                             int skip,
+                             QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    QJsonObject filterObj;
+    if (!parseMongoJsonObjectParam(filterJson, quesail::trText(QStringLiteral("筛选条件 Filter")), true, filterObj, error))
+        return {};
+    QJsonObject projectionObj;
+    if (!parseMongoJsonObjectParam(projectionJson, quesail::trText(QStringLiteral("投影 Projection")), true, projectionObj, error))
+        return {};
+    QJsonObject sortObj;
+    if (!parseMongoJsonObjectParam(sortJson, quesail::trText(QStringLiteral("排序 Sort")), true, sortObj, error))
+        return {};
+
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("find"), collection.trimmed());
+    cmd.insert(QStringLiteral("filter"), filterObj);
+    if (!projectionObj.isEmpty())
+        cmd.insert(QStringLiteral("projection"), projectionObj);
+    if (!sortObj.isEmpty())
+        cmd.insert(QStringLiteral("sort"), sortObj);
+    cmd.insert(QStringLiteral("limit"), qBound(1, limit, 1000));
+    cmd.insert(QStringLiteral("skip"), qMax(0, skip));
+    return cmd;
+}
+
+QJsonObject mongoAggregateCommand(const QString& collection,
+                                  const QJsonArray& stagesArray,
+                                  bool explain,
+                                  int maxDocs,
+                                  QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    if (stagesArray.size() > 100) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("聚合管道阶段数量不能超过 100"));
+        return {};
+    }
+    for (int i = 0; i < stagesArray.size(); ++i) {
+        const QJsonValue& stageVal = stagesArray.at(i);
+        if (!stageVal.isObject() || stageVal.toObject().isEmpty()) {
+            if (error)
+                *error = quesail::trText(QStringLiteral("第 %1 个聚合阶段必须是非空 JSON 对象")).arg(i + 1);
+            return {};
+        }
+        const QJsonObject stageObj = stageVal.toObject();
+        bool hasOperator = false;
+        for (auto it = stageObj.constBegin(); it != stageObj.constEnd(); ++it) {
+            if (it.key().startsWith(QLatin1Char('$'))) {
+                hasOperator = true;
+                break;
+            }
+        }
+        if (!hasOperator) {
+            if (error)
+                *error = quesail::trText(QStringLiteral("第 %1 个聚合阶段缺少以 $ 开头的管道操作符")).arg(i + 1);
+            return {};
+        }
+        if (!validateMongoExtendedJsonTree(stageObj, error))
+            return {};
+    }
+
+    QJsonObject aggCmd;
+    aggCmd.insert(QStringLiteral("aggregate"), collection.trimmed());
+    aggCmd.insert(QStringLiteral("pipeline"), stagesArray);
+    if (explain) {
+        aggCmd.insert(QStringLiteral("cursor"), QJsonObject{});
+        QJsonObject explainCmd;
+        explainCmd.insert(QStringLiteral("explain"), aggCmd);
+        explainCmd.insert(QStringLiteral("verbosity"), QStringLiteral("executionStats"));
+        return explainCmd;
+    }
+    const int boundedBatch = qBound(1, maxDocs, 5000);
+    aggCmd.insert(QStringLiteral("cursor"), QJsonObject{{QStringLiteral("batchSize"), qMin(boundedBatch, 500)}});
+    return aggCmd;
+}
+
+QJsonObject mongoCreateIndexCommand(const QString& collection,
+                                    const QString& keysJson,
+                                    const QString& name,
+                                    bool unique,
+                                    bool sparse,
+                                    int ttlSeconds,
+                                    const QString& partialFilterJson,
+                                    QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    QJsonObject keysObj;
+    if (!parseMongoJsonObjectParam(keysJson, quesail::trText(QStringLiteral("索引键")), false, keysObj, error))
+        return {};
+    if (keysObj.isEmpty()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("索引键定义不能为空对象"));
+        return {};
+    }
+    QJsonObject partialObj;
+    if (!parseMongoJsonObjectParam(partialFilterJson, quesail::trText(QStringLiteral("部分过滤条件")), true, partialObj, error))
+        return {};
+
+    const QString resolvedName = name.trimmed().isEmpty() ? autoMongoIndexName(keysObj) : name.trimmed();
+    if (resolvedName.contains(QChar::Null)) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("索引名称不能包含空字符"));
+        return {};
+    }
+
+    QJsonObject spec;
+    spec.insert(QStringLiteral("key"), keysObj);
+    spec.insert(QStringLiteral("name"), resolvedName);
+    if (unique)
+        spec.insert(QStringLiteral("unique"), true);
+    if (sparse)
+        spec.insert(QStringLiteral("sparse"), true);
+    if (ttlSeconds >= 0)
+        spec.insert(QStringLiteral("expireAfterSeconds"), ttlSeconds);
+    if (!partialObj.isEmpty())
+        spec.insert(QStringLiteral("partialFilterExpression"), partialObj);
+
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("createIndexes"), collection.trimmed());
+    cmd.insert(QStringLiteral("indexes"), QJsonArray{spec});
+    return cmd;
+}
+
+QJsonObject mongoDropIndexCommand(const QString& collection,
+                                  const QString& indexName,
+                                  QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    const QString idx = indexName.trimmed();
+    if (idx.isEmpty() || idx.contains(QChar::Null)) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("索引名称不能为空"));
+        return {};
+    }
+    if (idx == QLatin1String("_id_")) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("不能删除主键索引 _id_"));
+        return {};
+    }
+    if (idx == QLatin1String("*")) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("不支持通配符删除全部索引"));
+        return {};
+    }
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("dropIndexes"), collection.trimmed());
+    cmd.insert(QStringLiteral("index"), idx);
+    return cmd;
+}
+
+QJsonObject mongoInsertDocumentCommand(const QString& collection,
+                                       const QString& docJson,
+                                       QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    QJsonObject docObj;
+    if (!parseMongoJsonObjectParam(docJson, quesail::trText(QStringLiteral("文档内容")), false, docObj, error))
+        return {};
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("insert"), collection.trimmed());
+    cmd.insert(QStringLiteral("documents"), QJsonArray{docObj});
+    cmd.insert(QStringLiteral("ordered"), true);
+    return cmd;
+}
+
+QJsonObject mongoReplaceDocumentCommand(const QString& collection,
+                                        const QJsonValue& idValue,
+                                        const QString& docJson,
+                                        QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    if (idValue.isUndefined() || idValue.isNull()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("缺少有效的 _id，无法替换文档"));
+        return {};
+    }
+    QJsonObject docObj;
+    if (!parseMongoJsonObjectParam(docJson, quesail::trText(QStringLiteral("文档内容")), false, docObj, error))
+        return {};
+    for (auto it = docObj.constBegin(); it != docObj.constEnd(); ++it) {
+        if (it.key().startsWith(QLatin1Char('$'))) {
+            if (error)
+                *error = quesail::trText(QStringLiteral("替换文档的顶层字段不能以 $ 开头"));
+            return {};
+        }
+    }
+    if (docObj.contains(QStringLiteral("_id")) && docObj.value(QStringLiteral("_id")) != idValue) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("替换文档不能修改主键值 _id"));
+        return {};
+    }
+    docObj.insert(QStringLiteral("_id"), idValue);
+
+    QJsonObject updateEntry;
+    updateEntry.insert(QStringLiteral("q"), QJsonObject{{QStringLiteral("_id"), idValue}});
+    updateEntry.insert(QStringLiteral("u"), docObj);
+    updateEntry.insert(QStringLiteral("multi"), false);
+    updateEntry.insert(QStringLiteral("upsert"), false);
+
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("update"), collection.trimmed());
+    cmd.insert(QStringLiteral("updates"), QJsonArray{updateEntry});
+    cmd.insert(QStringLiteral("ordered"), true);
+    return cmd;
+}
+
+QJsonObject mongoDeleteDocumentCommand(const QString& collection,
+                                       const QJsonValue& idValue,
+                                       QString* error) {
+    if (error) error->clear();
+    if (!validateMongoCommandCollection(collection, error))
+        return {};
+    if (idValue.isUndefined() || idValue.isNull()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("缺少有效的 _id，无法删除文档"));
+        return {};
+    }
+    QJsonObject delEntry;
+    delEntry.insert(QStringLiteral("q"), QJsonObject{{QStringLiteral("_id"), idValue}});
+    delEntry.insert(QStringLiteral("limit"), 1);
+
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("delete"), collection.trimmed());
+    cmd.insert(QStringLiteral("deletes"), QJsonArray{delEntry});
+    cmd.insert(QStringLiteral("ordered"), true);
+    return cmd;
+}
+
+QJsonObject mongoExplainCommand(const QString& innerCommandJson,
+                                const QString& verbosity,
+                                QString* error) {
+    if (error) error->clear();
+    QJsonObject innerObj;
+    if (!parseMongoJsonObjectParam(innerCommandJson, quesail::trText(QStringLiteral("待解释命令")), false, innerObj, error))
+        return {};
+    if (innerObj.isEmpty()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("待解释的 MongoDB 命令不能为空"));
+        return {};
+    }
+    if (innerObj.contains(QStringLiteral("$db")) || innerObj.contains(QStringLiteral("lsid"))) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("待解释命令不能包含 $db 或 lsid 字段"));
+        return {};
+    }
+    QString verb = verbosity.trimmed();
+    if (verb.isEmpty())
+        verb = QStringLiteral("executionStats");
+    if (verb != QLatin1String("queryPlanner") &&
+        verb != QLatin1String("executionStats") &&
+        verb != QLatin1String("allPlansExecution")) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("不支持的 explain 详细级别：%1")).arg(verb);
+        return {};
+    }
+    QJsonObject cmd;
+    cmd.insert(QStringLiteral("explain"), innerObj);
+    cmd.insert(QStringLiteral("verbosity"), verb);
+    return cmd;
+}
+
+MongoExplainSummary summarizeMongoExplainReply(const QString& replyJson) {
+    MongoExplainSummary summary;
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(replyJson.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        summary.error = quesail::trText(QStringLiteral("执行计划 JSON 格式无效"));
+        return summary;
+    }
+    const QJsonObject root = doc.object();
+    bool foundPlanOrStats = false;
+
+    const QJsonObject queryPlanner = root.value(QStringLiteral("queryPlanner")).toObject();
+    if (!queryPlanner.isEmpty()) {
+        foundPlanOrStats = true;
+        collectMongoExplainPlanStages(queryPlanner.value(QStringLiteral("winningPlan")).toObject(), 0, summary);
+    }
+    const QJsonObject execStats = root.value(QStringLiteral("executionStats")).toObject();
+    if (!execStats.isEmpty()) {
+        foundPlanOrStats = true;
+        extractMongoExplainStatsBlock(execStats, summary);
+    }
+
+    const QJsonArray stages = root.value(QStringLiteral("stages")).toArray();
+    for (const QJsonValue& stageVal : stages) {
+        const QJsonObject stageObj = stageVal.toObject();
+        if (stageObj.isEmpty())
+            continue;
+        foundPlanOrStats = true;
+        const QJsonObject cursorStage = stageObj.value(QStringLiteral("$cursor")).toObject();
+        if (!cursorStage.isEmpty()) {
+            const QJsonObject cp = cursorStage.value(QStringLiteral("queryPlanner")).toObject();
+            if (!cp.isEmpty())
+                collectMongoExplainPlanStages(cp.value(QStringLiteral("winningPlan")).toObject(), 0, summary);
+            extractMongoExplainStatsBlock(cursorStage.value(QStringLiteral("executionStats")).toObject(), summary);
+        }
+        for (auto it = stageObj.constBegin(); it != stageObj.constEnd(); ++it) {
+            if (it.key().startsWith(QLatin1Char('$')) && it.key() != QLatin1String("$cursor")) {
+                if (!summary.stages.contains(it.key()))
+                    summary.stages.append(it.key());
+                if (summary.winningStage.isEmpty())
+                    summary.winningStage = it.key();
+            }
+        }
+    }
+
+    const QJsonObject shards = root.value(QStringLiteral("shards")).toObject();
+    if (!shards.isEmpty()) {
+        foundPlanOrStats = true;
+        for (auto it = shards.constBegin(); it != shards.constEnd(); ++it) {
+            const QJsonObject shardObj = it.value().toObject();
+            const QJsonObject sp = shardObj.value(QStringLiteral("queryPlanner")).toObject();
+            if (!sp.isEmpty())
+                collectMongoExplainPlanStages(sp.value(QStringLiteral("winningPlan")).toObject(), 0, summary);
+            extractMongoExplainStatsBlock(shardObj.value(QStringLiteral("executionStats")).toObject(), summary);
+        }
+    }
+
+    if (!foundPlanOrStats) {
+        summary.error = quesail::trText(QStringLiteral("响应中未包含 queryPlanner、executionStats 或 stages 信息"));
+        return summary;
+    }
+
+    summary.valid = true;
+    return summary;
+}
 }

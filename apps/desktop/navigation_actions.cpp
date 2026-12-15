@@ -198,7 +198,8 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
   case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
-  case A::OpenSearchWorkbench: return Icon::Bi;
+  case A::OpenSearchWorkbench:
+  case A::OpenMongoWorkbench: return Icon::Bi;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
@@ -1169,6 +1170,22 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction("打开搜索工作台", this, [this, id, section, indexName] {
         openSearchWorkbench(id, section, indexName);
       });
+      break;
+    }
+    case A::OpenMongoWorkbench: {
+      QString section = QStringLiteral("collections");
+      QString collectionName;
+      if (kind == "mongoCollection") {
+        section = QStringLiteral("documents");
+        collectionName = node.object;
+      } else if (kind == "index") {
+        section = QStringLiteral("indexes");
+        collectionName = node.object;
+      }
+      added = menu.addAction("打开 MongoDB 工作台", this, [this, id, section, db = node.database, collectionName] {
+        openMongoWorkbench(id, section, db, collectionName);
+      });
+      added->setObjectName(QStringLiteral("contextOpenMongoWorkbench"));
       break;
     }
     case A::OpenDatabase:
