@@ -6,7 +6,7 @@ if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     message(FATAL_ERROR
         "Quesail patch versions use 0–99. Set VERSION to ${PROJECT_VERSION_MAJOR}.${quesail_next_minor}.${quesail_next_patch}.")
 endif()
-set(QUESAIL_VERSION_SUFFIX "beta.1" CACHE STRING "Optional SemVer pre-release suffix (empty for stable releases, e.g. dev or beta.1)")
+set(QUESAIL_VERSION_SUFFIX "beta.2" CACHE STRING "Optional SemVer pre-release suffix (empty for stable releases, e.g. dev or beta.1)")
 if(QUESAIL_VERSION_SUFFIX)
     set(QUESAIL_FULL_VERSION "${PROJECT_VERSION}-${QUESAIL_VERSION_SUFFIX}")
 else()
