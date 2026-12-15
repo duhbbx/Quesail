@@ -578,8 +578,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (supportsSearchIndexManagement(driver)) {
         const bool workbench = isSearchService(driver);
         if (kind == "searchIndex") {
-            if (workbench) return {A::OpenSearchWorkbench,A::Preview,A::Definition,A::ManageSearchIndex,A::Refresh,A::CopyName};
-            return {A::Preview,A::Definition,A::ManageSearchIndex,A::Refresh,A::CopyName};
+            if (workbench) return {A::OpenSearchWorkbench,A::Preview,A::Definition,A::GenerateTableData,A::ManageSearchIndex,A::Refresh,A::CopyName};
+            return {A::Preview,A::Definition,A::GenerateTableData,A::ManageSearchIndex,A::Refresh,A::CopyName};
         }
         if (kind == "searchAlias") {
             if (workbench) return {A::OpenSearchWorkbench,A::Preview,A::Definition,A::CopyName};
@@ -700,7 +700,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                                     A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
                                     A::SearchDatabase,A::DumpDatabaseSql,A::Separator,A::Refresh,A::CopyName};
         if(kind=="mongoCollection") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Separator,
-            A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
+            A::GenerateTableData,A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
         if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoEditIndex,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
@@ -1331,6 +1331,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         if (system) {
             actions.removeAll(NodeAction::DropNamespace);
             actions.removeAll(NodeAction::DumpDatabaseSql);
+            actions.removeAll(NodeAction::GenerateTableData);
             actions.removeAll(NodeAction::MongoCreateCollection);
             actions.removeAll(NodeAction::MongoInsertDocument);
             actions.removeAll(NodeAction::MongoCreateIndex);

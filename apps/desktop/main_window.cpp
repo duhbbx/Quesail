@@ -520,6 +520,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
             &MainWindow::showQuickAutomation);
+    connect(quickEntries_, &QuickEntryBar::dataGeneratorRequested, this,
+            [this] { openDataGenerator(); });
     connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::toggleAiAssistant);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
@@ -1622,6 +1624,13 @@ SearchWorkbenchPane *MainWindow::openSearchWorkbench(const QString &id, const QS
             if (navigation_) navigation_->queueRefresh(id);
         },
         tabs_);
+    connect(pane, &SearchWorkbenchPane::generateDataRequested, this,
+            [this, id](const QString &indexName) {
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("searchIndex");
+                node.object = indexName;
+                openDataGenerator(id, node);
+            });
     const int tabIndex = addWorkspaceTab(pane, quesail::trText(QString("%1 · 搜索工作台")).arg(entry->name),
                                          quesail::ui::databaseIcon(entry->driver));
     tabs_->setCurrentIndex(tabIndex);

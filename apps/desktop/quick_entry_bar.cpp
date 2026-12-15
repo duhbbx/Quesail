@@ -57,6 +57,8 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
             this, &QuickEntryBar::backupRequested);
     connect(addAction("自动运行", "openAutomation", Icon::Automation), &QToolButton::clicked,
             this, &QuickEntryBar::automationRequested);
+    connect(addAction("数据生成", "openDataGenerator", Icon::Sequence), &QToolButton::clicked,
+            this, &QuickEntryBar::dataGeneratorRequested);
     auto *model = addAction("模型", "openModels", Icon::Model);
     modelMenu_ = attachToolbarMenu(model);
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,

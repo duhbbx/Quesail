@@ -50,7 +50,11 @@ public:
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &state);
     void openSection(const QString &section, const QString &indexName = {});
+    void openRestRequest(const QString &method, const QString &path, const QString &bodyText);
     void disconnect();
+
+signals:
+    void generateDataRequested(const QString &indexName);
 
 private:
     enum class TaskKind {
@@ -138,6 +142,7 @@ private:
     void runIndexLifecycle(const QString &operation, const QJsonObject &extra = {});
     void deleteSelectedIndex();
     void runReindex();
+    void showIndicesContextMenu(const QPoint &pos);
     std::optional<IndexEntry> selectedIndexEntry() const;
 
     void selectDocumentsIndex(const QString &indexName);
@@ -152,6 +157,7 @@ private:
     void importBulkDocuments();
     void exportVisibleHitsJson();
     void insertDocumentDslPreset(const QString &preset);
+    void showDocumentsContextMenu(const QPoint &pos);
 
     void loadAliases();
     void renderAliasesTable();
@@ -207,6 +213,7 @@ private:
     quesail::ui::Button *createIndexBtn_ = nullptr;
     quesail::ui::Button *reindexBtn_ = nullptr;
     quesail::ui::Button *browseDocsBtn_ = nullptr;
+    quesail::ui::Button *generateIndexDataBtn_ = nullptr;
     quesail::ui::Button *openIndexBtn_ = nullptr;
     quesail::ui::Button *closeIndexBtn_ = nullptr;
     quesail::ui::Button *refreshIndexBtn_ = nullptr;
@@ -244,6 +251,7 @@ private:
     quesail::ui::Button *docsEditBtn_ = nullptr;
     quesail::ui::Button *docsDeleteBtn_ = nullptr;
     quesail::ui::Button *docsBulkBtn_ = nullptr;
+    quesail::ui::Button *docsGenerateDataBtn_ = nullptr;
     QTableWidget *docsTable_ = nullptr;
     QLabel *docMetaLabel_ = nullptr;
     SqlEditor *docJsonEditor_ = nullptr;

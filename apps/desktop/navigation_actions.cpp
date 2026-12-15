@@ -2569,7 +2569,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::GenerateTableData:
-      if (quesail::supportsTableAction(driver, quesail::TableAction::GenerateData)) {
+      if (quesail::supportsSearchIndexManagement(driver) || quesail::isMongoFamily(driver)) {
+        added = menu.addAction("数据生成", this, [this, id, node] {
+          openDataGenerator(id, node);
+        });
+        added->setEnabled(idle);
+        added = nullptr;
+      } else if (quesail::supportsTableAction(driver,
+                                       quesail::TableAction::GenerateData)) {
         added = menu.addAction("数据生成", this, [this, item] {
           tableTaskDialog(item, quesail::TableAction::GenerateData);
         });

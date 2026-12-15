@@ -348,6 +348,7 @@ QWidget *SearchWorkbenchPane::buildIndicesTab() {
     auto *actionRow = new QHBoxLayout;
     compactToolbarRow(actionRow, 0, 0, 0);
     browseDocsBtn_ = new Button(QStringLiteral("浏览文档"), QStringLiteral("esBrowseIndexDocs"), Icon::Search);
+    generateIndexDataBtn_ = new Button(QStringLiteral("数据生成"), QStringLiteral("esGenerateIndexDataBtn"), Icon::Sequence);
     openIndexBtn_ = new Button(QStringLiteral("打开"), QStringLiteral("esOpenIndexBtn"), Icon::Run);
     closeIndexBtn_ = new Button(QStringLiteral("关闭"), QStringLiteral("esCloseIndexBtn"), Icon::Close);
     refreshIndexBtn_ = new Button(QStringLiteral("Refresh"), QStringLiteral("esIndexRefreshBtn"), Icon::Refresh);
@@ -357,7 +358,7 @@ QWidget *SearchWorkbenchPane::buildIndicesTab() {
     editMappingBtn_ = new Button(QStringLiteral("更新映射"), QStringLiteral("esEditIndexMappingBtn"), Icon::Columns);
     deleteIndexBtn_ = new Button(QStringLiteral("删除索引"), QStringLiteral("esDeleteIndexBtn"), Icon::Remove);
 
-    for (auto *btn : {browseDocsBtn_, openIndexBtn_, closeIndexBtn_, refreshIndexBtn_,
+    for (auto *btn : {browseDocsBtn_, generateIndexDataBtn_, openIndexBtn_, closeIndexBtn_, refreshIndexBtn_,
                       flushIndexBtn_, forcemergeIndexBtn_, editSettingsBtn_, editMappingBtn_, deleteIndexBtn_})
         actionRow->addWidget(btn);
     actionRow->addStretch(1);
@@ -370,6 +371,7 @@ QWidget *SearchWorkbenchPane::buildIndicesTab() {
         QStringLiteral("已删文档"), QStringLiteral("主存储"), QStringLiteral("总存储"), QStringLiteral("UUID")
     });
     indicesTable_->setObjectName(QStringLiteral("esIndicesTable"));
+    indicesTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     splitter->addWidget(indicesTable_);
 
     indexInspectorTabs_ = new QTabWidget;
@@ -400,6 +402,12 @@ QWidget *SearchWorkbenchPane::buildIndicesTab() {
             runDocumentSearch(0);
         }
     });
+    connect(generateIndexDataBtn_, &QToolButton::clicked, this, [this] {
+        const auto entry = selectedIndexEntry();
+        emit generateDataRequested(entry ? entry->index : QString{});
+    });
+    connect(indicesTable_, &QWidget::customContextMenuRequested,
+            this, &SearchWorkbenchPane::showIndicesContextMenu);
     connect(openIndexBtn_, &QToolButton::clicked, this, [this] { runIndexLifecycle(QStringLiteral("openIndex")); });
     connect(closeIndexBtn_, &QToolButton::clicked, this, [this] { runIndexLifecycle(QStringLiteral("closeIndex")); });
     connect(refreshIndexBtn_, &QToolButton::clicked, this, [this] { runIndexLifecycle(QStringLiteral("refreshIndex")); });
@@ -521,11 +529,13 @@ QWidget *SearchWorkbenchPane::buildDocumentsTab() {
     docsEditBtn_ = new Button(QStringLiteral("弹窗编辑"), QStringLiteral("esDocsEditBtn"), Icon::Edit);
     docsDeleteBtn_ = new Button(QStringLiteral("删除文档"), QStringLiteral("esDocsDeleteBtn"), Icon::Remove);
     docsBulkBtn_ = new Button(QStringLiteral("Bulk 批量导入"), QStringLiteral("esDocsBulkBtn"), Icon::Import);
+    docsGenerateDataBtn_ = new Button(QStringLiteral("数据生成"), QStringLiteral("esDocsGenerateDataBtn"), Icon::Sequence);
     auto *exportBtn = new Button(QStringLiteral("导出 JSON"), QStringLiteral("esDocsExportBtn"), Icon::Export);
     crudRow->addWidget(docsNewBtn_);
     crudRow->addWidget(docsEditBtn_);
     crudRow->addWidget(docsDeleteBtn_);
     crudRow->addWidget(docsBulkBtn_);
+    crudRow->addWidget(docsGenerateDataBtn_);
     crudRow->addWidget(exportBtn);
     crudRow->addStretch(1);
     layout->addLayout(crudRow);
@@ -533,6 +543,7 @@ QWidget *SearchWorkbenchPane::buildDocumentsTab() {
     auto *splitter = new QSplitter(Qt::Horizontal);
     docsTable_ = makeReadOnlyTable({QStringLiteral("文档 ID"), QStringLiteral("_score"), QStringLiteral("内容摘要")});
     docsTable_->setObjectName(QStringLiteral("esDocsTable"));
+    docsTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     splitter->addWidget(docsTable_);
 
     auto *detailPane = new QWidget;
@@ -597,6 +608,11 @@ QWidget *SearchWorkbenchPane::buildDocumentsTab() {
     connect(docsEditBtn_, &QToolButton::clicked, this, &SearchWorkbenchPane::editSelectedDocument);
     connect(docsDeleteBtn_, &QToolButton::clicked, this, &SearchWorkbenchPane::deleteSelectedDocument);
     connect(docsBulkBtn_, &QToolButton::clicked, this, &SearchWorkbenchPane::importBulkDocuments);
+    connect(docsGenerateDataBtn_, &QToolButton::clicked, this, [this] {
+        emit generateDataRequested(docsIndexSelect_->currentText().trimmed());
+    });
+    connect(docsTable_, &QWidget::customContextMenuRequested,
+            this, &SearchWorkbenchPane::showDocumentsContextMenu);
     connect(exportBtn, &QToolButton::clicked, this, &SearchWorkbenchPane::exportVisibleHitsJson);
     connect(docSaveOverwriteBtn_, &QToolButton::clicked, this, [this] { saveInlineDocument(false); });
     connect(docSavePartialBtn_, &QToolButton::clicked, this, [this] { saveInlineDocument(true); });
@@ -1777,6 +1793,133 @@ void SearchWorkbenchPane::syncSearchEditorCompletionContexts() {
         docJsonEditor_->setSearchCompletionContext(
             {SearchCompletionScope::Document, QStringLiteral("/_doc"), targets, cachedFields_});
     }
+}
+
+void SearchWorkbenchPane::openRestRequest(const QString &method, const QString &path, const QString &bodyText) {
+    if (tabs_) tabs_->setCurrentIndex(kTabConsole);
+    if (const int m = restMethodSelect_->findData(method.trimmed().toUpper()); m >= 0)
+        restMethodSelect_->setCurrentIndex(m);
+    if (restPathInput_)
+        restPathInput_->setText(path);
+    if (restRequestEditor_)
+        restRequestEditor_->setPlainText(bodyText);
+    syncSearchEditorCompletionContexts();
+}
+
+void SearchWorkbenchPane::showIndicesContextMenu(const QPoint &pos) {
+    if (const auto idx = indicesTable_->indexAt(pos); idx.isValid()) {
+        indicesTable_->setCurrentCell(idx.row(), idx.column());
+        indicesTable_->selectRow(idx.row());
+    }
+    const auto entry = selectedIndexEntry();
+    const bool hasIndex = entry.has_value();
+    const bool writable = hasIndex && !readOnly_ && !entry->index.startsWith(QLatin1Char('.'));
+    const bool hasUuid = hasIndex && !entry->uuid.isEmpty();
+
+    ContextMenu menu(this);
+    menu.setObjectName(QStringLiteral("esIndicesContextMenu"));
+    if (hasIndex) {
+        const QString indexName = entry->index;
+        addIconAction(menu, Icon::Search, QStringLiteral("浏览文档"), this, [this, indexName] {
+            selectDocumentsIndex(indexName);
+            tabs_->setCurrentIndex(kTabDocuments);
+            runDocumentSearch(0);
+        });
+        addIconAction(menu, Icon::Sequence, QStringLiteral("数据生成"), this, [this, indexName] {
+            emit generateDataRequested(indexName);
+        });
+        addIconAction(menu, Icon::Terminal, QStringLiteral("在 REST 控制台搜索"), this, [this, indexName] {
+            openRestRequest(QStringLiteral("POST"),
+                            QLatin1Char('/') + indexName + QStringLiteral("/_search"),
+                            QStringLiteral("{\n  \"query\": {\n    \"match_all\": {}\n  }\n}"));
+        });
+        menu.addSeparator();
+        addIconAction(menu, Icon::Columns, QStringLiteral("更新映射"), this, &SearchWorkbenchPane::editSelectedIndexMapping)
+            ->setEnabled(writable && hasUuid);
+        addIconAction(menu, Icon::Settings, QStringLiteral("编辑设置"), this, &SearchWorkbenchPane::editSelectedIndexSettings)
+            ->setEnabled(writable && hasUuid);
+        addIconAction(menu, Icon::Run, QStringLiteral("打开索引"), this, [this] {
+            runIndexLifecycle(QStringLiteral("openIndex"));
+        })->setEnabled(writable);
+        addIconAction(menu, Icon::Close, QStringLiteral("关闭索引"), this, [this] {
+            runIndexLifecycle(QStringLiteral("closeIndex"));
+        })->setEnabled(writable);
+        addIconAction(menu, Icon::Refresh, QStringLiteral("Refresh"), this, [this] {
+            runIndexLifecycle(QStringLiteral("refreshIndex"));
+        })->setEnabled(writable);
+        addIconAction(menu, Icon::Save, QStringLiteral("Flush"), this, [this] {
+            runIndexLifecycle(QStringLiteral("flushIndex"));
+        })->setEnabled(writable);
+        addIconAction(menu, Icon::Repair, QStringLiteral("Forcemerge"), this, [this] {
+            runIndexLifecycle(QStringLiteral("forcemergeIndex"), QJsonObject{{"maxSegments", 1}});
+        })->setEnabled(writable);
+        addIconAction(menu, Icon::Compare, QStringLiteral("数据迁移 Reindex"), this, &SearchWorkbenchPane::runReindex)
+            ->setEnabled(!readOnly_);
+        menu.addSeparator();
+        addIconAction(menu, Icon::Copy, QStringLiteral("复制索引名"), this, [this, indexName] {
+            if (auto *clip = QApplication::clipboard()) clip->setText(indexName);
+            statusLabel_->setText(quesail::trText(QStringLiteral("已复制索引名：%1")).arg(indexName));
+        });
+        addIconAction(menu, Icon::Remove, QStringLiteral("删除索引"), this, &SearchWorkbenchPane::deleteSelectedIndex)
+            ->setEnabled(writable && hasUuid);
+        menu.addSeparator();
+    }
+    addIconAction(menu, Icon::Add, QStringLiteral("新建索引"), this, &SearchWorkbenchPane::createIndex)
+        ->setEnabled(!readOnly_);
+    addIconAction(menu, Icon::Refresh, QStringLiteral("刷新"), this, &SearchWorkbenchPane::loadIndices);
+    menu.exec(indicesTable_->viewport()->mapToGlobal(pos));
+}
+
+void SearchWorkbenchPane::showDocumentsContextMenu(const QPoint &pos) {
+    if (const auto idx = docsTable_->indexAt(pos); idx.isValid()) {
+        docsTable_->setCurrentCell(idx.row(), idx.column());
+        docsTable_->selectRow(idx.row());
+    }
+    const int row = docsTable_->currentRow();
+    const bool hasDoc = row >= 0 && row < documentHits_.size();
+
+    ContextMenu menu(this);
+    menu.setObjectName(QStringLiteral("esDocsContextMenu"));
+    if (hasDoc) {
+        const auto h = documentHits_.at(row);
+        addIconAction(menu, Icon::Edit, QStringLiteral("弹窗编辑"), this, &SearchWorkbenchPane::editSelectedDocument)
+            ->setEnabled(!readOnly_);
+        addIconAction(menu, Icon::Save, QStringLiteral("覆盖保存"), this, [this] {
+            saveInlineDocument(false);
+        })->setEnabled(!readOnly_);
+        addIconAction(menu, Icon::Edit, QStringLiteral("局部更新"), this, [this] {
+            saveInlineDocument(true);
+        })->setEnabled(!readOnly_);
+        addIconAction(menu, Icon::Terminal, QStringLiteral("在 REST 控制台查看"), this, [this, h] {
+            openRestRequest(QStringLiteral("GET"),
+                            QLatin1Char('/') + h.index + QStringLiteral("/_doc/") + h.id, {});
+        });
+        menu.addSeparator();
+        addIconAction(menu, Icon::Copy, QStringLiteral("复制文档 JSON"), this, [this, h] {
+            if (auto *clip = QApplication::clipboard())
+                clip->setText(QString::fromUtf8(QJsonDocument(h.source).toJson(QJsonDocument::Indented)));
+            statusLabel_->setText(quesail::trText(QStringLiteral("已复制文档 JSON")));
+        });
+        addIconAction(menu, Icon::Copy, QStringLiteral("复制文档 ID"), this, [this, h] {
+            if (auto *clip = QApplication::clipboard()) clip->setText(h.id);
+            statusLabel_->setText(quesail::trText(QStringLiteral("已复制文档 ID：%1")).arg(h.id));
+        });
+        addIconAction(menu, Icon::Remove, QStringLiteral("删除文档"), this, &SearchWorkbenchPane::deleteSelectedDocument)
+            ->setEnabled(!readOnly_);
+        menu.addSeparator();
+    }
+    addIconAction(menu, Icon::Add, QStringLiteral("新建文档"), this, &SearchWorkbenchPane::createDocument)
+        ->setEnabled(!readOnly_ && !docsIndexSelect_->currentText().trimmed().isEmpty());
+    addIconAction(menu, Icon::Sequence, QStringLiteral("数据生成"), this, [this] {
+        emit generateDataRequested(docsIndexSelect_->currentText().trimmed());
+    });
+    addIconAction(menu, Icon::Import, QStringLiteral("Bulk 批量导入"), this, &SearchWorkbenchPane::importBulkDocuments)
+        ->setEnabled(!readOnly_);
+    addIconAction(menu, Icon::Export, QStringLiteral("导出 JSON"), this, &SearchWorkbenchPane::exportVisibleHitsJson);
+    addIconAction(menu, Icon::Refresh, QStringLiteral("刷新"), this, [this] {
+        runDocumentSearch(docsOffset_);
+    });
+    menu.exec(docsTable_->viewport()->mapToGlobal(pos));
 }
 
 void SearchWorkbenchPane::openSection(const QString &section, const QString &indexName) {

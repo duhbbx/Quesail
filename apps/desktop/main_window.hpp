@@ -52,6 +52,7 @@ class WorkspacePane;
 class RedisBrowserPane;
 class RedisConsolePane;
 class SearchWorkbenchPane;
+class DataGeneratorPane;
 class SourcePane;
 class PackageSplitPane;
 class SqlEditor;
@@ -332,6 +333,7 @@ class MainWindow final : public QMainWindow {
     void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();
     void openDataCompare();
+    DataGeneratorPane *openDataGenerator(const QString &profileId = {}, const quesail::CatalogNode &node = {});
     void openQueryHistory();
     void openImportWizard();
     void openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node);

@@ -412,8 +412,15 @@ SearchHttpRequest searchManagementRequest(DatabaseKind driver, bool readOnly, co
             fail("Bulk 操作需要 ndjson 文本或 actions 数组。");
         }
         if (ndjson.size() > 4 * 1024 * 1024) fail("Bulk 请求体积超过 4 MiB。");
+        QByteArray refreshQuery = "?refresh=wait_for";
+        if (command.contains(QLatin1String("refresh"))) {
+            const auto refresh = command.value(QLatin1String("refresh")).toString(QStringLiteral("wait_for")).trimmed();
+            if (refresh != QLatin1String("wait_for") && refresh != QLatin1String("true") && refresh != QLatin1String("false"))
+                fail("Bulk refresh 参数仅支持 wait_for、true 或 false。");
+            refreshQuery = "?refresh=" + refresh.toUtf8();
+        }
         request.method = "POST";
-        request.path = (index.isEmpty() ? QByteArray("/_bulk") : ('/' + QUrl::toPercentEncoding(index) + "/_bulk")) + "?refresh=wait_for";
+        request.path = (index.isEmpty() ? QByteArray("/_bulk") : ('/' + QUrl::toPercentEncoding(index) + "/_bulk")) + refreshQuery;
         request.contentType = "application/x-ndjson";
         request.body = std::move(ndjson);
         request.target = index.isEmpty() ? QStringLiteral("_bulk") : index;

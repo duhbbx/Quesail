@@ -31,6 +31,69 @@ void MainWindow::openDataCompare() {
     tabs_->setCurrentIndex(index);
 }
 
+DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const quesail::CatalogNode &node) {
+    QString effectiveId = profileId;
+    quesail::CatalogNode effectiveNode = node;
+    if (effectiveId.isEmpty() && tabs_) {
+        if (auto *sw = qobject_cast<SearchWorkbenchPane *>(tabs_->currentWidget())) {
+            effectiveId = sw->profileId;
+        } else if (auto *dp = qobject_cast<DataPane *>(tabs_->currentWidget())) {
+            effectiveId = dp->profileId;
+            effectiveNode = dp->tableNode();
+        } else if (auto *tp = qobject_cast<TablePane *>(tabs_->currentWidget())) {
+            effectiveId = tp->profileId;
+            effectiveNode = tp->tableNode();
+        } else if (auto *qp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
+            effectiveId = qp->profileId;
+            effectiveNode.database = qp->database;
+        }
+    }
+    if (effectiveId.isEmpty() && navigation_) {
+        if (auto *item = navigation_->currentItem()) {
+            effectiveId = item->data(0, Qt::UserRole).toString();
+            effectiveNode = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+        }
+    }
+    if (!effectiveId.isEmpty()) {
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                     [&](const auto &p) { return p.id == effectiveId; });
+        if (it == profiles_.cend() || !quesail::supportsUnifiedDataGeneration(it->driver)) {
+            effectiveId.clear();
+            effectiveNode = {};
+        }
+    }
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = qobject_cast<DataGeneratorPane *>(tabs_->widget(i))) {
+            existing->refreshConnections();
+            if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty())
+                existing->configureTarget(effectiveId, effectiveNode);
+            tabs_->setCurrentIndex(i);
+            return existing;
+        }
+    }
+    auto *pane = new DataGeneratorPane(
+        &profiles_,
+        [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        service_,
+        dataDirectory_,
+        [this](const QString &pid, const QString &db, const QString &sql) {
+            newQuery(sql, pid, db);
+        },
+        [this](const QString &pid, const QString &method, const QString &path, const QString &body) {
+            if (auto *wb = openSearchWorkbench(pid, QStringLiteral("console")))
+                wb->openRestRequest(method, path, body);
+        },
+        [this](const QString &pid) {
+            if (navigation_) navigation_->queueRefresh(pid);
+        },
+        tabs_);
+    if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty())
+        pane->configureTarget(effectiveId, effectiveNode);
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据生成"));
+    tabs_->setCurrentIndex(index);
+    return pane;
+}
+
 void MainWindow::openQueryHistory() {
     for (int i = 0; i < tabs_->count(); ++i) {
         if (auto *existing = qobject_cast<QueryHistoryPane *>(tabs_->widget(i))) {
@@ -1175,6 +1238,8 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuSchemaCompare");
     addIconAction(*tools, Icon::Compare, "数据比对", this, [this] { openDataCompare(); })
         ->setObjectName("menuDataCompare");
+    addIconAction(*tools, Icon::Sequence, "数据生成", this, [this] { openDataGenerator(); })
+        ->setObjectName("menuDataGenerator");
     addIconAction(*tools, Icon::Query, "执行历史", this, [this] { openQueryHistory(); })
         ->setObjectName("menuQueryHistory");
     addIconAction(*tools, Icon::Import, "数据导入向导", this, [this] { openImportWizard(); })

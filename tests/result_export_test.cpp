@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/document_data_generation.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
@@ -8829,6 +8830,78 @@ private slots:
         mssql.database = "app";
         CatalogNode dt{"ddlTrigger", "trg_audit", "app", "", "trg_audit"};
         QVERIFY(extendedObjectToggleSql(mssql, dt, true).contains("ENABLE TRIGGER [trg_audit] ON DATABASE"));
+    }
+
+    void documentDataGenerationAndSearchNodeActions() {
+        using namespace quesail;
+        const QJsonObject esMapping{
+            {"orders", QJsonObject{{"mappings", QJsonObject{{"properties", QJsonObject{
+                {"title", QJsonObject{{"type", "text"}, {"fields", QJsonObject{{"keyword", QJsonObject{{"type", "keyword"}}}}}}},
+                {"amount", QJsonObject{{"type", "double"}}},
+                {"active", QJsonObject{{"type", "boolean"}}},
+                {"created_at", QJsonObject{{"type", "date"}}},
+                {"customer", QJsonObject{{"properties", QJsonObject{
+                    {"email", QJsonObject{{"type", "keyword"}}},
+                    {"geo", QJsonObject{{"type", "geo_point"}}}
+                }}}}
+            }}}}}}
+        };
+        const auto esFields = inferElasticsearchFieldsFromMapping(esMapping, QStringLiteral("orders"));
+        QVERIFY(esFields.size() >= 6);
+        bool hasGeo = false, hasEmail = false;
+        for (const auto &f : esFields) {
+            if (f.name == QLatin1String("customer.geo") && f.ruleKind == QLatin1String("geo_point")) hasGeo = true;
+            if (f.name == QLatin1String("customer.email") && f.ruleKind == QLatin1String("email")) hasEmail = true;
+        }
+        QVERIFY(hasGeo && hasEmail);
+
+        const QVector<QJsonObject> mongoSample{
+            QJsonObject{
+                {"_id", "650001"},
+                {"sku", "SKU-001"},
+                {"qty", 4},
+                {"meta", QJsonObject{{"status", "paid"}}},
+                {"tags", QJsonArray{"vip", "fast"}}
+            }
+        };
+        const auto mongoFields = inferMongoFieldsFromSample(mongoSample);
+        QVERIFY(mongoFields.size() >= 4);
+        QVERIFY(std::none_of(mongoFields.cbegin(), mongoFields.cend(), [](const DocumentFieldSpec &f) {
+            return f.name == QLatin1String("_id");
+        }));
+
+        DocumentGenerationSpec spec;
+        spec.targetKind = DataGenerationTargetKind::Elasticsearch;
+        spec.targetObject = QStringLiteral("orders");
+        spec.count = 4;
+        spec.seed = 42;
+        spec.idStrategy = DocumentIdStrategy::SequentialPrefix;
+        spec.idPrefix = QStringLiteral("ord_");
+        spec.fields = esFields;
+        const auto docsA = generateDocumentBatch(spec, 0, 4);
+        const auto docsB = generateDocumentBatch(spec, 0, 4);
+        QCOMPARE(docsA.size(), 4);
+        QCOMPARE(docsA, docsB);
+        QVERIFY(docsA.first().value(QLatin1String("customer")).toObject().contains(QLatin1String("geo")));
+
+        const QString ndjson = formatElasticsearchBulkNdjson(QStringLiteral("orders"), docsA, spec, 0);
+        const QStringList lines = ndjson.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), 8);
+        QVERIFY(lines.first().contains(QStringLiteral("\"ord_1\"")));
+
+        const QString mongoCmd = formatMongoInsertScript(QStringLiteral("orders"), docsA, true, false);
+        QVERIFY(mongoCmd.contains(QStringLiteral("\"insert\": \"orders\"")));
+        const QString mongosh = formatMongoInsertScript(QStringLiteral("orders"), docsA, false, true);
+        QVERIFY(mongosh.contains(QStringLiteral("db.getCollection(\"orders\").insertMany")));
+
+        const auto roundTrip = parseDocumentGenerationSpec(serializeDocumentGenerationSpec(spec));
+        QCOMPARE(roundTrip.targetObject, spec.targetObject);
+        QCOMPARE(roundTrip.fields.size(), spec.fields.size());
+
+        QVERIFY(nodeActions("searchIndex", true, DatabaseKind::Elasticsearch).contains(NodeAction::GenerateTableData));
+        QVERIFY(nodeActions("mongoCollection", true, DatabaseKind::MongoDb).contains(NodeAction::GenerateTableData));
+        CatalogNode sysColl{"mongoCollection", "system.indexes", "local", "", "system.indexes"};
+        QVERIFY(!nodeActions(sysColl, true, DatabaseKind::MongoDb).contains(NodeAction::GenerateTableData));
     }
 };
 

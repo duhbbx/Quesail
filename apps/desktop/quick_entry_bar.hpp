@@ -24,6 +24,7 @@ signals:
     void queryLibraryRequested();
     void backupRequested();
     void automationRequested();
+    void dataGeneratorRequested();
     void biRequested();
     void aiRequested();
 
