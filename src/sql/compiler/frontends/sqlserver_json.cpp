@@ -3,6 +3,135 @@
 
 namespace quesail::sql::compiler {
 
+bool sqlServerJsonFragmentType(const BasicTypeSpec<std::vector<std::string>> &type) {
+  return (type.name.size() == 1 || (type.name.size() == 2 && asciiUpper(type.name.front()) == "SYS")) &&
+      asciiUpper(type.name.back()) == "NVARCHAR" && type.arguments.size() == 1 &&
+      type.arguments.front().kind == TokenKind::Word && asciiUpper(type.arguments.front().value) == "MAX" &&
+      type.modifiers.empty() && !type.arrayDimensions;
+}
+
+std::string sqlServerJsonReturnTypeError(const BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || (!type.nameQuoted.empty() && type.nameQuoted.front()) ||
+      !type.modifiers.empty() || type.arrayDimensions || type.sqlServerXml || type.lengthSemantics)
+    return "JSON_VALUE RETURNING requires a supported SQL Server built-in type";
+  const auto name = asciiUpper(type.name.front());
+  if (!sqlServerJsonValueType(name))
+    return "unsupported JSON_VALUE RETURNING type: " + name;
+  if (!type.arguments.empty() && (name == "TINYINT" || name == "SMALLINT" || name == "INT" ||
+      name == "BIGINT" || name == "REAL" || name == "DATE"))
+    return "JSON_VALUE RETURNING " + name + " does not accept a type parameter";
+  for (const auto &arg : type.arguments) {
+    if (arg.kind == TokenKind::Word && asciiUpper(arg.value) == "MAX" &&
+        (name == "VARCHAR" || name == "NVARCHAR")) continue;
+    if (arg.kind != TokenKind::Number || arg.value.empty() ||
+        arg.value.find_first_not_of("0123456789") != std::string::npos)
+      return "invalid JSON_VALUE RETURNING length, precision or scale";
+  }
+  return resolveDeclaredType(type, Dialect::SQLServer, TypeUse::Cast).error;
+}
+
+ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, const SqlServerJsonScalar &function) {
+  const auto available = [&](SqlFeature feature) {
+    return featureStatus(context_.dialect, context_.options, feature) == FeatureStatus::Available;
+  };
+  if (!available(function.feature)) {
+    context_.report(DiagnosticCode::UnsupportedVersion, name.front().range,
+                    std::string(function.name) + (function.feature == SqlFeature::SqlServerJsonContains
+                        ? " requires SQL Server 2025 or later" : function.feature == SqlFeature::SqlServerJsonPathExists
+                        ? " requires SQL Server 2022 or later" : " requires SQL Server 2016 or later"));
+    throw ParseFailure{};
+  }
+  Expr call;
+  call.kind = ExprKind::Call;
+  call.name = std::move(name);
+  const auto argument = [&] {
+    if (at("ALL") || at("DISTINCT") || at("*") || at(")") || at(","))
+      fail("expected a scalar argument to " + std::string(function.name));
+    if (function.pathIndex && call.operands.size() == function.pathIndex && completionNameAhead())
+      nameCompletionProbe_->sqlServerJsonPath = true;
+    const auto id = expression();
+    const auto &value = context_.ast.expression(id);
+    if (value.kind == ExprKind::Star) fail("JSON functions cannot consume wildcard projections");
+    requireScalar(id);
+    if (function.pathIndex && call.operands.size() == function.pathIndex && value.kind == ExprKind::Parameter &&
+        !available(SqlFeature::SqlServerJsonVariablePath)) {
+      context_.report(DiagnosticCode::UnsupportedVersion, value.range,
+                      "a variable JSON path requires SQL Server 2017 or later");
+      throw ParseFailure{};
+    }
+    call.operands.push_back(id);
+  };
+  argument();
+  if (function.name == "ISJSON" && eat(",")) {
+    if (!available(SqlFeature::SqlServerIsJsonConstraint))
+      fail("ISJSON type constraints require SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
+    if (completionNameAhead()) {
+      nameCompletionProbe_->sqlServerJsonKeywords = true;
+      nameCompletionProbe_->keywords = {"VALUE", "ARRAY", "OBJECT", "SCALAR"};
+    }
+    using Kind = SqlServerJsonClause::Kind;
+    auto constraint = std::make_shared<SqlServerJsonClause>();
+    constraint->origin = current().range;
+    if (eat("VALUE")) constraint->kind = Kind::Value;
+    else if (eat("ARRAY")) constraint->kind = Kind::Array;
+    else if (eat("OBJECT")) constraint->kind = Kind::Object;
+    else if (eat("SCALAR")) constraint->kind = Kind::Scalar;
+    else fail("ISJSON expects VALUE, ARRAY, OBJECT or SCALAR");
+    call.sqlServerJsonClause = std::move(constraint);
+  } else {
+    while (call.operands.size() < function.maximum && eat(",")) {
+      if (function.name == "JSON_CONTAINS" && call.operands.size() == 3 && completionNameAhead())
+        nameCompletionProbe_->sqlServerJsonSearchMode = true;
+      argument();
+    }
+    if (call.operands.size() < function.minimum)
+      fail("missing argument to " + std::string(function.name), DiagnosticCode::RoutineArgumentCount);
+  }
+  if (at(",")) fail("too many arguments to " + std::string(function.name), DiagnosticCode::RoutineArgumentCount);
+  const auto note = [&](const char *choice) {
+    if (!completionNameAhead()) return;
+    nameCompletionProbe_->sqlServerJsonKeywords = true;
+    nameCompletionProbe_->keywords = {choice};
+  };
+  if (function.name == "JSON_VALUE" || function.name == "JSON_QUERY") {
+    const bool returning = function.name == "JSON_VALUE";
+    const bool enabled = available(SqlFeature::SqlServerJsonPathClauses);
+    if (enabled) note(returning ? "RETURNING" : "WITH ARRAY WRAPPER");
+    if (at(returning ? "RETURNING" : "WITH")) {
+      if (!enabled)
+        fail("JSON_VALUE RETURNING and JSON_QUERY WITH ARRAY WRAPPER require SQL Server 2025 or later",
+             DiagnosticCode::UnsupportedVersion);
+      auto clause = std::make_shared<SqlServerJsonClause>();
+      clause->origin = take().range;
+      if (returning) {
+        clause->kind = SqlServerJsonClause::Kind::Returning;
+        if (completionNameAhead()) nameCompletionProbe_->sqlServerJsonReturnType = true;
+        auto type = typeSpec();
+        const auto lowered = lowerTypeSpec(context_, type);
+        const auto problem = sqlServerJsonReturnTypeError(lowered);
+        if (!problem.empty()) {
+          context_.report(DiagnosticCode::InvalidQueryShape, type.origin, problem);
+          throw ParseFailure{};
+        }
+        call.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+      } else {
+        clause->kind = SqlServerJsonClause::Kind::ArrayWrapper;
+        note("ARRAY WRAPPER");
+        expect("ARRAY");
+        note("WRAPPER");
+        expect("WRAPPER");
+      }
+      clause->origin.end = previous().range.end;
+      call.sqlServerJsonClause = std::move(clause);
+    }
+  }
+  expect(")");
+  call.range = {begin, previous().range.end};
+  if (at("OVER") || at("FILTER") || at("WITHIN"))
+    fail("scalar JSON calls do not accept window or aggregate clauses");
+  return node(std::move(call));
+}
+
 ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, SqlServerJsonSyntax function) {
   const bool object = function.object;
   const bool aggregate = function.feature == SqlFeature::SqlServerJsonAggregate;

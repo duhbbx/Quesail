@@ -86,6 +86,7 @@ public:
   sc::ServerVersionOptions versions;
   QString source, global, script;
   std::optional<sc::FormatStyle> style;
+  bool editorDraft = false;
   std::shared_ptr<std::atomic_bool> cancel =
       std::make_shared<std::atomic_bool>(false);
   void run() override {
@@ -93,6 +94,7 @@ public:
     sc::FormatResult result;
     try {
       auto options = sc::FormatOptions{};
+      options.allowIncompleteParentheses = editorDraft;
       options.language.extension = extension;
       options.language.setServerVersions(versions);
       const auto deadline =
@@ -193,12 +195,14 @@ QString label(const QString &key) {
       {"BreakBeforeClauses", "子句另起一行"},
       {"BreakBeforeJoin", "JOIN 另起一行"},
       {"BreakBeforeBooleanOperators", "AND / OR 另起一行"},
+      {"BreakBeforeSemicolon", "分号单独换行"},
       {"IndentSubqueries", "缩进子查询"},
       {"IndentCaseBranches", "缩进 CASE 分支"},
       {"SpacesAroundOperators", "运算符两侧空格"},
       {"SpaceAfterComma", "逗号后空格"},
       {"SpacesInParentheses", "括号内空格"},
-      {"AlignAliases", "对齐 AS 别名"},
+      {"AlignAliases", "对齐 SELECT 别名"},
+      {"AlignTrailingComments", "对齐 SELECT 列行尾注释"},
       {"AssignmentAlignment", "等号与赋值对齐"},
       {"FormatRoutineBodies", "格式化已识别的 PostgreSQL 美元引号函数体"}};
   return names.value(key, key);
@@ -451,6 +455,7 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
   const auto originalPosition = cursor.position();
   auto *task = new FormatTask;
   task->dialect = dialect;
+  task->editorDraft = true;
   task->extension = editor->sqlExtension();
   task->versions = editor->serverVersions();
   task->source = selected;
@@ -810,10 +815,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   editor->addNote(appearanceNote);
   editor->section("补全");
 #ifdef Q_OS_MACOS
-  editor->addRow(completion, "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。");
+  editor->addRow(completion, "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。");
 #else
-  editor->addRow(completion, "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
+  editor->addRow(completion, "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。");
 #endif
+  auto *uppercaseOnSpace = new PreferenceSwitch("按空格时将常用 SQL 关键字转为大写");
+  uppercaseOnSpace->setObjectName("settingsUppercaseKeywordsOnSpace");
+  uppercaseOnSpace->setChecked(settings.uppercaseKeywordsOnSpace);
+  editor->addRow(uppercaseOnSpace, "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。");
   auto *acceptOnEnter = new PreferenceSwitch("回车键接受补全");
   acceptOnEnter->setObjectName("settingsCompletionAcceptOnEnter");
   acceptOnEnter->setChecked(settings.completionAcceptOnEnter);
@@ -822,6 +831,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   qualifyWithAlias->setObjectName("settingsCompletionQualifyWithAlias");
   qualifyWithAlias->setChecked(settings.completionQualifyWithAlias);
   editor->addRow(qualifyWithAlias, "例如，FROM users u 中的 name 会补全为 u.name。关闭后只在需要区分字段时添加前缀。");
+  auto *sequenceNames = new PreferenceSwitch("自动补全时提示 Oracle 序列名");
+  sequenceNames->setObjectName("settingsCompletionSequenceNames");
+  sequenceNames->setChecked(settings.completionSequenceNames);
+  editor->addRow(sequenceNames, "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。");
   auto *prefixOnly = new PreferenceSwitch("仅在输入名称前缀时自动补全");
   prefixOnly->setObjectName("settingsCompletionPrefixOnly");
   prefixOnly->setChecked(settings.completionPrefixOnly);
@@ -1638,7 +1651,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
+      settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();
       settings.completionQualifyWithAlias = qualifyWithAlias->isChecked();
+      settings.completionSequenceNames = sequenceNames->isChecked();
       settings.completionPrefixOnly = prefixOnly->isChecked();
       settings.completionMinPrefix = prefix->value();
       settings.completionTriggerDelayMs = completionDelay->value();

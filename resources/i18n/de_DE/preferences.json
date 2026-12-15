@@ -106,6 +106,7 @@
     "仅刷新已打开的连接。缓存过期后暂停缺失对象检查。": "Aktualisiert nur geöffnete Verbindungen. Pausiert die Prüfung auf fehlende Objekte nach Ablauf des Caches.",
     "仅在未配置自定义排序时生效；仍可随时手动切换升降序。": "Gilt nur, wenn keine benutzerdefinierte Sortierung konfiguriert ist; Sie können weiterhin jederzeit manuell zwischen aufsteigend und absteigend wechseln.",
     "仅在输入名称前缀时自动补全": "Autovervollständigung nur bei Eingabe eines Namenspräfixes",
+    "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。": "Nur das vollständige Schlüsselwort vor dem Cursor wird geändert. Kommentare, Zeichenfolgen und Namen in Anführungszeichen werden übersprungen.",
     "优先显示未保存的标签页": "Ungespeicherte Tabs priorisieren",
     "优化器预算超出范围": "Optimierer-Budget liegt außerhalb des gültigen Bereichs",
     "优化成本权重超出范围": "Optimierungskostengewicht liegt außerhalb des gültigen Bereichs",
@@ -146,6 +147,7 @@
     "函数 / 过程参数": "Funktions- / Prozedurparameter",
     "函数与存储过程": "Funktionen & Gespeicherte Prozeduren",
     "函数调用参数": "Funktionsaufruf-Argumente",
+    "分号单独换行": "Semikolon in eigener Zeile",
     "分类": "Kategorie",
     "初始堆（-Xms）": "Initialer Heap (-Xms)",
     "删除所选": "Auswahl löschen",
@@ -275,6 +277,7 @@
     "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Drücken Sie Ctrl+Space, Alt+/ oder Alt+Esc, um manuell auszulösen.",
     "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Drücken Sie Option+Space, Option+/, Option+Esc oder Ctrl+Space, um manuell auszulösen.",
     "按当前方言和格式设置格式化显示 SQL": "SQL gemäß aktuellem Dialekt und aktuellen Formateinstellungen formatiert anzeigen",
+    "按空格时将常用 SQL 关键字转为大写": "Häufige SQL-Schlüsselwörter bei Leerzeichen in Großbuchstaben umwandeln",
     "按行宽换行": "Nach Zeilenbreite umbrechen",
     "换行与间距": "Zeilenumbrüche und Abstände",
     "换行符": "Zeilenende",
@@ -535,6 +538,12 @@
     "默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。": "Die Standardwerte gelten für neu geöffnete SSH-Sitzungen. Jede Verbindung kann diese Werte in ihren eigenen Einstellungen überschreiben.",
     "默认继承 Quesail 的环境。同名变量覆盖继承值；勾选“不传入”可移除该变量。不会修改系统环境。": "Erbt standardmäßig die Umgebung von Quesail. Gleichnamige Variablen überschreiben geerbte Werte; aktivieren Sie „Nicht übergeben“, um eine Variable zu entfernen. Die Systemumgebung wird nicht verändert.",
     "（已提交 %1 / 上限 %2）": "(Festgeschrieben %1 / Limit %2)",
-    "（当前系统未安装）": "(Auf diesem System nicht installiert)"
+    "（当前系统未安装）": "(Auf diesem System nicht installiert)",
+    "对齐 SELECT 列行尾注释": "Zeilenendkommentare in SELECT-Listen ausrichten",
+    "对齐 SELECT 别名": "SELECT-Aliase ausrichten",
+    "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Manuelle Vervollständigung mit F6, Strg+Leertaste, Alt+/ oder Alt+Esc.",
+    "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Manuelle Vervollständigung mit F6, Option+Leertaste, Option+/, Option+Esc oder Strg+Leertaste.",
+    "自动补全时提示 Oracle 序列名": "Oracle-Sequenznamen automatisch vorschlagen",
+    "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Auch bei deaktivierter Option finden Sie Sequenzen mit F6. Nach dem Sequenznamen und einem Punkt werden weiterhin NEXTVAL und CURRVAL vorgeschlagen."
   }
 }

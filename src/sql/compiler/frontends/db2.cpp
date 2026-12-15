@@ -25,6 +25,33 @@ std::string_view db2KeepLocksName(Db2KeepLocks locks) {
   return {};
 }
 
+std::optional<ExprId> Parser::db2OrderOf(bool inWindow) {
+  // ORDER OF is an alternative to a sort key, never a scalar expression.
+  // Preserve the source designator even if the inner keys aren't projected.
+  const auto probe = [&](Db2OrderSite site) {
+    nameCompletionProbe_->db2OrderSite = site;
+    nameCompletionProbe_->db2WindowOrder = inWindow;
+  };
+  if (windowProbeHere()) probe(Db2OrderSite::Key);
+  if (!at("ORDER")) return {};
+  if (windowProbeHere(1)) probe(Db2OrderSite::Of);
+  if (!at("OF", 1)) return {};
+  Expr reference;
+  reference.kind = ExprKind::Db2OrderOf;
+  reference.range.begin = take().range.begin;
+  expect("OF");
+  if (completionNameAhead()) probe(Db2OrderSite::Designator);
+  reference.name = qualifiedName();
+  reference.range.end = previous().range.end;
+  if (reference.name.size() > 3 ||
+      (context_.options.extension == SqlExtension::Db2ForISystem && reference.name.size() != 1))
+    fail("invalid Db2 ORDER OF table designator", DiagnosticCode::InvalidQueryShape);
+  if (windowProbeHere()) probe(Db2OrderSite::AfterDesignator);
+  if (at("ASC") || at("DESC") || at("NULLS"))
+    fail("Db2 ORDER OF inherits its direction and NULL ordering", DiagnosticCode::InvalidQueryShape);
+  return node(std::move(reference));
+}
+
 std::optional<ExprId> Parser::readDb2Register() {
   if (current().kind != TokenKind::Word || at(".", 1)) return {};
   const auto start = current().range.begin;

@@ -679,12 +679,28 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         const auto minimum = driver == DatabaseKind::PolarDbMySql ? QVersionNumber(5,6) : QVersionNumber(5,7);
         if (maria ? !mariaDbVersionNumbers(database.serverVersion()) : version < minimum) return {};
         const QString dictionary = !maria && version >= QVersionNumber(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
+        // SQL cannot use MySQL's internal filename character set. Simple names
+        // have the same spelling in the InnoDB dictionary. For escaped names
+        // only accept the decoded name of a dedicated MySQL 8+ tablespace.
+        static const QRegularExpression plainName(QStringLiteral(R"(\A[A-Za-z0-9_]+\z)"));
+        const bool plain = plainName.match(node.database).hasMatch() && plainName.match(node.object).hasMatch();
+        const QString target = "CAST(CONCAT(IF(@@lower_case_table_names=0,t.TABLE_SCHEMA,LOWER(t.TABLE_SCHEMA)),"
+                               "'/',IF(@@lower_case_table_names=0,t.TABLE_NAME,LOWER(t.TABLE_NAME))) AS BINARY)";
+        QString identity;
+        if (plain) {
+            identity = "BINARY i.NAME=" + target;
+        } else if (!maria && version >= QVersionNumber(8, 0)) {
+            identity = "EXISTS (SELECT 1 FROM information_schema.INNODB_TABLESPACES s "
+                       "WHERE s.SPACE=i.SPACE AND s.SPACE_TYPE='Single' AND BINARY s.NAME=" + target + ")";
+        } else {
+            identity = "BINARY i.NAME=CONCAT(CAST(CONVERT(t.TABLE_SCHEMA USING filename) AS BINARY),"
+                       "'/',CAST(CONVERT(t.TABLE_NAME USING filename) AS BINARY))";
+        }
         const auto result = database.executeBound(
             "SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID FROM information_schema." + dictionary + " i "
             "JOIN information_schema.TABLES t ON BINARY t.TABLE_SCHEMA=? AND BINARY t.TABLE_NAME=? "
             "WHERE t.TABLE_TYPE='BASE TABLE' AND t.ENGINE='InnoDB' "
-            "AND BINARY i.NAME=CONCAT(CAST(CONVERT(t.TABLE_SCHEMA USING filename) AS BINARY),"
-            "'/',CAST(CONVERT(t.TABLE_NAME USING filename) AS BINARY))",
+            "AND " + identity,
             {node.database, node.object}, {2,8192,1024}, cancel);
         if (!result.error.isEmpty() || result.cancelled || result.truncated ||
             result.cellTruncated || result.rows.size() != 1) return {};

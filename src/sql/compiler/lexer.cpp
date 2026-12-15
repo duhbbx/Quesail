@@ -2,6 +2,7 @@
 #include "../source_prefix.hpp"
 #include "../postgres_parameter.hpp"
 #include "polardb_postgres.hpp"
+#include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
@@ -13,6 +14,7 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 
 namespace quesail::sql::compiler {
 namespace {
@@ -109,6 +111,7 @@ bool validUTF8(Compilation &c) {
 }
 class Lexer {
 public:
+  std::optional<std::size_t> unfinishedIdentifier;
   explicit Lexer(Compilation &c, bool opaqueComments, bool recoverSymbols)
       : c(c), s(c.source.text()),
         mysql(isMySqlDialect(c.dialect)),
@@ -147,9 +150,11 @@ public:
         if (const auto next = h2ModeExtension(mode.value)) h2Mode = *next;
     };
     const bool ydb = c.dialect == Dialect::Ydb;
+    const bool clickHouse = c.options.extension == SqlExtension::ClickHouse;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
     const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
+    const bool dameng = c.options.extension == SqlExtension::Dameng;
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     const bool drill = c.dialect == Dialect::Drill;
     auto drillQuoting = c.options.drillQuotingState;
@@ -173,7 +178,7 @@ public:
     const bool databend = c.dialect == Dialect::Databend;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
-      if (space(s[i]) || (pg && s[i] == '\v')) {
+      if (space(s[i]) || ((pg || clickHouse) && s[i] == '\v')) {
         ++i;
         continue;
       }
@@ -182,6 +187,7 @@ public:
         break;
       }
       const auto start = i;
+      if (clickHouse && clickHouseToken(start)) continue;
       if (couchbase && couchbaseToken(start)) continue;
       if (ydb && s.compare(i, 2, "@@") == 0) {
         i += 2;
@@ -266,6 +272,11 @@ public:
       }
       if (!opaqueComments && s.compare(i, 4, "/*T!") == 0 && mysql) {
         tidbFeatureComment();
+        continue;
+      }
+      if (!opaqueComments && c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None &&
+          s.compare(i, 8, "/*!50100") == 0 && i + 8 < s.size() && space(s[i + 8])) {
+        mysqlPartitionComment();
         continue;
       }
       constexpr std::string_view tiDbHiddenIndex = "/*!80000 INVISIBLE */";
@@ -416,6 +427,23 @@ public:
           continue;
         }
       }
+      if (pg && c.options.extension == SqlExtension::CockroachDb && i + 1 < s.size() && s[i + 1] == '\'') {
+        // CockroachDB distinguishes bit arrays (B) from byte strings (b).
+        if (s[i] == 'B') {
+          postgresBitString(start);
+          continue;
+        }
+        if (s[i] == 'b' || s[i] == 'x' || s[i] == 'X') {
+          const bool escapes = s[i++] == 'b';
+          quoted(start, '\'', TokenKind::BinaryLiteral, escapes);
+          continue;
+        }
+      }
+      if (pg && c.options.extension == SqlExtension::None && i + 1 < s.size() && s[i + 1] == '\'' &&
+          (s[i] == 'B' || s[i] == 'b' || s[i] == 'X' || s[i] == 'x')) {
+        postgresBitString(start);
+        continue;
+      }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
           ((mssql || sqlAnywhere || h2 || oracle) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
@@ -498,6 +526,11 @@ public:
       }
       if (s[i] == '[' && (mssql || sqlite || cubrid || sqlAnywhere || c.dialect == Dialect::Access)) {
         quoted(start, ']', TokenKind::Identifier, false);
+        continue;
+      }
+      if (clickHouse && s[i] == '@' && s.compare(i, 2, "@@") != 0) {
+        ++i;
+        emit(TokenKind::Symbol, start);
         continue;
       }
       if (mysql && s[i] == '@') {
@@ -586,7 +619,7 @@ public:
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
-        while (i < s.size() && word(s[i]))
+        while (i < s.size() && (word(s[i]) || (dameng && s[i] == '#')))
           ++i;
         if (i == start + 1)
           error(start, "expected parameter name");
@@ -852,15 +885,19 @@ public:
         continue;
       }
       const auto nationalIdentifierCharacter = [](char ch) { return ch == '@' || ch == '#' || ch == '$'; };
-      if (alpha(s[i]) || ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i])) ||
+      // DMSQL variables may start with # or $. Keep @ separate for
+      // module links, including when no whitespace precedes the link.
+      if (alpha(s[i]) || (dameng && (s[i] == '#' || s[i] == '$')) ||
+          ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i])) ||
           (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
         while (i < s.size() && (ksql ? ksqlWord(s[i]) :
-               word(s[i]) || ((cubrid || edb) && s[i] == '#') ||
+               word(s[i]) || ((cubrid || edb || dameng) && s[i] == '#') ||
                ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
-               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick) || static_cast<unsigned char>(s[i]) < 128) &&
+               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick || clickHouse) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
+        if (clickHouse && recoverSymbols) clickHouseIdentifierPrefix();
         if (yellowbrick && std::string_view(s).substr(start, i - start).find('$') != std::string_view::npos) {
           error(start, "Yellowbrick unquoted identifiers cannot contain a dollar sign");
         } else if (netezza && s[start] == '_') {
@@ -902,6 +939,11 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
+      if (pg && c.options.extension == SqlExtension::CockroachDb && s.compare(i, 3, ":::") == 0) {
+        i += 3;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
       for (auto op : {"<=>", "::", "<=", ">=", "<>", "!=", "||", "&&", ":="}) {
         if (s.compare(i, std::char_traits<char>::length(op), op) == 0) {
           i += std::char_traits<char>::length(op);
@@ -913,11 +955,14 @@ public:
       if (combined)
         continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          ((cubrid || crate || drill) && (s[i] == '{' || s[i] == '}')) ||
+          ((cubrid || crate || drill || c.options.extension == SqlExtension::ClickHouse ||
+            (pg && c.options.extension == SqlExtension::CockroachDb)) &&
+           (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || ((oracle || c.dialect == Dialect::Informix) && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
-          c.dialect == Dialect::Ignite3 || drill || ksql) &&
+          c.dialect == Dialect::Ignite3 || drill || ksql || c.options.extension == SqlExtension::ClickHouse ||
+          isOlapExtension(c.options.extension)) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
@@ -1066,6 +1111,7 @@ private:
         value += ch;
       }
     }
+    if (identifier) unfinishedIdentifier = start;
     error(start, "unterminated Couchbase SQL++ quoted token");
   }
 
@@ -1073,6 +1119,7 @@ private:
                        bool google) {
     i = literal.end;
     if (!literal.closed) {
+      if (literal.identifier) unfinishedIdentifier = start;
       error(start, "unterminated quoted SQL token");
       return;
     }
@@ -1150,6 +1197,125 @@ private:
   enum class AthenaLex { Start, Create, External, Table, Alter, AlterTable, PartitionAction, Hive, Query };
   AthenaLex athenaLex = AthenaLex::Start;
   std::size_t i = ::quesail::sql::detail::sqlTextStart(s), trailingSignsEnd = 0;
+  ::quesail::sql::detail::ClickHouseNumberContext clickHouseNumbers;
+  void clickHouseIdentifierPrefix() {
+    while (i < s.size() && word(s[i])) {
+      if (static_cast<unsigned char>(s[i]) < 128) {
+        ++i;
+        continue;
+      }
+      const auto tail = std::string_view(s).substr(i);
+      if (::quesail::sql::detail::clickHouseSpaceWidth(tail) ||
+          ::quesail::sql::detail::clickHouseRegion(s, i)) break;
+      const auto width = utf8CharacterBytes(tail, false);
+      if (!width) break;
+      i += width;
+    }
+  }
+
+  bool clickHouseToken(std::size_t start) {
+    using Kind = ::quesail::sql::detail::ClickHouseRegionKind;
+    if (static_cast<unsigned char>(s[i]) >= 128) {
+      if (const auto width = ::quesail::sql::detail::clickHouseSpaceWidth(std::string_view(s).substr(i))) {
+        i += width;
+        return true;
+      }
+    }
+    if (s[i] == '.' && clickHouseNumbers.afterValue) {
+      ++i;
+      emit(TokenKind::Symbol, start);
+      return true;
+    }
+    if (const auto numeric = ::quesail::sql::detail::clickHouseNumber(s, start, clickHouseNumbers)) {
+      i = numeric->end;
+      if (!numeric->valid) {
+        error(start, "invalid ClickHouse numeric literal or digit separator");
+        return true;
+      }
+      // Unlike MySQL's binary strings, unquoted 0x and 0b constants are
+      // numeric. Keep their original spelling in the source range only.
+      auto value = s.substr(start, i - start);
+      value.erase(std::remove(value.begin(), value.end(), '_'), value.end());
+      if (numeric->base != 10) {
+        std::uint64_t integer = 0;
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data() + 2, end, integer, int(numeric->base));
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
+          c.report(DiagnosticCode::UnsupportedSyntax, {start, i},
+                   "ClickHouse based integer exceeds the local UInt64 literal range");
+          return true;
+        }
+        value = std::to_string(integer);
+      }
+      emit(TokenKind::Number, start, std::move(value));
+      return true;
+    }
+    const auto region = ::quesail::sql::detail::clickHouseRegion(s, start);
+    if (!region) {
+      if (static_cast<unsigned char>(s[i]) >= 128) {
+        // Retain complete characters in the private completion copy so the
+        // caret can replace a bare prefix by a quoted identifier.
+        if (recoverSymbols) clickHouseIdentifierPrefix();
+        if (i == start) i += std::max<std::size_t>(1, utf8CharacterBytes(std::string_view(s).substr(i), false));
+        if (recoverSymbols) emit(TokenKind::Word, start);
+        else error(start, "ClickHouse identifiers with non-ASCII characters must be quoted");
+        return true;
+      }
+      if (s[i] != '$') return false;
+      ++i;
+      while (i < s.size() && (::quesail::sql::detail::clickHouseWordByte(s[i]) || s[i] == '$')) ++i;
+      emit(i == start + 1 ? TokenKind::Symbol : TokenKind::Word, start);
+      return true;
+    }
+    i = region->end;
+    if (!region->closed) {
+      if (region->kind == Kind::Identifier) unfinishedIdentifier = start;
+      error(start, region->kind == Kind::BlockComment ? "unterminated block comment" :
+                   region->delimiter == 1 ? "unterminated quoted token" : "unterminated quoted SQL token");
+    } else if (region->kind == Kind::InvalidHash) {
+      error(start, "ClickHouse hash comments require a space or exclamation mark");
+    } else if (region->kind == Kind::BlockComment || region->kind == Kind::LineComment) {
+      emit(TokenKind::Comment, start);
+    } else {
+      const auto payload = std::string_view(s).substr(start + region->delimiter, i - start - 2 * region->delimiter);
+      std::string value;
+      if (!region->escaped) value.assign(payload);
+      else if (!::quesail::sql::detail::decodeClickHouseQuoted(payload, s[start], value)) {
+        error(start, "invalid ClickHouse escape sequence");
+        return true;
+      }
+      emit(region->kind == Kind::Identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+    }
+    return true;
+  }
+
+  void mysqlPartitionComment() {
+    const auto begin = i;
+    const auto body = begin + 8;
+    const auto end = s.find("*/", body);
+    if (end == std::string::npos) {
+      i = s.size();
+      error(begin, "unterminated MySQL partition comment");
+      return;
+    }
+    i = end + 2;
+    const auto payload = std::string_view(s).substr(body, end - body);
+    const auto first = payload.find_first_not_of(" \t\r\n");
+    if (!c.options.mySqlAtLeast(5, 1) || first == std::string_view::npos ||
+        asciiUpper(payload.substr(first, 9)) != "PARTITION" || payload.find("/*") != std::string_view::npos) {
+      c.report(DiagnosticCode::UnsupportedSyntax, {begin, i}, "unsupported MySQL executable comment");
+      return;
+    }
+    // Explicit boundaries let only CREATE TABLE consume this production.
+    // Never splice the content into an arbitrary query or split it into statements.
+    if (c.options.limits.tokens - c.tokens.size() < 2) {
+      c.report(DiagnosticCode::ResourceLimit, {begin, i}, "token limit exceeded");
+      return;
+    }
+    c.tokens.push_back({TokenKind::Symbol, {begin, body}, "/*!50100"});
+    ddlCommentTokens(body, payload, true);
+    if (c.diagnostics.empty()) c.tokens.push_back({TokenKind::Symbol, {end, i}, "*/"});
+  }
   void tidbFeatureComment() {
     const auto begin = i;
     const auto end = s.find("*/", i + 4);
@@ -1200,8 +1366,11 @@ private:
       unsupported();
       return;
     }
+    ddlCommentTokens(body, payload, false);
+  }
+  void ddlCommentTokens(std::size_t body, std::string_view payload, bool partition) {
     auto options = c.options;
-    options.limits.tokens -= c.tokens.size();
+    options.limits.tokens -= c.tokens.size() + (partition ? 1 : 0);
     Compilation fragment(c.dialect, std::string(payload), std::move(options), c.source.name());
     lex(fragment, false, recoverSymbols);
     for (const auto &diagnostic : fragment.diagnostics)
@@ -1210,8 +1379,9 @@ private:
     if (!c.diagnostics.empty()) return;
     for (auto &token : fragment.tokens) {
       if (token.kind == TokenKind::End) break;
-      if (token.kind == TokenKind::Comment || token.value == ";") {
-        unsupported();
+      if (token.kind == TokenKind::Comment || (token.kind == TokenKind::Symbol && token.value == ";")) {
+        c.report(DiagnosticCode::UnsupportedSyntax, {body + token.range.begin, body + token.range.end},
+                 "comments and statement separators are not allowed inside a DDL feature comment");
         return;
       }
       token.range.begin += body;
@@ -1354,6 +1524,10 @@ private:
       }
     }
     if (c.options.extension == SqlExtension::Athena) updateAthenaLex(kind, value);
+    if (c.options.extension == SqlExtension::ClickHouse && kind != TokenKind::Comment)
+      clickHouseNumbers.observe(kind == TokenKind::Word || kind == TokenKind::Identifier ||
+                                kind == TokenKind::Number, kind == TokenKind::Symbol
+                                    ? std::string_view(value) : std::string_view{});
     c.tokens.push_back({kind, {start, i}, std::move(value)});
   }
   void updateAthenaLex(TokenKind kind, std::string_view value) {
@@ -1396,6 +1570,41 @@ private:
   }
   void error(std::size_t start, const char *message) {
     c.report(DiagnosticCode::LexicalError, {start, i}, message);
+  }
+  void postgresBitString(std::size_t start) {
+    // PostgreSQL X'F' is four bits, not a byte. Newline-separated
+    // continuations inherit the base of the first segment.
+    const bool hex = s[start] == 'x' || s[start] == 'X';
+    std::string literal = hex ? "X'" : "B'";
+    ++i;
+    for (;;) {
+      ++i; // opening quote
+      while (i < s.size() && s[i] != '\'') {
+        if ((i & 4095u) == 0) checkStop(c);
+        const auto ch = s[i++];
+        if (hex ? !cqlHex(ch) : ch != '0' && ch != '1') {
+          error(i - 1, c.options.extension == SqlExtension::CockroachDb ? "CockroachDB 位串只允许 0 和 1" :
+                       hex ? "invalid PostgreSQL hexadecimal digit" : "invalid PostgreSQL bit digit");
+          while (i < s.size() && s[i] != '\'') {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+          if (i < s.size()) ++i;
+          return;
+        }
+        literal.push_back(ch);
+      }
+      if (i == s.size()) {
+        error(start, c.options.extension == SqlExtension::CockroachDb ? "CockroachDB 位串未闭合" : "unterminated PostgreSQL bit string");
+        return;
+      }
+      ++i;
+      const auto next = postgresStringContinuation(s, i);
+      if (!next) break;
+      i = *next;
+    }
+    literal.push_back('\'');
+    emit(TokenKind::BinaryLiteral, start, std::move(literal));
   }
   void firebirdBinaryString(std::size_t start) {
     const bool segmented = featureStatus(c.dialect, c.options, SqlFeature::FirebirdSegmentedStrings) ==
@@ -1579,7 +1788,8 @@ private:
               bool keepDoubledQuote = false) {
     const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
-    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
+    const bool cockroach = pg && c.options.extension == SqlExtension::CockroachDb;
+    const bool postgresString = pg && (cockroach || usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
         c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
     const bool h2String = c.dialect == Dialect::H2 && close == '\'' && kind == TokenKind::String;
@@ -1612,6 +1822,13 @@ private:
           ++i;
           continue;
         }
+        if (cockroach && kind == TokenKind::BinaryLiteral) {
+          if (escapes) emit(kind, start, encodeHexOctets(value));
+          else if (value.size() % 2 || value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            error(start, "CockroachDB 十六进制字节串必须由成对的十六进制数字组成");
+          else emit(kind, start, asciiUpper(value));
+          return;
+        }
         if (postgresString) {
           if (const auto next = postgresStringContinuation(s, i)) {
             i = *next + 1;
@@ -1619,9 +1836,9 @@ private:
           }
           if (escapes) {
             for (std::string_view decoded = value; !decoded.empty();) {
-              const auto bytes = utf8CharacterBytes(decoded, false);
+              const auto bytes = utf8CharacterBytes(decoded, cockroach);
               if (!bytes) {
-                error(start, "PostgreSQL string escapes produce invalid UTF-8");
+                error(start, cockroach ? "CockroachDB 字符串转义结果不是有效的 UTF-8" : "PostgreSQL string escapes produce invalid UTF-8");
                 return;
               }
               decoded.remove_prefix(bytes);
@@ -1673,6 +1890,16 @@ private:
           const auto escape = decodeGoogleSqlEscape(std::string_view(s).substr(i - 1), false);
           if (!escape) {
             error(start, "invalid Unicode or octal escape in Athena Hive string");
+            return;
+          }
+          value.append(escape->bytes.data(), escape->decodedWidth);
+          i += escape->encodedWidth - 1;
+          continue;
+        }
+        if (cockroach) {
+          const auto escape = decodeCockroachEscape(std::string_view(s).substr(i - 1));
+          if (!escape) {
+            error(i - 1, "CockroachDB 字面量中的转义序列无效");
             return;
           }
           value.append(escape->bytes.data(), escape->decodedWidth);
@@ -1747,6 +1974,7 @@ private:
       } else
         value += ch;
     }
+    if (kind == TokenKind::Identifier && opening == start) unfinishedIdentifier = start;
     error(start, "unterminated quoted token");
   }
 };
@@ -1762,9 +1990,11 @@ std::optional<std::size_t> utf8LiteralCharacters(std::string_view bytes) {
   return characters;
 }
 
-void lex(Compilation &c, bool opaqueComments, bool recoverSymbols) {
-  if (validUTF8(c))
-    Lexer(c, opaqueComments, recoverSymbols).run();
+std::optional<std::size_t> lex(Compilation &c, bool opaqueComments, bool recoverSymbols) {
+  if (!validUTF8(c)) return std::nullopt;
+  Lexer lexer(c, opaqueComments, recoverSymbols);
+  lexer.run();
+  return lexer.unfinishedIdentifier;
 }
 bool mySqlBinaryLiteralHasValidUtf8(std::string_view literal, bool allowFourBytes) {
   if (literal.size() > 16 * 1024 || !mySqlBinaryLiteral(literal)) return true;

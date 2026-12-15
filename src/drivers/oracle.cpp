@@ -27,10 +27,14 @@ class OracleDatabase final : public Database {
     int versionMajor_=0;
     bool implicitAvailable_=false;
     dpiContext* context_=nullptr; dpiConn* conn_=nullptr;
-    void check(int status) const {
+    void check(int status, bool executingSql = false) const {
         if (status==DPI_SUCCESS) return;
         dpiErrorInfo error{}; dpiContext_getError(context_,&error);
-        native::fail(QString::fromUtf8(error.message,error.messageLength));
+        auto message = QString::fromUtf8(error.message,error.messageLength);
+        // Only dpiStmt_execute exposes the parse offset for the submitted SQL.
+        if (executingSql && error.code >= 900 && error.code < 1000 && error.offset > 0)
+            message += QStringLiteral(" [OCI offset=%1]").arg(error.offset);
+        native::fail(message);
     }
     QueryResult readStatement(dpiStmt* stmt,uint32_t count,QueryLimits limits,const Cancellation& cancel){
         native::Collector c(limits);check(dpiStmt_setFetchArraySize(stmt,1));
@@ -211,7 +215,7 @@ public:
         if(cancel->load()) { c.result.cancelled=true; return c.result; }
         check(dpiStmt_setFetchArraySize(stmt,1)); check(dpiStmt_setPrefetchRows(stmt,0));
         dpiStmtInfo statementInfo{};check(dpiStmt_getInfo(stmt,&statementInfo));
-        uint32_t count=0; check(dpiStmt_execute(stmt,autoCommit_?DPI_MODE_EXEC_COMMIT_ON_SUCCESS:DPI_MODE_EXEC_DEFAULT,&count));
+        uint32_t count=0; check(dpiStmt_execute(stmt,autoCommit_?DPI_MODE_EXEC_COMMIT_ON_SUCCESS:DPI_MODE_EXEC_DEFAULT,&count),true);
         auto result=readStatement(stmt,count,limits,cancel);qint64 remaining=limits.maxBytes-result.cachedBytes;int sets=0;
         if(implicitAvailable_ && statementInfo.isPLSQL)for(;;){dpiStmt* cursor=nullptr;check(dpiStmt_getImplicitResult(stmt,&cursor));if(!cursor)break;struct Cursor{dpiStmt* value;~Cursor(){dpiStmt_release(value);}}owned{cursor};if(++sets>32 || remaining<128){result.truncated=true;continue;}uint32_t columns=0;check(dpiStmt_getNumQueryColumns(cursor,&columns));auto current=limits;current.maxBytes=remaining;auto extra=readStatement(cursor,columns,current,cancel);remaining-=extra.cachedBytes;result.moreResults<<std::move(extra);if(cancel->load()){result.cancelled=true;break;}}
         return result;

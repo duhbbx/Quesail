@@ -132,7 +132,7 @@ QStringList readWritableColumns(Database& db,const Object& object,const TaskCont
 
 QString rewriteTableStatement(const QString& script,const CatalogNode& source,const QString& destination) {
     auto bytes=script.toUtf8();
-    const auto parsed=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::PostgreSQL);
+    const auto parsed=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::CockroachDb);
     if (!parsed.diagnostics.empty()) fail("未能解析服务器的建表定义。");
     QVector<sql::Token> tokens;
     for (const auto& token:parsed.tokens) if (token.kind!=sql::TokenKind::Comment) tokens << token;
@@ -291,7 +291,7 @@ qint64 copyCockroachTable(Database& db,const CatalogNode& source,const QString& 
     const auto ddl=object.sql.toUtf8();
     const std::string_view script(ddl.constData(),ddl.size());
     QStringList commands;
-    for (const auto& span:sql::splitStatements(script,sql::Dialect::PostgreSQL))
+    for (const auto& span:sql::splitStatements(script,sql::Dialect::CockroachDb))
         commands << rewriteTableStatement(QString::fromUtf8(ddl.mid(span.begin,span.end-span.begin)),source,destination);
     if (commands.isEmpty() || !commands.front().startsWith("CREATE TABLE",Qt::CaseInsensitive))
         fail("没有读取到可复制的完整建表语句。");

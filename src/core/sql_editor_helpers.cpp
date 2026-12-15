@@ -165,6 +165,10 @@ int parseInsertList(const QVector<MappedToken> &tokens, int first, InsertList ki
         bool end = i == tokens.size();
         if (!end) {
             const auto &tok = tokens[i];
+            // A missing closing parenthesis must not pull a later statement into this value.
+            if (kind == InsertList::Values && (isSymbol(tok, ";") ||
+                (!depth && isWordIn(tok, {"SELECT", "RETURNING", "ON"}))))
+                return -1;
             if (isSymbol(tok, "(") || isSymbol(tok, "[")) {
                 ++depth;
                 continue;
@@ -184,7 +188,10 @@ int parseInsertList(const QVector<MappedToken> &tokens, int first, InsertList ki
                 continue;
             }
         }
-        if (!projection && (i == tokens.size() || (end && !isSymbol(tokens[i], ")"))))
+        // The current VALUES row often has no closing ')' yet. A target list
+        // must be complete before we can identify its source.
+        if (!projection && end && (i == tokens.size() ? kind == InsertList::Columns
+                                                      : !isSymbol(tokens[i], ")")))
             return -1;
         // A star may expand to multiple columns. Do not guess its width,
         // or the ordinal of any following expression in the same arm.
@@ -225,7 +232,7 @@ int projectionBegin(const QVector<MappedToken> &tokens, int pos, sql::Dialect di
         return true;
     };
     if (take("DISTINCT")) {
-        if (dialect == sql::Dialect::PostgreSQL && take("ON")) {
+        if (sql::isPostgresLexicalDialect(dialect) && take("ON")) {
             if (pos >= tokens.size() || !isSymbol(tokens[pos], "("))
                 return -1;
             return afterParentheses(tokens, pos);
@@ -278,6 +285,56 @@ int findHitSlot(const QVector<TupleSlot> &slotsList, int cursorOffset) {
     return -1;
 }
 
+// Locate the explicit target list without mistaking a dialect-specific
+// modifier (partition list, TOP expression or table hint) for column names.
+int insertTargetOpen(const QVector<MappedToken> &tokens, int insert, sql::Dialect dialect) {
+    for (int i = insert + 1; i < tokens.size(); ++i) {
+        if (isWordIn(tokens[i], {"VALUES", "VALUE", "SELECT", "INSERT", "SET", "OUTPUT"}))
+            return -1;
+        if (!isSymbol(tokens[i], "("))
+            continue;
+        const auto &before = tokens[i - 1];
+        if (!isWordIn(before, {"WITH", "PARTITION", "TOP"}))
+            return i;
+        if (!(dialect == sql::Dialect::MySQL && isWord(before, "PARTITION")) &&
+            !(dialect == sql::Dialect::SQLServer && (isWord(before, "WITH") ||
+              (i == insert + 2 && isWord(before, "TOP")))))
+            return -1;
+        const int after = afterParentheses(tokens, i);
+        if (after < 0)
+            return -1;
+        i = after - 1;
+    }
+    return -1;
+}
+
+int insertSource(const QVector<MappedToken> &tokens, int pos, sql::Dialect dialect) {
+    if (sql::isPostgresLexicalDialect(dialect) && isWord(tokens[pos], "OVERRIDING")) {
+        if (pos + 3 >= tokens.size() || !isWordIn(tokens[pos + 1], {"SYSTEM", "USER"}) ||
+            !isWord(tokens[pos + 2], "VALUE"))
+            return -1;
+        return pos + 3;
+    }
+    if (dialect == sql::Dialect::SQLServer && isWord(tokens[pos], "OUTPUT")) {
+        // OUTPUT can have its own INTO target. Neither that target nor
+        // calls and subqueries in the output list are source values.
+        for (++pos; pos < tokens.size(); ++pos) {
+            if (isWordIn(tokens[pos], {"VALUES", "SELECT"}))
+                return pos;
+            if (isWordIn(tokens[pos], {"INSERT", "UPDATE", "DELETE", "DEFAULT"}))
+                return -1;
+            if (isSymbol(tokens[pos], "(")) {
+                const int after = afterParentheses(tokens, pos);
+                if (after < 0)
+                    return -1;
+                pos = after - 1;
+            }
+        }
+        return -1;
+    }
+    return pos;
+}
+
 bool isIdentToken(const MappedToken &tok) {
     return tok.kind == sql::TokenKind::Word || tok.kind == sql::TokenKind::Identifier;
 }
@@ -294,12 +351,8 @@ InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorO
     for (int idx = 0; idx < tokens.size(); ++idx) {
         if (!isWord(tokens[idx], "INSERT"))
             continue;
-        int open = idx + 1;
-        while (open < tokens.size() && !isSymbol(tokens[open], "(") &&
-               !isWordIn(tokens[open], {"VALUES", "VALUE", "SELECT", "INSERT", "SET"}))
-            ++open;
-        if (open >= tokens.size() || !isSymbol(tokens[open], "(") ||
-            isWordIn(tokens[open - 1], {"WITH", "PARTITION", "TOP"}))
+        const int open = insertTargetOpen(tokens, idx, dialect);
+        if (open < 0)
             continue;
 
         QVector<TupleSlot> columns;
@@ -308,11 +361,15 @@ InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorO
             continue;
 
         const int colHit = findHitSlot(columns, cursorOffset);
-        int pos = close + 1;
+        int pos = insertSource(tokens, close + 1, dialect);
+        if (pos < 0)
+            continue;
         const bool values = isWordIn(tokens[pos], {"VALUES", "VALUE"});
         pos = values ? pos + 1 : findInsertSelect(tokens, pos, true);
         while (pos >= 0 && pos < tokens.size()) {
-            if (values && !isSymbol(tokens[pos], "("))
+            if (values && dialect == sql::Dialect::MySQL && isWord(tokens[pos], "ROW"))
+                ++pos;
+            if (values && (pos >= tokens.size() || !isSymbol(tokens[pos], "(")))
                 break;
             const int first = values ? pos + 1 : projectionBegin(tokens, pos + 1, dialect);
             if (first < 0)

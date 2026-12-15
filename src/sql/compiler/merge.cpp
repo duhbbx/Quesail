@@ -72,6 +72,7 @@ Statement Parser::h2MergeInto(bool replace) {
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = context_.dialect == Dialect::Db2;
+  const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
@@ -85,11 +86,24 @@ Statement Parser::merge() {
   if (derby && version && !version->couldMeet(10, 11))
     fail("Derby MERGE requires 10.11 or later", DiagnosticCode::UnsupportedVersion);
   const auto offer = [&](std::initializer_list<const char *> options) {
-    if ((!grammar.h2 && !db2 && !derby) || !nameCompletionProbe_ ||
+    if ((!grammar.h2 && !db2 && !derby && !nativeOracle) || !nameCompletionProbe_ ||
         current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;
     site.keywords.insert(site.keywords.end(), options.begin(), options.end());
     site.keywordPunctuation = true;
+  };
+  const auto afterRelation = [&](const char *keyword) {
+    // The marker may already have been parsed as a bare table alias. At
+    // the end of the input it can instead start a mandatory delimiter.
+    if (nativeOracle && nameCompletionProbe_ && nameCompletionProbe_->implicitAlias &&
+        previous().range.begin == nameCompletionProbe_->offset &&
+        (current().kind == TokenKind::End || at(";"))) {
+      nameCompletionProbe_->implicitAlias = false;
+      nameCompletionProbe_->keywords.emplace_back(keyword);
+      nameCompletionProbe_->keywordPunctuation = true;
+    } else {
+      offer({keyword});
+    }
   };
   expect("MERGE");
   offer({"INTO"});
@@ -105,7 +119,7 @@ Statement Parser::merge() {
     fail("H2 MERGE requires a table with at most one schema qualifier");
   if (derby && !s.target->columnAliases.empty())
     fail("Derby MERGE does not allow derived column names on its target");
-  offer({"USING"});
+  afterRelation("USING");
   expect("USING");
   if (derby && completionNameAhead())
     nameCompletionProbe_->expressionKeywords = {"TABLE"};
@@ -120,12 +134,27 @@ Statement Parser::merge() {
     if (!source.columnAliases.empty())
       fail("Derby MERGE does not allow derived column names on its source");
   }
-  offer({"ON"});
+  afterRelation("ON");
   expect("ON");
+  // A cursor in a partial predicate or VALUES list still needs the real
+  // USING and target scopes. Only offer a bounded tail to the completion
+  // retry at a statement boundary, after a complete expression.
+  const auto editingLastOperand = [&](ExprId id, bool acceptClosing = false) {
+    if (!nativeOracle || !nameCompletionProbe_ || !id) return false;
+    const bool autoClosed = acceptClosing && at(")") && cursor_ + 1 < tokens_.size() &&
+        (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1));
+    if (!autoClosed && current().kind != TokenKind::End && !at(";")) return false;
+    const auto span = context_.ast.expression(id).range;
+    return span.begin <= nameCompletionProbe_->offset && nameCompletionProbe_->offset < span.end;
+  };
   if (grammar.oracle) {
     expect("(");
     s.mergeOn = expression();
+    if (editingLastOperand(s.mergeOn))
+      nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, ") WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
     expect(")");
+    if (editingLastOperand(s.mergeOn))
+      nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, " WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
   } else
     s.mergeOn = expression();
   requireScalar(s.mergeOn);
@@ -133,13 +162,19 @@ Statement Parser::merge() {
   std::array<std::size_t, 3> counts{};
   std::array<MergeAction, 3> firstAction{};
   std::array<bool, 3> firstConditional{};
-  offer({"WHEN MATCHED", "WHEN NOT MATCHED"});
+  const auto offerBranches = [&](bool afterWhen) {
+    if (!nativeOracle || !counts[std::size_t(MergeMatch::Matched)])
+      offer({afterWhen ? "MATCHED" : "WHEN MATCHED"});
+    if (!nativeOracle || !counts[std::size_t(MergeMatch::NotMatchedTarget)])
+      offer({afterWhen ? "NOT MATCHED" : "WHEN NOT MATCHED"});
+  };
+  offerBranches(false);
   while (eat("WHEN")) {
     if (s.mergeClauses.size() >= 256)
       fail("MERGE clause count exceeds budget", DiagnosticCode::ResourceLimit);
     MergeClause clause;
     clause.origin.begin = previous().range.begin;
-    offer({"MATCHED", "NOT MATCHED"});
+    offerBranches(true);
     if (eat("NOT")) {
       offer({"MATCHED"});
       expect("MATCHED");
@@ -162,7 +197,7 @@ Statement Parser::merge() {
     } else
       expect("MATCHED");
     const auto category = std::size_t(clause.match);
-    offer({"AND", "THEN"});
+    if (!grammar.oracle) offer({"AND", "THEN"});
     if (eat("AND")) {
       if (grammar.oracle)
         fail(
@@ -174,6 +209,8 @@ Statement Parser::merge() {
     expect("THEN");
     if (clause.match == MergeMatch::NotMatchedTarget)
       offer({"INSERT"});
+    else if (nativeOracle)
+      offer({"UPDATE SET"});
     else
       offer({"UPDATE SET", "DELETE"});
     if (db2) offer({"SIGNAL SQLSTATE"});
@@ -192,11 +229,14 @@ Statement Parser::merge() {
           if (a.targets.size() != 1)
             fail("Oracle MERGE tuple assignments are not covered",
                  DiagnosticCode::UnsupportedSyntax);
+        offer({"WHERE"});
         if (eat("WHERE")) {
           clause.condition = expression();
           requireScalar(clause.condition);
         }
+        offer({"DELETE WHERE"});
         if (eat("DELETE")) {
+          offer({"WHERE"});
           expect("WHERE");
           clause.deleteWhere = expression();
           requireScalar(clause.deleteWhere);
@@ -213,7 +253,11 @@ Statement Parser::merge() {
       if (eat("(")) {
         std::set<std::string> seen;
         do {
-          noteTableColumn(s.target->name, s.target->alias);
+          if (!s.target->oracleDatabaseLink) {
+            noteTableColumn(s.target->name, s.target->alias);
+            if (nativeOracle && completionNameAhead())
+              nameCompletionProbe_->oracleMergeInsertColumns.assign(seen.begin(), seen.end());
+          }
           auto name = qualifiedName();
           if (name.size() > 1) {
             if (!grammar.oracle || name.size() != 2)
@@ -253,12 +297,19 @@ Statement Parser::merge() {
         do {
           clause.values.push_back(assignmentValue());
         } while (eat(","));
+        if (editingLastOperand(clause.values.back(), true) && clause.columns.size() <= clause.values.size() + 64) {
+          std::string suffix;
+          for (auto i = clause.values.size(); i < clause.columns.size(); ++i) suffix += ", NULL";
+          if (!at(")")) suffix += ")";
+          if (!suffix.empty()) nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, std::move(suffix));
+        }
         expect(")");
         if (derby && at(",")) fail("Derby MERGE INSERT accepts one VALUES tuple");
         if (!clause.columns.empty() &&
             clause.columns.size() != clause.values.size())
           fail("MERGE INSERT column/value counts differ");
       }
+      if (nativeOracle) offer({"WHERE"});
       if (grammar.oracle && eat("WHERE")) {
         clause.condition = expression();
         requireScalar(clause.condition);
@@ -353,7 +404,7 @@ Statement Parser::merge() {
     }
     clause.origin.end = previous().range.end;
     s.mergeClauses.push_back(std::move(clause));
-    offer({"WHEN MATCHED", "WHEN NOT MATCHED"});
+    offerBranches(false);
   }
   if (s.mergeClauses.empty())
     fail("MERGE requires at least one WHEN branch");
@@ -369,7 +420,11 @@ Statement Parser::merge() {
   }
   if (postgresModern && !context_.options.postgresAtLeast(17) && at("RETURNING"))
     fail("MERGE RETURNING requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+  if (nativeOracle) oracleErrorLogging(s);
   const auto oracleReturning = featureStatus(context_.dialect, context_.options, SqlFeature::OracleMergeReturning);
+  if (nativeOracle && oracleReturning == FeatureStatus::Available &&
+      std::none_of(s.mergeClauses.begin(), s.mergeClauses.end(), [](const auto &branch) { return branch.deleteWhere; }))
+    offer({"RETURNING"});
   if (oracleReturning != FeatureStatus::Unavailable && (at("RETURNING") || at("RETURN"))) {
     if (oracleReturning == FeatureStatus::RequiresNewerVersion)
       fail("MERGE RETURNING requires Oracle 23ai or later", DiagnosticCode::UnsupportedVersion);

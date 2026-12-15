@@ -163,12 +163,43 @@ void applyContextPickerPopupTheme(QWidget *popup) {
 
 } // namespace
 
+class ContextSelect::OptionFilter final : public QSortFilterProxyModel {
+public:
+    OptionFilter(View view, QObject* parent) : QSortFilterProxyModel(parent), fields_(view == View::FieldList) {}
+
+    void setNeedle(const QString& text) {
+        needle_ = text;
+        setFilterFixedString(text);
+    }
+
+    QModelIndex preferred(const QModelIndex& first) const {
+        if (!fields_ || !first.isValid() || needle_.isEmpty()) return first;
+        // Prefer a literal name over an earlier match with separators removed.
+        const auto exact = match(first, Qt::DisplayRole, needle_, 1, Qt::MatchFixedString);
+        return exact.isEmpty() ? first : exact.front();
+    }
+
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex& parent) const override {
+        if (!fields_) return QSortFilterProxyModel::filterAcceptsRow(row, parent);
+        if (needle_.isEmpty()) return true;
+        // Filter only the popup, preserving column names and source identities.
+        auto name = sourceModel()->index(row, filterKeyColumn(), parent).data().toString();
+        if (!needle_.contains(QLatin1Char('_'))) name.remove(QLatin1Char('_'));
+        return name.contains(needle_, Qt::CaseInsensitive);
+    }
+
+private:
+    const bool fields_;
+    QString needle_;
+};
+
 ContextSelect::ContextSelect(QWidget* parent, View view)
     : Select(parent), popup_(new PopupSurface(this)),
       search_(new TextInput(popup_)),
       tree_(view == View::Tree ? new ContextOptionTree(popup_) : nullptr),
       treeModel_(tree_ ? new QStandardItemModel(popup_) : nullptr),
-      empty_(new QLabel("没有匹配的选项", popup_)), filter_(new QSortFilterProxyModel(popup_)) {
+      empty_(new QLabel("没有匹配的选项", popup_)), filter_(new OptionFilter(view, popup_)) {
     auto* list = tree_ ? nullptr : new QListView(popup_);
     options_ = tree_ ? static_cast<QAbstractItemView*>(tree_) : list;
     setStyleSheet("QComboBox { border-radius:6px; }"
@@ -214,14 +245,14 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     layout->addWidget(empty_);
 
     connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) {
-        filter_->setFilterFixedString(text.trimmed());
+        filter_->setNeedle(text.trimmed());
         if (tree_) {
             const QSignalBlocker blocker(tree_);
             tree_->expandAll();
         }
         layoutPopup(false);
         const auto first = filter_->index(0, modelColumn(), options_->rootIndex());
-        auto current = first;
+        auto current = filter_->preferred(first);
         if (tree_ && !text.trimmed().isEmpty() && first.isValid()) {
             const auto matches = filter_->match(first, TreePathRole, text.trimmed(), 1,
                                                 Qt::MatchContains | Qt::MatchRecursive);
@@ -369,7 +400,7 @@ void ContextSelect::showPopup() {
         const QSignalBlocker blocker(search_);
         search_->clear();
     }
-    filter_->setFilterFixedString({});
+    filter_->setNeedle({});
     updatePopupModel();
     layoutPopup();
     const auto first = filter_->index(0, modelColumn(), options_->rootIndex());

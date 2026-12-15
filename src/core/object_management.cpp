@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/oracle_schema_export.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
@@ -20,6 +21,7 @@
 #include "quesail/transwarp_catalog.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
+#include "postgres_view_comments.hpp"
 #include "quesail/postgres_routine.hpp"
 #include "quesail/postgres_materialized_view.hpp"
 #include "quesail/timescale_design.hpp"
@@ -373,7 +375,8 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
         "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" + literal(node.key, profile.driver) +
         "::oid AND n.nspname=" + literal(node.schema, profile.driver) +
         " AND p.proname=" + literal(node.object, profile.driver) +
-        postgresRoutineKindFilter(original.driver, node.kind == "procedure"), cancel, 2);
+        postgresRoutineKindFilter(original.driver, node.kind == "procedure",
+            original.driver == K::PostgreSQL ? db.serverVersion() : QString{}), cancel, 2);
     if (identity.rows.size() != 1 || identity.rows[0][0].toString() != node.detail)
         fail("例程签名已变化，请刷新后重新选择");
 }
@@ -799,6 +802,15 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             else if (qstrcmp(field.key, "TABLE_COLLATION") == 0 && !definition.collation.isEmpty())
                 value = definition.collation;
             add(fields, QString::fromUtf8(field.label), value);
+        }
+        if (profile.driver == K::Oracle) {
+            try {
+                details.sql = readOracleTableDdl(db, definition, cancel).join('\n');
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                details.incompleteDefinition = true;
+                details.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+            }
         }
         if (details.sql.isEmpty()) details.sql = definition.rawSql;
         if (details.sql.isEmpty()) {
@@ -1512,6 +1524,26 @@ CatalogObjectDetails genericJdbcObjectDetails(Database& db,const ConnectionProfi
             add(out.properties,"字段数",QString::number(table.columns.size()));
             add(out.properties,"主键",table.primaryKeyName);
             for (const auto& field:table.columns) add(out.properties,field.name,field.type);
+            // Metadata validated the live catalog, relation kind and exact name.
+            // Native SHOW CREATE is read-only and does not enable the table designer.
+            const bool mysql = names.product.compare("MySQL",Qt::CaseInsensitive)==0 ||
+                               names.product.compare("MariaDB",Qt::CaseInsensitive)==0;
+            if (mysql && (node.kind=="table" || node.kind=="view")) {
+                try {
+                    const auto command = node.kind=="view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ";
+                    const auto result = read(db,command+names.relation(relation),cancel,2);
+                    const auto row = result.rows.value(0);
+                    const auto ddl = row.value(1).toString().trimmed();
+                    if (result.rows.size()!=1 || row.value(0).toString()!=node.object ||
+                        !ddl.startsWith("CREATE ",Qt::CaseInsensitive))
+                        fail("服务器未返回对象定义。");
+                    out.sql = ddl;
+                } catch (const std::exception& error) {
+                    if (cancel->load()) throw;
+                    out.incompleteDefinition = true;
+                    out.warning = "未能读取服务器原始 DDL：" + QString::fromUtf8(error.what());
+                }
+            }
             return out;
         }
         if (node.kind=="column") {
@@ -1542,6 +1574,46 @@ CatalogObjectDetails genericJdbcObjectDetails(Database& db,const ConnectionProfi
     }
     return out;
 }
+}
+
+static QString postgresViewExportSql(Database &db, const ConnectionProfile &profile, const CatalogNode &node,
+                                     const Cancellation &cancel, QString sql) {
+    const PostgresCatalogNames catalog(profile.driver);
+    const auto classes = catalog.object("class");
+    const auto comments = read(db, "SELECT d.objsubid,a.attname,d.description FROM " + classes +
+        " c JOIN " + catalog.object("namespace") + " n ON n.oid=c.relnamespace JOIN " +
+        catalog.object("description") + " d ON d.objoid=c.oid AND d.classoid='" + classes + "'::regclass "
+        "LEFT JOIN " + catalog.object("attribute") + " a ON a.attrelid=c.oid AND a.attnum=d.objsubid "
+        "WHERE c.relkind='v' AND n.nspname=" + design::lit(node.schema, profile.driver) +
+        " AND c.relname=" + design::lit(node.object, profile.driver) +
+        " AND (d.objsubid=0 OR NOT a.attisdropped) ORDER BY d.objsubid", cancel, 4097);
+    TableDefinition view;
+    view.node = node;
+    for (const auto &row : comments.rows) {
+        bool ok = false;
+        const int position = row.value(0).toInt(&ok);
+        if (!ok || position < 0 || row.size() < 3) fail("未能完整读取视图字段");
+        if (position == 0) {
+            view.comment = row[2].toString();
+        } else {
+            TableColumn column;
+            column.name = row[1].toString();
+            if (column.name.isEmpty()) fail("未能完整读取视图字段");
+            column.comment = row[2].toString();
+            view.columns.append(column);
+        }
+    }
+    const auto statements = design::postgresViewComments(profile, view);
+    sql = sql.trimmed();
+    // A final line comment can itself end with a semicolon.
+    if (sql.mid(sql.lastIndexOf('\n') + 1).contains("--")) {
+        const auto tokens = design::tokens(sql, profile.driver);
+        if (!tokens.isEmpty() && tokens.last().kind == sql::TokenKind::Comment &&
+            tokens.last().text.startsWith("--")) sql += "\n;";
+    }
+    if (statements.isEmpty()) return sql;
+    if (!sql.endsWith(';')) sql += ';';
+    return sql + "\n" + statements.join(";\n");
 }
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
@@ -2600,7 +2672,10 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 literal(node.schema, profile.driver) + " AND c.relname=" + literal(node.object, profile.driver), cancel, 2));
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
-        details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
+        if (node.kind == "view" && design::supportsPostgresViewComments(original.driver))
+            details.sql = postgresViewExportSql(db, original, node, cancel, definition.sql);
+        else
+            details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
         if ((usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView" &&
             definition.creationContext.contains("pgMatOid")) {
             details.sql=postgresMaterializedViewScript(definition);

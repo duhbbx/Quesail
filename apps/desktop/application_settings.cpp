@@ -293,7 +293,9 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
     s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
+    s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
     s.completionQualifyWithAlias = flag("completionQualifyWithAlias", false);
+    s.completionSequenceNames = flag("completionSequenceNames", true);
     s.completionPrefixOnly = flag("completionPrefixOnly", false);
     s.completionMinPrefix = number("completionMinPrefix", 1, 1, 4);
     s.completionTriggerDelayMs = number("completionTriggerDelayMs", 150, 0, 2000);
@@ -564,7 +566,9 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
                      {"completionAcceptOnEnter", s.completionAcceptOnEnter},
+                     {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
                      {"completionQualifyWithAlias", s.completionQualifyWithAlias},
+                     {"completionSequenceNames", s.completionSequenceNames},
                      {"completionPrefixOnly", s.completionPrefixOnly},
                      {"completionMinPrefix", s.completionMinPrefix},
                      {"completionTriggerDelayMs", s.completionTriggerDelayMs},

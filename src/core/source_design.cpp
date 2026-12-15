@@ -43,6 +43,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/source_preview.hpp"
 #include "quesail/jdbc_routine_call.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
 #include <QJsonArray>
@@ -429,7 +430,8 @@ QStringList pgOids(Database& db,const ConnectionProfile& p,const CatalogNode& n,
     const PostgresCatalogNames names(p.driver);
     const auto result=checked(db,"SELECT p.oid::text FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+
         " s ON s.oid=p.pronamespace WHERE s.nspname="+literal(n.schema,p.driver)+" AND p.proname="+
-        literal(n.object,p.driver)+postgresRoutineKindFilter(p.driver,n.kind=="procedure")+
+        literal(n.object,p.driver)+postgresRoutineKindFilter(p.driver,n.kind=="procedure",
+            p.driver == K::PostgreSQL ? db.serverVersion() : QString{})+
         " ORDER BY p.oid",cancel,{10000,1024*1024,1024});
     if (result.truncated || result.cellTruncated) fail("例程重载目录超过完整读取上限");
     QStringList out;
@@ -1289,6 +1291,80 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
         return "DROP VIEW "+transwarpQualifiedName(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=(original.driver==K::HighGo || (original.driver==K::IvorySql && isRoutineObject(n.kind)))?qualified(original,n):qualified(p,n);if(quesail::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
+SourceDefinition readSourceForEditor(Database &db, const ConnectionProfile &profile,
+                                     const CatalogNode &node, const Cancellation &cancel) {
+    const auto kind = profile.driver;
+    if (node.kind != "trigger" || (kind != K::Dameng && kind != K::MySQL))
+        return readSourceDefinition(db, profile, node, cancel);
+
+    try {
+        return readSourceDefinition(db, profile, node, cancel);
+    } catch (const std::runtime_error &e) {
+        if (cancel->load() || node.object.isEmpty()) throw;
+        const auto error = QString::fromUtf8(e.what());
+        const bool dm = kind == K::Dameng;
+        const bool denied = dm && (error.contains("-5669") || error.contains("权限不足") ||
+                                   error.contains("insufficient privileges", Qt::CaseInsensitive));
+        const bool unsupported = !dm && error.contains("TRIGGER", Qt::CaseInsensitive) &&
+            (error.contains("1064") || error.contains("syntax", Qt::CaseInsensitive));
+        if (!denied && !unsupported) throw;
+
+        const auto scope = dm ? node.schema : (node.database.isEmpty() ? profile.database : node.database);
+        if (scope.isEmpty()) throw;
+        QString query;
+        if (dm) {
+            query = "SELECT TABLE_NAME,TABLE_OWNER,STATUS,TRIGGER_BODY FROM SYS.ALL_TRIGGERS WHERE OWNER=" +
+                    literal(scope, kind) + " AND TRIGGER_NAME=" + literal(node.object, kind);
+        } else {
+            // Older MySQL servers lack SHOW CREATE TRIGGER, ACTION_ORDER and utf8mb4.
+            const auto binary = [](const QString &name) {
+                return "X'" + QString::fromLatin1(name.toUtf8().toHex()) + "'";
+            };
+            query = "SELECT EVENT_OBJECT_TABLE,EVENT_OBJECT_SCHEMA,ACTION_TIMING,EVENT_MANIPULATION,"
+                    "ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=" +
+                    binary(scope) + " AND TRIGGER_NAME=" + binary(node.object);
+        }
+        const auto result = checked(db, query, cancel, {2, 4 * 1024 * 1024, 1024 * 1024});
+        if (cancel->load()) fail("操作已停止");
+        if (result.truncated || result.cellTruncated || result.rows.size() != 1 ||
+            result.rows.front().size() != (dm ? 4 : 5))
+            throw;
+        const auto &row = result.rows.front();
+        const auto table = row[0].toString();
+        const auto owner = row[1].toString();
+        const auto body = row.last().toString();
+        if (table.isEmpty() || owner.isEmpty() || body.trimmed().isEmpty() ||
+            (!node.key.isEmpty() && table != node.key) || (!dm && owner != scope))
+            throw;
+
+        SourceDefinition preview;
+        preview.node = node;
+        preview.node.key = table;
+        preview.exists = true;
+        preview.sql = body;
+        preview.creationContext = {{"table", table}, {"tableSchema", owner}, {"readOnlyDefinition", true},
+            {"readOnlyReason", quesail::trText(QStringLiteral("无法读取完整触发器定义，请检查权限或加密状态"))}};
+        if (dm) {
+            preview.creationContext["enabled"] = row[2].toString() == "ENABLED";
+        } else {
+            preview.creationContext["timing"] = row[2].toString();
+            preview.creationContext["event"] = row[3].toString();
+        }
+        return preview;
+    }
+}
+
+static QStringList viewColumnNames(const QueryResult &columns, DatabaseKind driver) {
+    if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty()) fail("未能完整读取视图字段");
+    QStringList names;
+    for (const auto &row : columns.rows) {
+        const auto name = row.value(0).toString();
+        if (name.isEmpty() || name.contains(QChar::Null)) fail("未能完整读取视图字段");
+        names << quoteIdentifier(name, driver);
+    }
+    return names;
+}
+
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::GBase8a && node.kind=="materializedView")
         return readGbaseMaterializedView(db,original,node,cancel);
@@ -1589,7 +1665,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             " AS\n"+result.rows.front().value(0).toString();
         return out;
     }
-    if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto query=definitionSql(original,node);
+    if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto definitionProfile = original;
+    if (original.driver == K::PostgreSQL && isRoutineObject(node.kind))
+        definitionProfile.serverVersion = db.serverVersion();
+    auto query = definitionSql(definitionProfile,node);
     if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     if (p.driver == K::ClickHouse && node.kind == "materializedView") {
         out.node.key = readClickHouseViewIdentity(db, p, node, cancel);
@@ -1603,7 +1682,30 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     const auto result = checked(db, query, cancel, limits);
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");
     if(result.rows.isEmpty() || (!teradataView && result.rows.size()!=1))fail("对象不存在或无法唯一定位");int column=0;
-    if(mysql(p.driver) || (node.kind=="materializedView" && (p.driver==K::Databend || hasOlapWorkbench(p.driver))) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((hasOlapWorkbench(p.driver) && name=="create materialized view") || (p.driver==K::GreatSql && name=="create materialized view") || ((usesStandardMySqlDialect(p.driver) || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
+    if (mysql(p.driver) || (node.kind == "materializedView" && (p.driver == K::Databend || hasOlapWorkbench(p.driver))) ||
+        (node.kind == "view" && (isAnalyticalMySql(p.driver) || p.driver == K::Databend))) {
+        const auto &row = result.rows.front();
+        if (row.size() < result.columns.size()) fail("服务器未返回完整 CREATE 定义");
+        column = -1;
+        for (int i = 0; i < result.columns.size(); ++i) {
+            const auto name = result.columns[i].toLower();
+            if ((isRoutineObject(node.kind) || isSourceRelation(node.kind)) &&
+                (name == "character_set_client" || name == "collation_connection" || name == "database collation"))
+                out.creationContext[name] = row[i].toString();
+            if (name == "sql_mode") out.sqlMode = row[i].toString();
+            const bool materialized = node.kind == "materializedView" &&
+                (((hasOlapWorkbench(p.driver) || p.driver == K::GreatSql) && name == "create materialized view") ||
+                 ((usesStandardMySqlDialect(p.driver) || p.driver == K::PolarDbMySql) && name == "create view") ||
+                 (p.driver == K::OceanBase && (name == "create view" || name == "create table")));
+            if (name == "create " + node.kind || materialized ||
+                (node.kind == "view" && p.driver == K::Databend && name == "create table") ||
+                (node.kind == "trigger" && name == "sql original statement")) {
+                if (column >= 0) fail("服务器未返回完整 CREATE 定义");
+                column = i;
+            }
+        }
+        if (column < 0) fail("服务器未返回完整 CREATE 定义");
+    }
     if((p.driver==K::CockroachDb || p.driver==K::Dremio) && node.kind=="view")column=1;
     if (p.driver==K::Exasol && node.kind=="view") {
         const auto scope=result.rows.front().value(1).toString();
@@ -1611,6 +1713,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();
+    if (usesGaussRoutines(original.driver) && isRoutineObject(node.kind))
+        out.sql = normalizeGaussDbRoutineSlashes(out.sql);
     if (p.driver==K::Teradata && node.kind=="view") {
         for (qsizetype row=1;row<result.rows.size();++row) out.sql+=result.rows[row].value(column).toString();
         out.sql=out.sql.trimmed();
@@ -1726,10 +1830,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             catalog("class")+" c ON c.oid=a.attrelid JOIN "+catalog("namespace")+
             " s ON s.oid=c.relnamespace WHERE "+scope+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
             cancel,{4096,1048576,8192});
-        if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty()) fail("未能完整读取视图字段");
-        QStringList columnNames;
-        for (const auto& row:columns.rows)
-            columnNames<<quoteIdentifier(row.value(0).toString(),original.driver == K::HighGo ? K::HighGo : p.driver);
+        const auto columnNames = viewColumnNames(columns, original.driver == K::HighGo ? K::HighGo : p.driver);
         out.sql="CREATE OR REPLACE VIEW "+qualified(original.driver == K::HighGo ? original : p,node)+" ("+columnNames.join(", ")+")"+
             (values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;
     }
@@ -1740,16 +1841,13 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         const auto columns = checked(db, "SELECT TRIM(TRAILING FROM RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS "
             "WHERE RDB$RELATION_NAME=" + literal(node.object, p.driver) + " ORDER BY RDB$FIELD_POSITION",
             cancel, {4096, 1048576, 8192});
-        if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty()) fail("未能完整读取视图字段");
-        QStringList names;
-        for (const auto& row : columns.rows) names << quoteIdentifier(row.front().toString(), p.driver);
+        const auto names = viewColumnNames(columns, p.driver);
         out.sql = "CREATE VIEW " + qualified(p, node) + " (" + names.join(", ") + ") AS\n" + out.sql.trimmed();
     }
     if((isH2Family(p.driver) || p.driver==K::HsqlDb) && node.kind=="view") {
         const auto columns=checked(db,"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA="+
             literal(node.schema,p.driver)+" AND TABLE_NAME="+literal(node.object,p.driver)+" ORDER BY ORDINAL_POSITION",cancel,{4096,1048576,8192});
-        if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");
-        QStringList names;for(const auto& row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);
+        const auto names = viewColumnNames(columns, p.driver);
         out.sql="CREATE VIEW "+qualified(p,node)+" ("+names.join(", ")+") AS\n"+out.sql;
         if (p.driver==K::HsqlDb) {
             const auto option=result.rows.front().value(1).toString();
@@ -1840,6 +1938,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
                 out.sql.contains("DEFAULT",Qt::CaseInsensitive)) {
                 const auto modes = out.sqlMode.split(',');
                 sql::compiler::LanguageOptions options;
+                if (!out.sqlMode.isEmpty())
+                    options.mariaDbStrictMode = modes.contains("STRICT_ALL_TABLES") || modes.contains("STRICT_TRANS_TABLES");
                 options.mariaDbVersion = version;
                 options.mysqlAnsiQuotes = modes.contains("ANSI_QUOTES");
                 options.mysqlNoBackslashEscapes = modes.contains("NO_BACKSLASH_ESCAPES");
@@ -1951,7 +2051,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         const bool polarXView = node.kind == "materializedView" && p.driver == K::PolarDbX;
         const bool greatSqlView = node.kind == "materializedView" && p.driver == K::GreatSql;
         const bool greatSqlRoutine = p.driver == K::GreatSql && (isRoutineObject(node.kind) || node.kind=="trigger");
-        if ((greatSqlRoutine || (original.driver==K::GoldenDb && node.kind=="trigger")) &&
+        if ((greatSqlRoutine || ((original.driver==K::GoldenDb || original.driver==K::MySQL) &&
+                                   node.kind=="trigger")) &&
             !remove && before.exists && before.creationContext["readOnlyDefinition"].toBool())
             fail(before.creationContext["readOnlyReason"].toString());
         if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || greatSqlView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
@@ -2390,6 +2491,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             }
         }
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();if(transaction && db){try{if (hasGaussDatabaseNode(original.driver)) gaussTransaction(*db,TransactionAction::Rollback,cancellation());else {auto rollback=db->transaction(TransactionAction::Rollback,cancellation());if(rollback.cancelled || !rollback.error.isEmpty())fail("回滚失败");}out.rolledBack=!commitAttempted;out.partial=commitAttempted;}catch(...){db.reset();out.rolledBack=!commitAttempted;out.partial=commitAttempted;}}
+        if (original.driver == K::PostgreSQL && node.kind == "view" && before.exists &&
+            ddlAttempted && !remove && !out.cancelled && !created && out.rolledBack &&
+            (out.error.contains("cannot change data type of view column", Qt::CaseInsensitive) ||
+             out.error.contains("cannot change name of view column", Qt::CaseInsensitive) ||
+             out.error.contains("cannot drop columns from view", Qt::CaseInsensitive))) {
+            out.error += "\n" + quesail::trText(QStringLiteral("PostgreSQL 的 CREATE OR REPLACE VIEW 要求已有列的名称、顺序和类型保持一致。请保留原列并在末尾添加新列，或检查依赖对象、权限和注释后单独安排重建。"));
+        }
         if(ddlAttempted && !remove && !out.cancelled && supportsOracleCompileErrors(original.driver) && db && db->healthy()){
             out.compileErrors=readOracleCompileErrors(
                 *db,original.driver,node.schema,node.object,

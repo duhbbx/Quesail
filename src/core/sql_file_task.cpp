@@ -27,10 +27,55 @@ void check(const QueryResult& result) {
     if (result.cancelled) throw std::runtime_error("数据库操作已取消");
 }
 
+enum class ClientCommand { None, Directive, CopyStream };
+
+ClientCommand fileClientCommand(std::string_view statement, sql::Dialect dialect,
+                                const std::vector<sql::Token> &tokens) {
+    const auto first = std::find_if(tokens.cbegin(), tokens.cend(), [](const auto& token) {
+        return token.kind != sql::TokenKind::Comment;
+    });
+    if (first == tokens.cend()) return ClientCommand::None;
+    const auto word = [&](const sql::Token &token) {
+        return QByteArray::fromRawData(statement.data() + token.begin, int(token.end - token.begin)).toUpper();
+    };
+    const auto command = word(*first);
+    if (command == "\\" || command == "SOURCE" || command == "@" || command == ":")
+        return ClientCommand::Directive;
+    if (sql::isPostgresLexicalDialect(dialect) && command == "COPY") {
+        // Only the stream endpoint is a client directive. A column named stdin
+        // and a SELECT inside COPY (...) must not change the classification.
+        int depth = 0;
+        bool endpoint = false;
+        for (auto it = first + 1; it != tokens.cend(); ++it) {
+            if (it->kind == sql::TokenKind::Comment) continue;
+            if (it->kind == sql::TokenKind::Symbol) {
+                if (statement[it->begin] == '(') ++depth;
+                if (statement[it->begin] == ')') --depth;
+            }
+            if (depth) continue;
+            if (it->kind != sql::TokenKind::Word) {
+                endpoint = false;
+                continue;
+            }
+            const auto name = word(*it);
+            if (endpoint && (name == "STDIN" || name == "STDOUT"))
+                return ClientCommand::CopyStream;
+            endpoint = name == "FROM" || name == "TO";
+        }
+    }
+    return ClientCommand::None;
+}
+
 } // namespace
 
 void validateSqlFileStatement(std::string_view statement, sql::Dialect dialect, bool transaction) {
     const auto tokens = sql::lex(statement, dialect).tokens;
+    const auto clientCommand = fileClientCommand(statement, dialect, tokens);
+    if (clientCommand == ClientCommand::Directive)
+        throw std::runtime_error("文件含有客户端指令，请使用对应数据库的命令行客户端");
+    if (clientCommand == ClientCommand::CopyStream)
+        throw std::runtime_error("COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出");
+    if (!transaction) return;
     const auto first = std::find_if(tokens.cbegin(), tokens.cend(), [](const auto& token) {
         return token.kind != sql::TokenKind::Comment;
     });
@@ -39,15 +84,6 @@ void validateSqlFileStatement(std::string_view statement, sql::Dialect dialect, 
         return QByteArray(statement.data() + token->begin, int(token->end - token->begin)).toUpper();
     };
     const auto command = word(first);
-    if (command == "\\" || command == "SOURCE" || command == "@" || command == ":")
-        throw std::runtime_error("文件含有客户端指令，请使用对应数据库的命令行客户端");
-    if (dialect == sql::Dialect::PostgreSQL && command == "COPY" &&
-        std::any_of(first + 1, tokens.cend(), [&](const auto& token) {
-            const auto name = word(&token);
-            return token.kind == sql::TokenKind::Word && (name == "STDIN" || name == "STDOUT");
-        }))
-        throw std::runtime_error("COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出");
-    if (!transaction) return;
     if (dialect == sql::Dialect::SQLServer) {
         // DECLARE and control blocks can now share an execution span with
         // later statements. BEGIN TRY and END CATCH are not transactions.
@@ -520,7 +556,7 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
 
     const auto dialect = connectionScriptDialect(baseProfile);
     const QByteArray bytes = script.toUtf8();
-    const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
+    const std::string_view sourceView(bytes.constData(), std::size_t(bytes.size()));
     const auto spans = sql::splitStatements(sourceView, dialect,
         {sql::ScriptLimits{}.bytes, std::size_t(std::clamp(task.statementLimit, 1, maxSqlFileStatements))});
 
@@ -531,8 +567,8 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
         }
         const QString dbTarget = targets.at(i);
         if (context.report)
-            context.report(TaskProgress{i, targets.size(), TaskUnit::Items,
-                                        quesail::trText(QStringLiteral("正在执行目标库：%1")).arg(dbTarget)});
+            context.report(TaskProgress{i, report.totalTargets, TaskUnit::Items,
+                            quesail::trText(QStringLiteral("正在执行目标库：%1")).arg(dbTarget)});
 
         MultiTargetDatabaseOutcome item;
         item.database = dbTarget;
@@ -599,16 +635,14 @@ MultiTargetScriptReport executeMultiTargetSqlScript(const ConnectionProfile& bas
             break;
     }
     if (context.report)
-        context.report(TaskProgress{targets.size(), targets.size(), TaskUnit::Items,
-                                    quesail::trText(QStringLiteral("多库脚本执行完成：%1/%2 成功"))
-                                        .arg(report.succeededTargets)
-                                        .arg(report.totalTargets)});
+        context.report(TaskProgress{report.outcomes.size(), report.totalTargets, TaskUnit::Items,
+                        quesail::trText(QStringLiteral("多库脚本执行完成：%1/%2 成功"))
+                            .arg(report.succeededTargets).arg(report.totalTargets)});
     return report;
 }
 
 namespace {
-bool isStrictlyReadOnlyStatement(std::string_view stmt, sql::Dialect dialect) {
-    const auto tokens = sql::lex(stmt, dialect).tokens;
+bool isStrictlyReadOnlyStatement(std::string_view stmt, const std::vector<sql::Token> &tokens) {
     QVector<QByteArray> words;
     bool hasEqualsSymbol = false;
     for (const auto& tok : tokens) {
@@ -657,7 +691,7 @@ ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
 
     const sql::Dialect dialect = scriptDialect(kind);
     const QByteArray bytes = script.toUtf8();
-    const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
+    const std::string_view sourceView(bytes.constData(), std::size_t(bytes.size()));
     const auto spans = sql::splitStatements(sourceView, dialect, sql::ScriptLimits{});
 
     plan.statements.reserve(int(spans.size()));
@@ -676,7 +710,8 @@ ParallelQueryBatchPlan planParallelReadOnlyBatch(DatabaseKind kind,
 
     for (int i = 0; i < plan.statements.size(); ++i) {
         const QByteArray stmtBytes = plan.statements.at(i).toUtf8();
-        if (!isStrictlyReadOnlyStatement(std::string_view(stmtBytes.constData(), size_t(stmtBytes.size())), dialect)) {
+        const std::string_view stmt(stmtBytes.constData(), std::size_t(stmtBytes.size()));
+        if (!isStrictlyReadOnlyStatement(stmt, sql::lex(stmt, dialect).tokens)) {
             plan.eligibleForParallel = false;
             plan.recommendedWorkers = 1;
             plan.fallbackReason = quesail::trText(QStringLiteral("第 %1 条语句包含写入、DDL 或会话状态变更，需按顺序执行")).arg(i + 1);
@@ -703,31 +738,22 @@ SqlFilePreflightSummary inspectSqlFilePreflight(const QString& filePath,
 
         const sql::Dialect dialect = scriptDialect(kind);
         const QByteArray bytes = doc.text.toUtf8();
-        const std::string_view sourceView(bytes.constData(), size_t(bytes.size()));
-        const auto spans = sql::splitStatements(sourceView, dialect, sql::ScriptLimits{});
+        const std::string_view sourceView(bytes.constData(), std::size_t(bytes.size()));
+        const auto spans = sql::splitStatements(sourceView, dialect, {maxSqlTaskFileBytes, maxSqlFileStatements});
         const int previewLimit = std::clamp(maxPreviewStatements, 0, 20);
         for (const auto& span : spans) {
             const auto view = sql::statementSource(sourceView, span, dialect);
-            const QString stmt = QString::fromUtf8(view.data(), int(view.size())).trimmed();
-            if (stmt.isEmpty())
-                continue;
             ++summary.statementCount;
             if (summary.previewStatements.size() < previewLimit)
-                summary.previewStatements.append(stmt.left(240));
+                summary.previewStatements.append(QString::fromUtf8(view.data(), int(view.size())).trimmed().left(240));
+            if (summary.hasClientDirectives && summary.hasWriteOrDdl) continue;
 
-            const QByteArray stmtBytes = stmt.toUtf8();
-            const std::string_view stmtView(stmtBytes.constData(), size_t(stmtBytes.size()));
-            const auto tokens = sql::lex(stmtView, dialect).tokens;
-            const auto first = std::find_if(tokens.cbegin(), tokens.cend(), [](const auto& t) {
-                return t.kind != sql::TokenKind::Comment;
-            });
-            if (first != tokens.cend()) {
-                const QByteArray cmd = QByteArray(stmtView.data() + first->begin, int(first->end - first->begin)).toUpper();
-                if (cmd == "\\" || cmd == "SOURCE" || cmd == "@" || cmd == ":")
-                    summary.hasClientDirectives = true;
-            }
-            if (!isStrictlyReadOnlyStatement(stmtView, dialect))
-                summary.hasWriteOrDdl = true;
+            const auto lexical = sql::statementLexicalDialect(dialect, span);
+            const auto tokens = sql::lex(view, lexical).tokens;
+            if (!summary.hasClientDirectives)
+                summary.hasClientDirectives = fileClientCommand(view, lexical, tokens) != ClientCommand::None;
+            if (!summary.hasWriteOrDdl)
+                summary.hasWriteOrDdl = !isStrictlyReadOnlyStatement(view, tokens);
         }
     } catch (const std::exception& e) {
         summary.error = QString::fromUtf8(e.what());

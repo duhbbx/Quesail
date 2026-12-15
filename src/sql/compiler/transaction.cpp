@@ -263,7 +263,15 @@ Statement Parser::transactionStatement() {
     control.chain = eat("NO") ? TransactionEndOption::No : TransactionEndOption::Yes;
     expect("CHAIN");
   }
+  if (context_.dialect == Dialect::Oracle && !commit && completionNameAhead()) {
+    nameCompletionProbe_->oracleTransactionOptions = true;
+    nameCompletionProbe_->keywords = {"TO", "TO SAVEPOINT"};
+  }
   if (!commit && !mssql && eat("TO")) {
+    if (context_.dialect == Dialect::Oracle && completionNameAhead()) {
+      nameCompletionProbe_->oracleTransactionOptions = true;
+      nameCompletionProbe_->keywords = {"SAVEPOINT"};
+    }
     if (monetDb) expect("SAVEPOINT");
     else eat("SAVEPOINT");
     control.action = TransactionAction::RollbackTo;

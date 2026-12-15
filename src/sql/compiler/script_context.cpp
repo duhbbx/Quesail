@@ -1,8 +1,11 @@
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "doris_policy.hpp"
 #include "parser.hpp"
+#include "oracle_view.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_extension.hpp"
+#include "postgres_view.hpp"
 #include "postgres_subscription.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -10,6 +13,7 @@
 #include "db2_registers.hpp"
 #include "db2z_storage.hpp"
 #include "mysql_variables.hpp"
+#include "mysql_online_ddl.hpp"
 #include "mysql_ndb.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -49,10 +53,118 @@ struct Key {
 };
 enum class State { Present, Absent, Unknown };
 
+// MySQL CTAS puts declarations absent from the SELECT first. A declared
+// override takes the position of the matching SELECT output. Generated
+// values read from another table become ordinary materialized fields.
+std::optional<Diagnostic> appendMySqlSelectColumns(TableDefinition &result, TableDefinition &source,
+                                                  SourceRange origin) {
+  std::map<std::string, std::size_t> projected;
+  for (std::size_t i = 0; i < source.columns.size(); ++i) {
+    auto &field = source.columns[i];
+    field.mysqlGenerated = MySqlGeneratedStorage::Ordinary;
+    field.mysqlAutoIncrement = false;
+    field.nonNullKnown = false;
+    field.hidden = false;
+    if (field.sqlType && field.sqlType->nullability != Nullability::Unknown) {
+      auto type = *field.sqlType;
+      type.nullability = Nullability::Unknown;
+      field.sqlType = std::move(type);
+    }
+    if (field.name.empty()) continue;
+    if (!projected.emplace(asciiUpper(field.name), i).second)
+      return Diagnostic{DiagnosticCode::DuplicateAlias, origin, "查询结果包含重复的建表列名：" + field.name};
+  }
+  std::vector<ColumnDefinition> ordered;
+  ordered.reserve(result.columns.size() + source.columns.size());
+  for (auto &field : result.columns) {
+    const auto found = projected.find(asciiUpper(field.name));
+    if (found == projected.end()) ordered.push_back(std::move(field));
+    else if (field.mysqlGenerated != MySqlGeneratedStorage::Ordinary)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, "建表查询不能向生成列写入值：" + field.name};
+    else source.columns[found->second] = std::move(field);
+  }
+  for (auto &field : source.columns) ordered.push_back(std::move(field));
+  result.columns = std::move(ordered);
+  result.complete = source.complete;
+  result.arityKnown = source.arityKnown && source.complete;
+  return {};
+}
+
+// An unguarded ALTER may establish a few columns even when the client has
+// no base snapshot. Retain just those positive facts. A missing name in
+// this shape must never prove an unknown column or a wildcard row width.
+bool canInferAlterColumns(const ModelDdl &ddl, DialectProfile profile) {
+  if (ddl.ifExists || ddl.name.empty() || ddl.object != ObjectKind::Table || ddl.postgresForeignTable ||
+      ddl.partition || ddl.partitionOperation || ddl.postgresPartitionLink || ddl.oraclePartitionOperation)
+    return false;
+  const bool mysqlColumns = hasFeatureGrammar(profile, SqlFeature::MySqlColumnPlacement);
+  const bool standard = profile.extension == SqlExtension::None &&
+      (profile.dialect == Dialect::PostgreSQL || profile.dialect == Dialect::SQLServer ||
+       profile.dialect == Dialect::Oracle || profile.dialect == Dialect::SQLite);
+  if (!standard && !mysqlColumns && profile.extension != SqlExtension::Dameng) return false;
+  bool establishesColumn = false;
+  for (const auto &action : ddl.actions) {
+    switch (action.kind) {
+    case AlterKind::AddColumn:
+    case AlterKind::RenameColumn:
+    case AlterKind::ModifyColumn:
+    case AlterKind::ChangeColumn:
+      if (!action.ifExists) establishesColumn = true;
+      break;
+    case AlterKind::DropColumn:
+    case AlterKind::AddConstraint:
+    case AlterKind::DropConstraint:
+    case AlterKind::SetDefault:
+    case AlterKind::DropDefault:
+    case AlterKind::SetColumnVisibility:
+      break;
+    default:
+      if (!mysqlColumns || !mysqlIndexAlteration(action.kind)) return false;
+    }
+  }
+  return establishesColumn;
+}
+
 bool informixCatalogVisible(const NameResolutionContext &context) {
   return context.informixDatabaseScope != InformixDatabaseScope::Remote &&
          context.informixDatabaseScope != InformixDatabaseScope::Closed;
 }
+// An index inherits its resolved table's namespace, including when the
+// statement named an external catalog before any USE or SWITCH command.
+NameResolutionContext relationNamespace(const NameResolutionContext &scope, Dialect dialect,
+                                        const std::string &database, const std::string &schema) {
+  NameResolutionContext owner{database, schema, dialect};
+  owner.olapCatalogs = scope.olapCatalogs;
+  owner.separateMySqlSchema = scope.separateMySqlSchema ||
+      (scope.olapCatalogs && !schema.empty() && database != schema);
+  return owner;
+}
+// Dependencies of expressions are not ordered index columns. Retain
+// only bound names, never a reference to another compilation's ExprIds.
+using FunctionalColumns = std::shared_ptr<const std::vector<std::string>>;
+template<class Keys>
+FunctionalColumns mysqlFunctionalColumns(const ModelStatement &q, const Keys &keys) {
+  std::set<std::string> columns;
+  for (const auto &key : keys) {
+    if (!key.mysqlFunctionalInputs) continue;
+    for (const auto id : key.mysqlFunctionalInputs->columns) {
+      const auto &input = q.expressions.at(id);
+      if (!input.binding || input.binding->scope != q.id || input.binding->table >= q.tables.size()) continue;
+      const auto &table = q.tables[input.binding->table];
+      if (!table.definition || input.binding->column >= table.definition->columns.size()) continue;
+      columns.insert(fold(table.definition->columns[input.binding->column].name));
+    }
+  }
+  if (columns.empty()) return {};
+  return std::make_shared<const std::vector<std::string>>(columns.begin(), columns.end());
+}
+std::size_t functionalColumnBytes(const FunctionalColumns &inputs) {
+  if (!inputs) return 0;
+  std::size_t bytes = sizeof(*inputs);
+  for (const auto &column : *inputs) bytes += sizeof(column) + column.size();
+  return bytes;
+}
+
 struct DeclaredRelation {
   State state = State::Unknown;
   TableDefinition table;
@@ -63,6 +175,8 @@ struct ScriptContext::Impl {
   Dialect dialect;
   const CatalogSnapshot *base;
   NameResolutionContext names;
+  bool olapIndexes = false;
+  bool cockroachIndexes = false;
   bool inherited = true, insensitive = false;
   std::size_t bytes = 0;
   using Relations = std::map<Key, DeclaredRelation>;
@@ -213,7 +327,12 @@ struct ScriptContext::Impl {
     bool unknown = false;
   };
   PgPathState pgSessionPath, pgEffectivePath;
-  std::optional<DrillQuotingState> drillQuotingState;
+  // Replay only scopes touched by this script. A system change must
+  // preserve an existing session override; RESET SESSION clears it.
+  struct DrillQuoteOverrides {
+    std::optional<DrillQuotingChange> system, session;
+  };
+  std::optional<DrillQuoteOverrides> drillQuotingState;
   LocalNamePolicy pgDefaultRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
@@ -253,6 +372,26 @@ struct ScriptContext::Impl {
   OracleTransaction oracleTransaction = OracleTransaction::Current;
   std::optional<std::string> oracleSessionSchema;
   std::optional<std::string> trinoCatalog, trinoSchema;
+  std::optional<std::string> olapCatalog;
+  // Script-local refreshes weaken negative evidence from the original snapshot.
+  // Empty table / schema slots denote database / catalog scope respectively.
+  // The flag distinguishes invalidating columns from reloading just the inventory.
+  std::map<Key, bool> olapRefreshes;
+  std::size_t olapRefreshBytes = 0;
+  bool olapRefreshOverflow = false;
+  // Doris remembers the last explicitly selected database per catalog.
+  // This auxiliary session cache has its own bounded lifetime and budget.
+  struct DorisPolicyEntry {
+    std::string name;
+    bool certain = false; // Conditional definitions can supply hints without proving a type.
+    std::optional<InspectionKind> kind; // Tombstone if explicitly dropped.
+    std::unordered_set<std::string> dependencies;
+    std::size_t bytes = 0;
+  };
+  std::map<std::string, DorisPolicyEntry> dorisPolicies;
+  std::size_t dorisPolicyBytes = 0;
+  std::map<std::string, std::string> dorisDatabases;
+  std::size_t dorisDatabaseBytes = 0;
   std::optional<std::string> selectedSchema, drillPlugin, sqlServerDatabase;
   const std::string &currentSqlServerDatabase() const {
     return sqlServerDatabase ? *sqlServerDatabase : names.database;
@@ -449,7 +588,7 @@ struct ScriptContext::Impl {
       else
         out.schema = name[0];
     }
-    if (mysql(dialect) && !ctx.separateMySqlSchema)
+    if (mysql(dialect) && !ctx.separateMySqlSchema && !(ctx.olapCatalogs && name.size() == 3))
       out.schema = out.database;
     if (dialect == Dialect::H2 && out.schema.empty()) out.schema = "PUBLIC";
     if (dialect == Dialect::Derby && out.schema.empty() && !ctx.derbySchemaUnknown) out.schema = "APP";
@@ -458,6 +597,31 @@ struct ScriptContext::Impl {
     out.schema = canonical(out.schema);
     out.name = canonical(out.name);
     return out;
+  }
+  Key olapRefreshKey(const NameResolutionContext &ctx, const std::vector<std::string> &parts) const {
+    auto scope = key(ctx, parts);
+    // A legacy (db, db) snapshot doesn't identify a catalog. Keep this
+    // distinct from an explicit catalog with the same spelling as the db.
+    if (!ctx.separateMySqlSchema && parts.size() < 3) scope.database.clear();
+    return scope;
+  }
+  enum class OlapEvidence { Tables, Columns, Routines };
+  bool olapRefreshed(const NameResolutionContext &ctx, const std::vector<std::string> &parts,
+                     OlapEvidence evidence) const {
+    if (!ctx.olapCatalogs) return false;
+    if (olapRefreshOverflow) return true;
+    if (olapRefreshes.empty()) return false;
+    auto scope = olapRefreshKey(ctx, parts);
+    const auto matches = [&] {
+      const auto it = olapRefreshes.find(scope);
+      return it != olapRefreshes.end() && (evidence != OlapEvidence::Columns || it->second);
+    };
+    // REFRESH TABLE x must not affect a routine which is also named x.
+    if (evidence != OlapEvidence::Routines && matches()) return true;
+    scope.name.clear();
+    if (matches()) return true;
+    scope.schema.clear();
+    return !scope.database.empty() && matches();
   }
   Key relationKey(const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
     auto identity = key(ctx, name);
@@ -512,7 +676,7 @@ struct ScriptContext::Impl {
         kind == CatalogObjectKind::PartitionFunction || kind == CatalogObjectKind::PartitionScheme) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
         (kind == CatalogObjectKind::Index &&
-         (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql));
+         (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql || cockroachIndexes));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
@@ -542,7 +706,9 @@ struct ScriptContext::Impl {
         (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0) +
         (relation.table.spannerTtlColumn ? relation.table.spannerTtlColumn->size() : 0) +
         (relation.table.postgresForeignServer ? relation.table.postgresForeignServer->size() : 0);
-    for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
+    charge += relation.table.comment.size();
+    for (const auto &column : relation.table.columns)
+      charge += sizeof(column) + column.name.size() + column.comment.size();
     if (relation.table.fireboltAdvisoryKeys)
       for (const auto &key : *relation.table.fireboltAdvisoryKeys) {
         charge += sizeof(key);
@@ -746,6 +912,48 @@ struct ScriptContext::Impl {
     for (auto &[key, value] : changes) putObject(key, std::move(value));
     return {};
   }
+  // A nearer ordinary index, DROP or replacement table shadows older
+  // dependencies. An incomplete catalog cannot prove a column is unused.
+  std::map<std::string, FunctionalColumns> functionalIndexes(const Key &owner) const {
+    std::map<std::string, FunctionalColumns> result;
+    if (dialect != Dialect::MySQL) return result;
+    for (const auto *layer = this; layer;) {
+      const auto relation = layer->relations.find(owner);
+      if (relation != layer->relations.end() && relation->second.state == State::Absent) break;
+      for (const auto &[id, object] : layer->objects) {
+        const auto &[kind, identity, parent] = id;
+        if (kind != CatalogObjectKind::Index || parent != owner.name ||
+            identity.database != owner.database || identity.schema != owner.schema) continue;
+        result.emplace(identity.name, object ? object->mysqlFunctionalColumns : FunctionalColumns{});
+      }
+      if (relation != layer->relations.end() && !relation->second.retainsCatalogObjects) break;
+      const auto *parent = layer->baseCurrent() ? dynamic_cast<const ScriptContext *>(layer->base) : nullptr;
+      layer = parent ? parent->d.get() : nullptr;
+    }
+    return result;
+  }
+
+  std::optional<Diagnostic> checkFunctionalColumnDrop(const ModelDdl &ddl, const Key &owner) const {
+    std::map<std::string, SourceRange> droppedColumns;
+    std::set<std::string> droppedIndexes;
+    for (const auto &action : ddl.actions) {
+      if (!action.name) continue;
+      if (action.kind == AlterKind::DropColumn) droppedColumns.emplace(fold(*action.name), action.origin);
+      if (action.kind == AlterKind::DropIndex) droppedIndexes.insert(fold(*action.name));
+    }
+    if (droppedColumns.empty()) return {};
+    for (const auto &[name, inputs] : functionalIndexes(owner)) {
+      if (!inputs || droppedIndexes.count(name)) continue;
+      for (const auto &column : *inputs) {
+        const auto drop = droppedColumns.find(column);
+        if (drop != droppedColumns.end())
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, drop->second,
+                            "此列仍被函数索引引用，请先删除关联索引"};
+      }
+    }
+    return {};
+  }
+
   struct IndexEdits {
     Objects changes;
     std::size_t bytes = 0;
@@ -755,7 +963,7 @@ struct ScriptContext::Impl {
                                            IndexEdits &edits) {
     constexpr auto kind = CatalogObjectKind::Index;
     const auto &ddl = *q.ddl;
-    const NameResolutionContext relation{table.database, table.schema, dialect};
+    const auto relation = relationNamespace(q.context, dialect, table.database, table.schema);
     const auto owner = key(relation, {table.name});
     const auto indexId = [&](const std::string &index) {
       return objectKey(kind, relation, {index}, table.name);
@@ -777,7 +985,10 @@ struct ScriptContext::Impl {
           fields.push_back(expr.name.front());
         }
       }
-      edits.changes.insert_or_assign(indexId(*index.name), makeIndex(*index.name, std::move(fields)));
+      auto entry = makeIndex(*index.name, std::move(fields));
+      if (dialect == Dialect::MySQL && !guard)
+        entry.mysqlFunctionalColumns = mysqlFunctionalColumns(q, index.keys);
+      edits.changes.insert_or_assign(indexId(*index.name), std::move(entry));
     };
     if (!keepCurrentNames) {
       for (const auto &[object, value] : objects) {
@@ -788,6 +999,9 @@ struct ScriptContext::Impl {
       }
     }
     if (q.kind == StatementKind::Create) {
+      if (ddl.object == ObjectKind::MaterializedView && ddl.olap && ddl.olap->view)
+        for (const auto &index : ddl.olap->view->indexes)
+          edits.changes.insert_or_assign(indexId(index.name), makeIndex(index.name, {index.column}));
       for (const auto &index : ddl.tableIndexes) stageDefinition(index, false);
     } else {
       std::map<std::string, unsigned> uses;
@@ -806,6 +1020,8 @@ struct ScriptContext::Impl {
         const auto wanted = fold(name);
         return std::find_if(names.begin(), names.end(), [&](const auto &candidate) { return fold(candidate) == wanted; });
       };
+      const auto dependencies = !names.empty() && dialect == Dialect::MySQL
+          ? functionalIndexes(owner) : std::map<std::string, FunctionalColumns>{};
       const auto ambiguous = [&](const std::string &name) { return uses.at(fold(name)) > 1; };
       for (const auto &action : ddl.actions) {
         if (action.kind == AlterKind::AddIndex && action.index && action.index->name) {
@@ -824,14 +1040,47 @@ struct ScriptContext::Impl {
           const bool exact = !ambiguous(*action.name) && !ambiguous(*action.newName);
           if (known || !action.ifExists)
             edits.changes.insert_or_assign(indexId(*action.name), std::nullopt);
-          if (exact && known && keepCurrentNames)
-            edits.changes.insert_or_assign(indexId(*action.newName), makeIndex(*action.newName,
-                catalog.tableIndexKeys(q.context, ddl.name, *existing)));
-          else if (!exact)
+          if (exact && known && keepCurrentNames) {
+            auto renamed = makeIndex(*action.newName, catalog.tableIndexKeys(q.context, ddl.name, *existing));
+            const auto prior = dependencies.find(fold(*existing));
+            if (prior != dependencies.end()) renamed.mysqlFunctionalColumns = prior->second;
+            edits.changes.insert_or_assign(indexId(*action.newName), std::move(renamed));
+          } else if (!exact)
             edits.changes.insert_or_assign(indexId(*action.newName), std::nullopt);
         }
       }
     }
+    return budgetIndexEdits(q, edits);
+  }
+  std::optional<Diagnostic> stageViewIndexMove(const ModelStatement &q, const Key &from,
+                                               const Key &to, const std::string &newName,
+                                               bool swap, IndexEdits &edits) const {
+    // Read from the original overlay on both passes so identical index
+    // names on the two views cannot overwrite each other during SWAP.
+    const auto relevant = [&](const ObjectKey &object) {
+      const auto &[kind, index, owner] = object;
+      return kind == CatalogObjectKind::Index && index.database == from.database &&
+          index.schema == from.schema && (owner == from.name || owner == to.name);
+    };
+    for (const auto &[object, value] : objects)
+      if (value && relevant(object)) edits.changes.emplace(object, std::nullopt);
+    std::size_t remaining = 8 * 1024 * 1024 - bytes;
+    for (const auto &[object, value] : objects) {
+      if (!value || !relevant(object)) continue;
+      const auto &[kind, index, owner] = object;
+      const bool forward = owner == from.name;
+      if (!forward && !swap) continue;
+      const auto &parent = forward ? newName : q.ddl->name.back();
+      if (parent.size() > remaining)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "view index names exceed script budget"};
+      remaining -= parent.size();
+      auto moved = *value;
+      moved.parent = parent;
+      edits.changes.insert_or_assign(ObjectKey{kind, index, forward ? to.name : from.name}, std::move(moved));
+    }
+    return budgetIndexEdits(q, edits);
+  }
+  std::optional<Diagnostic> budgetIndexEdits(const ModelStatement &q, IndexEdits &edits) const {
     std::size_t newEntries = 0;
     for (const auto &[object, value] : edits.changes) {
       newEntries += !objects.count(object);
@@ -842,6 +1091,7 @@ struct ScriptContext::Impl {
       if (value) {
         edits.bytes += value->database.size() + value->schema.size() + value->name.size() +
                        value->parent.size() + value->detail.size();
+        edits.bytes += functionalColumnBytes(value->mysqlFunctionalColumns);
         for (const auto &field : value->indexKeys) edits.bytes += sizeof(field) + field.size();
       }
     }
@@ -923,6 +1173,15 @@ struct ScriptContext::Impl {
         }
         const auto category = spanner ? valueCategory(type) : e.type;
         out.columns.push_back({std::move(name), category, std::make_shared<const SqlType>(std::move(type))});
+        // A view alias on a direct field keeps its generation restriction.
+        // Expressions computed from that field do not inherit its identity.
+        if (program.sourceDialect == Dialect::MySQL && e.kind == ExprKind::Name &&
+            e.binding && e.binding->scope == id && e.binding->table < q.tables.size() &&
+            e.coalescedBindings.empty()) {
+          const auto &source = q.tables[e.binding->table].definition;
+          if (source && e.binding->column < source->columns.size())
+            out.columns.back().mysqlGenerated = source->columns[e.binding->column].mysqlGenerated;
+        }
       }
     }
     return out;
@@ -1252,9 +1511,11 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->sqlAnywhereLimitNonKeyword = parent->d->sqlAnywhereLimitNonKeyword;
     }
   }
-  if (d->names.separateMySqlSchema || dialect == Dialect::Cassandra)
-    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+  if (d->names.separateMySqlSchema || d->names.olapCatalogs || dialect == Dialect::Cassandra)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect) {
       d->selectedSchema = parent->d->selectedSchema;
+      if (d->names.olapCatalogs) d->olapCatalog = parent->d->olapCatalog;
+    }
   if (dialect == Dialect::Drill)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect)
       d->drillQuotingState = parent->d->drillQuotingState;
@@ -1327,6 +1588,14 @@ void ScriptContext::invalidate() {
   d->oracleSessionSchema.reset();
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
+  d->olapCatalog.reset();
+  d->olapRefreshes.clear();
+  d->olapRefreshBytes = 0;
+  d->olapRefreshOverflow = false;
+  d->dorisPolicies.clear();
+  d->dorisPolicyBytes = 0;
+  d->dorisDatabases.clear();
+  d->dorisDatabaseBytes = 0;
   d->selectedSchema.reset();
   d->sqlServerDatabase.reset();
   d->names.informixDatabaseScope = InformixDatabaseScope::Inherited;
@@ -1379,6 +1648,11 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->sqlServerDatabase) result.database = *d->sqlServerDatabase;
+  if (d->olapCatalog) {
+    result.database = *d->olapCatalog;
+    result.olapCatalogs = true;
+    result.separateMySqlSchema = true;
+  }
   if (d->selectedSchema) {
     result.schema = *d->selectedSchema;
     if (d->dialect == Dialect::MySQL && !result.separateMySqlSchema) result.database = *d->selectedSchema;
@@ -1459,8 +1733,11 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   return result;
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
-  if (d->dialect == Dialect::Drill && d->drillQuotingState)
-    options.drillQuotingState = *d->drillQuotingState;
+  if (d->dialect == Dialect::Drill && d->drillQuotingState) {
+    const auto &changes = *d->drillQuotingState;
+    if (changes.system) options.drillQuotingState.apply(*changes.system);
+    if (changes.session) options.drillQuotingState.apply(*changes.session);
+  }
   if (d->h2Mode) options.extension = *d->h2Mode;
   if (d->sqlAnywhereQuotedIdentifier) options.sqlAnywhereQuotedIdentifier = *d->sqlAnywhereQuotedIdentifier;
   if (d->sqlAnywhereLimitKeyword) options.sqlAnywhereLimitKeyword = *d->sqlAnywhereLimitKeyword;
@@ -1537,7 +1814,7 @@ std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std
 }
 bool ScriptContext::current() const {
   return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty() ||
-      !d->cqlKeyspaces.empty() || !d->couchbaseScopes.empty();
+      !d->cqlKeyspaces.empty() || !d->couchbaseScopes.empty() || !d->dorisPolicies.empty();
 }
 bool ScriptContext::relationNameEquals(std::string_view a,
                                        std::string_view b) const {
@@ -1575,6 +1852,8 @@ std::optional<TableDefinition>
 ScriptContext::findTable(const NameResolutionContext &ctx,
                          const std::vector<std::string> &name) const {
   if (!informixCatalogVisible(ctx)) return {};
+  if (ctx.olapCatalogs && ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1)
+    return {};
   if (d->dialect == Dialect::IoTDbTree) {
     if (name.empty()) return {};
     if (const auto found = d->iotDbDevices.find(name); found != d->iotDbDevices.end()) {
@@ -1638,7 +1917,12 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
                : std::optional<TableDefinition>{};
   if (d->h2SchemaState(key) != State::Unknown || d->cqlShadowsBase(key.schema) ||
       d->couchbaseShadowsBase(key) || !d->baseCurrent()) return {};
-  if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
+  if (d->pgSchemaOrigins.empty()) {
+    auto table = d->base->findTable(ctx, name);
+    if (table && d->olapRefreshed(ctx, name, Impl::OlapEvidence::Columns))
+      table->complete = table->arityKnown = false;
+    return table;
+  }
   const auto physical = d->postgresPhysicalName(key, name);
   auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
   if (table && *physical != name) table->schema = key.schema;
@@ -1769,6 +2053,8 @@ ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
 bool ScriptContext::tableLookupComplete(
     const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
+  if (ctx.olapCatalogs && ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1)
+    return false;
   if (!informixCatalogVisible(ctx)) return false;
   if (name.empty() || name.size() > 3)
     return false;
@@ -1791,6 +2077,7 @@ bool ScriptContext::tableLookupComplete(
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
   if (d->h2SchemaState(key) != State::Unknown || d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key)) return true;
+  if (d->olapRefreshed(ctx, name, Impl::OlapEvidence::Tables)) return false;
   if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
   if (!d->pgSchemaOrigins.empty()) {
     const auto physical = d->postgresPhysicalName(key, name);
@@ -2664,6 +2951,45 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresForeignData(const 
   return {};
 }
 
+std::vector<std::string> ScriptContext::matchingNamespaces(
+    const NameResolutionContext &ctx, CatalogObjectKind kind, std::size_t limit,
+    const NamespaceNameFilter &accept) const {
+  const bool databases = kind == CatalogObjectKind::Database;
+  if (!limit || (!databases && kind != CatalogObjectKind::Schema)) return {};
+  if (d->dialect != Dialect::SQLServer && !ctx.olapCatalogs && !(databases && mysql(d->dialect) && !ctx.separateMySqlSchema))
+    return CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
+
+  std::vector<std::string> names;
+  std::set<std::string> seen;
+  const auto database = d->canonical(ctx.database);
+  const auto eligible = [&](const std::string &name) {
+    return !name.empty() && !seen.count(name) && (!accept || accept(name)) && seen.insert(name).second;
+  };
+  // Script-local declarations shadow both explicit and inferred entries.
+  for (const auto &[key, object] : d->objects) {
+    if (names.size() == limit) return names;
+    if (std::get<0>(key) == kind && object && std::get<1>(key).database == database && eligible(object->name))
+      names.push_back(object->name);
+  }
+  const auto visible = [&](const std::string &name) {
+    return !d->objects.count(d->objectKey(kind, ctx, {name}, {})) && eligible(name);
+  };
+  for (const auto &[key, relation] : d->relations) {
+    if (names.size() == limit) return names;
+    if (relation.state != State::Present || (!databases && key.database != database)) continue;
+    if (databases && ctx.olapCatalogs && ctx.separateMySqlSchema && ctx.database.empty() &&
+        (relation.table.schema.empty() || relation.table.database == relation.table.schema)) continue;
+    const auto &name = databases ? relation.table.database : relation.table.schema;
+    if (visible(name)) names.push_back(name);
+  }
+  // Namespace hints can come from sibling snapshots while the active
+  // database is loading. An invalidated script must still hide its base.
+  if (d->inherited && d->base && names.size() < limit) {
+    auto inherited = d->base->matchingNamespaces(ctx, kind, limit - names.size(), visible);
+    names.insert(names.end(), std::make_move_iterator(inherited.begin()), std::make_move_iterator(inherited.end()));
+  }
+  return names;
+}
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
   if (kind != CatalogObjectKind::Database && !informixCatalogVisible(ctx)) return {};
@@ -2672,9 +2998,9 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
       ? d->base->listObjects(ctx, kind, limit) : std::vector<CatalogObjectDefinition>{};
   const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
-    return d->relations.find(d->key({object.database, object.schema, d->dialect}, {object.parent}));
+    return d->relations.find(d->key(relationNamespace(ctx, d->dialect, object.database, object.schema), {object.parent}));
   };
-  const bool mysqlIndex = kind == CatalogObjectKind::Index && mysql(d->dialect);
+  const bool tableScopedIndex = kind == CatalogObjectKind::Index && (mysql(d->dialect) || d->cockroachIndexes);
   const auto moves = d->postgresSchemaMoves(ctx.database);
   out.erase(std::remove_if(out.begin(), out.end(), [&](auto &object) {
     if (!d->pgSchemaOrigins.empty() && !object.schema.empty() &&
@@ -2695,14 +3021,14 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
       }
     }
     if (kind == CatalogObjectKind::Projection)
-      return d->relations.count(d->key({object.database, object.schema, d->dialect}, {object.name})) != 0;
-    if (mysqlIndex) {
+      return d->relations.count(d->key(relationNamespace(ctx, d->dialect, object.database, object.schema), {object.name})) != 0;
+    if (tableScopedIndex) {
       const auto owner = ownerDeclaration(object);
       if (owner != d->relations.end() &&
           (owner->second.state != State::Present || !owner->second.retainsCatalogObjects))
         return true;
     }
-    return d->objects.count(d->objectKey(kind, {object.database, object.schema, d->dialect},
+    return d->objects.count(d->objectKey(kind, relationNamespace(ctx, d->dialect, object.database, object.schema),
                                          {object.name}, object.parent)) != 0;
   }), out.end());
   for (const auto &[key, object] : d->objects) {
@@ -2710,7 +3036,7 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
     if (std::get<0>(key) != kind || !object ||
         (kind != CatalogObjectKind::Role && kind != CatalogObjectKind::TableGroup &&
          kind != CatalogObjectKind::Tablespace && !account && !postgresDatabase && std::get<1>(key).database != d->canonical(ctx.database))) continue;
-    if (mysqlIndex || (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Index)) {
+    if (tableScopedIndex || (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Index)) {
       const auto owner = ownerDeclaration(*object);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
     }
@@ -2732,6 +3058,114 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
   if(out.size()>limit)out.resize(limit);
   return out;
 }
+bool ScriptContext::cockroachIndexRemoved(const NameResolutionContext &ctx,
+    const std::vector<std::string> &table, std::string_view index) const {
+  if (!d->cockroachIndexes || table.empty() || index.empty()) return false;
+  const auto owner = d->key(ctx, table);
+  const Key identity{owner.database, owner.schema, std::string(index)};
+  const auto found = d->objects.find({CatalogObjectKind::Index, identity, owner.name});
+  return found != d->objects.end() && !found->second;
+}
+std::optional<InspectionKind> ScriptContext::dorisIndexPolicyKind(std::string_view name) const {
+  const auto it = d->dorisPolicies.find(detail::dorisPolicyKey(name));
+  if (it != d->dorisPolicies.end())
+    return it->second.certain ? it->second.kind : std::optional<InspectionKind>{};
+  return d->baseCurrent() ? d->base->dorisIndexPolicyKind(name) : std::nullopt;
+}
+
+bool ScriptContext::dorisIndexPolicyRemoved(std::string_view name) const {
+  const auto it = d->dorisPolicies.find(detail::dorisPolicyKey(name));
+  if (it != d->dorisPolicies.end()) return !it->second.kind;
+  return d->baseCurrent() && d->base->dorisIndexPolicyRemoved(name);
+}
+
+std::vector<std::string> ScriptContext::listDorisIndexPolicies(InspectionKind kind, std::size_t limit) const {
+  std::vector<std::string> out;
+  if (!limit || !dorisIndexPolicyListing(kind)) return out;
+  for (const auto &item : d->dorisPolicies) {
+    if (item.second.kind != kind) continue;
+    out.push_back(item.second.name);
+    if (out.size() == limit) return out;
+  }
+  if (d->baseCurrent()) {
+    const auto room = limit - out.size();
+    const auto extra = std::min(d->dorisPolicies.size(), std::numeric_limits<std::size_t>::max() - room);
+    for (const auto &candidate : d->base->listDorisIndexPolicies(kind, room + extra)) {
+      if (d->dorisPolicies.count(detail::dorisPolicyKey(candidate))) continue;
+      out.push_back(candidate);
+      if (out.size() == limit) break;
+    }
+  }
+  return out;
+}
+
+// Server objects outlive USE / SWITCH and cannot be rolled back by a
+// transaction on the current database. Store only names and dependencies,
+// never the property values or a pointer into the preceding compilation.
+std::optional<Diagnostic> ScriptContext::observeDorisPolicy(const ModelStatement &q, SqlExtension extension) {
+  if (d->dialect != Dialect::MySQL || !q.dorisIndexPolicy ||
+      !q.dorisIndexPolicy->validFor(q.kind, extension))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的倒排索引组件操作"};
+  const auto &policy = *q.dorisIndexPolicy;
+  const auto key = detail::dorisPolicyKey(policy.name);
+  if (key.empty()) return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.nameRange, "组件名称不能为空"};
+  const auto previous = dorisIndexPolicyKind(key);
+  // IF NOT EXISTS establishes presence but does not prove which kind
+  // already owned the name. Keep completion hints separate from binding.
+  bool present = previous.has_value();
+  if (!present) for (const auto *layer = this; layer; ) {
+    const auto local = layer->d->dorisPolicies.find(key);
+    if (local != layer->d->dorisPolicies.end()) {
+      present = local->second.kind.has_value();
+      break;
+    }
+    layer = layer->d->baseCurrent() ? dynamic_cast<const ScriptContext *>(layer->d->base) : nullptr;
+  }
+  const bool removed = !previous && dorisIndexPolicyRemoved(key);
+  Impl::DorisPolicyEntry next;
+  next.bytes = key.size();
+  if (q.kind == StatementKind::DorisDropIndexPolicy) {
+    if (previous && *previous != policy.listing)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.kindRange, "删除的组件类型与已有定义不一致"};
+    if (removed && !policy.guarded)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.nameRange, "该倒排索引组件已在脚本中删除"};
+    // A nearer DROP or replacement shadows dependencies from an outer script.
+    std::unordered_set<std::string> shadowed;
+    for (const auto *layer = this; layer; ) {
+      for (const auto &[owner, entry] : layer->d->dorisPolicies) {
+        if (!shadowed.insert(owner).second) continue;
+        if (entry.dependencies.count(key))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.nameRange,
+                            "该组件仍由脚本中的分析器或规范化器引用"};
+      }
+      layer = layer->d->baseCurrent() ? dynamic_cast<const ScriptContext *>(layer->d->base) : nullptr;
+    }
+  } else {
+    if (present) {
+      if (policy.guarded) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.nameRange, "服务器中已有同名倒排索引组件"};
+    }
+    // A conditional create against an unknown registry could be a no-op.
+    // Offer its name but do not ascribe a new pipeline to an existing object.
+    next.kind = policy.listing;
+    next.name = policy.name;
+    next.bytes += next.name.size();
+    next.certain = !policy.guarded || removed;
+    if (next.certain) for (const auto &ref : policy.references) {
+      auto target = detail::dorisPolicyKey(ref.name);
+      if (detail::dorisBuiltinName(target, ref.listing)) continue;
+      if (next.dependencies.insert(target).second) next.bytes += target.size() + sizeof(std::string);
+    }
+  }
+  const auto found = d->dorisPolicies.find(key);
+  const auto used = d->dorisPolicyBytes - (found == d->dorisPolicies.end() ? 0 : found->second.bytes);
+  if (next.bytes > 1024 * 1024 - used || (found == d->dorisPolicies.end() && d->dorisPolicies.size() >= 1024))
+    return Diagnostic{DiagnosticCode::ResourceLimit, policy.nameRange, "脚本中的倒排索引组件超过限制"};
+  d->dorisPolicyBytes = used + next.bytes;
+  d->dorisPolicies.insert_or_assign(key, std::move(next));
+  return {};
+}
+
 std::vector<std::string> ScriptContext::listTableIndexes(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
   return listRelationObjects(ctx, name, limit, CatalogObjectKind::Index);
@@ -2755,12 +3189,17 @@ std::vector<std::string> ScriptContext::listRelationObjects(const NameResolution
                                             : d->base->listTableStatistics(ctx, *from, limit);
   }
   const auto table = findTable(ctx, name);
-  if (!table || (table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer)) return out;
-  const NameResolutionContext owner{table->database, table->schema, d->dialect};
-  const auto canonicalOwner = d->canonical(table->name);
-  const auto ownerKey = d->key(owner, {table->name});
+  if (!table && ((!d->cockroachIndexes && !d->olapIndexes) || type != CatalogObjectKind::Index || name.empty())) return out;
+  if (table && table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer &&
+      !((d->cockroachIndexes || (d->olapIndexes && type == CatalogObjectKind::Index)) &&
+        table->kind == ObjectKind::MaterializedView)) return out;
+  const auto owner = relationNamespace(ctx, d->dialect, table ? table->database : key.database,
+                                       table ? table->schema : key.schema);
+  const auto &ownerName = table ? table->name : key.name;
+  const auto canonicalOwner = d->canonical(ownerName);
+  const auto ownerKey = d->key(owner, {ownerName});
   const auto dropKey = [&](const std::string &object) {
-    return d->objectKey(type, owner, {object}, table->name);
+    return d->objectKey(type, owner, {object}, ownerName);
   };
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &index) {
     return d->objects.count(dropKey(index)) != 0;
@@ -2777,11 +3216,13 @@ std::vector<std::string> ScriptContext::listRelationObjects(const NameResolution
 std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::string_view index) const {
   const auto table = findTable(ctx, name);
-  if (!table) return {};
-  const NameResolutionContext owner{table->database, table->schema, d->dialect};
-  const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, table->name));
-  if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
+  if (!table && ((!d->cockroachIndexes && !d->olapIndexes) || name.empty())) return {};
   const auto key = d->key(ctx, name);
+  const auto owner = relationNamespace(ctx, d->dialect, table ? table->database : key.database,
+                                       table ? table->schema : key.schema);
+  const auto &ownerName = table ? table->name : key.name;
+  const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, ownerName));
+  if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
   const auto declared = d->relations.find(key);
   if ((declared != d->relations.end() && !declared->second.retainsCatalogObjects) || !d->baseCurrent()) return {};
   if (d->pgSchemaOrigins.empty()) return d->base->tableIndexKeys(ctx, name, index);
@@ -2805,7 +3246,7 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     if (!exposed || d->cqlShadowsBase(*exposed) || (accept && !accept(database,*exposed,name,kind))) return false;
     const auto key = d->dialect == Dialect::SQLServer && !name.empty() && name.front() == '#'
         ? d->relationKey(ctx, {database, *exposed, name})
-        : d->key({database,*exposed,d->dialect},{name});
+        : d->key(relationNamespace(ctx, d->dialect, database, *exposed), {name});
     if (d->relations.count(key) || d->couchbaseShadowsBase(key)) return false;
     if (d->layeredRelation(key)) {
       auto local = key;
@@ -3048,6 +3489,8 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
       return schema == "SYSIBM" || verified(schema);
     });
   }
+  if (ctx.olapCatalogs && ((ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1) ||
+      d->olapRefreshed(ctx, name, Impl::OlapEvidence::Routines))) return false;
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
   if (d->dialect == Dialect::SQLServer) {
@@ -3588,6 +4031,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return Diagnostic{DiagnosticCode::InvalidQueryShape,
                       {},
                       "invalid script statement reference"};
+  if (isOlapExtension(program.sourceExtension)) d->olapIndexes = true;
+  if (program.sourceExtension == SqlExtension::CockroachDb) d->cockroachIndexes = true;
   const auto &q = program.queries[id - 1];
   if (d->dialect == Dialect::Informix) {
     using Scope = InformixDatabaseScope;
@@ -3934,7 +4379,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->selectedSchema = command.workspace.size() == 2 ? command.workspace.back() : std::string{};
     } else if (command.quoting) {
       if (!d->drillQuotingState) d->drillQuotingState.emplace();
-      d->drillQuotingState->apply(*command.quoting);
+      auto &changes = *d->drillQuotingState;
+      (command.quoting->system ? changes.system : changes.session) = *command.quoting;
     }
     return {};
   }
@@ -3974,6 +4420,84 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (q.vitessVSchema) {
     if (!d->vitessVSchema) d->vitessVSchema = std::make_unique<VitessScriptVSchema>();
     return d->vitessVSchema->observe(q, *this);
+  }
+  if (q.dorisIndexPolicy || q.kind == StatementKind::DorisCreateIndexPolicy ||
+      q.kind == StatementKind::DorisDropIndexPolicy)
+    return observeDorisPolicy(q, program.sourceExtension);
+  if (q.kind == StatementKind::DorisBuildIndex || q.kind == StatementKind::DorisCancelBuildIndex ||
+      q.dorisIndexBuild) {
+    if (d->dialect != Dialect::MySQL || !q.dorisIndexBuild ||
+        !q.dorisIndexBuild->validFor(q.kind, program.sourceExtension))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的索引构建任务"};
+    // Neither backfilling nor cancelling a job changes the index definition.
+    return {};
+  }
+  if (q.kind == StatementKind::OlapMetadataRefresh || q.olapRefresh) {
+    if (d->dialect != Dialect::MySQL || q.kind != StatementKind::OlapMetadataRefresh ||
+        !q.olapRefresh || !q.olapRefresh->validFor(program.sourceExtension))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的外部元数据刷新语句"};
+    const auto &refresh = *q.olapRefresh;
+    if (d->olapRefreshOverflow || !refresh.partitions.empty()) return {};
+    Key scope;
+    if (refresh.kind == OlapRefreshKind::Catalog) {
+      scope.database = d->canonical(refresh.target.front());
+    } else {
+      auto parts = refresh.target;
+      if (refresh.kind == OlapRefreshKind::Database) parts.emplace_back();
+      scope = d->olapRefreshKey(q.context, parts);
+    }
+    const bool columns = refresh.invalidCache.value_or(true);
+    if (auto prior = d->olapRefreshes.find(scope); prior != d->olapRefreshes.end()) {
+      // A later inventory-only refresh cannot restore a prior snapshot.
+      prior->second |= columns;
+      return {};
+    }
+    const auto bytes = scope.database.size() + scope.schema.size() + scope.name.size();
+    if (d->olapRefreshes.size() >= 1024 || bytes > 256 * 1024 - d->olapRefreshBytes) {
+      // Prefer incomplete offline diagnostics to rejecting a valid long script.
+      d->olapRefreshOverflow = true;
+      d->olapRefreshes.clear();
+      return {};
+    }
+    d->olapRefreshes.emplace(std::move(scope), columns);
+    d->olapRefreshBytes += bytes;
+    return {};
+  }
+  if (q.olapNamespace) {
+    const auto &command = *q.olapNamespace;
+    const auto &prior = q.context;
+    const bool doris = isDorisGrammar(program.sourceExtension);
+    if (!isOlapExtension(program.sourceExtension) || d->dialect != Dialect::MySQL ||
+        (command.kind == OlapNamespaceKind::UseDatabase) != bool(q.useSchema) ||
+        (!command.catalog && !q.useSchema))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的目录或数据库切换语句"};
+    if (doris && command.catalog && prior.separateMySqlSchema && !prior.database.empty() &&
+        !prior.schema.empty()) {
+      auto previous = d->dorisDatabases.find(prior.database);
+      const bool fresh = previous == d->dorisDatabases.end();
+      const auto size = d->dorisDatabaseBytes + prior.schema.size() + (fresh ? prior.database.size() : 0)
+                        - (fresh ? 0 : previous->second.size());
+      if (size > 256 * 1024 || (fresh && d->dorisDatabases.size() >= 1024))
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "脚本中记录的目录和数据库名称超过限制"};
+      d->dorisDatabases.insert_or_assign(prior.database, prior.schema);
+      d->dorisDatabaseBytes = size;
+    }
+    // StarRocks clears the database on a catalog switch. Never substitute
+    // the editor's original database for an unknown server-side default.
+    d->selectedSchema = q.useSchema.value_or(std::string{});
+    if (command.catalog) d->olapCatalog = command.catalog;
+    else if (prior.separateMySqlSchema) d->olapCatalog = prior.database;
+    if (doris && command.catalog && !q.useSchema) {
+      for (const auto *layer = this; layer; ) {
+        const auto found = layer->d->dorisDatabases.find(*command.catalog);
+        if (found != layer->d->dorisDatabases.end()) {
+          d->selectedSchema = found->second;
+          break;
+        }
+        layer = layer->d->baseCurrent() ? dynamic_cast<const ScriptContext *>(layer->d->base) : nullptr;
+      }
+    }
+    return {};
   }
   if (q.useSchema) {
     if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(q.context, {*q.useSchema, ""})) == State::Absent)
@@ -4045,6 +4569,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (d->dialect == Dialect::TiDB)
     if (auto issue = observeTiDbSnapshotContext(d->names.tiDbReadContext, program, id)) return issue;
   if (d->dialect == Dialect::Oracle) {
+    // Closing a session's remote connection neither drops its catalog entry
+    // nor establishes a different local schema or transaction.
+    if (q.oracleCloseLink) return {};
     if (q.oracleSession) {
       for (const auto &setting : *q.oracleSession)
         if (const auto issue = validateOracleSessionSetting(setting))
@@ -4751,6 +5278,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       for (const auto &parameter : member.parameters) {
         if (parameter.defaultValue) --routine.minArguments;
         auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, parameter.defaultValue != 0});
+        if (program.sourceExtension == SqlExtension::Dameng) {
+          formal.damengMode = parameter.mode;
+          if (!parameter.type.name.empty()) formal.typeName = parameter.type.name.back();
+          charge += formal.typeName.size();
+        }
         if (routine.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
           formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
         charge += sizeof(RoutineFormalParameter) + parameter.name.size();
@@ -5364,17 +5896,45 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         }
       }
     }
-    auto put=[&](const std::vector<std::string> &name,bool present)->std::optional<Diagnostic>{
+    auto put=[&](const std::vector<std::string> &name, bool present,
+                 const std::vector<std::string> *owner = nullptr,
+                 const std::vector<std::string> *renamedKeys = nullptr)->std::optional<Diagnostic>{
+      const auto &host = owner ? *owner : ddl.indexedTable;
       auto objectContext=q.context;
-      if(ddl.object==ObjectKind::Index && name.size()==1 && !ddl.indexedTable.empty()) {
-        if(auto table=findTable(q.context,ddl.indexedTable)){objectContext.database=table->database;objectContext.schema=table->schema;}
-        else if(ddl.indexedTable.size()>=2)objectContext.schema=ddl.indexedTable[ddl.indexedTable.size()-2];
+      if (ddl.object == ObjectKind::Index && name.size() == 1 && !host.empty()) {
+        if (auto table = findTable(q.context, host)) {
+          objectContext = relationNamespace(q.context, d->dialect, table->database, table->schema);
+        } else if (q.context.olapCatalogs) {
+          const auto resolved = d->key(q.context, host);
+          objectContext = relationNamespace(q.context, d->dialect, resolved.database, resolved.schema);
+        } else if (host.size() >= 2) {
+          objectContext.schema = host[host.size()-2];
+          if ((d->cockroachIndexes || d->olapIndexes) && host.size() == 3) objectContext.database = host.front();
+        }
       }
       auto key=d->key(objectContext,name);
-      const auto parent=ddl.object==ObjectKind::Index && !ddl.indexedTable.empty()?ddl.indexedTable.back():std::string{};
+      const auto parent = ddl.object == ObjectKind::Index && !host.empty() ? host.back() : std::string{};
       auto objectKey = d->objectKey(kind, objectContext, name, parent);
       std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2+detail.size();
       std::vector<std::string> keys;
+      if (isDorisGrammar(program.sourceExtension) && kind == CatalogObjectKind::Index) {
+        // IF NOT EXISTS preserves the original keys. A missing entry in a
+        // partial catalog, unlike a script tombstone, does not prove absence.
+        const auto prior = d->objects.find(objectKey);
+        if (prior != d->objects.end()) {
+          if (present && prior->second) {
+            if (ddl.ifNotExists) return {};
+            return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "当前表已存在索引 " + key.name};
+          }
+          if (!present && !prior->second && !ddl.ifExists)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "当前表的索引已删除 " + key.name};
+        } else if (present && ddl.ifNotExists && !name.empty() && !host.empty() && d->baseCurrent()) {
+          const auto names = listTableIndexes(q.context, host, 1024);
+          const auto wanted = fold(name.back());
+          if (std::any_of(names.begin(), names.end(), [&](const auto &entry) { return fold(entry) == wanted; }))
+            return {};
+        }
+      }
       if (d->dialect == Dialect::MonetDb && kind == CatalogObjectKind::Index) {
         const auto prior = d->objects.find(objectKey);
         if (present && prior != d->objects.end() && prior->second) {
@@ -5417,10 +5977,22 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CQL index was dropped earlier in this script: " + key.name};
         }
       }
-      if (present && ddl.object == ObjectKind::Index && d->dialect == Dialect::SQLServer) {
+      FunctionalColumns functional;
+      const bool mysqlIndex = kind == CatalogObjectKind::Index && d->dialect == Dialect::MySQL &&
+                              program.sourceExtension == SqlExtension::None;
+      if (present && mysqlIndex && !ddl.ifNotExists && !ddl.mysqlSpecialIndex) {
+        functional = mysqlFunctionalColumns(q, ddl.keys);
+        charge += functionalColumnBytes(functional);
+      }
+      if (renamedKeys) {
+        for (const auto &column : *renamedKeys) charge += sizeof(std::string) + column.size();
+        keys = *renamedKeys;
+      } else if (present && ddl.object == ObjectKind::Index &&
+                 (d->dialect == Dialect::SQLServer || d->cockroachIndexes || d->olapIndexes ||
+                  (mysqlIndex && !ddl.mysqlSpecialIndex && !ddl.ifNotExists))) {
         for (const auto &entry : ddl.keys) {
           const auto &expression = q.expressions.at(entry.expression);
-          if (expression.kind != ExprKind::Name || expression.name.size() != 1) { keys.clear(); break; }
+          if (entry.mysqlExpressionKey || expression.kind != ExprKind::Name || expression.name.size() != 1) { keys.clear(); break; }
           keys.push_back(expression.name.front());
           charge += sizeof(std::string) + keys.back().size();
         }
@@ -5431,6 +6003,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (present) {
         CatalogObjectDefinition object{kind, key.database, key.schema, name.empty() ? std::string{} : name.back(),
                                       parent, detail, std::move(keys)};
+        object.mysqlFunctionalColumns = std::move(functional);
         if (h2Sequence) {
           object.schema = std::get<1>(objectKey).schema;
           object.h2SequenceType = h2SequenceType;
@@ -5451,6 +6024,66 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 sequence is absent from the script catalog"};
         }
         if (q.kind == StatementKind::Alter) return {};
+      }
+    }
+    if (d->cockroachIndexes && ddl.object == ObjectKind::Index) {
+      if (q.kind == StatementKind::Create) {
+        if (ddl.name.empty()) return {}; // Name chosen by the server.
+        if (ddl.ifNotExists && !ddl.indexedTable.empty()) {
+          const auto visible = listTableIndexes(q.context, ddl.indexedTable, 1024);
+          if (std::find(visible.begin(), visible.end(), ddl.name.back()) != visible.end()) return {};
+        }
+      }
+      if (ddl.cockroachIndex && !ddl.cockroachIndex->targets.empty()) {
+        const auto &index = *ddl.cockroachIndex;
+        const bool drop = q.kind == StatementKind::Drop;
+        // Comments and visibility changes preserve the name and key order.
+        if (!drop && (q.kind != StatementKind::Alter || !index.renameTo)) return {};
+        if (index.targets.size() != (drop ? ddl.names.size() : 1u))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "索引操作的目标数量不一致"};
+        // Resolve unqualified names once. Never erase every index of the
+        // same name if the table cannot be inferred from the local catalog.
+        std::map<Key, std::vector<std::string>> owners;
+        if (std::any_of(index.targets.begin(), index.targets.end(), [](const auto &t) { return t.owner.empty(); })) {
+          const auto candidates = listObjects(q.context, kind, 1025);
+          if (candidates.size() <= 1024) {
+            for (const auto &candidate : candidates) {
+              if (candidate.parent.empty()) continue;
+              const Key id{candidate.database, candidate.schema, candidate.name};
+              auto [it, inserted] = owners.emplace(id, std::vector<std::string>{
+                  candidate.database, candidate.schema, candidate.parent});
+              if (!inserted && !it->second.empty() && it->second.back() != candidate.parent)
+                it->second.clear();
+            }
+          }
+        }
+        const auto checkpoint = d->checkpoint();
+        const bool standalone = !d->transactionStart;
+        if (standalone) d->begin();
+        std::optional<Diagnostic> error;
+        for (std::size_t i = 0; i < index.targets.size() && !error; ++i) {
+          const auto &name = drop ? ddl.names[i] : ddl.name;
+          if (name.empty()) continue;
+          auto owner = index.targets[i].owner;
+          if (owner.empty()) {
+            const auto known = owners.find(d->key(q.context, name));
+            if (known == owners.end() || known->second.empty()) continue;
+            owner = known->second;
+          }
+          std::vector<std::string> previousKeys;
+          if (index.renameTo) {
+            if (ddl.ifExists) {
+              const auto visible = listTableIndexes(q.context, owner, 1024);
+              if (std::find(visible.begin(), visible.end(), name.back()) == visible.end()) continue;
+            }
+            previousKeys = tableIndexKeys(q.context, owner, name.back());
+          }
+          error = put({name.back()}, false, &owner);
+          if (!error && index.renameTo) error = put({*index.renameTo}, true, &owner, &previousKeys);
+        }
+        if (error) d->rewind(checkpoint);
+        if (standalone) d->finish();
+        return error;
       }
     }
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
@@ -5540,10 +6173,15 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle view to alter does not exist"};
       return {};
     }
-    if (view->kind != ddl.object)
+    if (view->kindKnown && view->kind != ddl.object)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view maintenance targets a different object kind"};
     const auto action = oracleView->action;
-    if (action != OracleViewAction::ReadOnly && action != OracleViewAction::ReadWrite) return {};
+    if (action != OracleViewAction::ReadOnly && action != OracleViewAction::ReadWrite) {
+      if (action == OracleViewAction::Compile || ddl.object != ObjectKind::View) return {};
+      auto definition = *view;
+      if (auto diagnostic = alterOracleViewConstraints(definition, *oracleView)) return diagnostic;
+      return d->put(std::move(key), {State::Present, std::move(definition)}, q.origin);
+    }
     if (view->oracleEditioningView == false)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, oracleView->origin, "only Oracle editioning views can change their read mode"};
     auto definition = *view;
@@ -5558,11 +6196,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (ddl.ifExists) return {};
       return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "Oracle materialized view to drop does not exist"};
     }
-    if (view->kind != ObjectKind::MaterializedView) {
+    if (view->kindKnown && view->kind != ObjectKind::MaterializedView) {
       if (ddl.ifExists) return {};
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "PRESERVE TABLE requires an Oracle materialized view"};
     }
     view->kind = ObjectKind::Table;
+    view->kindKnown = true;
     return d->put(std::move(key), {State::Present, std::move(*view)}, q.origin);
   }
   const bool explicitPostgresPath = d->dialect == Dialect::PostgreSQL &&
@@ -5596,8 +6235,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             return error;
       }
   }
-  const bool tracksIndexes = ddl.object == ObjectKind::Table &&
-      hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex);
+  const bool tracksIndexes = (ddl.object == ObjectKind::Table &&
+      (hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex) ||
+       isDorisGrammar(program.sourceExtension))) ||
+      (program.sourceExtension == SqlExtension::StarRocks &&
+       (ddl.object == ObjectKind::Table || ddl.object == ObjectKind::MaterializedView));
   const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes,
                             std::optional<Impl::RelationChange> related = {}) -> std::optional<Diagnostic> {
     Impl::IndexEdits edits;
@@ -5749,12 +6391,28 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
                            : ddl.names;
+    if (program.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} &&
+        (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView)) {
+      // Check every target before recording any removal. IF EXISTS suppresses
+      // an absent view, not a table or materialized view with the same name.
+      for (const auto &name : names) {
+        if (name.empty()) continue;
+        const auto target = findTable(q.context, name);
+        if (target && target->kindKnown && target->kind != ddl.object)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "删除的视图与现有对象类型不一致：" + name.back()};
+        if (!target && !ddl.ifExists && tableLookupComplete(q.context, name))
+          return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "要删除的视图不存在：" + name.back()};
+      }
+    }
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
       std::set<std::uint64_t> inheritanceRoots;
       bool mayHaveDescendants = false;
       for (const auto &name : names) {
         const auto current = findTable(q.context, name);
         if (!current) continue;
+        if (program.sourceExtension == SqlExtension::None && current->kindKnown &&
+            (current->kind == ObjectKind::View || current->kind == ObjectKind::MaterializedView))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "DROP TABLE 不能用于删除视图：" + current->name};
         if (ddl.postgresForeignTable ? !current->postgresForeignServer : current->postgresForeignServer.has_value())
           return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                             "DROP TABLE and DROP FOREIGN TABLE address different relation kinds"};
@@ -5930,6 +6588,15 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     if (d->dialect == Dialect::QuestDb && ddl.object == ObjectKind::Table)
       table.questDbTimestamp = ddl.questDbTable ? ddl.questDbTable->timestamp.value_or("") : std::string{};
+    std::unique_ptr<TableDefinition> mysqlSelect;
+    if (q.source && ddl.object == ObjectKind::Table && !ddl.definitions.empty() &&
+        program.sourceDialect == Dialect::MySQL &&
+        hasFeatureGrammar(program.sourceProfile(q), SqlFeature::MySqlGeneratedColumns)) {
+      mysqlSelect = std::make_unique<TableDefinition>();
+      mysqlSelect->columns = std::move(table.columns);
+      mysqlSelect->complete = table.complete;
+      mysqlSelect->arityKnown = table.arityKnown;
+    }
     if (!ddl.definitions.empty()) {
       table.columns.clear();
       table.complete = table.arityKnown = true;
@@ -5944,6 +6611,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
             program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::SpannerPostgres ||
             program.sourceExtension == SqlExtension::MySqlNdb || program.sourceExtension == SqlExtension::Redshift ||
+            isDorisGrammar(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::Dameng || isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
           table.columns.push_back(declaredColumn(col, program.sourceProfile(q)));
         else table.columns.push_back(declaredColumn(col, d->dialect));
@@ -5961,6 +6629,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           *table.damengGeneratedColumn = {col.name, col.identity};
           table.columns.back().nonNullKnown = true;
         }
+      }
+      if (mysqlSelect) {
+        const auto origin = program.queries.at(q.source - 1).origin;
+        if (auto error = appendMySqlSelectColumns(table, *mysqlSelect, origin)) return error;
       }
       if (program.sourceExtension == SqlExtension::ManticoreSearch &&
           std::none_of(table.columns.begin(), table.columns.end(), [](const auto &column) {
@@ -5983,11 +6655,29 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                (usesPartialCtasNames(program.sourceExtension) || ddl.teradataCtas)) {
       if (!q.tables.empty() && q.tables.front().definition)
         table = *q.tables.front().definition;
+    } else if (q.source && q.kind == StatementKind::Create &&
+               (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
+               program.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL}) {
+      // CREATE OR REPLACE resolves in the creation namespace. An unqualified
+      // lookup could otherwise pick a view later in search_path or a temp view.
+      std::optional<TableDefinition> existing;
+      if (ddl.orReplace) {
+        if (ddl.name.size() == 1 && !key.schema.empty())
+          existing = findTable(q.context, {key.schema, ddl.name.front()});
+        else
+          existing = findTable(q.context, ddl.name);
+      }
+      const auto *priorView = existing && ddl.temporary == existing->sessionTemporary ? &*existing : nullptr;
+      if (auto error = postgresViewColumns(q, program.queries.at(q.source - 1), table, priorView)) return error;
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
-      for (std::size_t i = 0; i < ddl.columns.size(); ++i)
+      for (std::size_t i = 0; i < ddl.columns.size(); ++i) {
         columns.push_back({ddl.columns[i], i < table.columns.size()?table.columns[i].type:ValueType::Unknown,
                            i<table.columns.size()?table.columns[i].sqlType:std::shared_ptr<const SqlType>{}});
+        if (program.sourceDialect == Dialect::MySQL && ddl.object == ObjectKind::View &&
+            table.arityKnown && table.columns.size() == ddl.columns.size())
+          columns.back().mysqlGenerated = table.columns[i].mysqlGenerated;
+      }
       table.columns = std::move(columns);
       table.complete = table.arityKnown = true;
     }
@@ -6025,15 +6715,20 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     if (nativeOracleView && ddl.orReplace) {
       const auto existing = findTable(q.context, ddl.name);
-      if (existing && existing->kind != ObjectKind::View)
+      if (existing && existing->kindKnown && existing->kind != ObjectKind::View)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle view replacement targets a different object kind"};
       if (existing && existing->oracleEditioningView &&
           *existing->oracleEditioningView != (oracleView && oracleView->editioning))
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Oracle cannot replace a view with a different editioning kind"};
     }
     if (nativeOracleView) {
+      rememberOracleViewConstraints(table, ddl);
       table.oracleEditioningView = oracleView && oracleView->editioning;
       table.oracleViewReadOnly = oracleView && oracleView->restriction == OracleViewRestriction::ReadOnly;
+      if (oracleView) {
+        for (const auto &[index, visibility] : oracleView->visibility)
+          if (index < table.columns.size()) table.columns[index].hidden = !visibility.visible;
+      }
       if (oracleView && !oracleView->deferredDiagnostics.empty()) table.complete = table.arityKnown = false;
     }
     if (onPrebuilt) {
@@ -6055,6 +6750,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     if(q.source && ddl.object==ObjectKind::Table && ddl.definitions.empty() &&
        program.sourceExtension != SqlExtension::FabricWarehouse)for(auto &column:table.columns) {
+      // CREATE TABLE ... SELECT materializes values, not source generation
+      // rules. CREATE TABLE ... LIKE above deliberately preserves them.
+      column.mysqlGenerated = MySqlGeneratedStorage::Ordinary;
+      column.mysqlAutoIncrement = false;
       column.nonNullKnown=false;
       if(column.sqlType){auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));}
     }
@@ -6182,6 +6881,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceProfile(q) == DialectProfile{Dialect::MySQL} &&
         ddl.object == ObjectKind::Table && !ddl.tablespace.empty())
       table.mySqlTablespace = ddl.tablespace;
+    if (ddl.olap && ddl.olap->view)
+      for (const auto &comment : ddl.olap->view->columnComments)
+        if (comment.index < table.columns.size()) table.columns[comment.index].comment = comment.text;
     if (ddl.tableComment) table.comment = *ddl.tableComment;
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::MaterializedView)
       table.postgresMaterializedViewPopulated = !ddl.withNoData;
@@ -6442,6 +7144,57 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (db2iReplacement) return putTable(key, std::move(table), false, std::move(db2iReplacement));
     return putTable(key, std::move(table), false, std::move(parentEdit));
   }
+  if (program.sourceExtension == SqlExtension::StarRocks &&
+      ddl.object == ObjectKind::MaterializedView && ddl.olap && ddl.olap->view &&
+      (q.kind == StatementKind::Alter || q.kind == StatementKind::RefreshMaterializedView)) {
+    // Refreshes, property changes and status changes do not change the
+    // output shape. Only a rename or atomic swap moves column definitions.
+    const auto &view = *ddl.olap->view;
+    const bool swap = view.action == StarRocksViewAction::Swap;
+    auto source = findTable(q.context, ddl.name);
+    if (!source && tableLookupComplete(q.context, ddl.name))
+      return Diagnostic{DiagnosticCode::UnknownTable, q.origin, "materialized view does not exist"};
+    if (source && source->kindKnown && source->kind != ObjectKind::MaterializedView &&
+        tableLookupComplete(q.context, ddl.name))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "expected a materialized view"};
+    if (!swap && view.action != StarRocksViewAction::Rename) return {};
+    if ((!swap && ddl.renames.size() != 1) || ddl.name.empty()) return {};
+    auto target = swap ? view.swapTarget : ddl.renames.front().second;
+    if (target.empty()) return {};
+    if (target.size() == 1 && ddl.name.size() == 2) target.insert(target.begin(), ddl.name.front());
+    auto destination = targetKey(target);
+    if (destination.database != key.database || destination.schema != key.schema)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, view.actionOrigin,
+                        "materialized views must be in the same database"};
+    if (!(key < destination) && !(destination < key))
+      return Diagnostic{DiagnosticCode::DuplicateAlias, view.actionOrigin, "materialized view names must differ"};
+    auto other = findTable(q.context, target);
+    if (swap) {
+      if (!other && tableLookupComplete(q.context, target))
+        return Diagnostic{DiagnosticCode::UnknownTable, view.actionOrigin, "swap target does not exist"};
+      if (other && other->kindKnown && other->kind != ObjectKind::MaterializedView &&
+          tableLookupComplete(q.context, target))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, view.actionOrigin, "SWAP WITH requires a materialized view"};
+    } else if (other) {
+      return Diagnostic{DiagnosticCode::DuplicateAlias, view.actionOrigin, "materialized view rename target already exists"};
+    }
+    const auto moveShape = [](std::optional<TableDefinition> &table, const std::string &name) -> DeclaredRelation {
+      if (!table || (table->kindKnown && table->kind != ObjectKind::MaterializedView))
+        return {State::Unknown, {}};
+      table->name = name;
+      return {State::Present, std::move(*table)};
+    };
+    // Preserve both sides or neither when the script budget is exhausted.
+    auto oldName = swap ? moveShape(other, ddl.name.back()) : DeclaredRelation{State::Absent, {}};
+    Impl::IndexEdits edits;
+    if (auto error = d->stageViewIndexMove(q, key, destination, target.back(), swap, edits))
+      return error;
+    if (auto error = d->put(std::move(destination), moveShape(source, target.back()), view.actionOrigin,
+                            edits.bytes, Impl::RelationChange{std::move(key), std::move(oldName)}))
+      return error;
+    d->commitIndexEdits(std::move(edits));
+    return {};
+  }
   if (q.kind == StatementKind::Alter && ddl.db2zTable) {
     auto found = findTable(q.context, ddl.name);
     if (!found) {
@@ -6465,6 +7218,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return putTable(std::move(key), std::move(*found), true);
   }
   if (q.kind == StatementKind::Alter) {
+    if (d->dialect == Dialect::MySQL && program.sourceExtension == SqlExtension::None)
+      if (auto error = d->checkFunctionalColumnDrop(ddl, key)) return error;
     if (ddl.sqlServerTableSwitch) return {}; // SWITCH moves rows without changing either table's schema.
     auto found = findTable(q.context, ddl.name);
     if (!found) {
@@ -6474,9 +7229,55 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         return Diagnostic{DiagnosticCode::UnknownTable, q.origin,
                           "ALTER target does not exist in this script context"};
       }
-      return d->put(std::move(key), {State::Unknown, {}}, q.origin);
+      if (!canInferAlterColumns(ddl, program.sourceProfile(q)))
+        return d->put(std::move(key), {State::Unknown, {}}, q.origin);
+      // Only reached for an indeterminate lookup. Complete catalogs and
+      // earlier DROP statements keep their missing-object diagnostics.
+      auto &partial = found.emplace();
+      partial.database = key.database;
+      partial.schema = key.schema;
+      partial.name = ddl.name.back();
+      partial.kindKnown = partial.complete = partial.arityKnown = false;
     }
     auto table = *found;
+    if (ddl.object == ObjectKind::View && program.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL}) {
+      if (table.kindKnown && table.kind != ObjectKind::View)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER VIEW 的目标不是普通视图"};
+      if (ddl.postgresViewOptions && ddl.postgresViewOptions->check && table.postgresViewBlocksCheck)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.postgresViewOptions->origin,
+                          "不能为不可自动更新的视图设置 check_option"};
+      if (ddl.postgresViewOwner || ddl.postgresViewOptions) return {};
+      const bool rename = ddl.actions.size() == 1 && ddl.actions.front().kind == AlterKind::RenameTable &&
+                          ddl.actions.front().newName;
+      if (ddl.postgresViewSchema || rename) {
+        if (table.sessionTemporary && ddl.postgresViewSchema)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "临时视图不能移动到其他模式"};
+        const auto &schema = ddl.postgresViewSchema ? *ddl.postgresViewSchema :
+                             table.schema.empty() ? key.schema : table.schema;
+        const auto &name = rename ? *ddl.actions.front().newName : table.name;
+        const std::vector<std::string> target{key.database, schema, name};
+        auto destination = d->key(q.context, target);
+        if (!(key < destination) && !(destination < key)) {
+          if (ddl.postgresViewSchema) return {};
+          return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "视图的新名称与现有名称相同"};
+        }
+        if (findTable(q.context, target))
+          return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "目标模式中已存在同名关系：" + name};
+        table.name = name;
+        table.schema = destination.schema;
+        return putTable(std::move(destination), std::move(table), false,
+                        Impl::RelationChange{key, {State::Absent, {}}});
+      }
+      if (ddl.actions.size() == 1 && ddl.actions.front().name) {
+        const auto &action = ddl.actions.front();
+        if (table.complete && std::none_of(table.columns.begin(), table.columns.end(),
+                [&](const auto &column) { return column.name == *action.name; }))
+          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "视图没有此列：" + *action.name};
+        if (action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault) return {};
+        if (action.kind == AlterKind::RenameColumn && action.name == action.newName)
+          return Diagnostic{DiagnosticCode::DuplicateAlias, action.origin, "列的新名称与现有名称相同"};
+      }
+    }
     if (program.sourceExtension == SqlExtension::FabricWarehouse) {
       if (auto error = alterFabricWarehouseTable(table, q, *this)) return error;
       return putTable(std::move(key), std::move(table), true);
@@ -6631,6 +7432,51 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                  action.kind == AlterKind::SetColumnVisibility || action.kind == AlterKind::MySqlSetTablespace;
         });
     const auto inheritanceRoot = table.noDescendantsKnown ? 0 : table.postgresTableIdentity;
+    if (inheritanceRoot && !ddl.actions.empty()) {
+      const auto &first = ddl.actions.front();
+      const bool additions = std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+        return action.kind == AlterKind::AddColumn && action.column;
+      });
+      const bool rename = ddl.actions.size() == 1 && first.kind == AlterKind::RenameColumn && first.name && first.newName;
+      const bool onlyType = ddl.postgresAlterScope == PgAlterTableScope::Only &&
+          std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.kind == AlterKind::AlterType;
+          });
+      if (additions && table.columns.size() == found->columns.size())
+        return putTable(std::move(newKey), std::move(table), keepIndexes); // All additions were guarded no-ops.
+      if (additions || rename || onlyType) {
+        const auto descendants = d->postgresInheritanceDescendants({inheritanceRoot});
+        if (!descendants.empty() && ddl.postgresAlterScope == PgAlterTableScope::Only)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, first.origin,
+                            "this ALTER TABLE ONLY operation would leave inherited columns inconsistent"};
+        // Each descendant is visited once, including a diamond. Stage all
+        // shapes before publishing the parent so a conflict is atomic.
+        std::vector<Impl::RelationChange> edits;
+        std::size_t charge = 0;
+        for (const auto &child : descendants) {
+          auto relation = d->relations.at(child);
+          auto &shape = relation.table;
+          auto error = additions
+              ? propagatePostgresColumnAddition(shape, table, found->columns.size(), first.origin)
+              : propagatePostgresColumnRename(shape, *first.name, *first.newName, first.origin);
+          if (error) return error;
+          charge += Impl::relationCharge(child, relation);
+          if (shape.columns.size() > 8192 || charge > 8 * 1024 * 1024 - d->bytes)
+            return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "PostgreSQL inheritance exceeds script context limits"};
+          edits.emplace_back(child, std::move(relation));
+        }
+        const auto prior = d->relations.find(key);
+        const bool inheritObjects = keepIndexes &&
+            (prior == d->relations.end() ? d->baseCurrent() : prior->second.retainsCatalogObjects);
+        if (auto error = d->put(std::move(newKey), {State::Present, std::move(table), inheritObjects}, q.origin, charge))
+          return error;
+        for (auto &[child, relation] : edits) {
+          if (d->transactionStart) d->remember(d->relations, d->relationUndo, child);
+          d->relations.at(child) = std::move(relation);
+        }
+        return {};
+      }
+    }
     if (auto error = putTable(std::move(newKey), std::move(table), keepIndexes)) return error;
     if (inheritanceRoot && ddl.postgresAlterScope != PgAlterTableScope::Only &&
         std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
@@ -6958,7 +7804,45 @@ std::optional<Diagnostic> applyTableAlterations(
   for(auto &column:table.columns)if(!column.nonNullKnown && column.sqlType && column.sqlType->nullability==Nullability::NotNull) {
     auto type=*column.sqlType;type.nullability=Nullability::Unknown;column.sqlType=std::make_shared<const SqlType>(std::move(type));
   }
+  const bool inferRename = !table.complete && canInferAlterColumns(ddl, profile);
+  const bool mysqlColumns = hasFeatureGrammar(profile, SqlFeature::MySqlColumnPlacement) &&
+      std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return mysqlColumnShapeAction(action.kind); });
+  if (mysqlColumns)
+    if (auto error = applyMySqlColumnChanges(table, ddl, declarationProfile)) return error;
   for (const auto &action : ddl.actions) {
+    if (mysqlColumns && mysqlColumnShapeAction(action.kind)) continue;
+    // A rollup has its own column list. Never remove or reposition a
+    // base column using an index-local ordinal.
+    if (action.dorisChange && action.dorisChange->rollup) {
+      if (action.kind == AlterKind::AddColumn || action.kind == AlterKind::ModifyColumn)
+        table.complete = table.arityKnown = false;
+      continue;
+    }
+    if (action.kind == AlterKind::DorisColumnOrder && action.dorisChange) {
+      // The order list describes the full base index, not sort expressions.
+      if (!table.complete || !table.arityKnown) continue;
+      const auto &order = action.dorisChange->order;
+      if (order.size() != table.columns.size())
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                          "Doris ALTER TABLE ORDER BY must include all columns"};
+      std::unordered_map<std::string, std::size_t> positions;
+      for (std::size_t i = 0; i < table.columns.size(); ++i)
+        positions.emplace(asciiUpper(table.columns[i].name), i);
+      std::vector<std::size_t> ordinals;
+      ordinals.reserve(order.size());
+      for (const auto &field : order) {
+        const auto found = positions.find(asciiUpper(field));
+        if (found == positions.end())
+          return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "unknown or repeated Doris ORDER BY column: " + field};
+        ordinals.push_back(found->second);
+        positions.erase(found);
+      }
+      std::vector<ColumnDefinition> reordered;
+      reordered.reserve(order.size());
+      for (const auto ordinal : ordinals) reordered.push_back(std::move(table.columns[ordinal]));
+      table.columns = std::move(reordered);
+      continue;
+    }
     if (mysqlIndexAlteration(action.kind)) continue;
     const auto *name = action.name ? &*action.name : nullptr;
     if (!name && (isMySqlDialect(dialect) || dialect == Dialect::Oracle) &&
@@ -7003,8 +7887,11 @@ std::optional<Diagnostic> applyTableAlterations(
         return Diagnostic{
             DiagnosticCode::InvalidQueryShape, action.origin,
             "column is already declared in this script context"};
-      if (!exists)
-        table.columns.push_back(declaredColumn(*action.column, declarationProfile));
+      if (exists) continue;
+      if (action.ifNotExists && !table.complete) {
+        // The name exists on either path, its declaration need not match.
+        table.columns.push_back({action.column->name});
+      } else table.columns.push_back(declaredColumn(*action.column, declarationProfile));
     } else if (action.kind == AlterKind::DropColumn) {
       if (column == table.columns.end() && table.complete && !action.ifExists)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
@@ -7041,6 +7928,8 @@ std::optional<Diagnostic> applyTableAlterations(
       if (column != table.columns.end()) {
         std::replace(table.netezzaDistribution.begin(), table.netezzaDistribution.end(), column->name, *action.newName);
         column->name = *action.newName;
+      } else if (inferRename && !action.ifExists) {
+        table.columns.push_back({*action.newName});
       }
       if (altersTtlField) table.tiDbTtlColumn = *action.newName;
     } else if (action.kind == AlterKind::SetColumnVisibility && action.columnVisibility) {
@@ -7135,6 +8024,28 @@ std::optional<Diagnostic> applyTableAlterations(
       table.rowSecurityDisabledKnown = action.kind == AlterKind::DisableRowSecurity;
     } else if (action.kind == AlterKind::RenameTable && action.newName) {
       table.name = *action.newName;
+    }
+    if (const auto &change = action.dorisChange; change && action.column && (change->first || change->after)) {
+      // ADD can reallocate the column vector. Resolve both iterators against
+      // the current definition so AFTER can refer to an earlier ADD.
+      auto from = std::find_if(table.columns.begin(), table.columns.end(), [&](const auto &item) {
+        return columnNameEquals(item.name, action.column->name);
+      });
+      if (from == table.columns.end()) continue;
+      auto to = table.columns.begin();
+      if (change->after) {
+        to = std::find_if(table.columns.begin(), table.columns.end(), [&](const auto &item) {
+          return columnNameEquals(item.name, *change->after);
+        });
+        if (to == table.columns.end()) {
+          if (table.complete)
+            return Diagnostic{DiagnosticCode::UnknownColumn, change->origin, "Doris AFTER column does not exist"};
+          continue;
+        }
+        ++to;
+      }
+      if (to < from) std::rotate(to, from, std::next(from));
+      else if (to > std::next(from)) std::rotate(from, std::next(from), to);
     }
   }
   if (dialect == Dialect::MySQL && profile.extension == SqlExtension::None) {

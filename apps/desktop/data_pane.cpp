@@ -119,6 +119,13 @@ QVector<quesail::DataSortTerm> selectedOrder(const quesail::DataPageRequest& req
     return {};
 }
 
+quesail::ui::ContextSelect* fieldPicker() {
+    using Picker = quesail::ui::ContextSelect;
+    auto* picker = new Picker(nullptr, Picker::View::FieldList);
+    picker->setProperty("elideCurrentText", true);
+    return picker;
+}
+
 class DataCriteriaDialog final : public quesail::ui::Dialog {
 public:
     DataCriteriaDialog(const quesail::TableDefinition& schema, quesail::DataPageRequest request,
@@ -265,7 +272,7 @@ private:
         auto* controls = new QHBoxLayout(widget);
         controls->setContentsMargins(0, 0, 0, 0);
         controls->setSpacing(5);
-        auto* column = new quesail::ui::Select;
+        auto* column = fieldPicker();
         column->setObjectName("dataCriteriaField");
         column->setAccessibleName(quesail::trText(fieldLabel));
         column->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -1854,7 +1861,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     toolbar->complete(std::move(toolbarButtons));
     layout->addWidget(toolbar);
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);quesail::ui::compactToolbarRow(controls,3,3);
-    filterColumn=new quesail::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem(quesail::trText(QStringLiteral("筛选字段")),-1);controls->addWidget(filterColumn);
+    filterColumn=fieldPicker();filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem(quesail::trText(QStringLiteral("筛选字段")),-1);controls->addWidget(filterColumn);
     filterOp=new quesail::ui::Select;filterOp->setObjectName("dataFilterOperator");
     filterOp->setContextMenuPolicy(Qt::CustomContextMenu);
     rebuildFilterOperatorItems();
@@ -1863,7 +1870,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     filterHistory_ = new quesail::ui::Button("筛选历史", "dataFilterHistory", Icon::Events);
     filterHistory_->setToolTip("查看并复用最近筛选条件");
     controls->addWidget(filterHistory_);
-    sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem(quesail::trText(QStringLiteral("按主键排序")),-1);controls->addWidget(sortColumn);
+    sortColumn=fieldPicker();sortColumn->setObjectName("dataSortColumn");sortColumn->addItem(quesail::trText(QStringLiteral("按主键排序")),-1);controls->addWidget(sortColumn);
     direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({quesail::trText(QStringLiteral("升序")),quesail::trText(QStringLiteral("降序"))});controls->addWidget(direction);
     apply=new quesail::ui::Button("应用","applyDataFilter", quesail::ui::QuickActionIcon::Filter);
     controls->addWidget(apply);
@@ -2775,45 +2782,40 @@ QString DataPane::buildPreviewSelectSql() const {
     const auto escapeLiteral = [](QString raw) {
         return QLatin1Char('\'') + raw.replace(QLatin1Char('\''), QStringLiteral("''")) + QLatin1Char('\'');
     };
-    QString filterExpr = req.filterExpression.trimmed();
-    if (filterExpr.isEmpty() && req.filter != quesail::DataFilter::None &&
-        req.filterColumn >= 0 && req.filterColumn < page.schema.columns.size()) {
-        const QString colExpr = quesail::quoteIdentifier(page.schema.columns.at(req.filterColumn).name, driver_);
-        const QString rawVal = req.filterValue.toString();
-        switch (req.filter) {
-        case quesail::DataFilter::Equal:
-            filterExpr = colExpr + QStringLiteral(" = ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::NotEqual:
-            filterExpr = colExpr + QStringLiteral(" <> ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::Contains:
-            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(QLatin1Char('%') + rawVal + QLatin1Char('%'));
-            break;
-        case quesail::DataFilter::StartsWith:
-            filterExpr = colExpr + QStringLiteral(" LIKE ") + escapeLiteral(rawVal + QLatin1Char('%'));
-            break;
-        case quesail::DataFilter::Greater:
-            filterExpr = colExpr + QStringLiteral(" > ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::AtLeast:
-            filterExpr = colExpr + QStringLiteral(" >= ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::Less:
-            filterExpr = colExpr + QStringLiteral(" < ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::AtMost:
-            filterExpr = colExpr + QStringLiteral(" <= ") + escapeLiteral(rawVal);
-            break;
-        case quesail::DataFilter::IsNull:
-            filterExpr = colExpr + QStringLiteral(" IS NULL");
-            break;
-        case quesail::DataFilter::IsNotNull:
-            filterExpr = colExpr + QStringLiteral(" IS NOT NULL");
-            break;
-        default:
-            break;
+    const auto predicate = [&](const QString &name, quesail::DataFilter op, const QVariant &value) -> QString {
+        using F = quesail::DataFilter;
+        const QString col = quesail::quoteIdentifier(name, driver_);
+        const QString raw = value.toString();
+        switch (op) {
+        case F::Equal: return col + " = " + escapeLiteral(raw);
+        case F::NotEqual: return col + " <> " + escapeLiteral(raw);
+        case F::Greater: return col + " > " + escapeLiteral(raw);
+        case F::AtLeast: return col + " >= " + escapeLiteral(raw);
+        case F::Less: return col + " < " + escapeLiteral(raw);
+        case F::AtMost: return col + " <= " + escapeLiteral(raw);
+        case F::IsNull: return col + " IS NULL";
+        case F::IsNotNull: return col + " IS NOT NULL";
+        case F::Contains:
+        case F::StartsWith: {
+            QString pattern = raw;
+            pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            if (op == F::Contains) pattern.prepend('%');
+            return col + " LIKE " + escapeLiteral(pattern + '%') + " ESCAPE '!'";
         }
+        case F::None: return {};
+        }
+        return {};
+    };
+    QString filterExpr = req.filterExpression.trimmed();
+    if (filterExpr.isEmpty() && !req.filters.isEmpty()) {
+        QStringList conditions;
+        for (const auto &term : req.filters) {
+            const auto condition = predicate(term.column, term.operation, term.value);
+            if (!condition.isEmpty()) conditions.append(condition);
+        }
+        filterExpr = conditions.join(req.matchAny ? " OR " : " AND ");
+    } else if (filterExpr.isEmpty() && req.filterColumn >= 0 && req.filterColumn < page.schema.columns.size()) {
+        filterExpr = predicate(page.schema.columns.at(req.filterColumn).name, req.filter, req.filterValue);
     }
 
     const int limit = req.pageSize > 0 ? req.pageSize : 100;
@@ -2821,9 +2823,8 @@ QString DataPane::buildPreviewSelectSql() const {
 
     QStringList orderTerms;
     for (const auto& term : req.order) {
-        const QString col = term.column.trimmed();
-        if (!col.isEmpty()) {
-            orderTerms.append(quesail::quoteIdentifier(col, driver_) +
+        if (!term.column.isEmpty()) {
+            orderTerms.append(quesail::quoteIdentifier(term.column, driver_) +
                               (term.descending ? QStringLiteral(" DESC") : QStringLiteral(" ASC")));
         }
     }

@@ -1,0 +1,99 @@
+catalog shop <<SQL
+CREATE TABLE orders (id INT, amount DECIMAL(10,2), note VARCHAR(100));
+SQL
+
+case unsigned valid catalog=shop <<SQL
+SELECT CONVERT(id, UNSIGNED INTEGER) AS n FROM orders;
+SQL
+
+case decimal valid catalog=shop <<SQL
+SELECT CONVERT(amount, DECIMAL(12, 2)) FROM orders;
+SQL
+
+case signed valid catalog=shop <<SQL
+SELECT CONVERT(note, SIGNED) AS n FROM orders;
+SQL
+
+case char valid catalog=shop <<SQL
+SELECT CONVERT(amount, CHAR(16)) FROM orders;
+SQL
+
+case date valid catalog=shop <<SQL
+SELECT CONVERT(note, DATE) FROM orders;
+SQL
+
+case using-charset valid catalog=shop <<SQL
+SELECT CONVERT(note USING utf8mb4) FROM orders;
+SQL
+
+case column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT CONVERT(missing, DATE) FROM orders;
+SQL
+
+case invalid-target syntax-error catalog=shop <<SQL
+SELECT CONVERT(amount, id) FROM orders;
+SQL
+
+case missing-target syntax-error <<SQL
+SELECT CONVERT(1);
+SQL
+
+case extra-operand syntax-error <<SQL
+SELECT CONVERT(1, CHAR, 3);
+SQL
+
+case missing-expression syntax-error <<SQL
+SELECT CONVERT(, SIGNED);
+SQL
+
+case nested valid catalog=shop <<SQL
+SELECT CONVERT(COALESCE(note, '0'), SIGNED INTEGER), CONVERT(CONVERT(note USING utf8mb4), CHAR(24)) FROM orders;
+SQL
+
+case unicode valid <<SQL
+SELECT CONVERT('文本' USING UTF8MB4) COLLATE utf8mb4_bin, CONVERT('a;b' USING binary);
+SQL
+
+case bad-charset syntax-error <<SQL
+SELECT CONVERT('x' USING not_a_charset);
+SQL
+
+case incomplete-charset syntax-error <<SQL
+SELECT CONVERT('x' USING);
+SQL
+
+case bad-input semantic-error UnknownColumn catalog=shop <<SQL
+SELECT CONVERT(no_such_column USING latin1) FROM orders;
+SQL
+
+case wildcard syntax-error catalog=shop <<SQL
+SELECT CONVERT(orders.*, UNSIGNED) FROM orders;
+SQL
+
+case mismatched-collation semantic-error InvalidQueryShape <<SQL
+SELECT CONVERT('some text' USING latin1) COLLATE utf8mb4_general_ci;
+SQL
+
+case using-extra-target syntax-error <<SQL
+SELECT CONVERT('text' USING utf8mb4, SIGNED);
+SQL
+
+case not-a-window-function syntax-error <<SQL
+SELECT CONVERT('1' USING ascii) OVER ();
+SQL
+
+case length-and-charset valid catalog=shop <<SQL
+SELECT CONVERT(note, CHAR(8) CHARACTER SET utf8mb4), CAST(note AS CHAR CHARSET latin1) FROM orders;
+SQL
+
+case noncharacter-target syntax-error <<SQL
+SELECT CONVERT(1, DECIMAL(12,2) CHARACTER SET latin1);
+SQL
+
+case missing-set syntax-error <<SQL
+SELECT CAST(1 AS CHAR(8) CHARACTER latin1);
+SQL
+
+case quoted-routine valid <<SQL
+SELECT `CONVERT`(1, 2), app.CONVERT(1, 2);
+SQL

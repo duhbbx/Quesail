@@ -1460,6 +1460,11 @@
     "）：返回调用者；PostgreSQL 通过逐过程推进实现": "): Return to the caller; PostgreSQL implements this by stepping over",
     "）：进入被调用例程": "): Step into the called routine",
     "，还有更多": ", and more",
-    "；可切换原文或原始结果查看。": "; you can switch to the original text or raw results to view it."
+    "；可切换原文或原始结果查看。": "; you can switch to the original text or raw results to view it.",
+    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+click to show the view definition",
+    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "SQL is checked locally. Red waves indicate syntax or object errors. Amber waves indicate warnings. Hover for details. Incomplete metadata cannot establish whether an object exists.",
+    "查看视图定义": "Show view definition",
+    "浏览视图数据": "Browse view data",
+    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "The editor handles script delimiters automatically. Move the cursor into a SQL statement."
   }
 }

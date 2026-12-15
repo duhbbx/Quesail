@@ -1,4 +1,5 @@
 #include "sqlite_fixture.hpp"
+#include "../src/drivers/sqlserver_results.hpp"
 #include "quesail/bulk_tables.hpp"
 #include "quesail/background_tasks.hpp"
 #include <QtTest>
@@ -29,10 +30,13 @@
 #include "quesail/auto_updater.hpp"
 #include "quesail/version.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql/statement_cursor.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/source_preview.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/mysql_trigger_design.hpp"
 #include "quesail/scheduled_jobs.hpp"
@@ -80,6 +84,66 @@ class CoreTest : public QObject {
     QTemporaryDir dir_;
     quesail::ConnectionProfile profile_;
 private slots:
+    void filePreflightRespectsTaskLimits() {
+        using namespace quesail;
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QFile file(tmp.filePath("bulk.sql"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray row("INSERT INTO log_entries(id, msg) VALUES (1, 'semi;colon');\n");
+        const QByteArray block = row.repeated(1000);
+        for (int i = 0; i < 160; ++i)
+            QCOMPARE(file.write(block), qint64(block.size()));
+        file.write("/* late directive */ SOURCE tail.sql;\n");
+        file.close();
+        const auto summary = inspectSqlFilePreflight(file.fileName(), DatabaseKind::MySQL, 2);
+        QVERIFY2(summary.error.isEmpty(), qPrintable(summary.error));
+        QCOMPARE(summary.statementCount, 160001);
+        QVERIFY(summary.hasWriteOrDdl);
+        QVERIFY(summary.hasClientDirectives);
+        QCOMPARE(summary.previewStatements.size(), 2);
+        QCOMPARE(summary.previewStatements.last(), QString::fromLatin1(row.trimmed().chopped(1)));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(QByteArray("SELECT 'DELETE;';\n").repeated(500));
+        file.close();
+        const auto readOnly = inspectSqlFilePreflight(file.fileName(), DatabaseKind::MySQL, 0);
+        QVERIFY2(readOnly.error.isEmpty(), qPrintable(readOnly.error));
+        QCOMPARE(readOnly.statementCount, 500);
+        QVERIFY(!readOnly.hasWriteOrDdl && !readOnly.hasClientDirectives);
+        QVERIFY(readOnly.previewStatements.isEmpty());
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+        file.write("SELECT 'unfinished");
+        file.close();
+        QVERIFY(!inspectSqlFilePreflight(file.fileName(), DatabaseKind::MySQL).error.isEmpty());
+    }
+
+    void filePreflightMatchesCopyValidation() {
+        using namespace quesail;
+        QTemporaryDir tmp;
+        QFile file(tmp.filePath("transfer.sql"));
+        for (const auto &sql : {QByteArray("COPY events (stdin) FROM 'input.csv'"),
+                                QByteArray("COPY (SELECT * FROM stdout) TO 'output.csv'"),
+                                QByteArray("COPY events TO 'stdout'"),
+                                QByteArray("COPY events (id) FROM /* marker */ STDIN"),
+                                QByteArray("COPY (SELECT 'x') TO stdout")}) {
+            const bool stream = sql.endsWith("STDIN") || sql.endsWith("stdout");
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(file.write(sql), qint64(sql.size()));
+            file.close();
+            const auto summary = inspectSqlFilePreflight(file.fileName(), DatabaseKind::PostgreSQL);
+            QVERIFY2(summary.error.isEmpty(), qPrintable(summary.error));
+            QCOMPARE(summary.hasClientDirectives, stream);
+            const auto validate = [&] {
+                validateSqlFileStatement(sql.toStdString(), quesail::sql::Dialect::PostgreSQL, false);
+            };
+            if (stream) {
+                QVERIFY_EXCEPTION_THROWN(validate(), std::runtime_error);
+            } else {
+                validate();
+            }
+        }
+    }
+
     void dependencyReferencesFollowRelationsNotCtes() {
         using namespace quesail;
         const auto references = extractCatalogDependencyReferences(
@@ -715,6 +779,115 @@ private slots:
         QVERIFY2(removed.error.isEmpty(),qPrintable(removed.error));
         QCOMPARE(removed.removed.size(),2);
         QVERIFY(db->execute("SELECT name FROM sqlite_schema WHERE name IN ('batch_a','batch_b')",{},token).rows.isEmpty());
+    }
+
+    void duckDbPrefixAliasContexts() {
+        using namespace quesail;
+        namespace sc = sql::compiler;
+        constexpr auto pg = sc::Dialect::PostgreSQL;
+        sc::FormatOptions options;
+        options.language.extension = sc::SqlExtension::DuckDb;
+        const std::string sql = "select 日期 :date(ordered_at), subtotal:amount * 2 from sales order by subtotal";
+        sc::FormatStyle style;
+        style.alignAliases = true;
+        const auto pretty = sc::formatSql(pg, sql, style, options);
+        QVERIFY(pretty.ok() && pretty.syntaxSupported);
+        QVERIFY(pretty.sql.find("日期: date(ordered_at)") != std::string::npos);
+        QVERIFY(pretty.sql.find("subtotal: amount * 2") != std::string::npos);
+        QVERIFY(sc::formatSql(pg, pretty.sql, style, options).sql == pretty.sql);
+        QVERIFY(!sc::formatSql(pg, sql, style, {}).syntaxSupported);
+        const auto text = QString::fromStdString(pretty.sql);
+        QVERIFY(inspectQueryParameters(DatabaseKind::DuckDb, text, {}, {}).parameters.isEmpty());
+        const auto mixed = inspectQueryParameters(DatabaseKind::DuckDb,
+            "SELECT label:coalesce(name, $1), id::integer FROM sales", {}, {});
+        QCOMPARE(int(mixed.parameters.size()), 1);
+        QCOMPARE(int(mixed.parameters.front().locations.size()), 1);
+
+        sc::MemoryCatalog catalog;
+        catalog.tables.push_back({"app", "main", "sales", {{"amount", sc::ValueType::Integer}}});
+        sc::CompletionOptions completion;
+        completion.language.extension = sc::SqlExtension::DuckDb;
+        const auto suggest = [&](std::string marked) {
+            const auto pos = marked.find('|');
+            marked.erase(pos, 1);
+            return sc::completeSql(pg, marked, pos, &catalog, {"app", "main", pg}, completion);
+        };
+        QVERIFY(suggest("SELECT sub|total: amount FROM sales").suppressed);
+        QVERIFY(suggest("SELECT * FROM ord|ers: sales").suppressed);
+        const auto relationSql = "select a.amount from a:sales join b : sales on a.amount=b.amount";
+        const auto relations = sc::formatSql(pg, relationSql, style, options);
+        QVERIFY(relations.syntaxSupported && relations.ok());
+        QVERIFY(relations.sql.find("FROM a: sales") != std::string::npos);
+        QVERIFY(relations.sql.find("JOIN b: sales") != std::string::npos);
+        QVERIFY(sc::formatSql(pg, relations.sql, style, options).sql == relations.sql);
+        QVERIFY(!sc::formatSql(pg, relationSql, style, {}).syntaxSupported);
+        QVERIFY(inspectQueryParameters(DatabaseKind::DuckDb, relationSql, {}, {}).parameters.isEmpty());
+        for (const auto *example : {"SELECT 总计: s.am| FROM s: sales",
+                                    "FROM s:sales SELECT s.am|",
+                                    "SELECT * FROM s:sales JOIN t:sales ON s.amount=t.am|",
+                                    "SELECT b.am| FROM b: (SELECT amount FROM sales)"}) {
+            const auto candidate = suggest(example);
+            QVERIFY(candidate.parsedScope);
+            QVERIFY(std::any_of(candidate.items.begin(), candidate.items.end(),
+                                [](const auto &entry) { return entry.label == "amount"; }));
+        }
+        const auto source = suggest("SELECT * FROM 订单:sa|les");
+        const auto table = std::find_if(source.items.begin(), source.items.end(),
+            [](const auto &entry) { return entry.label == "sales"; });
+        QVERIFY(table != source.items.end());
+        QCOMPARE(table->replacement.begin, std::string("SELECT * FROM 订单:").size());
+        QCOMPARE(table->replacement.end, std::string("SELECT * FROM 订单:sales").size());
+        const auto field = suggest("SELECT 总价: s.am| FROM sales s");
+        const auto item = std::find_if(field.items.begin(), field.items.end(),
+            [](const auto &entry) { return entry.label == "amount"; });
+        QVERIFY(item != field.items.end());
+        QCOMPARE(item->replacement.begin, std::string("SELECT 总价: s.").size());
+        QCOMPARE(item->replacement.end, std::string("SELECT 总价: s.am").size());
+        for (const auto *example : {"SELECT subtotal: amount FROM sales ORDER BY sub|",
+                                    "WITH bill AS (SELECT subtotal: amount FROM sales) SELECT b.sub| FROM bill b"}) {
+            const auto output = suggest(example);
+            QVERIFY(std::any_of(output.items.begin(), output.items.end(),
+                                [](const auto &entry) { return entry.label == "subtotal"; }));
+        }
+    }
+    void parameterRewritingPreservesDialectLiteralsAndLinks() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        for (const auto driver : {K::PostgreSQL, K::Oracle, K::Dameng}) {
+            const QString marker = driver == K::PostgreSQL ? "$1" : ":id";
+            const QString text = "SELECT to_char(created, 'YYYY-MM-DD HH24:MI:SS') FROM logs "
+                                 "WHERE note=':unknown' AND id=" + marker;
+            const auto plan = inspectQueryParameters(driver, text, {}, {});
+            QCOMPARE(plan.parameters.size(), 1);
+            const auto statements = bindQueryParameters(plan, {23});
+            QCOMPARE(statements.size(), 1);
+            QVERIFY(statements.front().sql.contains("'YYYY-MM-DD HH24:MI:SS'"));
+            QVERIFY(statements.front().sql.contains("note=':unknown'"));
+            QCOMPARE(statements.front().values.size(), 1);
+        }
+        const QString link = R"(SELECT d.id FROM "Sales"."Orders"@"Remote" d JOIN logs@archive a )"
+                             "ON a.id=d.id WHERE d.note=q'[a@b :value]' /* :ignored */";
+        const QString trigger =
+            "CREATE OR REPLACE TRIGGER audit_change BEFORE UPDATE ON orders FOR EACH ROW "
+            "BEGIN :NEW.status := :OLD.status; END;\n/";
+        for (const auto driver : {K::Oracle, K::OceanBaseOracle}) {
+            QVERIFY(inspectQueryParameters(driver, link, {}, {}).parameters.isEmpty());
+            QVERIFY(inspectQueryParameters(driver, trigger, {}, {}).parameters.isEmpty());
+        }
+        const auto plan = inspectQueryParameters(K::Oracle, link + " AND d.id=:id", {}, {});
+        QCOMPARE(plan.parameters.size(), 1);
+        const auto bound = bindQueryParameters(plan, {91});
+        QCOMPARE(bound.size(), 1);
+        QVERIFY(bound[0].sql.startsWith(link));
+        QCOMPARE(bound[0].values.size(), 1);
+        const QString update =
+            "UPDATE notes SET title='{{literal}}', body='${tag} {data} ?' "
+            "WHERE id={{request.id}} /* {{ignored}} */;";
+        auto mysql = inspectQueryParameters(K::MySQL, update, {}, {});
+        QCOMPARE(mysql.parameters.size(), 1);
+        const auto native = nativeQueryParameterSql(K::MySQL, update, mysql);
+        QCOMPARE(native, QString(update).replace("{{request.id}}", "?"));
+        QCOMPARE(bindQueryParameters(mysql, {1}).front().values.size(), 1);
     }
 
     void queryParametersRespectDialectAndSourceRanges() {
@@ -2406,6 +2579,29 @@ private slots:
                  std::string("TABLE_SCHEMA"));
         QCOMPARE(insertion("USE archive; SELECT o.| FROM orders o", "archive_qty"), std::string("archive_qty"));
         QVERIFY(insertion("USE archive; SELECT o.| FROM orders o", "app_qty").empty());
+        // lower_case_table_names also governs the database part of a qualified name.
+        for (const bool sensitive : {false, true}) {
+            auto primary = snapshot("app", "app_qty");
+            auto other = snapshot("ARCHIVE", "archive_qty");
+            primary->caseSensitive = other->caseSensitive = sensitive;
+            MetadataCatalog mixed(primary, {other, stale, wrongIdentity, unrelated});
+            const NameResolutionContext lower{"archive", "archive", dialect};
+            QCOMPARE(mixed.listRelations(lower, 10).size(), std::size_t(!sensitive));
+            QCOMPARE(mixed.listRoutines(lower, true, 10).size(), std::size_t(!sensitive));
+            QCOMPARE(mixed.findTable(local, {"archive", "orders"}).has_value(), !sensitive);
+            QCOMPARE(mixed.tableLookupComplete(local, {"archive", "missing"}), !sensitive);
+            QCOMPARE(mixed.findRoutines(local, {"archive", "archive_refresh"}, true).size(), std::size_t(!sensitive));
+            QVERIFY(mixed.findTable(local, {"ARCHIVE", "orders"}));
+            QVERIFY(!mixed.findTable(local, {"STALE_DB", "orders"}));
+            QVERIFY(!mixed.findTable(local, {"WRONG_IDENTITY", "orders"}));
+            QVERIFY(!mixed.findTable(local, {"PRIVATE_DB", "orders"}));
+            const auto read = compile(dialect, "SELECT o.archive_qty FROM ARCHIVE.orders o", {}, &mixed, local);
+            QVERIFY(read->ok());
+            const auto alias = compile(dialect, "SELECT o.app_qty FROM archive.orders o", {}, &mixed, local);
+            QCOMPARE(std::any_of(alias->diagnostics.begin(), alias->diagnostics.end(), [](const auto &issue) {
+                return issue.code == DiagnosticCode::UnknownColumn;
+            }), !sensitive);
+        }
     }
 
     void informixMetadataIsScopedToTheReferencedDatabase() {
@@ -2564,6 +2760,45 @@ private slots:
       QVERIFY(MetadataCatalog(loaded).findRoutines(context,{"dbo","identity_value"},false).empty());
       auto cancelled=cancellation();cancelled->store(true);prepareMetadataTypeFacts(snapshot,cancelled);QVERIFY(snapshot.typeFacts.empty());
     }
+    void sqlServerResultSetsShareBytesButNotRowLimits() {
+        using namespace quesail;
+        const QueryLimits budget{2,512,64};
+        native::SqlServerResults sets(budget);
+        sets.affected(3);
+        for (int i=0;i<2;++i) {
+            const auto next = sets.nextLimits();
+            QVERIFY(next);
+            QCOMPARE(next->maxRows,2);
+            QCOMPARE(next->maxBytes,qint64(512-228*i));
+            native::Collector collector(*next);
+            collector.result.columns << "n";
+            QVERIFY(collector.add({i}));
+            QVERIFY(collector.add({i+1}));
+            QVERIFY(!collector.add({i+2}));
+            sets.append(std::move(collector.result));
+            sets.affected(1);
+        }
+        QVERIFY(!sets.nextLimits());
+        const auto result = sets.take();
+        QCOMPARE(result.rows.size(),2);
+        QCOMPARE(result.affectedRows,qint64(5));
+        QCOMPARE(result.moreResults.size(),1);
+        QCOMPARE(result.moreResults.front().rows.size(),2);
+        QCOMPARE(result.moreResults.front().rows.back().front().toInt(),2);
+        QCOMPARE(result.cachedBytes,qint64(228));
+        QCOMPARE(result.moreResults.front().cachedBytes,qint64(228));
+        QVERIFY(result.truncated);
+        native::SqlServerResults many(budget);
+        for (int i=0;i<32;++i) {
+            QVERIFY(many.nextLimits());
+            many.append({});
+        }
+        QVERIFY(!many.nextLimits());
+        const auto capped = many.take();
+        QCOMPARE(capped.moreResults.size(),31);
+        QVERIFY(capped.truncated);
+    }
+
     void sqlServerTableFunctionResultMetadataSurvivesCache() {
       using namespace quesail;
       using namespace quesail::sql::compiler;
@@ -3508,9 +3743,53 @@ private slots:
         auto literal=run("SELECT '/*literal*/;中文',length('中文')");
         QVERIFY(literal.result.error.isEmpty());QCOMPARE(literal.result.rows[0][0].toString(),QString("/*literal*/;中文"));
         QCOMPARE(literal.result.rows[0][1].toInt(),2);
+        QSignalSpy thrown(&service,&QueryService::statementProgress);
         auto failed=run("SELECT 1; SELECT * FROM owned_missing_compiler_table; SELECT 3;");
+        QCOMPARE(thrown.size(),4);
+        const auto last = thrown.last().at(0).value<StatementExecutionProgress>();
+        QCOMPARE(last.statementIndex,2);
+        QVERIFY(last.completed && !last.succeeded && !last.cancelled);
+        QVERIFY(last.error.contains("owned_missing_compiler_table"));
+        QCOMPARE(last.sqlPreview,QString("SELECT * FROM owned_missing_compiler_table"));
         QVERIFY(!failed.result.error.isEmpty());QCOMPARE(failed.executedStatements,1);QCOMPARE(failed.failedStatement,1);
         QCOMPARE(failed.analysis.totalStatements,3);QVERIFY(queryAnalysisText(failed).contains("未执行"));
+        // A driver error after a successful write must stop the script before the DELETE.
+        options.traceStatements = true;
+        const auto setup = run("CREATE TEMP TABLE markers (id INTEGER PRIMARY KEY, label TEXT); "
+                               "INSERT INTO markers VALUES(1, 'one;first');");
+        QVERIFY2(setup.result.error.isEmpty(), qPrintable(setup.result.error));
+        const QString writes = "INSERT INTO markers VALUES(2, '中文😀;two'); "
+                               "INSERT INTO markers VALUES(1, 'duplicate'); DELETE FROM markers WHERE id=1;";
+        QSignalSpy progress(&service,&QueryService::statementProgress);
+        const auto duplicate = run(writes);
+        QCOMPARE(progress.size(),4);
+        for (int i=0;i<4;++i) {
+            const auto event = progress.at(i).at(0).value<StatementExecutionProgress>();
+            QCOMPARE(event.sessionId,options.sessionId);
+            QCOMPARE(event.statementIndex,1+i/2);
+            QCOMPARE(event.totalStatements,3);
+            QCOMPARE(event.completed,i%2!=0);
+            if (event.completed) {
+                QCOMPARE(event.succeeded,i==1);
+                QCOMPARE(event.error.isEmpty(),i==1);
+                QVERIFY(!event.cancelled);
+            }
+        }
+        QVERIFY(!duplicate.result.error.isEmpty());
+        QCOMPARE(duplicate.analysis.totalStatements, 3);
+        QCOMPARE(duplicate.attemptedStatements, 2);
+        QCOMPARE(duplicate.failedStatement, 1);
+        QCOMPARE(duplicate.statementTrace.size(), 2);
+        const auto &trace = duplicate.statementTrace.last();
+        QCOMPARE(trace.index, 1);
+        QCOMPARE(writes.mid(trace.begin, trace.end - trace.begin),
+                 QString("INSERT INTO markers VALUES(1, 'duplicate')"));
+        options.traceStatements = false;
+        const auto remaining = run("SELECT id, label FROM markers ORDER BY id;");
+        QVERIFY2(remaining.result.error.isEmpty(), qPrintable(remaining.result.error));
+        QCOMPARE(remaining.result.rows.size(), 2);
+        QCOMPARE(remaining.result.rows[0][1].toString(), QString("one;first"));
+        QCOMPARE(remaining.result.rows[1][1].toString(), QString("中文😀;two"));
         auto invalid=run("SELECT FROM");QVERIFY(!invalid.result.error.isEmpty());QCOMPARE(invalid.executedStatements,0);QCOMPARE(invalid.attemptedStatements,1);QVERIFY(invalid.result.error.contains("FROM"));
         QCOMPARE(invalid.analysis.statements[0].state,SqlAnalysisState::NotCovered);
         QString many;for(int i=0;i<70;++i)many+=QString("SELECT %1;").arg(i);
@@ -3530,6 +3809,30 @@ private slots:
         const std::string procedure="CREATE PROC p @p INTEGER AS BEGIN SELECT @p; SELECT @p+1; END;\nGO\nSELECT 1;";
         auto batches=sql::splitStatements(procedure,sql::Dialect::SQLServer);QCOMPARE(batches.size(),std::size_t(2));QVERIFY(batches[0].compound);
     }
+    void sqlServerLineCommentsKeepFollowingClauses() {
+        using namespace quesail;
+        const auto dialect = sql::Dialect::SQLServer;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::SQLServer;
+        for (const std::string newline : {"\n", "\r\n"}) {
+            for (const std::string clause : {"AND e.visible = 1", "ORDER BY e.id"}) {
+                const auto query = "SELECT e.id FROM dbo.entries e WHERE e.tag = N'--demo' -- ; GO" +
+                                   newline + clause;
+                const auto script = query + ";" + newline + "GO" + newline + "SELECT 17;";
+                const auto parts = sql::splitStatements(script, dialect);
+                QCOMPARE(parts.size(), std::size_t(2));
+                const auto source = sql::statementSource(script, parts.front(), dialect);
+                QVERIFY(source == query || source == query + ";");
+                const auto analysis = analyzeQueryScript(profile, "dbo", script, parts, cancellation());
+                QCOMPARE(analysis.statements.size(), 2);
+                const auto &first = analysis.statements.front();
+                QVERIFY2(first.state == SqlAnalysisState::Parsed, qPrintable(first.detail));
+            }
+        }
+        const auto commentOnly = sql::splitStatements("SELECT 1; -- ORDER BY ignored; GO", dialect);
+        QCOMPARE(commentOnly.size(), std::size_t(1));
+    }
+
     void sqlServerTemporaryNameBoundaries() {
         using namespace quesail;
         const std::string statement = "SELECT * INTO #select FROM ##库存 JOIN #123 ON 1=1;";
@@ -3547,6 +3850,82 @@ private slots:
         QCOMPARE(batch.size(), std::size_t(2));
         const auto comment = sql::lex("SELECT 1 #select", sql::Dialect::MySQL);
         QVERIFY(comment.tokens.back().kind == sql::TokenKind::Comment);
+    }
+    void standaloneCursorScripts() {
+        using namespace quesail::sql;
+        using D = Dialect;
+        for (const std::string marked : {
+                "DELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT |1; END//\nDELIMITER ;",
+                "SELECT '🍂';\nDELIMITER $$\nDELETE FROM ignored$$\nCREATE PROCEDURE p() BEGIN SELECT |1; END$$",
+                "DELIMITER //\nSELECT 1//CREATE PROCEDURE p() BEGIN SELECT |1; END//",
+                "DELIMITER //\nSELECT |1;//\nDELIMITER ;",
+                "DELIMITER //\nSELECT 1//\nDELIMITER ;\nSELECT |2;"}) {
+            auto original = marked;
+            const auto caret = original.find('|');
+            original.erase(caret, 1);
+            const auto target = statementAtOffset(original, D::MySQL, caret);
+            QVERIFY(target.span);
+            const auto raw = statementSource(original, *target.span, D::MySQL);
+            const auto submitted = target.scriptPrefix + std::string(raw);
+            QVERIFY(submitted.find("ignored") == std::string::npos);
+            const auto spans = splitStatements(submitted, D::MySQL);
+            QCOMPARE(int(spans.size()), 1);
+            const auto reparsed = statementSource(submitted, spans.front(), D::MySQL);
+            QVERIFY(reparsed == raw || reparsed == "\n" + std::string(raw));
+            QCOMPARE(spans.front().compound, target.span->compound);
+        }
+        for (const auto dialect : {D::MySQL, D::SQLServer}) {
+            const std::string separator = dialect == D::MySQL ? "DELIMITER //" : "GO";
+            const std::string first = "DELETE FROM q;\n" + separator + "\n";
+            const std::string last = "\n" + separator + "\nDELETE FROM q";
+            QVERIFY(!statementAtOffset(first, dialect, first.size()).span);
+            QVERIFY(!statementAtOffset(last, dialect, 0).span);
+        }
+    }
+    void statementCursorClientBoundaries() {
+        using namespace quesail::sql;
+        using D = Dialect;
+        const auto locate = [](D dialect, std::string marked, std::string expected) {
+            const auto pos = marked.find('|');
+            QVERIFY(pos != std::string::npos);
+            marked.erase(pos, 1);
+            const auto result = statementAtOffset(marked, dialect, pos);
+            QCOMPARE(result.clientCommand, expected.empty());
+            QCOMPARE(bool(result.span), !expected.empty());
+            if (result.span) {
+                QVERIFY(statementSource(marked, *result.span, dialect) == expected);
+                const auto statements = splitStatements(marked, dialect);
+                QVERIFY(std::any_of(statements.begin(), statements.end(), [&](const auto &s) {
+                    return s.begin == result.span->begin && s.end == result.span->end;
+                }));
+            }
+        };
+        locate(D::MySQL, "DELIMITER |//", "");
+        locate(D::MySQL, "SELECT 1;\nDELIMITER //|", "");
+        locate(D::MySQL, "\xEF\xBB\xBF  | DELIMITER //\nDELETE FROM q//", "");
+        locate(D::MySQL, "SELECT |1;\nDELIMITER //\nDELETE FROM q//", "SELECT 1");
+        locate(D::MySQL, "DELIMITER $$\nSELECT 1$|$\nDELETE FROM q$$", "\nSELECT 1");
+        locate(D::MySQL, "DELIMITER $$\nSELECT a$$|SELECT 2$$", "SELECT 2");
+        locate(D::MySQL, "DELIMITER //\r\nSELECT 1//|\r\nDELETE FROM q//", "\nSELECT 1");
+        locate(D::MySQL, "DELIMITER //\rSELECT 1//\rDELIMITE|R ;\rDELETE FROM q;", "");
+        locate(D::MySQL, "DELIMITER //\nSELECT 1// #尾|注\nDELETE FROM q//", "\nSELECT 1");
+        locate(D::MySQL, "SELECT 'x\nDELIMI|TER $$\ny'; SELECT 2;", "SELECT 'x\nDELIMITER $$\ny'");
+        locate(D::MySQL, "SELECT 1; /* DEL|IMITER // */ SELECT 2;", "SELECT 1");
+        locate(D::MySQL, "!set plsqlUseS|lash true\nDELETE FROM q;", "");
+        locate(D::Firebird, "SET TERM ^ ;|\nDELETE FROM q^", "");
+        locate(D::Firebird, "  | SET TERM ^ ;\nDELETE FROM q^", "");
+        locate(D::Firebird, "SET TERM ^ ; SELECT 1^|\nDELETE FROM q^", " SELECT 1");
+        locate(D::SQLServer, "SELECT 1;\nG|O\nDELETE FROM q;", "");
+        locate(D::SQLServer, "SELECT 1\n  | GO -- separator\nDELETE FROM q;", "");
+        locate(D::SQLServer, "SELECT 1\nGO\nSE|LECT 2;", "\nSELECT 2;");
+        locate(D::SQLServer, "SELECT 'a\nG|O\nb';\nGO\nDELETE FROM q;", "SELECT 'a\nGO\nb';");
+        locate(D::Oracle, "BEGIN N|ULL; END;\n/\nDELETE FROM q;", "BEGIN NULL; END;\n");
+        locate(D::Oracle, "BEGIN NULL; END;\n/|\nDELETE FROM q;", "");
+        const auto comment = statementAtOffset("-- only", D::MySQL, 4);
+        QVERIFY(!comment.span && !comment.clientCommand);
+        QVERIFY(!statementAtOffset("SELECT 1", D::MySQL, 9).span);
+        QVERIFY_EXCEPTION_THROWN(splitStatements("DELIMITER //", D::MySQL), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(statementAtOffset("SELECT 1; SELECT 2;", D::MySQL, 3, {1024, 1}), std::runtime_error);
     }
     void sqlSourcePrefixAndCommentLines() {
         using namespace quesail;
@@ -3631,6 +4010,11 @@ private slots:
         const auto mysql = sql::splitStatements("SELECT 1 -- end ;\r\n;\r\nSELECT 'go;';", sql::Dialect::MySQL);
         QCOMPARE(mysql.size(), std::size_t(2));
         for (const std::string eol : {"\r", "\n", "\r\n"}) {
+            const auto reset = "DELIMITER //" + eol + "SELECT 1//" + eol +
+                "delimiter;  " + eol + "SELECT 2;SELECT 3;";
+            const auto statements = sql::splitStatements(reset, sql::Dialect::MySQL);
+            QCOMPARE(statements.size(), std::size_t(3));
+            QCOMPARE(reset.substr(statements.back().begin), std::string("SELECT 3;"));
             const auto atSigns = "DELIMITER @@" + eol +
                 "CREATE PROCEDURE p() BEGIN SELECT 'a@@b'; SELECT 2; END@@" + eol + "DELIMITER ;" + eol + "CALL p();";
             const auto terminated = sql::splitStatements(atSigns, sql::Dialect::MySQL);
@@ -3669,6 +4053,44 @@ private slots:
         QCOMPARE(variables.parameters.front().locations.front().line, 4);
         QCOMPARE(variables.parameters.front().locations.front().byteColumn, 8);
     }
+    void snowflakeExecutionRoleIsNotBody() {
+        using namespace quesail;
+        const auto dialect = scriptDialect(DatabaseKind::Snowflake);
+        for (const auto role : {"CALLER","OWNER","RESTRICTED /* role */ CALLER"}) {
+            const auto ddl = std::string("CREATE OR REPLACE PROCEDURE p() RETURNS NUMBER LANGUAGE SQL "
+                                         "EXECUTE /* as */ AS ") + role +
+                             " COPY GRANTS\nAS $$ BEGIN RETURN 1; END; $$";
+            const auto sqlText = ddl + "; SELECT 2;";
+            const auto parts = sql::splitStatements(sqlText,dialect);
+            QCOMPARE(parts.size(),std::size_t(2));
+            QCOMPARE(sql::statementSource(sqlText,parts.front(),dialect),std::string_view(ddl));
+        }
+        const auto gauss = scriptDialect(DatabaseKind::GaussDb);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,sql::splitStatements(
+            "CREATE PROCEDURE p() AS caller int; BEGIN caller := 1; SELECT 2;",gauss));
+    }
+
+    void gaussMergeCursorIncludesInsertBranch() {
+        using namespace quesail;
+        const std::string merge =
+            "\nMERGE INTO inventory i\nUSING (WITH RECURSIVE r(n) AS (\n"
+            "  SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n < 4\n"
+            ") SELECT n FROM r) s ON (i.id = s.n)\n"
+            "WHEN MATCHED THEN UPDATE SET qty = 1\n"
+            "WHEN NOT MATCHED THEN\n  INSERT (id, note)\n  VALUES (s.n, 'item;new')";
+        const auto script = "SELECT 0;" + merge + ";\nSELECT 2;";
+        for (auto driver : {DatabaseKind::GaussDb, DatabaseKind::OpenGauss}) {
+            const auto dialect = scriptDialect(driver);
+            const auto parts = sql::splitStatements(script,dialect);
+            QCOMPARE(parts.size(),std::size_t(3));
+            for (const auto *anchor : {"MERGE","RECURSIVE","SELECT n FROM","WHEN NOT","INSERT","VALUES","item;"}) {
+                const auto current = sql::statementAtOffset(script,dialect,script.find(anchor));
+                QVERIFY(current.span);
+                QCOMPARE(sql::statementSource(script,*current.span,dialect),std::string_view(merge));
+            }
+        }
+    }
+
     void gaussFunctionScriptBoundaries() {
         using namespace quesail;
         const std::string first =
@@ -4212,6 +4634,191 @@ private slots:
           QVERIFY(code);QVERIFY(!item.generatedSql.isEmpty());
         }
     }
+    void mysqlRoutineBoundariesWithoutDirectives() {
+        using namespace quesail::sql;
+        const auto mysql = Dialect::MySQL;
+        for (const std::string definition : {
+                 "CREATE PROCEDURE p() BEGIN SELECT 1; END",
+                 "CREATE PROCEDURE p() `step one`: BEGIN `loop`: LOOP LEAVE `loop`; END LOOP `loop`; END `step one`",
+                 "CREATE PROCEDURE p() lab: BEGIN DECLARE n INT DEFAULT 1; "
+                 "walk: WHILE n<2 DO SET n=n+1; END WHILE walk; END /* close */ lab",
+                 "CREATE PROCEDURE p() outer_block: BEGIN BEGIN SET @v=2; END; "
+                 "IF @v>0 THEN SELECT 'value; END;'; END IF; END outer_block",
+                 "CREATE FUNCTION f(n INT) RETURNS INT BEGIN IF n > 0 THEN RETURN n; END IF; RETURN 0; END",
+                 "CREATE TRIGGER t BEFORE INSERT ON events FOR EACH ROW BEGIN SET NEW.n = 2; END",
+                 "CREATE EVENT scheduled ON SCHEDULE EVERY 1 DAY DO BEGIN SET @counter = 1; END",
+                 "CREATE PROCEDURE p() BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION "
+                 "BEGIN GET DIAGNOSTICS CONDITION 1 @err = MESSAGE_TEXT; SELECT @err; END; SELECT 2; END"}) {
+            const auto script = definition + ";\nSELECT ?;";
+            std::vector<StatementSpan> parts;
+            try {
+                parts = splitStatements(script, mysql);
+            } catch (const std::exception &error) {
+                QFAIL((definition + ": " + error.what()).c_str());
+            }
+            QVERIFY2(parts.size() == 2, definition.c_str());
+            QVERIFY(parts.front().compound && !parts.back().compound);
+            QVERIFY(statementSource(script, parts.front(), mysql) == definition);
+            const auto at = statementAtOffset(script, mysql, script.find(';'));
+            QVERIFY(at.span && at.span->end == definition.size());
+            QCOMPARE(splitStatements(definition, mysql).size(), std::size_t(1));
+            const auto params = quesail::inspectQueryParameters(quesail::DatabaseKind::MySQL,
+                QString::fromStdString(script), {}, {});
+            QCOMPARE(params.parameters.size(), 1);
+        }
+        for (const auto *broken : {
+                 "CREATE PROCEDURE p() BEGIN SELECT 'END;'; DELETE FROM events;",
+                 "CREATE PROCEDURE p() BEGIN BEGIN SELECT 1; END; UPDATE events SET n=0;",
+                 "CREATE PROCEDURE p() BEGIN IF 1 THEN SELECT 1; END IF; SELECT 2;",
+                 "CREATE PROCEDURE p() BEGIN SELECT 1; END wrong; SELECT 2;",
+                 "CREATE PROCEDURE p() BEGIN walk: LOOP LEAVE walk; END LOOP other; END; SELECT 2;",
+                 "CREATE PROCEDURE p() lab: BEGIN REPEAT SELECT 1; UNTIL TRUE END REPEAT; END other; SELECT 2;"})
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, splitStatements(broken, mysql));
+    }
+
+    void mysqlDirectiveScopeAndCursor() {
+        using namespace quesail::sql;
+        const auto mysql = Dialect::MySQL;
+        const std::string script =
+            "DELIMITER $$\nDROP PROCEDURE IF EXISTS archive_rows$$\n"
+            "CREATE PROCEDURE archive_rows() BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION "
+            "BEGIN GET DIAGNOSTICS CONDITION 1 @why = MESSAGE_TEXT; SELECT @why; END; SELECT 2; END$$\n"
+            "DELIMITER ;\nCALL archive_rows();\nDROP PROCEDURE archive_rows;";
+        const auto parts = splitStatements(script, mysql);
+        QCOMPARE(parts.size(), std::size_t(4));
+        QVERIFY(parts[1].compound);
+        QVERIFY(statementSource(script, parts[1], mysql).find("@why = MESSAGE_TEXT;") != std::string_view::npos);
+        QVERIFY(quesail::inspectQueryParameters(quesail::DatabaseKind::MySQL,
+            QString::fromStdString(script), {}, {}).parameters.isEmpty());
+        const std::string custom =
+            "SELECT COUNT(1) FROM notes;\ndelimiter ;;\nSELECT COUNT(2) FROM notes;\n;;\ndelimiter ;\n";
+        const auto queries = splitStatements(custom, mysql);
+        QCOMPARE(queries.size(), std::size_t(2));
+        const auto cursor = statementAtOffset(custom, mysql, custom.find("COUNT(2)"));
+        QVERIFY(cursor.span && cursor.span->begin == queries.back().begin);
+        const std::string cursorScript =
+            "DROP PROCEDURE IF EXISTS scan_rows;\nDELIMITER ;;\n"
+            "CREATE PROCEDURE scan_rows() BEGIN DECLARE finished INT DEFAULT 0; DECLARE n BIGINT; "
+            "DECLARE c CURSOR FOR SELECT id FROM events; DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=1; "
+            "OPEN c; read_rows: LOOP FETCH c INTO n; IF finished THEN LEAVE read_rows; END IF; "
+            "SET @s = 'SELECT ?'; PREPARE x FROM @s; EXECUTE x; DEALLOCATE PREPARE x; END LOOP; "
+            "CLOSE c; END ;;\ndelimiter ;\nCALL scan_rows();";
+        const auto cursorParts = splitStatements(cursorScript, mysql);
+        QCOMPARE(cursorParts.size(), std::size_t(3));
+        QVERIFY(cursorParts[1].compound);
+        const auto inLoop = statementAtOffset(cursorScript, mysql, cursorScript.find("FETCH"));
+        QVERIFY(inLoop.span && inLoop.span->end == cursorParts[1].end);
+        QVERIFY(statementSource(cursorScript, cursorParts[1], mysql).find("CLOSE c; END") != std::string_view::npos);
+        QVERIFY(quesail::inspectQueryParameters(quesail::DatabaseKind::MySQL,
+            QString::fromStdString(cursorScript), {}, {}).parameters.isEmpty());
+        const std::string plain = "SELECT 1;\n\nSELECT 2;";
+        const auto first = statementAtOffset(plain, mysql, plain.find(';') + 1);
+        QVERIFY(first.span && first.span->begin == 0 && first.span->end == plain.find(';'));
+    }
+
+    void hanaSqlScriptBoundaries() {
+        using namespace quesail::sql;
+        constexpr auto hana = Dialect::SapHana;
+        for (const std::string header : {
+                 "ALTER PROCEDURE app.p() LANGUAGE SQLSCRIPT SQL SECURITY INVOKER AS ",
+                 "CREATE OR REPLACE PROCEDURE app.p() AS ",
+                 "DO "}) {
+            const auto body = header +
+                "BEGIN DECLARE v INTEGER; -- END;\n"
+                "BEGIN SELECT CASE WHEN 1=1 THEN 2 ELSE 3 END INTO v FROM DUMMY; END;\n"
+                "IF :v > 1 THEN SELECT 'END; ;' FROM DUMMY; END /* nested */ IF;\n"
+                "WHILE :v > 0 DO v := :v - 1; END WHILE; END";
+            const auto script = body + ";\r\nSELECT ? FROM DUMMY;";
+            const auto parts = splitStatements(script, hana);
+            QCOMPARE(parts.size(), std::size_t(2));
+            QVERIFY(parts.front().compound && !parts.back().compound);
+            QVERIFY(statementSource(script, parts[0], hana) == body);
+            const auto at = statementAtOffset(script, hana, script.find("ELSE"));
+            QVERIFY(at.span && at.span->begin == 0 && at.span->end == body.size());
+            const auto params = quesail::inspectQueryParameters(quesail::DatabaseKind::SapHana,
+                QString::fromStdString(script), {}, {});
+            QCOMPARE(params.parameters.size(), 1);
+            QCOMPARE(params.parameters.front().locations.size(), 1);
+            const auto broken = header + "BEGIN BEGIN SELECT 1 FROM DUMMY; END; DELETE FROM t;";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, splitStatements(broken, hana));
+        }
+        const std::string routine =
+            "CREATE FUNCTION f() RETURNS n INT LANGUAGE SQLSCRIPT AS BEGIN n := 2; END;"
+            "ALTER FUNCTION f() RETURNS n INT LANGUAGE SQLSCRIPT AS BEGIN n := 3; END;";
+        const auto functions = splitStatements(routine, hana);
+        QCOMPARE(functions.size(), std::size_t(2));
+        QVERIFY(functions[0].compound && functions[1].compound);
+        QCOMPARE(splitStatements("SELECT 'BEGIN' FROM DUMMY; ALTER TABLE t ADD (n INT);", hana).size(), std::size_t(2));
+    }
+
+    void oracleStoredBlockBoundaries() {
+        using namespace quesail::sql;
+        constexpr auto oracle = Dialect::Oracle;
+        const std::string spec = "CREATE PACKAGE actions AS PROCEDURE log_it; END actions;";
+        const std::string body =
+            "CREATE OR REPLACE PACKAGE BODY actions AS PROCEDURE log_it IS "
+            "BEGIN NULL; END log_it; END actions;";
+        const std::string query = "SELECT 2 FROM dual;";
+        for (const std::string block : {body, spec,
+                std::string("CREATE FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END f;"),
+                std::string("CREATE PROCEDURE run_it AS PROCEDURE inner_p IS BEGIN NULL; END inner_p; "
+                            "BEGIN inner_p; END run_it;")}) {
+            for (const std::string separator : {"\n", " -- next\n", "\r\n/\r\n"}) {
+                const auto script = block + separator + query;
+                const auto parts = splitStatements(script, oracle);
+                QVERIFY2(parts.size() == 2, script.c_str());
+                QVERIFY(parts[0].compound && !parts[1].compound);
+                QVERIFY(parts[0].end >= block.size() && parts[0].end <= block.size() + separator.size());
+                const auto next = statementAtOffset(script, oracle, script.rfind("dual"));
+                QVERIFY(next.span && next.span->begin >= block.size());
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error, splitStatements(script, oracle, {script.size(), 1}));
+            }
+        }
+        const auto group = splitStatements(spec + "\n" + body + "\n" + query, oracle);
+        QCOMPARE(group.size(), std::size_t(3));
+        const auto broken = body.substr(0, body.find("END actions")) + query;
+        QCOMPARE(splitStatements(broken, oracle).size(), std::size_t(1));
+        QCOMPARE(splitStatements("CREATE PACKAGE BODY x AS PROCEDURE p AS BEGIN NULL; END p; END y; SELECT 1 FROM dual;",
+                                  oracle).size(), std::size_t(1));
+    }
+
+    void dialectSpecificDelimitersAndAliases() {
+        using namespace quesail;
+        const std::string pg = "SELECT 2;\nCREATE TABLE notes (\n delimiter varchar(40) DEFAULT E'\\n;\\n'\n);";
+        const auto pgParts = sql::splitStatements(pg, sql::Dialect::PostgreSQL);
+        QCOMPARE(pgParts.size(), std::size_t(2));
+        QCOMPARE(pgParts.back().end, pg.size() - 1);
+        const std::string mysql =
+            "DELIMITER ;;\nDROP PROCEDURE IF EXISTS p;;\ndelimiter ;;\n"
+            "CREATE PROCEDURE p() BEGIN SET @v=2; SELECT @v, ';;'; END;;\nDELIMITER ;\nSELECT @v, ?;";
+        const auto parts = sql::splitStatements(mysql, sql::Dialect::MySQL);
+        QCOMPARE(parts.size(), std::size_t(3));
+        QVERIFY(!parts[0].compound && parts[1].compound && !parts[2].compound);
+        const auto params = inspectQueryParameters(DatabaseKind::MySQL, QString::fromStdString(mysql), {}, {});
+        QCOMPARE(params.parameters.size(), 1);
+        const auto call = mysql.substr(0, mysql.find("DELIMITER ;\nSELECT")) + "CALL p();";
+        const auto calls = sql::splitStatements(call, sql::Dialect::MySQL);
+        QCOMPARE(calls.size(), std::size_t(3));
+        QVERIFY(sql::statementSource(call, calls.back(), sql::Dialect::MySQL).find("CALL p()") != std::string_view::npos);
+        const auto inBody = sql::statementAtOffset(call, sql::Dialect::MySQL, call.find("SET @v"));
+        QVERIFY(inBody.span && inBody.span->compound && inBody.span->begin == calls[1].begin &&
+                inBody.span->end == calls[1].end);
+        const auto inDirective = sql::statementAtOffset(call, sql::Dialect::MySQL, call.find("delimiter ;;") + 5);
+        QVERIFY(!inDirective.span);
+        const auto alias = inspectQueryParameters(DatabaseKind::DuckDb,
+            "SELECT twice:price * 2, \"more\":price + 1, $min FROM items WHERE price > $min;", {}, {});
+        QCOMPARE(alias.parameters.size(), 1);
+        QCOMPARE(alias.parameters.front().locations.size(), 2);
+        const std::string dm =
+            "CREATE FUNCTION p RETURN NUMBER AS BEGIN RETURN 1; END;\n/\n"
+            "CREATE PROCEDURE q AS BEGIN NULL; END;\n/\n"
+            "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW BEGIN :new.n := 2; END;\n/\n"
+            "CREATE PACKAGE actions AS PROCEDURE log_it; END actions;\n/\nSELECT 1 FROM dual;";
+        const auto blocks = sql::splitStatements(dm, scriptDialect(DatabaseKind::Dameng));
+        QCOMPARE(blocks.size(), std::size_t(5));
+        for (std::size_t i=0; i<blocks.size(); ++i) QCOMPARE(blocks[i].compound, i != 4);
+    }
+
     void oracleAnonymousScriptBoundaries() {
         using namespace quesail::sql;
         constexpr auto oracle = Dialect::Oracle;
@@ -4339,6 +4946,31 @@ private slots:
         cancel->store(true);
         QVERIFY(readQueryPlan(profile, "SELECT 'NEXTVAL(order_seq)'", {}, cancel).cancelled);
         QVERIFY(readQueryPlan(profile, "SELECT LASTVAL(order_seq)", {}, cancel).cancelled);
+    }
+    void planKeywordBoundariesDoNotRequireSpaces() {
+        using namespace quesail;
+        const auto token = cancellation();
+        ConnectionProfile pg;
+        pg.driver = DatabaseKind::PostgreSQL;
+        const auto offline = cancellation();
+        offline->store(true);
+        for (const auto &statement : QStringList{
+                 "select* from orders", "SELECT\t* FROM orders", "SELECT(1)",
+                 "SELECT\r\n*\r\nFROM orders", "SELECT/*note*/1", "VALUES(1),(2)"}) {
+            QVERIFY(readQueryPlan(pg,statement+";",{},offline).cancelled);
+            PlanRequestTrace trace;
+            const auto plan = readQueryPlan(profile_,statement+";",{},token,{},{},&trace);
+            QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));
+            QVERIFY(!plan.rows.isEmpty());
+            QVERIFY(trace.issued && trace.received);
+            QCOMPARE(trace.commands.size(),1);
+            QCOMPARE(trace.commands.front(),"EXPLAIN QUERY PLAN "+statement);
+        }
+        for (const auto &statement : QStringList{"SELECTOR(1)", "VALUESX(1)", "VALUES(1); SELECT(2)", "TABLE orders"}) {
+            PlanRequestTrace trace;
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readQueryPlan(profile_,statement,{},token,{},{},&trace));
+            QVERIFY(!trace.issued);
+        }
     }
     void executionPlansDoNotExecuteDmlOrCommitQueryTransactions(){
         using namespace quesail;auto token=cancellation();PlanRequestTrace trace;auto plan=readQueryPlan(profile_,"DELETE FROM orders WHERE id=1",{},token,{}, {},&trace);QVERIFY(trace.issued && trace.received);QVERIFY(trace.commands.front().startsWith("EXPLAIN QUERY PLAN DELETE"));QVERIFY(!trace.serverVersion.isEmpty());QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));QVERIFY(!plan.rows.isEmpty());auto db=connectDatabase(profile_);QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),100000);
@@ -4483,7 +5115,8 @@ private slots:
         QVERIFY(statementSource(text,spans[0],Dialect::PostgreSQL).find("RETURN CASE")!=std::string_view::npos);
         QCOMPARE(statementSource(text,spans[1],Dialect::PostgreSQL),std::string_view(" SELECT owned(2)"));
         text="\nBEGIN NULL; NULL; END;\n/\nSELECT 1 FROM dual;";spans=splitStatements(text,Dialect::Oracle);QCOMPARE(spans.size(),std::size_t(2));QVERIFY(spans[0].compound);
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error,splitStatements("CREATE PROCEDURE p() BEGIN SELECT 1; END;",Dialect::MySQL));
+        QCOMPARE(splitStatements("CREATE PROCEDURE p() BEGIN SELECT 1; END;",Dialect::MySQL).size(), std::size_t(1));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,splitStatements("CREATE PROCEDURE p() BEGIN SELECT 1;",Dialect::MySQL));
         text=std::string(100000,' ')+"SELECT 1; SELECT 2";QCOMPARE(splitStatements(text,Dialect::SQLite).size(),std::size_t(2));
     }
     void queryLanesRunConcurrentlyCancelIndependentlyAndBoundConcurrency(){
@@ -6087,6 +6720,171 @@ private slots:
                     DatabaseKind::StarRocks,DatabaseKind::Redis,DatabaseKind::MongoDb})
             QVERIFY(!supportsSourceDesign(k,"trigger"));
     }
+    void oceanBaseTriggerScopeAndCount() {
+        using namespace quesail;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.database = "unrelated";
+        CatalogNode folder;
+        folder.kind = "triggers";
+        folder.database = "warehouse";
+        QueryResult row;
+        row.rows = {{"audit_move", "stock", "AFTER", "UPDATE"}};
+        TriggerMetadataFixture db;
+        db.responses = {row, row, row};
+        const auto all = loadCatalog(db, profile, folder, cancellation());
+        QVERIFY2(all.error.isEmpty(), qPrintable(all.error));
+        QCOMPARE(all.nodes.size(), 1);
+        QCOMPARE(all.nodes.front().object, QString("audit_move"));
+        QCOMPARE(all.nodes.front().key, QString("stock"));
+        QCOMPARE(all.nodes.front().database, folder.database);
+        QVERIFY(db.statements.front().contains("TRIGGER_SCHEMA="));
+        QVERIFY(!db.statements.front().contains("AND EVENT_OBJECT_TABLE="));
+        const auto counts = countCatalogChildren(db, profile, {folder}, false, cancellation());
+        QCOMPARE(counts.front().count, 1);
+        folder.object = "stock";
+        const auto scoped = loadCatalog(db, profile, folder, cancellation());
+        QCOMPARE(scoped.nodes.size(), 1);
+        QVERIFY(db.statements.last().contains("AND EVENT_OBJECT_TABLE="));
+        QVERIFY(db.responses.isEmpty());
+    }
+
+    void postgresRoutineSourceUsesOidIndependentlyOfDefaultArguments() {
+        using namespace quesail;
+        ConnectionProfile p;
+        p.driver = DatabaseKind::PostgreSQL;
+        CatalogNode folder;
+        folder.kind = "procedures";
+        folder.schema = "ops";
+        folder.database = "warehouse";
+        QueryResult rows;
+        rows.rows = {{"compute_fee", "IN rate numeric DEFAULT 0", "7901", ""},
+                     {"compute_fee", "IN rate integer", "7902", ""}};
+        TriggerMetadataFixture db;
+        db.responses = {rows};
+        const auto routines = loadCatalog(db, p, folder, cancellation());
+        QCOMPARE(routines.nodes.size(), 2);
+        QCOMPARE(routines.nodes.front().key, QString("7901"));
+        const auto ddl = definitionSql(p, routines.nodes.front());
+        QVERIFY(ddl.contains("pg_get_functiondef(p.oid)"));
+        QVERIFY(ddl.contains("p.oid=7901::oid"));
+        QVERIFY(!ddl.contains("DEFAULT"));
+        QVERIFY(!ddl.contains("7902"));
+        QVERIFY(definitionSql(p, routines.nodes.last()).contains("p.oid=7902::oid"));
+        auto stale = routines.nodes.front();
+        stale.key.clear();
+        QVERIFY_EXCEPTION_THROWN(definitionSql(p, stale), std::runtime_error);
+    }
+
+    void damengScriptSchemaIsAppliedBeforeExecution() {
+        using namespace quesail;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dameng;
+        TriggerMetadataFixture db;
+        QueryResult denied;
+        denied.error = "unknown schema";
+        db.responses = {QueryResult{}, denied};
+        applyQuerySchema(db, profile, "", cancellation());
+        QVERIFY(db.statements.isEmpty());
+        applyQuerySchema(db, profile, "Ship\"Orders", cancellation());
+        QCOMPARE(db.statements.front(), QString("SET SCHEMA \"Ship\"\"Orders\""));
+        QVERIFY_EXCEPTION_THROWN(applyQuerySchema(db, profile, "Missing", cancellation()), std::runtime_error);
+        QCOMPARE(db.statements.size(), 2);
+    }
+
+    void damengTriggerBodyFallbackIsReadOnly() {
+        using namespace quesail;
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Dameng;
+        CatalogNode n;
+        n.kind = "trigger";
+        n.schema = "OPS";
+        n.name = n.object = "TG_EVENT";
+        n.key = "EVENTS";
+        QueryResult denied, body;
+        denied.error = "DMException -5669: insufficient privileges";
+        body.rows = {{"EVENTS","DATA","ENABLED","BEGIN\n  NULL;\nEND;"}};
+        TriggerMetadataFixture db;
+        db.responses = {denied, body};
+        const auto d = readSourceForEditor(db, p, n, cancellation());
+        QCOMPARE(d.sql, body.rows.first().last().toString());
+        QVERIFY(d.exists && d.creationContext.value("readOnlyDefinition").toBool());
+        QCOMPARE(d.node.key, QString("EVENTS"));
+        QCOMPARE(d.creationContext.value("tableSchema").toString(), QString("DATA"));
+        QVERIFY(d.creationContext.value("enabled").toBool());
+        QCOMPARE(db.statements.size(), 2);
+        QVERIFY(db.statements.last().contains("trigger_body", Qt::CaseInsensitive));
+        QVERIFY(db.statements.last().contains("'OPS'"));
+        QVERIFY(db.statements.last().contains("'TG_EVENT'"));
+
+        for (const auto &reason : {"no row", "truncated", "stale", "empty", "denied"}) {
+            QueryResult bad = body;
+            const QByteArray scenario(reason);
+            if (scenario == "no row") bad.rows.clear();
+            if (scenario == "truncated") bad.cellTruncated = true;
+            if (scenario == "stale") bad.rows[0][0] = "OTHER_TABLE";
+            if (scenario == "empty") bad.rows[0][3] = "";
+            if (scenario == "denied") bad = denied;
+            db.responses = {denied, bad};
+            QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        }
+        db.responses = {denied, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+        p.driver = DatabaseKind::Oracle;
+        db.responses = {denied, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+        p.driver = DatabaseKind::Dameng;
+        denied.error = "transport failed";
+        db.responses = {denied, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+        denied.error = "DMException -5669";
+        denied.cancelled = true;
+        db.responses = {denied, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+    }
+
+    void legacyMysqlTriggerBodyFallbackIsReadOnly() {
+        using namespace quesail;
+        ConnectionProfile p;
+        p.driver = DatabaseKind::MySQL;
+        p.database = "wrong";
+        CatalogNode n;
+        n.kind = "trigger";
+        n.database = "app";
+        n.name = n.object = "tg_note";
+        n.key = "notes";
+        QueryResult syntax, body;
+        syntax.error = "ERROR 1064 (42000): syntax error near TRIGGER";
+        body.rows = {{"notes", "app", "BEFORE", "INSERT", "SET NEW.flag=1"}};
+        TriggerMetadataFixture db;
+        db.responses = {syntax, body};
+        const auto d = readSourceForEditor(db, p, n, cancellation());
+        QVERIFY(d.exists && d.creationContext.value("readOnlyDefinition").toBool());
+        QCOMPARE(d.sql, QString("SET NEW.flag=1"));
+        QCOMPARE(d.node.key, QString("notes"));
+        QCOMPARE(d.creationContext.value("event").toString(), QString("INSERT"));
+        QCOMPARE(db.statements.size(), 2);
+        QVERIFY(db.statements.first().contains("SHOW CREATE TRIGGER"));
+        QVERIFY(db.statements.last().contains("ACTION_STATEMENT"));
+        QVERIFY(!db.statements.last().contains("ACTION_ORDER"));
+        QVERIFY(db.statements.last().contains("617070"));
+        QVERIFY(!db.statements.last().contains("77726f6e67"));
+        db.responses = {syntax, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+        body.rows[0][1] = "wrong";
+        db.responses = {syntax, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        syntax.error = "Connection lost";
+        db.responses = {syntax, body};
+        QVERIFY_EXCEPTION_THROWN(readSourceForEditor(db, p, n, cancellation()), std::runtime_error);
+        QCOMPARE(db.responses.size(), 1);
+    }
+
     void triggerMetadataKeepsSqlServerAndOracleOwnershipAndState() {
         using namespace quesail;
         const auto rows=[](QVector<QVector<QVariant>> values){QueryResult r;r.rows=std::move(values);return r;};

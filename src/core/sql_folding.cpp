@@ -28,13 +28,53 @@ std::string_view tokenSlice(std::string_view src, const sql::Token &tok) {
 
 int kindPriority(SqlFoldKind kind) {
     switch (kind) {
+    case SqlFoldKind::NamedRegion: return 6;
     case SqlFoldKind::Cte: return 5;
+    case SqlFoldKind::Join: return 3;
     case SqlFoldKind::Subquery: return 4;
     case SqlFoldKind::Block: return 3;
     case SqlFoldKind::Comment: return 2;
     case SqlFoldKind::Statement: return 1;
     }
     return 0;
+}
+
+bool startsLine(std::string_view src, std::size_t offset) {
+    while (offset && (src[offset - 1] == ' ' || src[offset - 1] == '\t'))
+        --offset;
+    return !offset || src[offset - 1] == '\n' || src[offset - 1] == '\r';
+}
+
+enum class Marker { None, Open, Close };
+
+Marker regionMarker(std::string_view src, const sql::Token &tok, QString *label = nullptr) {
+    auto text = tokenSlice(src, tok);
+    if (text.empty() || !startsLine(src, tok.begin))
+        return Marker::None;
+    if (text.substr(0, 2) == "--") {
+        text.remove_prefix(2);
+    } else if (text.size() >= 4 && text.substr(0, 2) == "/*" && text.substr(text.size() - 2) == "*/") {
+        const auto next = src.find_first_not_of(" \t", tok.end);
+        if (next != src.npos && src[next] != '\n' && src[next] != '\r')
+            return Marker::None;
+        text = text.substr(2, text.size() - 4);
+    } else {
+        return Marker::None;
+    }
+    if (text.find('\n') != text.npos)
+        return Marker::None;
+    text.remove_prefix(std::min(text.size(), text.find_first_not_of(" \t")));
+    if (!text.empty() && text.front() == '#')
+        text.remove_prefix(1);
+    const auto name = text.substr(0, text.find_first_of(" \t\r"));
+    if (name.size() == 9 && toUpperAscii(name) == "ENDREGION")
+        return Marker::Close;
+    if (name.size() != 6 || toUpperAscii(name) != "REGION")
+        return Marker::None;
+    text.remove_prefix(name.size());
+    if (label)
+        *label = QString::fromUtf8(text.data(), int(text.size())).trimmed();
+    return Marker::Open;
 }
 
 bool isBlockComment(std::string_view src, const sql::Token &tok) {
@@ -80,7 +120,7 @@ void collectBlocks(std::string_view src, sql::Dialect dialect, const std::vector
     std::vector<Frame> stack;
     const bool mysql = dialect == Dialect::MySQL;
     const bool tsql = dialect == Dialect::SQLServer;
-    const bool procedural = mysql || dialect == Dialect::Oracle || (base && dialect == Dialect::PostgreSQL);
+    const bool procedural = mysql || dialect == Dialect::Oracle || (base && sql::isPostgresLexicalDialect(dialect));
     const auto text = [&](std::size_t i) { return tokenSlice(src, tokens[i]); };
     const auto code = [&](std::size_t i) {
         while (i < tokens.size() && tokens[i].kind == Kind::Comment) ++i;
@@ -117,7 +157,7 @@ void collectBlocks(std::string_view src, sql::Dialect dialect, const std::vector
                 if (sql::detail::sqlServerGoLine(src.substr(tok.begin, end - tok.begin))) stack.clear();
             }
         }
-        if (!base && dialect == Dialect::PostgreSQL) {
+        if (!base && sql::isPostgresLexicalDialect(dialect)) {
             if (current == "FUNCTION" || current == "PROCEDURE") routine = true;
             if (tok.kind == Kind::Symbol && text(i) == ";") routine = plpgsql = false;
             if (current == "LANGUAGE") doLanguage = previous == "DO";
@@ -196,7 +236,120 @@ std::vector<SqlBlockPair> sqlBlockPairs(std::string_view source, sql::Dialect di
     return pairs;
 }
 
-QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect dialect) {
+std::vector<SqlFoldSpan> sqlNamedFolds(std::string_view source, const std::vector<sql::Token> &tokens) {
+    std::vector<SqlFoldSpan> spans;
+    std::vector<std::size_t> stack;
+    for (const auto &tok : tokens) {
+        if (tok.kind != sql::TokenKind::Comment)
+            continue;
+        QString label;
+        const auto marker = regionMarker(source, tok, &label);
+        if (marker == Marker::Open) {
+            spans.push_back({tok.begin, 0, label, int(stack.size())});
+            stack.push_back(spans.size() - 1);
+        } else if (marker == Marker::Close && !stack.empty()) {
+            spans[stack.back()].end = tok.end;
+            stack.pop_back();
+        }
+    }
+    spans.erase(std::remove_if(spans.begin(), spans.end(), [](const auto &s) { return !s.end; }), spans.end());
+    return spans;
+}
+
+std::vector<SqlFoldSpan> sqlJoinFolds(std::string_view source, const std::vector<sql::Token> &tokens) {
+    // A nested query owns its FROM list. Its WHERE and commas cannot terminate the outer JOIN.
+    struct Frame {
+        bool from = false;
+        std::size_t start = std::string_view::npos;
+    };
+    std::vector<SqlFoldSpan> spans;
+    std::vector<Frame> frames(1);
+    const auto finish = [&](std::size_t boundary) {
+        auto &start = frames.back().start;
+        if (start == source.npos)
+            return;
+        auto end = boundary;
+        if (boundary < source.size() && !startsLine(source, boundary) &&
+            (!boundary || (source[boundary - 1] != ';' && source[boundary - 1] != ','))) {
+            // Leave a shared line visible if the next clause starts on it.
+            while (end > start && source[end - 1] != '\n')
+                --end;
+        }
+        while (end > start && std::isspace(static_cast<unsigned char>(source[end - 1])))
+            --end;
+        if (end > start && source.substr(start, end - start).find('\n') != source.npos)
+            spans.push_back({start, end, QStringLiteral("JOIN")});
+        start = source.npos;
+    };
+    const auto wordAt = [&](std::size_t i) {
+        return tokens[i].kind == sql::TokenKind::Word ? toUpperAscii(tokenSlice(source, tokens[i])) : std::string();
+    };
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const auto &tok = tokens[i];
+        const auto text = tokenSlice(source, tok);
+        if (text.empty())
+            continue;
+        if (tok.kind == sql::TokenKind::Comment) {
+            if (regionMarker(source, tok) != Marker::None)
+                finish(tok.begin);
+            continue;
+        }
+        auto &current = frames.back();
+        if (tok.kind == sql::TokenKind::Symbol) {
+            if (text == "(") {
+                frames.emplace_back();
+            } else if (text == ")") {
+                finish(tok.begin);
+                if (frames.size() > 1)
+                    frames.pop_back();
+            } else if (text == ";" || text == ",") {
+                finish(tok.end);
+                if (text == ";")
+                    current.from = false;
+            }
+            continue;
+        }
+        const auto word = wordAt(i);
+        if (word == "FROM") {
+            current.from = true;
+        } else if (current.from && word == "JOIN") {
+            auto start = tok.begin;
+            for (auto j = i; j > 0;) {
+                if (tokens[--j].kind == sql::TokenKind::Comment)
+                    continue;
+                const auto prefix = wordAt(j);
+                if (prefix != "LEFT" && prefix != "RIGHT" && prefix != "FULL" && prefix != "OUTER" &&
+                    prefix != "INNER" && prefix != "CROSS" && prefix != "NATURAL")
+                    break;
+                start = tokens[j].begin;
+            }
+            finish(start);
+            if (startsLine(source, start))
+                current.start = start;
+        } else if (current.from && (word == "WHERE" || word == "GROUP" || word == "HAVING" ||
+                   word == "ORDER" || word == "WINDOW" || word == "QUALIFY" || word == "LIMIT" ||
+                   word == "OFFSET" || word == "FETCH" || word == "UNION" || word == "EXCEPT" ||
+                   word == "INTERSECT" || word == "RETURNING" || word == "FOR")) {
+            finish(tok.begin);
+            current.from = false;
+        }
+    }
+    finish(source.size());
+    return spans;
+}
+
+int sqlFoldDisplayEnd(std::string_view source, const std::vector<std::size_t> &lineStarts,
+                      std::size_t end) {
+    if (!end || end > source.size() || lineStarts.empty())
+        return -1;
+    const auto next = std::upper_bound(lineStarts.begin(), lineStarts.end(), end - 1);
+    const int last = int(next - lineStarts.begin()) - 1;
+    const auto stop = next == lineStarts.end() ? source.size() : *next;
+    const auto suffix = source.substr(end, stop - end);
+    return suffix.find_first_not_of(" \t\r\n;,") == std::string_view::npos ? last : last - 1;
+}
+
+static QVector<SqlFoldRegion> collectFoldRegions(const QString &sql, sql::Dialect dialect, bool forEditor) {
     if (sql.isEmpty())
         return {};
 
@@ -218,6 +371,10 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
         return static_cast<int>(std::distance(lineStarts.begin(), it)) - 1;
     };
 
+    const auto foldEnd = [&](std::size_t end) {
+        return forEditor ? sqlFoldDisplayEnd(src, lineStarts, end) : lineAt(end - 1);
+    };
+
     const auto trimmedLastCharOffset = [&](std::size_t begin, std::size_t end) -> std::size_t {
         std::size_t pos = std::min(end, src.size());
         while (pos > begin && std::isspace(static_cast<unsigned char>(src[pos - 1])))
@@ -234,6 +391,11 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
             regions.push_back(SqlFoldRegion{startLine, endLine, kind, label});
     };
 
+    for (const auto &span : sqlNamedFolds(src, tokens))
+        addRegion(lineAt(span.begin), foldEnd(span.end), SqlFoldKind::NamedRegion, span.label);
+    for (const auto &span : sqlJoinFolds(src, tokens))
+        addRegion(lineAt(span.begin), foldEnd(span.end), SqlFoldKind::Join, span.label);
+
     // 1. Top-level multi-line statements (best-effort; incomplete SQL during editing may throw).
     try {
         const auto statements = sql::splitStatements(src, dialect);
@@ -245,7 +407,7 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
             if (first == tokens.end() || first->begin >= span.end)
                 continue;
             const int startLine = lineAt(first->begin);
-            const int endLine = lineAt(trimmedLastCharOffset(first->begin, span.end));
+            const int endLine = foldEnd(trimmedLastCharOffset(first->begin, span.end) + 1);
             addRegion(startLine, endLine, SqlFoldKind::Statement,
                       makeStatementLabel(src, tokens, first->begin, span.end));
         }
@@ -283,9 +445,11 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
         }
         const int tokStartLine = lineAt(tok.begin);
         const int tokEndLine = lineAt(trimmedLastCharOffset(tok.begin, tok.end));
-        if (isBlockComment(src, tok)) {
+        if (regionMarker(src, tok) != Marker::None) {
             flushLineCommentRun();
-            addRegion(tokStartLine, tokEndLine, SqlFoldKind::Comment, QStringLiteral("/* ... */"));
+        } else if (isBlockComment(src, tok)) {
+            flushLineCommentRun();
+            addRegion(tokStartLine, foldEnd(tok.end), SqlFoldKind::Comment, QStringLiteral("/* ... */"));
         } else {
             if (inLineCommentRun && tokStartLine == commentRunLastLine + 1) {
                 commentRunLastLine = tokEndLine;
@@ -403,7 +567,7 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
             if (!parenStack.empty()) {
                 const auto entry = std::move(parenStack.back());
                 parenStack.pop_back();
-                const int endLine = lineAt(tok.begin);
+                const int endLine = foldEnd(tok.end);
                 if (endLine > entry.startLine) {
                     if (entry.isCte && (entry.isQuery || insideWithClause)) {
                         const QString label = entry.cteName.isEmpty()
@@ -438,7 +602,10 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
     }
     for (const auto &pair : sqlBlockPairs(src, dialect, tokens)) {
         const auto head = toUpperAscii(tokenSlice(src, pair.opening));
-        addRegion(lineAt(pair.opening.begin), lineAt(pair.closing.end - 1), SqlFoldKind::Block,
+        auto end = pair.closing.end;
+        if (forEditor && dialect == sql::Dialect::MySQL && src.substr(end, 2) == "$$")
+            end += 2;
+        addRegion(lineAt(pair.opening.begin), foldEnd(end), SqlFoldKind::Block,
                   QString::fromStdString(head + " ... " + toUpperAscii(tokenSlice(src, pair.closing))));
     }
 
@@ -461,6 +628,14 @@ QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect diale
         deduped.push_back(region);
     }
     return deduped;
+}
+
+QVector<SqlFoldRegion> findSqlFoldRegions(const QString &sql, sql::Dialect dialect) {
+    return collectFoldRegions(sql, dialect, false);
+}
+
+QVector<SqlFoldRegion> sqlEditorFoldRegions(const QString &sql, sql::Dialect dialect) {
+    return collectFoldRegions(sql, dialect, true);
 }
 
 } // namespace quesail

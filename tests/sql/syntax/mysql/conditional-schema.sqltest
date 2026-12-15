@@ -1,0 +1,33 @@
+case conditional-schema-migration script-valid version=5.7.36 <<SQL
+DELIMITER //
+-- prepare
+DROP PROCEDURE IF EXISTS ensure_field //
+CREATE PROCEDURE ensure_field()
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = database() AND table_name = 'inventory' AND column_name = 'qty') THEN
+    ALTER TABLE inventory CHANGE qty qty INT(11) DEFAULT NULL;
+  ELSE
+    ALTER TABLE inventory ADD COLUMN qty INT(11) DEFAULT NULL;
+  END IF;
+END //
+CALL ensure_field() //
+DROP PROCEDURE IF EXISTS ensure_field //
+DELIMITER;
+SELECT 'after //';
+SQL
+
+case implicit-alter-in-function routine-error InvalidQueryShape version=5.7.36 <<SQL
+CREATE FUNCTION change_field() RETURNS INT
+BEGIN
+  ALTER TABLE inventory ADD COLUMN qty INT;
+  RETURN 1;
+END;
+SQL
+
+case alter-in-trigger routine-error InvalidQueryShape version=8.4 <<SQL
+CREATE TRIGGER check_qty BEFORE UPDATE ON inventory FOR EACH ROW
+BEGIN
+  ALTER TABLE inventory ADD COLUMN qty INT;
+END;
+SQL

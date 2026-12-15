@@ -16,6 +16,8 @@ std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &synta
   }
   if (syntax.structured) {
     bytes += sizeof(*syntax.structured);
+    for (const auto &comment : syntax.structured->fieldComments)
+      bytes += sizeof(comment) + (comment ? comment->size() : 0);
     for (const auto &field : syntax.structured->fields) bytes += typeSyntaxBytes(field);
     for (const auto &name : syntax.structured->names)
       for (const auto &part : name) bytes += sizeof(part) + part.size();
@@ -42,6 +44,8 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
   if (t.structured) {
     using Structured = BasicTypeSpec<std::vector<std::string>>::Structured;
     auto structure = std::make_shared<Structured>();
+    structure->olapDialect = t.structured->olapDialect;
+    structure->fieldComments = t.structured->fieldComments;
     structure->kind = t.structured->kind;
     for (const auto &field : t.structured->fields)
       structure->fields.push_back(lowerTypeSpec(c, field));
@@ -330,8 +334,10 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.db2iSystemColumn = col.db2iSystemColumn;
     if (col.auroraDsqlIdentity) out.auroraDsqlIdentity = auroraSequence(*col.auroraDsqlIdentity);
     out.ksqlColumn = col.ksqlColumn;
+    out.dorisRole = col.dorisRole;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;
+    out.mariaDbPersistent = col.mariaDbPersistent;
     out.collation = qualified(col.collation);
     out.characterSet = qualified(col.characterSet);
     out.comment = col.comment;
@@ -420,6 +426,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   out.likeTable = qualified(in.likeTable);
   out.indexMethod = qualified(in.indexMethod);
+  out.starRocksIndex = in.starRocksIndex;
+  out.dorisIndex = in.dorisIndex;
   out.mysqlIndexMethod = in.mysqlIndexMethod;
   out.mysqlIndexComment = in.mysqlIndexComment;
   if (in.virtualTable) {
@@ -567,11 +575,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   const auto lowerTableIndex = [&](const auto &index) {
     BasicTableIndex<std::string> result;
     if (index.name) result.name = name(*index.name);
+    result.mysqlConstraint = index.mysqlConstraint;
+    result.mysqlNameFromConstraint = index.mysqlNameFromConstraint;
+    if (index.mysqlConstraintName) result.mysqlConstraintName = name(*index.mysqlConstraintName);
     result.unique = index.unique;
     result.global = index.global;
     result.polarDbX = lowerDistributedIndex(index.polarDbX);
     result.method = index.method;
     result.origin = index.origin;
+    result.starRocks = index.starRocks;
+    result.doris = index.doris;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
     if (index.ydb) {
       auto options = std::make_shared<BasicYdbIndexOptions<std::string>>();
@@ -608,6 +621,26 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       action.type = type(*a.type);
     if (a.index)
       action.index = lowerTableIndex(*a.index);
+    if (a.mysqlPlacement) {
+      auto &position = action.mysqlPlacement.emplace();
+      position.origin = a.mysqlPlacement->origin;
+      position.kind = a.mysqlPlacement->kind;
+      if (a.mysqlPlacement->anchor) position.anchor = name(*a.mysqlPlacement->anchor);
+    }
+    if (a.dorisChange && a.dorisChange->group && a.origin.begin != a.dorisChange->group->begin &&
+        !out.actions.empty()) {
+      action.dorisChange = out.actions.back().dorisChange;
+    } else if (const auto &source = a.dorisChange) {
+      auto change = std::make_shared<BasicDorisColumnChange<std::string>>();
+      change->group = source->group;
+      for (const auto &field : source->order) change->order.push_back(name(field));
+      change->first = source->first;
+      if (source->after) change->after = name(*source->after);
+      if (source->rollup) change->rollup = name(*source->rollup);
+      change->properties = source->properties;
+      change->origin = source->origin;
+      action.dorisChange = std::move(change);
+    }
     action.indexVisibility = a.indexVisibility;
     action.checkEnforced = a.checkEnforced;
     action.postgresNotValid = a.postgresNotValid;
@@ -922,8 +955,17 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     space->origin = original->origin;
     out.mySqlTablespace = std::move(space);
   }
+  if (in.postgresViewSchema) out.postgresViewSchema = name(*in.postgresViewSchema);
+  if (const auto &ref = in.postgresViewOwner) {
+    BasicPgRoleReference<std::string> owner{ref->kind, {}, ref->origin};
+    if (ref->name) owner.name = name(*ref->name);
+    out.postgresViewOwner = std::make_shared<const BasicPgRoleReference<std::string>>(std::move(owner));
+  }
+  out.postgresRecursiveView = in.postgresRecursiveView;
+  out.postgresViewOptions = in.postgresViewOptions;
   out.postgresAccessMethod = in.postgresAccessMethod;
   out.damengAutoIncrementStart = in.damengAutoIncrementStart;
+  out.damengIndexKind = in.damengIndexKind;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
   out.spannerViewSecurity = in.spannerViewSecurity;
@@ -995,6 +1037,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     view->force = source->force;
     view->editionable = source->editionable;
     view->editioning = source->editioning;
+    view->alteredReliance = source->alteredReliance;
+    for (const auto &part : source->uniqueColumns) view->uniqueColumns.push_back(name(part));
+    view->visibility = source->visibility;
+    for (const auto &written : source->keys) {
+      auto &key = view->keys.emplace_back();
+      key.kind = written.kind;
+      if (written.name) key.name = name(*written.name);
+      for (const auto &field : written.columns) key.columns.push_back(name(field));
+      key.referencedTable = qualified(written.referencedTable);
+      for (const auto &field : written.referencedColumns) key.referencedColumns.push_back(name(field));
+      key.inlineColumn = written.inlineColumn;
+      key.aliasesBefore = written.aliasesBefore;
+      key.rely = written.rely;
+      key.explicitNovalidate = written.explicitNovalidate;
+      key.origin = written.origin;
+    }
     view->bequeathCurrentUser = source->bequeathCurrentUser;
     view->restriction = source->restriction;
     if (source->constraint) view->constraint = name(*source->constraint);
@@ -1064,6 +1122,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   out.tabletCount = in.tabletCount;
   out.yugabyteSplitOrigin = in.yugabyteSplitOrigin;
+  out.cockroachIndex = in.cockroachIndex;
   out.yugabyteIndexNonconcurrently = in.yugabyteIndexNonconcurrently;
   out.yugabyteSplitPoints = in.yugabyteSplitPoints;
   for (auto &point : out.yugabyteSplitPoints)
@@ -1075,6 +1134,33 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.distribution = source.distribution;
     layout.buckets = source.buckets;
     layout.automaticBuckets = source.automaticBuckets;
+    if (source.view) {
+      auto view = std::make_shared<OlapViewOptions<std::string>>();
+      if (source.view->partitionColumn) view->partitionColumn = name(*source.view->partitionColumn);
+      for (const auto &column : source.view->additionalPartitionColumns)
+        view->additionalPartitionColumns.push_back(name(column));
+      for (const auto &index : source.view->indexes) {
+        auto &lowered = view->indexes.emplace_back();
+        lowered.name = name(index.name);
+        lowered.column = name(index.column);
+        static_cast<StarRocksIndexOptions &>(lowered) = index;
+        lowered.origin = index.origin;
+      }
+      view->columnComments = source.view->columnComments;
+      view->partitionColumnRanges = source.view->partitionColumnRanges;
+      view->str2dateFormat = source.view->str2dateFormat;
+      view->action = source.view->action;
+      view->actionOrigin = source.view->actionOrigin;
+      view->swapTarget = qualified(source.view->swapTarget);
+      view->schedule = source.view->schedule;
+      view->request = source.view->request;
+      view->dateTruncUnit = source.view->dateTruncUnit;
+      view->refresh = source.view->refresh;
+      view->start = source.view->start;
+      view->partitionOrigin = source.view->partitionOrigin;
+      view->refreshOrigin = source.view->refreshOrigin;
+      layout.view = std::move(view);
+    }
     layout.properties = source.properties;
     layout.keyOrigin = source.keyOrigin;
     layout.distributionOrigin = source.distributionOrigin;

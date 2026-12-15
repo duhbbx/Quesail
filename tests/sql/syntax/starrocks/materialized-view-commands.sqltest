@@ -17,3 +17,51 @@ SQL
 case cascade-not-allowed syntax-error ExpectedToken <<SQL
 DROP MATERIALIZED VIEW mv_daily CASCADE;
 SQL
+
+case monthly-async valid <<SQL
+CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.monthly
+PARTITION BY date_trunc('month', sold_at)
+DISTRIBUTED BY RANDOM BUCKETS 8
+REFRESH ASYNC AS SELECT sold_at FROM analytics.orders WHERE total > 0;
+SQL
+
+case manual-aliased-output valid <<SQL
+CREATE MATERIALIZED VIEW daily PARTITION BY day_key DISTRIBUTED BY HASH(region) BUCKETS 4
+REFRESH DEFERRED MANUAL ORDER BY (day_key) PROPERTIES ("replication_num"="1")
+AS SELECT sale_date AS day_key, region FROM orders;
+SQL
+
+case unknown-partition-output semantic-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW daily PARTITION BY sale_date REFRESH MANUAL
+AS SELECT sale_date AS day_key FROM orders;
+SQL
+
+case unknown-distribution-output semantic-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW monthly DISTRIBUTED BY HASH(region) REFRESH ASYNC
+AS SELECT sold_at FROM orders;
+SQL
+
+case duplicate-sort-output semantic-error InvalidQueryShape <<SQL
+CREATE MATERIALIZED VIEW monthly REFRESH ASYNC ORDER BY (region, region)
+AS SELECT region FROM orders;
+SQL
+
+case duplicate-refresh syntax-error ExpectedToken <<SQL
+CREATE MATERIALIZED VIEW daily REFRESH ASYNC REFRESH MANUAL AS SELECT id FROM orders;
+SQL
+
+case missing-date-argument syntax-error ExpectedToken <<SQL
+CREATE MATERIALIZED VIEW daily PARTITION BY date_trunc('day') REFRESH ASYNC AS SELECT * FROM orders;
+SQL
+
+case invalid-bucket-count syntax-error ExpectedToken <<SQL
+CREATE MATERIALIZED VIEW daily DISTRIBUTED BY RANDOM BUCKETS 0 REFRESH ASYNC AS SELECT * FROM orders;
+SQL
+
+case table-key-in-view syntax-error ExpectedToken <<SQL
+CREATE MATERIALIZED VIEW daily DUPLICATE KEY(id) AS SELECT id FROM orders;
+SQL
+
+case closed-schedule unsupported <<SQL
+CREATE MATERIALIZED VIEW daily REFRESH ASYNC EVERY (INTERVAL 1 DAY) AS SELECT * FROM orders;
+SQL

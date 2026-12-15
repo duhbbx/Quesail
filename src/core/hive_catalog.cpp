@@ -219,7 +219,10 @@ QString hiveDefinitionText(Database& db,const ConnectionProfile& profile,const C
     try {
         const auto rows=run(db,"SHOW CREATE TABLE "+name,cancel,10000);
         QStringList lines;
-        for (const auto& row:rows.rows) lines<<row.value(0).toString();
+        for (const auto& row:rows.rows) {
+            if (row.isEmpty() || row.front().isNull()) fail("HiveServer2 未返回完整 CREATE 定义。");
+            lines << row.front().toString();
+        }
         const auto ddl=lines.join('\n').trimmed();
         if (argoV2 && ddl.startsWith("CREATE VIEW",Qt::CaseInsensitive) &&
             QRegularExpression("\\bWITH\\s+MATERIALIZED\\b",QRegularExpression::CaseInsensitiveOption).match(ddl).hasMatch())

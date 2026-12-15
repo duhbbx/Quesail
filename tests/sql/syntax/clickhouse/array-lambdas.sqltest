@@ -1,0 +1,80 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INT, amount INT);
+SQL
+
+case dictionary-lookup valid <<SQL
+SELECT arrayMap(x -> dictGet('dim.tags', 'name', x), tag_ids) FROM products;
+SQL
+
+case pairwise valid <<SQL
+SELECT arrayMap((a, b) -> a + b, [1,2], [3,4]);
+SQL
+
+case capture valid catalog=shop <<SQL
+SELECT arrayMap(x -> x + amount, [1,2]) FROM sales;
+SQL
+
+case nested-shadow valid <<SQL
+WITH 10 AS x SELECT arrayMap(x -> arrayFilter(x -> x > 0, x), [[1,2], [3]]), x;
+SQL
+
+case predicates valid <<SQL
+SELECT arrayExists(x -> x > 0, []), arrayAll(x -> x > 0, [1]),
+       arrayFirst(x -> x > 2, [1,3]), arrayLastIndex(x -> x > 2, [1,3]);
+SQL
+
+case distinct-case valid <<SQL
+SELECT arrayMap((x, X) -> x + X, [1], [2]);
+SQL
+
+case comment-between-tokens valid <<SQL
+SELECT arrayMap((x /* , */, y) /* -> */ -> x + y, [1], [2]);
+SQL
+
+case duplicate-parameter syntax-error DuplicateAlias <<SQL
+SELECT arrayMap((x,x) -> x, [1], [2]);
+SQL
+
+case no-body syntax-error <<SQL
+SELECT arrayMap(x -> , [1]);
+SQL
+
+case no-array semantic-error RoutineArgumentCount <<SQL
+SELECT arrayMap(x -> x);
+SQL
+
+case extra-parameter semantic-error RoutineArgumentCount <<SQL
+SELECT arrayFilter((x,y) -> x > y, [1]);
+SQL
+
+case extra-array semantic-error RoutineArgumentCount <<SQL
+SELECT arrayMap(x -> x, [1], [2]);
+SQL
+
+case invalid-array semantic-error InvalidQueryShape <<SQL
+SELECT arrayMap(x -> x, 1);
+SQL
+
+case mismatched-lengths semantic-error InvalidQueryShape <<SQL
+SELECT arrayMap((x,y) -> x + y, [1], [1,2]);
+SQL
+
+case window semantic-error InvalidQueryShape <<SQL
+SELECT arrayMap(x -> x, [1]) OVER ();
+SQL
+
+case missing-capture semantic-error UnknownColumn catalog=shop <<SQL
+SELECT arrayMap(x -> x + absent, [1]) FROM sales;
+SQL
+
+case escaped-parameter semantic-error UnknownColumn catalog=shop <<SQL
+SELECT arrayMap(x -> x, [1]), x FROM sales;
+SQL
+
+case unsupported-callee syntax-error <<SQL
+SELECT custom_map(x -> x, [1]);
+SQL
+
+case qualified-callee syntax-error <<SQL
+SELECT custom.arrayMap(x -> x, [1]);
+SQL

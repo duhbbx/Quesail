@@ -52,11 +52,16 @@ bool dollarMarkers(DatabaseKind kind) {
 std::optional<Marker> markerAt(DatabaseKind kind, std::string_view source, const sql::Token& token, bool editing = false) {
     if (token.kind != sql::TokenKind::Symbol) return {};
     const auto spelling = source.substr(token.begin, token.end - token.begin);
-    if (isMySqlFamily(kind) && source.substr(token.begin, 2) == "{{") {
+    // StarRocks and Doris use dollar-brace value markers even inside array
+    // literals. Only bind simple paths, never expand expressions as raw SQL.
+    const bool dollarBrace = isAnalyticalMySql(kind) && source.substr(token.begin, 2) == "${";
+    if (dollarBrace || (isMySqlFamily(kind) && source.substr(token.begin, 2) == "{{")) {
         // A document being edited can have many unfinished openers. Stop
         // at the next brace instead of scanning the whole suffix for each.
-        const auto close = editing ? source.find_first_of("{}", token.begin + 2) : source.find("}}", token.begin + 2);
-        if (editing && (close == std::string_view::npos || source.substr(close, 2) != "}}")) return {};
+        const auto close = editing || dollarBrace ? source.find_first_of("{}", token.begin + 2)
+                                                   : source.find("}}", token.begin + 2);
+        if (dollarBrace && (close == std::string_view::npos || source[close] != '}')) return {};
+        if (!dollarBrace && editing && (close == std::string_view::npos || source.substr(close, 2) != "}}")) return {};
         if (close == std::string_view::npos) fail("SQL 参数缺少结束符 }}");
         const auto name = fromSql(source.substr(token.begin + 2, close - token.begin - 2)).trimmed();
         // The whole dotted path is one binding key. Do not substitute its
@@ -64,9 +69,10 @@ std::optional<Marker> markerAt(DatabaseKind kind, std::string_view source, const
         static const QRegularExpression valid(QStringLiteral(
             R"(\A[\p{L}_][\p{L}\p{N}_]*+(?:\.[\p{L}_][\p{L}\p{N}_]*+)*+\z)"));
         if (!valid.match(name).hasMatch()) {
-            if (editing) return {};
+            if (editing || dollarBrace) return {};
             fail("参数名可用点分隔，每段以字母或下划线开头，后续只能包含字母、数字或下划线");
         }
+        if (dollarBrace) return Marker{token.begin, close + 1, "${" + name + "}"};
         return Marker{token.begin, close + 2, "{{" + name + "}}"};
     }
     const auto marker = spelling.front();
@@ -118,8 +124,9 @@ ParameterType category(const SqlType& type) {
     switch (type.family) {
     case TypeFamily::Boolean: return ParameterType::Boolean;
     case TypeFamily::Integer:
-        return type.unsignedInteger.value_or(false) && type.bits.value_or(64) >= 64 ?
-            ParameterType::ExactNumber : ParameterType::Integer;
+        // LARGEINT and unsigned 64-bit domains do not fit in toLongLong().
+        return type.bits.value_or(64) > 64 || (type.unsignedInteger.value_or(false) && type.bits.value_or(64) >= 64)
+            ? ParameterType::ExactNumber : ParameterType::Integer;
     case TypeFamily::Numeric:
     case TypeFamily::Decimal: return ParameterType::ExactNumber;
     case TypeFamily::Floating: return ParameterType::Real;
@@ -139,6 +146,7 @@ ParameterType category(const SqlType& type) {
 struct TypeHint {
     ParameterType type = ParameterType::Unknown;
     QString reason;
+    bool acceptsTextFallback = false;
     bool explicitType = false, conflict = false;
     void add(ParameterType candidate, const QString& source, bool exact) {
         if (candidate == ParameterType::Unknown || (explicitType && !exact)) return;
@@ -167,16 +175,25 @@ std::size_t firebirdBlockInputsEnd(std::string_view source, const std::vector<sq
 }
 
 // An unimplemented clause elsewhere in a statement must not lose an explicit cast.
-void inferExplicitCast(Dialect dialect, std::string_view source, const std::vector<sql::Token>& tokens,
+void inferExplicitCast(DialectProfile profile, std::string_view source, const std::vector<sql::Token>& tokens,
                        std::size_t position, const Marker& marker, TypeHint& hint) {
     const auto spelling = [&](std::size_t i) { return source.substr(tokens[i].begin, tokens[i].end - tokens[i].begin); };
     std::size_t next = position + 1;
     while (next < tokens.size() && tokens[next].begin < marker.end) ++next;
     if (next >= tokens.size()) return;
     std::size_t begin = next + 1, end = begin;
-    if (position >= 2 && spelling(position - 1) == "(" &&
-        fromSql(spelling(position - 2)).compare("CAST", Qt::CaseInsensitive) == 0 &&
-        fromSql(spelling(next)).compare("AS", Qt::CaseInsensitive) == 0) {
+    const bool cockroach = profile.extension == SqlExtension::CockroachDb;
+    const bool postfixAnnotation = cockroach && spelling(next) == ":::";
+    const bool call = position >= 2 && spelling(position - 1) == "(";
+    const bool annotation = cockroach && call && spelling(next) == "," &&
+        (position < 3 || spelling(position - 3) != ".") &&
+        fromSql(spelling(position - 2)).compare("ANNOTATE_TYPE", Qt::CaseInsensitive) == 0;
+    const bool doris = isDorisGrammar(profile.extension);
+    const bool castCall = call && (!doris || position < 3 || spelling(position - 3) != ".");
+    const bool tryCast = doris && castCall && tokens[position - 2].kind == sql::TokenKind::Word &&
+        fromSql(spelling(position - 2)).compare("TRY_CAST", Qt::CaseInsensitive) == 0;
+    if (annotation || (castCall && (tryCast || fromSql(spelling(position - 2)).compare("CAST", Qt::CaseInsensitive) == 0) &&
+                       fromSql(spelling(next)).compare("AS", Qt::CaseInsensitive) == 0)) {
         int depth = 0;
         while (end < tokens.size() && end - begin < 32) {
             const auto word = spelling(end);
@@ -186,7 +203,7 @@ void inferExplicitCast(Dialect dialect, std::string_view source, const std::vect
             ++end;
         }
         if (end == tokens.size() || spelling(end) != ")") return;
-    } else if (dialect == Dialect::PostgreSQL && spelling(next) == "::") {
+    } else if (profile.dialect == Dialect::PostgreSQL && (spelling(next) == "::" || postfixAnnotation)) {
         if (end >= tokens.size() || (tokens[end].kind != sql::TokenKind::Word &&
                                       tokens[end].kind != sql::TokenKind::Identifier)) return;
         ++end;
@@ -217,8 +234,17 @@ void inferExplicitCast(Dialect dialect, std::string_view source, const std::vect
     } else return;
     if (begin >= end) return;
     const auto raw = source.substr(tokens[begin].begin, tokens[end - 1].end - tokens[begin].begin);
-    if (auto type = catalogTypeFromText(dialect, std::string(raw)))
-        hint.add(category(*type), "显式类型转换", true);
+    if (raw.size() > 4096) return; // Same byte ceiling as the catalog type parser, before copying.
+    if (auto type = catalogTypeFromText(profile, std::string(raw))) {
+        if (tryCast) {
+            if (type->structured || type->arrayDimensions || type->family != TypeFamily::Unknown)
+                hint.acceptsTextFallback = true;
+            return;
+        }
+        const auto suggested = doris && (type->structured || type->arrayDimensions)
+            ? ParameterType::Text : category(*type);
+        hint.add(suggested, annotation || postfixAnnotation ? "类型标注" : "显式类型转换", true);
+    }
 }
 
 void inferParameters(DialectProfile profile, std::string input, const QHash<int,int>& byOffset,
@@ -255,6 +281,9 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
             hint(query.rowNumberRange->last, ParameterType::Integer, "ROWS TO");
         }
         for (const auto& expression : query.expressions) {
+            if (expression.kind == ExprKind::Parameter && expression.castInputHint)
+                hint(ExprId(&expression - query.expressions.data()),
+                     category(model.types.get(expression.castInputHint)), "显式类型转换", true);
             const auto& args = expression.operands;
             if (args.empty()) continue;
             if (expression.mysqlGroupConcat) {
@@ -262,7 +291,20 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
                 for (auto i = args.size() - count; i < args.size(); ++i)
                     hint(args[i], ParameterType::Integer, "GROUP_CONCAT LIMIT");
             }
-            if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) && expression.castType) {
+            if (expression.kind == ExprKind::TypeAnnotation && expression.castType) {
+                hint(args.front(), expressionType(ExprId(&expression - query.expressions.data())), "类型标注", true);
+            } else if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) && expression.castType) {
+                if (isDorisGrammar(profile.extension) && expression.kind == ExprKind::Convert &&
+                    expression.value == "TRY_CAST") {
+                    // A failed conversion is a valid use of TRY_CAST. The
+                    // editor must let the server see the original text.
+                    const auto &input = query.expressions.at(args.front());
+                    if (input.kind == ExprKind::Parameter && !input.localSymbol) {
+                        const auto parameter = byOffset.value(int(input.origin.begin), -1);
+                        if (parameter >= 0) hints[parameter].acceptsTextFallback = true;
+                    }
+                    continue;
+                }
                 const auto type = expressionType(ExprId(&expression - query.expressions.data()));
                 hint(args.front(), type, "显式类型转换", true);
             } else if (expression.kind == ExprKind::Binary && args.size() == 2) {
@@ -326,8 +368,9 @@ QByteArray compilerMarker(Dialect dialect, int occurrence) {
 
 std::optional<std::string> completionParameterSql(DatabaseKind kind, std::string source, std::size_t cursor) {
     const bool tsql = kind == DatabaseKind::SQLServer;
-    if ((!tsql && !isMySqlFamily(kind)) ||
-        (source.find('?') == std::string::npos && (tsql || source.find("{{") == std::string::npos)))
+    const bool analytical = isAnalyticalMySql(kind);
+    if ((!tsql && !isMySqlFamily(kind) && !analytical) ||
+        (source.find('?') == std::string::npos && (tsql || source.find(analytical ? "${" : "{{") == std::string::npos)))
         return source;
     const auto dialect = scriptDialect(kind);
     std::vector<sql::StatementSpan> spans;
@@ -363,8 +406,13 @@ std::optional<std::string> completionParameterSql(DatabaseKind kind, std::string
     return source;
 }
 
+bool mayHaveQueryTemplates(DatabaseKind kind, const QString& text) {
+    return (isMySqlFamily(kind) && text.contains("{{")) ||
+           (isAnalyticalMySql(kind) && text.contains("${"));
+}
+
 bool mayHaveQueryParameters(DatabaseKind kind, const QString& text) {
-    return (isMySqlFamily(kind) && text.contains("{{")) || (questionMarkers(kind) && text.contains('?')) || (colonMarkers(kind) && text.contains(':')) ||
+    return mayHaveQueryTemplates(kind, text) || (questionMarkers(kind) && text.contains('?')) || (colonMarkers(kind) && text.contains(':')) ||
         (dollarMarkers(kind) && text.contains('$')) ||
         (kind == DatabaseKind::SQLite && text.contains('@'));
 }
@@ -377,9 +425,11 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
     if (!mayHaveQueryParameters(kind, text)) return plan;
     const auto bytes = text.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-    const auto dialect = lexicalDialect.value_or(scriptDialect(kind));
+    const auto dialect = kind == DatabaseKind::CockroachDb ? sql::Dialect::CockroachDb :
+                         lexicalDialect.value_or(scriptDialect(kind));
     const auto statements = sql::splitStatements(source, dialect, {sql::ScriptLimits{}.bytes, sql::maxQueryStatements});
     const auto parser = compilerDialectFor(kind).value_or(Dialect::Oracle);
+    const auto extension = compilerExtensionFor(kind);
     const NameResolutionContext names{database.toStdString(), schema.toStdString(), parser};
     std::unique_ptr<MetadataCatalog> catalog;
     if (metadata && metadata->driver == kind) catalog = std::make_unique<MetadataCatalog>(std::move(metadata));
@@ -527,7 +577,9 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
                 int(position.line), int(position.byteColumn)};
             marker.parameter = parameter;
             if (std::chrono::steady_clock::now() < deadline)
-                inferExplicitCast(parser, original, tokens, i, marker, hints[parameter]);
+                inferExplicitCast({parser, kind == DatabaseKind::CockroachDb || isDorisGrammar(extension)
+                                               ? extension : SqlExtension::None},
+                                  original, tokens, i, marker, hints[parameter]);
             markers << std::move(marker);
         }
         if (markers.isEmpty()) continue;
@@ -577,7 +629,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         plan.statements << std::move(statement);
         if (!firebirdBlock)
             inferParameters({parser, lexing == sql::Dialect::H2MsSqlServer ? SqlExtension::H2MsSqlServer
-                                                                          : compilerExtensionFor(kind)},
+                                                                          : extension},
                             analysis.toStdString(), byOffset, names,
                             catalog && catalog->current() ? catalog.get() : nullptr, deadline, hints, versions);
     }
@@ -585,7 +637,8 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         const auto& hint = hints[i];
         if (hint.conflict) plan.parameters[i].evidence = "各处用途的类型有冲突，请指定类型";
         else {
-            plan.parameters[i].type = hint.type;
+            plan.parameters[i].type = hint.acceptsTextFallback && hint.type == ParameterType::Unknown
+                ? ParameterType::Text : hint.type;
             plan.parameters[i].evidence = hint.reason;
         }
     }
@@ -593,7 +646,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
 }
 
 QString nativeQueryParameterSql(DatabaseKind kind, const QString &text, QueryParameterPlan &plan) {
-    if (!isMySqlFamily(kind) || !text.contains("{{") || plan.statements.isEmpty()) return text;
+    if (plan.statements.isEmpty() || !mayHaveQueryTemplates(kind, text)) return text;
     const auto bytes = text.toUtf8();
     const auto spans = sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),scriptDialect(kind),
                                             {sql::ScriptLimits{}.bytes, sql::maxQueryStatements});

@@ -1,8 +1,55 @@
+#include "../mysql_array_index.hpp"
+#include "../doris_signature.hpp"
 #include "frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include <limits>
+#include <unordered_set>
 #include "../mysql_variables.hpp"
 namespace quesail::sql::compiler {
+void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedName> &type,
+                             std::string_view charset, bool explicitInteger) {
+  if (!mysqlIndexCast_ || mysqlIndexCast_->begin != begin) {
+    if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None && at("ARRAY"))
+      fail("ARRAY 只能用于多值索引最外层的 CAST，不能用于普通查询、嵌套转换或 CONVERT",
+           DiagnosticCode::InvalidQueryShape);
+    return;
+  }
+  const bool completing = completionNameAhead();
+  if (!completing && !at("ARRAY")) return;
+  const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlMultiValuedIndex);
+  const bool stored = context_.names.localScope || context_.names.mySqlTriggerRows ||
+      context_.names.environment != SemanticEnvironment::Sql;
+  const auto name = type.name.size() == 1 && !type.name.front().quoted
+      ? asciiUpper(context_.ast.identifier(type.name.front().identifier)) : std::string{};
+  const auto *error = mysql_array_index::elementError(name, type, charset, explicitInteger);
+  if (completing && !stored && !mysqlIndexCast_->alreadyMultiValued && !error &&
+      status == FeatureStatus::Available && !at("ARRAY", 1)) {
+    nameCompletionProbe_->keywords.emplace_back("ARRAY");
+    nameCompletionProbe_->keywordPunctuation = true;
+  }
+  if (!at("ARRAY")) return;
+  if (status != FeatureStatus::Available)
+    fail("多值索引需要 MySQL 8.0.17 或更高版本", status == FeatureStatus::RequiresNewerVersion
+         ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
+  if (stored)
+    fail("MySQL 存储程序内不能使用多值索引的 ARRAY 转换", DiagnosticCode::UnsupportedSyntax);
+  if (mysqlIndexCast_->alreadyMultiValued)
+    fail("同一索引只能包含一个多值键", DiagnosticCode::InvalidQueryShape);
+  if (error) {
+    context_.report(DiagnosticCode::InvalidQueryShape, type.origin, error);
+    throw ParseFailure{};
+  }
+  const auto keyword = take().range;
+  context_.ddlOptionKeywords.push_back(keyword);
+  mysqlIndexCast_->key.mysqlArray =
+      std::make_shared<const MySqlArrayIndexPart>(MySqlArrayIndexPart{keyword, explicitInteger});
+}
+
 std::optional<Statement> MySQLParser::dialectStatement() {
+  if (isOlapExtension(context_.options.extension)) {
+    if (at("REFRESH")) return olapMetadataRefresh();
+    return olapNamespaceStatement();
+  }
   if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None || !eat("USE"))
     return {};
   Statement statement;
@@ -10,6 +57,858 @@ std::optional<Statement> MySQLParser::dialectStatement() {
   const auto database = referencedName(NameCompletionKind::Database);
   if (database.size() != 1) fail("MySQL USE requires one database name");
   statement.useSchema = database.front();
+  return statement;
+}
+
+// The wire dialect is MySQL, but the session has a catalog *and* a
+// database. Preserve which part the statement changes, including a USE
+// of just a database within the current catalog.
+std::optional<Statement> MySQLParser::olapNamespaceStatement() {
+  const bool star = context_.options.extension == SqlExtension::StarRocks;
+  const bool set = star && at("SET") && at("CATALOG", 1);
+  const bool change = !star && at("SWITCH");
+  if (!set && !change && !at("USE")) return {};
+
+  Statement statement;
+  statement.kind = StatementKind::UseSchema;
+  auto command = std::make_shared<OlapNamespace>();
+  command->origin.begin = current().range.begin;
+  const auto keyword = [&] { context_.ddlOptionKeywords.push_back(take().range); };
+  keyword();
+  if (set) keyword();
+  const auto catalogIdentifier = [&] {
+    const auto part = namePart();
+    command->catalog = context_.ast.identifier(part.identifier);
+    command->catalogRange = part.range;
+  };
+  if (set || change) {
+    command->kind = set ? OlapNamespaceKind::SetCatalog : OlapNamespaceKind::SwitchCatalog;
+    if (set && current().kind == TokenKind::String) {
+      command->catalogRange = current().range;
+      command->catalog = take().value;
+      command->catalogLiteral = true;
+    } else catalogIdentifier();
+  } else if (star && current().kind == TokenKind::String) {
+    // Historical StarRocks syntax: a single literal containing both
+    // the CATALOG keyword and one name. It is not a quoted database.
+    command->kind = OlapNamespaceKind::UseCatalog;
+    command->catalogRange = current().range;
+    const auto text = take().value;
+    constexpr auto whitespace = " \t\n\r\f\v";
+    const auto separator = text.find_first_of(whitespace);
+    const auto name = text.find_first_not_of(whitespace, separator);
+    if (name == std::string::npos || asciiUpper(text.substr(0, separator)) != "CATALOG" ||
+        text.find_first_of(whitespace, name) != std::string::npos)
+      fail("StarRocks 需要 USE 'CATALOG 目录名'");
+    command->catalog = text.substr(name);
+    command->catalogLiteral = true;
+  } else {
+    if (at(".", 1)) {
+      catalogIdentifier();
+      expect(".");
+      statement.useSchema = namePart(true);
+    } else {
+      statement.useSchema = namePart();
+    }
+  }
+  if (command->catalog && (command->catalog->find_first_not_of(" \t\n\r\f\v") == std::string::npos ||
+                           command->catalog->find('\0') != std::string::npos))
+    fail("目录名称无效", DiagnosticCode::InvalidQueryShape);
+  if (at(".")) fail("USE 只支持数据库名或目录名.数据库名");
+  command->origin.end = previous().range.end;
+  statement.olapNamespace = std::move(command);
+  return statement;
+}
+
+// External metadata refresh does not populate or rebuild a materialized
+// view. Keep the target, selector and cache policy separate from DDL.
+Statement MySQLParser::olapMetadataRefresh() {
+  Statement result;
+  result.kind = StatementKind::OlapMetadataRefresh;
+  auto refresh = std::make_shared<BasicOlapRefresh<QualifiedName>>();
+  refresh->origin.begin = current().range.begin;
+  const auto keyword = [&](std::string_view word) {
+    expect(word);
+    context_.ddlOptionKeywords.push_back(previous().range);
+  };
+  const bool star = context_.options.extension == SqlExtension::StarRocks;
+  keyword("REFRESH");
+  if (star) {
+    keyword("EXTERNAL");
+    keyword("TABLE");
+  } else if (at("CATALOG")) {
+    keyword("CATALOG");
+    refresh->kind = OlapRefreshKind::Catalog;
+  } else if (at("DATABASE")) {
+    keyword("DATABASE");
+    refresh->kind = OlapRefreshKind::Database;
+  } else keyword("TABLE");
+
+  const bool table = refresh->kind == OlapRefreshKind::Table;
+  const bool database = refresh->kind == OlapRefreshKind::Database;
+  if (table || database)
+    refresh->target = referencedName(table ? NameCompletionKind::Table : NameCompletionKind::Database);
+  else refresh->target.push_back(namePart());
+  if (refresh->target.size() > (table ? 3u : database ? 2u : 1u) || at("."))
+    fail("刷新目标的名称层级过多");
+  if (star && at("PARTITION")) {
+    keyword("PARTITION");
+    expect("(");
+    do {
+      syntaxNode();
+      if (current().kind != TokenKind::String ||
+          current().value.find_first_not_of(" \t\r\n") == std::string::npos ||
+          current().value.find('\0') != std::string::npos)
+        fail("PARTITION 需要带引号的非空分区名");
+      auto partition = take();
+      refresh->partitions.push_back({std::move(partition.value), partition.range});
+    } while (eat(","));
+    expect(")");
+  } else if (!table && at("PROPERTIES")) {
+    refresh->policyRange.begin = current().range.begin;
+    keyword("PROPERTIES");
+    std::vector<std::pair<std::string, std::string>> properties;
+    olapProperties(properties);
+    refresh->policyRange.end = previous().range.end;
+    if (properties.size() != 1 || asciiUpper(properties.front().first) != "INVALID_CACHE")
+      fail("REFRESH 仅支持 invalid_cache 属性", DiagnosticCode::UnsupportedSyntax);
+    const auto value = asciiUpper(properties.front().second);
+    if (value != "TRUE" && value != "FALSE")
+      fail("invalid_cache 需要 true 或 false", DiagnosticCode::InvalidQueryShape);
+    refresh->invalidCache = value == "TRUE";
+  }
+  refresh->origin.end = previous().range.end;
+  result.olapRefresh = std::move(refresh);
+  return result;
+}
+
+// Contextual OLAP keywords feed completion and formatting without reserving
+// the same words as identifiers in the rest of the MySQL expression grammar.
+void OlapParser::viewWords(std::initializer_list<std::string_view> words) {
+  if (!completionNameAhead()) return;
+  for (auto word : words) nameCompletionProbe_->keywords.emplace_back(word);
+  nameCompletionProbe_->keywordPunctuation = true;
+}
+
+bool OlapParser::viewKeyword(std::string_view word) {
+  if (!eat(word)) return false;
+  context_.ddlOptionKeywords.push_back(previous().range);
+  return true;
+}
+
+void OlapParser::requireViewKeyword(std::string_view word) {
+  viewWords({word});
+  expect(word);
+  context_.ddlOptionKeywords.push_back(previous().range);
+}
+
+std::string StarRocksParser::viewString(SourceRange &range) {
+  if (current().kind != TokenKind::String) fail("expected a quoted materialized view option");
+  range = current().range;
+  return take().value;
+}
+
+QualifiedName StarRocksParser::viewName() {
+  auto name = referencedName(NameCompletionKind::MaterializedView);
+  if (name.size() > 2) fail("expected [database.]materialized_view");
+  return name;
+}
+
+void StarRocksParser::refreshScheme(OlapViewOptions<NamePart> &view) {
+  if (view.refresh != OlapRefreshMode::Unspecified) fail("duplicate materialized view refresh clause");
+  view.refreshOrigin.begin = current().range.begin;
+  requireViewKeyword("REFRESH");
+  viewWords({"DEFERRED", "IMMEDIATE"});
+  if (viewKeyword("DEFERRED")) view.start = OlapRefreshStart::Deferred;
+  else if (viewKeyword("IMMEDIATE")) view.start = OlapRefreshStart::Immediate;
+  viewWords({"ASYNC", "MANUAL", "SCHEDULE", "ON_CHANGE"});
+  if (viewKeyword("ASYNC")) view.refresh = OlapRefreshMode::Async;
+  else if (viewKeyword("MANUAL")) view.refresh = OlapRefreshMode::Manual;
+  else if (viewKeyword("ON_CHANGE")) view.refresh = OlapRefreshMode::OnChange;
+  else if (viewKeyword("SCHEDULE")) view.refresh = OlapRefreshMode::Schedule;
+  else fail("expected ASYNC, SCHEDULE, ON_CHANGE or MANUAL");
+
+  const bool legacy = view.refresh == OlapRefreshMode::Async;
+  if (legacy) viewWords({"START", "EVERY"});
+  if (view.refresh == OlapRefreshMode::Schedule || (legacy && (at("START") || at("EVERY")))) {
+    auto &schedule = view.schedule.emplace();
+    if (!legacy) viewWords({"START"});
+    if (viewKeyword("START")) {
+      expect("(");
+      schedule.startTime = viewString(schedule.startRange);
+      expect(")");
+    }
+    requireViewKeyword("EVERY");
+    expect("(");
+    requireViewKeyword("INTERVAL");
+    schedule.intervalRange = current().range;
+    schedule.interval = ddlUnsignedInteger();
+    viewWords({"DAY", "HOUR", "MINUTE", "SECOND"});
+    if (!viewKeyword("DAY") && !viewKeyword("HOUR") && !viewKeyword("MINUTE") && !viewKeyword("SECOND"))
+      fail("expected DAY, HOUR, MINUTE or SECOND in a materialized view refresh interval");
+    schedule.unit = asciiUpper(previous().value);
+    schedule.unitRange = previous().range;
+    expect(")");
+  } else if (at("START") || at("EVERY")) {
+    fail("a refresh interval requires SCHEDULE or ASYNC");
+  }
+  view.refreshOrigin.end = previous().range.end;
+}
+
+void StarRocksParser::noteViewKey(const DdlSyntax &ddl, const std::vector<NamePart> &previousKeys) {
+  if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
+  nameCompletionProbe_->starRocksViewKey = true;
+  if (ddl.columns.empty()) return;
+  for (const auto &column : ddl.columns)
+    nameCompletionProbe_->olapOutputs.push_back(context_.ast.identifier(column.identifier));
+  for (const auto &column : previousKeys)
+    nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(column.identifier));
+}
+
+void StarRocksParser::layoutKeyColumns(const DdlSyntax &ddl, std::vector<NamePart> &columns) {
+  if (ddl.object != ObjectKind::MaterializedView) {
+    columnList(columns);
+    return;
+  }
+  expect("(");
+  do {
+    syntaxNode();
+    if (columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("too many materialized view layout columns", DiagnosticCode::ResourceLimit);
+    noteViewKey(ddl, columns);
+    columns.push_back(namePart());
+  } while (eat(","));
+  expect(")");
+}
+
+void StarRocksParser::partitionScheme(const DdlSyntax &ddl, OlapViewOptions<NamePart> &view) {
+  if (view.partitionColumn) fail("duplicate materialized view partition clause");
+  view.partitionOrigin.begin = current().range.begin;
+  requireViewKeyword("PARTITION");
+  requireViewKeyword("BY");
+  const bool grouped = eat("(");
+  const auto column = [&] {
+    syntaxNode();
+    if (view.partitionColumnRanges.size() >= context_.options.limits.columnsPerQuery)
+      fail("too many materialized view partition columns", DiagnosticCode::ResourceLimit);
+    noteViewKey(ddl, view.additionalPartitionColumns);
+    if (view.partitionColumn && nameCompletionProbe_ && !nameCompletionProbe_->olapOutputs.empty() &&
+        nameCompletionProbe_->offset == current().range.begin)
+      nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(view.partitionColumn->identifier));
+    const auto part = namePart();
+    view.partitionColumnRanges.push_back(part.range);
+    if (!view.partitionColumn) view.partitionColumn = part;
+    else view.additionalPartitionColumns.push_back(part);
+  };
+  viewWords({"DATE_TRUNC", "STR2DATE"});
+  if (at("DATE_TRUNC") && at("(", 1)) {
+    requireViewKeyword("DATE_TRUNC");
+    expect("(");
+    if (current().kind != TokenKind::String) fail("expected a quoted DATE_TRUNC unit");
+    const auto unit = asciiUpper(current().value);
+    if (unit != "HOUR" && unit != "DAY" && unit != "WEEK" && unit != "MONTH" &&
+        unit != "QUARTER" && unit != "YEAR")
+      fail("unsupported materialized view DATE_TRUNC unit", DiagnosticCode::UnsupportedSyntax);
+    view.dateTruncUnit = take().value;
+    expect(",");
+    column();
+    expect(")");
+  } else if (at("STR2DATE") && at("(", 1)) {
+    requireViewKeyword("STR2DATE");
+    expect("(");
+    column();
+    expect(",");
+    if (current().kind != TokenKind::String || current().value.empty()) fail("expected a quoted STR2DATE format");
+    view.str2dateFormat = take().value;
+    expect(")");
+  } else {
+    column();
+    if (grouped) while (eat(",")) column();
+  }
+  if (grouped) expect(")");
+  view.partitionOrigin.end = previous().range.end;
+}
+
+std::optional<Statement> DorisParser::dialectStatement() {
+  if ((at("CREATE") || at("DROP")) && at("INVERTED", 1)) return indexPolicy(at("DROP"));
+  if (at("BUILD")) return indexBuild(false);
+  if (at("CANCEL") && at("BUILD", 1)) return indexBuild(true);
+  return MySQLParser::dialectStatement();
+}
+
+Statement DorisParser::indexPolicy(bool drop) {
+  Statement result;
+  result.kind = drop ? StatementKind::DorisDropIndexPolicy : StatementKind::DorisCreateIndexPolicy;
+  auto change = std::make_shared<BasicDorisIndexPolicy<NamePart>>();
+  change->origin.begin = current().range.begin;
+  expect(drop ? "DROP" : "CREATE");
+  requireViewKeyword("INVERTED");
+  requireViewKeyword("INDEX");
+  for (const auto &entry : detail::dorisIndexPolicies) {
+    const bool available = detail::dorisPolicyAvailable(context_.options, entry.listing);
+    if (available) viewWords({entry.keyword});
+    if (!at(entry.keyword)) continue;
+    if (!available) fail("当前版本不支持该倒排索引组件", DiagnosticCode::UnsupportedVersion);
+    change->listing = entry.listing;
+    change->kindRange = current().range;
+    viewKeyword(entry.keyword);
+    break;
+  }
+  if (!dorisIndexPolicyListing(change->listing)) fail("需要倒排索引组件类型");
+  viewWords({drop ? "IF EXISTS" : "IF NOT EXISTS"});
+  if (eat("IF")) {
+    if (!drop) expect("NOT");
+    expect("EXISTS");
+    change->guarded = true;
+  }
+  change->name = namePart();
+  change->nameRange = change->name.range;
+  if (!drop) {
+    requireViewKeyword("PROPERTIES");
+    change->propertiesRange.begin = previous().range.begin;
+    olapProperties(change->properties, &change->propertyRanges, {}, change->listing);
+    change->propertiesRange.end = previous().range.end;
+  }
+  change->origin.end = previous().range.end;
+  result.dorisIndexPolicy = std::move(change);
+  return result;
+}
+
+// Backfilling an existing index and cancelling the associated jobs never
+// define or drop the index. A missing selector must stay missing on output.
+Statement DorisParser::indexBuild(bool cancel) {
+  Statement result;
+  result.kind = cancel ? StatementKind::DorisCancelBuildIndex : StatementKind::DorisBuildIndex;
+  auto build = std::make_shared<BasicDorisIndexBuild<NamePart>>();
+  build->origin.begin = current().range.begin;
+  if (cancel) requireViewKeyword("CANCEL");
+  requireViewKeyword("BUILD");
+  requireViewKeyword("INDEX");
+  if (!cancel && !at("ON")) {
+    build->index = namePart();
+    build->indexRange = build->index->range;
+  }
+  requireViewKeyword("ON");
+  build->table = referencedName(NameCompletionKind::Table);
+  if (build->table.size() > 3 || at(".")) fail("索引构建目标最多包含目录、数据库和表名");
+  build->tableRange = {build->table.front().range.begin, build->table.back().range.end};
+  if (cancel && eat("(")) {
+    build->selectorRange.begin = previous().range.begin;
+    std::unordered_set<std::uint64_t> seen;
+    do {
+      syntaxNode();
+      const auto range = current().range;
+      const auto job = ddlUnsignedInteger();
+      if (job > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+          !seen.insert(job).second) {
+        context_.report(DiagnosticCode::InvalidQueryShape, range, "索引构建任务编号重复或超出范围");
+        throw ParseFailure{};
+      }
+      build->jobs.push_back({job, range});
+    } while (eat(","));
+    expect(")");
+    build->selectorRange.end = previous().range.end;
+  } else if (!cancel && (at("PARTITION") || at("PARTITIONS") || at("TEMPORARY"))) {
+    build->selectorRange.begin = current().range.begin;
+    build->temporary = viewKeyword("TEMPORARY");
+    const bool plural = viewKeyword("PARTITIONS");
+    if (!plural) requireViewKeyword("PARTITION");
+    const bool list = eat("(");
+    if (!list && plural) fail("PARTITIONS 需要带括号的分区名列表");
+    std::unordered_set<std::string> seen;
+    do {
+      syntaxNode();
+      const auto part = namePart();
+      const auto &name = context_.ast.identifier(part.identifier);
+      if (!seen.insert(asciiUpper(name)).second) {
+        context_.report(DiagnosticCode::InvalidQueryShape, part.range, "索引构建分区名重复");
+        throw ParseFailure{};
+      }
+      build->partitions.push_back({name, part.range});
+    } while (list && eat(","));
+    if (list) expect(")");
+    build->selectorRange.end = previous().range.end;
+  }
+  build->origin.end = previous().range.end;
+  result.dorisIndexBuild = std::move(build);
+  return result;
+}
+
+ExprId DorisParser::specializedValue() {
+  const bool safe = at("TRY_CAST");
+  if ((!safe && !at("CAST")) || !at("(", 1)) return 0;
+  if (safe && detail::dorisBefore4(context_.options))
+    fail("Doris 4.0 起支持 TRY_CAST", DiagnosticCode::UnsupportedVersion);
+  const auto start = take().range.begin;
+  expect("(");
+  const auto value = expression();
+  requireScalar(value);
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"AS"};
+    nameCompletionProbe_->keywordPunctuation = true;
+  }
+  expect("AS");
+  if (!safe) return castType(value, start, true);
+
+  // Keep failure-to-NULL semantics in the IR. A normal Cast node may
+  // be folded or substituted on the assumption that conversion succeeds.
+  auto target = typeSpec();
+  if (!target.structured && !target.arrayDimensions) {
+    if (target.name.size() != 1 || target.name.front().quoted ||
+        !detail::dorisSignatureType(asciiUpper(context_.ast.identifier(target.name.front().identifier))))
+      fail("暂不支持此 Doris TRY_CAST 目标类型", DiagnosticCode::UnsupportedSyntax);
+  }
+  expect(")");
+  Expr converted{ExprKind::Convert, {start, previous().range.end}, "TRY_CAST", target.name, {value}};
+  converted.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
+  return node(std::move(converted));
+}
+
+ExprId DorisParser::postfix(ExprId base) {
+  std::size_t depth = 0;
+  while (at("[")) {
+    if (++depth >= context_.options.limits.nesting)
+      fail("Doris 下标访问路径过深", DiagnosticCode::ResourceLimit);
+    requireScalar(base);
+    const auto begin = context_.ast.expression(base).range.begin;
+    expect("[");
+    const auto key = expression();
+    requireScalar(key);
+    expect("]");
+    // Keep each lookup separate so the next key sees the previous result
+    // type, e.g. an array of maps with different key and index domains.
+    base = node({ExprKind::Subscript, {begin, previous().range.end},
+                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+  }
+  return base;
+}
+
+bool DorisParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (!at("<")) return false;
+  if (collectionDepth_ >= detail::dorisCollectionLimit)
+    fail("Doris 集合类型嵌套超过限制", DiagnosticCode::ResourceLimit);
+  // Count collection levels independently of surrounding query nesting.
+  struct Depth {
+    std::size_t &value;
+    ~Depth() { --value; }
+  } guard{collectionDepth_};
+  ++collectionDepth_;
+  return warehouseAngleTypeArguments(type);
+}
+
+void DorisParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  // ARRAY is represented by the element and its rank. The element was
+  // already checked by the nested typeSpec() before increasing the rank.
+  if (type.arrayDimensions || type.structured) {
+    if (!type.modifiers.empty()) fail("集合类型不能使用数值修饰符");
+    return;
+  }
+  if (type.name.empty()) return;
+  const auto token = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (type.name.size() == 1 && !type.name.front().quoted &&
+      (token == "ARRAY" || token == "MAP" || token == "STRUCT"))
+    fail("Doris 的 ARRAY、MAP 和 STRUCT 需要用尖括号指定成员类型");
+  if (token == "TIMESTAMPTZ" && !type.name.front().quoted && type.name.size() == 1 &&
+      detail::dorisBefore4(context_.options))
+    fail("此 Doris 版本不支持 TIMESTAMPTZ", DiagnosticCode::UnsupportedVersion);
+  if (!collectionDepth_) return;
+  if (type.name.size() != 1 || type.name.front().quoted || !detail::dorisSignatureType(token))
+    fail("不支持此 Doris 集合成员类型", DiagnosticCode::UnsupportedSyntax);
+  if (!detail::validDorisSignatureType(token, type))
+    fail("集合成员类型的长度、精度或修饰符不正确", DiagnosticCode::InvalidQueryShape);
+}
+
+void StarRocksParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
+  const auto base = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  // A successfully parsed ARRAY is already normalized to its element
+  // type plus rank. Do not accept an unparameterized collection as a UDT.
+  if (base == "ARRAY" || base == "MAP" || base == "STRUCT")
+    fail("StarRocks ARRAY, MAP and STRUCT require angle-bracket type parameters");
+}
+
+template<class Options>
+std::shared_ptr<Options> OlapParser::readIndexOptions(SourceRange name, SourceRange column) {
+  auto options = std::make_shared<Options>();
+  options->nameRange = name;
+  options->columnRange = column;
+  indexOptions(*options);
+  return options;
+}
+
+void OlapParser::indexOptions(DorisIndexOptions &index) {
+  const auto &language = context_.options;
+  const bool legacy = detail::dorisBefore4(language);
+  viewWords({"USING"});
+  if (viewKeyword("USING")) {
+    viewWords({"INVERTED", "NGRAM_BF"});
+    if (!legacy) viewWords({"ANN"});
+    if (legacy) viewWords({"BITMAP"});
+    index.typeRange = current().range;
+    if (viewKeyword("INVERTED")) index.type = DorisIndexType::Inverted;
+    else if (viewKeyword("NGRAM_BF")) index.type = DorisIndexType::NgramBf;
+    else if (at("ANN")) {
+      if (detail::dorisIndexUnavailable(language, DorisIndexType::Ann))
+        fail("Doris 4.0 起支持 ANN 索引", DiagnosticCode::UnsupportedVersion);
+      viewKeyword("ANN");
+      index.type = DorisIndexType::Ann;
+    } else if (at("BITMAP")) {
+      if (detail::dorisIndexUnavailable(language, DorisIndexType::Bitmap))
+        fail("Doris 4.0 起不再支持 BITMAP 索引", DiagnosticCode::UnsupportedVersion);
+      viewKeyword("BITMAP");
+      index.type = DorisIndexType::Bitmap;
+    } else fail("需要 Doris 索引类型");
+  }
+  viewWords({"PROPERTIES"});
+  if (viewKeyword("PROPERTIES")) {
+    index.propertiesRange.begin = previous().range.begin;
+    olapProperties(index.properties, &index.propertyRanges, index.type);
+    index.propertiesRange.end = previous().range.end;
+  }
+  viewWords({"COMMENT"});
+  if (viewKeyword("COMMENT")) {
+    if (current().kind != TokenKind::String) fail("索引注释需要字符串");
+    index.commentRange = current().range;
+    index.comment = take().value;
+  }
+}
+
+void OlapParser::indexOptions(StarRocksIndexOptions &index) {
+  viewWords({"USING"});
+  if (viewKeyword("USING")) {
+    viewWords({"BITMAP", "GIN", "NGRAMBF", "VECTOR"});
+    index.typeRange = current().range;
+    if (viewKeyword("BITMAP")) index.type = StarRocksIndexType::Bitmap;
+    else if (viewKeyword("GIN")) index.type = StarRocksIndexType::Gin;
+    else if (viewKeyword("NGRAMBF")) index.type = StarRocksIndexType::NgramBf;
+    else if (viewKeyword("VECTOR")) index.type = StarRocksIndexType::Vector;
+    else fail("expected BITMAP, GIN, NGRAMBF or VECTOR as the StarRocks index type");
+    if (at("(")) olapProperties(index.properties);
+  }
+  viewWords({"COMMENT"});
+  if (viewKeyword("COMMENT")) {
+    if (current().kind != TokenKind::String) fail("expected a quoted StarRocks index comment");
+    index.commentRange = current().range;
+    index.comment = take().value;
+  }
+}
+
+bool OlapParser::customInlineIndexAhead(std::size_t offset) const {
+  // KEY and UNIQUE INDEX must not fall through to the MySQL index grammar.
+  return at("INDEX", offset) || at("KEY", offset) || at("FULLTEXT", offset) || at("SPATIAL", offset) ||
+         (at("UNIQUE", offset) && (at("INDEX", offset + 1) || at("KEY", offset + 1)));
+}
+
+bool OlapParser::customTableElement(DdlSyntax &ddl) {
+  if (!ddl.definitions.empty()) viewWords({"INDEX"});
+  if (!ddl.tableIndexes.empty())
+    fail(isDorisGrammar(context_.options.extension) ? "索引声明需要放在所有列之后" :
+         "StarRocks index declarations must follow all columns");
+  return false;
+}
+
+BasicTableIndex<NamePart> OlapParser::customInlineIndex(const DdlSyntax &ddl) {
+  syntaxNode();
+  const bool alter = previous().kind == TokenKind::Word && asciiUpper(previous().value) == "ADD";
+  const bool doris = isDorisGrammar(context_.options.extension);
+  if (!alter && ddl.definitions.empty())
+    fail(doris ? "首个索引前需要字段定义" : "expected a table column before the first StarRocks index");
+  if (ddl.tableIndexes.size() >= context_.options.limits.columnsPerQuery)
+    fail(doris ? "表索引数量超出限制" : "too many StarRocks table indexes", DiagnosticCode::ResourceLimit);
+  BasicTableIndex<NamePart> index;
+  index.origin.begin = current().range.begin;
+  requireViewKeyword("INDEX");
+  if (doris) viewWords({"IF NOT EXISTS"});
+  const bool guarded = doris && viewKeyword("IF");
+  if (guarded) {
+    requireViewKeyword("NOT");
+    requireViewKeyword("EXISTS");
+  }
+  index.name = namePart();
+  expect("(");
+  if (completionNameAhead()) {
+    if (alter) noteTableColumn(ddl.name);
+    else {
+      // An older catalog entry with this name must not shadow the columns
+      // being declared in the current CREATE TABLE.
+      auto &probe = *nameCompletionProbe_;
+      probe.olapTableIndexKey = true;
+      for (const auto &column : ddl.definitions) {
+        checkStop(context_);
+        probe.olapOutputs.push_back(context_.ast.identifier(column.name.identifier));
+      }
+      if (!doris) for (const auto &prior : ddl.tableIndexes) {
+        if (prior.keys.size() != 1) continue;
+        const auto &key = context_.ast.expression(prior.keys.front().expression);
+        if (key.kind == ExprKind::Name && key.name.size() == 1)
+          probe.starRocksEarlierKeys.push_back(context_.ast.identifier(key.name.front().identifier));
+      }
+    }
+  }
+  const auto column = namePart();
+  index.keys.emplace_back().expression = node({ExprKind::Name, column.range, "", {column}, {}});
+  if (at(",")) fail(doris ? "Doris 索引只允许指定一列" : "StarRocks indexes require exactly one column",
+                    DiagnosticCode::InvalidQueryShape);
+  expect(")");
+  if (doris) {
+    auto options = readIndexOptions<DorisIndexOptions>(index.name->range, column.range);
+    options->ifNotExists = guarded;
+    index.doris = std::move(options);
+  } else index.starRocks = readIndexOptions<StarRocksIndexOptions>(index.name->range, column.range);
+  index.origin.end = previous().range.end;
+  return index;
+}
+
+IndexElement OlapParser::mysqlIndexKey(const DdlSyntax &ddl, bool special, bool alter, bool) {
+  if (special || alter || ddl.object != ObjectKind::Index || ddl.unique ||
+      (ddl.ifNotExists && !isDorisGrammar(context_.options.extension)) ||
+      ddl.name.size() != 1 || ddl.indexedTable.size() > 3)
+    fail("expected CREATE INDEX index_name ON [catalog.][database.]table_name (column)");
+  if (!ddl.keys.empty())
+    fail(isDorisGrammar(context_.options.extension) ? "Doris 索引只允许指定一列" :
+         "StarRocks indexes require exactly one column", DiagnosticCode::InvalidQueryShape);
+  noteTableColumn(ddl.indexedTable);
+  const auto column = namePart();
+  IndexElement key;
+  key.expression = node({ExprKind::Name, column.range, "", {column}, {}});
+  return key;
+}
+
+void OlapParser::customIndexTail(DdlSyntax &ddl) {
+  if (ddl.keys.size() != 1 || ddl.name.size() != 1 || ddl.mysqlIndexVisibility)
+    fail(isDorisGrammar(context_.options.extension) ? "需要单列 Doris 索引" : "expected a single-column StarRocks index");
+  const auto column = context_.ast.expression(ddl.keys.front().expression).range;
+  if (isDorisGrammar(context_.options.extension))
+    ddl.dorisIndex = readIndexOptions<DorisIndexOptions>(ddl.name.front().range, column);
+  else ddl.starRocksIndex = readIndexOptions<StarRocksIndexOptions>(ddl.name.front().range, column);
+  if (at("WHERE"))
+    fail(isDorisGrammar(context_.options.extension) ? "Doris 索引不支持 WHERE 条件" :
+         "StarRocks indexes do not support partial predicates");
+}
+
+void StarRocksParser::viewIndex(const DdlSyntax &ddl, OlapViewOptions<NamePart> &view) {
+  if (ddl.columns.empty()) fail("expected an output column before the first materialized view index");
+  if (view.indexes.size() >= context_.options.limits.columnsPerQuery)
+    fail("too many materialized view indexes", DiagnosticCode::ResourceLimit);
+  auto &index = view.indexes.emplace_back();
+  index.origin.begin = current().range.begin;
+  requireViewKeyword("INDEX");
+  index.name = namePart();
+  index.nameRange = index.name.range;
+  expect("(");
+  noteViewKey(ddl, {});
+  if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin) {
+    for (const auto &prior : view.indexes) {
+      if (&prior == &index) break;
+      nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(prior.column.identifier));
+    }
+  }
+  index.column = namePart();
+  index.columnRange = index.column.range;
+  if (at(",")) fail("StarRocks indexes require exactly one column", DiagnosticCode::InvalidQueryShape);
+  expect(")");
+  indexOptions(index);
+  index.origin.end = previous().range.end;
+}
+
+void StarRocksParser::materializedViewOptions(DdlSyntax &d) {
+  if (d.name.size() > 2) fail("expected [database.]view");
+  auto view = std::make_shared<OlapViewOptions<NamePart>>();
+  auto &layout = d.olap.emplace();
+  if (eat("(")) {
+    do {
+      syntaxNode();
+      if (!d.columns.empty()) viewWords({"INDEX"});
+      if (at("INDEX")) {
+        viewIndex(d, *view);
+        continue;
+      }
+      if (!view->indexes.empty()) fail("all output columns must precede materialized view indexes");
+      if (d.columns.size() >= context_.options.limits.columnsPerQuery)
+        fail("too many materialized view columns", DiagnosticCode::ResourceLimit);
+      d.columns.push_back(declaredAlias());
+      viewWords({"COMMENT"});
+      if (viewKeyword("COMMENT")) {
+        auto &comment = view->columnComments.emplace_back();
+        comment.index = d.columns.size() - 1;
+        comment.text = viewString(comment.origin);
+      }
+    } while (eat(","));
+    expect(")");
+  }
+  std::vector<SourceRange> options;
+  viewWords({"COMMENT"});
+  if (viewKeyword("COMMENT")) {
+    const auto begin = previous().range.begin;
+    d.tableComment = viewString(d.tableCommentOrigin);
+    options.push_back({begin, previous().range.end});
+  }
+  while (!at("AS")) {
+    viewWords({"AS"});
+    if (!view->partitionColumn) viewWords({"PARTITION BY"});
+    if (layout.distribution == OlapDistribution::Unspecified) viewWords({"DISTRIBUTED BY"});
+    else if (!layout.buckets && previous().range.end == layout.distributionOrigin.end) viewWords({"BUCKETS"});
+    if (layout.sortColumns.empty()) viewWords({"ORDER BY"});
+    if (layout.properties.empty()) viewWords({"PROPERTIES"});
+    if (view->refresh == OlapRefreshMode::Unspecified) viewWords({"REFRESH"});
+    const auto begin = current().range.begin;
+    if (at("PARTITION")) partitionScheme(d, *view);
+    else if (at("REFRESH")) refreshScheme(*view);
+    else if (!vendorTableOption(d)) break;
+    options.push_back({begin, previous().range.end});
+  }
+  if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
+  layout.view = std::move(view);
+}
+
+void StarRocksParser::manualRefresh(OlapViewOptions<NamePart> &view) {
+  view.action = StarRocksViewAction::Refresh;
+  auto &request = view.request.emplace();
+  viewWords({"PARTITION"});
+  if (viewKeyword("PARTITION")) {
+    viewWords({"START"});
+    if (viewKeyword("START")) {
+      expect("(");
+      request.lower = viewString(request.lowerRange);
+      expect(")");
+      requireViewKeyword("END");
+      expect("(");
+      request.upper = viewString(request.upperRange);
+      expect(")");
+    } else {
+      // A single list contains scalar partition keys. A list of lists
+      // contains tuples; preserve this distinction even for one element.
+      expect("(");
+      request.compositeKeys = at("(");
+      do {
+        auto &key = request.keys.emplace_back();
+        if (request.compositeKeys) expect("(");
+        do {
+          syntaxNode();
+          if (key.size() >= context_.options.limits.columnsPerQuery)
+            fail("materialized view partition key too wide", DiagnosticCode::ResourceLimit);
+          auto &field = key.emplace_back();
+          field.origin = current().range;
+          if (!eat("NULL")) field.value = viewString(field.origin);
+        } while (request.compositeKeys && eat(","));
+        if (request.compositeKeys) expect(")");
+        if (key.size() != request.keys.front().size())
+          fail("materialized view partition keys must have the same number of fields",
+               DiagnosticCode::InvalidQueryShape);
+      } while (eat(","));
+      expect(")");
+    }
+  }
+  viewWords({"FORCE"});
+  request.force = viewKeyword("FORCE");
+  viewWords({"WITH ASYNC MODE", "WITH SYNC MODE", "WITH PRIORITY"});
+  if (viewKeyword("WITH")) {
+    viewWords({"ASYNC MODE", "SYNC MODE", "PRIORITY"});
+    const bool priorityOnly = at("PRIORITY");
+    if (!priorityOnly) {
+      if (viewKeyword("SYNC")) request.wait = StarRocksRefreshWait::Sync;
+      else if (viewKeyword("ASYNC")) request.wait = StarRocksRefreshWait::Async;
+      else fail("expected SYNC, ASYNC or PRIORITY after WITH");
+      requireViewKeyword("MODE");
+      viewWords({"WITH PRIORITY"});
+    }
+    if (priorityOnly || viewKeyword("WITH")) {
+      requireViewKeyword("PRIORITY");
+      request.priorityRange = current().range;
+      const auto number = ddlUnsignedInteger();
+      if (number > 2147483647u) fail("materialized view refresh priority is out of range");
+      request.priority = static_cast<std::uint32_t>(number);
+    }
+  }
+}
+
+Statement StarRocksParser::inspectionStatement() {
+  const bool jobs = at("ALTER", 1) && at("MATERIALIZED", 2);
+  if (!at("SHOW") || (!jobs && !at("MATERIALIZED", 1)))
+    return MySQLParser::inspectionStatement();
+
+  Statement statement;
+  statement.kind = StatementKind::Inspect;
+  auto &show = statement.inspection.emplace();
+  show.kind = jobs ? InspectionKind::StarRocksMaterializedViewJobs : InspectionKind::StarRocksMaterializedViews;
+  show.object = InspectionObject::MaterializedView;
+  expect("SHOW");
+  if (jobs) requireViewKeyword("ALTER");
+  requireViewKeyword("MATERIALIZED");
+  requireViewKeyword(jobs ? "VIEW" : "VIEWS");
+  if (eat("FROM") || eat("IN")) {
+    auto database = referencedName(NameCompletionKind::Database);
+    if (database.size() > 2) fail("expected [catalog.]database after SHOW");
+    if (database.size() == 1) show.database = database.front();
+    else show.target = std::move(database);
+  }
+  if (!jobs && eat("LIKE")) {
+    if (current().kind != TokenKind::String) fail("SHOW MATERIALIZED VIEWS LIKE requires a string pattern");
+    auto pattern = take();
+    show.pattern = node({ExprKind::String, pattern.range, std::move(pattern.value), {}, {}});
+  }
+  // Unlike MySQL SHOW TABLES, LIKE and a predicate can both be present.
+  if (eat("WHERE")) statement.where = expression();
+  orderBy(statement);
+  limitOffset(statement, true, false);
+  return statement;
+}
+
+std::optional<Statement> StarRocksParser::dialectStatement() {
+  const bool alter = at("ALTER") && at("MATERIALIZED", 1);
+  const bool cancel = at("CANCEL") && at("REFRESH", 1);
+  if (!alter && !cancel && (!at("REFRESH") || at("EXTERNAL", 1))) return MySQLParser::dialectStatement();
+  Statement statement;
+  statement.kind = alter ? StatementKind::Alter : StatementKind::RefreshMaterializedView;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::MaterializedView;
+  auto &layout = ddl.olap.emplace();
+  auto view = std::make_shared<OlapViewOptions<NamePart>>();
+  view->actionOrigin.begin = current().range.begin;
+  if (cancel) requireViewKeyword("CANCEL");
+  if (alter) requireViewKeyword("ALTER");
+  else requireViewKeyword("REFRESH");
+  if (!at("MATERIALIZED")) viewWords({"MATERIALIZED VIEW"});
+  requireViewKeyword("MATERIALIZED");
+  requireViewKeyword("VIEW");
+  ddl.name = viewName();
+
+  if (alter) {
+    view->actionOrigin.begin = current().range.begin;
+    viewWords({"REFRESH", "ACTIVE", "INACTIVE", "SET", "RENAME", "SWAP WITH"});
+    if (at("REFRESH")) {
+      view->action = StarRocksViewAction::ChangeRefresh;
+      refreshScheme(*view);
+    } else if (viewKeyword("ACTIVE")) {
+      view->action = StarRocksViewAction::Activate;
+    } else if (viewKeyword("INACTIVE")) {
+      view->action = StarRocksViewAction::Deactivate;
+    } else if (viewKeyword("SET")) {
+      view->action = StarRocksViewAction::SetProperties;
+      olapProperties(layout.properties);
+    } else if (viewKeyword("RENAME")) {
+      view->action = StarRocksViewAction::Rename;
+      auto target = qualifiedName();
+      if (target.size() > 2) fail("expected [database.]new_view_name");
+      ddl.renames.emplace_back(ddl.name, std::move(target));
+    } else if (viewKeyword("SWAP")) {
+      requireViewKeyword("WITH");
+      view->action = StarRocksViewAction::Swap;
+      view->swapTarget = viewName();
+    } else if (at("ADD") || at("DROP") || at("ORDER")) {
+      fail("materialized view column changes require native aggregate definitions", DiagnosticCode::UnsupportedSyntax);
+    } else {
+      fail("expected a StarRocks materialized view action");
+    }
+  } else if (cancel) {
+    view->action = StarRocksViewAction::CancelRefresh;
+    viewWords({"FORCE"});
+    view->request.emplace().force = viewKeyword("FORCE");
+  } else {
+    manualRefresh(*view);
+  }
+  view->actionOrigin.end = previous().range.end;
+  layout.view = std::move(view);
   return statement;
 }
 
@@ -243,33 +1142,39 @@ ExprId Parser::mySqlFullTextSearch() {
   return node(std::move(result));
 }
 
-ExprId Parser::mysqlGroupConcat(QualifiedName name, std::size_t begin) {
+ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool jsonArray) {
   auto syntax = std::make_shared<MySqlGroupConcat>();
+  syntax->jsonArray = jsonArray;
+  const std::string label = jsonArray ? "JSON_ARRAYAGG" : "GROUP_CONCAT";
   const bool distinct = eat("DISTINCT") || eat("DISTINCTROW");
   if (at("ALL")) {
     if (context_.dialect != Dialect::TiDB)
-      fail("GROUP_CONCAT has no ALL quantifier production in this dialect");
+      fail(label + " has no ALL quantifier production in this dialect");
     take();
   }
   const auto value = [&] {
     const auto id = expression();
+    if (jsonArray && context_.ast.expression(id).kind == ExprKind::Row)
+      fail("JSON_ARRAYAGG requires a scalar expression");
     if (context_.ast.expression(id).kind == ExprKind::Star)
-      fail("GROUP_CONCAT requires a value instead of a wildcard");
+      fail(label + " requires a value instead of a wildcard");
     requireScalar(id);
     return id;
   };
   std::vector<ExprId> operands;
   do {
     if (syntax->arguments >= context_.options.limits.columnsPerQuery)
-      fail("GROUP_CONCAT argument count exceeds budget", DiagnosticCode::ResourceLimit);
+      fail(label + " argument count exceeds budget", DiagnosticCode::ResourceLimit);
     operands.push_back(value());
     ++syntax->arguments;
+    if (jsonArray && at(","))
+      fail("MariaDB JSON_ARRAYAGG requires exactly one value expression", DiagnosticCode::RoutineArgumentCount);
   } while (eat(","));
   if (eat("ORDER")) {
     expect("BY");
     do {
       if (syntax->ordering.size() >= context_.options.limits.columnsPerQuery)
-        fail("GROUP_CONCAT ordering key count exceeds budget", DiagnosticCode::ResourceLimit);
+        fail(label + " ordering key count exceeds budget", DiagnosticCode::ResourceLimit);
       syntaxNode();
       const bool grouped = at("(");
       const auto order = value();
@@ -282,6 +1187,8 @@ ExprId Parser::mysqlGroupConcat(QualifiedName name, std::size_t begin) {
       syntax->ordering.push_back(std::move(key));
     } while (eat(","));
   }
+  if (jsonArray && at("SEPARATOR"))
+    fail("JSON_ARRAYAGG does not accept SEPARATOR");
   if (eat("SEPARATOR")) {
     syntax->separatorKeyword = previous().range;
     if (current().kind == TokenKind::String) {

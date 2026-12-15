@@ -263,9 +263,30 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       return (cancel && cancel->load()) ||
              std::chrono::steady_clock::now() >= deadline;
     };
+    const bool usableCatalog = snapshot &&
+                               (snapshot->driver == kind || quesail::isGenericJdbc(snapshot->driver)) &&
+                               snapshot->database == database &&
+                               snapshot->schema == schema && snapshot->usable();
+    // Reuse the existing background compilation. When the metadata pass
+    // runs it has better bindings, so don't collect tentative reads twice.
+    constexpr std::size_t maxUnused = 128;
+    std::vector<SourceRange> unused;
+    const auto collectUnused = [&](const Compilation &checked, std::size_t base) {
+      if (!checked.ok() || base > std::size_t(bytes.size())) return;
+      for (const auto &entry : checked.unreferencedOutputs) {
+        if (unused.size() >= maxUnused) break;
+        for (const auto &range : {entry.range, entry.declaredName}) {
+          if (unused.size() == maxUnused) break;
+          if (range.begin < range.end && range.end <= std::size_t(bytes.size()) - base)
+            unused.push_back({range.begin + base, range.end + base});
+        }
+      }
+    };
+    options.unreferencedOutputLimit = usableCatalog ? 0 : maxUnused;
     auto c = compile(dialect,
                      std::string(bytes.constData(), bytes.size()), options,
                      nullptr, {database.toStdString(), schema.toStdString()});
+    options.unreferencedOutputLimit = 0;
     const auto lexicalKind =
         dialect == Dialect::PostgreSQL ? quesail::sql::Dialect::PostgreSQL
         : dialect == Dialect::Oracle  ? quesail::sql::Dialect::Oracle
@@ -432,10 +453,6 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           break;
         }
       }
-    const bool usableCatalog = snapshot &&
-                               (snapshot->driver == kind || quesail::isGenericJdbc(snapshot->driver)) &&
-                               snapshot->database == database &&
-                               snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
       quesail::MetadataCatalog catalog(snapshot, related);
       NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
@@ -463,6 +480,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             (d.code == DiagnosticCode::UnknownColumn &&
              d.message.find("procedural variable") == std::string::npos);
       }
+    if (!usesScriptContext() && !usableCatalog) collectUnused(*c, 0);
     if (!usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
       auto spans = quesail::sql::splitStatements(source, lexicalKind);
@@ -487,6 +505,16 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             if (first) {
               dml = word == "SELECT" || word == "WITH" || word == "INSERT" ||
                     word == "UPDATE" || word == "DELETE" || word == "MERGE";
+              // Other query starters are dialect-specific. Require a parsed
+              // SELECT at this token before allowing later catalog checks.
+              if (word == "FROM" || word == "TABLE" || word == "VALUES") {
+                dml = std::any_of(c->statements.begin(), c->statements.end(),
+                                  [&](const auto &statement) {
+                                    return statement.kind == StatementKind::Select &&
+                                           statement.range.begin == span.begin + token.begin &&
+                                           statement.range.end <= span.end;
+                                  });
+              }
               // Known context-changing commands still invalidate the whole
               // batch, including reads before a later CREATE/SET/transaction.
               if (QStringList{"SET", "USE", "RENAME", "TRUNCATE", "COMMENT",
@@ -519,6 +547,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               [&](const auto &range) {
                 return range.begin >= span.begin && range.begin < span.end;
               });
+          options.unreferencedOutputLimit = maxUnused - unused.size();
           bool recovered = false;
           auto checked =
               compile(compilerKind,
@@ -536,6 +565,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
           if (!checked->syntaxValid)
             continue;
+          if (!recovered) collectUnused(*checked, span.begin);
           metadataUsed = true;
           metadataTableOnly |= recovered;
           for (auto diagnostic : checked->diagnostics) {
@@ -603,6 +633,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       position += count == 4 ? 2 : 1;
       offsets[byte] = position;
     }
+    if (!options.shouldStop())
+      for (const auto &range : unused) {
+        const auto begin = offsets.at(int(range.begin)), end = offsets.at(int(range.end));
+        if (begin < end) out.unreferencedOutputs.push_back({begin, end});
+      }
     bool limited = false;
     int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0,dynamicWarnings=0;
     int scriptWarnings = 0;

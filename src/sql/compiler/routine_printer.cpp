@@ -1560,7 +1560,7 @@ class RoutineEmitter {
       auto sql = generateSql(node.code, targetProfile(), names);
       if (!sql.ok())
         throw EmitFailure{sql.diagnostics.front()};
-      if (n.oracleProcedureInvocation) {
+      if (n.oracleProcedureInvocation && *n.oracleProcedureInvocation != OracleProcedureInvocation::ExplicitCall) {
         if (sql.sql.rfind("CALL ", 0) != 0)
           fail(n.origin, "missing CALL model for PL/SQL procedure invocation");
         sql.sql.erase(0, 5);

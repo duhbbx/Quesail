@@ -312,6 +312,8 @@ Statement Parser::statement(bool nested) {
                at("(", 2) && (at("TABLE", 1) || at("TABLE_DISTINCT", 1))) {
       return h2CallTable();
     } else if (callAhead()) {
+      if (context_.options.extension == SqlExtension::Dameng && (nested || !ctes.empty()))
+        fail("a Dameng module invocation requires a standalone statement");
       if (context_.dialect == Dialect::Firebird && !ctes.empty())
         fail("Firebird EXECUTE PROCEDURE is a standalone statement");
       return callStatement();
@@ -389,6 +391,7 @@ Statement Parser::statement(bool nested) {
   }
   if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
       s.kind == StatementKind::Delete) {
+    if (context_.dialect == Dialect::Oracle) oracleErrorLogging(s);
     writeStatementTail(s);
     if (!nested) sqlServerQueryHints(s);
   }
@@ -475,6 +478,10 @@ Statement Parser::callStatement() {
   s.kind = StatementKind::Call;
   expect("CALL");
   s.routine = referencedName(NameCompletionKind::Procedure);
+  if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None && at("@")) {
+    s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
+    return s;
+  }
   expect("(");
   if (!eat(")")) {
     std::unordered_set<std::string> namedArguments;
@@ -500,6 +507,12 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
         ? sqlServerScalarAssignment() : nullptr;
+    const bool prefixAlias = selectList && context_.options.extension == SqlExtension::DuckDb &&
+                             nameToken() && at(":", 1);
+    if (prefixAlias) {
+      assignedAlias = declaredAlias();
+      expect(":");
+    }
     if (!scalarAssignment && selectList && context_.dialect==Dialect::SQLServer && at("=",1)) {
       if (current().kind==TokenKind::String) {
         const auto token=take();
@@ -522,7 +535,9 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
       projectionExpressionDepth_=depth_+1;
       e = expression();
     }
-    if (assignedAlias && (at("AS") || nameToken() || current().kind==TokenKind::String))
+    if (prefixAlias && (at("AS") || alias(false)))
+      fail("a DuckDB projection cannot declare both prefix and trailing aliases");
+    if (!prefixAlias && assignedAlias && (at("AS") || nameToken() || current().kind==TokenKind::String))
       fail("a T-SQL projection cannot declare both assignment and trailing aliases");
     Projection projection;
     projection.expression = e;
@@ -588,6 +603,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
             tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
           nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
         projection.alias = assignedAlias ? assignedAlias : alias(false);
+        if (nameCompletionProbe_ && !assignedAlias && !star && projection.alias &&
+            projection.alias->range.begin == nameCompletionProbe_->offset &&
+            nameCompletionProbe_->kind != NameCompletionKind::AliasDeclaration)
+          nameCompletionProbe_->implicitAlias = true;
       }
     }
     if (projection.alias && star) fail("wildcard cannot have an alias");
@@ -669,6 +688,11 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       const auto begin = current().range.begin;
       if (target && !target->oracleDatabaseLink) noteTableColumn(*target);
       auto name = qualifiedName();
+      if (nameCompletionProbe_ && !tuple && context_.dialect == Dialect::Oracle &&
+          context_.options.extension == SqlExtension::None &&
+          nameCompletionProbe_->kind == NameCompletionKind::TableColumn &&
+          name.back().range.begin == nameCompletionProbe_->offset)
+        nameCompletionProbe_->oracleAssignmentTarget = true;
       if (nameCompletionProbe_ && updateSet && !tuple && !assignment.sqlServerVariable &&
           nameCompletionProbe_->kind == NameCompletionKind::None &&
           name.back().range.begin == nameCompletionProbe_->offset)
@@ -918,6 +942,16 @@ void Parser::orderBy(Statement &s) {
       }
     }
     do {
+      if (context_.dialect == Dialect::Db2 && s.kind == StatementKind::Select) {
+        if (const auto inherited = db2OrderOf(false)) {
+          if (s.setOperation || s.valuesQuery)
+            fail("Db2 ORDER OF requires the FROM scope of a single subselect", DiagnosticCode::InvalidQueryShape);
+          OrderItem item;
+          item.expression = *inherited;
+          s.orderBy.push_back(std::move(item));
+          continue;
+        }
+      }
       auto item = orderItem();
       if (clickHouse) clickHouseOrderFill(item);
       s.orderBy.push_back(std::move(item));
@@ -1324,6 +1358,7 @@ Statement Parser::insert(InsertVerb verb) {
     returning(s);
   if (cockroachUpsert && at("OVERRIDING"))
     fail("CockroachDB UPSERT does not accept an identity override");
+  if (verb == InsertVerb::Insert) dialectInsertSourcePrefix(s);
   s.identityOverride = identityOverrideClause();
   const auto rowFeature = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlValuesRow);
   const bool explicitRowAvailable = rowFeature == FeatureStatus::Available;

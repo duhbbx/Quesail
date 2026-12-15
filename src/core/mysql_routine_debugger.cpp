@@ -101,6 +101,8 @@ class Instrumentation {
         options.mysqlNoBackslashEscapes =
             modes.contains("NO_BACKSLASH_ESCAPES");
         options.mysqlPipesAsConcat = modes.contains("PIPES_AS_CONCAT");
+        if (maria && !start.definition.sqlMode.isEmpty())
+            options.mariaDbStrictMode = modes.contains("STRICT_ALL_TABLES") || modes.contains("STRICT_TRANS_TABLES");
         options.mysqlIgnoreSpace = modes.contains("IGNORE_SPACE");
         options.shouldStop = [cancel] { return cancel->load(); };
         // The lightweight lexer is used only for detecting constructs whose

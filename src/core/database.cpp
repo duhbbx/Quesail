@@ -21,6 +21,7 @@
 #include "../drivers/jdbc_bridge.hpp"
 #endif
 #include <QElapsedTimer>
+#include <type_traits>
 #include <QThread>
 #include <QFile>
 #include <QHostInfo>
@@ -587,8 +588,9 @@ public:
     ~PostgresDatabase() override { if (db_) PQfinish(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
-        validate(query, driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb : sql::Dialect::PostgreSQL,
-                 definitionMode_);
+        const auto lexical = driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb :
+                             driver_ == DatabaseKind::CockroachDb ? sql::Dialect::CockroachDb : sql::Dialect::PostgreSQL;
+        validate(query, lexical, definitionMode_);
         if (streamingReadOnly_) {
             const auto bytes=query.toUtf8();
             const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::PostgreSQL);
@@ -938,15 +940,111 @@ public:
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override{
         if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
         if(parameters.isEmpty())return execute(query,limits,cancel);
-        validate(query,sql::Dialect::MySQL);Collector c(limits,&codec_);c.preview=&preview_;auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;throw MySqlServerError(code,codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
+        validate(query,sql::Dialect::MySQL);Collector guard(limits,&codec_);auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;throw MySqlServerError(code,codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
         struct Value{QByteArray bytes;long long integer=0;double real=0;};std::vector<Value> storage(rewritten.values.size());std::vector<MYSQL_BIND> bindings(rewritten.values.size());std::vector<unsigned long> lengths(rewritten.values.size());
         for(int i=0;i<rewritten.values.size();++i){const auto& value=rewritten.values[i];auto& bound=bindings[i];auto& saved=storage[i];if(!value.isValid() || value.isNull())bound.buffer_type=MYSQL_TYPE_NULL;else if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::Bool){saved.integer=value.toLongLong();bound.buffer_type=MYSQL_TYPE_LONGLONG;bound.buffer=&saved.integer;}else if(value.userType()==QMetaType::Double){saved.real=value.toDouble();bound.buffer_type=MYSQL_TYPE_DOUBLE;bound.buffer=&saved.real;}else{bool binary=value.userType()==QMetaType::QByteArray;saved.bytes=binary?value.toByteArray():codec_.encode(value.toString());lengths[i]=saved.bytes.size();bound.buffer_type=binary?MYSQL_TYPE_BLOB:MYSQL_TYPE_STRING;bound.buffer=saved.bytes.data();bound.buffer_length=saved.bytes.size();bound.length=&lengths[i];}}
-        using MysqlBindFlag=std::remove_pointer_t<decltype(MYSQL_BIND::is_null)>;
-        if(!bindings.empty())check(mysql_stmt_bind_param(statement,bindings.data()));if(cancel->load()){c.result.cancelled=true;return c.result;}check(mysql_stmt_execute(statement));auto* raw=mysql_stmt_result_metadata(statement);if(!raw){if(mysql_stmt_field_count(statement))check(1);c.result.affectedRows=mysql_stmt_affected_rows(statement);return c.result;}std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");std::vector<QByteArray> buffers(count);std::vector<MYSQL_BIND> outputs(count);std::vector<unsigned long> sizes(count);auto nulls=std::make_unique<MysqlBindFlag[]>(count);auto errors=std::make_unique<MysqlBindFlag[]>(count);
-        for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);buffers[i].resize(qMin(256,limits.maxCellBytes));auto& output=outputs[i];output.buffer_type=MYSQL_TYPE_STRING;output.buffer=buffers[i].data();output.buffer_length=buffers[i].size();output.length=&sizes[i];output.is_null=&nulls[i];output.error=&errors[i];}check(mysql_stmt_bind_result(statement,outputs.data()));
-        for(;;){if(cancel->load()){interrupted();c.result.cancelled=true;c.result.rows.clear();break;}auto status=mysql_stmt_fetch(statement);if(status==MYSQL_NO_DATA)break;if(status!=0 && status!=MYSQL_DATA_TRUNCATED)check(status);if(!c.wantsRow())continue;QVector<QVariant> values;
-            for(unsigned i=0;i<count;++i){if(nulls[i]){values<<QVariant{};continue;}auto take=std::min<unsigned long>(sizes[i],limits.maxCellBytes);QByteArray value;if(take<=static_cast<unsigned long>(buffers[i].size()))value=QByteArray(buffers[i].constData(),take);else{value.resize(take);auto column=outputs[i];column.buffer=value.data();column.buffer_length=take;check(mysql_stmt_fetch_column(statement,&column,i,0));}c.result.cellTruncated|=take<sizes[i];if(kind_!=DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i]))values<<value;else values<<codec_.decode(value.constData(),value.size());}c.add(std::move(values));
-        }mysql_stmt_free_result(statement);return c.result;
+        if (!bindings.empty()) check(mysql_stmt_bind_param(statement, bindings.data()));
+        if (cancel->load()) {
+            guard.result.cancelled = true;
+            return guard.result;
+        }
+        check(mysql_stmt_execute(statement));
+
+        // CALL can change the number and types of columns at each step.
+        // Keep the result buffers alive until their cursor is released.
+        const auto readPart = [&](QueryLimits part, bool primary) {
+            Collector c(part, &codec_);
+            if (primary) c.preview = &preview_;
+            std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(
+                mysql_stmt_result_metadata(statement), mysql_free_result);
+            if (!metadata) {
+                if (mysql_stmt_field_count(statement)) check(1);
+                c.result.affectedRows = mysql_stmt_affected_rows(statement);
+                return std::move(c.result);
+            }
+            const auto count = mysql_num_fields(metadata.get());
+            if (count > 4096) fail("结果列数超出上限");
+            auto *fields = mysql_fetch_fields(metadata.get());
+            std::vector<QByteArray> buffers(count);
+            std::vector<MYSQL_BIND> outputs(count);
+            std::vector<unsigned long> sizes(count);
+            using Flag = std::remove_pointer_t<decltype(MYSQL_BIND{}.is_null)>;
+            auto nulls = std::make_unique<Flag[]>(count);
+            auto errors = std::make_unique<Flag[]>(count);
+            for (unsigned i = 0; i < count; ++i) {
+                c.result.columns << codec_.decode(fields[i].name);
+                c.result.columnTypes << mysqlResultType(fields[i]);
+                buffers[i].resize(qMin(256, part.maxCellBytes));
+                auto& output = outputs[i];
+                output.buffer_type = MYSQL_TYPE_STRING;
+                output.buffer = buffers[i].data();
+                output.buffer_length = buffers[i].size();
+                output.length = &sizes[i];
+                output.is_null = &nulls[i];
+                output.error = &errors[i];
+            }
+            check(mysql_stmt_bind_result(statement, outputs.data()));
+            for (;;) {
+                if (cancel->load()) break;
+                const auto status = mysql_stmt_fetch(statement);
+                if (status == MYSQL_NO_DATA) break;
+                if (status != 0 && status != MYSQL_DATA_TRUNCATED) check(status);
+                if (!c.wantsRow()) continue;
+                QVector<QVariant> values;
+                for (unsigned i = 0; i < count; ++i) {
+                    if (nulls[i]) {
+                        values << QVariant{};
+                        continue;
+                    }
+                    const auto take = std::min<unsigned long>(sizes[i], part.maxCellBytes);
+                    QByteArray value;
+                    if (take <= static_cast<unsigned long>(buffers[i].size())) {
+                        value = QByteArray(buffers[i].constData(), take);
+                    } else {
+                        value.resize(take);
+                        auto column = outputs[i];
+                        column.buffer = value.data();
+                        column.buffer_length = take;
+                        check(mysql_stmt_fetch_column(statement, &column, i, 0));
+                    }
+                    c.result.cellTruncated |= take < sizes[i];
+                    if (kind_ != DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i]))
+                        values << value;
+                    else
+                        values << codec_.decode(value.constData(), value.size());
+                }
+                c.add(std::move(values));
+            }
+            if (!cancel->load()) check(mysql_stmt_free_result(statement));
+            return std::move(c.result);
+        };
+
+        auto first = readPart(limits, true);
+        auto remaining = limits.maxBytes - first.cachedBytes;
+        // Even when the display budget is exhausted the session must advance
+        // to the final status packet, including any late procedure error.
+        while (!cancel->load()) {
+            const auto next = mysql_stmt_next_result(statement);
+            if (next < 0) break;
+            check(next);
+            if (first.moreResults.size() >= 31 || remaining < 128) {
+                first.truncated = true;
+                check(mysql_stmt_free_result(statement));
+                continue;
+            }
+            auto part = limits;
+            part.maxBytes = remaining;
+            auto extra = readPart(part, false);
+            remaining -= extra.cachedBytes;
+            first.moreResults << std::move(extra);
+        }
+        if (cancel->load()) {
+            interrupted();
+            first.cancelled = true;
+            first.rows.clear();
+            first.moreResults.clear();
+        }
+        return first;
     }
     QStringList tables() override {
         auto result = execute(kind_==DatabaseKind::ManticoreSearch ? "SHOW TABLES" :
@@ -1906,6 +2004,8 @@ QString normalizeIndentedInListSql(const QString& sql) {
             }
             out.append(ch);
         } else if (inListParenDepth > 0 && ch.isSpace()) {
+            while (i + 1 < n && sql.at(i + 1).isSpace()) ++i;
+            if (i + 1 < n && sql.at(i + 1) == QLatin1Char(')')) continue;
             if (!out.isEmpty() && out.at(out.size() - 1) != QLatin1Char(' ') &&
                 out.at(out.size() - 1) != QLatin1Char('(')) {
                 out.append(QLatin1Char(' '));

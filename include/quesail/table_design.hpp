@@ -27,8 +27,12 @@ struct TableObject {
     QString tablespace;
     bool tablespaceMovable=true;
     QString migrationIssue;
+    // PostgreSQL non-key columns are not part of uniqueness or key order.
+    QStringList includedColumns;
+    QString indexStorageParameters;
+    bool nullsNotDistinct = false;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,nullsNotDistinct)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.nullsNotDistinct);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };

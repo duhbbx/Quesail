@@ -1,12 +1,20 @@
 #pragma once
 
 #include "quesail/database_types.hpp"
+#include "postgres_catalog_version.hpp"
 
 namespace quesail {
 
 // HighGo's legacy and current pg_proc layouts use different kind columns.
 // Inspect the row as JSON so neither layout references a missing column.
-inline QString postgresRoutineKindSql(DatabaseKind kind) {
+inline QString postgresRoutineKindSql(DatabaseKind kind, const QString &serverVersion = {}) {
+    if (kind == DatabaseKind::PostgreSQL) {
+        // pg_proc.prokind replaced proisagg and proiswindow in PostgreSQL 11.
+        // A CASE over the old flags also yields an empty procedures folder.
+        const auto version = design::postgresCatalogVersion(serverVersion);
+        if (!version.isNull() && version < QVersionNumber(11))
+            return "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' ELSE 'f' END";
+    }
     if (kind != DatabaseKind::HighGo) return "p.prokind";
     return "COALESCE(pg_catalog.to_jsonb(p)->>'prokind',CASE "
            "WHEN (pg_catalog.to_jsonb(p)->>'proisagg')::boolean THEN 'a' "
@@ -14,8 +22,8 @@ inline QString postgresRoutineKindSql(DatabaseKind kind) {
            "ELSE COALESCE(pg_catalog.to_jsonb(p)->>'protype','f') END)";
 }
 
-inline QString postgresRoutineKindFilter(DatabaseKind kind, bool procedure) {
-    return " AND " + postgresRoutineKindSql(kind) +
+inline QString postgresRoutineKindFilter(DatabaseKind kind, bool procedure, const QString &serverVersion = {}) {
+    return " AND " + postgresRoutineKindSql(kind, serverVersion) +
            (procedure ? "='p'" : " IN ('f','w')");
 }
 

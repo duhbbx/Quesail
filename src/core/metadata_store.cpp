@@ -179,11 +179,11 @@ MetadataStore::MetadataStore(const QString &path)
         "'routine_properties','routine_package_names','oracle_sql_macros',"
         "'dameng_generated_columns','hsqldb_periods','oracle_synonym_targets',"
         "'routine_result_columns','member_constraints','member_generation',"
-        "'derby_member_generation','invisible_members','table_proofs',"
+        "'derby_member_generation','mysql_member_generation','invisible_members','table_proofs',"
         "'row_security_disabled','sqlserver_scope_properties','opengauss_scope_properties',"
         "'definition_scopes','object_definitions','search_comment_scopes',"
         "'search_comments','search_member_comments','metadata_generations')");
-    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 26;
+    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 27;
   }
   int pageSize = 4096;
   {
@@ -275,6 +275,9 @@ MetadataStore::MetadataStore(const QString &path)
               "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
               "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS mysql_member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "kind TEXT NOT NULL CHECK(kind IN('stored','virtual','auto_increment')),PRIMARY KEY(scope,object_key,ordinal),"
               "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS derby_member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
               "kind INTEGER NOT NULL CHECK(kind IN(1,2,3)),PRIMARY KEY(scope,object_key,ordinal),"
@@ -470,10 +473,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
   }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content,dg.kind "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content,dg.kind,mg.kind "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
       "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
+      "LEFT JOIN mysql_member_generation mg ON mg.scope=m.scope AND mg.object_key=m.object_key AND mg.ordinal=m.ordinal "
       "LEFT JOIN derby_member_generation dg ON dg.scope=m.scope AND dg.object_key=m.object_key AND dg.ordinal=m.ordinal "
       "LEFT JOIN search_member_comments s ON s.scope=m.scope AND s.object_key=m.object_key AND s.ordinal=m.ordinal "
       "WHERE m.scope=? ORDER BY m.object_key,m.ordinal");
@@ -500,6 +504,13 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
     c.hidden = members.number(10) == 1;
     c.comments = members.text(11);
+    if (isMySqlFamily(out->driver) && out->objects[*found].kind == "table") {
+      using Storage = sql::compiler::MySqlGeneratedStorage;
+      const auto kind = members.text(13);
+      if (kind == "stored") c.mysqlGenerated = Storage::Stored;
+      else if (kind == "virtual") c.mysqlGenerated = Storage::Virtual;
+      else if (kind == "auto_increment") c.mysqlAutoIncrement = true;
+    }
     if (out->driver == DatabaseKind::Derby && out->objects[*found].kind == "table") {
       const auto generation = members.number(12);
       if (generation >= int(DerbyColumnGeneration::Expression) &&
@@ -771,6 +782,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
+        mysqlGeneration(d->db, "INSERT INTO mysql_member_generation VALUES(?,?,?,?)"),
         derbyGeneration(d->db, "INSERT INTO derby_member_generation VALUES(?,?,?,?)"),
         invisibleMember(d->db, "INSERT INTO invisible_members VALUES(?,?,?)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
@@ -916,6 +928,16 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
           generation.bind(4, c.postgresGenerated == sql::compiler::PostgresGeneratedStorage::Stored
                                  ? QString("stored") : QString("virtual"));
           generation.done();
+        }
+        if (isMySqlFamily(s.driver) && o.kind == "table" &&
+            (c.mysqlAutoIncrement || c.mysqlGenerated != sql::compiler::MySqlGeneratedStorage::Ordinary)) {
+          mysqlGeneration.bind(1, s.key);
+          mysqlGeneration.bind(2, o.key);
+          mysqlGeneration.bind(3, c.ordinal);
+          mysqlGeneration.bind(4, c.mysqlAutoIncrement ? QStringLiteral("auto_increment") :
+                                   c.mysqlGenerated == sql::compiler::MySqlGeneratedStorage::Stored ?
+                                     QStringLiteral("stored") : QStringLiteral("virtual"));
+          mysqlGeneration.done();
         }
         if (s.driver == DatabaseKind::Derby && o.kind == "table" &&
             c.derbyGeneration != DerbyColumnGeneration::Unknown) {

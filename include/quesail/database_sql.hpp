@@ -20,6 +20,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Teradata) return sql::Dialect::Teradata;
     if (kind == DatabaseKind::Exasol) return sql::Dialect::Exasol;
     if (kind == DatabaseKind::QuestDb) return sql::Dialect::QuestDb;
+    if (kind == DatabaseKind::ClickHouse) return sql::Dialect::ClickHouse;
+    if (kind == DatabaseKind::CockroachDb) return sql::Dialect::CockroachDb;
     if (kind == DatabaseKind::KwDb) return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::InfluxDb3) return sql::Dialect::InfluxDb3;
     if (kind == DatabaseKind::CnosDb) return sql::Dialect::CnosDb;
@@ -46,7 +48,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
         kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql || kind == DatabaseKind::SingleStore ||
-        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Neo4j)
+        kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
         kind == DatabaseKind::SpannerPostgres || kind == DatabaseKind::Hologres || isCqlFamily(kind) ||

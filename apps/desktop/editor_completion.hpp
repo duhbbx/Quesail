@@ -21,7 +21,7 @@ Q_DECLARE_METATYPE(EditorCompletionResult)
 class SqlCompletionController final : public QObject {
   Q_OBJECT
 public:
-  enum class Activation { Automatic, ColumnList, Manual };
+  enum class Activation { Automatic, ColumnList, Manual, ProjectionStar };
   using Read = std::function<std::pair<QString, int>()>;
   SqlCompletionController(Read, QObject *parent = nullptr);
   ~SqlCompletionController() override;
@@ -33,6 +33,7 @@ public:
   void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
   void setAutoTriggerDelayMs(int ms);
   void setQualifyColumnsWithAlias(bool enabled);
+  void setSuggestSequenceNames(bool enabled);
   void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
   static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
@@ -54,6 +55,7 @@ private:
   QVector<quesail::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
   bool qualifyColumnsWithAlias_ = false;
+  bool suggestSequenceNames_ = true;
   quesail::sql::compiler::KeywordCase keywordCase_ = quesail::sql::compiler::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0;

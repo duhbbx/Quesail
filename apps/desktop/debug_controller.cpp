@@ -123,7 +123,8 @@ void DebugController::execute(quesail::ConnectionProfile profile, QString sql) {
         return;
     task([this, profile = std::move(profile), sql = std::move(sql)] {
         auto db = quesail::connectDatabase(profile);
-        auto bytes = sql.toUtf8();
+        const auto bytes = sql.toUtf8();
+        const std::string_view sourceView(bytes.constData(), std::size_t(bytes.size()));
         auto dialect = quesail::isMySqlFamily(profile.driver)
                            ? quesail::sql::Dialect::MySQL
                        : quesail::usesPostgresCompatibleSql(profile.driver)

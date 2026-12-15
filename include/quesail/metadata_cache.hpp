@@ -18,6 +18,8 @@ struct MetadataColumn {
   bool hidden = false;
   QString comments{};
   DerbyColumnGeneration derbyGeneration = DerbyColumnGeneration::Unknown;
+  sql::compiler::MySqlGeneratedStorage mysqlGenerated = sql::compiler::MySqlGeneratedStorage::Ordinary;
+  bool mysqlAutoIncrement = false;
 };
 struct MetadataOracleSynonym {
   QString schema, name;
@@ -148,6 +150,8 @@ public:
       std::size_t,const sql::compiler::RelationNameFilter &) const override;
   std::vector<sql::compiler::RoutineDefinition> matchingRoutines(const sql::compiler::NameResolutionContext&,
       bool,std::size_t,const sql::compiler::RoutineNameFilter &) const override;
+  std::vector<std::string> matchingNamespaces(const sql::compiler::NameResolutionContext &,
+      sql::compiler::CatalogObjectKind, std::size_t, const sql::compiler::NamespaceNameFilter &) const override;
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
   std::optional<sql::compiler::CatalogObjectDefinition> findOracleSynonym(
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;

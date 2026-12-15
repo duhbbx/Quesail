@@ -247,6 +247,20 @@ QString postgresInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::PostgreSQL;
     if (!value.isValid() || value.isNull()) return "NULL";
     auto type = spelling.trimmed().toLower().section('(', 0, 0).trimmed();
+    // Native PostGIS results already carry SRID in EWKB/EWKT. Only restore
+    // missing metadata on a plain WKT value with an explicit scalar typmod.
+    if (value.userType()==QMetaType::QString && spelling.contains('(') &&
+        (type.endsWith("geometry") || type.endsWith("geography"))) {
+        static const QRegularExpression spatialType(
+            R"re(\A\s*(?:(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")\s*\.\s*)?(?:geometry|geography)\s*\(\s*[a-z]+\s*,\s*([1-9][0-9]{0,5})\s*\)\s*\z)re",
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression plainWkt(
+            R"(\A\s*(?:point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|circularstring|compoundcurve|curvepolygon|multicurve|multisurface|polyhedralsurface|triangle|tin)\s*(?:zm|z|m)?\s*(?:\(|empty\b))",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto spatial=spatialType.match(spelling);
+        if (spatial.hasMatch() && plainWkt.match(value.toString()).hasMatch())
+            return literal("SRID="+spatial.captured(1)+";"+value.toString(),kind);
+    }
     // PostgreSQL JDBC reports native type aliases instead of format_type().
     if (type=="int2") type="smallint";
     else if (type=="int4") type="integer";
@@ -526,6 +540,8 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
         insert + '\n' + release.join('\n') + "\nEND;\n/\n";
 }
 }
+
+} // namespace
 
 QJsonValue serializeCellToJsonValue(const QVariant& value,
                                     DatabaseKind kind,

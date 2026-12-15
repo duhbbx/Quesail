@@ -166,6 +166,71 @@ void explicitAliasColumnCompletion() {
   verify(Dialect::MySQL, "SELECT na| FROM users AS `order`", "order.name", "`order`.name");
 }
 
+void catalogIdentifierDelimiters() {
+  const auto verify = [](Dialect dialect, SqlExtension extension, const std::string &schema,
+                         const std::string &table, const std::string &sql, CompletionKind kind,
+                         const std::string &name, const std::string &expected) {
+    MemoryCatalog catalog;
+    catalog.tables.push_back({"app", schema, table, {{"数量"}, {"item$code"}, {"price"},
+                              {"STOCK_NO"}, {"ItemName"}, {"LEVEL"}}, true, true});
+    CompletionOptions options;
+    options.language.extension = extension;
+    auto query = sql;
+    const auto cursor = query.find('|');
+    query.erase(cursor, 1);
+    const auto result = completeSql(dialect, query, cursor, &catalog, {"app", schema, dialect}, options);
+    const auto *item = find(result, name, kind);
+    check(item && item->insertText == expected, sql + " expected " + expected +
+          ", got " + (item ? item->insertText : "(missing)"));
+  };
+  const auto dm = [&](const std::string &sql, const std::string &column, const std::string &expected) {
+    verify(Dialect::Oracle, SqlExtension::Dameng, "APP", "STOCK", sql, CompletionKind::Column, column, expected);
+  };
+  dm("SELECT s.st| FROM stock s", "STOCK_NO", "STOCK_NO");
+  dm("SELECT s.It| FROM StOcK s", "ItemName", "\"ItemName\"");
+  dm("SELECT s.LE| FROM STOCK s", "LEVEL", "\"LEVEL\"");
+  verify(Dialect::Oracle, SqlExtension::Dameng, "APP", "STOCK", "SELECT * FROM sto|",
+         CompletionKind::Table, "STOCK", "STOCK");
+  verify(Dialect::Oracle, SqlExtension::Dameng, "APP", "StockItems", "SELECT * FROM STO|",
+         CompletionKind::Table, "StockItems", "\"StockItems\"");
+  const auto ch = [&](const std::string &sql, const std::string &name, const std::string &expected) {
+    verify(Dialect::MySQL, SqlExtension::ClickHouse, "public", "订单", sql,
+           CompletionKind::Column, name, expected);
+  };
+  ch("SELECT o.数| FROM `订单` o", "数量", "`数量`");
+  ch("SELECT o.it| FROM `订单` o", "item$code", "`item$code`");
+  ch("SELECT o.pr| FROM `订单` o", "price", "price");
+  verify(Dialect::MySQL, SqlExtension::ClickHouse, "public", "订单", "SELECT * FROM 订|",
+         CompletionKind::Table, "订单", "`订单`");
+  verify(Dialect::MySQL, SqlExtension::None, "public", "订单", "SELECT * FROM 订|",
+         CompletionKind::Table, "订单", "订单");
+}
+void clickHouseLambdaCompletion() {
+  CompletionOptions options;
+  options.language.extension = SqlExtension::ClickHouse;
+  const auto catalog = fixture();
+  const auto at = [&](std::string text) {
+    lastCompletionInput = text;
+    const auto cursor = text.find('|');
+    text.erase(cursor, 1);
+    return completeSql(Dialect::MySQL, text, cursor, &catalog, {"app", "public", Dialect::MySQL}, options);
+  };
+  expect(at("SELECT arrayM|"), "arrayMap", CompletionKind::Function);
+  const auto call = at("SELECT arrayF|((x, y) -> x > y, a, b)");
+  const auto *function = find(call, "arrayFilter", CompletionKind::Function);
+  check(function && function->insertText == "arrayFilter", "duplicated ClickHouse array argument list");
+  expect(at("SELECT arrayMap(item -> it|, [1,2])"), "item", CompletionKind::Variable);
+  expect(at("SELECT arrayMap((x, amount) -> am| + x, [1], [2])"), "amount", CompletionKind::Variable);
+  expect(at("SELECT arrayMap(x -> x + id|, [1]) FROM users"), "id", CompletionKind::Column);
+  const auto nested = at("SELECT arrayMap(outer_value -> arrayFilter(inner_value -> |, [2]), [1])");
+  expect(nested, "outer_value", CompletionKind::Variable);
+  expect(nested, "inner_value", CompletionKind::Variable);
+  for (const auto *text : {"SELECT arrayMap(item -> item, it|)", "SELECT arrayMap(item -> item, [1]), it|"})
+    check(!find(at(text), "item", CompletionKind::Variable), "ClickHouse lambda parameter escaped its body");
+  check(!find(complete(Dialect::MySQL, "SELECT arrayM|"), "arrayMap", CompletionKind::Function),
+        "ClickHouse function suggested to MySQL");
+}
+
 void clickHouseWithCompletion() {
   const auto completeCH = [](std::string text) {
     CompletionOptions options;
@@ -699,6 +764,23 @@ void olapViewNameCompletion() {
       options.language.extension = extension;
       return completeSql(dialect, text, cursor, &catalog, {"app", "", dialect}, options);
     };
+    if (extension == SqlExtension::StarRocks) {
+      constexpr auto keyword = CompletionKind::Keyword;
+      expect(at("CREATE MAT|"), "MATERIALIZED VIEW", keyword);
+      expect(at("CREATE MATERIALIZED |"), "VIEW", keyword);
+      const std::string head = "CREATE MATERIALIZED VIEW app.mv_new ";
+      expect(at(head + "PAR|"), "PARTITION BY", keyword);
+      expect(at(head + "DISTRIBUTED BY |"), "RANDOM", keyword);
+      expect(at(head + "DISTRIBUTED BY |"), "HASH", keyword);
+      expect(at(head + "PARTITION BY sold_at REFRESH |"), "ASYNC", keyword);
+      expect(at(head + "REFRESH DEFERRED |"), "MANUAL", keyword);
+      expect(at(head + "REFRESH ASYNC AS |"), "SELECT", keyword);
+      check(!find(at(head + "REFRESH MANUAL |"), "REFRESH", keyword),
+            "repeated refresh clause in view options");
+    } else {
+      check(!find(at("CREATE MAT|"), "MATERIALIZED VIEW", CompletionKind::Keyword),
+            "StarRocks create syntax leaked into another dialect");
+    }
     expect(at("DROP MAT|"), "MATERIALIZED VIEW", CompletionKind::Keyword);
     expect(at("DROP MATERIALIZED |"), "VIEW", CompletionKind::Keyword);
     const auto guarded = at("DROP MATERIALIZED VIEW |");
@@ -940,6 +1022,15 @@ void projectionExpansion() {
   expand(Dialect::SQLServer, "SELECT ALL | FROM users", "SELECT ALL id, name, DisplayName, [order] FROM users");
   expand(Dialect::SQLite, "SELECT |* FROM users", "SELECT id, name, DisplayName, \"order\" FROM users");
   expand(Dialect::MySQL, "SELECT u.| FROM users u", "SELECT u.id, u.name, u.DisplayName, u.`order` FROM users u");
+  expand(pg, "SELECT (SELECT 1),o.*|, 2 FROM orders o",
+         "SELECT (SELECT 1),o.id, o.user_id, o.amount, 2 FROM orders o");
+  expand(pg, "SELECT /* 查询😀 */ u.*| /* keep */, o.* FROM users u JOIN orders o ON u.id=o.user_id",
+         "SELECT /* 查询😀 */ u.id, u.name, u.\"DisplayName\", u.\"order\" /* keep */, o.* FROM users u JOIN orders o ON u.id=o.user_id");
+  expand(pg, "SELECT 1; SELECT u.*, o.|* FROM users u JOIN orders o ON u.id=o.user_id",
+         "SELECT 1; SELECT u.*, o.id, o.user_id, o.amount FROM users u JOIN orders o ON u.id=o.user_id");
+  expand(Dialect::MySQL, "SELECT 1,o.|,3 FROM orders o", "SELECT 1,o.id, o.user_id, o.amount,3 FROM orders o");
+  expand(Dialect::SQLServer, "SELECT TOP (5) o.*| FROM orders o", "SELECT TOP (5) o.id, o.user_id, o.amount FROM orders o");
+  expand(Dialect::SQLite, "SELECT 1,|*,2 FROM orders", "SELECT 1,id, user_id, amount,2 FROM orders");
   expand(pg, "SELECT public.users.*| FROM users",
          "SELECT public.users.id, public.users.name, public.users.\"DisplayName\", public.users.\"order\" FROM users");
   expand(Dialect::SQLServer, "SELECT [app].[public].[users].|* FROM [app].[public].[users]",
@@ -956,10 +1047,16 @@ void projectionExpansion() {
                           "SELECT * FROM users WHERE |", "SELECT | FROM missing", "SELECT COUNT(*|) FROM users",
                           "SELECT id *| FROM users", "SELECT *| FROM (SELECT id, id FROM users) q"})
     absent(sql);
-  for (std::string sql : {"SELECT COUNT(*|) FROM users", "SELECT id *| FROM users", "SELECT *| + 1 FROM users"}) {
+  for (std::string sql : {"SELECT COUNT(*|) FROM users", "SELECT id *| FROM users", "SELECT *| + 1 FROM users",
+                          "SELECT 1, u.id *|, 3 FROM users u", "SELECT COALESCE(1, u.*|, 3) FROM users u",
+                          "SELECT id FROM users u ORDER BY id,u.|*,name",
+                          "SELECT id FROM users u WHERE id IN (1,u.*|,2)",
+                          "SELECT __nvd_completion__, COALESCE(1, *|, 3) FROM users",
+                          "SELECT id, u.*|FROM users u"}) {
     const auto at = sql.find('|');
     const auto result = complete(pg, sql, &catalog);
-    check(result.replacement.begin == at && result.replacement.end == at, "non-projection star consumed");
+    check(result.replacement.begin == at && result.replacement.end == at, "non-projection star consumed: " + sql);
+    check(!find(result, "展开全部字段", CompletionKind::Snippet), "non-projection star expanded: " + sql);
   }
   CompletionOptions options;
   options.maxCatalogEntries = 2;
@@ -995,6 +1092,113 @@ void projectionExpansion() {
          "SELECT \"archive space\" /* keep */.users.id, \"archive space\".users.label "
          "FROM users JOIN \"archive space\".users ON 1=1");
   absent("SELECT users.*| FROM users JOIN \"archive space\".users ON 1=1");
+}
+
+void sqlServerDeclarationCompletion() {
+  const auto ms = Dialect::SQLServer;
+  auto catalog = fixture();
+  const auto at = [&](std::string sql, CompletionOptions options = {}) {
+    lastCompletionInput = sql;
+    auto pos = sql.find('|');
+    sql.erase(pos, 1);
+    return completeSql(ms, sql, pos, &catalog, {"app", "public", ms}, options);
+  };
+  for (const auto *sql : {"dec|", "SELECT 1;\nGO\n/* 声明😀 */ decl|", "BEGIN\ndec|\nEND",
+                          "CREATE PROCEDURE p AS BEGIN dec| END", "DECLARE @a INT; decl|"})
+    expect(at(sql), "DECLARE", CompletionKind::Keyword);
+  for (const auto *sql : {"DECLARE @name nv|", "DECLARE @id INT, @name AS nv|",
+                          "CREATE PROCEDURE p @name nv| AS SELECT 1",
+                          "CREATE FUNCTION f(@id int) RETURNS nv| AS BEGIN RETURN '' END",
+                          "CREATE PROCEDURE p AS BEGIN DECLARE @name AS nv| END",
+                          "CREATE PROCEDURE p AS BEGIN DECLARE @id int, @s nv|",
+                          "CREATE PROCEDURE p AS BEGIN DECLARE @id int, @s AS nv| END"}) {
+    const auto choices = at(sql);
+    expect(choices, "NVARCHAR", CompletionKind::Type);
+    check(!find(choices, "CONVERT", CompletionKind::Function), "type slot offered a function");
+  }
+  expect(at("CREATE FUNCTION f(@p de|) RETURNS INT AS BEGIN RETURN 1 END"),
+         "DECIMAL", CompletionKind::Type);
+  const auto blank = at("DECLARE @total INT; DECLARE |;");
+  for (const auto *label : {"@name INT", "@rows TABLE"}) {
+    const auto *item = find(blank, label, CompletionKind::Snippet);
+    check(item && item->cursor == 1 && item->selection == 4 &&
+          item->replacement.begin == item->replacement.end, "bad T-SQL declaration placeholder");
+    const auto statement = "DECLARE " + item->insertText + ";";
+    check(compile(ms, statement)->ok(), "declaration template cannot be compiled: " + statement);
+  }
+  check(blank.items.size() == 2, "declaration offered unrelated expressions");
+  CompletionOptions noTemplates;
+  noTemplates.snippets = false;
+  check(at("DECLARE |", noTemplates).items.empty(), "disabled declaration templates");
+  CompletionOptions list;
+  list.columnListOnly = true;
+  check(at("DECLARE |", list).items.empty(), "punctuation request offered a declaration");
+  CompletionOptions lower;
+  lower.keywordCase = KeywordCase::Lower;
+  lower.maxItems = 1;
+  auto one = at("DECLARE |", lower);
+  check(one.items.size() == 1 && one.items.front().insertText == "@name int",
+        "declaration ignored casing or item limit");
+  for (const auto *sql : {"DECLARE |@n INT", "DECLARE @|", "DECLARE @total INT; DECLARE @to|",
+                          "DECLARE @total INT, @to|", "DECLARE @total INT; DECLARE @to| TABLE (id int)",
+                          "CREATE PROCEDURE p @total int AS BEGIN DECLARE @to| INT END"}) {
+    auto result = at(sql);
+    check(result.items.empty() && result.suppressed, std::string("suggested a new binding to itself: ") + sql);
+  }
+  const auto assignment = at("DECLARE @total INT; SET @total = @|");
+  expect(assignment, "@total", CompletionKind::Variable);
+  check(std::none_of(assignment.items.begin(), assignment.items.end(), [](const auto &item) {
+          return item.kind == CompletionKind::Function;
+        }), "function replaced a variable reference");
+  expect(at("DECLARE @total INT; DECLARE @copy INT = @to|"), "@total", CompletionKind::Variable);
+  check(!find(at("DECLARE @total INT;\nGO\nDECLARE @copy INT = @to|"), "@total", CompletionKind::Variable),
+        "declaration initializer leaked across GO");
+  expect(at("DECLARE @rows TABLE (id INT); SELECT * FROM @ro|"), "@rows", CompletionKind::Table);
+}
+void sqlServerConversionCompletion() {
+  constexpr auto ms = Dialect::SQLServer;
+  auto catalog = fixture();
+  catalog.tables.front().columns.push_back({"varchar_name", ValueType::String});
+  const auto at = [&](const std::string &text) { return complete(ms, text, &catalog); };
+  for (const auto *input : {"SELECT CONVERT(var|,name) FROM users", "SELECT TRY_CAST(name AS va|) FROM users",
+                            "SELECT CONVERT(var|", "SELECT TRY_CONVERT(var|) FROM users",
+                            "SELECT CONVERT(datetime,CONVERT(var|,name),120) FROM users",
+                            "SELECT * FROM users WHERE TRY_CONVERT(var|,name) IS NULL"}) {
+    const auto result = at(input);
+    expect(result, "VARCHAR", CompletionKind::Type);
+    check(!find(result, "varchar_name", CompletionKind::Column), "a column leaked into the target type");
+  }
+  const std::string marked = "/* 日期😀 */ SELECT TRY_CONVERT(/* type */ nv|archar(30),name) FROM users";
+  const auto typed = at(marked);
+  const auto *type = find(typed, "NVARCHAR", CompletionKind::Type);
+  check(type && type->replacement.begin == marked.find("nv|") &&
+        type->replacement.end == marked.find("(30)") - 1 && type->insertText == "NVARCHAR",
+        "replacing the type consumed its width, comment or following argument");
+  CompletionOptions punctuated;
+  punctuated.columnListOnly = true;
+  const std::string opening = "SELECT CONVERT(";
+  const auto types = completeSql(ms, opening, opening.size(), &catalog, {"app", "public", ms}, punctuated);
+  for (const auto *target : {"INT", "NVARCHAR", "DECIMAL", "DATETIME", "DATETIMEOFFSET", "VARBINARY"})
+    expect(types, target, CompletionKind::Type);
+  for (const auto *input : {"SELECT CONVERT(VARCHAR(20), na|) FROM users",
+                            "SELECT TRY_CONVERT(decimal(9,2),u.na|) FROM users u",
+                            "SELECT TRY_CAST(na| AS int) FROM users", "SELECT CONVERT(datetime,name,na|) FROM users"}) {
+    const auto result = at(input);
+    expect(result, "name", CompletionKind::Column);
+    check(!find(result, "NCHAR", CompletionKind::Type), "target type leaked into value or style expression");
+  }
+  for (const auto *input : {"SELECT dbo.convert(va|) FROM users", "SELECT [convert](va|) FROM users"}) {
+    const auto ordinary = at(input);
+    expect(ordinary, "varchar_name", CompletionKind::Column);
+    check(!find(ordinary, "VARCHAR", CompletionKind::Type), "ordinary function treated as built-in CONVERT");
+  }
+  for (const std::string name : {"CONVERT", "TRY_CONVERT", "TRY_CAST"}) {
+    const auto result = at("SELECT " + name + (name == "TRY_CAST" ? "|(name AS int)" : "|(int,name)") + " FROM users");
+    const auto *item = find(result, name, CompletionKind::Function);
+    const auto signature = name == "TRY_CAST" ? "(expression AS data_type)" : "(data_type, expression [, style])";
+    check(item && item->detail == name + signature && item->insertText == name,
+          "incorrect SQL Server signature or duplicate parentheses");
+  }
 }
 
 void sqlServerPhysicalTemporaryNames() {
@@ -1038,6 +1242,116 @@ void sqlServerPhysicalTemporaryNames() {
         "cached global temporary table replaced an existing separator");
 }
 
+void mySqlConversionCompletion() {
+  constexpr auto my = Dialect::MySQL;
+  auto catalog = fixture();
+  expect(complete(my, "SELECT CONV|"), "CONVERT", CompletionKind::Function);
+  expect(complete(my, "SELECT CONVERT(u.na|) FROM users u", &catalog), "name", CompletionKind::Column);
+  expect(complete(my, "SELECT CONVERT(COALESCE(1,0), uns|)"), "UNSIGNED", CompletionKind::Type);
+  expect(complete(my, "SELECT CONVERT(1 US|)"), "USING", CompletionKind::Keyword);
+  const std::string sql = "SELECT CONVERT('中文' USING utf|) AS label";
+  const auto charsets = complete(my, sql);
+  const auto *utf = find(charsets, "utf8mb4", CompletionKind::Keyword);
+  check(utf && utf->replacement.begin == sql.find("utf") && utf->replacement.end == sql.find('|'),
+        "charset must replace only the prefix after USING");
+  auto applied = sql;
+  applied.replace(utf->replacement.begin, utf->replacement.end - utf->replacement.begin + 1, utf->insertText);
+  check(compile(my, applied)->ok(), "selected charset must recompile");
+  expect(complete(my, "SELECT CAST(1 AS CHAR(8) CHARACTER SET lati|)"), "latin1", CompletionKind::Keyword);
+  check(!find(complete(my, "SELECT app.CONVERT(1, uns|)"), "UNSIGNED", CompletionKind::Type),
+        "qualified routines have ordinary expression arguments");
+  check(!find(complete(my, "SELECT CONVERT(1, DECIMAL(10, |))"), "UNSIGNED", CompletionKind::Type),
+        "precision arguments are not new type positions");
+}
+
+void interSystemsPredicateCompletion() {
+  auto catalog = fixture();
+  for (auto dialect : {Dialect::Iris, Dialect::Cache}) {
+    const auto at = [&](const std::string &sql) { return complete(dialect, sql, &catalog); };
+    for (const auto *sql : {"SELECT %| id FROM users", "SELECT %no| id FROM users"})
+      expect(at(sql), "%NOLOCK", CompletionKind::Keyword);
+    check(!find(at("SELECT DISTINCT %no| id FROM users"), "%NOLOCK", CompletionKind::Keyword),
+          "%NOLOCK after DISTINCT");
+    for (const auto *sql : {"SELECT * FROM users WHERE name %|",
+                            "SELECT * FROM users WHERE name %st|",
+                            "SELECT CASE WHEN name %st| FROM users"})
+      expect(at(sql), "%STARTSWITH", CompletionKind::Keyword);
+    std::string input = "/* 测试😀 */ SELECT id FROM users WHERE name %st|artswith 'a;z'";
+    const auto suggestions = at(input);
+    const auto *op = find(suggestions, "%STARTSWITH", CompletionKind::Keyword);
+    check(op && op->replacement.begin == input.find('%'), "operator completion left a second percent");
+    input.erase(input.find('|'), 1);
+    input.replace(op->replacement.begin, op->replacement.end - op->replacement.begin, op->insertText);
+    check(input == "/* 测试😀 */ SELECT id FROM users WHERE name %STARTSWITH 'a;z'",
+          "operator completion changed surrounding tokens");
+    for (std::string predicate : {"[", "%STARTSWITH"}) {
+      const auto left = "SELECT CASE WHEN name " + predicate + " ";
+      const auto rhs = at(left + "| FROM users");
+      expect(rhs, "name", CompletionKind::Column);
+      check(!find(rhs, "THEN", CompletionKind::Keyword), "incomplete predicate offered THEN");
+      const auto then = at(left + "'x' | FROM users");
+      check(!then.items.empty() && then.items.front().label == "THEN", "lost CASE condition scope");
+      expect(at(left + "'x' THEN id | FROM users"), "ELSE", CompletionKind::Keyword);
+      expect(at(left + "'x' THEN id ELSE 0 | FROM users"), "END", CompletionKind::Keyword);
+      const auto continuation = at("SELECT id FROM users WHERE name " + predicate + " 'x' |");
+      expect(continuation, "AND", CompletionKind::Keyword);
+      expect(continuation, "OR", CompletionKind::Keyword);
+      check(!find(continuation, "name", CompletionKind::Column), "predicate offered a free column");
+    }
+    expect(at("SELECT CASE WHEN name [ 'x' THEN CASE WHEN id=1 THEN 2 END | FROM users"),
+           "ELSE", CompletionKind::Keyword);
+    expect(at("SELECT id FROM users WHERE name [ 'a;😀'; SELECT u.n| FROM users u"),
+           "name", CompletionKind::Column);
+    check(!find(at("SELECT CASE WHEN name [ 'x' th| THEN 1 END FROM users"),
+                "THEN", CompletionKind::Keyword), "duplicated following THEN");
+  }
+  check(!find(complete(Dialect::PostgreSQL, "SELECT %no| FROM users", &catalog), "%NOLOCK",
+              CompletionKind::Keyword), "InterSystems modifier leaked into PostgreSQL");
+}
+void automaticAliasCompletion() {
+  auto catalog = fixture();
+  for (auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLServer,
+                       Dialect::Oracle, Dialect::SQLite}) {
+    const auto at = [&](std::string sql, bool automatic = true) {
+      lastCompletionInput = sql;
+      const auto pos = sql.find('|');
+      sql.erase(pos, 1);
+      CompletionOptions options;
+      options.automatic = automatic;
+      return completeSql(dialect, sql, pos, &catalog, {"app", "public", dialect}, options);
+    };
+    for (const auto *sql : {"SELECT id a| FROM users", "SELECT id abc| FROM users",
+                            "SELECT SUM(id) a| FROM users", "SELECT 1, 2 a|",
+                            "SELECT * FROM users a|", "SELECT * FROM users u, orders a|",
+                            "SELECT * FROM users u JOIN orders a|",
+                            "SELECT * FROM users u JOIN orders a| ON u.id=a.user_id",
+                            "SELECT * FROM (SELECT id FROM users) a|",
+                            "WITH q AS (SELECT id FROM users) SELECT * FROM q a|",
+                            "SELECT 1 FROM orders WHERE EXISTS (SELECT id FROM users a|)",
+                            "/* 注释😀 */ SELECT id /* name */ a| FROM users",
+                            "SELECT id wh|ole FROM users", "SELECT id FROM users wh|ole",
+                            "SELECT id AS a| FROM users"}) {
+      const auto result = at(sql);
+      check(result.suppressed && result.items.empty() && result.diagnostics.empty(),
+            std::string("automatic completion interrupted an alias: ") + sql);
+    }
+    expect(at("SELECT id fr|"), "FROM", CompletionKind::Keyword);
+    expect(at("SELECT id as|"), "AS", CompletionKind::Keyword);
+    expect(at("SELECT * FROM users wh|"), "WHERE", CompletionKind::Keyword);
+    expect(at("SELECT * FROM users jo|"), "JOIN", CompletionKind::Keyword);
+    expect(at("SELECT * FROM users u JOIN orders on|"), "ON", CompletionKind::Keyword);
+    expect(at("SELECT id a| FROM users", false), "AS", CompletionKind::Keyword);
+    expect(at("SELECT id f|", false), "FROM", CompletionKind::Keyword);
+    expect(at("SELECT id |"), "FROM", CompletionKind::Keyword);
+    if (dialect != Dialect::Oracle) {
+      expect(at("SELECT id, n| FROM users"), "name", CompletionKind::Column);
+      expect(at("SELECT id + i| FROM users"), "id", CompletionKind::Column);
+      expect(at("SELECT a.n| FROM users a"), "name", CompletionKind::Column);
+      expect(at("SELECT * FROM users a WHERE n|"), "name", CompletionKind::Column);
+      expect(at("SELECT * FROM u|"), "users", CompletionKind::Table);
+    }
+  }
+}
 void replacementAndAliasSites() {
   auto catalog = fixture();
   const auto pg = Dialect::PostgreSQL;
@@ -1283,6 +1597,61 @@ void replacementAndAliasSites() {
   expect(complete(mysql, "SHOW CREATE TABLE |", &catalog), "users", CompletionKind::Table);
 }
 
+void correlatedJoinTailCompletion() {
+  for (auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLServer, Dialect::SQLite, Dialect::Oracle}) {
+    auto catalog = fixture();
+    if (dialect == Dialect::Oracle) {
+      catalog.tables[0].name = "USERS";
+      catalog.tables[1].name = "ORDERS";
+    }
+    const auto verify = [&](const std::string &tail, bool closed = true) {
+      const auto sql = std::string("SELECT * FROM users u WHERE EXISTS (SELECT 1 FROM orders o "
+                                   "JOIN users c ON o.user_id = u./* 字段 */na| WHERE c.id > 0 ") +
+                       tail + (closed ? ") AND u.id > 0" : "");
+      auto typed = sql;
+      const auto caret = typed.find('|');
+      typed.erase(caret, 1);
+      const auto r = complete(dialect, sql, &catalog);
+      const auto *name = find(r, "name", CompletionKind::Column);
+      check(r.parsedScope && name && name->replacement.begin == caret - 2 &&
+            name->replacement.end == caret, "lost correlated JOIN scope or prefix range: " + sql);
+      check(name->insertText == (dialect == Dialect::Oracle ? "\"name\"" : "name"),
+            "recovery changed the inserted field: " + name->insertText);
+      typed.replace(name->replacement.begin, name->replacement.end - name->replacement.begin, name->insertText);
+      check(!compile(dialect, typed)->syntaxValid, "completion repair leaked into SQL validation: " + typed);
+    };
+    for (const auto *tail : {"GROUP BY", "ORDER BY", "ORDER /* ) */ BY", "GROUP BY c.id,",
+                             "ORDER BY (c.id + o.id), -- comment\n", "ORDER", "GROUP"})
+      verify(tail);
+    verify("ORDER BY -- 键", false);
+    if (dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL) {
+      verify("LIMIT");
+      verify("LIMIT 5 OFFSET");
+    }
+    if (dialect == Dialect::SQLServer || dialect == Dialect::Oracle) {
+      verify("ORDER BY c.id OFFSET");
+      verify("ORDER BY c.id OFFSET 1");
+      verify("ORDER BY c.id OFFSET 1 ROWS FETCH NEXT");
+      verify("ORDER BY c.id OFFSET 1 ROWS FETCH NEXT 3");
+      verify("ORDER BY c.id OFFSET 1 ROWS FETCH NEXT 3 ROWS");
+    }
+    if (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)
+      verify("ORDER BY c.id NULLS");
+    const auto cte = complete(dialect, "WITH owners AS (SELECT id, name FROM users) SELECT * FROM owners u "
+        "WHERE EXISTS (SELECT 1 FROM orders o JOIN owners c ON o.user_id = u.| GROUP BY )", &catalog);
+    expect(cte, dialect == Dialect::Oracle ? "NAME" : "name", CompletionKind::Column);
+    check(!find(cte, "amount", CompletionKind::Column), "CTE inherited fields from a joined table");
+    const auto shadow = complete(dialect, "SELECT * FROM users u WHERE EXISTS "
+        "(SELECT 1 FROM orders u JOIN users c ON c.id=u.| ORDER BY )", &catalog);
+    expect(shadow, "amount", CompletionKind::Column);
+    check(!find(shadow, "name", CompletionKind::Column), "inner alias did not hide outer users");
+    const auto sibling = complete(dialect, "SELECT * FROM users x WHERE EXISTS "
+        "(SELECT 1 FROM orders o JOIN users c ON o.user_id = u.| ORDER BY ) "
+        "AND EXISTS (SELECT 1 FROM users u)", &catalog);
+    check(!find(sibling, "name", CompletionKind::Column), "later sibling leaked a table");
+  }
+}
+
 void incompleteQueryScopes() {
   auto catalog = fixture();
   check(!compile(Dialect::PostgreSQL, "SELECT u.id, FROM users u JOIN orders o ON u.id = o.id")->syntaxValid,
@@ -1293,6 +1662,27 @@ void incompleteQueryScopes() {
     check(!find(r, name, column), "unexpected column " + std::string(name) + " after " + lastCompletionInput);
   };
   for (auto d : {pg, Dialect::MySQL, Dialect::SQLServer, Dialect::SQLite}) {
+    // An unfinished filter in a closed query before the caret must
+    // not hide projected columns or expose the subquery's private aliases.
+    for (const auto *tail : {"WHERE ", "WHERE u.id= /* ) */ ", "WHERE u.id!= -- keep\n",
+                             "WHERE u.id>1 AND ", "WHERE u.id IN (SELECT o.id FROM orders o WHERE o.id=)"}) {
+      const std::string child = std::string("(SELECT u.id,u.name FROM users u ") + tail + ")";
+      const auto scope = "SELECT * FROM " + child + " a ";
+      for (const auto &source : {scope + "WHERE a.n|ame", scope + "ORDER BY a.n|ame",
+                                 scope + "JOIN orders o ON o.user_id=a.n|ame",
+                                 "WITH p AS " + child + " SELECT * FROM p a WHERE a.n|ame"}) {
+        const auto result = complete(d, "/* 订单😀 */ " + source, &catalog);
+        check(result.parsedScope, "no derived scope after " + lastCompletionInput);
+        expect(result, "name", column);
+        const auto range = find(result, "name", column)->replacement;
+        const auto pos = lastCompletionInput.find('|');
+        check(range.begin == pos - 1 && range.end == pos + 3, "predicate changed replacement offsets");
+      }
+      excludes(complete(d, scope + "WHERE u.|", &catalog), "name");
+      excludes(complete(d, scope + "WHERE o.|", &catalog), "amount");
+      check(!compile(d, scope + "WHERE a.name IS NULL")->syntaxValid,
+            "recovery leaked into ordinary validation");
+    }
     // The two set operands have independent table namespaces, even
     // when a malformed predicate forces token-based scope recovery.
     for (const auto *op : {"UNION", "UNION ALL", "INTERSECT", "EXCEPT"}) {
@@ -2175,6 +2565,52 @@ void mysqlOutputAliasScopes() {
                 "total", column), "MySQL HAVING scope leaked to another dialect");
 }
 
+void sqlServerRoutinePrefixes() {
+  constexpr auto ms = Dialect::SQLServer;
+  MemoryCatalog catalog;
+  for (const std::string db : {"app", "archive"}) {
+    catalog.objects.push_back({CatalogObjectKind::Database, "", "", db, "", ""});
+    catalog.objects.push_back({CatalogObjectKind::Schema, db, "", "dbo", "", ""});
+    catalog.routines.push_back({db, "dbo", db + "_save_tax", 1, 2, true, false});
+    catalog.routines.push_back({db, "dbo", db + "_calc_tax", 1, 2, false, false});
+  }
+  const auto request = [&](const std::string &sql) { return complete(ms, sql, &catalog, "dbo"); };
+  const auto apply = [&](std::string sql, CompletionKind kind, const char *label, const char *expected) {
+    const auto r = request(sql);
+    const auto item = find(r, label, kind);
+    const auto caret = sql.find('|');
+    sql.erase(caret, 1);
+    check(item && item->replacement.begin <= caret && item->replacement.end >= caret &&
+          item->replacement.end <= sql.size(), "missing module or invalid replacement: " + sql);
+    sql.replace(item->replacement.begin, item->replacement.end - item->replacement.begin, item->insertText);
+    check(sql == expected, "wrong SQL Server module insertion: " + sql);
+    if (sql.find("@rc") != std::string::npos) sql.insert(0, "DECLARE @rc INT; ");
+    if (sql.back() != '.')
+      check(compile(ms, sql, {}, &catalog, {"app", "dbo", ms})->ok(), "invalid accepted SQL: " + sql);
+  };
+  constexpr auto proc = CompletionKind::Procedure;
+  constexpr auto fn = CompletionKind::Function;
+  apply("EXEC ar|", CompletionKind::Database, "archive", "EXEC archive.");
+  apply("EXEC @rc = [arc|]..archive_save_tax 3", CompletionKind::Database, "archive",
+        "EXEC @rc = [archive]..archive_save_tax 3");
+  apply("EXECUTE [archive].db|", CompletionKind::Schema, "dbo", "EXECUTE [archive].dbo.");
+  apply("EXEC archive..ast| 2", proc, "dbo.archive_save_tax", "EXEC archive.[dbo].archive_save_tax 2");
+  apply("EXEC @rc = [archive]..[ast|] @amount = 2", proc, "dbo.archive_save_tax",
+        "EXEC @rc = [archive].[dbo].[archive_save_tax] @amount = 2");
+  apply("EXECUTE archive..act| 1", fn, "dbo.archive_calc_tax", "EXECUTE archive.[dbo].archive_calc_tax 1");
+  apply("SELECT archive..act|(3)", fn, "dbo.archive_calc_tax", "SELECT archive.[dbo].archive_calc_tax(3)");
+  const auto expression = request("SELECT archive..ar|");
+  const auto *scalar = find(expression, "dbo.archive_calc_tax", fn);
+  check(scalar && scalar->insertText == "[dbo].archive_calc_tax()" &&
+        scalar->cursor + 1 == scalar->insertText.size(), "scalar call lost argument position");
+  check(!find(expression, "dbo.archive_save_tax", proc), "procedure leaked into scalar expression");
+  check(!find(request("EXEC archive../* keep */ast|"), "dbo.archive_save_tax", proc),
+        "owner expansion would erase a comment");
+  check(!find(request("EXEC archive..app|"), "dbo.app_save_tax", proc), "module from another database");
+  check(!find(request("SELECT * FROM archive..ar|"), "dbo.archive_calc_tax", fn),
+        "scalar routine in table source");
+}
+
 void sqlServerDatabaseSelection() {
   constexpr auto ms = Dialect::SQLServer;
   MemoryCatalog catalog;
@@ -2497,6 +2933,7 @@ void mysqlRoutineCompletionScopes() {
 
 int main() {
   try {
+    sqlServerRoutinePrefixes();
     sqlServerDatabaseSelection();
     sqlServerDeclaredVariableSpelling();
     completionCallBoundaries();
@@ -2522,6 +2959,8 @@ int main() {
     postgresRoutineAttributeCompletion();
     quotedExpressionCompletion();
     explicitAliasColumnCompletion();
+    catalogIdentifierDelimiters();
+    clickHouseLambdaCompletion();
     clickHouseWithCompletion();
     sqlServerModuleOwnerEdits();
     schemaCallQualifierEdits();
@@ -2540,8 +2979,14 @@ int main() {
     groupingExpansion();
     derivedColumnComments();
     projectionExpansion();
+    sqlServerDeclarationCompletion();
+    sqlServerConversionCompletion();
     sqlServerPhysicalTemporaryNames();
+    mySqlConversionCompletion();
+    interSystemsPredicateCompletion();
+    automaticAliasCompletion();
     replacementAndAliasSites();
+    correlatedJoinTailCompletion();
     incompleteQueryScopes();
     {
       CompletionOptions options;
@@ -3165,6 +3610,8 @@ int main() {
         sql.erase(cursor, 1);
         return completeSql(dameng, std::move(sql), cursor, &catalog, {"app", "DEMO", dameng}, options);
       };
+      expect(suggest("CREATE SPAT|"), "SPATIAL INDEX", CompletionKind::Keyword);
+      expect(suggest("CREATE BITM|"), "BITMAP INDEX", CompletionKind::Keyword);
       expect(suggest("SELECT CAST(1 AS DATET|)"), "DATETIME", CompletionKind::Type);
       expect(suggest("SELECT CAST(1 AS TIM|)"), "TIME WITH TIME ZONE", CompletionKind::Type);
       expect(suggest("SELECT CAST(1 AS TIMEST|)"), "TIMESTAMP WITH LOCAL TIME ZONE", CompletionKind::Type);
@@ -3463,6 +3910,25 @@ int main() {
       expect(complete("UPSERT INTO orders(id,am|) VALUES(1,2)"), "amount", CompletionKind::Column);
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING NO|"), "NOTHING", CompletionKind::Keyword);
       expect(complete("UPSERT INTO orders(id,amount) VALUES(1,2) RETURNING am|"), "amount", CompletionKind::Column);
+      options.automatic = true;
+      options.keywordCase = KeywordCase::Lower;
+      const auto historical = complete("SELECT * FROM orders AS O|");
+      const auto *tail = find(historical, "OF SYSTEM TIME", CompletionKind::Keyword);
+      check(tail && tail->insertText == "of system time" && tail->replacement.begin == 24 &&
+            tail->replacement.end == 25, "CockroachDB AS OF continuation lost typed range or case");
+      options.automatic = false;
+      options.keywordCase = KeywordCase::Upper;
+      expect(complete("SELECT * FROM public.orders AS /* as-of */ of|"), "OF SYSTEM TIME", CompletionKind::Keyword);
+      check(!find(complete("DELETE FROM orders AS o|"), "OF SYSTEM TIME", CompletionKind::Keyword),
+            "delete target offered a historical table read");
+      check(!find(complete("SELECT * FROM orders AS o|rd"), "OF SYSTEM TIME", CompletionKind::Keyword),
+            "edited alias suffix offered a historical table read");
+      expect(complete("SELECT * FROM orders AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
+      expect(complete("SELECT * FROM orders AS OF SYSTEM T|"), "TIME", CompletionKind::Keyword);
+      check(!find(complete("SELECT id AS o| FROM orders"), "OF SYSTEM TIME", CompletionKind::Keyword),
+            "projection alias offered a historical table read");
+      check(!find(complete("SELECT * FROM orders AS \"o|\""), "OF SYSTEM TIME", CompletionKind::Keyword),
+            "quoted alias offered a historical table read");
       expect(complete("SELECT * FROM orders AS OF SYSTEM TIME fol|"), "follower_read_timestamp", CompletionKind::Function);
       expect(complete("BEGIN AS|"), "AS OF SYSTEM TIME", CompletionKind::Keyword);
       expect(complete("SET TRANSACTION AS OF SYS|"), "SYSTEM TIME", CompletionKind::Keyword);
@@ -3748,6 +4214,21 @@ int main() {
       catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "APP", "ENTRY_SEQ", {}, {}});
       catalog.objects.push_back({CatalogObjectKind::Sequence, "app", "ARCHIVE", "HISTORY_SEQ", {}, {}});
       catalog.objects.front().comment = "invoice number";
+      catalog.tables.push_back({"app", "APP", "ENTRY_TABLE", {}});
+      catalog.tables.push_back({"app", "APP", "ENTRY_VIEW", {}, true, true, ObjectKind::View});
+      catalog.routines.push_back({"app", "APP", "ENTRY_FUNC", 0, 0, false, false});
+      catalog.routines.push_back({"app", "APP", "ENTRY_PROC", 0, 0, true, false});
+      const auto ddl = [&](const char *sql) { return complete(ora, sql, &catalog, "APP"); };
+      expect(ddl("DROP SEQUENCE |"), "IF EXISTS", CompletionKind::Keyword);
+      expect(ddl("DROP SEQUENCE |"), "ENTRY_SEQ", CompletionKind::Sequence);
+      expect(ddl("DROP SEQUENCE IF |"), "EXISTS", CompletionKind::Keyword);
+      check(!find(ddl("DROP SEQUENCE IF |"), "ENTRY_SEQ", CompletionKind::Sequence), "expected mandatory EXISTS");
+      expect(ddl("DROP SEQUENCE IF EXISTS EN|"), "ENTRY_SEQ", CompletionKind::Sequence);
+      expect(ddl("DROP TABLE EN|"), "ENTRY_TABLE", CompletionKind::Table);
+      expect(ddl("ALTER TABLE APP.EN|"), "ENTRY_TABLE", CompletionKind::Table);
+      expect(ddl("DROP VIEW EN|"), "ENTRY_VIEW", CompletionKind::View);
+      expect(ddl("DROP FUNCTION EN|"), "ENTRY_FUNC", CompletionKind::Function);
+      expect(ddl("DROP PROCEDURE EN|"), "ENTRY_PROC", CompletionKind::Procedure);
       for (const auto profile : {SqlExtension::None, SqlExtension::Dameng, SqlExtension::OceanBaseOracle}) {
         CompletionOptions options;
         options.language.extension = profile;
@@ -3763,6 +4244,17 @@ int main() {
               next->replacement.end - next->replacement.begin == 7,
               "sequence member lost the original edit range or comment");
         expect(suggest("SELECT ENTRY_| FROM dual"), "ENTRY_SEQ", sequence);
+        expect(suggest("SELECT ARCHIVE.HIST| FROM dual"), "HISTORY_SEQ", sequence);
+        options.suggestSequenceNames = false;
+        check(!find(suggest("SELECT E| FROM dual"), "ENTRY_SEQ", sequence),
+              "sequence name still offered with automatic sequence suggestions disabled");
+        check(!find(suggest("SELECT ARCHIVE.HIST| FROM dual"), "HISTORY_SEQ", sequence),
+              "schema prefix ignored disabled sequence suggestions");
+        expect(suggest("SELECT ENTRY_SEQ.N| FROM dual"), "NEXTVAL", sequence);
+        expect(suggest("DROP SEQUENCE ENTRY_|"), "ENTRY_SEQ", sequence);
+        expect(suggest("ALTER SEQUENCE APP.ENT|"), "ENTRY_SEQ", sequence);
+        check(!find(suggest("CREATE SEQUENCE ENTRY_|"), "ENTRY_SEQ", sequence),
+              "sequence declaration suggested an existing name");
         expect(suggest("SELECT ARCHIVE.HISTORY_SEQ.C| FROM dual"), "CURRVAL", sequence);
         for (const auto *sql : {"INSERT INTO logs (id) SELECT entry_seq.n| FROM dual",
                                 "INSERT INTO logs (id) VALUES(entry_seq.n|)",
@@ -5381,6 +5873,14 @@ int main() {
       const std::string cursorDecl = "TYPE stock_cursor IS REF CURSOR RETURN inventory%ROWTYPE; ";
       const std::string typed = "DECLARE " + cursorDecl + "items stock_cursor; row_data items%ROWTYPE; ";
       const auto oracleAt = [&](const std::string &sql) { return complete(oracle, sql, &catalog, "PUBLIC"); };
+      expect(oracleAt("BEGIN SAV|; END;"), "SAVEPOINT", CompletionKind::Keyword);
+      expect(oracleAt("BEGIN ROLLBACK T|; END;"), "TO SAVEPOINT", CompletionKind::Keyword);
+      expect(oracleAt("BEGIN ROLLBACK TO SAV|; END;"), "SAVEPOINT", CompletionKind::Keyword);
+      expect(oracleAt("BEGIN SET TRAN|; END;"), "TRANSACTION", CompletionKind::Keyword);
+      expect(oracleAt("BEGIN SET TRANSACTION READ |; END;"), "WRITE", CompletionKind::Keyword);
+      expect(oracleAt("BEGIN SET TRANSACTION NAME |; END;"), "''", CompletionKind::Keyword);
+      check(!find(oracleAt("BEGIN SET TRANSACTION READ |; END;"), "SAVEPOINT", CompletionKind::Keyword),
+            "Oracle transaction options leaked statement keywords");
       expect(oracleAt("DECLARE TYPE stock_cursor IS RE|; BEGIN NULL; END;"),
              "REF CURSOR", CompletionKind::Keyword);
       expect(oracleAt("DECLARE TYPE stock_cursor IS REF CU|; BEGIN NULL; END;"),

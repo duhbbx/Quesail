@@ -118,6 +118,8 @@ Statement Parser::sqlServerScalarStatement() {
     do {
       if (declarations->size() >= context_.options.limits.columnsPerQuery)
         fail("SQL Server scalar declarations exceed the list limit", DiagnosticCode::ResourceLimit);
+      if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+        nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
       auto name = sqlServerScalarName();
       eat("AS");
       if (at("TABLE") || at("CURSOR"))

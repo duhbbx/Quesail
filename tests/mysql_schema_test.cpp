@@ -19,6 +19,9 @@
 #include "quesail/http_tunnel.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/catalog.hpp"
+#include <QVersionNumber>
 #include "quesail/query_plan.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/query_snippets.hpp"
@@ -125,6 +128,75 @@ private slots:
         QCOMPARE(result.hits.size(), 1);
         QCOMPARE(result.hits.front().node.kind, QString("procedure"));
     }
+    void mysqlEditableSourcesHaveDistinctPhysicalIdentities() {
+        using namespace quesail;
+        auto db = connectDatabase(p_);
+        if (p_.driver != DatabaseKind::MySQL || QVersionNumber::fromString(db->serverVersion()) < QVersionNumber(8, 0))
+            QSKIP("Requires the MySQL 8+ InnoDB dictionary");
+        const auto cancel = cancellation();
+        QSet<QString> identities;
+        const QStringList names{"snap_base", "snap_MiXed", "snap_测试 表", "snap_a-b", "snap_a@002db", "snap_éÄß"};
+        for (const auto &name : names) {
+            const auto quoted = quoteIdentifier(name, p_.driver);
+            const auto created = db->execute("CREATE TABLE " + quoted +
+                " (id INT NOT NULL PRIMARY KEY) ENGINE=InnoDB", {}, cancel);
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+            CatalogNode key;
+            key.kind = "table";
+            key.name = key.object = name;
+            key.database = p_.database;
+            const auto identity = queryEditTableIdentity(*db, key, cancel, p_.driver);
+            QVERIFY2(!identity.isEmpty(), qPrintable(name));
+            QVERIFY(!identities.contains(identity));
+            identities.insert(identity);
+        }
+        for (const auto &name : names) {
+            CatalogNode key;
+            key.name = key.object = name;
+            key.kind = "table";
+            key.database = p_.database;
+            QVERIFY(db->execute("DROP TABLE " + quoteIdentifier(name, p_.driver), {}, cancel).error.isEmpty());
+            QVERIFY(queryEditTableIdentity(*db, key, cancel, p_.driver).isEmpty());
+        }
+    }
+
+    void explicitTransactionsSpanRunRequests() {
+        using namespace quesail;
+        auto observer = connectDatabase(p_);
+        QueryService service;
+        QSignalSpy done(&service, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.sessionId = "owned-transaction";
+        options.autoCommit = true;
+        const auto run = [&](const QString &sql, TransactionState expected) {
+            QVERIFY(service.run(p_, sql, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+            const auto outcome = qvariant_cast<QueryOutcome>(done.takeFirst().front());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.transactionState, expected);
+        };
+        const auto checkCount = [&](int expected) {
+            const auto rows = observer->execute("SELECT COUNT(*) FROM owned_tx", {}, cancellation());
+            QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+            QCOMPARE(rows.rows.size(), 1);
+            QCOMPARE(rows.rows.first().value(0).toInt(), expected);
+        };
+        run("CREATE TABLE owned_tx(id int primary key) ENGINE=InnoDB", TransactionState::Idle);
+        run("START TRANSACTION", TransactionState::Active);
+        run("INSERT INTO owned_tx VALUES (1)", TransactionState::Active);
+        run("SELECT * FROM owned_tx", TransactionState::Active);
+        checkCount(0);
+        run("COMMIT", TransactionState::Idle);
+        checkCount(1);
+        run("BEGIN", TransactionState::Active);
+        run("INSERT INTO owned_tx VALUES (2)", TransactionState::Active);
+        run("ROLLBACK; SELECT * FROM owned_tx", TransactionState::Idle);
+        checkCount(1);
+        run("INSERT INTO owned_tx VALUES (3)", TransactionState::Idle);
+        checkCount(2);
+        run("DROP TABLE owned_tx", TransactionState::Idle);
+    }
+
     void consoleTracksDatabaseOnItsOwnSession() {
         using namespace quesail;
         const auto token = cancellation();

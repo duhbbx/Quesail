@@ -498,7 +498,7 @@ SourceDesignResult applyGbaseOracleSource(const ConnectionProfile& p, const Sour
     }
     return out;
 }
-}
+} // namespace
 
 SourceDesignResult applyInformixSource(const ConnectionProfile& p, const SourceDefinition& before,
                                       const CatalogNode& requested, const QString& input, bool remove,

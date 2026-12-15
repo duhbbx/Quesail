@@ -1821,10 +1821,19 @@ class PackageTest : public QObject {
             sql::splitStatements("SELECT 1\n!set plsqlUseSlash true\n",
                                  sql::Dialect::MySQL),
             std::runtime_error);
+        // Turning slash mode off restores MySQL statement boundaries. A
+        // complete routine can be parsed without a DELIMITER directive.
+        const std::string reset =
+            "!set plsqlUseSlash true\nBEGIN NULL; END;\n/\n!set plsqlUseSlash false\n";
+        const std::string routine = "CREATE PROCEDURE ordinary() BEGIN SELECT 1; END";
+        const auto mixed = reset + routine + ";\nSELECT 3;";
+        const auto parts = sql::splitStatements(mixed, sql::Dialect::MySQL);
+        QCOMPARE(parts.size(), size_t(3));
+        QVERIFY(parts[0].compound && parts[1].compound && !parts[2].compound);
+        QVERIFY(sql::statementSource(mixed, parts[1], sql::Dialect::MySQL) == "\n" + routine);
+        QVERIFY(sql::statementSource(mixed, parts[2], sql::Dialect::MySQL) == "\nSELECT 3");
         QVERIFY_EXCEPTION_THROWN(
-            sql::splitStatements("!set plsqlUseSlash true\nBEGIN NULL; "
-                                 "END;\n/\n!set plsqlUseSlash false\nCREATE "
-                                 "PROCEDURE ordinary() BEGIN SELECT 1; END;",
+            sql::splitStatements(reset + "CREATE PROCEDURE ordinary() BEGIN SELECT 1; SELECT 3;",
                                  sql::Dialect::MySQL),
             std::runtime_error);
     }

@@ -82,6 +82,44 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   out.oracleListAgg = std::move(syntax);
   return node(std::move(out));
 }
+// Native Oracle uses the same error logging production on four writes.
+// For MERGE it precedes RETURNING, for the other three it follows it.
+void Parser::oracleErrorLogging(Statement &statement) {
+  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return;
+  const auto offer = [&](const char *word) {
+    if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+    nameCompletionProbe_->keywords.emplace_back(word);
+    nameCompletionProbe_->keywordPunctuation = true;
+  };
+  offer("LOG ERRORS");
+  if (!eat("LOG")) return;
+  auto &log = statement.oracleErrorLogging.emplace();
+  log.origin.begin = previous().range.begin;
+  offer("ERRORS");
+  expect("ERRORS");
+  offer("INTO");
+  if (eat("INTO")) {
+    log.table = referencedName(NameCompletionKind::Table);
+    if (log.table.size() > 2)
+      fail("LOG ERRORS INTO accepts only a local [schema.]table");
+    log.tableOrigin = {log.table.front().range.begin, log.table.back().range.end};
+  }
+  if (eat("(")) {
+    log.tag = expression();
+    requireScalar(log.tag);
+    expect(")");
+  }
+  offer("REJECT LIMIT");
+  if (eat("REJECT")) {
+    offer("LIMIT");
+    expect("LIMIT");
+    offer("UNLIMITED");
+    log.unlimited = eat("UNLIMITED");
+    if (!log.unlimited) log.rejectLimit = ddlUnsignedInteger();
+  }
+  log.origin.end = previous().range.end;
+}
+
 Statement Parser::packageStatement() {
   fail("package syntax requires the Oracle frontend",DiagnosticCode::UnsupportedSyntax);
 }
@@ -219,11 +257,16 @@ Statement Parser::compatiblePackageStatement() {
         if(eat("(")) {
           do {
             syntaxNode();
+            if (context_.options.extension == SqlExtension::Dameng &&
+                declaration.parameters.size() >= damengModuleParameterLimit)
+              fail("a Dameng module accepts at most 2100 parameters", DiagnosticCode::InvalidQueryShape);
             BasicPackageParameter<NamePart,QualifiedName> parameter;
             parameter.origin.begin=current().range.begin;
             parameter.name=namePart();
             if(eat("IN"))parameter.mode=eat("OUT")?ParameterMode::InOut:ParameterMode::In;
-            else if(eat("OUT"))parameter.mode=ParameterMode::Out;
+            else if (eat("OUT"))
+              parameter.mode = context_.options.extension == SqlExtension::Dameng && eat("IN")
+                  ? ParameterMode::InOut : ParameterMode::Out;
             parameter.noCopy=!edb && eat("NOCOPY");
             parameter.type=packageType();
             if(eat("DEFAULT") || eat(":=")) {

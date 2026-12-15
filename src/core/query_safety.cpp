@@ -290,7 +290,8 @@ Head mutationHead(std::string_view source, sql::Dialect dialect, bool* explainSt
         }
         if (explain && (word == "ANALYZE" || word == "ANALYSE")) analyze = true;
         if (explain && analyze && depth == 0 && word == "WITH") with = true;
-        if (alter && depth == 0 && (dialect == sql::Dialect::MySQL || dialect == sql::Dialect::Oracle) &&
+        if (alter && depth == 0 && (dialect == sql::Dialect::MySQL || dialect == sql::Dialect::ClickHouse ||
+                                   dialect == sql::Dialect::Oracle) &&
             (word == "DROP" || word == "TRUNCATE" || (word == "DISCARD" && dialect == sql::Dialect::MySQL))) {
             const auto next = std::find_if(std::next(current), tokens.end(),
                 [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
@@ -1085,6 +1086,13 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
         return out;
     }
 
+    // The Oracle write's second destination and tag are not part of
+    // either the DELETE row source or the filter copied into SELECT.
+    const auto errorLoggingAt = [&](int i) {
+        return kind == DatabaseKind::Oracle && i > targetStart && i + 1 < ts.size() &&
+               isWord(i, QLatin1String("LOG")) && isWord(i + 1, QLatin1String("ERRORS"));
+    };
+
     depth = 0;
     for (int i = targetStart; i < ts.size(); ++i) {
         const QString w = wordAt(i);
@@ -1116,7 +1124,7 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
             return out;
         }
         if (isWord(i, QLatin1String("RETURNING")) || isWord(i, QLatin1String("OUTPUT")) ||
-            isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT"))) {
+            isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT")) || errorLoggingAt(i)) {
             targetEnd = i;
             break;
         }
@@ -1155,7 +1163,8 @@ DmlDryRunPreview buildDmlDryRunSelectSql(DatabaseKind kind, const QString& dmlSq
             if (w == QLatin1String("(")) ++depth;
             else if (w == QLatin1String(")") && depth > 0) --depth;
             else if (depth == 0 && (isWord(i, QLatin1String("RETURNING")) || isWord(i, QLatin1String("OUTPUT")) ||
-                                    isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT")))) {
+                                    isWord(i, QLatin1String("ORDER")) || isWord(i, QLatin1String("LIMIT")) ||
+                                    errorLoggingAt(i))) {
                 whereEnd = i;
                 break;
             }

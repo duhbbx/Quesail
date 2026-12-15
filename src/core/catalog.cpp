@@ -1506,7 +1506,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT pg_get_functiondef(p.oid) AS definition FROM pg_proc p "
            "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" + n.key +
            "::oid AND n.nspname=" + literal(n.schema) + " AND p.proname=" + literal(n.object) +
-           postgresRoutineKindFilter(p.driver, n.kind == "procedure");
+           postgresRoutineKindFilter(p.driver, n.kind == "procedure", p.serverVersion);
   }
   if (isSourceRelation(n.kind))
     return "SELECT pg_get_viewdef(" + literal(p.driver==DatabaseKind::IvorySql ? ivorySqlCatalogRelationName(n) : qualified(p,n)) +
@@ -1992,9 +1992,27 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           ? oceanBaseMaterializedContainers(db, n.database, cancel) : QHash<QString, QString>{};
       const auto dependents = p.driver==DatabaseKind::OceanBase
           ? oceanBaseMaterializedDependents(db, n.database, cancel) : QHash<QString, QStringList>{};
+      QHash<QString,int> logicalTables;
       for (const auto& row : rows.rows) {
-        if (materialized.contains(row.value(name).toString())) continue;
-        auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
+        const auto tableName = row.value(name).toString();
+        if (materialized.contains(tableName)) continue;
+        if (p.driver == DatabaseKind::TdSql) {
+          // Some proxies return one record per partition. Never infer a
+          // partition from a name suffix or present shard statistics as totals.
+          const auto found = logicalTables.constFind(tableName);
+          if (found != logicalTables.cend()) {
+            auto& props = out.nodes[found.value()].tableProperties;
+            for (const auto& field : fields) {
+              const auto& key = field.second;
+              const bool structural = key == "ENGINE" || key == "TABLE_COLLATION" ||
+                  key == "TABLE_COMMENT" || key == "ROW_FORMAT" || key == "CREATE_OPTIONS";
+              if (!structural || props.value(key) != row.value(field.first)) props.remove(key);
+            }
+            continue;
+          }
+          logicalTables.insert(tableName, int(out.nodes.size()));
+        }
+        auto table = child(n, "table", tableName, true, "BASE TABLE");
         for (const auto& field : fields) {
           const auto value = row.value(field.first);
           if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
@@ -2199,7 +2217,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT p.proname, pg_get_function_identity_arguments(p.oid), "
             "p.oid::text, obj_description(p.oid, 'pg_proc') AS quesail_comment FROM pg_proc p JOIN pg_namespace s ON "
             "s.oid=p.pronamespace WHERE s.nspname=" +
-                sch + postgresRoutineKindFilter(p.driver, n.kind == "procedures") +
+                sch + postgresRoutineKindFilter(p.driver, n.kind == "procedures",
+                    p.driver == DatabaseKind::PostgreSQL ? db.serverVersion() : QString{}) +
                 " ORDER BY p.proname,p.oid",
             n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters") {
@@ -2218,13 +2237,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
   } else if (p.driver == quesail::DatabaseKind::SQLServer) {
     const QString objectComment =
-        "SELECT o.name, o.type_desc, NULL, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
+        "SELECT o.name, o.type_desc, NULL AS object_key, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
         "FROM sys.objects o LEFT JOIN sys.extended_properties ep ON "
         "ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
         "WHERE o.schema_id=SCHEMA_ID(";
     if (n.kind == "views" || n.kind=="materializedViews") {
       query("SELECT v.name, CASE WHEN i.index_id IS NOT NULL THEN N'索引视图' "
-            "WHEN m.is_schema_bound=1 THEN N'架构绑定视图' ELSE v.type_desc END, "
+            "WHEN m.is_schema_bound=1 THEN N'架构绑定视图' ELSE v.type_desc END AS type_desc, "
             "v.object_id, CONVERT(nvarchar(4000),ep.value) AS quesail_comment "
             "FROM sys.views v LEFT JOIN sys.sql_modules m ON m.object_id=v.object_id "
             "LEFT JOIN sys.indexes i ON i.object_id=v.object_id AND i.index_id=1 "
@@ -2241,7 +2260,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           objectComment +
               sch + ") AND o.type='U' ORDER BY o.name", "table");
     else if (n.kind == "columns")
-      query("SELECT c.name, TYPE_NAME(c.user_type_id), NULL, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
+      query("SELECT c.name, TYPE_NAME(c.user_type_id) AS type_desc, NULL AS object_key, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
             "FROM sys.columns c LEFT JOIN sys.extended_properties ep ON "
             "ep.class=1 AND ep.major_id=c.object_id AND ep.minor_id=c.column_id AND ep.name=N'MS_Description' "
             "WHERE c.object_id=OBJECT_ID(" +
@@ -2261,7 +2280,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
               " ORDER BY o.name",
           n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters")
-      query("SELECT name, TYPE_NAME(user_type_id) FROM sys.parameters WHERE "
+      query("SELECT name, TYPE_NAME(user_type_id) AS type_desc FROM sys.parameters WHERE "
             "object_id=OBJECT_ID(" +
                 literal(qualified(p, n)) +
                 ") AND parameter_id>0 ORDER BY parameter_id",

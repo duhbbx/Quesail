@@ -351,6 +351,13 @@ Parser::PendingWindow Parser::windowBody() {
   if (eat("ORDER")) {
     expect("BY");
     do {
+      if (context_.dialect == Dialect::Db2) {
+        if (const auto inherited = db2OrderOf(true)) {
+          operands.push_back(*inherited);
+          spec.ordering.emplace_back();
+          continue;
+        }
+      }
       operands.push_back(expression());
       WindowOrdering order;
       if (eat("DESC"))
@@ -373,7 +380,8 @@ Parser::PendingWindow Parser::windowBody() {
   if (at("ROWS") || at("RANGE") || at("GROUPS")) {
     spec.frameUnit = asciiUpper(take().value);
     if (spec.frameUnit == "GROUPS" &&
-        (dmlGrammar().mysql || ddlGrammar().sqlserver || ddlGrammar().oracle))
+        (dmlGrammar().mysql || ddlGrammar().sqlserver || ddlGrammar().oracle ||
+         context_.dialect == Dialect::Db2))
       fail("GROUPS window frames are not supported in this dialect baseline");
     spec.between = eat("BETWEEN");
     auto bound = [&] {
@@ -602,12 +610,15 @@ Parser::windowCallModifiers(ExprId base) {
   const auto positionStatus = featureStatus(dialect, context_.options, SqlFeature::WindowValuePosition);
   const bool positioned = knownFunction && function->name == "NTH_VALUE" &&
                           positionStatus != FeatureStatus::Unavailable;
+  const bool suffixAllowed = dialect != Dialect::Db2 || isDb2ForI(context_.options.extension) || positioned;
+  if (dialect == Dialect::Db2 && function && function->kind == RoutineKind::Window && !knownFunction)
+    noteWindowModifiers({"OVER"});
   const auto noteOptions = [&] {
     if (!windowProbeHere() || status != FeatureStatus::Available || !knownFunction) return;
     auto &probe = *nameCompletionProbe_;
     probe.windowModifiers = true;
     probe.keywords = {"OVER"};
-    if (!mode) {
+    if (!mode && suffixAllowed) {
       probe.keywords.push_back("RESPECT NULLS");
       if (windowSupportsIgnoringNulls(dialect)) probe.keywords.push_back("IGNORE NULLS");
     }
@@ -641,6 +652,9 @@ Parser::windowCallModifiers(ExprId base) {
       fail("this dialect profile does not support window NULL treatment", DiagnosticCode::UnsupportedSyntax);
     if (!knownFunction)
       fail("this function does not support IGNORE/RESPECT NULLS", DiagnosticCode::InvalidQueryShape);
+    if (!suffixAllowed)
+      fail("Db2 requires a final 'IGNORE NULLS' or 'RESPECT NULLS' string argument here",
+           DiagnosticCode::InvalidQueryShape);
     mode = readWindowNullTreatment();
   }
   if (mode || position) {
@@ -658,6 +672,15 @@ ExprId Parser::window(ExprId base) {
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");
   const bool withinGroup=at("WITHIN") && at("GROUP",1);
   const auto &baseExpression = context_.ast.expression(base);
+  if (at("OVER") && baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 &&
+      !baseExpression.name.front().quoted &&
+      mySqlJsonAggregate(context_.model.sourceProfile(),
+                         asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)))) {
+    if (context_.dialect == Dialect::MariaDB)
+      fail("MariaDB JSON aggregates cannot be used as window functions");
+    if (!context_.options.mySqlAtLeast(8, 0, 14))
+      fail("windowed JSON aggregates require MySQL 8.0.14 or later", DiagnosticCode::UnsupportedVersion);
+  }
   const auto sqlServerCallName = context_.dialect == Dialect::SQLServer &&
       baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
       ? asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)) : std::string{};
@@ -1107,18 +1130,37 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
 
 ExprId Parser::caseExpression(std::size_t begin) {
   std::vector<ExprId> operands;
+  // Only offer branch delimiters once the preceding operand has been parsed.
+  // A nested CASE consumes its own END before the outer branch is considered.
+  const auto indexCase = [&](std::initializer_list<const char *> choices) {
+    if (!nameCompletionProbe_ || !mysqlExpressionIndex_ || context_.dialect != Dialect::MySQL ||
+        context_.options.extension != SqlExtension::None ||
+        current().range.begin != nameCompletionProbe_->offset) return;
+    auto &site = *nameCompletionProbe_;
+    site.keywordPunctuation = true;
+    site.keywords.clear();
+    for (const auto *word : choices)
+      if (!at(word, 1)) site.keywords.emplace_back(word);
+  };
+  indexCase({"WHEN"});
   const bool simple = !at("WHEN");
-  if (simple)
+  if (simple) {
     operands.push_back(expression());
+    indexCase({"WHEN"});
+  }
   expect("WHEN");
   do {
     operands.push_back(expression());
+    indexCase({"THEN"});
     expect("THEN");
     operands.push_back(expression());
+    indexCase({"WHEN", "ELSE", "END"});
   } while (eat("WHEN"));
   const bool hasElse = eat("ELSE");
-  if (hasElse)
+  if (hasElse) {
     operands.push_back(expression());
+    indexCase({"END"});
+  }
   expect("END");
   Expr e{ExprKind::Case,
          {begin, previous().range.end},

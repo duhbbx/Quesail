@@ -1460,6 +1460,11 @@
     "）：返回调用者；PostgreSQL 通过逐过程推进实现": ") : revenir à l'appelant ; PostgreSQL l'implémente en avançant procédure par procédure",
     "）：进入被调用例程": ") : entrer dans la routine appelée",
     "，还有更多": ", et plus encore",
-    "；可切换原文或原始结果查看。": "; vous pouvez basculer vers le texte d'origine ou les résultats bruts pour l'afficher."
+    "；可切换原文或原始结果查看。": "; vous pouvez basculer vers le texte d'origine ou les résultats bruts pour l'afficher.",
+    "Ctrl/Cmd+点击 查看视图定义": "Ctrl/Cmd+clic pour afficher la définition de la vue",
+    "在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。": "Vérification SQL locale. Les vagues rouges indiquent une erreur de syntaxe ou d’objet, les vagues orange un avertissement. Survolez pour voir les détails. Des métadonnées incomplètes ne permettent pas de confirmer l’existence d’un objet.",
+    "查看视图定义": "Afficher la définition de la vue",
+    "浏览视图数据": "Parcourir les données de la vue",
+    "编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。": "L’éditeur traite automatiquement les délimiteurs du script. Placez le curseur dans une instruction SQL."
   }
 }

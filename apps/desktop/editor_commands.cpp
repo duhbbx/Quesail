@@ -253,7 +253,7 @@ QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, 
     }
 
     p.setFont(font);
-    bool inComment = false;
+    SqlHighlightState inComment;
     int y = margin + headerH + padY + fm.ascent();
     for (int i = 0; i < rawLines.size(); ++i) {
         const QString &line = rawLines.at(i);

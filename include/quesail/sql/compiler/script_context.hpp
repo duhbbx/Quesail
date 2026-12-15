@@ -84,11 +84,19 @@ public:
   bool routineLookupComplete(const NameResolutionContext &,
                              const std::vector<std::string> &,
                              bool) const override;
+  std::vector<std::string> matchingNamespaces(const NameResolutionContext &, CatalogObjectKind,
+      std::size_t, const NamespaceNameFilter &) const override;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
+  // Negative evidence from an explicit earlier statement, not a cache miss.
+  bool cockroachIndexRemoved(const NameResolutionContext &, const std::vector<std::string> &,
+                             std::string_view index) const;
   std::vector<std::string> listTableIndexes(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> listDorisIndexPolicies(InspectionKind, std::size_t) const override;
+  bool dorisIndexPolicyRemoved(std::string_view) const override;
+  std::optional<InspectionKind> dorisIndexPolicyKind(std::string_view) const override;
   std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
   std::vector<TableDefinition> listRelations(const NameResolutionContext &,
@@ -101,6 +109,7 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::optional<Diagnostic> observeDorisPolicy(const ModelStatement &, SqlExtension);
   std::optional<Diagnostic> observeStatement(const ModelProgram &, QueryId);
   std::pair<std::optional<TableDefinition>, bool>
   postgresPathRelation(const NameResolutionContext &, const std::string &) const;

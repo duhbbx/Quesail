@@ -22,10 +22,6 @@ inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12, maxCqlDelet
 enum class TablePkSortPolicy { None, Ascending, Descending };
 struct DataRowChange;
 QVector<DataSortTerm> defaultPrimaryKeyOrder(const TableDefinition &schema, TablePkSortPolicy policy);
-QVector<DataSortTerm> normalizeDataSortTerms(const QVector<DataSortTerm> &terms,
-                                             int maxTerms = maxDataSortTerms);
-QString buildRevertRowUpdateSql(DatabaseKind kind, const TableDefinition &schema,
-                                const DataRowChange &savedChange);
 QString formatQualifiedPreviewTableName(DatabaseKind kind, const CatalogNode &node);
 bool containsScriptVariableDeclarations(DatabaseKind kind, const QString &sql);
 bool canInlineEditQueryResult(DatabaseKind kind, const QString &sql, int resultSetCount,
@@ -81,6 +77,10 @@ struct DataRowChange {
     QString version;
     QSet<int> defaulted;
 };
+QVector<DataSortTerm> normalizeDataSortTerms(const QVector<DataSortTerm> &terms,
+                                             int maxTerms = maxDataSortTerms);
+QString buildRevertRowUpdateSql(DatabaseKind kind, const TableDefinition &schema,
+                                const DataRowChange &savedChange);
 struct DataPageResult {
     TableDefinition schema;
     DataPageRequest request;

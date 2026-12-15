@@ -123,6 +123,22 @@ enum class SqlFeature {
   OracleReturningRowVersion,
   OracleMergeReturning,
   EdbGeneralizedHierarchy,
+  SqlServerOpenJson,
+  SqlServerOpenJsonVariablePath,
+  SqlServerStringSplit,
+  SqlServerStringSplitOrdinal,
+  SqlServerJsonScalar,
+  SqlServerJsonVariablePath,
+  SqlServerIsJsonConstraint,
+  SqlServerJsonPathExists,
+  SqlServerJsonPathClauses,
+  SqlServerJsonContains,
+  MySqlGeneratedColumns,
+  MySqlColumnPlacement,
+  MySqlColumnReorder,
+  OceanBaseBeforeColumn,
+  MySqlGuardedColumnReplacement,
+  MySqlMultiValuedIndex,
   Count
 };
 
@@ -159,6 +175,7 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature);
 
 // Resolve the feature against the selected server version and compatibility mode.
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature);
+FeatureStatus sqlServerRowFunctionStatus(SqlServerRowFunction, const LanguageOptions &);
 inline constexpr std::array<std::string_view, 3> oceanBaseTableGroupShardingModes{
     "NONE", "PARTITION", "ADAPTIVE"};
 bool oracleExistenceGuardObject(ObjectKind);
@@ -169,6 +186,9 @@ constexpr bool mysqlIndexAlteration(AlterKind kind) {
 }
 bool windowSupportsNullTreatment(Dialect, std::string_view nativeName);
 bool windowSupportsIgnoringNulls(Dialect);
+bool db2WindowRequiresOrder(std::string_view nativeName);
+bool db2WindowForbidsFrame(std::string_view nativeName);
+bool db2WindowNullArgument(std::string_view nativeName, std::size_t precedingArguments);
 bool windowSupportsLastPosition(Dialect);
 
 enum class PostgresOperatorOperand { KeyOrIndex, Keys, Key, Json, JsonPath };
@@ -185,6 +205,41 @@ std::optional<PostgresJsonOperator> postgresJsonOperator(std::string_view spelli
 // Includes the pg_catalog-qualified spelling used by server metadata.
 bool postgresNativeType(const SqlType &type, std::string_view name);
 
+// JSON_VALUE's RETURNING production is narrower than the set of all CAST targets.
+inline constexpr const char *sqlServerJsonValueTypes[] = {
+    "TINYINT", "SMALLINT", "INT", "BIGINT", "DECIMAL", "NUMERIC", "FLOAT", "REAL",
+    "CHAR", "VARCHAR", "NCHAR", "NVARCHAR", "DATE", "TIME", "DATETIME2", "DATETIMEOFFSET"};
+inline bool sqlServerJsonValueType(std::string_view name) {
+  for (const auto *type : sqlServerJsonValueTypes)
+    if (name == type) return true;
+  return false;
+}
+
+std::string sqlServerJsonReturnTypeError(const BasicTypeSpec<std::vector<std::string>> &);
+bool sqlServerJsonFragmentType(const BasicTypeSpec<std::vector<std::string>> &);
+
+// Arity counts value expressions only. ISJSON type constraints are syntax.
+struct SqlServerJsonScalar {
+  std::string_view name;
+  SqlFeature feature;
+  std::size_t minimum, maximum;
+  bool integer;
+  std::size_t pathIndex = 1; // Zero denotes a function without a path argument.
+};
+inline constexpr SqlServerJsonScalar sqlServerJsonScalars[] = {
+    {"ISJSON", SqlFeature::SqlServerJsonScalar, 1, 1, true, 0},
+    // The 17.x preview requires an explicit path even though the standard
+    // syntax diagram also describes a default root.
+    {"JSON_CONTAINS", SqlFeature::SqlServerJsonContains, 3, 4, true, 2},
+    {"JSON_VALUE", SqlFeature::SqlServerJsonScalar, 2, 2, false},
+    {"JSON_QUERY", SqlFeature::SqlServerJsonScalar, 1, 2, false},
+    {"JSON_MODIFY", SqlFeature::SqlServerJsonScalar, 3, 3, false},
+    {"JSON_PATH_EXISTS", SqlFeature::SqlServerJsonPathExists, 2, 2, true}};
+inline const SqlServerJsonScalar *sqlServerJsonScalar(std::string_view name) {
+  for (const auto &function : sqlServerJsonScalars)
+    if (function.name == name) return &function;
+  return nullptr;
+}
 struct SqlServerJsonSyntax {
   SqlFeature feature;
   bool object;

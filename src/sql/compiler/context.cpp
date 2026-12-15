@@ -109,6 +109,20 @@ void Compilation::report(DiagnosticCode code, SourceRange range,
   if (diagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
     diagnostics.push_back({code, range, std::move(message), std::move(expected), std::move(found)});
 }
+std::optional<bool> postgresBooleanOption(std::string_view value) {
+  const auto word = asciiUpper(value);
+  if (word == "1") return true;
+  if (word == "0") return false;
+  if (word.empty()) return {};
+  for (auto affirmative : {std::string_view("TRUE"), std::string_view("YES")})
+    if (affirmative.substr(0, word.size()) == word) return true;
+  for (auto negative : {std::string_view("FALSE"), std::string_view("NO")})
+    if (negative.substr(0, word.size()) == word) return false;
+  if (word == "ON") return true;
+  if (word == "OFF" || word == "OF") return false;
+  return {};
+}
+
 std::string asciiUpper(std::string_view s) {
   std::string result(s);
   for (char &c : result)
@@ -297,6 +311,16 @@ const char *statementKindName(StatementKind k) {
     return "REVOKE";
   case StatementKind::PostgresExtension:
     return "EXTENSION";
+  case StatementKind::DorisCreateIndexPolicy:
+    return "CREATE INVERTED INDEX";
+  case StatementKind::DorisDropIndexPolicy:
+    return "DROP INVERTED INDEX";
+  case StatementKind::DorisBuildIndex:
+    return "BUILD INDEX";
+  case StatementKind::DorisCancelBuildIndex:
+    return "CANCEL BUILD INDEX";
+  case StatementKind::OlapMetadataRefresh:
+    return "REFRESH";
   case StatementKind::RefreshMaterializedView:
     return "REFRESH MATERIALIZED VIEW";
   case StatementKind::MySqlSignal:
@@ -307,6 +331,7 @@ const char *statementKindName(StatementKind k) {
     return "USE SCHEMA";
   case StatementKind::MySqlDo:
     return "DO";
+  case StatementKind::ClickHouseSet:
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:

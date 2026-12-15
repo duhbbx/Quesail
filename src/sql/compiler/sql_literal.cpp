@@ -493,7 +493,7 @@ std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view tex
   return DecodedStringEscape{2, 1, {value}};
 }
 
-std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, bool bytes) {
+static std::optional<DecodedStringEscape> fixedWidthEscape(std::string_view text, bool bytes) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const char marker = text[1];
   if (marker == 'u' || marker == 'U') {
@@ -532,6 +532,22 @@ std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, 
   return DecodedStringEscape{2, 1, {value}};
 }
 
+std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, bool bytes) {
+  return fixedWidthEscape(text, bytes);
+}
+
+std::optional<DecodedStringEscape> decodeCockroachEscape(std::string_view text) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  const auto marker = text[1];
+  // Both E and b literals decode octal and hex escapes as individual octets.
+  // Only the text form requires the assembled sequence to be valid UTF-8.
+  if (marker == 'u' || marker == 'U') return fixedWidthEscape(text, false);
+  if (marker == 'x' || (marker >= '0' && marker <= '7')) return fixedWidthEscape(text, true);
+  if (marker != 'X')
+    if (auto decoded = fixedWidthEscape(text, true)) return decoded;
+  return DecodedStringEscape{2, 1, {marker}};
+}
+
 std::optional<SqlLiteralMap> SqlLiteralMap::create(
     Dialect dialect, const LanguageOptions &options, std::string_view source,
     SourceRange literal, std::size_t decodedSize,
@@ -539,7 +555,8 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   if (literal.begin >= literal.end || literal.end > source.size()) return {};
   const auto text = source.substr(literal.begin, literal.end - literal.begin);
   const bool mysql = isMySqlDialect(dialect);
-  const bool postgresString = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension);
+  const bool cockroach = dialect == Dialect::PostgreSQL && options.extension == SqlExtension::CockroachDb;
+  const bool postgresString = dialect == Dialect::PostgreSQL && (usesCoreSqlGrammar(options.extension) || cockroach);
   const bool firebirdString = dialect == Dialect::Firebird &&
       featureStatus(dialect, options, SqlFeature::FirebirdSegmentedStrings) == FeatureStatus::Available;
   SqlLiteralMap map;
@@ -586,9 +603,9 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       checkAt = pos + 1024;
     }
     const auto ch = source[pos];
-    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension) &&
-        ch == '\\' && map.backslash) {
-      const auto escape = decodePostgresStringEscape(source.substr(pos, map.payload.end - pos));
+    if (postgresString && ch == '\\' && map.backslash) {
+      const auto tail = source.substr(pos, map.payload.end - pos);
+      const auto escape = cockroach ? decodeCockroachEscape(tail) : decodePostgresStringEscape(tail);
       if (!escape) return {};
       map.escapes.push_back({pos, decoded, escape->encodedWidth, escape->decodedWidth});
       pos += escape->encodedWidth;

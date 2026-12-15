@@ -1,0 +1,96 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INTEGER, amount INTEGER);
+SQL
+
+case table-prefix valid catalog=shop <<SQL
+SELECT s.id FROM s: sales;
+SQL
+
+case from-first-prefix valid catalog=shop <<SQL
+FROM s: sales SELECT total: s.amount;
+SQL
+
+case join-prefix valid catalog=shop <<SQL
+SELECT s.id, t.amount FROM s:sales JOIN t: sales ON s.id=t.id;
+SQL
+
+case cte-prefix valid catalog=shop <<SQL
+WITH bills AS (SELECT total: amount FROM sales)
+SELECT b.total FROM b: bills;
+SQL
+
+case quoted-prefix valid catalog=shop <<SQL
+SELECT "订单 表".id FROM "订单 表" /* alias */ : sales;
+SQL
+
+case derived-prefix valid catalog=shop <<SQL
+SELECT b.total FROM b: (SELECT total:s.amount FROM s: sales);
+SQL
+
+case duplicate-prefix syntax-error catalog=shop <<SQL
+SELECT * FROM s: sales AS t;
+SQL
+
+case unknown-field semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.qty FROM s: sales;
+SQL
+
+case inner-shadow semantic-error UnknownColumn catalog=shop <<SQL
+SELECT s.id FROM s: sales WHERE EXISTS (SELECT s.id FROM s: (SELECT amount FROM sales));
+SQL
+
+case function-prefix valid <<SQL
+SELECT * FROM seq: generate_series(1,3);
+SQL
+
+case range-prefix valid <<SQL
+SELECT * FROM src: range(4);
+SQL
+
+case values-prefix valid <<SQL
+SELECT * FROM v: (VALUES (1), (2));
+SQL
+
+case missing-table syntax-error <<SQL
+SELECT * FROM s: ;
+SQL
+
+case duplicate-derived syntax-error <<SQL
+SELECT * FROM x: (SELECT 1) y;
+SQL
+
+case duplicate-function syntax-error <<SQL
+SELECT * FROM seq: generate_series(1,3) AS t;
+SQL
+
+case duplicate-binding semantic-error DuplicateAlias catalog=shop <<SQL
+SELECT s.id FROM s:sales JOIN s:sales ON s.id=s.id;
+SQL
+
+case hidden-original semantic-error UnknownColumn catalog=shop <<SQL
+SELECT sales.amount FROM s: sales;
+SQL
+
+case joined-column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT * FROM s:sales JOIN t: sales ON s.id=t.qty;
+SQL
+
+case outer-scope valid catalog=shop <<SQL
+SELECT s.id FROM s:sales WHERE EXISTS (SELECT 1 FROM t:sales WHERE s.id=t.id);
+SQL
+
+case series-output valid <<SQL
+SELECT seq.generate_series FROM seq: generate_series(1,3);
+SQL
+
+case unknown-table semantic-error UnknownTable catalog=shop <<SQL
+SELECT s.id FROM s: missing;
+SQL
+
+case no-repeated-prefix syntax-error catalog=shop <<SQL
+SELECT * FROM a:b:sales;
+SQL
+
+case nested-prefix valid catalog=shop <<SQL
+SELECT s.id FROM s: (FROM t:sales SELECT t.id);
+SQL

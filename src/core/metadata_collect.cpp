@@ -221,7 +221,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return r;
   };
   QString tables, columns, routines, parameters, postgresRoutineColumns;
-  const auto postgresRoutineKind = postgresRoutineKindSql(p.driver);
+  const auto postgresRoutineKind = postgresRoutineKindSql(p.driver, out.serverVersion);
   QString postgresRoutineType;
   QString oraclePackageRoutines, oraclePackageParameters, oracleMacros;
   auto sch = literal(schema, p), database = literal(p.database, p);
@@ -237,8 +237,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              database + " ORDER BY table_name";
     columns = "SELECT "
               "table_schema,table_name,ordinal_position,column_name,column_"
-              "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END,"
-              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END,column_comment "
+              "type,CASE WHEN is_nullable='NO' THEN 1 ELSE 0 END,"
+              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END,column_comment,extra "
               "FROM information_schema.columns WHERE table_schema=" +
               database + " ORDER BY table_name,ordinal_position";
     routines =
@@ -597,6 +597,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
       if ((isMySqlFamily(p.driver) || p.driver == DatabaseKind::Oracle) && row.size() > 6)
         column.hidden = row[6].toInt() == 1;
+      if (mysqlComments && row.size() > 8 && out.objects[*found].kind == "table") {
+        // DEFAULT_GENERATED describes an expression default, not a computed
+        // column. Read only explicit generation attributes from EXTRA.
+        using Storage = sql::compiler::MySqlGeneratedStorage;
+        const auto extra = row[8].toString().simplified().toUpper();
+        if (extra.contains("VIRTUAL GENERATED")) column.mysqlGenerated = Storage::Virtual;
+        else if (extra.contains("STORED GENERATED") || extra.contains("PERSISTENT GENERATED"))
+          column.mysqlGenerated = Storage::Stored;
+        else if (extra.contains("AUTO_INCREMENT")) column.mysqlAutoIncrement = true;
+        if (column.mysqlGenerated != Storage::Ordinary) column.nonNullKnown = false;
+      }
       if (usesNativePostgres(p.driver) && row.size() > 6 && out.objects[*found].kind == "table") {
         using Storage = sql::compiler::PostgresGeneratedStorage;
         const auto native = row[6].toString();

@@ -40,6 +40,7 @@ FormatStyle formatPreset(std::string_view name) {
     style.selectList = style.insertColumns = style.updateAssignments =
         style.ddlColumns = style.ddlOptions = style.routineParameters = ListLayout::Vertical;
     style.alignAliases = true;
+    style.alignTrailingComments = true;
     return style;
   }
   throw std::invalid_argument("unknown SQL format preset: " +
@@ -150,11 +151,13 @@ FormatStyle parseFormatStyle(std::string_view config, FormatStyle style) {
                             BOOL_OPTION(
                                 "AlignAliases",
                                 alignAliases)
+                            BOOL_OPTION("AlignTrailingComments", alignTrailingComments)
                                 BOOL_OPTION(
                                     "FormatRoutineBodies",
                                     formatRoutineBodies) BOOL_OPTION("FinalNewl"
                                                                      "ine",
                                                                      finalNewline)
+                            BOOL_OPTION("BreakBeforeSemicolon", breakBeforeSemicolon)
 #undef BOOL_OPTION
 #define LIST_OPTION(name, field)                                               \
   if (key == name) {                                                           \
@@ -237,9 +240,12 @@ std::string dumpFormatStyle(const FormatStyle &s) {
                           "SpacesAroundOperators", spacesAroundOperators)
                           WRITE("SpaceAfterComma", spaceAfterComma) WRITE(
                               "SpacesInParentheses", spacesInParentheses)
-                              WRITE("AlignAliases", alignAliases) WRITE("FormatRoutineBodies",
+                              WRITE("AlignAliases", alignAliases)
+                              WRITE("AlignTrailingComments", alignTrailingComments)
+                              WRITE("FormatRoutineBodies",
                                                           formatRoutineBodies)
                                   WRITE("FinalNewline", finalNewline)
+                                  WRITE("BreakBeforeSemicolon", breakBeforeSemicolon)
 #undef WRITE
 #define WRITE(name, field) out << name << ": " << list(s.field) << '\n';
                                       WRITE("SelectList", selectList) WRITE(

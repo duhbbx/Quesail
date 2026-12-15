@@ -91,6 +91,60 @@ private slots:
         QVERIFY(hasRegion(regions, 20, 23, SqlFoldKind::Block));
     }
 
+    void foldSharedLineKeepsFollowingSql() {
+        for (const auto &newline : {QStringLiteral("\n"), QStringLiteral("\r\n")}) {
+            const auto check = [&](QString text, int start, int end, SqlFoldKind kind) {
+                text.replace(QStringLiteral("\n"), newline);
+                const auto semantic = findSqlFoldRegions(text);
+                const auto display = sqlEditorFoldRegions(text, sql::Dialect::PostgreSQL);
+                verifyInvariants(display);
+                QVERIFY(hasRegion(semantic, start, end, kind));
+                QVERIFY(hasRegion(display, start, end - 1, kind));
+                QVERIFY(!hasRegion(display, start, end, kind));
+            };
+            check(QStringLiteral("SELECT id\nFROM (\n SELECT '订单'\n) t;"), 1, 3, SqlFoldKind::Subquery);
+            check(QStringLiteral("SELECT\n CASE WHEN x THEN 1\n ELSE 2\n END AS n;"), 1, 3, SqlFoldKind::Block);
+            check(QStringLiteral("SELECT 1\n/* note\n details\n*/ WHERE true;"), 1, 3, SqlFoldKind::Comment);
+            check(QStringLiteral("SELECT 1\nFROM t\nWHERE x=1; SELECT 2;"), 0, 2, SqlFoldKind::Statement);
+        }
+        const auto mysql = sqlEditorFoldRegions(QStringLiteral(
+            "DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n SELECT 1;\nEND$$\nDELIMITER ;"), sql::Dialect::MySQL);
+        QVERIFY(hasRegion(mysql, 2, 4, SqlFoldKind::Block));
+    }
+
+    void foldNamedRegionsAndJoins() {
+        const auto nested = findSqlFoldRegions(QStringLiteral(
+            "-- #REGION 订单\r\nSELECT 1;\r\n  /* region details */\r\nSELECT 2;\r\n"
+            "/* endregion */\r\n-- #endregion\r\n-- ordinary\r\nSELECT 3;"));
+        verifyInvariants(nested);
+        QVERIFY(hasRegion(nested, 0, 5, SqlFoldKind::NamedRegion));
+        QVERIFY(hasRegion(nested, 2, 4, SqlFoldKind::NamedRegion));
+        QCOMPARE(nested.front().label, QStringLiteral("订单"));
+        const auto opaque = findSqlFoldRegions(QStringLiteral(
+            "SELECT $x$\n--region\nSELECT 1;\n--endregion\n$x$;\n"
+            "SELECT \"id\n-- region fake\n-- endregion\n\" FROM t;\n"
+            "SELECT 1; -- region inline\n/* region also inline */ SELECT 2;\n-- endregion\n"
+            "-- regional\n-- endregion\n--region unfinished\nSELECT 3;"));
+        for (const auto &r : opaque)
+            QVERIFY(r.kind != SqlFoldKind::NamedRegion);
+
+        const auto joins = findSqlFoldRegions(QStringLiteral(
+            "SELECT * FROM sales s\nLEFT /* join */ OUTER JOIN (\n SELECT * FROM a\n"
+            " JOIN b\n ON b.id=a.id\n WHERE a.n='WHERE'\n) t\n ON s.id=t.id\n"
+            "INNER JOIN c\n ON s.c=c.id AND coalesce(c.x,1)=1\nORDER BY s.id;"));
+        verifyInvariants(joins);
+        QVERIFY(hasRegion(joins, 1, 7, SqlFoldKind::Join));
+        QVERIFY(hasRegion(joins, 3, 4, SqlFoldKind::Join));
+        QVERIFY(hasRegion(joins, 8, 9, SqlFoldKind::Join));
+        for (const auto &suffix : {QString(), QStringLiteral(";"), QStringLiteral(";\nSELECT 1;")}) {
+            const auto last = findSqlFoldRegions(QStringLiteral("SELECT * FROM a\nJOIN b\n ON b.id=a.id") + suffix);
+            QVERIFY(hasRegion(last, 1, 2, SqlFoldKind::Join));
+        }
+        const auto adjacent = findSqlFoldRegions(QStringLiteral(
+            "SELECT * FROM a\nJOIN b\n ON b.id=a.id\n AND b.k=a.k WHERE b.id=7;"));
+        QVERIFY(hasRegion(adjacent, 1, 2, SqlFoldKind::Join));
+    }
+
     void foldProceduralPairs() {
         using Dialect = sql::Dialect;
         const auto mysql = findSqlFoldRegions(QStringLiteral(

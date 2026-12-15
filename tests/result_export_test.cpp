@@ -475,7 +475,8 @@ public:
         if (dolt() && sql == "SELECT DOLT_HASHOF('HEAD'), DOLT_HASHOF_TABLE(?)" &&
             args == QVector<QVariant>{"items"})
             return mockRows({{head,workingTable}});
-        const bool mySqlStorageLookup = sql.contains("CAST(CONCAT(IF(@@lower_case_table_names=0") &&
+        const bool mySqlStorageLookup = sql.startsWith("SELECT DISTINCT t.SPACE") &&
+            sql.contains("CAST(CONCAT(IF(@@lower_case_table_names=0") &&
             (sql.contains("FROM information_schema.INNODB_TABLESPACES") ||
              sql.contains("FROM information_schema.INNODB_SYS_TABLES"));
         const auto expectedScope = mySqlStorageLookup
@@ -502,6 +503,10 @@ public:
         const auto driver = maria ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
         if (sql.startsWith("SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID")) {
             if (!canReadIdentity) throw std::runtime_error("PROCESS denied");
+            if (!maria && sql.contains("USING filename"))
+                throw std::runtime_error("Unknown character set: filename");
+            if (!sql.contains("BINARY i.NAME=") || !sql.contains("@@lower_case_table_names"))
+                throw std::runtime_error("The dictionary match must check the physical name");
             if (sql.contains("INNODB_SYS_TABLES") != (maria || version.startsWith("5.7")))
                 throw std::runtime_error("Incorrect dictionary for the server version");
             return mockRows({{"fixture-server",id}});
@@ -5943,6 +5948,42 @@ private slots:
         QCOMPARE(diff,QStringList{"ALTER TABLE `spark_catalog`.`sales`.`orders` ALTER COLUMN `quantity` COMMENT 'Order quantity'"});
     }
 
+    void hiveNativeDdlKeepsStorageLocationAndProperties() {
+        struct Native : Database {
+            QueryResult result;
+            QString serverVersion() override { return "3.1"; }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                if (sql == "SHOW CREATE TABLE `events`.`segments`") return result;
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Hive;
+        profile.database = "events";
+        CatalogNode node;
+        node.kind = "table";
+        node.name = node.object = "segments";
+        const auto token = cancellation();
+        const QString ddl =
+            "CREATE EXTERNAL TABLE `segments` (id bigint)\n"
+            "PARTITIONED BY (dt date)\n"
+            "ROW FORMAT SERDE 'test.serde'\n"
+            "STORED AS INPUTFORMAT 'test.input' OUTPUTFORMAT 'test.output'\n"
+            "LOCATION 'hdfs:///datasets/segments'\n"
+            "TBLPROPERTIES ('note'='a;b', 'retention'='90')";
+        for (const auto &line : ddl.split('\n')) db.result.rows.append(QVector<QVariant>{line});
+        QCOMPARE(readHiveSource(db,profile,node,token).sql, ddl);
+        db.result.truncated = true;
+        QVERIFY_EXCEPTION_THROWN(hiveDefinitionText(db,profile,node,token), std::runtime_error);
+        db.result = mockRows({{ddl}});
+        QCOMPARE(hiveDefinitionText(db,profile,node,token), ddl);
+        db.result.cellTruncated = true;
+        QVERIFY_EXCEPTION_THROWN(hiveDefinitionText(db,profile,node,token), std::runtime_error);
+        db.result = mockRows({{"CREATE TABLE segments (id bigint)"}, {QVariant()}, {"LOCATION 'hdfs:///incomplete'"}});
+        QVERIFY_EXCEPTION_THROWN(hiveDefinitionText(db,profile,node,token), std::runtime_error);
+    }
+
     void hiveNativeCatalogUsesSchemaAndParsesAcidAttributes() {
         struct HiveCatalog final : Database {
             QString serverVersion() override { return "4.0.1"; }
@@ -6710,6 +6751,26 @@ private slots:
         r.cellTruncated=true;
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, exportResult(r,ResultExportFormat::Sql,p.driver,"target"));
     }
+    void postgresSpatialInsertKeepsSridAndNativePayload() {
+        QueryResult r;
+        r.columns={"location","area","label","original","raw","free","empty","unknown"};
+        r.columnTypes={"geometry(Point,4326)","public.geography (Polygon, 3857)","text",
+            "geometry(Point,4326)","geometry(Point,4326)","geometry","geometry(Point,4326)","geometry(Point,0)"};
+        r.rows={{"POINT(1 2)","POLYGON EMPTY","POINT(1 2)","SRID=4326;POINT(1 2)",
+                 "0101000020E6100000000000000000F03F0000000000000040","POINT(3 4)",QVariant(),"POINT(5 6)"}};
+        const auto sql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::PostgreSQL,"places");
+        QVERIFY(sql.contains("VALUES (E'SRID=4326;POINT(1 2)', E'SRID=3857;POLYGON EMPTY', E'POINT(1 2)', "
+                             "E'SRID=4326;POINT(1 2)', E'0101000020E6100000000000000000F03F0000000000000040', "
+                             "E'POINT(3 4)', NULL, E'POINT(5 6)');"));
+        r.columnTypes={"geometry(Point,4326)[]","geometry(Point,4326);","notgeometry(Point,4326)",
+                       "geometry(PointZ,4326)","geometry(Point,4326)","geometry(Point,4326)",
+                       "geometry(Point,4326)","geometry(Point,4326)"};
+        r.rows={{"POINT(1 2)","POINT(1 2)","POINT(1 2)","point z (1 2 3)","SRID=3857;POINT(1 2)",
+                 "POINT(1 2)'","not wkt",""}};
+        const auto more=exportResult(r,ResultExportFormat::Sql,DatabaseKind::PostgreSQL,"places");
+        QVERIFY(more.contains("VALUES (E'POINT(1 2)', E'POINT(1 2)', E'POINT(1 2)', E'SRID=4326;point z (1 2 3)', "
+                              "E'SRID=3857;POINT(1 2)', E'SRID=4326;POINT(1 2)''', E'not wkt', E'');"));
+    }
     void postgresStorageAndCascadeUseNativeCommands() {
         PostgresOperationsCatalog fixture;
         ConnectionProfile p;
@@ -7237,6 +7298,72 @@ private slots:
         node.kind="packageBody";
         QCOMPARE(packageCompileSql(profile,node),QString(R"(ALTER PACKAGE "sample"."items" COMPILE BODY)"));
     }
+    void tdSqlCatalogKeepsOneLogicalTablePerExactName() {
+        struct Catalog : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "8.0"; }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                if (!sql.contains("information_schema.tables")) return {};
+                auto result = mockRows({{"ledger","p0",7,"InnoDB","daily"},
+                                        {"Ledger","p0",9,"InnoDB","independent"},
+                                        {"ledger","p1",8,"InnoDB","daily"},
+                                        {"ledger_p1","",1,"InnoDB","independent"}});
+                result.columns = {"TABLE_NAME","PARTITION_NAME","TABLE_ROWS","ENGINE","TABLE_COMMENT"};
+                return result;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::TdSql;
+        CatalogNode folder;
+        folder.kind = "tables";
+        folder.database = "finance";
+        const auto catalog = loadCatalog(db,profile,folder,cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),3);
+        QCOMPARE(catalog.nodes[0].name,QString("ledger"));
+        QCOMPARE(catalog.nodes[0].tableProperties.value("TABLE_COMMENT").toString(),QString("daily"));
+        QVERIFY(!catalog.nodes[0].tableProperties.contains("TABLE_ROWS"));
+        QCOMPARE(catalog.nodes[1].name,QString("Ledger"));
+        QCOMPARE(catalog.nodes[1].tableProperties.value("TABLE_ROWS").toInt(),9);
+        QCOMPARE(catalog.nodes[2].name,QString("ledger_p1"));
+    }
+
+    void sqlServerCatalogExpressionsHaveNamesOnLegacyServers() {
+        struct Catalog : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "10.0"; }
+            QString last;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                last += sql;
+                if (sql.contains("sys.computed_columns"))
+                    return mockRows({{"entry","int",0,QVariant{},4,10,0,0,0,1,QVariant{},56,0,QVariant{},0}});
+                auto result = mockRows({{"entry","type",QVariant{},"note"}});
+                result.columns = {"name","type_desc","object_key","quesail_comment"};
+                return result;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        CatalogNode folder;
+        folder.schema = "dbo";
+        folder.object = "inventory";
+        for (const auto &kind : {"tables","columns","views","materializedViews","functions","procedures","parameters"}) {
+            folder.kind = kind;
+            db.last.clear();
+            const auto catalog = loadCatalog(db,profile,folder,cancellation());
+            QCOMPARE(catalog.nodes.size(),1);
+            QCOMPARE(catalog.nodes.front().comment,QString("note"));
+            QVERIFY2(!db.last.contains(" OFFSET "),qPrintable(db.last));
+            QVERIFY2(!db.last.contains(", NULL,"),qPrintable(db.last));
+            if (db.last.contains("TYPE_NAME(") || db.last.contains("CASE WHEN"))
+                QCOMPARE(db.last.count(" AS type_desc"),db.last.count("TYPE_NAME(") + db.last.count("CASE WHEN"));
+            if (folder.kind == "columns") {
+                QVERIFY(catalog.nodes.front().tableProperties.value("primaryKeyColumn").toBool());
+                QVERIFY(db.last.contains(" AS computed_definition"));
+            }
+        }
+    }
+
     void tdSqlCacheRequiresAllShardedPhysicalTables() {
         using K = DatabaseKind;
         ConnectionProfile profile;
@@ -7631,6 +7758,72 @@ private slots:
         QVERIFY(!sql.contains("9007199254740993.01"));
         QVERIFY_EXCEPTION_THROWN(mysqlRoutineCallSql(DatabaseKind::MySQL,definition,{{1,{Mode::Value,"1 OR 1=1"}}}),std::runtime_error);
     }
+    void oracleTableDetailsRetainIndexesDefaultsAndComments() {
+        struct Catalog final : Database {
+            bool truncateTable = false;
+            int indexReads = 0;
+            QString serverVersion() override { return "12.2"; }
+            QStringList tables() override { return {}; }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &args,
+                                     QueryLimits, const Cancellation &) override {
+                if (sql.contains("GET_DDL") && args == QVector<QVariant>{"TABLE","Ledger","Billing"}) {
+                    auto result = mockRows({{"CREATE TABLE \"Billing\".\"Ledger\" "
+                        "(\"Id\" NUMBER DEFAULT 17 PRIMARY KEY) TABLESPACE \"Data\";"}});
+                    result.cellTruncated = truncateTable;
+                    return result;
+                }
+                if (sql.contains("FROM all_indexes i") && sql.contains("i.index_type<>'LOB'") &&
+                    sql.contains("c.constraint_type IN ('P','U')") && args == QVector<QVariant>{"Billing","Ledger"})
+                    return mockRows({{"CREATE INDEX \"Billing\".\"ix_abs\" ON \"Billing\".\"Ledger\" (ABS(\"Id\"))"}});
+                if (sql.contains("FROM all_tab_comments") && sql.contains("FROM all_col_comments") &&
+                    args == QVector<QVariant>{"Billing","Ledger","Billing","Ledger"})
+                    return mockRows({{QVariant(),"owner's ledger"},{"Id","序号;编号"}});
+                throw std::runtime_error("unexpected bound catalog query");
+            }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                if (sql.contains("FROM all_tab_cols c")) return mockRows({
+                    {"Id","NUMBER","N","17",QVariant{},QVariant{},0,"",1,"NO"}});
+                if (sql.contains("FROM all_tab_comments")) return mockRows({{"owner's ledger"}});
+                if (sql.contains("FROM all_col_comments")) return mockRows({{"Id","序号;编号"}});
+                if (sql.contains("FROM all_tables")) return mockRows({{"Data","NO"}});
+                if (sql.contains("FROM all_constraints c WHERE c.owner=")) return mockRows({{"Ledger_PK","P"}});
+                if (sql.contains("FROM all_indexes i")) return mockRows({
+                    {"Billing","ix_abs","NONUNIQUE","Data","FUNCTION-BASED NORMAL","NO","VALID"}});
+                if (sql.contains("GET_DDL('INDEX'")) {
+                    ++indexReads;
+                    return mockRows({{"CREATE INDEX \"Billing\".\"ix_abs\" ON \"Billing\".\"Ledger\" (ABS(\"Id\"))"}});
+                }
+                if (sql.contains("FROM all_triggers")) return {};
+                throw std::runtime_error(("unexpected SQL: " + sql).toStdString());
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oracle;
+        CatalogNode table;
+        table.schema = "Billing";
+        table.kind = "table";
+        table.name = table.object = "Ledger";
+        const auto details = readCatalogObjectDetails(db,profile,table,cancellation());
+        QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+        QVERIFY2(details.warning.isEmpty(), qPrintable(details.warning));
+        QCOMPARE(db.indexReads, 1);
+        QVERIFY2(details.sql.contains("CREATE INDEX \"Billing\".\"ix_abs\""), qPrintable(details.sql));
+        QVERIFY(details.sql.contains("DEFAULT 17 PRIMARY KEY) TABLESPACE \"Data\";"));
+        QVERIFY(details.sql.contains("COMMENT ON TABLE \"Billing\".\"Ledger\" IS 'owner''s ledger';"));
+        QVERIFY(details.sql.contains("COMMENT ON COLUMN \"Billing\".\"Ledger\".\"Id\" IS '序号;编号';"));
+        QVERIFY(!details.sql.contains(";;"));
+        QVERIFY(!details.incompleteDefinition);
+        TableDefinition minimal;
+        minimal.node = table;
+        QCOMPARE(readOracleTableDdl(db,minimal,cancellation()).join('\n'), details.sql);
+        db.truncateTable = true;
+        QVERIFY_EXCEPTION_THROWN(readOracleTableDdl(db,minimal,cancellation()), std::runtime_error);
+        const auto incomplete = readCatalogObjectDetails(db,profile,table,cancellation());
+        QVERIFY(incomplete.incompleteDefinition);
+        QVERIFY(!incomplete.warning.isEmpty());
+        QVERIFY(!incomplete.sql.contains("CREATE INDEX"));
+    }
+
     void oracleQueryEditUsesTheOriginalSnapshotAndStableIdentity() {
         OracleQuerySourceCatalog catalog;
         ConnectionProfile profile;
@@ -7759,6 +7952,87 @@ private slots:
         QVector<QVariant> bindings;
         QCOMPARE(bindDataColumn(bindings,number,profile.driver,field),QString("?"));
         QCOMPARE(bindings.front().value<OracleInput>().bytes,number.toUtf8());
+    }
+    void damengColumnDetailsStayScopedAndAvoidRedundantReads() {
+        struct Fixture final : Database {
+            bool numericOnly = false, legacy = false, cancelOnRead = false;
+            QStringList sqlCalls;
+            int metadataReads = 0;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "DM8"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override {
+                throw std::runtime_error("unexpected unscoped read");
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString &schema,const QString &table,
+                                     QueryLimits,const Cancellation&) override {
+                if (schema!="OPS" || table!="event_log") throw std::runtime_error("wrong metadata target");
+                ++metadataReads;
+                QueryResult rows;
+                if (kind==JdbcMetadata::PrimaryKeys) {
+                    rows.columns={"COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    rows.rows={{"ID",1,"event_pk"}};
+                } else if (kind==JdbcMetadata::Columns) {
+                    rows.columns={"COLUMN_NAME","TYPE_NAME","DATA_TYPE","NULLABLE","REMARKS","COLUMN_SIZE"};
+                    rows.rows={{"ID","INTEGER",4,0,"event id",10}};
+                    if (!numericOnly) {
+                        rows.rows.push_back({"code","VARCHAR",12,1,"",50});
+                        rows.rows.push_back({"CODE","VARCHAR",12,1,"",40});
+                        rows.rows.push_back({"Tag","VARCHAR2",12,1,"",100});
+                    }
+                } else throw std::runtime_error("unexpected metadata kind");
+                return rows;
+            }
+            QueryResult executeBound(const QString &sql,const QVector<QVariant> &args,
+                                     QueryLimits,const Cancellation& cancel) override {
+                sqlCalls << sql;
+                if (args!=QVector<QVariant>{"OPS","event_log"}) throw std::runtime_error("wrong bindings");
+                if (cancelOnRead) { cancel->store(true); throw std::runtime_error("cancelled"); }
+                const bool lengths=sql.contains("SYS.ALL_TAB_COLUMNS");
+                const bool comments=sql.contains("SYS.ALL_COL_COMMENTS");
+                if (lengths && comments) {
+                    if (legacy) throw std::runtime_error("catalog join unavailable");
+                    return mockRows({{"ID","INTEGER","",0,4,"older id"},
+                                     {"code","VARCHAR","C",20,80,"lower"},
+                                     {"CODE","VARCHAR","B",10,40,""},
+                                     {"TAG","VARCHAR2","C",25,100,"tag value"}});
+                }
+                if (lengths) return mockRows({{"code","VARCHAR","C",20,80},{"CODE","VARCHAR","B",10,40}});
+                if (comments) return mockRows({{"code","lower"},{"TAG","tag value"}});
+                throw std::runtime_error("unexpected metadata lookup");
+            }
+        };
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Dameng;
+        CatalogNode node;
+        node.kind="table";
+        node.schema="OPS";
+        node.object="event_log";
+        for (const auto legacy : {false,true}) {
+            Fixture fixture;
+            fixture.legacy=legacy;
+            const auto table=readTableDefinition(fixture,profile,node,cancellation(),false);
+            QCOMPARE(fixture.metadataReads,2);
+            QCOMPARE(table.columns.size(),4);
+            QCOMPARE(table.columns[0].comment,QString("event id"));
+            QCOMPARE(table.columns[1].type,QString("VARCHAR(20 CHAR)"));
+            QCOMPARE(table.columns[2].type,QString("VARCHAR(40 BYTE)"));
+            QCOMPARE(table.columns[1].comment,QString("lower"));
+            QVERIFY(table.columns[2].comment.isEmpty());
+            QCOMPARE(table.columns[3].comment,QString("tag value"));
+            QCOMPARE(fixture.sqlCalls.size(),legacy ? 3 : 1);
+            for (const auto &sql : fixture.sqlCalls) {
+                QVERIFY(sql.contains("owner=?") && sql.contains("table_name=?"));
+                QVERIFY(!sql.contains("SF_GET_TYPE_WITH_LENGTH"));
+            }
+        }
+        Fixture numeric;
+        numeric.numericOnly=true;
+        QCOMPARE(readTableDefinition(numeric,profile,node,cancellation(),false).columns.size(),1);
+        QVERIFY(numeric.sqlCalls.isEmpty());
+        Fixture cancelled;
+        cancelled.cancelOnRead=true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,readTableDefinition(cancelled,profile,node,cancellation(),false));
+        QCOMPARE(cancelled.sqlCalls.size(),1);
     }
     void damengSchemaExportClosesItsMetadataHandleOnSuccessAndFailure() {
         DamengCatalog catalog;
@@ -7941,6 +8215,65 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(exportResult(result, ResultExportFormat::Sql, DatabaseKind::Oracle, "Sample Table"),
                                  std::runtime_error);
     }
+    void oracleSequenceAndRowTriggerSurviveSchemaScriptRoundTrip() {
+        struct Catalog final : OracleSchemaCatalog {
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &args, QueryLimits limits,
+                                     const Cancellation &cancel) override {
+                if (sql.contains("FROM all_objects o")) return mockRows({
+                    {"FillId", "TRIGGER", "11", "date", "VALID", QVariant{}},
+                    {"Table", "TABLE", "10", "date", "VALID", QVariant{}},
+                    {"Ids", "SEQUENCE", "12", "date", "VALID", QVariant{}}});
+                if (sql.contains("FROM all_dependencies")) return mockRows({
+                    {"FillId","TRIGGER","Table","TABLE"}, {"FillId","TRIGGER","Ids","SEQUENCE"}});
+                if (sql.contains("FROM all_triggers")) return mockRows({{"FillId"}});
+                if (sql.contains("GET_DDL")) {
+                    if (args == QVector<QVariant>{"SEQUENCE","Ids","Owner"})
+                        return mockRows({{"CREATE SEQUENCE \"Owner\".\"Ids\" START WITH 7 INCREMENT BY 1;"}});
+                    if (args == QVector<QVariant>{"TRIGGER","FillId","Owner"})
+                        return mockRows({{"CREATE OR REPLACE EDITIONABLE TRIGGER \"Owner\".\"FillId\"\n"
+                            "BEFORE INSERT ON \"Owner\".\"Table\" FOR EACH ROW\n"
+                            "BEGIN\n  IF :NEW.\"id\" IS NULL THEN\n"
+                            "    SELECT \"Owner\".\"Ids\".NEXTVAL INTO :NEW.\"id\" FROM dual;\n"
+                            "  END IF;\nEND;\n/"}});
+                }
+                return OracleSchemaCatalog::executeBound(sql,args,limits,cancel);
+            }
+        };
+        for (bool withData : {false,true}) {
+            Catalog catalog;
+            QByteArray bytes;
+            QBuffer output(&bytes);
+            QVERIFY(output.open(QIODevice::WriteOnly));
+            writeOracleSchemaSql(catalog, "Owner", output, {cancellation(), {}}, withData);
+            const auto script = bytes.toStdString();
+            const auto dialect = sql::Dialect::Oracle;
+            const auto statements = sql::splitStatements(script,dialect);
+            int sequences = 0, triggers = 0, disables = 0, inserts = 0;
+            for (const auto &span : statements) {
+                const auto text = sql::statementSource(script,span,dialect);
+                if (text.find("CREATE SEQUENCE") != text.npos) ++sequences;
+                if (text.find("INSERT INTO") != text.npos) ++inserts;
+                if (text.find("EDITIONABLE TRIGGER") != text.npos) {
+                    QCOMPARE(sequences,1);
+                    QCOMPARE(inserts,withData ? 129 : 0);
+                    QVERIFY(span.compound);
+                    QVERIFY(text.find(".NEXTVAL INTO :NEW.") != text.npos);
+                    QVERIFY(text.find("END IF;\nEND;") != text.npos);
+                    QVERIFY(text.find("ALTER TRIGGER") == text.npos);
+                    ++triggers;
+                }
+                if (text.find("ALTER TRIGGER") != text.npos) {
+                    QCOMPARE(triggers,1);
+                    QVERIFY(text.find("DISABLE") != text.npos);
+                    ++disables;
+                }
+            }
+            QCOMPARE(sequences,1);
+            QCOMPARE(triggers,1);
+            QCOMPARE(disables,1);
+        }
+    }
+
     void oracleSchemaWritesDataBeforeDependentObjectsAndClosesSnapshot() {
         OracleSchemaCatalog catalog;
         QByteArray bytes;

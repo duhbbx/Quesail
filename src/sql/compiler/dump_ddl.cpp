@@ -1,4 +1,6 @@
+#include "cockroach_index.hpp"
 #include "sqlserver_alter_index.hpp"
+#include "doris_columns.hpp"
 #include "mysql_online_ddl.hpp"
 #include "postgres_namespace.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -34,18 +36,100 @@ public:
     range(visibility.origin);
     out << '}';
   }
+  template<class Options>
+  void olapIndexFields(const Options &index, const char *method) {
+    key("nameRange"); range(index.nameRange);
+    key("columnRange"); range(index.columnRange);
+    if (*method) {
+      key("using"); value(std::string(method));
+      key("typeRange"); range(index.typeRange);
+    }
+    if (!index.properties.empty()) {
+      key("properties"); out << '{';
+      bool comma = false;
+      for (const auto &[name, property] : index.properties) {
+        if (comma) out << ',';
+        comma = true;
+        value(name); out << ':'; value(property);
+      }
+      out << '}';
+    }
+    if (index.comment) {
+      key("comment"); value(*index.comment);
+      key("commentRange"); range(index.commentRange);
+    }
+  }
+  void starRocksIndexFields(const StarRocksIndexOptions &index) {
+    olapIndexFields(index, starRocksIndexTypeName(index.type));
+  }
+  void dorisIndex(const DorisIndexOptions &index) {
+    key("dorisIndex");
+    out << "{\"implicitMethod\":";
+    value(index.type == DorisIndexType::Implicit);
+    olapIndexFields(index, dorisIndexTypeName(index.type));
+    if (index.ifNotExists) { key("ifNotExists"); value(true); }
+    if (!index.propertyRanges.empty()) {
+      key("propertyRanges");
+      out << '[';
+      for (std::size_t i = 0; i < index.propertyRanges.size(); ++i) {
+        if (i) out << ',';
+        range(index.propertyRanges[i]);
+      }
+      out << ']';
+    }
+    if (!index.properties.empty()) { key("propertiesRange"); range(index.propertiesRange); }
+    out << '}';
+  }
+  void starRocksIndex(const StarRocksIndexOptions &index) {
+    key("starRocksIndex");
+    out << "{\"implicitBitmap\":";
+    value(index.type == StarRocksIndexType::Implicit);
+    starRocksIndexFields(index);
+    out << '}';
+  }
+  void mysqlKeyLocation(const IndexElement &part) {
+    if (part.mysqlFunctionalInputs) {
+      const auto &inputs = *part.mysqlFunctionalInputs;
+      key("mysqlInputColumns");
+      out << '[';
+      for (std::size_t i = 0; i < inputs.columns.size(); ++i) {
+        if (i) out << ',';
+        out << inputs.columns[i];
+      }
+      out << ']';
+      key("mysqlInputsResolved"); value(inputs.resolved);
+    }
+    if (part.mysqlArray) {
+      key("mysqlMultiValued"); value(true);
+      key("arrayKeyword"); range(part.mysqlArray->keyword);
+      if (part.mysqlArray->explicitInteger) { key("explicitInteger"); value(true); }
+    }
+    if (part.mysqlExplicitAsc) { key("explicitAsc"); value(true); }
+    if (part.mysqlKeyRange.end > part.mysqlKeyRange.begin) {
+      key("keyRange"); range(part.mysqlKeyRange);
+    }
+  }
   template<class Name> void tableIndex(const BasicTableIndex<Name> &index) {
     out << "{\"name\":";
     if (index.name) value(*index.name);
     else out << "null";
     key("unique");
     value(index.unique);
+    if (index.mysqlConstraint) {
+      key("mysqlConstraint"); value(true);
+      if (index.mysqlConstraintName) {
+        key("constraintName"); value(*index.mysqlConstraintName);
+        key("nameFromConstraint"); value(index.mysqlNameFromConstraint);
+      }
+    }
     if (index.global) {
       key("global");
       value(true);
     }
     key("method");
     out << int(index.method);
+    if (index.doris) dorisIndex(*index.doris);
+    if (index.starRocks) starRocksIndex(*index.starRocks);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
     if (index.polarDbX) polarDbXIndex(*index.polarDbX);
     if (index.ydb) {
@@ -77,6 +161,7 @@ public:
       out << "{\"expression\":" << part.expression << ",\"prefixLength\":" << part.prefixLength;
       key("descending");
       value(part.descending);
+      mysqlKeyLocation(part);
       if (part.mysqlExpressionKey) {
         key("mysqlExpressionKey");
         value(true);
@@ -487,6 +572,14 @@ public:
       key("structured");
       out << "{\"kind\":";
       value(std::string(structuredTypeKindName(t.structured->kind)));
+      if (isDorisGrammar(t.structured->olapDialect)) {
+        key("dialect");
+        value(std::string(t.structured->olapDialect == SqlExtension::Doris ? "doris" : "selectdb"));
+        if (!t.structured->fieldComments.empty()) {
+          key("fieldComments");
+          list(t.structured->fieldComments);
+        }
+      }
       key("names");
       out << '[';
       for (std::size_t i = 0; i < t.structured->names.size(); ++i) {
@@ -765,6 +858,10 @@ public:
       range(col.sapIqCardinality->origin);
       out << '}';
     }
+    if (col.dorisRole) {
+      key("dorisColumnRole"); value(std::string(dorisColumnRoleName(col.dorisRole->role)));
+      key("dorisColumnRoleRange"); range(col.dorisRole->origin);
+    }
     if (col.autoRandom) {
       key("autoRandom");
       out << "{\"shardBits\":";
@@ -791,6 +888,10 @@ public:
     }
     key("stored");
     value(col.stored);
+    if (col.mariaDbPersistent) {
+      key("mariaDbPersistent");
+      value(true);
+    }
     if (col.manticoreText) {
       key("manticoreText");
       out << "{\"indexed\":";
@@ -1098,6 +1199,8 @@ public:
     list(d.indexedTable);
     key("indexMethod");
     list(d.indexMethod);
+    if (d.dorisIndex) dorisIndex(*d.dorisIndex);
+    if (d.starRocksIndex) starRocksIndex(*d.starRocksIndex);
     if (d.mysqlIndexMethod != TableIndexMethod::Default) {
       key("mysqlIndexMethod");
       value(std::string(d.mysqlIndexMethod == TableIndexMethod::Btree ? "BTREE" : "HASH"));
@@ -1295,6 +1398,44 @@ public:
         column(*a.column);
       else
         out << "null";
+      if (a.mysqlPlacement) {
+        key("mysqlPlacement");
+        out << "{\"first\":";
+        value(a.mysqlPlacement->kind == MySqlColumnPosition::First);
+        key(a.mysqlPlacement->kind == MySqlColumnPosition::Before ? "before" : "after");
+        value(a.mysqlPlacement->anchor);
+        key("origin"); range(a.mysqlPlacement->origin);
+        out << '}';
+      }
+      if (a.dorisChange && a.dorisChange->group) {
+        key("dorisAddGroup"); range(*a.dorisChange->group);
+      }
+      if (const auto &change = a.dorisChange; change && (!change->group || change->group->end == a.origin.end)) {
+        if (!change->order.empty()) {
+          key("dorisColumnOrder"); out << '[';
+          bool comma = false;
+          for (const auto &field : change->order) {
+            if (comma) out << ',';
+            comma = true;
+            value(field);
+          }
+          out << ']';
+        }
+        key("dorisChangeRange"); range(change->origin);
+        if (change->first) { key("first"); value(true); }
+        if (change->after) { key("after"); value(*change->after); }
+        if (change->rollup) { key("rollup"); value(*change->rollup); }
+        if (!change->properties.empty()) {
+          key("dorisProperties"); out << '{';
+          bool comma = false;
+          for (const auto &[name, setting] : change->properties) {
+            if (comma) out << ',';
+            comma = true;
+            value(name); out << ':'; value(setting);
+          }
+          out << '}';
+        }
+      }
       if (a.columnVisibility) {
         key("columnVisible");
         value(a.columnVisibility->visible);
@@ -1395,6 +1536,7 @@ public:
       value(k.nulls);
       out << ",\"descending\":";
       value(k.descending);
+      mysqlKeyLocation(k);
       if (k.mysqlExpressionKey) {
         key("mysqlExpressionKey");
         value(true);
@@ -1430,6 +1572,50 @@ public:
     if (d.postgresIndexConcurrently) {
       key("indexConcurrently");
       value(true);
+    }
+    if (const auto &index = d.cockroachIndex) {
+      key("cockroachIndex");
+      out << "{\"prefix\":";
+      value(std::string(index->prefix == CockroachIndexPrefix::Inverted ? "INVERTED" :
+                        index->prefix == CockroachIndexPrefix::Vector ? "VECTOR" : "INDEX"));
+      key("range"); range(index->origin);
+      if (!index->targets.empty()) {
+        key("indexTargets");
+        out << '[';
+        bool comma = false;
+        for (const auto &target : index->targets) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"owner\":";
+          list(target.owner);
+          key("range"); range(target.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (index->renameTo) {
+        key("renameTo"); value(*index->renameTo);
+        key("renameRange"); range(index->renameOrigin);
+      }
+      if (index->stored != CockroachStoredColumns::None) {
+        key("stored"); value(std::string(cockroachStoredName(index->stored)));
+      }
+      if (index->hashSharded) {
+        key("hashSharded"); value(true);
+        key("hashRange"); range(index->hashOrigin);
+        if (index->bucketCount) {
+          key("bucketCount"); out << *index->bucketCount;
+          key("bucketRange"); range(index->bucketOrigin);
+          key("legacyBucketCount"); value(index->legacyBucketCount);
+        }
+        if (!index->shardColumns.empty()) { key("shardColumns"); list(index->shardColumns); }
+      }
+      if (index->visibility != CockroachVisibility::Default) {
+        key("visibility"); value(std::string(cockroachVisibilityName(index->visibility)));
+        key("visibilityRange"); range(index->visibilityOrigin);
+        if (!index->fraction.empty()) { key("fraction"); value(index->fraction); }
+      }
+      out << '}';
     }
     if (d.yugabyteIndexNonconcurrently) {
       key("yugabyteIndexNonconcurrently");
@@ -1787,6 +1973,43 @@ public:
     value(d.tablespace);
     key("onCommit");
     value(d.onCommit);
+    if (d.postgresRecursiveView) {
+      key("postgresRecursiveView");
+      range(*d.postgresRecursiveView);
+    }
+    if (d.postgresViewSchema) {
+      key("postgresViewSchema");
+      value(*d.postgresViewSchema);
+    }
+    if (const auto &owner = d.postgresViewOwner) {
+      key("postgresViewOwner");
+      out << "{\"kind\":" << int(owner->kind);
+      key("name"); value(owner->name);
+      key("origin"); range(owner->origin);
+      out << '}';
+    }
+    if (const auto &options = d.postgresViewOptions) {
+      key("postgresViewOptions");
+      out << "{\"securityBarrier\":";
+      value(options->securityBarrier);
+      key("origin"); range(options->origin);
+      if (!options->reset.empty()) {
+        key("reset");
+        out << '[';
+        for (std::size_t i = 0; i < options->reset.size(); ++i) {
+          if (i) out << ',';
+          value(std::string(pgViewOptionName(options->reset[i])));
+        }
+        out << ']';
+      }
+      key("securityInvoker");
+      value(options->securityInvoker);
+      if (options->check) {
+        key("checkOption");
+        value(std::string(*options->check == PgViewCheck::Local ? "local" : "cascaded"));
+      }
+      out << '}';
+    }
     key("viewCheck");
     value(d.viewCheck);
     if (d.postgresForeignTable) {
@@ -1902,6 +2125,41 @@ public:
         value(std::string(*view.restriction == OracleViewRestriction::ReadOnly ? "READ ONLY" : "CHECK OPTION"));
       }
       key("constraint"); value(view.constraint);
+      if (view.alteredReliance) { key("alteredReliance"); value(view.alteredReliance); }
+      if (!view.uniqueColumns.empty()) { key("uniqueColumns"); list(view.uniqueColumns); }
+      if (!view.visibility.empty()) {
+        key("visibility");
+        out << '[';
+        for (std::size_t i = 0; i < view.visibility.size(); ++i) {
+          if (i) out << ',';
+          const auto &[index, property] = view.visibility[i];
+          out << "{\"columnIndex\":" << index;
+          key("visible"); value(property.visible);
+          key("origin"); range(property.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (!view.keys.empty()) {
+        key("keys");
+        out << '[';
+        for (std::size_t i = 0; i < view.keys.size(); ++i) {
+          if (i) out << ',';
+          const auto &item = view.keys[i];
+          out << "{\"kind\":" << int(item.kind);
+          key("name"); value(item.name);
+          key("columns"); list(item.columns);
+          key("inlineColumn"); value(item.inlineColumn);
+          key("aliasesBefore"); out << item.aliasesBefore;
+          key("referencedTable"); list(item.referencedTable);
+          key("referencedColumns"); list(item.referencedColumns);
+          key("rely"); value(item.rely);
+          key("explicitNovalidate"); value(item.explicitNovalidate);
+          key("origin"); range(item.origin);
+          out << '}';
+        }
+        out << ']';
+      }
       if (view.build) {
         key("build");
         value(std::string(oracleMaterializedBuildName(*view.build)));
@@ -2030,6 +2288,10 @@ public:
         value(std::string(schemes[static_cast<std::size_t>(*ndb.partitionBalance)]));
       }
       out << '}';
+    }
+    if (d.damengIndexKind) {
+      key("damengIndexKind");
+      value(std::string(*d.damengIndexKind == DamengIndexKind::Spatial ? "SPATIAL" : "BITMAP"));
     }
     if (d.damengAutoIncrementStart) {
       key("damengAutoIncrementStart");
@@ -4051,6 +4313,121 @@ public:
       key("sortColumns"); list(layout.sortColumns);
       if (layout.buckets) { key("buckets"); out << *layout.buckets; }
       key("automaticBuckets"); value(layout.automaticBuckets);
+      if (layout.view) {
+        const auto &view = *layout.view;
+        if (!view.indexes.empty()) {
+          key("indexes"); out << '[';
+          bool first = true;
+          for (const auto &index : view.indexes) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"name\":"; value(index.name);
+            key("column"); value(index.column);
+            key("range"); range(index.origin);
+            starRocksIndexFields(index);
+            out << '}';
+          }
+          out << ']';
+        }
+        if (!view.columnComments.empty()) {
+          key("columnComments"); out << '[';
+          bool first = true;
+          for (const auto &comment : view.columnComments) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"index\":" << comment.index;
+            key("text"); value(comment.text);
+            key("range"); range(comment.origin);
+            out << '}';
+          }
+          out << ']';
+        }
+        if (view.action != StarRocksViewAction::Definition) {
+          constexpr const char *actions[]{"definition", "changeRefresh", "activate", "deactivate",
+              "rename", "swap", "setProperties", "refresh", "cancelRefresh", "forceDrop"};
+          static_assert(sizeof(actions) / sizeof(*actions) == static_cast<unsigned>(StarRocksViewAction::ForceDrop) + 1);
+          key("viewAction"); value(std::string(actions[static_cast<unsigned>(view.action)]));
+          key("actionRange"); range(view.actionOrigin);
+          if (!view.swapTarget.empty()) { key("swapTarget"); list(view.swapTarget); }
+        }
+        if (view.schedule) {
+          const auto &schedule = *view.schedule;
+          key("schedule"); out << "{\"interval\":" << schedule.interval;
+          key("intervalRange"); range(schedule.intervalRange);
+          key("unit"); value(schedule.unit);
+          key("unitRange"); range(schedule.unitRange);
+          if (schedule.startRange.end) {
+            key("start"); value(schedule.startTime);
+            key("startRange"); range(schedule.startRange);
+          }
+          out << '}';
+        }
+        if (view.request) {
+          const auto &request = *view.request;
+          key("request"); out << "{\"force\":"; value(request.force);
+          if (request.wait != StarRocksRefreshWait::Unspecified) {
+            key("wait"); value(std::string(request.wait == StarRocksRefreshWait::Sync ? "SYNC" : "ASYNC"));
+          }
+          if (request.priority) {
+            key("priority"); out << *request.priority;
+            key("priorityRange"); range(request.priorityRange);
+          }
+          if (request.lowerRange.end) {
+            key("lower"); value(request.lower);
+            key("lowerRange"); range(request.lowerRange);
+            key("upper"); value(request.upper);
+            key("upperRange"); range(request.upperRange);
+          }
+          if (!request.keys.empty()) {
+            key("compositeKeys"); value(request.compositeKeys);
+            key("partitionKeys"); out << '[';
+            bool comma = false;
+            for (const auto &tuple : request.keys) {
+              if (comma) out << ',';
+              comma = true;
+              out << '[';
+              bool separator = false;
+              for (const auto &field : tuple) {
+                if (separator) out << ',';
+                separator = true;
+                out << "{\"value\":"; value(field.value);
+                key("range"); range(field.origin);
+                out << '}';
+              }
+              out << ']';
+            }
+            out << ']';
+          }
+          out << '}';
+        }
+        if (view.partitionColumn) {
+          key("partitionColumn"); value(*view.partitionColumn);
+          key("partitionRange"); range(view.partitionOrigin);
+          if (!view.additionalPartitionColumns.empty()) {
+            key("additionalPartitionColumns"); list(view.additionalPartitionColumns);
+          }
+          if (!view.str2dateFormat.empty()) { key("str2dateFormat"); value(view.str2dateFormat); }
+          if (!view.partitionColumnRanges.empty()) {
+            key("partitionColumnRanges"); out << '[';
+            for (std::size_t i = 0; i < view.partitionColumnRanges.size(); ++i) {
+              if (i) out << ',';
+              range(view.partitionColumnRanges[i]);
+            }
+            out << ']';
+          }
+          if (!view.dateTruncUnit.empty()) { key("dateTruncUnit"); value(view.dateTruncUnit); }
+        }
+        if (view.refresh != OlapRefreshMode::Unspecified) {
+          key("refreshMode");
+          value(std::string(view.refresh == OlapRefreshMode::Schedule ? "SCHEDULE" :
+                            view.refresh == OlapRefreshMode::OnChange ? "ON_CHANGE" :
+                            view.refresh == OlapRefreshMode::Async ? "ASYNC" : "MANUAL"));
+          key("refreshRange"); range(view.refreshOrigin);
+          if (view.start != OlapRefreshStart::Unspecified) {
+            key("refreshStart"); value(std::string(view.start == OlapRefreshStart::Deferred ? "DEFERRED" : "IMMEDIATE"));
+          }
+        }
+      }
       key("properties"); out << '{';
       bool comma = false;
       for (const auto &[name, property] : layout.properties) {

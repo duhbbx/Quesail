@@ -29,6 +29,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/object_management.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/postgres_materialized_view.hpp"
@@ -86,6 +87,46 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void nullAndRestrictedViewDefinitionsStayClosed() {
+        using K = DatabaseKind;
+        for (auto driver : {K::Kingbase,K::PostgreSQL,K::SQLServer}) {
+            ConnectionProfile profile;
+            profile.driver = driver;
+            profile.database = "app";
+            auto view = viewNode("tenant","sales");
+            view.database = profile.database;
+            ViewCatalog db;
+            for (const auto &payload : {QVariant{},QVariant("  \n")}) {
+                db.answer = [&](const QString &) { return rows({{payload}}); };
+                db.statements.clear();
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,view,cancellation()));
+                QCOMPARE(db.statements.size(),1);
+                QVERIFY(db.statements.front().contains(driver == K::SQLServer ? "OBJECT_DEFINITION" : "get_viewdef"));
+            }
+            db.statements.clear();
+            db.answer = [&](const QString &sql) {
+                if (sql.contains("OBJECT_DEFINITION"))
+                    return rows({{"CREATE VIEW [tenant].[sales] AS SELECT 1 AS id"}});
+                if (sql.contains("sys.sql_modules"))
+                    return rows({{true,true,0,71}});
+                if (sql.contains("get_viewdef")) return rows({{"SELECT 1 AS id"}});
+                if (sql.contains("reloptions")) return rows({});
+                if (sql.contains("attname")) return rows({{"id"}});
+                return QueryResult{};
+            };
+            const auto source = readSourceDefinition(db,profile,view,cancellation());
+            QVERIFY(source.exists && source.sql.contains("SELECT 1 AS id"));
+            if (driver == K::SQLServer) {
+                QCOMPARE(source.creationContext.value("sqlServerViewId").toString(),QString("71"));
+                view.key = "42";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,view,cancellation()));
+            } else {
+                QVERIFY(source.sql.contains("CREATE OR REPLACE VIEW"));
+                QVERIFY(source.sql.contains("\"tenant\".\"sales\" (\"id\")"));
+            }
+        }
+    }
+
     void nacosRetainsConfigurationIdentityAndCasHashes() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Nacos;
@@ -460,6 +501,61 @@ private slots:
                 }
             }
         }
+    }
+
+    void genericJdbcMySqlDetailsUseTheVerifiedRelation() {
+        ViewCatalog db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::CustomJdbc;
+        CatalogNode target;
+        target.kind = "table";
+        target.database = "orders";
+        target.object = target.name = "line`item";
+        QString product = "MySQL";
+        QString actual = target.object;
+        db.metadata = [&](JdbcMetadata op, const QString&, const QString&) {
+            using M = JdbcMetadata;
+            if (op == M::GenericCapabilities)
+                return rows({{"orders","","`",".","true","true","false",product,"true"}},
+                    {"CURRENT_CATALOG","CURRENT_SCHEMA","IDENTIFIER_QUOTE","CATALOG_SEPARATOR","CATALOG_FIRST",
+                     "CATALOGS_IN_DML","SCHEMAS_IN_DML","PRODUCT_NAME","DRIVER_READ_ONLY"});
+            if (op == M::GenericRelations)
+                return rows({{"orders","",actual,target.kind.toUpper()}},
+                    {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","TABLE_TYPE"});
+            if (op == M::GenericColumns)
+                return rows({{"orders","",actual,"id",4,"INTEGER",1,0}},
+                    {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","DATA_TYPE","TYPE_NAME","ORDINAL_POSITION","NULLABLE"});
+            return QueryResult{};
+        };
+        const QString ddl = "CREATE TABLE `line``item` (id INT PRIMARY KEY) ENGINE=InnoDB";
+        auto result = rows({{actual,ddl}}, {"Table","Create Table"});
+        db.answer = [&](const QString&) { return result; };
+        const auto inspect = [&] { return readCatalogObjectDetails(db,profile,target,cancellation()); };
+        const auto first = inspect();
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QCOMPARE(first.sql, ddl);
+        QCOMPARE(db.statements,QStringList{"SHOW CREATE TABLE `orders`.`line``item`"});
+        result.cellTruncated = true;
+        const auto truncated = inspect();
+        QVERIFY(truncated.incompleteDefinition && truncated.sql.isEmpty());
+        QVERIFY(!truncated.warning.isEmpty() && truncated.properties.contains({"字段数","1"}));
+        profile.driver = DatabaseKind::JdbcX;
+        product = "MariaDB";
+        target.kind = "view";
+        result = rows({{actual,"CREATE VIEW v AS SELECT 1","utf8mb4"}}, {"View","Create View","character_set_client"});
+        QCOMPARE(inspect().sql, QString("CREATE VIEW v AS SELECT 1"));
+        QCOMPARE(db.statements.last(), QString("SHOW CREATE VIEW `orders`.`line``item`"));
+        result.rows[0][0] = "other";
+        QVERIFY(inspect().sql.isEmpty());
+        db.statements.clear();
+        actual = "renamed";
+        QVERIFY(!inspect().error.isEmpty());
+        actual = target.object;
+        product = "Other";
+        QVERIFY(inspect().sql.isEmpty());
+        target.database = "changed";
+        QVERIFY(!inspect().error.isEmpty());
+        QVERIFY(db.statements.isEmpty());
     }
 
     void genericJdbcMetadataUsesExactCatalogAndSchema() {
@@ -2017,6 +2113,71 @@ private slots:
         view.key="43";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
     }
+    void oscarViewDdlUsesOnlySelectedAliases() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oscar;
+        ViewCatalog db;
+        auto node = viewNode("REPORTING", "TODAY");
+        bool incomplete = false;
+        db.answer = [&](const QString& sql) {
+            if (sql.contains("V_SYS_VIEWS") && db.bindings == QVector<QVariant>{"REPORTING","TODAY"})
+                return rows({{12,"SELECT id, label FROM events;", "NONE"}});
+            if (sql.contains("V_SYS_VIEW_PRIVILEGES")) return QueryResult{};
+            throw std::runtime_error("unscoped Oscar query");
+        };
+        db.metadata = [&](JdbcMetadata op,const QString&,const QString&) {
+            if (op != JdbcMetadata::Columns) return QueryResult{};
+            auto result = rows({{"OLD","TODAY","WRONG","INTEGER",1},
+                                {"REPORTING","TODAY","KEY","INTEGER",1},
+                                {"REPORTING","TODAY","LABEL","VARCHAR",2}},
+                               {"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","ORDINAL_POSITION"});
+            result.truncated = incomplete;
+            return result;
+        };
+        const auto def = readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(def.sql,QString("CREATE VIEW \"REPORTING\".\"TODAY\" (\"KEY\", \"LABEL\") AS\nSELECT id, label FROM events;"));
+        incomplete = true;
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancellation()),std::runtime_error);
+    }
+
+    void kingbaseTableDdlUsesOnlyResolvedSchemaAndRelation() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Kingbase;
+        profile.database = "sales";
+        ViewCatalog db;
+        CatalogNode node;
+        node.kind = "table";
+        node.object = node.name = "line_item";
+        node.database = profile.database;
+        db.answer = [](const QString& sql) {
+            if (sql == "SELECT current_schema()") return rows({{"tenant"}});
+            if (sql == "SELECT sys_catalog.current_database()") return rows({{"sales"}});
+            throw std::runtime_error(("unexpected query: " + sql).toStdString());
+        };
+        bool missing = false;
+        db.metadata = [&](JdbcMetadata op,const QString& schema,const QString& object) {
+            if (schema!="tenant" || object!="line_item") return QueryResult{};
+            if (op==JdbcMetadata::PrimaryKeys)
+                return rows({{"tenant","line_item","id",1,"pk_line"},
+                             {"other","line_item","id",2,"other_pk"}},
+                            {"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"});
+            if (op!=JdbcMetadata::Columns) return QueryResult{};
+            auto fields = rows({{"other","line_item","other_id","INTEGER",1},
+                                {"tenant","lineXitem","sibling","INTEGER",1}},
+                               {"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","ORDINAL_POSITION"});
+            if (!missing) fields.rows.append(QVector<QVariant>{"tenant","line_item","id","INTEGER",1});
+            return fields;
+        };
+        const auto definition = readTableDefinition(db,profile,node,cancellation(),false);
+        QCOMPARE(definition.columns.size(),1);
+        QCOMPARE(definition.columns.front().primaryKey,1);
+        QCOMPARE(definition.primaryKeyName,QString("pk_line"));
+        const auto ddl = createTableSql(profile,definition);
+        QVERIFY2(ddl.contains("\"tenant\".\"line_item\"") && ddl.contains("\"id\" INTEGER"),qPrintable(ddl));
+        missing = true;
+        QVERIFY_EXCEPTION_THROWN(readTableDefinition(db,profile,node,cancellation(),false),std::runtime_error);
+    }
+
     void oscarMaterializedCatalogAndNativeRefreshUseExactIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Oscar;
@@ -2662,6 +2823,11 @@ private slots:
             db.answer=[&](const QString& q){
                 if(q.startsWith("SHOW CREATE"))return rows({{n.object,ddl,"utf8mb4","utf8mb4_bin"}},
                     {"View","Create View","character_set_client","collation_connection"});
+                // The materialized view directory and ordinary views overlap on SelectDB.
+                if (k == DatabaseKind::SelectDb) {
+                    if (q.contains("mv_infos(")) return rows({{"rollup"}},{"Name"});
+                    return rows({{n.object,"VIEW"},{"rollup","VIEW"}},{"table_name","table_type"});
+                }
                 if(q.contains("mv_infos"))return rows({});
                 return rows({{n.object,"VIEW"}});
             };
@@ -3048,6 +3214,90 @@ private slots:
             QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
         }
     }
+    void viewDefinitionKeepsMultilineAndRejectsAmbiguousMetadata() {
+        auto node = viewNode("sales", "recent");
+        node.database = "orders";
+        ConnectionProfile p;
+        p.database = node.database;
+        p.driver = DatabaseKind::MySQL;
+        ViewCatalog db;
+        const QString ddl = "CREATE SQL SECURITY INVOKER VIEW `recent` AS\n"
+                            "SELECT 'x; -- y' AS id, /* field */\n 2 AS qty\n-- end";
+        const QStringList names{"View","Create View","character_set_client","collation_connection"};
+        db.answer = [&](const QString &) { return rows({{"recent",ddl,"utf8mb4","utf8mb4_bin"}},names); };
+        const auto saved = readSourceDefinition(db,p,node,cancellation());
+        QCOMPARE(saved.sql, ddl);
+        QVERIFY(rewriteSourceTarget(saved.sql,p,node).endsWith(ddl.mid(ddl.indexOf(" AS\n"))));
+        db.answer = [&](const QString &) {
+            return rows({{"recent",ddl,"CREATE VIEW other AS SELECT 1"}},{"View","Create View","CREATE VIEW"});
+        };
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,p,node,cancellation()));
+        db.answer = [&](const QString &) { return rows({{"recent",ddl}},names); };
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,p,node,cancellation()));
+    }
+
+    void postgresViewDdlExportsMetadataComments() {
+        auto node = viewNode("team's", "v\"sales");
+        ConnectionProfile p;
+        p.database = node.database = "orders";
+        for (auto k : {DatabaseKind::Kingbase, DatabaseKind::UxDb, DatabaseKind::PostgreSQL, DatabaseKind::GaussDb}) {
+            p.driver = k;
+            ViewCatalog db;
+            bool restricted = false;
+            bool comments = true;
+            db.answer = [&](const QString &sql) {
+                if (sql.contains("get_viewdef")) return rows({{"SELECT 1 AS a -- keep me;"}});
+                if (sql.contains("d.objsubid")) {
+                    if (restricted) {
+                        QueryResult result;
+                        result.cellTruncated = true;
+                        return result;
+                    }
+                    return comments ? rows({{0, QVariant(), "O'Reilly; note"}, {1,"a\"b","row\\key"}}) : rows({});
+                }
+                if (sql.contains("attname")) return rows({{"a\"b"}});
+                return rows({});
+            };
+            const auto exportSql = [&] { return readCatalogDdl(db,p,node,CatalogDdl::Create,cancellation()); };
+            const auto text = exportSql();
+            const QString target = "\"team's\".\"v\"\"sales\"";
+            QVERIFY2(text.contains("COMMENT ON VIEW " + target + " IS E'O''Reilly; note';"),qPrintable(text));
+            QVERIFY(text.contains("COMMENT ON COLUMN " + target + ".\"a\"\"b\" IS E'row\\\\key';"));
+            QVERIFY(text.contains("-- keep me;\n;"));
+            const QString prefix = k == DatabaseKind::Kingbase ? "sys_catalog.sys_" :
+                                   k == DatabaseKind::UxDb ? "ux_catalog.ux_" : "pg_catalog.pg_";
+            QVERIFY(db.statements.join(" ").contains(prefix + "description"));
+            QVERIFY(!readSourceDefinition(db,p,node,cancellation()).sql.contains("COMMENT ON "));
+            comments = false;
+            QVERIFY(!exportSql().contains("COMMENT ON "));
+            restricted = true;
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, exportSql());
+        }
+    }
+
+    void postgresViewColumnsMustBeComplete() {
+        auto node = viewNode("sales","summary");
+        ConnectionProfile p;
+        p.database = node.database = "orders";
+        for (auto driver : {DatabaseKind::PostgreSQL,DatabaseKind::Kingbase,DatabaseKind::GaussDb}) {
+            p.driver = driver;
+            ViewCatalog db;
+            QVector<QVector<QVariant>> fields{{"a"}, {"column two"}};
+            db.answer = [&](const QString &sql) {
+                if (sql.contains("get_viewdef")) return rows({{"SELECT 1 AS a, -- preserve\n 2 AS b"}});
+                if (sql.contains("attname")) return rows(fields);
+                return rows({});
+            };
+            const auto view = readSourceDefinition(db,p,node,cancellation());
+            QVERIFY(view.sql.contains("(\"a\", \"column two\")"));
+            QVERIFY(view.sql.endsWith("SELECT 1 AS a, -- preserve\n 2 AS b"));
+            fields.last() = {QVariant()};
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,p,node,cancellation()));
+            fields.last().clear();
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,p,node,cancellation()));
+        }
+    }
+
     void mysqlViewRetainsSecurityAndCharacterContext() {
         ConnectionProfile p;p.driver=DatabaseKind::MySQL;auto n=viewNode();n.database="owned";
         ViewCatalog db;const QString sql="CREATE ALGORITHM=MERGE DEFINER=`owner`@`localhost` SQL SECURITY INVOKER VIEW `owned`.`view_owned` AS SELECT 1 AS id";

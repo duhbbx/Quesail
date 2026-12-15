@@ -14,6 +14,10 @@ QString tableFieldListText(const QStringList& fields, quesail::DatabaseKind driv
 
 using O=quesail::TableObjectKind;using K=quesail::DatabaseKind;
 namespace {
+bool nonUniqueDamengIndex(K driver, const QString &method) {
+    return driver == K::Dameng && (method == "FULLTEXT" || method == "SPATIAL" || method == "BITMAP");
+}
+
 bool hasUniqueConstraintControl(K driver) {
     return driver == K::SQLite || driver == K::SQLServer || quesail::usesOracleSql(driver) ||
            driver == K::Dameng || driver == K::DuckDb || driver == K::Firebird || quesail::hasJdbcTableObjects(driver) || quesail::usesNativePostgres(driver);
@@ -83,7 +87,7 @@ Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstra
             (!o.originalName.isEmpty() || o.sql.isEmpty());
         return editable ? f | Qt::ItemIsEditable : f;
     }
-    if(kind==O::Index){if(c==8)return o.constraint?f:f|Qt::ItemIsUserCheckable;if(!o.sql.isEmpty() && c!=0 && c!=6)return f;if(c==7 && hasUniqueConstraintControl(driver))return !allowConstraintEdits || o.method=="FULLTEXT"?f:f|Qt::ItemIsUserCheckable;if(c==2 || c==7)return (o.constraint || (driver==K::Dameng && o.method=="FULLTEXT"))?f:f|Qt::ItemIsUserCheckable;if(c==3 && (o.constraint || driver==K::Db2 || driver==K::OceanBaseOracle))return f;if(c==4 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::OpenGauss && driver!=K::SQLServer && driver!=K::TiDB && driver!=K::Firebird && !quesail::usesPostgresTableDesignJdbc(driver) && !quesail::isDistributedPostgres(driver))return f;if(c==5 && !quesail::isMySqlFamily(driver) && driver!=K::PostgreSQL && driver!=K::Firebird && !quesail::hasJdbcTableObjects(driver) && !quesail::isDistributedPostgres(driver))return f;}
+    if(kind==O::Index){if(c==8)return o.constraint?f:f|Qt::ItemIsUserCheckable;if(!o.sql.isEmpty() && c!=0 && c!=6)return f;if(c==7 && hasUniqueConstraintControl(driver))return !allowConstraintEdits || o.method=="FULLTEXT" || nonUniqueDamengIndex(driver, o.method)?f:f|Qt::ItemIsUserCheckable;if(c==2 || c==7)return (o.constraint || (nonUniqueDamengIndex(driver, o.method)))?f:f|Qt::ItemIsUserCheckable;if(c==3 && (o.constraint || driver==K::Db2 || driver==K::OceanBaseOracle))return f;if(c==4 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::OpenGauss && driver!=K::SQLServer && driver!=K::TiDB && driver!=K::Firebird && !quesail::usesPostgresTableDesignJdbc(driver) && !quesail::isDistributedPostgres(driver))return f;if(c==5 && !quesail::isMySqlFamily(driver) && driver!=K::PostgreSQL && driver!=K::Firebird && !quesail::hasJdbcTableObjects(driver) && !quesail::isDistributedPostgres(driver))return f;}
     if(kind==O::ForeignKey && c>=7){if(c<9 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::YugabyteDb && !quesail::usesOracleSql(driver) && !quesail::usesPostgresTableDesignJdbc(driver))return f;if(c==9 && (driver==K::SQLite || quesail::hasJdbcTableObjects(driver) || driver==K::Firebird || quesail::isMySqlFamily(driver)))return f;return f|Qt::ItemIsUserCheckable;}
     if(kind==O::ForeignKey && ((c==6 && quesail::usesOracleSql(driver)) || (c==2 && driver==K::Firebird)))return f;
     if((kind==O::Check || kind==O::Trigger) && c==2){if(driver==K::SQLite || quesail::hasJdbcTableObjects(driver) || (kind==O::Check && driver==K::Firebird) || (kind==O::Trigger && (quesail::isMySqlFamily(driver))))return f;return f|Qt::ItemIsUserCheckable;}
@@ -99,7 +103,7 @@ bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){
                 o.tablespace.clear();
             }
         }else if(kind==O::ForeignKey && c==7)o.deferrable=checked;else if(kind==O::ForeignKey && c==8){o.initiallyDeferred=checked;if(checked)o.deferrable=true;}else o.enabled=checked;
-    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1){o.expression=text.trimmed();if(driver==K::Ignite3)o.columns.clear();}if(c==3){o.method=text.trimmed();if(driver==K::Dameng && o.method=="FULLTEXT")o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=quesail::parseIdentifierList(text);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
+    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1){o.expression=text.trimmed();if(driver==K::Ignite3)o.columns.clear();}if(c==3){o.method=text.trimmed();if(nonUniqueDamengIndex(driver, o.method))o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=quesail::parseIdentifierList(text);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
         else if(kind==O::ForeignKey){if(c==1)o.columns=quesail::parseIdentifierList(text);if (c == 2 && o.referenceSchema != text.trimmed()) {
             o.referenceSchema = text.trimmed();
             o.referenceTable.clear();
@@ -128,5 +132,5 @@ QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c=
     if (kind==O::Index && c==3 && driver==K::GBase8a) return {"HASH","GLOBAL HASH"};
     if (kind==O::Index && c==3 && driver==K::Phoenix) return {"GLOBAL","LOCAL"};
     if (kind==O::Index && c==3 && driver==K::Ignite3) return {"SORTED","HASH"};
-    if(kind==O::Index && c==3){if(driver==K::BigQuery)return {"SEARCH","VECTOR IVF","VECTOR TREE_AH"};if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(quesail::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || quesail::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
+    if(kind==O::Index && c==3){if(driver==K::BigQuery)return {"SEARCH","VECTOR IVF","VECTOR TREE_AH"};if(driver==K::Dameng)return {"NORMAL","FULLTEXT","SPATIAL","BITMAP"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(quesail::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || quesail::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
 }

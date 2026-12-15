@@ -1,4 +1,5 @@
 #include "bounded_output.hpp"
+#include "../mysql_script.hpp"
 #include "conversion_internal.hpp"
 #include "firebird_context.hpp"
 #include "local_scope.hpp"
@@ -6,6 +7,7 @@
 #include "oracle_qualified_iterator.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "mysql_generated.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -652,6 +654,10 @@ class RoutineParser {
         return mariaDbRow(*rowType, routineResult);
       }
     }
+    // The procedural type parser has its own token stream. Record the
+    // type slot even when the rest of the routine is still incomplete.
+    if (lexed.dialect == Dialect::SQLServer && atCompletionSite())
+      completionSite->declarationType = true;
     if (lexed.dialect == Dialect::SQLServer && use == TypeUse::Declaration && is("CURSOR")) {
       BasicTypeSpec<std::vector<std::string>> result;
       result.name = {"CURSOR"};
@@ -830,6 +836,8 @@ class RoutineParser {
     ProceduralSymbol v;
     if (lexed.dialect == Dialect::PostgreSQL && is("FOREACH"))
       fail("quote FOREACH when using it as a PL/pgSQL variable name");
+    if (lexed.dialect == Dialect::SQLServer && atCompletionSite())
+      completionSite->sqlServerDeclarationName = true;
     if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
       fail("expected a local SQL Server variable beginning with @");
     std::vector<std::string> names{name()};
@@ -3677,6 +3685,22 @@ class RoutineParser {
       if (part >= 5) return false;
       ++part;
     }
+    if (dameng() && is("@", part)) {
+      ++part;
+      if (token(part).kind != TokenKind::Word && token(part).kind != TokenKind::Identifier) return false;
+      ++part;
+    }
+    if (lexed.dialect == Dialect::Oracle && lexed.options.extension == SqlExtension::None && is("@", part)) {
+      // Locate the end of the link for the PL/SQL statement boundary only.
+      // The nested CALL parser validates its spelling and the actual arguments.
+      ++part;
+      while (token(part).kind == TokenKind::Word || token(part).kind == TokenKind::Identifier) {
+        ++part;
+        if (!is(".", part) && !is("@", part)) break;
+        if (part > 260) return false; // A database link is limited to 128 bytes.
+        ++part;
+      }
+    }
     const bool parenthesized = is("(", part);
     if (completingName && !is(":=", part) && !is("=", part))
       completionSite->oracleProcedureName = true;
@@ -3911,10 +3935,11 @@ class RoutineParser {
     if (nativeMySql && (is("USE") || (is("ALTER") && is("VIEW", 1)) ||
                         (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
       fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
+    const bool mysqlAlterTable = nativeMySql && is("ALTER") && is("TABLE", 1);
     const bool triggerDdl = out.ast.mySqlTrigger &&
         (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) ||
          is("ALTER") || is("RENAME"));
-    if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || triggerDdl))
+    if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || mysqlAlterTable || triggerDdl))
       fail("implicit commit is unavailable inside a MySQL-family stored function or trigger",
            DiagnosticCode::InvalidQueryShape);
     const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
@@ -3923,7 +3948,14 @@ class RoutineParser {
     const bool tsqlTransaction = lexed.dialect == Dialect::SQLServer &&
         (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
     const bool splTransaction = out.ast.edbSpl && (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT"));
-    const bool transaction = tsqlTransaction || splTransaction ||
+    // Keep Oracle control statements as nested SQL nodes. The transaction
+    // parser validates the control form and owns the savepoint identifier.
+    if (lexed.dialect == Dialect::Oracle && is("SET") && completionSite &&
+        token(1).range.begin == completionSite->offset)
+      completionSite->keywords = {"TRANSACTION"};
+    const bool oracleTransaction = lexed.dialect == Dialect::Oracle &&
+        (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT") || (is("SET") && is("TRANSACTION", 1)));
+    const bool transaction = tsqlTransaction || splTransaction || oracleTransaction ||
         (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
     if (transaction && restrictedMySql)
       fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
@@ -4181,7 +4213,7 @@ class RoutineParser {
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
                ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
-               mysqlStandaloneQuery ||
+               mysqlStandaloneQuery || mysqlAlterTable ||
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
@@ -4194,6 +4226,7 @@ class RoutineParser {
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite || tsqlSet) {
       n.kind = ProceduralKind::Sql;
+      if (dameng() && is("CALL")) n.oracleProcedureInvocation = OracleProcedureInvocation::ExplicitCall;
       if (tsqlXmlWrite) n.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       const auto first = at;
       n.expression = statementExpression();
@@ -4377,6 +4410,21 @@ class RoutineParser {
     }
     out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature);
   }
+  ParameterMode damengParameterMode(bool inputOnly = false) {
+    if (atCompletionSite()) {
+      if (inputOnly) completionSite->damengParameterModes = {"IN"};
+      else completionSite->damengParameterModes = {"IN", "OUT", "IN OUT", "OUT IN"};
+    }
+    if (eat("IN")) {
+      if (!inputOnly && atCompletionSite()) completionSite->damengParameterModes = {"OUT"};
+      return eat("OUT") ? ParameterMode::InOut : ParameterMode::In;
+    }
+    if (eat("OUT")) {
+      if (!inputOnly && atCompletionSite()) completionSite->damengParameterModes = {"IN"};
+      return eat("IN") ? ParameterMode::InOut : ParameterMode::Out;
+    }
+    return ParameterMode::In;
+  }
   void parameters(std::vector<ProceduralSymbolId> &parameters, bool oracleLocal = false) {
     bool parens = eat("(");
     if (!parens && (lexed.dialect != Dialect::SQLServer || is("AS")))
@@ -4389,6 +4437,8 @@ class RoutineParser {
     }
     bool variadicInputSeen = false;
     while (token().kind != TokenKind::End) {
+      if (dameng() && parameters.size() >= damengModuleParameterLimit)
+        fail("a Dameng module accepts at most 2100 parameters", DiagnosticCode::InvalidQueryShape);
       ProceduralSymbol p;
       p.kind = SymbolKind::Parameter;
       p.origin.begin = token().range.begin;
@@ -4416,14 +4466,19 @@ class RoutineParser {
           else
             eat("IN");
         }
+        if (lexed.dialect == Dialect::SQLServer && atCompletionSite())
+          completionSite->sqlServerDeclarationName = true;
         if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
           fail("expected a Transact-SQL parameter beginning with @");
         p.name = name();
-        if (lexed.dialect == Dialect::Oracle || mariaOracle()) {
+        if (dameng()) {
+          p.mode = damengParameterMode();
+          if (atCompletionSite()) completionSite->declarationType = true;
+        } else if (lexed.dialect == Dialect::Oracle || mariaOracle()) {
           if (eat("IN")) {
             if (eat("OUT")) p.mode = ParameterMode::InOut;
           } else if (eat("OUT"))
-            p.mode = dameng() && eat("IN") ? ParameterMode::InOut : ParameterMode::Out;
+            p.mode = ParameterMode::Out;
         }
         if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
         p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
@@ -4694,7 +4749,9 @@ class RoutineParser {
           fail("EXECUTE IMMEDIATE USING argument budget exceeded", DiagnosticCode::ResourceLimit);
         OracleDynamicBind bind;
         bind.origin.begin = token().range.begin;
-        if (eat("IN")) {
+        if (dameng()) {
+          bind.mode = damengParameterMode(openCursor);
+        } else if (eat("IN")) {
           if (eat("OUT")) bind.mode = ParameterMode::InOut;
         } else if (eat("OUT")) {
           bind.mode = ParameterMode::Out;
@@ -6368,6 +6425,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (auto table = catalog->findTable(names, header.target)) {
         if (!completionAt && (table->kind != ObjectKind::Table || table->sessionTemporary))
           report({DiagnosticCode::InvalidQueryShape, header.targetOrigin, "MySQL triggers require a permanent base table"});
+        mysql_generated::restrictTriggerImage(*table, {out.ast.dialect, out.ast.extension});
         triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
       } else if (!completionAt && catalog->tableLookupComplete(names, header.target)) {
         report({DiagnosticCode::UnknownTable, header.targetOrigin, "MySQL trigger target not found in the supplied catalog"});
@@ -6496,6 +6554,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         ++declared.maxArguments;
         parameters->push_back({parameter.name, hasDefault, false, true,
             parameter.type.name.empty() ? std::string{} : parameter.type.name.back()});
+        if (dameng) parameters->back().damengMode = parameter.mode;
       }
       declared.parameters = std::move(parameters);
       packageDeclarations.emplace_back(member->origin.begin, std::move(declared));
@@ -7898,7 +7957,11 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool sqlServerScalar = out.ast.dialect == Dialect::SQLServer &&
           (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While ||
            node.kind == ProceduralKind::TsqlPrint || (node.kind == ProceduralKind::Return && !out.ast.function));
-      const std::string prefix = node.oracleProcedureInvocation ? "CALL " : sqlServerScalar ? "SELECT ("
+      // Explicit DMSQL CALL shares the surrounding procedural scope but
+      // already contains its own keyword and optional argument list.
+      const bool synthesizeCall = node.oracleProcedureInvocation &&
+          *node.oracleProcedureInvocation != OracleProcedureInvocation::ExplicitCall;
+      const std::string prefix = synthesizeCall ? "CALL " : sqlServerScalar ? "SELECT ("
                                  : scalar || node.discardRows ? "SELECT " : "";
       const std::string suffix = sqlServerScalar ? ")" :
                                     node.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "()"
@@ -8089,9 +8152,15 @@ void lower(RoutineCompilation &out, const std::string &source,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
+            expressionProbe.sqlServerJsonReturnType || expressionProbe.sqlServerJsonKeywords ||
+            expressionProbe.mySqlJsonArgument != MySqlJsonArgument::Value ||
+            expressionProbe.mySqlJsonValue != MySqlJsonValueCompletion::None ||
+            expressionProbe.sqlServerJsonSearchMode || expressionProbe.sqlServerJsonPath ||
+            expressionProbe.oracleTransactionOptions || expressionProbe.oracleTransactionName ||
             expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleOutputDestination ||
             expressionProbe.oracleCursorForAttribute ||
             !expressionProbe.oracleBulkAttributeMembers.empty() ||
+            !expressionProbe.postgresIndexChoices.empty() ||
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
             expressionProbe.sqlServerCursorUpdateColumns ||
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
@@ -8885,6 +8954,24 @@ void lower(RoutineCompilation &out, const std::string &source,
             projection.sqlServerAssignment = std::move(assignment);
           }
         q.origin = shiftRange(q.origin);
+        const auto shiftLink = [&](std::shared_ptr<const OracleDatabaseLinkReference> &link) {
+          if (!link) return;
+          link = std::make_shared<const OracleDatabaseLinkReference>(
+              OracleDatabaseLinkReference{link->name, shiftRange(link->origin)});
+        };
+        if (auto &log = q.oracleErrorLogging) {
+          log->origin = shiftRange(log->origin);
+          if (!log->table.empty()) log->tableOrigin = shiftRange(log->tableOrigin);
+        }
+        for (auto &branch : q.mergeClauses) branch.origin = shiftRange(branch.origin);
+        shiftLink(q.oracleRoutineLink);
+        shiftLink(q.oracleCloseLink);
+        const auto shiftTableLink = [&](ModelTable &table) {
+          if (auto &link = table.oracleDatabaseLink) link->origin = shiftRange(link->origin);
+        };
+        for (auto &table : q.tables) shiftTableLink(table);
+        if (q.target) shiftTableLink(*q.target);
+        if (q.targetReference) shiftTableLink(*q.targetReference);
         if (q.sqlServerCursor && !completionAt) {
           const auto &cursor = *q.sqlServerCursor;
           const auto check = [&](std::uint32_t id, SourceRange range, const std::string &name) {
@@ -8974,6 +9061,12 @@ void lower(RoutineCompilation &out, const std::string &source,
             e.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
           }
           e.origin = shiftRange(e.origin);
+          shiftLink(e.oracleRoutineLink);
+          if (e.sqlServerJsonClause) {
+            auto clause = std::make_shared<SqlServerJsonClause>(*e.sqlServerJsonClause);
+            clause->origin = shiftRange(clause->origin);
+            e.sqlServerJsonClause = std::move(clause);
+          }
           if (e.kind == ExprKind::OracleCursorAttribute && !completionAt) {
             if (q.id != lowered.code.roots.front()) {
               report({DiagnosticCode::InvalidQueryShape, e.origin,
@@ -9391,6 +9484,15 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
          ((firebird || tsql) && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
 }
+std::optional<std::size_t> mysqlRoutineDefinitionEnd(std::string_view source) {
+  LanguageOptions options;
+  if (source.size() > options.limits.sourceBytes) return {};
+  const auto routine = RoutineParser(Dialect::MySQL, std::string(source), options).parse();
+  if (!routine.diagnostics.empty() || !routine.ast.body || !routine.ast.origin.end ||
+      routine.ast.origin.end > source.size()) return {};
+  return routine.ast.origin.end;
+}
+
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
                                              LanguageOptions options, RoutineCompletionSite *site, bool sqlServerBatch,
                                              const CatalogSnapshot *catalog, const NameResolutionContext *resolution) {
@@ -9457,7 +9559,9 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
   signature.procedure = !member.function;
   signature.kind = signature.procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
   if (member.function && member.result.anchor == TypeAnchor::None) {
-    const auto declared = resolveDeclaredType(member.result, Dialect::Oracle, TypeUse::Signature);
+    const auto profile = DialectProfile{Dialect::Oracle,
+        ast.extension == SqlExtension::Dameng ? SqlExtension::Dameng : SqlExtension::None};
+    const auto declared = resolveDeclaredType(member.result, profile, TypeUse::Signature);
     signature.resultType = valueCategory(declared.type);
     signature.sqlType = std::make_shared<const SqlType>(declared.type);
   }
@@ -9468,6 +9572,7 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
     if (!optional) ++signature.minArguments;
     parameters->push_back({parameter.name, optional, false, true,
         parameter.type.name.empty() ? std::string{} : parameter.type.name.back()});
+    if (ast.extension == SqlExtension::Dameng) parameters->back().damengMode = parameter.mode;
   }
   signature.maxArguments = parameters->size();
   signature.parameters = std::move(parameters);
@@ -9491,7 +9596,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   if (ast.oracleSqlMacro)
     result.oracleSqlMacro = ast.oracleSqlMacro->kind;
   result.minArguments = result.maxArguments = 0;
-  const bool nativeTypes = ast.extension == SqlExtension::MariaDbOracle || ast.extension == SqlExtension::EdbAdvancedServer;
+  const bool nativeTypes = ast.extension == SqlExtension::MariaDbOracle || ast.extension == SqlExtension::EdbAdvancedServer ||
+                           ast.extension == SqlExtension::Dameng;
   const DialectProfile signatureProfile{ast.dialect, nativeTypes ? ast.extension : SqlExtension::None};
   if (ast.function && !ast.sqlServerInlineTable && ast.result.anchor == TypeAnchor::None) {
     result.sqlType = std::make_shared<const SqlType>(
@@ -9541,6 +9647,10 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, parameter.postgresVariadic});
+    if (ast.extension == SqlExtension::Dameng) {
+      formal.damengMode = parameter.mode;
+      if (!parameter.type.name.empty()) formal.typeName = parameter.type.name.back();
+    }
     result.variadic |= parameter.postgresVariadic;
     if (parameter.sqlServerReadOnly) {
       formal.sqlServerReadOnly = true;
@@ -10151,8 +10261,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << ",\"edbAutonomousPragma\":[" << pragma->begin << ',' << pragma->end << ']';
     if (n.syntax.oracleProcedureInvocation)
       out << ",\"oracleProcedureInvocation\":\""
-          << (*n.syntax.oracleProcedureInvocation == OracleProcedureInvocation::Bare
-                  ? "bare" : "parenthesized") << '\"';
+          << (*n.syntax.oracleProcedureInvocation == OracleProcedureInvocation::ExplicitCall ? "explicitCall" :
+              *n.syntax.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "bare" : "parenthesized") << '\"';
     if (n.syntax.blockTarget) out << ",\"blockTarget\":" << n.syntax.blockTarget;
     if (n.syntax.discardRows) out << ",\"discardRows\":true";
     if (const auto &bulk = n.syntax.oracleForall) {

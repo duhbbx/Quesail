@@ -186,6 +186,14 @@ public:
 }
 QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     if(!i.isValid() || i.row()>=columns.size())return {};const auto& c=columns[i.row()];
+    if (driver_ == quesail::DatabaseKind::SQLServer && role == Qt::DisplayRole &&
+        !c.generatedExpression.isEmpty()) {
+        const bool persisted = c.generation == "STORED";
+        if (i.column() == 10 && persisted) return QStringLiteral("PERSISTED");
+        if (i.column() == 5)
+            return QStringLiteral("AS (") + c.generatedExpression +
+                   (persisted ? QStringLiteral(") PERSISTED") : QStringLiteral(")"));
+    }
     if (driver_==quesail::DatabaseKind::Tdengine && (i.column()==2 || i.column()==3)) {
         if (role==Qt::CheckStateRole) return (i.column()==2 ? quesail::tdengineTag(c) : c.primaryKey>1)
             ? Qt::Checked : Qt::Unchecked;
@@ -834,6 +842,12 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     connect(fields->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateTools(); });
     connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { updateTools(); });
     connect(model, &QAbstractItemModel::modelReset, this, [this] { updateTools(); });
+    if (p.driver == K::SQLServer) {
+        generation->clear();
+        generation->addItem("");
+        generation->addItem("VIRTUAL");
+        generation->addItem("PERSISTED", "STORED");
+    }
     if (p.driver == K::H2) {
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
@@ -921,7 +935,10 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         fields->setColumnHidden(5,false);
         properties->hide();
     }
-    auto sync=[this,properties,defaultEdit,collationEdit,collationPicker,generatedEdit,identity,generation]{int r=fields->currentIndex().row();bool valid=r>=0 && r<model->columns.size();properties->setEnabled(valid);if(!valid)return;auto c=model->columns[r];QSignalBlocker b1(defaultEdit),b2(collationEdit),b3(generatedEdit),b4(identity),b5(generation);defaultEdit->setText(c.defaultExpression);collationEdit->setText(c.collation);generatedEdit->setValue(c.generatedExpression);identity->setChecked(c.autoIncrement);generation->setCurrentText(c.generation);bool editable=c.protectedReason.isEmpty();defaultEdit->setEnabled(editable);if(collationPicker)collationPicker->setEnabled(editable);else collationEdit->setEnabled(editable);generatedEdit->setEnabled(editable);identity->setEnabled(editable);generation->setEnabled(editable);};
+    auto sync=[this,properties,defaultEdit,collationEdit,collationPicker,generatedEdit,identity,generation]{int r=fields->currentIndex().row();bool valid=r>=0 && r<model->columns.size();properties->setEnabled(valid);if(!valid)return;auto c=model->columns[r];QSignalBlocker b1(defaultEdit),b2(collationEdit),b3(generatedEdit),b4(identity),b5(generation);defaultEdit->setText(c.defaultExpression);collationEdit->setText(c.collation);generatedEdit->setValue(c.generatedExpression);identity->setChecked(c.autoIncrement);const int mapped = generation->findData(c.generation);
+        if (mapped >= 0) generation->setCurrentIndex(mapped);
+        else generation->setCurrentText(c.generation);
+        bool editable=c.protectedReason.isEmpty();defaultEdit->setEnabled(editable);if(collationPicker)collationPicker->setEnabled(editable);else collationEdit->setEnabled(editable);generatedEdit->setEnabled(editable);identity->setEnabled(editable);generation->setEnabled(editable);};
     connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,sync);connect(model,&QAbstractItemModel::dataChanged,this,sync);connect(model,&QAbstractItemModel::modelReset,this,sync);
     auto editProperty=[this](int column,const QVariant& value,int role=Qt::EditRole){auto r=fields->currentIndex().row();if(r>=0)model->setData(model->index(r,column),value,role);};connect(defaultEdit,&QLineEdit::editingFinished,this,[=]{editProperty(4,defaultEdit->text());});if (collationPicker) connect(collationPicker, qOverload<int>(&QComboBox::activated), this,
         [=] { editProperty(9, collationPicker->currentText()); });
@@ -931,7 +948,9 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     });
     connect(generatedEdit, QOverload<int>::of(&QComboBox::activated), this, [=] {
         editProperty(8, generatedEdit->value());
-    });connect(identity,&QCheckBox::toggled,this,[=](bool checked){editProperty(7,checked?Qt::Checked:Qt::Unchecked,Qt::CheckStateRole);});connect(generation,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=]{editProperty(10,generation->currentText());});sync();
+    });connect(identity,&QCheckBox::toggled,this,[=](bool checked){editProperty(7,checked?Qt::Checked:Qt::Unchecked,Qt::CheckStateRole);});connect(generation,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=]{const auto value = generation->currentData();
+        editProperty(10, value.isValid() ? value.toString() : generation->currentText());
+    });sync();
     const auto fieldNames = [this] {
         QStringList names;
         for (const auto& field : model->columns) names << field.name;

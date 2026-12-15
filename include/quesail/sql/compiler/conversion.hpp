@@ -277,7 +277,7 @@ struct TsqlThrowArgument {
   bool unicode = false;
   SourceRange origin;
 };
-enum class OracleProcedureInvocation { Bare, Parenthesized };
+enum class OracleProcedureInvocation { Bare, Parenthesized, ExplicitCall };
 enum class OracleDynamicDestination { None, Select, SelectBulk, Returning, ReturningBulk };
 struct OracleDynamicBind {
   ParameterMode mode = ParameterMode::In;

@@ -487,7 +487,10 @@ ExtractedViewColumns extractPostgresViewProjectionNames(const QString& sqlText) 
             continue;
         }
         if (w == QLatin1String("(")) {
-            if (sawView && depth == 0 && parenColStart < 0 && asIdx < 0)
+            // WITH (...) holds view options, never an output column list.
+            if (sawView && depth == 0 && parenColStart < 0 && asIdx < 0 && i > 0 &&
+                !(ts[i - 1].kind == sql::TokenKind::Word &&
+                  textOf(i - 1).compare(QLatin1String("WITH"), Qt::CaseInsensitive) == 0))
                 parenColStart = i;
             ++depth;
             continue;

@@ -75,12 +75,17 @@ struct FToken {
   bool identifier = false, changedBody = false, contextualKeyword = false, tableHint = false, wildcardModifier = false;
   bool clickHouseFillBound = false, clickHouseInterpolation = false;
   bool adjacentStringIntroducer = false;
+  bool projectionAlias = false, duckDbAliasColon = false;
+  bool arrayLiteralStart = false;
+  bool collectionType = false;
   bool inlineTypeModifier = false;
   bool spaceBeforeParenthesis = false;
   bool wrappedStatementStart = false;
   bool oracleForallDmlStart = false;
   std::optional<std::size_t> pgDirectiveEnd;
   std::size_t ddlOptionListEnd = 0, ddlOptionEnd = 0;
+  bool clickHouseJoinHead = false, clickHouseJoinTail = false, clickHouseSettings = false;
+  bool windowPositionFrom = false;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -93,6 +98,45 @@ void stop(const FormatOptions &options) {
       (options.language.shouldStop && options.language.shouldStop()))
     throw Failure{DiagnosticCode::Stopped, "SQL formatting stopped", {}};
 }
+// Client-side substitution is intentionally restricted to layout. Never
+// interpret a template as a native bind parameter, expression or SQL text.
+// Accept dotted names and simple options such as #{row.id,jdbcType=BIGINT}.
+std::size_t templateEnd(std::string_view src, std::size_t pos) {
+  std::size_t i = pos + 2;
+  const auto spaces = [&] {
+    while (i < src.size() && (src[i] == ' ' || src[i] == '\t'))
+      ++i;
+  };
+  const auto name = [&] {
+    spaces();
+    for (;;) {
+      const auto begin = i;
+      while (i < src.size()) {
+        const auto ch = static_cast<unsigned char>(src[i]);
+        if (ch != '_' && ch < 128 && !(ch >= 'A' && ch <= 'Z') &&
+            !(ch >= 'a' && ch <= 'z') && !(i > begin && ch >= '0' && ch <= '9'))
+          break;
+        ++i;
+      }
+      if (i == begin)
+        return false;
+      if (i == src.size() || src[i] != '.')
+        break;
+      ++i;
+    }
+    spaces();
+    return true;
+  };
+  if (!name())
+    return pos;
+  while (src[pos] == '#' && i < src.size() && src[i] == ',') {
+    ++i;
+    if (!name() || i == src.size() || src[i++] != '=' || !name())
+      return pos;
+  }
+  return i < src.size() && src[i] == '}' ? i + 1 : pos;
+}
+
 std::vector<FToken> tokenize(Dialect d, const std::string &source,
                              const FormatOptions &options) {
   stop(options);
@@ -144,7 +188,7 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
   std::vector<Segment> segments;
   std::string delimiter = ";";
   auto segmentBegin = ::quesail::sql::detail::sqlTextStart(source);
-  if (mysql(d))
+  if (mysql(d) && options.language.extension != SqlExtension::ClickHouse)
     for (auto begin = segmentBegin; begin < source.size();) {
       const auto end = ::quesail::sql::detail::clientLineEnd(source, begin);
       auto contentEnd = end;
@@ -154,7 +198,8 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
           trim(std::string_view(source).substr(begin, contentEnd - begin));
       if (text.size() > 9 &&
           upper(std::string_view(text).substr(0, 9)) == "DELIMITER" &&
-          (text[9] == ' ' || text[9] == '\t') &&
+          (text[9] == ' ' || text[9] == '\t' ||
+           ::quesail::sql::detail::compactMySqlReset(text, delimiter)) &&
           !protectedAt(begin + source.substr(begin, contentEnd - begin)
                                    .find_first_not_of(" \t"))) {
         auto next = trim(std::string_view(text).substr(9));
@@ -163,9 +208,14 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
                         "unsupported DELIMITER directive",
                         {begin, contentEnd}};
         segments.push_back({segmentBegin, begin, delimiter});
+        // The writer removes trailing horizontal whitespace at line breaks.
+        // Exclude that padding from the directive token and its source map.
+        auto directiveEnd = contentEnd;
+        while (directiveEnd > begin && (source[directiveEnd - 1] == ' ' || source[directiveEnd - 1] == '\t'))
+          --directiveEnd;
         opaque.push_back({TokenKind::Word,
-                          {begin, contentEnd},
-                          source.substr(begin, contentEnd - begin),
+                          {begin, directiveEnd},
+                          source.substr(begin, directiveEnd - begin),
                           {},
                           1});
         std::fill(masked.begin() + begin, masked.begin() + contentEnd, ' ');
@@ -175,7 +225,19 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
       begin = end < source.size() ? end + 1 : end;
     }
   segments.push_back({segmentBegin, source.size(), delimiter});
-  if (mysql(d))
+  if (mysql(d) && options.language.extension != SqlExtension::ClickHouse) {
+    for (const auto &segment : segments) {
+      if (segment.delimiter != ";") continue;
+      for (auto pos = segment.begin; pos < segment.end; ++pos) {
+        if (source[pos] != '\\') continue;
+        const auto width = ::quesail::sql::detail::mySqlGoWidth(source, pos);
+        if (!width || protectedAt(pos)) continue;
+        opaque.push_back({TokenKind::Symbol, {pos, pos + width}, source.substr(pos, width), {}, 2});
+        std::fill_n(masked.begin() + pos, width, ' ');
+      }
+    }
+  }
+  if (mysql(d) && options.language.extension != SqlExtension::ClickHouse)
     for (const auto &segment : segments)
       if (segment.delimiter != ";")
         for (auto pos = source.find(segment.delimiter, segment.begin);
@@ -192,6 +254,20 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
             std::fill(masked.begin() + pos,
                       masked.begin() + pos + segment.delimiter.size(), ' ');
           }
+  // Keep the temporary spelling byte-aligned with the original source.
+  // Opaque literals, comments (including MySQL #), and client directives
+  // keep their original token boundaries even when they contain braces.
+  for (auto pos = masked.find_first_of("$#"); pos != std::string::npos;
+       pos = masked.find_first_of("$#", pos + 1)) {
+    if (pos + 1 >= masked.size() || masked[pos + 1] != '{' ||
+        (mysql(d) && masked[pos] == '#') || protectedAt(pos))
+      continue;
+    const auto end = templateEnd(masked, pos);
+    if (end > pos) {
+      std::fill(masked.begin() + pos, masked.begin() + end, 'x');
+      pos = end - 1;
+    }
+  }
   Compilation tokens(d, std::move(masked), options.language, "<format>");
   try {
     lex(tokens, true, false);
@@ -249,7 +325,7 @@ public:
     std::size_t offset;
     unsigned group, valueWidth;
   };
-  std::vector<Alignment> alignment;
+  std::vector<Alignment> alignment, commentMarks;
   Writer(const FormatStyle &style, const FormatOptions &options,
          std::string eol)
       : style(style), options(options), eol(std::move(eol)) {}
@@ -259,7 +335,7 @@ public:
                     "SQL format output limit exceeded",
                     {}};
     text.append(value);
-    const auto line = value.find_last_of('\n');
+    const auto line = value.find_last_of("\r\n");
     if (line != std::string_view::npos) {
       column = width(value.substr(line + 1), style.tabWidth);
       atStart = line + 1 == value.size();
@@ -308,19 +384,26 @@ public:
   void mark(unsigned group, unsigned valueWidth = 0) {
     alignment.push_back({text.size(), group, valueWidth});
   }
+  void markComment(unsigned group) {
+    commentMarks.push_back({text.size(), group, 0});
+  }
   void align() {
-    if (alignment.empty())
+    applyAlignment(alignment, &commentMarks);
+    applyAlignment(commentMarks, nullptr);
+  }
+  void applyAlignment(const std::vector<Alignment> &marks, std::vector<Alignment> *following) {
+    if (marks.empty())
       return;
     std::vector<std::size_t> starts{0};
     for (std::size_t i = 0; i < text.size(); ++i)
-      if (text[i] == '\n')
+      if (text[i] == '\n' || (text[i] == '\r' && (i + 1 == text.size() || text[i + 1] != '\n')))
         starts.push_back(i + 1);
     struct Item {
       std::size_t offset, line;
       unsigned col, group, valueWidth;
     };
     std::vector<Item> items;
-    for (const auto &mark : alignment) {
+    for (const auto &mark : marks) {
       const auto line = std::size_t(
           std::upper_bound(starts.begin(), starts.end(), mark.offset) -
           starts.begin() - 1);
@@ -362,6 +445,20 @@ public:
             pads.push_back({items[j].offset + 1, padding});
         }
       i = end;
+    }
+    if (pads.empty()) return;
+    // Comments use the final display columns after alias/assignment padding.
+    // Both lists are in source order, so translating offsets is linear.
+    if (following) {
+      auto pad = pads.begin();
+      std::size_t added = 0;
+      for (auto &mark : *following) {
+        while (pad != pads.end() && pad->first <= mark.offset) {
+          added += pad->second;
+          ++pad;
+        }
+        mark.offset += added;
+      }
     }
     std::string aligned;
     std::size_t previous = 0;
@@ -531,7 +628,7 @@ class Layout {
     return i ? i - 1 : tokens.size();
   }
   bool fromClauseWord(std::size_t i) const {
-    if (!is(i, "FROM") || tokens[i].clickHouseFillBound) return false;
+    if (!is(i, "FROM") || tokens[i].clickHouseFillBound || tokens[i].windowPositionFrom) return false;
     const auto distinct = previousCodeToken(i);
     if (!is(distinct, "DISTINCT")) return true;
     auto before = previousCodeToken(distinct);
@@ -539,7 +636,7 @@ class Layout {
     return !is(before, "IS");
   }
   bool queryTailStart(std::size_t i) const {
-    if (i < tokens.size() && tokens[i].clickHouseInterpolation) return true;
+    if (i < tokens.size() && (tokens[i].clickHouseInterpolation || tokens[i].clickHouseSettings)) return true;
     if (dialect == Dialect::Exasol && (is(i, "PREFERRING") ||
         (is(i, "START") && next(i, "WITH")) || (is(i, "CONNECT") && next(i, "BY")))) return true;
     if (dialect == Dialect::Teradata && is(i, "SAMPLE")) return true;
@@ -754,7 +851,9 @@ class Layout {
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
     const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
-        (token.up == "STORING" || token.up == "COVERING");
+        (token.up == "STORING" || token.up == "COVERING" || token.up == "INVERTED" ||
+         token.up == "VECTOR" || token.up == "VISIBILITY" || token.up == "VISIBLE" ||
+         token.up == "INVISIBLE" || token.up == "HASH");
     const bool yugabyteLayoutKeyword = options.language.extension == SqlExtension::YugabyteDb &&
         (token.up == "SPLIT" || token.up == "TABLETS" || token.up == "HASH" ||
          token.up == "AT" || token.up == "MINVALUE" || token.up == "MAXVALUE" || token.up == "NONCONCURRENTLY");
@@ -793,6 +892,10 @@ class Layout {
       return false;
     const auto &a = tokens[i - 1];
     const auto &b = tokens[i];
+    if (options.language.extension == SqlExtension::CockroachDb) {
+      if ((a.tableHint && a.symbol("@")) || (b.tableHint && b.symbol("@"))) return false;
+      if (a.tableHint && b.tableHint && (a.symbol("{") || b.symbol("}"))) return false;
+    }
     // A standalone MySQL @ joins the user and host of an account name.
     if (mysql(dialect) && (a.symbol("@") || b.symbol("@")))
       return false;
@@ -801,13 +904,33 @@ class Layout {
     if (dialect == Dialect::Informix && (a.symbol("@") || b.symbol("@") || a.symbol(":") || b.symbol(":")))
       return false;
     const bool gap = b.range.begin > a.range.end;
+    if (a.collectionType && b.collectionType) {
+      if (a.symbol("<") || b.symbol("<") || b.symbol(">") || b.symbol(":")) return false;
+      if (a.symbol(":")) return true;
+    }
+    if (a.collectionType && a.symbol(">") && b.kind == TokenKind::Word) return true;
+    if (a.duckDbAliasColon) return true;
     if (nonStructuralSymbol(a) && nonStructuralSymbol(b))
       return gap;
     if (b.symbol(".") || a.symbol(".") || b.symbol("::") || a.symbol("::") ||
+        b.symbol(":::") || a.symbol(":::") ||
         b.symbol(",") || b.symbol(";") || b.opaque == 2)
       return false;
     if (b.symbol(")") || a.symbol("("))
       return style.spacesInParentheses && !(a.symbol("(") && b.symbol(")"));
+    // In IRIS and Caché a single [ is a binary contains predicate.
+    if (isInterSystemsSql(dialect) && (a.symbol("[") || b.symbol("[")))
+      return style.spacesAroundOperators;
+    if (options.language.extension == SqlExtension::ClickHouse) {
+      if (a.symbol("{") || b.symbol("}") || b.symbol(":") || a.symbol(":")) return false;
+      if (b.symbol("[") && a.symbol("=")) return style.spacesAroundOperators;
+      if (b.symbol("[") && a.symbol(",")) return style.spaceAfterComma;
+    }
+    if (b.arrayLiteralStart && !a.symbol("[")) {
+      if (a.symbol(",")) return style.spaceAfterComma;
+      if (a.symbol("=")) return style.spacesAroundOperators;
+      return true;
+    }
     if (b.symbol("[") || b.symbol("]") || a.symbol("["))
       return false;
     if (dialect==Dialect::PostgreSQL && (a.symbol(":") || b.symbol(":")))
@@ -872,6 +995,9 @@ class Layout {
     out.line(empty);
     indent = target;
   }
+  static bool hasLineBreak(std::string_view text) {
+    return text.find_first_of("\r\n") != std::string_view::npos;
+  }
   static bool lineComment(const FToken &t) {
     return t.kind == TokenKind::Comment && (t.raw.rfind("--", 0) == 0 ||
            t.raw.rfind('#', 0) == 0 || t.raw.rfind("//", 0) == 0);
@@ -886,8 +1012,14 @@ class Layout {
     const auto after = std::string_view(source).substr(comment.range.end, tokens[i + 2].range.begin - comment.range.end);
     return after.find_first_of("\r\n") != std::string_view::npos;
   }
+  void markSelectComment(const FToken &comment) {
+    if (style.alignTrailingComments && state.clause == Clause::Select && top() &&
+        comment.raw.find_first_of("\r\n") == std::string::npos)
+      out.markComment(state.group);
+  }
   void emitTrailingComment(std::size_t &i) {
     out.space();
+    if (tokens[i].symbol(",")) markSelectComment(tokens[i + 1]);
     out.comment(tokens[++i].raw);
   }
   bool vertical(ListLayout layout, std::size_t begin, std::size_t end,
@@ -931,16 +1063,18 @@ class Layout {
                                           state.base + style.indentWidth);
   }
   bool joinStart(std::size_t i) const {
-    return is(i, "JOIN") || (is(i, "STRAIGHT_JOIN") && state.clause != Clause::Select) ||
+    return (i < tokens.size() && tokens[i].clickHouseJoinHead) ||
+           is(i, "JOIN") || (is(i, "STRAIGHT_JOIN") && state.clause != Clause::Select) ||
            (dialect == Dialect::QuestDb && next(i, "JOIN") &&
             (is(i, "ASOF") || is(i, "LT") || is(i, "SPLICE"))) ||
            ((is(i, "LEFT") || is(i, "RIGHT") || is(i, "FULL") ||
              is(i, "INNER") || is(i, "CROSS") || is(i, "OUTER") || is(i, "NATURAL")) &&
             (next(i, "JOIN") || next(i, "OUTER") || next(i, "LEFT") ||
              next(i, "RIGHT") || next(i, "FULL") ||
-             (dialect == Dialect::SQLServer && next(i, "APPLY"))));
+             ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && next(i, "APPLY"))));
   }
   bool joinTail(std::size_t i) const {
+    if (i < tokens.size() && tokens[i].clickHouseJoinTail) return true;
     return i > 0 &&
            (is(i - 1, "LEFT") || is(i - 1, "RIGHT") || is(i - 1, "FULL") ||
             is(i - 1, "INNER") || is(i - 1, "CROSS") || is(i - 1, "NATURAL") ||
@@ -1116,9 +1250,16 @@ public:
           clauseEnds[i] = clauseEnds[j];
       }
     }
-    if (!stack.empty())
-      throw Failure{DiagnosticCode::ExpectedToken,
-                    "missing closing parenthesis", tokens[stack.back()].range};
+    if (!stack.empty()) {
+      // In a draft the unmatched opener uses the existing end-of-input
+      // sentinel. The normal token-preservation check still runs afterwards.
+      if (!this->options.allowIncompleteParentheses || nesting ||
+          std::any_of(tokens.begin() + stack.front(), tokens.end(), [](const FToken &token) {
+            return token.symbol(";") || token.opaque == 1 || token.opaque == 2;
+          }))
+        throw Failure{DiagnosticCode::ExpectedToken,
+                      "missing closing parenthesis", tokens[stack.back()].range};
+    }
   }
   unsigned assignmentValueWidth(std::size_t at) const {
     if (style.assignmentAlignment != AssignmentAlignment::EqualsAndValues || at + 1 >= tokens.size())
@@ -1191,44 +1332,58 @@ public:
         emit(i, t.raw);
         continue;
       }
+      // Preserve user section breaks before comments and clauses too.
+      // Layout may already have supplied some or all of the separation.
+      if (style.maxEmptyLines && hasLineBreak(gap) && !t.inlineTypeModifier &&
+          (parens.empty() || parens.back().kind != ParenKind::TypeModifier)) {
+        unsigned lines = 0;
+        for (std::size_t n = 0; n < gap.size() && lines <= style.maxEmptyLines; ++n)
+          if (gap[n] == '\r' || (gap[n] == '\n' && (!n || gap[n - 1] != '\r'))) ++lines;
+        if (lines > 1) {
+          if (!out.atStart)
+            newLine(indent);
+          unsigned have = 0;
+          for (auto j = out.text.size(); j && have < lines; --j) {
+            if (out.text[j - 1] == '\n')
+              ++have;
+            else if (out.text[j - 1] != '\r')
+              break;
+          }
+          if (have < lines)
+            out.line(lines - have);
+        }
+      }
       if (t.kind == TokenKind::Comment) {
         const bool line = lineComment(t);
-        const bool originalNewline =
-            gap.find('\n') != std::string_view::npos || i == 0;
+        const bool originalNewline = i == 0 || hasLineBreak(gap);
+        const bool standalone = originalNewline && i + 1 < tokens.size() &&
+            hasLineBreak(std::string_view(source).substr(t.range.end, tokens[i + 1].range.begin - t.range.end));
         if (originalNewline && !out.atStart)
           newLine(indent);
         if (!out.atStart)
           out.space();
+        const bool attached = !out.atStart && i && trailingComment(i - 1);
         out.indent(indent);
+        if (attached) markSelectComment(t);
         out.comment(t.raw);
-        if (line || t.raw.find('\n') != std::string::npos)
+        if (line || standalone || hasLineBreak(t.raw))
           newLine(indent);
         else
           out.space();
         continue;
       }
+      // While editing an unterminated script, a second SELECT can be
+      // recovered as an implicit alias. Keep the user's top-level line
+      // boundary even then, without inferring a separator or changing case.
+      if (!supported && !routine && parens.empty() && blocks.empty() &&
+          state.kind == Kind::Select && t.kind == TokenKind::Word &&
+          t.up == "SELECT" && hasLineBreak(gap))
+        newLine(state.base);
       // PostgreSQL concatenates adjacent string literals only across a newline.
       if (dialect == Dialect::PostgreSQL && i && t.kind == TokenKind::String &&
           tokens[i - 1].kind == TokenKind::String &&
-          gap.find('\n') != std::string_view::npos)
+          hasLineBreak(gap))
         newLine(indent);
-      if (style.maxEmptyLines && gap.find('\n') != std::string_view::npos &&
-          out.atStart) {
-        const auto lines = std::count(gap.begin(), gap.end(), '\n');
-        if (lines > 1) {
-          unsigned have = 0;
-          for (std::size_t j = out.text.size();
-               j > 0 && (out.text[j - 1] == '\n' || out.text[j - 1] == '\r');
-               --j)
-            if (out.text[j - 1] == '\n')
-              ++have;
-          if (have < 2)
-            for (unsigned n = 0; n < std::min<unsigned>(style.maxEmptyLines,
-                                                        unsigned(lines - 1));
-                 ++n)
-              out.line(1);
-        }
-      }
       if (t.symbol("(")) {
         parenthesis(i);
         statementStart = false;
@@ -1259,9 +1414,12 @@ public:
         if (ddlVertical) newLine(state.base + style.continuationIndentWidth);
       }
       if (t.symbol(",")) {
-        if (top() && state.clause == Clause::Set)
+        const bool hintComma = t.tableHint && options.language.extension == SqlExtension::CockroachDb;
+        if (top() && state.clause == Clause::Set && !hintComma)
           state.assignmentSeen = false;
-        const bool multi = listMultiline(i);
+        // A comma separating MAP parameters or STRUCT fields is not the
+        // separator between CREATE TABLE columns.
+        const bool multi = !hintComma && !t.collectionType && listMultiline(i);
         const auto target =
             !parens.empty() && parens.size() > state.depth
                 ? parens.back().base +
@@ -1287,6 +1445,8 @@ public:
       }
       if (t.symbol(";")) {
         trinoPrepareHeader = false;
+        if (style.breakBeforeSemicolon && !out.atStart)
+          newLine(blockIndent());
         emit(i);
         if (trailingComment(i)) emitTrailingComment(i);
         if (!blocks.empty() || !declarations.empty() || (dialect == Dialect::Firebird && routineHeader)) {
@@ -1662,6 +1822,20 @@ public:
         startClause(i, Clause::Other);
         continue;
       }
+      const bool nativeOracle = dialect == Dialect::Oracle && options.language.extension == SqlExtension::None;
+      const bool oracleMergeDelete = nativeOracle && state.kind == Kind::Merge &&
+          t.is("DELETE") && next(i, "WHERE");
+      if (top() && (oracleMergeDelete || (nativeOracle && t.is("LOG") && next(i, "ERRORS")))) {
+        startClause(i, Clause::Other);
+        continue;
+      }
+      // The LIMIT in REJECT LIMIT belongs to the logging clause. Likewise
+      // DELETE WHERE is one conditional action on the updated MERGE row.
+      if (top() && nativeOracle && ((t.is("LIMIT") && is(previousCodeToken(i), "REJECT")) ||
+          (state.kind == Kind::Merge && t.is("WHERE") && is(previousCodeToken(i), "DELETE")))) {
+        emit(i);
+        continue;
+      }
       const bool directDeleteSource = state.kind == Kind::Delete && state.clause == Clause::None &&
           !state.join && ((t.is("USING") && (dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle)) ||
           (dialect == Dialect::Oracle && fromClauseWord(i) && !is(previousCodeToken(i), "DELETE")));
@@ -1728,7 +1902,7 @@ public:
       const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen;
       const bool alignAssignment = style.assignmentAlignment != AssignmentAlignment::None &&
           t.symbol("=") && top() && (ddlAssignment || sqlAssignment);
-      if ((style.alignAliases && t.is("AS") && state.clause == Clause::Select && top()) ||
+      if ((style.alignAliases && (t.is("AS") || t.projectionAlias) && state.clause == Clause::Select && top()) ||
           alignAssignment) {
         out.indent(indent);
         if (wantSpace(i))
@@ -1788,7 +1962,18 @@ FormatResult runFormat(Dialect dialect, std::string source,
       return (options.shouldStop && options.shouldStop()) ||
              (options.language.shouldStop && options.language.shouldStop());
     };
-    auto ast = compile(dialect, source, language);
+    // Analyze client terminators as separators without shifting source ranges.
+    // Layout still emits the exact spelling from the opaque token.
+    std::string analysisSource;
+    for (const auto &token : tokens) {
+      if (token.opaque != 2 || token.raw.empty() || token.raw.front() != '\\') continue;
+      if (analysisSource.empty()) analysisSource = source;
+      analysisSource[token.range.begin] = ';';
+      std::fill(analysisSource.begin() + token.range.begin + 1,
+                analysisSource.begin() + token.range.end, ' ');
+    }
+    auto ast = analysisSource.empty() ? compile(dialect, source, language)
+                                      : compile(dialect, std::move(analysisSource), language);
     result.syntaxSupported = ast->syntaxValid;
     const auto markContextualKeywords = [&](SourceRange range) {
       auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
@@ -1800,6 +1985,11 @@ FormatResult runFormat(Dialect dialect, std::string source,
       if (const auto &package = statement.package)
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
+    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None)
+      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+        const auto &constraint = ast->ast.expression(id).sqlServerJsonClause;
+        if (constraint) markContextualKeywords(constraint->origin);
+      }
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
       for (ExprId id = 1; id <= ast->ast.size(); ++id) {
         const auto &expression = ast->ast.expression(id);
@@ -1856,6 +2046,17 @@ FormatResult runFormat(Dialect dialect, std::string source,
         throw Failure{error.code, error.message, error.range};
     const bool moduleArguments = dialect == Dialect::SQLite && preserveModuleArguments(tokens, *ast);
     const auto markTypeModifier = [&](const auto &type) {
+      if (isOlapExtension(options.language.extension) && (type.structured || type.arrayDimensions)) {
+        // Only mark a range confirmed by the parser, never expression
+        // comparisons or shifts which happen to use the same symbols.
+        auto part = std::lower_bound(tokens.begin(), tokens.end(), type.origin.begin,
+            [](const auto &entry, std::size_t offset) { return entry.range.begin < offset; });
+        for (; part != tokens.end() && part->range.begin < type.origin.end; ++part) {
+          part->collectionType = true;
+          if (part->symbol("(")) part->inlineTypeModifier = true;
+        }
+        return;
+      }
       // Length and precision stay with their type, even in a vertical DDL list.
       // String-valued lists such as ENUM and SET can still use ordinary wrapping.
       if (type.arguments.empty() || type.arguments.size() > 2 ||
@@ -1885,6 +2086,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (const auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape))
               for (const auto &column : *columns) markTypeModifier(column.type);
       }
+      if (statement.inspection && statement.inspection->dorisFunction)
+        for (const auto &parameter : statement.inspection->dorisFunction->arguments)
+          markTypeModifier(parameter);
       if (!statement.ddl) continue;
       for (const auto &column : statement.ddl->definitions) markTypeModifier(column.type);
       for (const auto &action : statement.ddl->actions) {
@@ -1909,6 +2113,40 @@ FormatResult runFormat(Dialect dialect, std::string source,
       return std::lower_bound(tokens.begin(), tokens.end(), offset,
           [](const auto &token, std::size_t at) { return token.range.begin < at; });
     };
+    if (style.alignAliases || options.language.extension == SqlExtension::DuckDb) {
+      // Only a parser-confirmed implicit alias is eligible. AS itself is
+      // already aligned, including when comments separate AS from the name.
+      const auto markPrefix = [&](const auto alias) {
+        if (options.language.extension != SqlExtension::DuckDb) return false;
+        auto separator = alias + 1;
+        while (separator != tokens.end() && separator->kind == TokenKind::Comment) ++separator;
+        if (separator == tokens.end() || !separator->symbol(":")) return false;
+        separator->duckDbAliasColon = true;
+        return true;
+      };
+      const auto markAliases = [&](const SelectStatement &statement) {
+        if (options.language.extension == SqlExtension::DuckDb) {
+          for (const auto &table : statement.tables) {
+            if (!table.alias || table.inferredFunctionAlias) continue;
+            const auto begin = table.alias->range.begin;
+            const auto alias = tokenAt(begin);
+            if (alias != tokens.end() && alias->range.begin == begin) markPrefix(alias);
+          }
+        }
+        for (const auto &projection : statement.projections) {
+          if (!projection.alias) continue;
+          const auto begin = projection.alias->range.begin;
+          const auto alias = tokenAt(begin);
+          if (alias == tokens.end() || alias->range.begin != begin) continue;
+          if (markPrefix(alias) || !style.alignAliases) continue;
+          auto prev = alias;
+          while (prev != tokens.begin() && (prev - 1)->kind == TokenKind::Comment) --prev;
+          if (prev != tokens.begin() && !(prev - 1)->is("AS")) alias->projectionAlias = true;
+        }
+      };
+      for (const auto &statement : ast->statements) markAliases(statement);
+      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) markAliases(ast->ast.query(id));
+    }
     for (const auto &list : ast->ddlOptionLists) {
       const auto first = tokenAt(list.front().begin);
       if (first == tokens.end() || first->range.begin != list.front().begin) continue;
@@ -1940,6 +2178,16 @@ FormatResult runFormat(Dialect dialect, std::string source,
             [](const auto &token, std::size_t at) { return token.range.begin < at; });
       };
       const auto mark = [&](const auto &statement) {
+        for (const auto &relation : statement.relations) {
+          if (!relation.clickHouseJoin) continue;
+          const auto span = relation.clickHouseJoin->origin;
+          for (auto token = atOffset(span.begin); token != tokens.end() && token->range.begin < span.end; ++token) {
+            if (token->kind != TokenKind::Word) continue;
+            token->contextualKeyword = true;
+            token->clickHouseJoinHead = token->range.begin == span.begin;
+            token->clickHouseJoinTail = !token->clickHouseJoinHead;
+          }
+        }
         for (const auto &order : statement.orderBy) {
           const auto &fill = order.clickHouseFill;
           if (!fill) continue;
@@ -1952,6 +2200,17 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (token != tokens.end() && token->range.begin == word.begin)
               token->contextualKeyword = token->clickHouseFillBound = true;
           }
+        }
+        const auto outputKeyword = [&](std::size_t offset) {
+          const auto token = atOffset(offset);
+          if (token != tokens.end() && token->range.begin == offset)
+            token->contextualKeyword = token->clickHouseSettings = true;
+        };
+        if (statement.clickHouseSettings && !statement.clickHouseSettings->standalone)
+          outputKeyword(statement.clickHouseSettings->origin.begin);
+        if (statement.clickHouseOutput) {
+          outputKeyword(statement.clickHouseOutput->origin.begin);
+          if (statement.clickHouseOutput->settings) outputKeyword(statement.clickHouseOutput->settings->origin.begin);
         }
         if (statement.clickHouseInterpolation) {
           const auto at = statement.clickHouseInterpolation->origin.begin;
@@ -1966,6 +2225,24 @@ FormatResult runFormat(Dialect dialect, std::string source,
     if (options.language.extension == SqlExtension::DuckDb ||
         options.language.extension == SqlExtension::ClickHouse ||
         isOlapExtension(options.language.extension)) {
+      // Only literals need a gap after SELECT or an argument separator.
+      // A postfix lookup on the same line stays attached to its receiver.
+      if (isDorisGrammar(options.language.extension)) {
+        for (ExprId id = 1; id <= ast->ast.size(); ++id) {
+          const auto &value = ast->ast.expression(id);
+          if (value.castType && (value.kind == ExprKind::Cast || value.kind == ExprKind::Convert)) {
+            markTypeModifier(*value.castType);
+            const auto head = tokenAt(value.range.begin);
+            if (head != tokens.end() && head->range.begin == value.range.begin &&
+                (head->is("CAST") || head->is("TRY_CAST")))
+              head->contextualKeyword = true;
+          }
+          if (value.kind != ExprKind::ArrayConstructor || value.value != "[]") continue;
+          const auto at = tokenAt(value.range.begin);
+          if (at != tokens.end() && at->range.begin == value.range.begin && at->symbol("["))
+            at->arrayLiteralStart = true;
+        }
+      }
       const auto markProjection = [&](const Projection &projection) {
         for (const auto origin : {projection.exclusionKeyword, projection.replacementKeyword, projection.renameKeyword}) {
           if (!origin.end) continue;
@@ -2047,6 +2324,13 @@ FormatResult runFormat(Dialect dialect, std::string source,
       };
       for (ExprId id = 1; id <= ast->ast.size(); ++id) {
         const auto &expression = ast->ast.expression(id);
+        // NTH_VALUE(...) FROM LAST is a value-position modifier. A later FROM
+        // in the same projection still starts the query's source clause.
+        if (expression.kind == ExprKind::Window && expression.windowValuePosition) {
+          const auto position = tokenAt(expression.windowValuePosition->origin.begin);
+          if (position != tokens.end() && position->is("FROM"))
+            position->windowPositionFrom = true;
+        }
         if (expression.kind == ExprKind::Db2SpecialRegister && expression.value == "CURRENT LOCK TIMEOUT") {
           for (auto token = tokenAt(expression.range.begin);
                token != tokens.end() && token->range.begin < expression.range.end; ++token)
@@ -2095,6 +2379,74 @@ FormatResult runFormat(Dialect dialect, std::string source,
                    token->is("RESTRICT") || token->is("CASCADE")))
                 token->contextualKeyword = true;
         }
+        if (statement.ddl && dialect == Dialect::MariaDB) {
+          const auto markStorage = [&](const auto &column) {
+            if (!column.mariaDbPersistent) return;
+            const auto token = tokenAt(column.mariaDbPersistent->begin);
+            if (token != tokens.end() && token->range.begin == column.mariaDbPersistent->begin)
+              token->contextualKeyword = true;
+          };
+          for (const auto &column : statement.ddl->definitions) markStorage(column);
+          for (const auto &action : statement.ddl->actions)
+            if (action.column) markStorage(*action.column);
+        }
+        if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::MySqlColumnPlacement)) {
+          for (const auto &action : statement.ddl->actions) {
+            if (!action.mysqlPlacement) continue;
+            const auto token = tokenAt(action.mysqlPlacement->origin.begin);
+            if (token != tokens.end() && token->range.begin == action.mysqlPlacement->origin.begin)
+              token->contextualKeyword = true;
+          }
+        }
+        if (statement.ddl && isDorisGrammar(options.language.extension)) {
+          const auto markRole = [&](const auto &column) {
+            if (!column.dorisRole) return;
+            const auto token = tokenAt(column.dorisRole->origin.begin);
+            if (token != tokens.end() && token->range.begin == column.dorisRole->origin.begin)
+              token->contextualKeyword = true;
+          };
+          for (const auto &column : statement.ddl->definitions) markRole(column);
+          for (const auto &action : statement.ddl->actions) {
+            if (action.column) markRole(*action.column);
+            if (!action.dorisChange) continue;
+            const auto &change = *action.dorisChange;
+            if (change.group && change.group->end != action.origin.end) continue;
+            for (auto token = tokenAt(change.origin.begin);
+                 token != tokens.end() && token->range.begin < change.origin.end; ++token) {
+              if (token->is("AFTER") || token->is("FIRST") || token->is("PROPERTIES") ||
+                  token->is("TO") || token->is("FROM")) token->contextualKeyword = true;
+            }
+          }
+        }
+        if (statement.ddl && statement.ddl->oracleView) {
+          const auto &view = *statement.ddl->oracleView;
+          if (view.alteredReliance || view.action == OracleViewAction::Editionable ||
+              view.action == OracleViewAction::Noneditionable) {
+            auto end = tokenAt(view.origin.end);
+            const auto start = tokenAt(view.origin.begin);
+            while (end != start) {
+              const auto token = --end;
+              if (token->kind == TokenKind::Comment) continue;
+              if (token->is("RELY") || token->is("NORELY") || token->is("EDITIONABLE") || token->is("NONEDITIONABLE"))
+                token->contextualKeyword = true;
+              break;
+            }
+          }
+          for (const auto &item : statement.ddl->oracleView->keys) {
+            // The state is a suffix. Never treat the same spelling in an
+            // earlier alias, constraint or referenced object as a keyword.
+            auto end = tokenAt(item.origin.end);
+            const auto start = tokenAt(item.origin.begin);
+            int stateWords = 1 + int(item.rely.has_value()) + int(item.explicitNovalidate);
+            while (end != start && stateWords) {
+              const auto token = --end;
+              if (token->is("RELY") || token->is("NORELY") || token->is("DISABLE") || token->is("NOVALIDATE")) {
+                token->contextualKeyword = true;
+                --stateWords;
+              }
+            }
+          }
+        }
         if (statement.ddl && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::InvisibleColumns)) {
           const auto markVisibility = [&](const std::optional<ColumnVisibility> &visibility) {
             if (!visibility) return;
@@ -2102,6 +2454,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (token != tokens.end() && token->range.begin == visibility->origin.begin)
               token->contextualKeyword = true;
           };
+          if (statement.ddl->oracleView)
+            for (const auto &entry : statement.ddl->oracleView->visibility) markVisibility(entry.second);
           for (const auto &column : statement.ddl->definitions) markVisibility(column.visibility);
           for (const auto &action : statement.ddl->actions) {
             markVisibility(action.columnVisibility);
@@ -2127,7 +2481,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
           const auto token = tokenAt(statement.mySqlDelayed->begin);
           if (token != tokens.end() && token->is("DELAYED")) token->contextualKeyword = true;
         }
-        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.postgresForeignData ||
+        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.oracleCloseLink || statement.postgresForeignData ||
             statement.postgresEventTrigger ||
             (statement.ddl && statement.ddl->postgresForeignTable) || statement.mySqlAccount ||
             (statement.mySqlReplication && statement.arguments.empty()))
@@ -2141,8 +2495,11 @@ FormatResult runFormat(Dialect dialect, std::string source,
               token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
           }
         };
+        if (statement.ddl && statement.ddl->cockroachIndex)
+          for (const auto &target : statement.ddl->cockroachIndex->targets) markHints(target.origin);
         for (const auto &hint : statement.sqlServerQueryHints) markHints(hint.origin);
         const auto markSelection = [&](const TableSource &table) {
+          if (table.cockroachHints) markHints(table.cockroachHints->origin);
           for (const auto &hint : table.indexHints) markHints(hint.origin);
           if (!table.sqlServerHints.empty()) {
             auto start = tokenAt(table.sqlServerHints.front().origin.begin);
@@ -2169,6 +2526,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
                token != tokens.end() && token->range.begin < origin.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
+        if (const auto &log = statement.oracleErrorLogging) {
+          for (auto token = tokenAt(log->origin.begin);
+               token != tokens.end() && token->range.begin < log->origin.end; ++token)
+            if (!token->identifier && (token->is("LOG") || token->is("ERRORS") || token->is("REJECT") ||
+                token->is("LIMIT") || token->is("UNLIMITED"))) token->contextualKeyword = true;
+        }
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
         if (statement.db2SetPath) markTraversal(statement.range);
         if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
@@ -2224,6 +2587,19 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (token != tokens.end() && token->range.begin == alias.origin.begin)
               token->contextualKeyword = true;
           }
+        if (statement.ddl && statement.ddl->postgresRecursiveView) {
+          const auto &range = *statement.ddl->postgresRecursiveView;
+          const auto token = tokenAt(range.begin);
+          if (token != tokens.end() && token->range.begin == range.begin && token->is("RECURSIVE"))
+            token->contextualKeyword = true;
+        }
+        if (statement.ddl && statement.ddl->postgresViewOptions) {
+          const auto range = statement.ddl->postgresViewOptions->origin;
+          for (auto token = tokenAt(range.begin); token != tokens.end() && token->range.begin < range.end; ++token)
+            if (token->kind == TokenKind::Word && (token->is("SECURITY_BARRIER") ||
+                token->is("SECURITY_INVOKER") || token->is("CHECK_OPTION")))
+              token->contextualKeyword = true;
+        }
         if (statement.ddl && !statement.ddl->sqlServerViewAttributes.empty()) {
           for (auto token = tokenAt(statement.range.begin);
                token != tokens.end() && token->range.begin < statement.range.end && !token->is("AS"); ++token) {

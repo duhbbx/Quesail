@@ -1520,7 +1520,8 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input, bool iotdbT
     if (bytes.isEmpty() || bytes.size() > 4096 || bytes.contains('\0'))
         fail("请输入一条不超过 4096 字节的 WHERE 条件");
     const auto dialect = scriptDialect(kind,iotdbTable);
-    if ((dialect == sql::Dialect::MySQL || dialect == sql::Dialect::Tdengine) && bytes.contains('\\'))
+    if ((dialect == sql::Dialect::MySQL || dialect == sql::Dialect::ClickHouse ||
+         dialect == sql::Dialect::Tdengine) && bytes.contains('\\'))
         fail("自定义条件中的引号请使用 SQL 双单引号转义");
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
     const auto lexed = sql::lex(source, dialect);

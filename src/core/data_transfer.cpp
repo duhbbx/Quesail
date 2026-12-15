@@ -6,6 +6,7 @@
 #include "quesail/database.hpp"
 #include "quesail/migration_ir.hpp"
 #include "quesail/sql.hpp"
+#include "table_design_internal.hpp"
 
 #include <QDate>
 #include <QDateTime>
@@ -453,6 +454,39 @@ bool targetTableExists(Database &dstDb, const ConnectionProfile &target, const C
     }
 }
 
+// The plan starts with the source schema. For existing tables the destination
+// may compute a mapped column even when the source stores an ordinary value.
+QString generatedColumnKey(QString column, K driver) {
+    if (isMySqlFamily(driver)) return column.toCaseFolded();
+    // SQLite identifier folding only affects ASCII.
+    for (int i = 0; i < column.size(); ++i)
+        if (column.at(i) >= 'A' && column.at(i) <= 'Z') column[i] = column.at(i).toLower();
+    return column;
+}
+
+QSet<QString> generatedTargetColumns(Database &db, const ConnectionProfile &profile,
+                                     const CatalogNode &table, const Cancellation &cancel) {
+    QSet<QString> names;
+    const auto driver = profile.driver;
+    QString query;
+    if (driver == K::SQLite) {
+        query = "SELECT name FROM pragma_table_xinfo(" + design::lit(table.object, driver) + "," +
+                design::lit(effectiveSchemaName(profile, table.schema), driver) + ") WHERE hidden IN (2,3)";
+    } else if (isMySqlFamily(driver)) {
+        // DEFAULT_GENERATED means a default expression, not a generated column.
+        query = "SELECT column_name FROM information_schema.columns WHERE table_schema=" +
+                design::lit(effectiveSchemaName(profile, table.database), driver) + " AND table_name=" +
+                design::lit(table.object, driver) +
+                " AND (extra LIKE '%VIRTUAL GENERATED%' OR extra LIKE '%STORED GENERATED%')";
+    } else {
+        return names;
+    }
+    const auto result = design::read(db, query, cancel);
+    for (const auto &row : result.rows)
+        names.insert(generatedColumnKey(row.value(0).toString(), driver));
+    return names;
+}
+
 void dropTargetTableIfExists(Database &dstDb, const ConnectionProfile &target, const CatalogNode &node,
                              const Cancellation &cancel) {
     const QString qualified = tableQualifiedName(target, node);
@@ -772,6 +806,17 @@ const ColumnTypeMapping *findColumnMappingFor(const DataTransferTablePlan &tp, i
     if (idx >= 0 && idx < mappings.size() && mappings.size() == tp.targetDefinition.columns.size())
         return &mappings[idx];
     return nullptr;
+}
+
+QString writableColumnName(const DataTransferTablePlan &tp, int position,
+                           const QSet<QString> &generated, K driver) {
+    const auto &col = tp.targetDefinition.columns[position];
+    if (!col.generatedExpression.isEmpty()) return {};
+    const auto *cm = findColumnMappingFor(tp, position, col);
+    auto name = cm ? cm->effectiveTargetColumnName() : QString();
+    if (name.isEmpty()) name = col.name;
+    if (!generated.isEmpty() && generated.contains(generatedColumnKey(name, driver))) return {};
+    return name;
 }
 
 TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp,
@@ -1523,6 +1568,35 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             }
         }
 
+        // Read before any truncation. A failed metadata lookup must not clear the target.
+        QVector<QSet<QString>> generated(selected.size());
+        if (plan.mode != DataTransferMode::SchemaOnly && plan.conflict != DataTransferConflict::DropAndRecreate &&
+            (plan.mode == DataTransferMode::DataOnly || plan.conflict != DataTransferConflict::Fail) &&
+            (target.driver == K::SQLite || isMySqlFamily(target.driver))) {
+            for (int i = 0; i < selected.size(); ++i) {
+                if (cancel && cancel->load()) {
+                    report.cancelled = true;
+                    report.error = QStringLiteral("数据迁移已取消");
+                    return report;
+                }
+                const auto &tp = *selected[i];
+                generated[i] = generatedTargetColumns(*dstDb, scopedDst, tp.targetTable, cancel);
+                if (generated[i].isEmpty()) continue;
+                bool writable = false;
+                for (int j = 0; j < tp.targetDefinition.columns.size(); ++j) {
+                    if (!writableColumnName(tp, j, generated[i], target.driver).isEmpty()) {
+                        writable = true;
+                        break;
+                    }
+                }
+                if (!writable) {
+                    report.error = quesail::trText(QStringLiteral("表 %1 没有可迁移的普通字段")).arg(report.tables[i].tableName);
+                    report.tables[i].error = report.error;
+                    return report;
+                }
+            }
+        }
+
         // Phase 1: Drop / Truncate existing target tables in reverse FK order when requested.
         if (plan.conflict == DataTransferConflict::DropAndRecreate) {
             for (int i = selected.size() - 1; i >= 0; --i) {
@@ -1642,6 +1716,7 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
                 continue;
             }
 
+            if (tblReport.schemaApplied) generated[i].clear();
             QVector<TableColumn> transferCols;
             QStringList srcQuotedCols;
             QStringList dstQuotedCols;
@@ -1649,15 +1724,12 @@ DataTransferReport runDataTransfer(const ConnectionProfile &source, const Connec
             srcOrderDef.withoutRowid = tp->targetDefinition.withoutRowid;
             for (int colIdx = 0; colIdx < tp->targetDefinition.columns.size(); ++colIdx) {
                 const auto &col = tp->targetDefinition.columns[colIdx];
-                if (!col.generatedExpression.isEmpty())
-                    continue;
+                const auto dstColName = writableColumnName(*tp, colIdx, generated[i], target.driver);
+                if (dstColName.isEmpty()) continue;
                 const ColumnTypeMapping *cm = findColumnMappingFor(*tp, colIdx, col);
                 const QString srcColName = (cm && !cm->columnName.trimmed().isEmpty())
                                                ? cm->columnName.trimmed()
                                                : (!col.originalName.trimmed().isEmpty() ? col.originalName.trimmed() : col.name);
-                QString dstColName = cm ? cm->effectiveTargetColumnName().trimmed() : col.name;
-                if (dstColName.isEmpty())
-                    dstColName = col.name;
 
                 TableColumn dstCol = col;
                 dstCol.name = dstColName;

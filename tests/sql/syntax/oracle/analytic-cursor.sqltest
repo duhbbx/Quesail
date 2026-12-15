@@ -1,0 +1,68 @@
+case analytic-cursor-update script-valid version=19.0 <<SQL
+DECLARE
+  changed NUMBER := 0;
+BEGIN
+  FOR r IN (
+    SELECT sku, cost
+    FROM (
+      SELECT sku, cost, ROW_NUMBER() OVER (PARTITION BY sku ORDER BY created_at DESC) AS seq
+      FROM shop.ledger
+      WHERE created_at >= SYSDATE - 7 AND length(sku) = 8
+    ) WHERE seq = 1
+  ) LOOP
+    UPDATE shop.stock s SET s.price = r.cost
+    WHERE s.sku = r.sku
+      AND s.created_at BETWEEN TO_DATE('2026-01-01', 'YYYY-MM-DD') AND SYSDATE;
+    changed := changed + SQL%ROWCOUNT;
+  END LOOP;
+  COMMIT;
+EXCEPTION WHEN OTHERS THEN
+  ROLLBACK;
+  DBMS_OUTPUT.PUT_LINE('Inventory: ' || SQLERRM);
+  RAISE;
+END;
+/
+SQL
+
+case collection-cursor-output script-valid version=11.2 <<SQL
+DECLARE
+  n NUMBER;
+BEGIN
+  FOR r IN (SELECT COLUMN_VALUE AS sku FROM TABLE(SYS.ODCIVARCHAR2LIST('aa','ab','ac'))) LOOP
+    SYS.DBMS_OUTPUT.PUT_LINE(r.sku);
+  END LOOP;
+END;
+/
+SQL
+
+case view-inline-comment valid version=19.0 <<SQL
+CREATE OR REPLACE VIEW item_price AS
+SELECT sku, -- inventory identifier
+       (price * 2) AS retail
+FROM inventory;
+SQL
+
+case transaction-control-nested-block routine-valid version=19.0 <<SQL
+BEGIN
+  SET TRANSACTION READ WRITE;
+  SAVEPOINT before_move;
+  BEGIN
+    UPDATE stock SET price = price + 1;
+  EXCEPTION WHEN OTHERS THEN
+    ROLLBACK TO SAVEPOINT before_move;
+  END;
+  COMMIT WORK;
+END;
+SQL
+
+case missing-savepoint-target routine-error ExpectedToken version=19.0 <<SQL
+BEGIN ROLLBACK TO SAVEPOINT; END;
+SQL
+
+case oracle-commit-no-chain routine-error UnsupportedSyntax version=19.0 <<SQL
+BEGIN COMMIT AND CHAIN; END;
+SQL
+
+case bad-mode routine-error ExpectedToken version=19.0 <<SQL
+BEGIN SET TRANSACTION READ RANDOM; END;
+SQL

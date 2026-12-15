@@ -1,5 +1,6 @@
 #pragma once
 #include "sql_text_view.hpp"
+#include <QByteArray>
 #include <QHash>
 #include <QMap>
 #include <QPointer>
@@ -29,6 +30,15 @@ void appendSqlToLog(QTextEdit &, const QString &, quesail::DatabaseKind,
 void appendColoredLogText(QTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
 QString logCopyTextAt(const QTextBlock &);
+struct SqlHighlightState {
+    std::size_t commentDepth = 0;
+    QByteArray opener;
+    bool operator==(const SqlHighlightState &other) const {
+        return commentDepth == other.commentDepth && opener == other.opener;
+    }
+};
+SqlHighlightState applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, SqlHighlightState state,
+                                      const std::function<void(int, int, const QColor &)> &apply);
 bool applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, bool inComment,
                          const std::function<void(int, int, const QColor &)> &apply);
 QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, bool darkTheme = false);
@@ -172,7 +182,8 @@ public:
     void refreshTheme();
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
-    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut) const;
+    bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut,
+                                 QString *kindOut = nullptr) const;
     static bool shouldAutoTriggerCompletionOnSpace(const QString &inserted,
                                                    const QString &blockText,
                                                    int columnInBlock);
@@ -187,7 +198,8 @@ signals:
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
     void insertPairHintChanged(const QString&);
-    void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign);
+    void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign,
+                                   const QString& kind);
     void objectImportRequested(const QString& schema, const QString& object);
     void conversionRequested();
     void saveSnippetRequested();
@@ -226,8 +238,8 @@ private:
     void highlightVisibleSql();
     struct HighlightedBlock {
         QTextBlock block;
-        bool commentBefore;
-        bool commentAfter;
+        SqlHighlightState before;
+        SqlHighlightState after;
     };
     QHash<int, HighlightedBlock> highlightedBlocks_;
     bool largeDocument_ = false;
@@ -239,11 +251,13 @@ private:
     void applyFontPointSize(int pt);
     bool completionEnabled_=true;
     bool completionAcceptOnEnter_ = true;
+    bool uppercaseKeywordsOnSpace_ = false;
     bool completionPrefixOnly_ = false;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;
     bool conversionEnabled_=false,optimizationEnabled_=false;
     SqlDiagnosticController* diagnosticController_;
+    QVector<SqlUnreferencedOutput> unreferencedOutputs_;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
@@ -264,6 +278,8 @@ private:
     mutable bool docHasInsertKeyword_ = false;
     std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
     QVector<QTextCursor> snippetTabStops_;
+    QTextCursor snippetExtent_;
+    void clearSnippetStops();
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);

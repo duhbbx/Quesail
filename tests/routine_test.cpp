@@ -56,7 +56,8 @@ public:
         return replies.takeFirst();
     }
     QStringList tables() override{return {};}
-    QString serverVersion() override{return "LI-V5.0.4";}
+    QString version = "LI-V5.0.4";
+    QString serverVersion() override{return version;}
 };
 QueryResult rows(std::initializer_list<QVector<QVariant>> values, const QStringList& columns = {}) {
     QueryResult r;r.columns=columns;for(const auto& row:values)r.rows<<row;return r;
@@ -100,6 +101,81 @@ QString target(const ConnectionProfile& p,QString schema,QString name) {
 class RoutineTest final:public QObject {
     Q_OBJECT
 private slots:
+    void postgresRoutineFoldersUseTheConnectedCatalogVersion() {
+        for (const auto *reported : {"PostgreSQL 10.0 @ TBase", "9.6.24", "11.0", "16.2"}) {
+            auto p = profile(DatabaseKind::PostgreSQL);
+            MetadataDatabase db;
+            db.version = reported;
+            const bool legacy = db.version.startsWith("PostgreSQL 10") || db.version.startsWith("9.");
+            p.serverVersion = legacy ? "16.2" : "10.0";
+            for (const auto &folder : {QString("functions"),QString("procedures")}) {
+                db.replies = {rows({})};
+                db.queries.clear();
+                auto directory = node(folder);
+                directory.object.clear();
+                const auto catalog = loadCatalog(db,p,directory,cancellation());
+                QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+                QCOMPARE(db.queries.size(),1);
+                const auto query = db.queries.first();
+                QCOMPARE(query.contains("p.prokind"), !legacy);
+                QCOMPARE(query.contains("p.proisagg"),legacy);
+                QCOMPARE(query.contains("p.proiswindow"),legacy);
+                QVERIFY(query.contains(folder == "functions" ? "IN ('f','w')" : "='p'"));
+            }
+            p.serverVersion = db.version;
+            auto routine = node();
+            routine.key = "456";
+            const auto ddl = definitionSql(p,routine);
+            QCOMPARE(ddl.contains("p.prokind"),!legacy);
+            QVERIFY(ddl.contains("p.oid=456::oid"));
+        }
+    }
+
+    void gaussRoutineDefinitionsKeepBodyAndIdentity() {
+        const QString inner = "BEGIN v := 'a\n//\nb'; /*\n//\n*/ NULL; END;";
+        QCOMPARE(normalizeGaussDbRoutineSlashes(inner), inner);
+        QCOMPARE(normalizeGaussDbRoutineSlashes(inner + "\n/\n"), inner + "\n/\n");
+        QCOMPARE(normalizeGaussDbRoutineSlashes(inner + "\n//" + QChar::Null), inner + "\n/");
+        QCOMPARE(normalizeGaussDbRoutineSlashes(inner + "\r\n \t// \r\n\r\n"), inner + "\r\n \t/ \r\n\r\n");
+        QCOMPARE(normalizeGaussDbRoutineSlashes(inner + "\n// -- not a delimiter\n"), inner + "\n// -- not a delimiter\n");
+        for (const auto driver : {DatabaseKind::GaussDb, DatabaseKind::OpenGauss}) {
+            for (const QString kind : {QString("procedure"), QString("function")}) {
+                const auto p = profile(driver);
+                const bool proc = kind == "procedure";
+                MetadataDatabase db;
+                auto folder = node(kind + "s");
+                folder.name.clear();
+                folder.object.clear();
+                db.replies << rows({{"owned_routine", "123", ""}});
+                const auto catalog = loadCatalog(db,p,folder,cancellation());
+                QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+                QCOMPARE(catalog.nodes.size(),1);
+                const auto n = catalog.nodes.front();
+                QCOMPARE(n.kind,kind);
+                QCOMPARE(n.key,QString("123"));
+                const auto predicate = proc ? "p.prokind='p'" : "p.prokind='f'";
+                QVERIFY(db.queries.constLast().contains(predicate));
+                const QString ddl = proc
+                    ? "CREATE PROCEDURE owned.owned_routine() AS v text; " + inner
+                    : "CREATE FUNCTION owned.owned_routine() RETURN int IS BEGIN RETURN 1; END;";
+                db.replies << rows({{ddl + "\r\n//\r\n"}})
+                           << rows({{"app","owned","owned_routine",proc ? "p" : "f","plpgsql",0,false,inner}})
+                           << rows({});
+                const auto definition = readSourceDefinition(db,p,n,cancellation());
+                QCOMPARE(definition.sql,ddl + "\r\n/\r\n");
+                QCOMPARE(definition.debugSql,inner);
+                QCOMPARE(definition.node.key,n.key);
+                QCOMPARE(db.queries.size(),4);
+                QVERIFY(db.queries.at(1).contains("pg_get_functiondef(123)"));
+                QVERIFY(db.queries.at(1).contains(predicate));
+                QVERIFY(db.replies.isEmpty());
+                auto stale = n;
+                stale.key = "123 + 1";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,p,stale,cancellation()));
+                QCOMPARE(db.queries.size(),4);
+            }
+        }
+    }
     void hanaTriggersExposeCompleteSourceAndScopedStateChanges() {
         auto p=profile(DatabaseKind::SapHana);auto n=node("trigger");n.schema="OWNED";n.name=n.object="OWNED_TRIGGER";n.key="OWNED_TABLE";
         QVERIFY(supportsSourceDesign(p.driver,"trigger"));QVERIFY(supportsTriggerState(p.driver));
@@ -944,6 +1020,66 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
 #endif
     }
+    void disposableMySqlPreparedCallResultChain() {
+        if (qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE") != "disposable" ||
+            qEnvironmentVariable("QUESAIL_ROUTINE_KIND") != "mysql")
+            QSKIP("Disposable MySQL fixture only");
+        try {
+            auto p = disposableProfile();
+            QCOMPARE(p.driver,DatabaseKind::MySQL);
+            const auto socket = qEnvironmentVariable("QUESAIL_ROUTINE_SOCKET");
+            if (!socket.isEmpty()) {
+                p.host = "localhost";
+                p.advanced.socketFile = socket;
+                p.tls = false;
+            }
+            const auto c = cancellation();
+            auto db = connectDatabase(p);
+            const auto ddl = db->executeDefinition(
+                "CREATE PROCEDURE owned_result_chain(IN arg_n INT) BEGIN "
+                "SELECT arg_n AS a; SELECT arg_n+1 AS b, NULL AS absent; "
+                "SELECT REPEAT('x',400) AS payload; "
+                "IF arg_n < 0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'late error'; END IF; END;",
+                {},c);
+            QVERIFY2(ddl.error.isEmpty(),qPrintable(ddl.error));
+            const auto verify = [](const QueryResult &first) {
+                QVERIFY2(first.error.isEmpty(),qPrintable(first.error));
+                QCOMPARE(first.rows.value(0).value(0).toInt(),7);
+                QVERIFY(first.moreResults.size() >= 2);
+                QCOMPARE(first.moreResults.at(0).columns.size(),2);
+                QCOMPARE(first.moreResults.at(0).rows.value(0).value(0).toInt(),8);
+                QVERIFY(first.moreResults.at(0).rows.value(0).value(1).isNull());
+                QCOMPARE(first.moreResults.at(1).rows.value(0).value(0).toString(),QString(400,'x'));
+            };
+            verify(db->execute("CALL owned_result_chain(7)",{},c));
+            verify(db->executeBound("CALL owned_result_chain(?)",{7},{},c));
+            const auto limited = db->executeBound("CALL owned_result_chain(?)",{7},{10,160,64},c);
+            QVERIFY(limited.truncated || limited.moreResults.value(0).truncated);
+            QVERIFY(limited.moreResults.value(0).rows.isEmpty());
+            const auto clipped = db->executeBound("CALL owned_result_chain(?)",{7},{10,4096,64},c);
+            QVERIFY(clipped.moreResults.value(1).cellTruncated);
+            QCOMPARE(clipped.moreResults.value(1).rows.value(0).value(0).toString().size(),64);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                db->executeBound("CALL owned_result_chain(?)",{-1},{},c));
+            // A late server error must not be hidden by the user's cache limit.
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                db->executeBound("CALL owned_result_chain(?)",{-1},{10,160,64},c));
+            const auto next = db->executeBound("SELECT ?",{9},{},c);
+            QCOMPARE(next.rows.value(0).value(0).toInt(),9);
+            QVERIFY(next.moreResults.isEmpty());
+            QVERIFY(db->execute("DROP PROCEDURE owned_result_chain",{},c).error.isEmpty());
+            const auto many = db->executeDefinition(
+                "CREATE PROCEDURE owned_many_sets(IN arg_n INT) BEGIN "
+                "WHILE arg_n > 0 DO SELECT arg_n AS n; SET arg_n = arg_n - 1; END WHILE; END;",{},c);
+            QVERIFY2(many.error.isEmpty(),qPrintable(many.error));
+            const auto capped = db->executeBound("CALL owned_many_sets(?)",{35},{},c);
+            QCOMPARE(capped.moreResults.size(),31);
+            QCOMPARE(capped.moreResults.last().rows.value(0).value(0).toInt(),4);
+            QVERIFY(capped.truncated);
+            QVERIFY(db->execute("DROP PROCEDURE owned_many_sets",{},c).error.isEmpty());
+        } catch (const std::exception &e) { QFAIL(e.what()); }
+    }
+
     void disposableServerProbe() {
         if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         try {

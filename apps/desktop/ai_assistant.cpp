@@ -715,7 +715,7 @@ public:
         const auto &ed = spec.editor;
         const auto spacing = chatSpacing(density_);
         QSet<QTextTable *> tables;
-        bool continuedComment = false;
+        SqlHighlightState continuedComment;
         QString lastLanguage;
         for (auto block = document()->begin(); block.isValid(); block = block.next()) {
             QTextCursor cursor(block);
@@ -734,7 +734,7 @@ public:
                 }
                 cursor.setBlockFormat(format);
                 styleChatParagraph(block, bodyPoints);
-                continuedComment = false;
+                continuedComment = {};
                 lastLanguage.clear();
                 continue;
             }
@@ -764,11 +764,11 @@ public:
                 cursor.mergeCharFormat(code);
             if (isSqlFence(language)) {
                 continuedComment = applySqlBlockColors(block.text(), sqlFenceDialect(language, dialect),
-                    lastLanguage == language && continuedComment,
+                    lastLanguage == language ? continuedComment : SqlHighlightState{},
                     [&block](int offset, int size, const QColor &color) { colorCodeToken(block, offset, size, color); });
             } else {
                 highlightSnippet(block, language);
-                continuedComment = false;
+                continuedComment = {};
             }
             lastLanguage = language;
         }

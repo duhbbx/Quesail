@@ -231,6 +231,8 @@ Statement Parser::sqlServerTableDeclaration() {
   result.kind = StatementKind::DeclareTableVariable;
   auto &table = result.ddl.emplace();
   expect("DECLARE");
+  if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
+    nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
   TableSource variable;
   if (!sqlServerTableVariableName(variable, NameCompletionKind::None))
     fail("expected a local table variable");

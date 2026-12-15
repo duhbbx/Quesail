@@ -45,6 +45,8 @@ struct SchemaCompareResult {
     QStringList warnings;
     int identicalCount = 0, onlyInSourceCount = 0, onlyInTargetCount = 0, modifiedCount = 0;
     bool cancelled = false;
+    // SQL generation must honour the same exclusions in either direction.
+    SchemaCompareOptions options;
 };
 
 struct SchemaSyncStatementError {

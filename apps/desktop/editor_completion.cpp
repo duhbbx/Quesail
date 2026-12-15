@@ -40,6 +40,7 @@ public:
   quesail::DatabaseKind kind;
   bool calciteExtensions = false;
   bool qualifyColumnsWithAlias = false;
+  bool suggestSequenceNames = true;
   sc::KeywordCase keywordCase = sc::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions versions;
   quesail::MetadataSnapshotPtr metadata;
@@ -263,7 +264,9 @@ void CompletionTask::run() {
     options.language.limits.tokens = 20000;
     options.maxItems = 128;
     options.qualifyColumnsWithAlias = qualifyColumnsWithAlias;
+    options.suggestSequenceNames = suggestSequenceNames || result.explicitRequest;
     options.keywordCase = keywordCase;
+    options.automatic = activation == SqlCompletionController::Activation::Automatic;
     options.columnListOnly = activation == SqlCompletionController::Activation::ColumnList;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
@@ -300,7 +303,12 @@ void CompletionTask::run() {
         entry->second = quesail::ui::editorLength({bytes.constData(), offset});
       return entry->second;
     };
+    const bool star = activation == SqlCompletionController::Activation::ProjectionStar;
     for (const auto &item : completed.items) {
+      if (star && (item.kind != sc::CompletionKind::Snippet ||
+                   item.replacement.end != std::size_t(byteCursor) ||
+                   item.replacement.begin + 1 != item.replacement.end))
+        continue;
       if (item.replacement.end > std::size_t(bytes.size()) ||
           item.replacement.begin > item.replacement.end ||
           item.cursor > item.insertText.size() ||
@@ -321,7 +329,7 @@ void CompletionTask::run() {
       result.items.push_back(std::move(out));
     }
     const auto range = completed.replacement;
-    if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList &&
+    if (!star && !completed.suppressed && activation != SqlCompletionController::Activation::ColumnList &&
         range.begin <= std::size_t(byteCursor) && std::size_t(byteCursor) <= range.end &&
         range.end <= std::size_t(bytes.size()) && !options.language.shouldStop()) {
       const int begin = documentPosition(range.begin), end = documentPosition(range.end);
@@ -468,6 +476,11 @@ void SqlCompletionController::setKeywordCase(quesail::sql::compiler::KeywordCase
 void SqlCompletionController::setQualifyColumnsWithAlias(bool enabled) {
   if (qualifyColumnsWithAlias_ == enabled) return;
   qualifyColumnsWithAlias_ = enabled;
+  invalidate();
+}
+void SqlCompletionController::setSuggestSequenceNames(bool enabled) {
+  if (suggestSequenceNames_ == enabled) return;
+  suggestSequenceNames_ = enabled;
   invalidate();
 }
 void SqlCompletionController::setAutoTriggerDelayMs(int ms) {
@@ -682,6 +695,7 @@ void SqlCompletionController::start() {
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
   task->qualifyColumnsWithAlias = qualifyColumnsWithAlias_;
+  task->suggestSequenceNames = suggestSequenceNames_;
   task->keywordCase = keywordCase_;
   task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;

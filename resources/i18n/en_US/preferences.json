@@ -106,6 +106,7 @@
     "仅刷新已打开的连接。缓存过期后暂停缺失对象检查。": "Only refreshes open connections. Pauses missing-object checks after cache expires.",
     "仅在未配置自定义排序时生效；仍可随时手动切换升降序。": "Applies only when no custom sort is configured; you can still toggle ascending or descending manually at any time.",
     "仅在输入名称前缀时自动补全": "Autocomplete only when typing a name prefix",
+    "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。": "Only changes the complete keyword before the cursor. Skips comments, strings and quoted names.",
     "优先显示未保存的标签页": "Prioritize Unsaved Tabs",
     "优化器预算超出范围": "Optimizer budget is out of range",
     "优化成本权重超出范围": "Optimization cost weight is out of range",
@@ -146,6 +147,7 @@
     "函数 / 过程参数": "Function / Procedure Parameters",
     "函数与存储过程": "Functions & Stored Procedures",
     "函数调用参数": "Function Call Arguments",
+    "分号单独换行": "Semicolon on a Separate Line",
     "分类": "Category",
     "初始堆（-Xms）": "Initial Heap (-Xms)",
     "删除所选": "Delete Selected",
@@ -275,6 +277,7 @@
     "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Press Ctrl+Space, Alt+/ or Alt+Esc to trigger manually.",
     "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Press Option+Space, Option+/, Option+Esc or Ctrl+Space to trigger manually.",
     "按当前方言和格式设置格式化显示 SQL": "Display SQL formatted according to the current dialect and format settings",
+    "按空格时将常用 SQL 关键字转为大写": "Capitalize common SQL keywords on Space",
     "按行宽换行": "Wrap at Line Width",
     "换行与间距": "Line Breaks and Spacing",
     "换行符": "Line Ending",
@@ -535,6 +538,12 @@
     "默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。": "Default values apply to newly opened SSH sessions. Each connection can override these values in its own settings.",
     "默认继承 Quesail 的环境。同名变量覆盖继承值；勾选“不传入”可移除该变量。不会修改系统环境。": "Inherits the Quesail environment by default. Variables with the same name override inherited values; check “Do Not Pass” to remove a variable. The system environment is not modified.",
     "（已提交 %1 / 上限 %2）": "(Committed %1 / Limit %2)",
-    "（当前系统未安装）": "(Not installed on this system)"
+    "（当前系统未安装）": "(Not installed on this system)",
+    "对齐 SELECT 列行尾注释": "Align trailing comments in SELECT lists",
+    "对齐 SELECT 别名": "Align SELECT aliases",
+    "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Press F6, Ctrl+Space, Alt+/ or Alt+Esc for manual completion.",
+    "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Press F6, Option+Space, Option+/, Option+Esc or Ctrl+Space for manual completion.",
+    "自动补全时提示 Oracle 序列名": "Suggest Oracle sequence names during automatic completion",
+    "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "When off, press F6 to find sequences. Typing a sequence name followed by a dot still suggests NEXTVAL and CURRVAL."
   }
 }

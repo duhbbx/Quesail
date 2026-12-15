@@ -475,6 +475,10 @@ public:
         }))
       context.fail(q.origin, "SQL Server JSON aggregates require native aggregation and JSON serialization");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
+          return bool(expression.sqlServerJsonClause);
+        }))
+      context.fail(q.origin, "JSON function clauses require native SQL Server evaluation");
+    if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return bool(expression.duckDbColumns);
         }))
       context.fail(q.origin, "DuckDB COLUMNS requires native column expansion");
@@ -494,6 +498,12 @@ public:
       });
       if (native != q.expressions.end())
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
+    }
+    if (plan.program.sourceDialect == Dialect::PostgreSQL) {
+      for (const auto &expression : q.expressions)
+        if (expression.kind == ExprKind::Binary &&
+            postgresDistanceOperator(plan.program.sourceProfile(q), expression.value) != PostgresDistance::None)
+          context.fail(expression.origin, "PostgreSQL distance operators require native overload resolution");
     }
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
         usesCoreSqlGrammar(plan.program.sourceProfile().extension)) {
@@ -531,13 +541,23 @@ public:
       if (table.firebirdProcedure)
         context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
     }
+    for (const auto &relation : q.relations)
+      if (relation.clickHouseJoin)
+        context.fail(relation.clickHouseJoin->origin, "ClickHouse join semantics require the native planner");
+    if (q.clickHouseSettings)
+      context.fail(q.clickHouseSettings->origin, "ClickHouse SETTINGS require the native planner");
     if (!q.clickHouseScalars.empty())
       context.fail(q.origin, "ClickHouse scalar WITH aliases require native expression scope");
     if (analysisOnlyProfile(plan.program.sourceProfile()))
       context.fail(q.origin, "this SQL profile requires the database's native planner");
-    for (const auto &expression : q.expressions)
+    for (const auto &expression : q.expressions) {
+      if (expression.kind == ExprKind::Db2OrderOf)
+        context.fail(expression.origin, "Db2 inherited sort keys require native planning");
+      if (expression.kind == ExprKind::OracleRemoteCall)
+        context.fail(expression.origin, "Oracle remote calls require a native database link session");
       if (expression.oracleMacroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");
+    }
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return expression.kind == ExprKind::OracleSequenceValue;
         }))
@@ -559,6 +579,8 @@ public:
           return table.sqliteJsonWalk.has_value();
         }))
       context.fail(q.origin, "SQLite JSON walkers require the native virtual-table planner");
+    if (q.oracleErrorLogging)
+      context.fail(q.oracleErrorLogging->origin, "the local plan cannot represent Oracle's error-table writes");
     if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
         q.kind != StatementKind::Update && q.kind != StatementKind::Delete && q.kind!=StatementKind::Merge)
       context.fail(q.origin, "local relational planning requires SELECT or a supported row modification");

@@ -1530,17 +1530,21 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
-            [this, pane](const QString &navSchema, const QString &navObject, bool openDesign) {
+            [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
+                         const QString &kind) {
                 const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                             [&](const auto &cand) { return cand.id == pane->profileId; });
                 if (p == profiles_.cend() || service_.operationBusy())
                     return;
                 quesail::CatalogNode node;
-                node.kind = QStringLiteral("table");
+                const bool view = kind == "view" || kind == "materializedView";
+                node.kind = view ? kind : QStringLiteral("table");
                 node.database = pane->database;
                 node.schema = navSchema.isEmpty() ? pane->schema : navSchema;
                 node.name = node.object = navObject;
-                if (openDesign)
+                if (openDesign && view)
+                    openSource(pane->profileId, node, true);
+                else if (openDesign)
                     openTableDesigner(pane->profileId, node, true);
                 else
                     createDataPane(*p, node)->requestRefresh();

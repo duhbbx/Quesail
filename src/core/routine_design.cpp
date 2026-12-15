@@ -238,11 +238,17 @@ QString buildSqlServerExecProcedureSql(const QString& schema,
 
 QString normalizeGaussDbRoutineSlashes(const QString& rawDdl) {
     QString out = rawDdl;
-    if (out.contains(QChar::Null))
-        out.remove(QChar::Null);
-    // Collapse accidental standalone trailing `//` terminators emitted by older GaussDB metadata drivers into single `/`
-    static const QRegularExpression kDoubledLineSlash(QStringLiteral("(?m)^[ \\t]*//[ \\t]*(?=\\r?$)"));
-    out.replace(kDoubledLineSlash, QStringLiteral("/"));
+    while (out.endsWith(QChar::Null))
+        out.chop(1);
+    // Some drivers append a doubled client delimiter. Only touch the last
+    // non-blank line, never multiline literals or comments inside the body.
+    auto end = out.size();
+    while (end && out.at(end - 1).isSpace()) --end;
+    if (end < 2 || out.at(end - 1) != '/' || out.at(end - 2) != '/') return out;
+    auto start = end - 2;
+    while (start && (out.at(start - 1) == ' ' || out.at(start - 1) == '\t')) --start;
+    if (start && (out.at(start - 1) == '\n' || out.at(start - 1) == '\r'))
+        out.remove(end - 1, 1);
     return out;
 }
 }

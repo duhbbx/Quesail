@@ -364,6 +364,8 @@ struct LanguageOptions : ServerVersionOptions {
   // Session values, when available. Missing facts must not be replaced by
   // server defaults, since either option can be overridden on a connection.
   std::optional<int> mysqlDivisionPrecisionIncrement;
+  // MariaDB may ignore explicit values for generated columns in non-strict sessions.
+  std::optional<bool> mariaDbStrictMode;
   std::optional<bool> mysqlNoUnsignedSubtraction;
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
@@ -399,7 +401,9 @@ struct LanguageOptions : ServerVersionOptions {
     if (mySqlVersion->minor != minor) return mySqlVersion->minor > minor;
     return !mySqlVersion->patch || *mySqlVersion->patch >= patch;
   }
-  bool mysqlAnsiIdentifiers() const { return mysqlAnsiQuotes || extension == SqlExtension::MariaDbOracle; }
+  bool mysqlAnsiIdentifiers() const {
+    return mysqlAnsiQuotes || extension == SqlExtension::MariaDbOracle || extension == SqlExtension::ClickHouse;
+  }
   bool mariaDbAtLeast(int major, int minor = 0) const {
     if (!mariaDbVersion && extension == SqlExtension::MariaDbOracle && nativeProductVersion)
       return nativeProductVersion->couldMeet(major, minor);
@@ -408,6 +412,10 @@ struct LanguageOptions : ServerVersionOptions {
   bool sqlServerAtLeast(int version) const { return !sqlServerMajor || *sqlServerMajor >= version; }
   bool oracleAtLeast(int version) const { return !oracleMajor || *oracleMajor >= version; }
   bool postgresAtLeast(int version) const { return !postgresMajor || *postgresMajor >= version; }
+
+  // Optional editor analysis. Execution, conversion and completion do not
+  // need to collect projection reads and leave this at zero.
+  std::size_t unreferencedOutputLimit = 0;
 };
 constexpr bool jsonMembershipDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::TiDB;
@@ -531,6 +539,14 @@ enum class ExprKind {
   CrateObject, // The written keys are names, in the same order as the value operands.
   SqlServerPartitionValue, // [database.]$PARTITION.function(value).
   DatePart, // A validated unit keyword. Not a column reference or string literal.
+  OracleRemoteCall, // Never bind a remote routine to a same-named local builtin, package or collection.
+  Db2OrderOf, // Table designator in a sort list. rowBinding points to the ordered source, not a value.
+  TypeAnnotation, // CockroachDB ::: or ANNOTATE_TYPE. One operand constrained by castType, no conversion.
+  ClickHouseMap, // Alternating keys and values in source order. Duplicate keys are significant.
+  ClickHouseTupleElement, // Receiver, ordinal/name and optional fallback. Value distinguishes dot from call.
+  ClickHouseArrayElementOrNull, // Unlike bracket access, out-of-range scalar reads return NULL.
+  ClickHouseMapFromArrays, // Two collections, unlike alternating keys and values in map(...).
+  ClickHouseMapProjection, // mapKeys / mapValues, preserving duplicate entries and input order.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -551,6 +567,8 @@ enum class WindowNullTreatment { Respect, Ignore };
 struct WindowNullTreatmentSyntax {
   WindowNullTreatment mode;
   SourceRange origin;
+  // Preserve the Db2 final literal spelling without adding a value operand.
+  bool db2StringArgument = false;
 };
 std::string_view windowNullTreatmentName(WindowNullTreatment);
 enum class WindowValuePosition { First, Last };
@@ -594,6 +612,9 @@ struct MySqlGroupConcat {
   std::string hexSeparator;
   SourceRange separatorKeyword;
   GroupConcatLimit limit = GroupConcatLimit::None;
+  // MariaDB JSON_ARRAYAGG shares the ordered, limited aggregate layout
+  // with GROUP_CONCAT, but has one value and no separator.
+  bool jsonArray = false;
   std::size_t limitOperandCount() const {
     return limit == GroupConcatLimit::None ? 0 : limit == GroupConcatLimit::Count ? 1 : 2;
   }
@@ -627,6 +648,31 @@ struct IntervalSpec {
   bool prefixPrecision=false; // PostgreSQL INTERVAL(p) 'value'.
 };
 enum class JsonNullPolicy { Default, NullOnNull, AbsentOnNull };
+// ISJSON's optional second argument is a grammar token, never a column.
+// These are grammar clauses, never positional arguments or column references.
+// For RETURNING the structured result type lives in the expression's castType.
+struct SqlServerJsonClause {
+  enum class Kind { Value, Array, Object, Scalar, Returning, ArrayWrapper };
+  Kind kind = Kind::Value;
+  SourceRange origin;
+  const char *keyword() const {
+    switch (kind) {
+    case Kind::Value: return "VALUE";
+    case Kind::Array: return "ARRAY";
+    case Kind::Object: return "OBJECT";
+    case Kind::Scalar: return "SCALAR";
+    case Kind::Returning: return "RETURNING";
+    case Kind::ArrayWrapper: return "WITH ARRAY WRAPPER";
+    }
+    return "";
+  }
+  bool requiresJsonInput() const { return kind == Kind::Returning || kind == Kind::ArrayWrapper; }
+  bool appliesTo(std::string_view function) const {
+    if (kind == Kind::Returning) return function == "JSON_VALUE";
+    if (kind == Kind::ArrayWrapper) return function == "JSON_QUERY";
+    return function == "ISJSON";
+  }
+};
 struct JsonConstructorSpec {
   JsonNullPolicy nullPolicy=JsonNullPolicy::Default;
   bool returningJson=false; // SQL Server 2025 RETURNING JSON; otherwise nvarchar(max).
@@ -725,6 +771,9 @@ struct InformixDatabaseSession {
   SourceRange origin, nameOrigin;
 };
 
+struct OracleDatabaseLinkReference;
+
+struct ClickHouseSubstitution;
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
@@ -769,6 +818,9 @@ struct Expr {
   std::uint32_t oracleIteratorSymbol = 0;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
   std::optional<SourceRange> exasolLocalAlias;
+  std::shared_ptr<const SqlServerJsonClause> sqlServerJsonClause = {};
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
+  std::shared_ptr<const ClickHouseSubstitution> clickHouseSubstitution = {};
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -925,6 +977,22 @@ struct BasicIndexHint {
   std::vector<Name> indexes;
   SourceRange origin;
 };
+// CockroachDB's @ hint is attached before the alias. Preserve the distinction
+// between an index name (including a quoted numeric name) and a descriptor ID.
+enum class CockroachHintKind {
+  ForceIndex, Asc, Desc, NoIndexJoin, NoZigzagJoin, NoFullScan, AvoidFullScan,
+  IgnoreForeignKeys, ForceInvertedIndex, ForceZigzag
+};
+template<class Name> struct BasicCockroachTableHint {
+  CockroachHintKind kind = CockroachHintKind::ForceIndex;
+  std::variant<std::monostate, Name, std::uint32_t> index;
+  SourceRange origin{}, indexOrigin{};
+};
+template<class Name> struct BasicCockroachTableHints {
+  bool shorthand = false;
+  std::vector<BasicCockroachTableHint<Name>> items;
+  SourceRange origin{};
+};
 enum class SqlServerQueryHintKind {
   Recompile, ForceOrder, KeepPlan, KeepFixedPlan, OptimizeUnknown, MaxDop, MaxRecursion,
   Fast, HashJoin, MergeJoin, LoopJoin, HashGroup, OrderGroup, HashUnion, MergeUnion, ConcatUnion, UseHint
@@ -1024,6 +1092,10 @@ struct SqliteJsonWalk {
   std::vector<ExprId> arguments;
   bool explicitCall = true;
   SourceRange origin;
+};
+struct DamengCallSyntax {
+  bool explicitCall = true;
+  bool parenthesized = true;
 };
 struct OracleDatabaseLinkReference {
   std::string name;
@@ -1223,6 +1295,7 @@ struct TableSource {
   std::vector<NamePart> partitionSelection;
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<NamePart>> indexHints;
+  std::shared_ptr<const BasicCockroachTableHints<NamePart>> cockroachHints = {};
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
@@ -1672,7 +1745,10 @@ enum class StatementKind {
   UseSchema,
   YdbDeclare,
   DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage,
-  SpannerChangeStream, InformixDatabaseSession, PostgresAnalyze, PostgresCheckpoint, PostgresCluster
+  SpannerChangeStream, InformixDatabaseSession, PostgresAnalyze, PostgresCheckpoint, PostgresCluster,
+  ClickHouseSet,
+  OlapMetadataRefresh,
+  DorisBuildIndex, DorisCancelBuildIndex, DorisCreateIndexPolicy, DorisDropIndexPolicy
 };
 
 enum class SqlServerSetOption {
@@ -2225,12 +2301,24 @@ struct Db2Explain {
 };
 enum class MySqlExplainFormat { Traditional, Json, Tree };
 std::string_view mySqlExplainFormatName(MySqlExplainFormat);
+// A planner stage is not an output format. In particular, Doris ANALYZED
+// PLAN inspects a logical plan; only StarRocks ANALYZE executes the input.
+enum class OlapExplainMode {
+  Default, Verbose, Logical, Costs, Scheduler, Analyze,
+  Tree, Graph, Plan, Parsed, Analyzed, Rewritten, Optimized, Physical, Shape, Memo, Distributed, All
+};
+struct OlapExplain {
+  OlapExplainMode mode = OlapExplainMode::Default;
+  bool process = false;
+  SourceRange prefix;
+};
 struct MySqlExplain {
   bool analyze = false;
   std::optional<MySqlExplainFormat> format;
   std::optional<std::uint64_t> connection;
   std::optional<std::string> intoVariable, schema;
   SourceRange origin;
+  std::optional<OlapExplain> olap = {};
 };
 enum class TiDbExplainFormat { Row, Brief, Traditional, Verbose, CostTrace, Dot, Hint, Binary, TiDbJson };
 std::string_view tiDbExplainFormatName(TiDbExplainFormat);
@@ -2471,9 +2559,39 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors,
                             Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
-                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion, CnosDbQueries, OceanBaseRecycleBin };
+                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion, CnosDbQueries, OceanBaseRecycleBin,
+                            StarRocksMaterializedViews, StarRocksMaterializedViewJobs,
+                            OlapColumnJobs, OlapRollupJobs, StarRocksOptimizeJobs, DorisMaterializedViewJobs,
+                            DorisCatalog, OlapPartitions, OlapTemporaryPartitions, DorisIndexBuildJobs,
+                            DorisAnalyzers, DorisTokenizers, DorisTokenFilters, DorisCharFilters, DorisNormalizers };
+constexpr bool dorisIndexPolicyListing(InspectionKind kind) {
+  return kind == InspectionKind::DorisAnalyzers || kind == InspectionKind::DorisTokenizers ||
+         kind == InspectionKind::DorisTokenFilters || kind == InspectionKind::DorisCharFilters ||
+         kind == InspectionKind::DorisNormalizers;
+}
+constexpr bool dorisBuildFilterColumn(std::string_view upper) {
+  return upper == "TABLENAME" || upper == "PARTITIONNAME" || upper == "STATE" ||
+         upper == "CREATETIME" || upper == "FINISHTIME";
+}
+constexpr bool olapTableJobs(InspectionKind kind) {
+  return kind == InspectionKind::OlapColumnJobs || kind == InspectionKind::OlapRollupJobs ||
+         kind == InspectionKind::StarRocksOptimizeJobs || kind == InspectionKind::DorisMaterializedViewJobs ||
+         kind == InspectionKind::DorisIndexBuildJobs;
+}
+constexpr bool olapPartitionListing(InspectionKind kind) {
+  return kind == InspectionKind::OlapPartitions || kind == InspectionKind::OlapTemporaryPartitions;
+}
+constexpr bool olapShowListing(InspectionKind kind, SqlExtension extension) {
+  return isOlapExtension(extension) && (kind == InspectionKind::Catalogs || kind == InspectionKind::Databases ||
+         kind == InspectionKind::Tables || kind == InspectionKind::Columns || kind == InspectionKind::Indexes ||
+         olapPartitionListing(kind) || kind == InspectionKind::OlapColumnJobs || kind == InspectionKind::OlapRollupJobs ||
+         (isDorisGrammar(extension) && (dorisIndexPolicyListing(kind) || kind == InspectionKind::DorisCatalog ||
+                                       kind == InspectionKind::DorisMaterializedViewJobs ||
+                                       kind == InspectionKind::DorisIndexBuildJobs)) ||
+         (extension == SqlExtension::StarRocks && (kind == InspectionKind::TableStatus || kind == InspectionKind::StarRocksOptimizeJobs)));
+}
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
-                              Schema, MaterializedView };
+                              Schema, MaterializedView, Catalog };
 enum class InspectionScope { Default, Session, Global };
 enum class PinotTableType { Offline, Realtime };
 struct DiagnosticInspectionOptions {
@@ -2483,6 +2601,17 @@ struct DiagnosticInspectionOptions {
 const char *inspectionKindName(InspectionKind);
 const char *mysqlReplicationInspectionName(InspectionKind, bool legacy);
 const char *inspectionObjectName(InspectionObject);
+enum class DorisFunctionScope { Default, Global, Session, Local };
+constexpr const char *dorisFunctionScopeName(DorisFunctionScope scope) {
+  switch (scope) {
+  case DorisFunctionScope::Global: return "GLOBAL";
+  case DorisFunctionScope::Session: return "SESSION";
+  case DorisFunctionScope::Local: return "LOCAL";
+  case DorisFunctionScope::Default: return "";
+  }
+  return "";
+}
+template<class QName> struct BasicDorisFunctionSignature;
 template<class Name, class QName> struct BasicInspection {
   InspectionKind kind = InspectionKind::Tables;
   InspectionObject object = InspectionObject::Table;
@@ -2497,6 +2626,15 @@ template<class Name, class QName> struct BasicInspection {
   bool full = false, extended = false, ifNotExists = false;
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
+  // SHOW COLUMNS/INDEX FROM t FROM catalog.db keeps the owner separate
+  // from the table path so it can be bound and reprinted in source order.
+  std::optional<Name> catalog = {};
+  bool catalogLiteral = false, describeAll = false;
+  // SHOW BRIEF CREATE TABLE and SHOW CREATE MATERIALIZED VIEW mv ON t.
+  std::optional<SourceRange> dorisBrief = {};
+  QName dorisBaseTable = {};
+  // A present signature with zero arguments is distinct from a bare name.
+  std::shared_ptr<const BasicDorisFunctionSignature<QName>> dorisFunction = {};
 };
 using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
@@ -2678,6 +2816,13 @@ struct Assignment {
   ExprId sqlServerVariable = 0;
   SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
 };
+template <class Name> struct BasicOracleErrorLogging {
+  std::vector<Name> table; // Empty selects the database's default error table.
+  ExprId tag = 0;
+  std::optional<std::uint64_t> rejectLimit;
+  bool unlimited = false;
+  SourceRange origin, tableOrigin;
+};
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
 enum class MergeAction { Update, Delete, Insert, Nothing, Signal };
 enum class IdentityOverride { None, System, User };
@@ -2739,6 +2884,48 @@ constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
 }
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
+struct ClickHouseSettings {
+  enum class Kind {
+    Number, String, Boolean, Null, Default, Identifier, Array, Tuple, Map,
+    MapConstructor, Substitution, ParameterType
+  };
+  // Collection children retain source order, including repeated map keys.
+  // A substitution carries its bare name and a type tree, not an SQL expression.
+  struct Value {
+    Kind kind = Kind::String;
+    std::string text;
+    SourceRange origin;
+    std::vector<Value> children;
+    std::string fieldName = {}; // Only for named Tuple arguments.
+    SourceRange fieldRange = {};
+  };
+  struct Entry {
+    std::string name, value;
+    Kind kind = Kind::String;
+    SourceRange nameRange, valueRange;
+    std::vector<Value> children;
+    bool queryParameter = false;
+  };
+  SourceRange origin;
+  std::vector<Entry> entries;
+  bool standalone = false;
+};
+struct ClickHouseSubstitution {
+  std::string name;
+  SourceRange nameRange;
+  ClickHouseSettings::Value type;
+};
+struct ClickHouseOutput {
+  std::string format;
+  SourceRange origin, formatRange;
+  std::shared_ptr<const ClickHouseSettings> settings;
+};
+struct ClickHouseJoinModifiers {
+  enum class Strictness { Default, Any, All };
+  Strictness strictness = Strictness::Default;
+  bool global = false;
+  SourceRange origin;
+};
 struct KsqlJoinWindow;
 enum class QuestDbTimeJoinKind { AsOf, LessThan, Splice };
 struct QuestDbJoinTolerance {
@@ -2771,6 +2958,7 @@ struct Relation {
   bool explicitLateral = false;
   std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
   std::optional<BasicQuestDbTimeJoin<NamePart>> questDbTimeJoin;
+  std::optional<ClickHouseJoinModifiers> clickHouseJoin;
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
@@ -2957,7 +3145,8 @@ enum class AlterKind {
   ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage, CnosDbSetCodec,
   MySqlSetCheckEnforcement, MySqlDropCheck, MySqlSetConstraintEnforcement, TableTriggerMode,
   TableConstraintMode, MySqlIndexKeysMode, PostgresClusterIndex, PostgresSetLogged, PostgresSetUnlogged,
-  MySqlTableRebuild, MySqlTableCharacterSet, ModifyConstraint, PostgresSetAccessMethod, PostgresSetTablespace, MySqlSetTablespace
+  MySqlTableRebuild, MySqlTableCharacterSet, ModifyConstraint, PostgresSetAccessMethod, PostgresSetTablespace, MySqlSetTablespace,
+  DorisColumnOrder
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -3063,10 +3252,20 @@ template <class Qualified> struct BasicTypeSpec {
     StructuredTypeKind kind;
     std::vector<Qualified> names;
     std::vector<BasicTypeSpec<Qualified>> fields;
+    SqlExtension olapDialect = SqlExtension::None;
+    // Indexed by field position through the last explicit COMMENT. Preserve
+    // an empty comment separately from a missing one in native SQL output.
+    std::vector<std::optional<std::string>> fieldComments;
   };
   std::shared_ptr<const Structured> structured = {};
   // Firebird 3 measures FLOAT(p) in decimal digits, Firebird 4 in binary digits.
   bool firebirdLegacyFloatPrecision = false;
+};
+template<class QName> struct BasicDorisFunctionSignature {
+  DorisFunctionScope scope = DorisFunctionScope::Default;
+  std::vector<BasicTypeSpec<QName>> arguments;
+  QName owner;
+  SourceRange origin;
 };
 enum class OracleIteratorAssociation { IterandIndex, ExplicitIndex, Sequence };
 enum class OracleIteratorSource { Scalar, Values, Indices, Pairs };
@@ -3495,6 +3694,22 @@ struct HsqlDbGeneratedBoundary {
   SourceRange origin;
 };
 
+// An aggregate-model value column has a storage operation, not a scalar
+// function call or a SQL constraint. KEY marks a key column.
+enum class DorisColumnRole { Key, Sum, Min, Max, Replace, ReplaceIfNotNull, HllUnion, BitmapUnion };
+struct DorisColumnAttribute {
+  DorisColumnRole role;
+  SourceRange origin;
+};
+template <class Name> struct BasicDorisColumnChange {
+  // First/last member offsets keep a grouped ADD intact after lowering.
+  std::optional<SourceRange> group;
+  bool first = false;
+  std::vector<Name> order;
+  std::optional<Name> after, rollup;
+  std::vector<std::pair<std::string, std::string>> properties;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -3534,6 +3749,18 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
   std::optional<MySqlNdbStorageSelection> mysqlNdbStorage;
   std::optional<HsqlDbGeneratedBoundary> hsqlDbBoundary;
+  std::optional<DorisColumnAttribute> dorisRole = {};
+  std::optional<SourceRange> mariaDbPersistent = {}; // Native spelling of STORED.
+};
+// ARRAY expands one row into many index entries. Its element type is
+// the root CAST target, never a general SQL array column or scalar cast.
+struct MySqlArrayIndexPart {
+  SourceRange keyword;
+  bool explicitInteger = false;
+};
+struct MySqlFunctionalInputs {
+  std::vector<ExprId> columns; // Name expressions, in lexical operand order.
+  bool resolved = true;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3541,8 +3768,13 @@ struct IndexElement {
   std::string nulls;
   bool mysqlExpressionKey = false;
   ExprId mysqlNdbIgnoredPrefix = 0;
+  bool mysqlExplicitAsc = false;
+  std::shared_ptr<const MySqlFunctionalInputs> mysqlFunctionalInputs = {};
+  SourceRange mysqlKeyRange = {};
+  std::shared_ptr<const MySqlArrayIndexPart> mysqlArray = {};
 };
 enum class TableIndexMethod { Default, Btree, Hash };
+enum class DamengIndexKind { Spatial, Bitmap };
 enum class MySqlIndexKind { FullText, Spatial };
 struct MySqlIndexVisibility {
   bool visible;
@@ -3561,6 +3793,8 @@ template <class Name> struct BasicYdbIndexOptions {
   std::vector<SourceRange> keyOrigins, coveredOrigins;
 };
 
+struct DorisIndexOptions;
+struct StarRocksIndexOptions;
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
@@ -3573,6 +3807,10 @@ template <class Name> struct BasicTableIndex {
   std::optional<std::string> comment;
   SourceRange origin;
   std::shared_ptr<const BasicYdbIndexOptions<Name>> ydb;
+  std::shared_ptr<const StarRocksIndexOptions> starRocks = {};
+  std::shared_ptr<const DorisIndexOptions> doris = {};
+  bool mysqlConstraint = false, mysqlNameFromConstraint = false;
+  std::optional<Name> mysqlConstraintName = {};
 };
 template<class Name> struct BasicTableTriggerMode {
   bool enabled = false;
@@ -3589,6 +3827,13 @@ struct ConstraintModification {
 template<class Name> struct BasicMySqlTableCharacterSet {
   std::optional<Name> characterSet, collation;
   bool convertsColumns = false, databaseDefault = false;
+};
+// Unspecified placement is distinct from an explicit FIRST.
+enum class MySqlColumnPosition { First, After, Before };
+template<class Name> struct BasicMySqlColumnPlacement {
+  MySqlColumnPosition kind = MySqlColumnPosition::First;
+  std::optional<Name> anchor;
+  SourceRange origin;
 };
 template <class Name, class Qualified> struct BasicAlterAction {
   AlterKind kind = AlterKind::AddColumn;
@@ -3623,6 +3868,8 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
   std::optional<bool> auroraDsqlDeferrable, auroraDsqlInitiallyDeferred;
   std::optional<CodecOption> cnosDbCodec;
+  std::optional<BasicMySqlColumnPlacement<Name>> mysqlPlacement = {};
+  std::shared_ptr<const BasicDorisColumnChange<Name>> dorisChange = {};
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {
@@ -3730,6 +3977,102 @@ struct MySqlLoadableFunction {
 const char *mysqlLoadableResultName(MySqlLoadableResult);
 enum class OlapKeyKind { Unspecified, Duplicate, Aggregate, Unique, Primary };
 enum class OlapDistribution { Unspecified, Hash, Random };
+enum class OlapRefreshMode { Unspecified, Async, Manual, Schedule, OnChange };
+enum class StarRocksViewAction {
+  Definition, ChangeRefresh, Activate, Deactivate, Rename, Swap, SetProperties,
+  Refresh, CancelRefresh, ForceDrop
+};
+enum class StarRocksRefreshWait { Unspecified, Sync, Async };
+// The refresh policy persisted with a view is independent of how a single
+// REFRESH command waits for completion. A legacy ASYNC EVERY spelling and
+// SCHEDULE share the same interval semantics but retain the source keyword.
+struct StarRocksSchedule {
+  std::string startTime;
+  std::uint64_t interval = 0;
+  std::string unit;
+  SourceRange startRange, intervalRange, unitRange;
+};
+struct StarRocksRefreshRequest {
+  struct PartitionValue {
+    std::optional<std::string> value; // SQL NULL has no value.
+    SourceRange origin;
+  };
+  std::vector<std::vector<PartitionValue>> keys;
+  bool compositeKeys = false;
+  std::string lower, upper;
+  SourceRange lowerRange, upperRange;
+  bool force = false;
+  StarRocksRefreshWait wait = StarRocksRefreshWait::Unspecified;
+  std::optional<std::uint32_t> priority;
+  SourceRange priorityRange;
+};
+enum class OlapRefreshStart { Unspecified, Immediate, Deferred };
+struct StarRocksViewColumnComment {
+  std::size_t index = 0;
+  std::string text;
+  SourceRange origin;
+};
+// Keep omitted USING distinct from an explicit method. Doris index options
+// use a separate PROPERTIES clause even when the engine chooses the method.
+enum class DorisIndexType { Implicit, Inverted, NgramBf, Ann, Bitmap };
+inline const char *dorisIndexTypeName(DorisIndexType type) {
+  switch (type) {
+  case DorisIndexType::Inverted: return "INVERTED";
+  case DorisIndexType::NgramBf: return "NGRAM_BF";
+  case DorisIndexType::Ann: return "ANN";
+  case DorisIndexType::Bitmap: return "BITMAP";
+  case DorisIndexType::Implicit: return "";
+  }
+  return "";
+}
+struct DorisIndexOptions {
+  DorisIndexType type = DorisIndexType::Implicit;
+  std::vector<std::pair<std::string, std::string>> properties;
+  std::optional<std::string> comment;
+  SourceRange nameRange, columnRange, typeRange, propertiesRange, commentRange;
+  std::vector<SourceRange> propertyRanges;
+  bool ifNotExists = false; // INDEX in the column list or ADD INDEX.
+};
+enum class StarRocksIndexType { Implicit, Bitmap, Gin, NgramBf, Vector };
+inline const char *starRocksIndexTypeName(StarRocksIndexType type) {
+  switch (type) {
+  case StarRocksIndexType::Bitmap: return "BITMAP";
+  case StarRocksIndexType::Gin: return "GIN";
+  case StarRocksIndexType::NgramBf: return "NGRAMBF";
+  case StarRocksIndexType::Vector: return "VECTOR";
+  case StarRocksIndexType::Implicit: return "";
+  }
+  return "";
+}
+// USING owns the property list. Keep it separate from table/view PROPERTIES
+// and from MySQL access methods, even when the index type was omitted.
+struct StarRocksIndexOptions {
+  StarRocksIndexType type = StarRocksIndexType::Implicit;
+  std::vector<std::pair<std::string, std::string>> properties;
+  std::optional<std::string> comment;
+  SourceRange nameRange, columnRange, typeRange, commentRange;
+};
+template <class Name> struct StarRocksViewIndex : StarRocksIndexOptions {
+  Name name, column;
+  SourceRange origin;
+};
+template <class Name> struct OlapViewOptions {
+  std::optional<Name> partitionColumn;
+  std::string dateTruncUnit;
+  OlapRefreshMode refresh = OlapRefreshMode::Unspecified;
+  OlapRefreshStart start = OlapRefreshStart::Unspecified;
+  SourceRange partitionOrigin, refreshOrigin;
+  StarRocksViewAction action = StarRocksViewAction::Definition;
+  SourceRange actionOrigin;
+  std::optional<StarRocksSchedule> schedule;
+  std::optional<StarRocksRefreshRequest> request;
+  std::vector<Name> swapTarget;
+  std::vector<StarRocksViewIndex<Name>> indexes;
+  std::vector<StarRocksViewColumnComment> columnComments;
+  std::vector<Name> additionalPartitionColumns;
+  std::vector<SourceRange> partitionColumnRanges;
+  std::string str2dateFormat;
+};
 template <class Name> struct BasicOlapLayout {
   OlapKeyKind key = OlapKeyKind::Unspecified;
   OlapDistribution distribution = OlapDistribution::Unspecified;
@@ -3737,6 +4080,7 @@ template <class Name> struct BasicOlapLayout {
   SourceRange keyOrigin, distributionOrigin, sortOrigin;
   std::optional<std::uint32_t> buckets;
   bool automaticBuckets = false;
+  std::shared_ptr<const OlapViewOptions<Name>> view;
   std::vector<std::pair<std::string,std::string>> properties;
 };
 enum class RoutineIdentityMode { Implicit, In, Out, InOut, Variadic };
@@ -4121,7 +4465,8 @@ template<class Name> struct BasicOracleIndex {
 using OracleIndexSyntax = BasicOracleIndex<NamePart>;
 using ModelOracleIndex = BasicOracleIndex<std::string>;
 enum class OracleViewRestriction { ReadOnly, CheckOption };
-enum class OracleViewAction { Definition, Compile, ReadOnly, ReadWrite, ModifyMaterialized, ConsiderFresh, PreserveTable };
+enum class OracleViewAction { Definition, Compile, ReadOnly, ReadWrite, ModifyMaterialized, ConsiderFresh, PreserveTable,
+                              AddKey, ModifyReliance, DropNamed, DropPrimary, DropUnique, Editionable, Noneditionable };
 enum class OracleMaterializedBuild { Immediate, Deferred, Prebuilt };
 enum class OracleMaterializedRefresh { Fast, Complete, Force, Never };
 enum class OracleRefreshTiming { Commit, Demand, Statement };
@@ -4130,8 +4475,23 @@ std::string_view oracleViewActionName(OracleViewAction);
 std::string_view oracleMaterializedBuildName(OracleMaterializedBuild);
 std::string_view oracleMaterializedRefreshName(OracleMaterializedRefresh);
 std::string_view oracleRefreshTimingName(OracleRefreshTiming);
+// View keys describe unenforced metadata only. aliasesBefore preserves
+// their position among column aliases without injecting phantom columns.
+template<class Name> struct BasicOracleViewKey {
+  ConstraintKind kind = ConstraintKind::PrimaryKey;
+  std::optional<Name> name;
+  std::vector<Name> columns, referencedTable, referencedColumns;
+  std::size_t aliasesBefore = 0;
+  bool inlineColumn = false, explicitNovalidate = false;
+  std::optional<bool> rely;
+  SourceRange origin;
+};
 template<class Name> struct BasicOracleView {
   OracleViewAction action = OracleViewAction::Definition;
+  std::vector<std::pair<std::size_t, ColumnVisibility>> visibility;
+  std::optional<bool> alteredReliance;
+  std::vector<Name> uniqueColumns;
+  std::vector<BasicOracleViewKey<Name>> keys;
   std::optional<bool> force, editionable, bequeathCurrentUser;
   bool editioning = false;
   std::optional<OracleViewRestriction> restriction;
@@ -5439,6 +5799,49 @@ struct MySqlTableStorageOption {
   TokenKind kind;
   std::string value;
 };
+enum class CockroachIndexPrefix { Ordinary, Inverted, Vector };
+enum class CockroachStoredColumns { None, Storing, Covering, Include };
+enum class CockroachVisibility { Default, Visible, NotVisible, Invisible, Fraction };
+struct CockroachIndexSyntax {
+  CockroachIndexPrefix prefix = CockroachIndexPrefix::Ordinary;
+  CockroachStoredColumns stored = CockroachStoredColumns::None;
+  CockroachVisibility visibility = CockroachVisibility::Default;
+  std::string fraction;
+  bool hashSharded = false;
+  bool legacyBucketCount = false;
+  std::optional<std::uint32_t> bucketCount;
+  // Canonical SQL identifiers, never raw SQL. Keep offsets for each prefix mismatch.
+  std::vector<std::string> shardColumns;
+  std::vector<SourceRange> shardOrigins;
+  // One owner slot per DROP name, or one for ALTER. An empty owner
+  // denotes a standalone index reference instead of table@index.
+  struct Target {
+    std::vector<std::string> owner;
+    SourceRange origin{};
+  };
+  std::vector<Target> targets;
+  std::optional<std::string> renameTo;
+  SourceRange renameOrigin{};
+  SourceRange origin{}, hashOrigin{}, bucketOrigin{}, visibilityOrigin{};
+};
+
+enum class PgViewOptionKey { Barrier, Invoker, Check };
+constexpr std::string_view pgViewOptionName(PgViewOptionKey key) {
+  switch (key) {
+  case PgViewOptionKey::Barrier: return "security_barrier";
+  case PgViewOptionKey::Invoker: return "security_invoker";
+  case PgViewOptionKey::Check: return "check_option";
+  }
+  return {};
+}
+enum class PgViewCheck { Local, Cascaded };
+struct PgViewOptions {
+  SourceRange origin{};
+  std::optional<bool> securityBarrier, securityInvoker;
+  std::vector<PgViewOptionKey> reset;
+  std::optional<PgViewCheck> check;
+};
+
 template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicHsqlDbTemporal<Name>> hsqlDbTemporal;
   std::shared_ptr<const BasicVerticaProjection<Name>> verticaProjection;
@@ -5521,6 +5924,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::vector<MySqlAlterDirective> mysqlAlterDirectives;
   std::vector<StandaloneIndexElement<Qualified>> keys;
   std::vector<typename ConflictTarget<Qualified>::Option> postgresIndexStorage;
+  std::shared_ptr<const CockroachIndexSyntax> cockroachIndex;
   std::optional<bool> postgresIndexNullsDistinct;
   std::shared_ptr<const BasicOracleIndex<Name>> oracleIndex = {};
   std::shared_ptr<const BasicOracleDomainIndex<Name, Qualified>> oracleDomainIndex = {};
@@ -5545,6 +5949,12 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<bool> restartIdentity, reuseStorage;
   DropBehavior dropBehavior = DropBehavior::Default;
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
+  std::shared_ptr<const BasicPgRoleReference<Name>> postgresViewOwner;
+  std::optional<Name> postgresViewSchema;
+  // The view header supplies an implicit recursive CTE. The source query
+  // retains its own WITH clause and only written tokens have source ranges.
+  std::optional<SourceRange> postgresRecursiveView;
+  std::shared_ptr<const PgViewOptions> postgresViewOptions;
   std::string postgresAccessMethod;
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
@@ -5566,6 +5976,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicMySqlNdbTableStorage<Name>> mysqlNdbStorage;
   std::shared_ptr<const BasicMySqlInnoDbTablespace<Name>> mySqlTablespace;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
+  std::optional<DamengIndexKind> damengIndexKind;
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
@@ -5632,6 +6043,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
   std::shared_ptr<const BasicTypeSpec<Qualified>> h2SequenceType = {};
+  std::shared_ptr<const StarRocksIndexOptions> starRocksIndex = {};
+  std::shared_ptr<const DorisIndexOptions> dorisIndex = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
 using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;
@@ -5839,6 +6252,87 @@ struct GoogleSqlValueTableSyntax {
   GoogleSqlSelectAs mode;
   SourceRange origin;
 };
+enum class OlapRefreshKind { Table, Database, Catalog };
+constexpr const char *olapRefreshObjectName(OlapRefreshKind kind) {
+  switch (kind) {
+  case OlapRefreshKind::Table: return "TABLE";
+  case OlapRefreshKind::Database: return "DATABASE";
+  case OlapRefreshKind::Catalog: return "CATALOG";
+  }
+  return "";
+}
+struct OlapPartitionName {
+  std::string value;
+  SourceRange origin;
+};
+// Each server-wide object has exactly one corresponding SHOW listing.
+// A policy reference is a property value, never a database-qualified name.
+struct DorisPolicyReference {
+  InspectionKind listing;
+  std::string name;
+  SourceRange origin;
+};
+template<class Name> struct BasicDorisIndexPolicy {
+  InspectionKind listing = InspectionKind::Indexes;
+  Name name{};
+  bool guarded = false;
+  std::vector<std::pair<std::string, std::string>> properties;
+  std::vector<SourceRange> propertyRanges;
+  SourceRange origin, kindRange, nameRange, propertiesRange;
+  bool validFor(StatementKind kind, SqlExtension extension) const {
+    if (!isDorisGrammar(extension) || !dorisIndexPolicyListing(listing)) return false;
+    if (kind == StatementKind::DorisDropIndexPolicy) return properties.empty();
+    return kind == StatementKind::DorisCreateIndexPolicy && !properties.empty();
+  }
+};
+struct ModelDorisIndexPolicy : BasicDorisIndexPolicy<std::string> {
+  // Keep filter order and repetitions. Each step consumes the previous step's output.
+  std::vector<DorisPolicyReference> references;
+};
+struct DorisIndexJob {
+  std::uint64_t id = 0;
+  SourceRange origin;
+};
+template<class Name> struct BasicDorisIndexBuild {
+  std::vector<Name> table;
+  std::optional<Name> index;
+  std::vector<OlapPartitionName> partitions;
+  std::vector<DorisIndexJob> jobs;
+  bool temporary = false;
+  SourceRange origin, indexRange, tableRange, selectorRange;
+  bool validFor(StatementKind kind, SqlExtension extension) const {
+    if (!isDorisGrammar(extension) || table.empty() || table.size() > 3) return false;
+    if (kind == StatementKind::DorisCancelBuildIndex) return !index && partitions.empty() && !temporary;
+    return kind == StatementKind::DorisBuildIndex && jobs.empty() && (!temporary || !partitions.empty());
+  }
+};
+struct ModelDorisIndexBuild : BasicDorisIndexBuild<std::string> {
+  std::vector<std::string> keyColumns; // Optional catalog evidence, not printed as SQL.
+};
+template<class QName> struct BasicOlapRefresh {
+  OlapRefreshKind kind = OlapRefreshKind::Table;
+  QName target;
+  std::vector<OlapPartitionName> partitions;
+  std::optional<bool> invalidCache;
+  SourceRange origin, policyRange;
+  bool validFor(SqlExtension extension) const {
+    if (!isOlapExtension(extension) || target.empty()) return false;
+    if (kind == OlapRefreshKind::Table)
+      return target.size() <= 3 && !invalidCache && (partitions.empty() || extension == SqlExtension::StarRocks);
+    return isDorisGrammar(extension) && partitions.empty() &&
+           ((kind == OlapRefreshKind::Catalog && target.size() == 1) ||
+            (kind == OlapRefreshKind::Database && target.size() <= 2));
+  }
+};
+
+enum class OlapNamespaceKind { UseDatabase, UseCatalog, SetCatalog, SwitchCatalog };
+struct OlapNamespace {
+  OlapNamespaceKind kind = OlapNamespaceKind::UseDatabase;
+  std::optional<std::string> catalog;
+  bool catalogLiteral = false;
+  SourceRange origin, catalogRange;
+};
+
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
@@ -5888,6 +6382,7 @@ struct Statement {
   std::shared_ptr<const BasicSqlServerBulkInsert<NamePart>> sqlServerBulkInsert;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleCloseLink = {};
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const Db2iLabelSyntax> db2iLabel = {};
@@ -5895,6 +6390,10 @@ struct Statement {
   std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const OlapNamespace> olapNamespace = {};
+  std::shared_ptr<const BasicDorisIndexPolicy<NamePart>> dorisIndexPolicy = {};
+  std::shared_ptr<const BasicDorisIndexBuild<NamePart>> dorisIndexBuild = {};
+  std::shared_ptr<const BasicOlapRefresh<QualifiedName>> olapRefresh = {};
   std::optional<NamePart> useSchema;
   std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
@@ -5908,6 +6407,8 @@ struct Statement {
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
   std::shared_ptr<const OracleSynonymSyntax> oracleSynonym = {};
   std::shared_ptr<const OracleDatabaseLinkSyntax> oracleDatabaseLink = {};
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
+  std::optional<DamengCallSyntax> damengCall = {};
   std::shared_ptr<const PgForeignDataSyntax> postgresForeignData = {};
   std::shared_ptr<const PgEventTriggerSyntax> postgresEventTrigger = {};
   std::shared_ptr<const OracleStorageSyntax> oracleStorage = {};
@@ -5951,6 +6452,7 @@ struct Statement {
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
   std::optional<SourceRange> db2MergeElseIgnore;
+  std::optional<BasicOracleErrorLogging<NamePart>> oracleErrorLogging = {};
   std::optional<std::vector<NamePart>> h2MergeKeys;
   std::optional<TableSource> target;
   bool targetInTables = false;
@@ -6012,6 +6514,8 @@ struct Statement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const ClickHouseSettings> clickHouseSettings;
+  std::shared_ptr<const ClickHouseOutput> clickHouseOutput;
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
@@ -6083,6 +6587,7 @@ constexpr bool postgresGeneratedColumn(PostgresGeneratedStorage storage) {
   return storage == PostgresGeneratedStorage::Stored || storage == PostgresGeneratedStorage::Virtual;
 }
 struct OracleCollectionBinding;
+enum class MySqlGeneratedStorage { Ordinary, Virtual, Stored };
 struct ColumnDefinition {
   std::string name;
   ValueType type = ValueType::Unknown;
@@ -6102,6 +6607,13 @@ struct ColumnDefinition {
   bool derbyIdentityAlways = false;
   std::optional<CnosDbColumnRole> cnosDbRole;
   std::string comment;
+  // Generated columns occupy a visible VALUES slot, unlike non-writable
+  // metadata columns. DEFAULT can be assigned to them explicitly.
+  MySqlGeneratedStorage mysqlGenerated = MySqlGeneratedStorage::Ordinary;
+  // Explicit declarations/casts distinguish an unbounded type from a
+  // catalog entry whose producer omitted its type modifier.
+  bool postgresModifiersKnown = false;
+  bool mysqlAutoIncrement = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6125,6 +6637,8 @@ struct OracleConstraintDefinition {
   ConstraintKind kind = ConstraintKind::Check;
   std::vector<std::string> columns;
   bool deferrable = false;
+  std::optional<bool> rely = {};
+  bool readOnly = false;
 };
 
 struct TableDefinition {
@@ -6164,7 +6678,10 @@ struct TableDefinition {
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
   std::shared_ptr<const std::vector<OracleConstraintDefinition>> oracleConstraints;
+  bool oracleViewConstraintsComplete = false;
+  std::optional<bool> oracleViewEditionable = {};
   std::optional<bool> oracleEditioningView = {}, oracleViewReadOnly = {};
+  bool postgresViewBlocksCheck = false; // Proven by the defining query, never assumed for external metadata.
   std::optional<bool> postgresMaterializedViewPopulated = {};
   std::optional<PgPartitionStrategy> postgresPartitionStrategy = {};
   std::size_t postgresPartitionArity = 0;
@@ -6258,6 +6775,7 @@ struct RoutineFormalParameter {
   OracleMacroOperandKind oracleMacroOperand = OracleMacroOperandKind::Scalar;
   bool sqlServerReadOnly = false;
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
+  std::optional<ParameterMode> damengMode = {};
 };
 struct OracleIteratorCursorBinding {
   std::vector<std::string> name;
@@ -6381,6 +6899,15 @@ struct NameResolutionContext {
   std::optional<EdbCompatibility> edbCompatibility;
   std::optional<RedshiftSuperSettings> redshiftSuperSettings;
   bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
+  bool olapCatalogs = false;
+  void configureMySqlNamespaces(SqlExtension extension) {
+    if (extension == SqlExtension::HighGoMySql) separateMySqlSchema = true;
+    if (!isOlapExtension(extension)) return;
+    olapCatalogs = true;
+    // Older MySQL-compatible snapshots store the same database in both
+    // slots. Keep that representation until a catalog is selected.
+    if (!database.empty() && !schema.empty() && database != schema) separateMySqlSchema = true;
+  }
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -6429,11 +6956,13 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const SqlType> sqlServerPartitionParameterType;
   // A value denotes an InnoDB undo tablespace and whether new undo is enabled.
   std::optional<bool> mySqlUndoActive;
+  std::shared_ptr<const std::vector<std::string>> mysqlFunctionalColumns = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
 // provider.
 
+using NamespaceNameFilter = std::function<bool(const std::string &name)>;
 using RelationNameFilter = std::function<bool(const std::string &database, const std::string &schema,
                                               const std::string &name, ObjectKind kind)>;
 using RoutineNameFilter = std::function<bool(const std::string &database, const std::string &schema,
@@ -6452,6 +6981,10 @@ public:
       const std::vector<std::string> &) const { return {}; }
   virtual std::vector<PackageTypeDefinition> findEdbPackageTypes(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
+  // Completion-only database/schema spellings. Providers can filter before
+  // the cap without materializing columns or treating inferred names as DDL.
+  virtual std::vector<std::string> matchingNamespaces(const NameResolutionContext &, CatalogObjectKind,
+      std::size_t, const NamespaceNameFilter &) const;
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
   virtual bool hasSpannerChangeStream(const NameResolutionContext &, const std::vector<std::string> &) const {
     return false;
@@ -6469,6 +7002,11 @@ public:
       const std::vector<std::string> &) const;
   virtual std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
+  // Server-wide positive evidence only. An absent policy may live on a
+  // remote server whose components have not been loaded.
+  virtual std::vector<std::string> listDorisIndexPolicies(InspectionKind, std::size_t) const { return {}; }
+  virtual bool dorisIndexPolicyRemoved(std::string_view) const { return false; }
+  virtual std::optional<InspectionKind> dorisIndexPolicyKind(std::string_view) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.
   // A missing entry has no meaning when metadata is partial or stale.
   virtual std::vector<std::string> listTableIndexes(const NameResolutionContext &,
@@ -6509,6 +7047,8 @@ public:
 class MemoryCatalog final : public CatalogSnapshot {
 public:
   std::vector<CatalogObjectDefinition> objects;
+  std::vector<std::string> matchingNamespaces(const NameResolutionContext &, CatalogObjectKind,
+      std::size_t, const NamespaceNameFilter &) const override;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
   std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
@@ -6637,6 +7177,7 @@ struct ModelExpression {
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
   std::size_t argumentCount() const {
+    if (mysqlGroupConcat && mysqlGroupConcat->jsonArray) return mysqlGroupConcat->arguments;
     if (mySqlJsonValue || postgresJson) return 2;
     if (jsonConstructor && jsonConstructor->ordering)
       return operands.size() >= jsonConstructor->ordering->size()
@@ -6645,7 +7186,14 @@ struct ModelExpression {
   }
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
   std::optional<SourceRange> exasolLocalAlias;
+  std::shared_ptr<const SqlServerJsonClause> sqlServerJsonClause = {};
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
+  std::shared_ptr<const ClickHouseSubstitution> clickHouseSubstitution = {};
   ClickHouseScalarReference clickHouseScalar;
+  std::uint8_t clickHouseTupleColumnParts = 0; // Leading identifiers resolve the receiver, remaining ones select fields.
+  std::shared_ptr<const std::vector<SourceRange>> clickHouseNameRanges;
+  TypeId castInputHint = 0; // Suggested binding domain, distinct from an inferred expression type.
+  TypeId clickHouseTupleReceiver = 0; // Type before selecting the last member, including on failed lookup.
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
@@ -6671,6 +7219,7 @@ struct ModelProjection {
   std::vector<std::size_t> trinoWildcardRelations;
   std::vector<ColumnBinding> trinoWildcardColumns;
   std::shared_ptr<const TableDefinition> compositeFields = {};
+  SourceRange aliasOrigin = {}; // Only a written alias has a source range.
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };
 struct ModelIntegerSeries {
@@ -6748,6 +7297,7 @@ struct ModelTable {
   std::vector<std::string> partitionSelection;
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<std::string>> indexHints;
+  std::shared_ptr<const BasicCockroachTableHints<std::string>> cockroachHints = {};
   std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
@@ -6791,6 +7341,7 @@ struct ModelRelation {
   std::optional<JoinKind> sourceJoinKind = {};
   std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
   std::shared_ptr<const ModelQuestDbTimeJoin> questDbTimeJoin;
+  std::optional<ClickHouseJoinModifiers> clickHouseJoin;
 };
 struct ModelConflict {
   ConflictClause::Action action = ConflictClause::Action::None;
@@ -6868,6 +7419,7 @@ struct ModelStatement {
   std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleCloseLink = {};
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
@@ -6875,6 +7427,10 @@ struct ModelStatement {
   std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const OlapNamespace> olapNamespace = {};
+  std::shared_ptr<const ModelDorisIndexPolicy> dorisIndexPolicy = {};
+  std::shared_ptr<const ModelDorisIndexBuild> dorisIndexBuild = {};
+  std::shared_ptr<const BasicOlapRefresh<std::vector<std::string>>> olapRefresh = {};
   std::optional<std::string> useSchema;
   std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
@@ -6888,6 +7444,8 @@ struct ModelStatement {
   std::shared_ptr<const ModelPgRole> postgresRole = {};
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
   std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
+  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
+  std::optional<DamengCallSyntax> damengCall = {};
   std::shared_ptr<const ModelPgForeignData> postgresForeignData = {};
   std::shared_ptr<const ModelPgEventTrigger> postgresEventTrigger = {};
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
@@ -6931,8 +7489,11 @@ struct ModelStatement {
   std::optional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
+  // Bound target columns that cannot appear on the left of Oracle MERGE SET.
+  std::vector<std::string> oracleMergeOnColumns;
   std::vector<ModelMergeClause> mergeClauses;
   std::optional<SourceRange> db2MergeElseIgnore;
+  std::optional<BasicOracleErrorLogging<std::string>> oracleErrorLogging = {};
   std::optional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
@@ -7001,6 +7562,8 @@ struct ModelStatement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const ClickHouseSettings> clickHouseSettings;
+  std::shared_ptr<const ClickHouseOutput> clickHouseOutput;
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   ExprId limit = 0, offset = 0;
   LimitSyntax limitSyntax = LimitSyntax::None;
@@ -7049,6 +7612,9 @@ struct ModelStatement {
   std::vector<NamedWindow> namedWindows;
   std::optional<SetOperation> setOperation;
   std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
+  // Nested scalar output names belong to this query, not to the spelling
+  // of a Subquery expression. Indexed only for native PostgreSQL.
+  std::map<QueryId, std::string> postgresScalarLabels = {};
   bool sqlServerAssignsFromSelect() const {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;
@@ -7094,6 +7660,14 @@ struct SqlServerBatchAnalysis {
   bool resultCountKnown = false;
   std::vector<Diagnostic> advisories;
 };
+// A SELECT item of a CTE/derived table which no enclosing query reads.
+// This is not a diagnostic or a guarantee that removing the item is safe.
+struct UnreferencedOutput {
+  QueryId producer = 0;
+  std::size_t ordinal = 0; // Zero based, before any consumer-specific aliases.
+  SourceRange range = {};
+  SourceRange declaredName = {}; // Optional CTE / derived column list entry.
+};
 struct Compilation {
   Compilation(Dialect dialect, std::string sql, LanguageOptions options,
               std::string file);
@@ -7114,6 +7688,7 @@ struct Compilation {
   std::optional<std::size_t> selectArity;
   std::shared_ptr<const TableDefinition> queryOutput;
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
+  std::vector<UnreferencedOutput> unreferencedOutputs;
   bool syntaxValid = false;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message,

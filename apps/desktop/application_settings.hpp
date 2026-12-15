@@ -121,7 +121,9 @@ struct ApplicationSettings {
         bool associateParquet = false;
     } fileAssociations;
     bool completionAcceptOnEnter = true;
+    bool uppercaseKeywordsOnSpace = false;
     bool completionQualifyWithAlias = false;
+    bool completionSequenceNames = true;
     bool completionPrefixOnly = false;
     int completionMinPrefix = 1;
     int completionTriggerDelayMs = 150;

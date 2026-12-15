@@ -18,9 +18,15 @@ struct SqlEditorDiagnostic {
   bool safety = false;
   bool warning = false;
 };
+// Advisory styling only. These spans never contribute errors, warnings,
+// status counts or gutter marks. All positions are UTF-16 and half-open.
+struct SqlUnreferencedOutput {
+  int begin = 0, end = 0;
+};
 struct SqlCheckResult {
   QVector<SqlEditorDiagnostic> diagnostics;
   QString status;
+  QVector<SqlUnreferencedOutput> unreferencedOutputs = {};
 };
 Q_DECLARE_METATYPE(SqlCheckResult)
 QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>&,

@@ -1,3 +1,4 @@
+#include "doris_policy.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/dameng_temporal.hpp"
@@ -15,6 +16,7 @@
 #include "../source_prefix.hpp"
 #include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
+#include "mysql_json_functions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
@@ -642,13 +644,20 @@ std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> 
 }
 } // namespace
 
-std::optional<std::size_t> oracleAnonymousBlockEnd(std::string_view source) {
+std::optional<std::size_t> oraclePlSqlBlockEnd(std::string_view source, bool packageSpec) {
   LanguageOptions options;
   if (source.size() > options.limits.sourceBytes) return {};
+  if (packageSpec) {
+    // A package specification is DDL, not a routine body. Only split after
+    // a complete, syntactically valid declaration, never at a member's ';'.
+    const auto spec = compile(Dialect::Oracle, std::string(source), options);
+    if (!spec->syntaxValid || spec->statements.size() != 1) return {};
+    return source.size();
+  }
   const auto parsed = parseRoutineForCompletion(Dialect::Oracle, std::string(source), options);
   const auto end = parsed.ast.origin.end;
-  if (!parsed.diagnostics.empty() || !parsed.ast.anonymousBlock || !end ||
-      end > source.size() || source[end - 1] != ';') return {};
+  if (!parsed.diagnostics.empty() || (!parsed.ast.anonymousBlock && parsed.ast.name.empty()) ||
+      !end || end > source.size() || source[end - 1] != ';') return {};
   return end;
 }
 
@@ -900,14 +909,19 @@ std::string normalizeConversionScript(Dialect dialect,
                                       LanguageOptions options,
                                       std::vector<Diagnostic> &errors,
                                       std::vector<std::size_t> *clientSeparators,
-                                      std::vector<FirebirdClientToken> *firebirdTokens) {
+                                      std::vector<FirebirdClientToken> *firebirdTokens,
+                                      std::optional<std::size_t> *unfinishedIdentifier) {
+  if (unfinishedIdentifier) unfinishedIdentifier->reset();
   if (source.size() > options.limits.sourceBytes) {
     issue(errors, {}, "source byte limit exceeded");
     return {};
   }
   Compilation c(dialect, source, options, "<script>");
   try {
-    lex(c, true, true);
+    // Report the lexical boundary to the editor without relaxing the
+    // normalizer's failure contract for any consumer.
+    const auto open = lex(c, true, true);
+    if (unfinishedIdentifier) *unfinishedIdentifier = open;
   } catch (const CompilationAborted &) {
     errors = c.diagnostics;
     return {};
@@ -916,6 +930,8 @@ std::string normalizeConversionScript(Dialect dialect,
     errors = c.diagnostics;
     return {};
   }
+  // ClickHouse shares the MySQL compiler family but not mysql client commands.
+  if (options.extension == SqlExtension::ClickHouse) return source;
   if (dialect == Dialect::Firebird)
     return normalizeFirebirdScript(c, source, errors, clientSeparators, firebirdTokens);
   std::vector<SourceRange> opaque;
@@ -946,8 +962,9 @@ std::string normalizeConversionScript(Dialect dialect,
     const auto text = source.substr(begin, last - begin), up = asciiUpper(text);
     bool directive = false;
     if (!protectedAt(begin) && mysqlFamily(dialect) && up.size() > 9 &&
-        up.compare(0, 9, "DELIMITER") == 0 && (up[9] == ' ' || up[9] == '\t')) {
-      delimiter = text.substr(10);
+        up.compare(0, 9, "DELIMITER") == 0 &&
+        (up[9] == ' ' || up[9] == '\t' || ::quesail::sql::detail::compactMySqlReset(text, delimiter))) {
+      delimiter = text.substr(9);
       auto start = delimiter.find_first_not_of(" \t");
       delimiter = start == std::string::npos ? "" : delimiter.substr(start);
       if (!::quesail::sql::detail::supportedMySqlDelimiter(delimiter)) {
@@ -983,6 +1000,16 @@ std::string normalizeConversionScript(Dialect dialect,
         result[i] = ' ';
       if (go || slash)
         result[begin] = ';';
+    } else if (mysqlFamily(dialect) && delimiter == ";") {
+      for (auto pos = begin; pos < end; ++pos) {
+        if (source[pos] != '\\') continue;
+        const auto width = ::quesail::sql::detail::mySqlGoWidth(source, pos);
+        if (!width || protectedAt(pos)) continue;
+        if (clientSeparators) clientSeparators->push_back(pos);
+        result[pos] = ';';
+        std::fill_n(result.begin() + pos + 1, width - 1, ' ');
+        break;
+      }
     } else if (mysqlFamily(dialect) && delimiter != ";") {
       for (auto i = begin; i < end;) {
         if (!protectedAt(i) &&
@@ -2427,6 +2454,51 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.db2Explain && source != target)
       issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
+    if (q.mysqlExplain && q.mysqlExplain->olap &&
+        (source != target || model.sourceExtension != targetLanguage.extension))
+      issue(errors, q.mysqlExplain->origin, "计划阶段、显示方式和执行语义需要保留源数据库方言");
+    if (q.inspection && isDorisGrammar(model.sourceExtension) &&
+        (q.inspection->dorisFunction || q.inspection->object == InspectionObject::Procedure) &&
+        (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
+      issue(errors, q.origin, "查询函数或存储过程定义需要保留原方言、签名与数据库范围");
+    else if (q.inspection && (q.inspection->dorisBrief || !q.inspection->dorisBaseTable.empty()) &&
+        (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
+      issue(errors, q.origin, "简略表定义和同步物化视图查询需要保留原方言与基表");
+    else if (q.inspection && isOlapExtension(model.sourceExtension) &&
+        (source != target || model.sourceExtension != targetLanguage.extension) &&
+        (olapShowListing(q.inspection->kind, model.sourceExtension) || q.inspection->target.size() == 3 ||
+         q.inspection->describeAll || q.inspection->object == InspectionObject::Catalog ||
+         (q.inspection->object == InspectionObject::Database && q.inspection->target.size() > 1)))
+      issue(errors, q.origin, "目录查询需要保留原数据库的元数据语义");
+    if (q.inspection && q.inspection->kind == InspectionKind::Indexes && q.where &&
+        detail::dorisIndexListingNoFilter(targetLanguage))
+      issue(errors, q.origin, "目标 Doris 版本的 SHOW INDEX 不支持 WHERE 筛选");
+    if (q.inspection && dorisIndexPolicyListing(q.inspection->kind) && source == target &&
+        model.sourceExtension == targetLanguage.extension &&
+        !detail::dorisPolicyAvailable(targetLanguage, q.inspection->kind))
+      errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin, "目标版本不支持该倒排索引分析组件"});
+    if (q.dorisIndexPolicy) {
+      const auto &policy = *q.dorisIndexPolicy;
+      if (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty())
+        issue(errors, policy.origin, "倒排索引组件位于服务器命名空间，不能自动转换或改写限定名");
+      else if (!detail::dorisPolicyAvailable(targetLanguage, policy.listing))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, policy.kindRange, "目标版本不支持该倒排索引组件"});
+      else if (policy.listing == InspectionKind::DorisTokenizers && detail::dorisPolicy415(targetLanguage) == false) {
+        for (const auto &[key, value] : policy.properties)
+          if (key == "max_ngram_diff" || (key == "type" && (value == "ik_smart" || value == "ik_max_word")))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, policy.propertiesRange,
+                              "目标版本不支持 Doris 4.1.5 的分词器选项"});
+      }
+    }
+    if ((q.dorisIndexBuild || (q.inspection && q.inspection->kind == InspectionKind::DorisIndexBuildJobs)) &&
+        (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
+      issue(errors, q.origin, "索引构建任务需要保留原方言、数据库范围和任务编号");
+    if (q.olapRefresh && (source != target || model.sourceExtension != targetLanguage.extension ||
+                          !options.qualifiers.empty()))
+      issue(errors, q.olapRefresh->origin, "外部元数据刷新必须保留原方言和目标对象，不能自动映射目录或分区");
+    if (q.olapNamespace && (source != target || model.sourceExtension != targetLanguage.extension ||
+                            !options.qualifiers.empty()))
+      issue(errors, q.origin, "目录或数据库切换需要保留源方言及其命名空间");
     if (q.useSchema && (source == Dialect::SQLServer || target == Dialect::SQLServer) &&
         (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.origin, "database selection requires native SQL Server session semantics");
@@ -2543,6 +2615,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl && q.ddl->postgresForeignTable && source != target)
       issue(errors, q.origin, "PostgreSQL foreign tables require explicit remote connection and table mappings");
+    if (q.oracleCloseLink && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.oracleCloseLink->origin, "closing a remote database link requires a native Oracle session");
     if (q.oracleDatabaseLink) {
       if (source != target)
         issue(errors, q.origin, "Oracle database links require explicit remote connection and credential mappings");
@@ -2790,6 +2864,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, q.origin, "joined DELETE requires a supported single-table target and equivalent read sources");
       }
     }
+    if (q.oracleErrorLogging && (source != target || model.sourceExtension != targetLanguage.extension ||
+                                 !options.qualifiers.empty()))
+      issue(errors, q.oracleErrorLogging->origin,
+            "LOG ERRORS requires matching Oracle error-table ownership and reject-limit semantics");
     if (!family && q.kind == StatementKind::Merge)
       issue(errors, q.origin,
             "MERGE requires explicit uniqueness/cardinality, trigger and "
@@ -2844,6 +2922,79 @@ bool lowerTarget(ModelProgram &model, Dialect target,
          q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
       errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
                         "extension procedure and routine members require PostgreSQL 11 or later"});
+    if (q.ddl && q.ddl->object == ObjectKind::View && q.kind == StatementKind::Alter &&
+        source == Dialect::PostgreSQL && !q.source &&
+        (q.ddl->postgresViewOwner || q.ddl->postgresViewSchema || !q.ddl->actions.empty())) {
+      const auto &ddl = *q.ddl;
+      if (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::None)
+        issue(errors, q.origin, "PostgreSQL 视图维护需要明确映射目标操作");
+      else if (!ddl.actions.empty() && ddl.actions.front().kind == AlterKind::RenameColumn &&
+               !targetLanguage.postgresAtLeast(13))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, ddl.actions.front().origin,
+                          "ALTER VIEW RENAME COLUMN 需要 PostgreSQL 13 或更高版本"});
+      else if (ddl.postgresViewOwner && ddl.postgresViewOwner->kind == PgRoleReferenceKind::CurrentRole &&
+               !targetLanguage.postgresAtLeast(14))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, ddl.postgresViewOwner->origin,
+                          "OWNER TO CURRENT_ROLE 需要 PostgreSQL 14 或更高版本"});
+    }
+    if (q.ddl && q.ddl->postgresRecursiveView &&
+        (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::None))
+      issue(errors, *q.ddl->postgresRecursiveView, "递归视图需要保留其递归工作表和显式输出列");
+    if (q.ddl && q.ddl->postgresViewOptions) {
+      const auto &options = *q.ddl->postgresViewOptions;
+      if (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::None)
+        issue(errors, options.origin, "转换视图前需要明确映射 PostgreSQL 安全与检查选项");
+      else if (!targetLanguage.postgresAtLeast(15) &&
+               (options.securityInvoker || std::find(options.reset.begin(), options.reset.end(),
+                                                      PgViewOptionKey::Invoker) != options.reset.end()))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
+                          "security_invoker 需要 PostgreSQL 15 或更高版本"});
+    }
+    if (q.ddl && model.sourceExtension == SqlExtension::Doris && source == target &&
+        targetLanguage.extension == model.sourceExtension) {
+      const auto checkIndex = [&](const std::shared_ptr<const DorisIndexOptions> &index) {
+        if (index && (index->type == DorisIndexType::Inverted || index->type == DorisIndexType::Implicit)) {
+          for (const auto &entry : index->properties) {
+            const auto key = asciiUpper(entry.first);
+            if ((key == "ANALYZER" && !detail::dorisPolicyAvailable(targetLanguage, InspectionKind::DorisAnalyzers)) ||
+                (key == "NORMALIZER" && !detail::dorisPolicyAvailable(targetLanguage, InspectionKind::DorisNormalizers)))
+              errors.push_back({DiagnosticCode::UnsupportedVersion, index->propertiesRange,
+                                "目标 Doris 版本不支持该倒排索引组件"});
+          }
+        }
+        if (index && detail::dorisIndexUnavailable(targetLanguage, index->type))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, index->typeRange,
+                            std::string("目标 Doris 版本不支持索引类型 ") + dorisIndexTypeName(index->type)});
+      };
+      checkIndex(q.ddl->dorisIndex);
+      for (const auto &index : q.ddl->tableIndexes) checkIndex(index.doris);
+      for (const auto &action : q.ddl->actions)
+        if (action.index) checkIndex(action.index->doris);
+    }
+    if (q.ddl && isOlapExtension(model.sourceExtension) &&
+        (source != target || targetLanguage.extension != model.sourceExtension)) {
+      const auto collection = [](const auto &column) {
+        return column.type.arrayDimensions || column.type.structured;
+      };
+      if (std::any_of(q.ddl->definitions.begin(), q.ddl->definitions.end(), collection) ||
+          std::any_of(q.ddl->actions.begin(), q.ddl->actions.end(), [&](const auto &action) {
+            return action.column && collection(*action.column);
+          }))
+        issue(errors, q.origin, "跨方言转换集合字段需要显式的类型映射");
+    }
+    if (q.ddl && isOlapExtension(model.sourceExtension) &&
+        (source != target || targetLanguage.extension != model.sourceExtension) &&
+        (q.ddl->object == ObjectKind::Index || !q.ddl->tableIndexes.empty() ||
+         std::any_of(q.ddl->actions.begin(), q.ddl->actions.end(), [](const auto &action) {
+           return action.kind == AlterKind::AddIndex || action.kind == AlterKind::DropIndex;
+         })))
+      issue(errors, q.origin, isDorisGrammar(model.sourceExtension)
+          ? "Doris / SelectDB 索引需要显式映射索引方法和属性"
+          : "StarRocks indexes require explicit access method and property mappings");
+    if (q.ddl && q.ddl->olap && q.ddl->olap->view &&
+        (source != target || model.sourceExtension != SqlExtension::StarRocks ||
+         targetLanguage.extension != SqlExtension::StarRocks))
+      issue(errors, q.origin, "StarRocks materialized views require explicit refresh, layout and partition mappings");
     if (q.ddl && q.ddl->postgresRefresh && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
     if (q.mysqlSignal && source != target)
@@ -2874,9 +3025,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->oracleDomainIndex && source != target)
       issue(errors, q.ddl->oracleDomainIndex->origin,
             "Oracle domain indexes require an explicit mapping of the target access method and cartridge parameters");
-    if (q.ddl && source != target &&
+    if (q.ddl && (source != target || model.sourceExtension != targetLanguage.extension) &&
         (q.ddl->mysqlIndexMethod != TableIndexMethod::Default || q.ddl->mysqlIndexComment))
-      issue(errors, q.origin, "TiDB index methods and comments need an explicit target deployment mapping");
+      issue(errors, q.origin, "转换索引访问方法或注释需要明确的目标方言映射");
     if (q.ddl && source != target)
       for (const auto &action : q.ddl->actions)
         if (mysqlIndexAlteration(action.kind))
@@ -3250,7 +3401,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         change(Change::TableShorthand,q.origin,"TABLE relation","SELECT * FROM relation");
       q.tableQuery = TableQuerySyntax::None;
     }
-    if (!family && q.kind == StatementKind::Call)
+    if (q.oracleRoutineLink && (source != target || targetLanguage.extension != model.sourceExtension ||
+                                !options.qualifiers.empty()))
+      issue(errors, q.oracleRoutineLink->origin, "remote modules require a database link and signature mapping");
+    else if (q.damengCall && (source != target || targetLanguage.extension != model.sourceExtension))
+      issue(errors, q.origin, "Dameng module invocation requires a target signature and return-value policy");
+    else if (!family && q.kind == StatementKind::Call)
       issue(errors, q.origin,
             "CALL/EXEC procedure calling conventions need signature/context "
             "mapping");
@@ -3477,11 +3633,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           condition(e.operands[1]);
       }
     }
-    if (q.target)
+    if (q.target && !q.target->oracleDatabaseLink)
       mappedName(q.target->name, q.origin);
     if (q.targetReference) {
-      mappedName(q.targetReference->name, q.origin);
-      if (source != target && q.targetReference->oracleDatabaseLink)
+      if (!q.targetReference->oracleDatabaseLink) mappedName(q.targetReference->name, q.origin);
+      if (q.targetReference->oracleDatabaseLink &&
+          (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
         issue(errors, q.targetReference->oracleDatabaseLink->origin,
               "Oracle remote DML targets require a target database link mapping");
     }
@@ -3511,17 +3668,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");
       if (source != target && t.definition && t.definition->postgresForeignServer)
         issue(errors, t.sourceNameOrigin, "PostgreSQL foreign table references require an explicit target mapping");
-      if (source != target && t.oracleDatabaseLink)
+      if (t.oracleDatabaseLink &&
+          (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
         issue(errors, t.oracleDatabaseLink->origin, "Oracle remote relations require a target database link mapping");
       if (source != target && t.oracleSynonym != OracleSynonymResolution::None)
         issue(errors, t.sourceNameOrigin, "Oracle synonym references require a native target or a resolved relation name");
       if (source != target && !t.partitionSelection.empty())
         issue(errors, t.partitionSelectionRange, "partition selection requires an explicit target mapping");
+      if (t.cockroachHints && (source != target || targetLanguage.extension != SqlExtension::CockroachDb ||
+                               model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
+        issue(errors, t.cockroachHints->origin, "CockroachDB 表提示依赖原表和物理索引，不能自动改写");
       if (source != target && !t.indexHints.empty())
         issue(errors, t.indexHints.front().origin, "table index hints require the original dialect and physical indexes");
       if (source != target && !t.sqlServerHints.empty())
         issue(errors, t.sqlServerHints.front().origin, "SQL Server table hints require native locking and access-path semantics");
-      mappedName(t.name, q.origin);
+      if (!t.oracleDatabaseLink) mappedName(t.name, q.origin);
     }
     const bool countFilterTarget=source==Dialect::PostgreSQL &&
         (target==Dialect::MySQL || target==Dialect::SQLServer);
@@ -3667,9 +3828,66 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         e = std::move(cast);
         continue;
       }
+      if (nativeMySql && target == source && targetLanguage.extension == SqlExtension::None) {
+        if (e.mySqlJsonValue && !targetLanguage.mySqlAtLeast(8, 0, 21))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "JSON_VALUE requires MySQL 8.0.21 or later"});
+        if (e.kind == ExprKind::Window && !e.operands.empty() && !targetLanguage.mySqlAtLeast(8, 0, 14)) {
+          const auto &call = q.expressions.at(e.operands.front());
+          if (call.kind == ExprKind::Call && !call.routineResolved && call.name.size() == 1 &&
+              (call.nameQuoted.empty() || !call.nameQuoted.front()) &&
+              mySqlJsonAggregate(model.sourceProfile(q), asciiUpper(call.name.front())))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              "windowed JSON aggregates require MySQL 8.0.14 or later"});
+        }
+      }
+      if ((nativeMySql || model.sourceProfile(q) == DialectProfile{Dialect::MariaDB}) &&
+          e.kind == ExprKind::Call && !e.routineResolved && e.name.size() == 1 &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front())) {
+        const auto name = asciiUpper(e.name.front());
+        if (mySqlJsonAggregate(model.sourceProfile(q), name)) {
+          if (target != source || targetLanguage.extension != SqlExtension::None)
+            issue(errors, e.origin, name + " requires native aggregation, ordering and JSON null semantics");
+          else if (!mySqlJsonAggregateAvailable(target, targetLanguage))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              name + " is unavailable in the target database version"});
+          continue;
+        }
+        if (const auto *fn = mySqlJsonFunction(model.sourceProfile(q), name)) {
+          if (target != source || targetLanguage.extension != SqlExtension::None)
+            issue(errors, e.origin, name + " requires a compatible JSON representation, path and error policy");
+          else if (!fn->available(target, targetLanguage))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              name + " is unavailable in the target database version"});
+          continue;
+        }
+      }
       if ((nativeTsql || nativeMySql) && e.kind == ExprKind::Call && !e.routineResolved && e.name.size() == 1 &&
           (e.nameQuoted.empty() || !e.nameQuoted.front())) {
         const auto name = asciiUpper(e.name.front());
+        if (nativeTsql) {
+          if (const auto *json = sqlServerJsonScalar(name)) {
+            if (target != source || targetLanguage.extension != SqlExtension::None) {
+              issue(errors, e.origin, name + " needs a native JSON path, null and error policy");
+            } else if (featureStatus(target, targetLanguage, json->feature) != FeatureStatus::Available) {
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                                name + " is unavailable in the target SQL Server version"});
+            } else if (e.sqlServerJsonClause && featureStatus(target, targetLanguage,
+                           e.sqlServerJsonClause->requiresJsonInput() ? SqlFeature::SqlServerJsonPathClauses
+                                                                     : SqlFeature::SqlServerIsJsonConstraint)
+                           != FeatureStatus::Available) {
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.sqlServerJsonClause->origin,
+                                e.sqlServerJsonClause->requiresJsonInput()
+                                    ? "native JSON path clauses require SQL Server 2025 or later"
+                                    : "ISJSON type constraints require SQL Server 2022 or later"});
+            } else if (json->pathIndex && e.operands.size() > json->pathIndex &&
+                       q.expressions.at(e.operands[json->pathIndex]).kind == ExprKind::Parameter &&
+                       featureStatus(target, targetLanguage, SqlFeature::SqlServerJsonVariablePath) != FeatureStatus::Available) {
+              errors.push_back({DiagnosticCode::UnsupportedVersion, q.expressions.at(e.operands[json->pathIndex]).origin,
+                                "a variable JSON path requires SQL Server 2017 or later"});
+            }
+            continue;
+          }
+        }
         if (nativeTsql && (sqlServerConstructor(name) ||
                            ((name == "DATETRUNC" || name == "DATEADD") && target == Dialect::PostgreSQL))) {
           if (target == source && targetLanguage.extension == SqlExtension::None) {
@@ -3982,6 +4200,44 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "Firebird 4 changed wide exact arithmetic and SUM result widths; this expression requires explicit version mapping");
         continue;
       }
+      if (model.sourceExtension == SqlExtension::ClickHouse && targetLanguage.extension != SqlExtension::ClickHouse &&
+          (e.clickHouseTupleColumnParts || e.kind == ExprKind::ClickHouseTupleElement || e.kind == ExprKind::ClickHouseMap ||
+           e.kind == ExprKind::ClickHouseMapFromArrays ||
+           e.kind == ExprKind::ClickHouseArrayElementOrNull || e.kind == ExprKind::ClickHouseMapProjection ||
+           e.kind == ExprKind::Subscript || e.kind == ExprKind::ArrayConstructor ||
+           (e.kind == ExprKind::Row && e.value == "tuple"))) {
+        issue(errors, e.origin, "ClickHouse tuple and collection access requires an explicit mapping");
+        continue;
+      }
+      if (isDorisGrammar(model.sourceExtension) && e.kind == ExprKind::Convert && e.value == "TRY_CAST") {
+        if (source != target || model.sourceExtension != targetLanguage.extension)
+          issue(errors, e.origin, "转换 Doris TRY_CAST 需明确目标类型、转换失败及溢出的处理方式");
+        else if (detail::dorisBefore4(targetLanguage))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "目标 Doris 版本不支持 TRY_CAST"});
+        continue;
+      }
+      if (isDorisGrammar(model.sourceExtension) &&
+          (source != target || model.sourceExtension != targetLanguage.extension)) {
+        const auto op = e.kind == ExprKind::Call && !e.routineResolved
+            ? builtinOperator(model.sourceProfile(), e.name, e.nameQuoted, e.argumentCount())
+            : std::optional<OperatorInfo>{};
+        if (e.castType && (e.castType->structured || e.castType->arrayDimensions)) {
+          issue(errors, e.castType->origin, "转换 Doris 集合目标类型需明确字段位置、键和值的对应关系");
+          continue;
+        }
+        if (e.kind == ExprKind::Cast && e.castType && e.castType->name.size() == 1 &&
+            detail::dorisSignatureType(asciiUpper(e.castType->name.front()))) {
+          // The MySQL wire dialect says nothing about Doris conversion
+          // failures, byte lengths or the domain of a native integer cast.
+          issue(errors, e.castType->origin, "跨方言转换 Doris CAST 需要明确类型范围和严格模式语义");
+          continue;
+        }
+        if (e.kind == ExprKind::Subscript || e.kind == ExprKind::ArrayConstructor ||
+            (op && isDorisGrammar(op->nativeProfile) && detail::dorisCollectionFunction(op->name))) {
+          issue(errors, e.origin, "转换 Doris 集合表达式需明确映射构造方式、下标和缺失键处理");
+          continue;
+        }
+      }
       if (e.kind == ExprKind::Subscript && source != target &&
           (source == Dialect::Firebird || target == Dialect::Firebird))
         issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
@@ -4070,6 +4326,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                 e.value == "<" || e.value == "<=" || e.value == ">" || e.value == ">=" ||
                 nullComparison(e.value) != NullComparison::None)))) {
         issue(errors, e.origin, "PostgreSQL comparison conversion needs pg_catalog ahead of custom operators");
+        continue;
+      }
+      if (source != target && e.kind == ExprKind::Db2OrderOf) {
+        issue(errors, e.origin, "Db2 ORDER OF inherits source sort keys that may not be projected");
         continue;
       }
       if (source != target && e.kind == ExprKind::Db2SpecialRegister) {
@@ -4284,6 +4544,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "SQL Server CLR type methods require an equivalent target type and method mapping");
         continue;
       }
+      if (e.kind == ExprKind::OracleRemoteCall) {
+        if (source != target || targetLanguage.extension != model.sourceExtension || !options.qualifiers.empty())
+          issue(errors, e.origin, "remote functions require a database link and signature mapping");
+        continue;
+      }
       if (e.kind == ExprKind::OracleSequenceValue) {
         // The program is relabelled with the target profile after this pass.
         // Check session-sensitive reads while the source profile is intact.
@@ -4313,6 +4578,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                             "the target requires MariaDB 10.3 or later for sequence values"});
           continue;
         }
+      }
+      if (source == target && model.sourceExtension != targetLanguage.extension &&
+          (model.sourceExtension == SqlExtension::CockroachDb || targetLanguage.extension == SqlExtension::CockroachDb) &&
+          e.kind == ExprKind::BinaryLiteral) {
+        issue(errors, e.origin, "CockroachDB 与 PostgreSQL 的二进制字面量具有不同的位宽和编码语义");
+        continue;
       }
       if (source != target && e.kind == ExprKind::BinaryLiteral) {
         const auto id = static_cast<ExprId>(&e - q.expressions.data());
@@ -4348,9 +4619,18 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "named argument requires a verified mapping to the target routine signature");
         continue;
       }
-      if (source!=target && e.jsonConstructor) {
-        issue(errors,e.origin,"JSON constructor requires an explicit target null policy, key syntax and result-type mapping");
-        continue;
+      if (e.jsonConstructor) {
+        if (source != target || model.sourceExtension != targetLanguage.extension) {
+          issue(errors,e.origin,"JSON constructor requires an explicit target null policy, key syntax and result-type mapping");
+          continue;
+        }
+        if (nativeTsql) {
+          const auto feature = e.jsonConstructor->aggregate ? SqlFeature::SqlServerJsonAggregate :
+              e.jsonConstructor->returningJson ? SqlFeature::SqlServerJsonReturning : SqlFeature::SqlServerJsonConstructor;
+          if (featureStatus(target, targetLanguage, feature) != FeatureStatus::Available)
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                              "this JSON constructor syntax is unavailable in the target SQL Server version"});
+        }
       }
       if(e.window)preserveExclusion(*e.window,e.origin);
       if (e.windowNullTreatment) {
@@ -4379,8 +4659,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
       }
+      if (e.kind == ExprKind::TypeAnnotation &&
+          (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::CockroachDb)) {
+        issue(errors, e.origin, "目标方言无法保留 CockroachDB 类型标注的约束语义");
+        continue;
+      }
       if (source!=target && e.kind==ExprKind::Convert) {
-        issue(errors,e.origin,"SQL Server CONVERT/TRY conversion requires an explicit style, failure/null and target-type mapping");
+        issue(errors, e.origin, source == Dialect::MySQL
+            ? "MySQL character conversion requires a target-specific character set mapping"
+            : "SQL Server CONVERT/TRY conversion requires an explicit style, failure/null and target-type mapping");
         continue;
       }
       if(e.kind==ExprKind::Cast && source!=target) {
@@ -4559,6 +4846,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               "operator " + e.value +
                   " has precision/null/collation semantics requiring an "
                   "explicit rewrite");
+      if ((source != target || model.sourceExtension != targetLanguage.extension) &&
+          e.kind == ExprKind::Binary &&
+          postgresDistanceOperator(model.sourceProfile(q), e.value) != PostgresDistance::None) {
+        issue(errors, e.origin, "PostgreSQL " + e.value + " requires explicit distance operator and input type mapping");
+        continue;
+      }
       if (source != target && e.kind == ExprKind::Binary &&
           hasFeatureGrammar(model.sourceProfile(), SqlFeature::PostgresJsonOperators) &&
           (postgresJsonOperator(e.value) ||
@@ -4844,15 +5137,45 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         else if (featureStatus(target, targetLanguage, SqlFeature::InvisibleColumns) != FeatureStatus::Available)
           errors.push_back({DiagnosticCode::UnsupportedVersion, visibility->origin, "target version lacks invisible columns"});
       };
+      if (d.oracleView && target == Dialect::Oracle) {
+        const auto &view = *d.oracleView;
+        if (targetLanguage.extension != SqlExtension::None)
+          issue(errors, view.origin, "Oracle view clauses require native Oracle semantics");
+        else {
+          for (const auto &property : view.visibility) checkColumnVisibility(property.second);
+          if (!targetLanguage.oracleAtLeast(12) &&
+              (view.editionable || view.bequeathCurrentUser || view.action == OracleViewAction::Editionable ||
+               view.action == OracleViewAction::Noneditionable))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, view.origin,
+                              "explicit editionability and BEQUEATH require Oracle 12c or later"});
+          if (!targetLanguage.oracleAtLeast(11) && (view.editioning || view.action == OracleViewAction::ReadOnly ||
+                                                    view.action == OracleViewAction::ReadWrite))
+            errors.push_back({DiagnosticCode::UnsupportedVersion, view.origin, "target version lacks Oracle editioning views"});
+        }
+      }
       for (const auto &column : d.definitions) checkColumnVisibility(column.visibility);
       for (const auto &action : d.actions) {
         checkColumnVisibility(action.columnVisibility);
         if (action.column) checkColumnVisibility(action.column->visibility);
       }
+      const auto checkKeyHeader = [&](const auto &index) {
+        if (source == target && model.sourceExtension == targetLanguage.extension) return;
+        if (index.mysqlConstraint || index.comment)
+          issue(errors, index.origin, "不能自动映射索引约束名称或索引注释");
+      };
       const auto checkExpressionKeys = [&](const auto &keys) {
         for (const auto &key : keys) {
           if (!key.mysqlExpressionKey) continue;
           const auto origin = q.expressions.at(key.expression).origin;
+          if (key.mysqlArray) {
+            const auto where = key.mysqlArray->keyword;
+            if (source != Dialect::MySQL || target != Dialect::MySQL ||
+                model.sourceExtension != SqlExtension::None || targetLanguage.extension != SqlExtension::None)
+              issue(errors, where, "多值索引将一行展开为多个键，目标方言需要明确的映射方案");
+            else if (featureStatus(target, targetLanguage, SqlFeature::MySqlMultiValuedIndex) != FeatureStatus::Available)
+              errors.push_back({DiagnosticCode::UnsupportedVersion, where, "多值索引需要 MySQL 8.0.17 或更高版本"});
+            continue;
+          }
           if (source != target)
             issue(errors, origin, "functional index keys require an explicit target index mapping");
           else if (featureStatus(target, targetLanguage, SqlFeature::MySqlExpressionIndex) != FeatureStatus::Available)
@@ -4880,6 +5203,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       checkVisibility(d.mysqlIndexVisibility);
       checkExpressionKeys(d.keys);
       for (const auto &index : d.tableIndexes) {
+        checkKeyHeader(index);
         checkExpressionKeys(index.keys);
         checkVisibility(index.visibility);
         checkTiDbPredicate(index.predicate);
@@ -4897,6 +5221,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
         checkVisibility(action.indexVisibility);
         if (action.index) {
+          checkKeyHeader(*action.index);
           checkExpressionKeys(action.index->keys);
           checkVisibility(action.index->visibility);
           checkTiDbPredicate(action.index->predicate);
@@ -4913,9 +5238,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                                             : "table TTL requires TiDB 6.5 or later"});
       }
       if (!d.mysqlAlterDirectives.empty()) {
-        if (source != target)
+        if (source != target || (d.object == ObjectKind::Index && model.sourceExtension != targetLanguage.extension))
           issue(errors, d.mysqlAlterDirectives.front().origin,
-                "online ALTER TABLE requires an explicit target storage and locking policy");
+                "在线 DDL 的存储算法和锁级别需要明确的目标方言映射");
         else if (const auto error = mysqlAlterDirectiveError(target, targetLanguage, d.mysqlAlterDirectives))
           errors.push_back(*error);
       }
@@ -4959,6 +5284,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       };
       const auto checkColumn = [&](const auto &column) {
+        if (column.dorisRole && (source != target || model.sourceExtension != targetLanguage.extension))
+          issue(errors, column.dorisRole->origin, "Doris key and aggregation roles require the same storage model");
         if (source != target && column.autoRandom)
           issue(errors, column.autoRandom->origin, "TiDB AUTO_RANDOM requires an explicit target mapping");
         for (const auto &constraint : column.constraints) checkConstraint(constraint);
@@ -4966,6 +5293,15 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       for (const auto &column : d.definitions) checkColumn(column);
       for (const auto &constraint : d.constraints) checkConstraint(constraint);
       for (const auto &action : d.actions) {
+        if (action.mysqlPlacement &&
+            !mysqlPlacementSupported({target, targetLanguage.extension}, action.kind, action.mysqlPlacement->kind))
+          issue(errors, action.mysqlPlacement->origin, "column order affects wildcard projections and positional writes");
+        if (action.ifExists && (action.kind == AlterKind::ModifyColumn || action.kind == AlterKind::ChangeColumn) &&
+            !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::MySqlGuardedColumnReplacement))
+          issue(errors, action.origin, "target cannot preserve conditional column replacement");
+        if (action.dorisChange && (!action.dorisChange->group || action.origin.begin == action.dorisChange->group->begin) &&
+            (source != target || model.sourceExtension != targetLanguage.extension))
+          issue(errors, action.dorisChange->origin, "Doris schema change options require the same rollup and column layout");
         if (action.column) checkColumn(*action.column);
         if (action.constraint) checkConstraint(*action.constraint);
       }
@@ -5047,6 +5383,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, d.partition->origin, "physical partition routing requires explicit target partition mapping");
       if (d.partitionOperation && source != target)
         issue(errors, d.partitionOperation->origin, "partition operation requires explicit mapping for this target");
+      if (d.oracleView && !options.qualifiers.empty() && !d.oracleView->keys.empty()) {
+        auto view = std::make_shared<ModelOracleView>(*d.oracleView);
+        for (auto &key : view->keys) mappedName(key.referencedTable, key.origin);
+        d.oracleView = std::move(view);
+      }
       mappedName(d.name,q.origin);
       mappedName(d.indexedTable,q.origin);
       mappedName(d.likeTable,q.origin);
@@ -5072,6 +5413,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       for (auto &t : d.truncateTargets)
         mappedName(t.name,q.origin);
+      if (d.cockroachIndex && (target != Dialect::PostgreSQL || targetLanguage.extension != SqlExtension::CockroachDb ||
+                               (!d.cockroachIndex->targets.empty() && !options.qualifiers.empty())))
+        issue(errors, d.cockroachIndex->origin, "目标方言需要明确映射 CockroachDB 的索引所属表、方法、分片、存储列和可见性");
       if (source != target && d.object == ObjectKind::Index &&
           (d.postgresIndexConcurrently || d.postgresIndexOnly || d.postgresIndexDescendants ||
            d.postgresIndexNullsDistinct || !d.postgresIndexStorage.empty() ||

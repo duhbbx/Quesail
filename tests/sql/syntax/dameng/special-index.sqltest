@@ -1,0 +1,31 @@
+case dm-spatial-qualified valid <<SQL
+CREATE SPATIAL INDEX "MAPS"."ROAD_SHAPE" ON "MAPS"."ROADS" ("PATH");
+SQL
+
+case dm-bitmap-index valid <<SQL
+CREATE BITMAP INDEX IF NOT EXISTS partner_state ON partners (status, region);
+SQL
+
+case dm-replace-spatial valid <<SQL
+CREATE OR REPLACE SPATIAL INDEX ix_path ON routes (shape);
+SQL
+
+case dm-special-index-needs-index syntax-error InvalidQueryShape <<SQL
+CREATE SPATIAL TABLE places (id INT);
+SQL
+
+case dm-special-index-exclusive syntax-error InvalidQueryShape <<SQL
+CREATE UNIQUE SPATIAL INDEX ix_path ON routes (shape);
+SQL
+
+case dm-spatial-not-scalar semantic-error InvalidQueryShape <<SQL
+CREATE SPATIAL INDEX ix_path ON routes (shape + 1);
+SQL
+
+case dm-spatial-not-compound semantic-error InvalidQueryShape <<SQL
+CREATE SPATIAL INDEX ix_path ON routes (shape, name);
+SQL
+
+case dm-spatial-invalid-guard syntax-error <<SQL
+CREATE OR REPLACE SPATIAL INDEX IF NOT EXISTS ix_path ON routes (shape);
+SQL

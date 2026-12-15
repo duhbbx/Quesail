@@ -1,3 +1,4 @@
+#include "doris_signature.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -8,6 +9,7 @@
 #include "quesail/sql/compiler/mysql_temporal.hpp"
 #include "quesail/sql/compiler/dameng_temporal.hpp"
 #include "quesail/sql/compiler/null_comparison.hpp"
+#include "mysql_json_functions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "firebird_numeric.hpp"
 #include "parser.hpp"
@@ -230,11 +232,13 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("DATE_DIFF",scalar,TR,3,3,ValueType::Integer);
     add("LENGTH",scalar,TR,1,1,ValueType::Integer);
     for(auto name:{"ROW_NUMBER","RANK","DENSE_RANK"})add(name,win,ALL|DB2|FB|TR,0,0,ValueType::Integer);
-    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL|FB|TR,0,0,ValueType::Decimal);
-    add("NTILE",win,ALL|FB|TR,1,1,ValueType::Integer);
-    for(auto name:{"LAG","LEAD"})add(name,win,ALL|FB|TR,1,3,ValueType::Unknown,true);
-    for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL|FB|TR,1,1,ValueType::Unknown,true);
-    add("NTH_VALUE",win,PG|ORA|MY|SQ|FB|TR,2,2,ValueType::Unknown,true);
+    for(auto name:{"ROWNUMBER","DENSERANK"})add(name,win,DB2,0,0,ValueType::Integer);
+    add("RATIO_TO_REPORT",win,DB2,1,1,ValueType::Decimal);
+    for(auto name:{"PERCENT_RANK","CUME_DIST"})add(name,win,ALL|DB2|FB|TR,0,0,ValueType::Decimal);
+    add("NTILE",win,ALL|DB2|FB|TR,1,1,ValueType::Integer);
+    for(auto name:{"LAG","LEAD"})add(name,win,ALL|DB2|FB|TR,1,3,ValueType::Unknown,true);
+    for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
+    add("NTH_VALUE",win,PG|ORA|MY|SQ|DB2|FB|TR,2,2,ValueType::Unknown,true);
     add("ABS",scalar,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
     add("ROUND",scalar,ALL|FB,1,3,ValueType::Unknown,true);
     add("COALESCE",scalar,ALL|DB2|FB|TR,1,many,ValueType::Unknown,false,true,false);
@@ -299,6 +303,16 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("UNIX_TIMESTAMP",scalar,MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     for (const auto name : {"CHARSET", "COLLATION"}) add(name,scalar,MY,1,1,ValueType::String);
     add("COERCIBILITY",scalar,MY,1,1,ValueType::Integer);
+    for (const auto &fn : sqlServerJsonScalars)
+      add(fn.name.data(), scalar, SS, fn.minimum, fn.maximum,
+          fn.integer ? ValueType::Integer : ValueType::String, false, false, false);
+    for (const auto &fn : mySqlJsonFunctions) {
+      // Retain the existing wider family registrations for shared names.
+      if (fn.name == "JSON_EXTRACT" || fn.name == "JSON_ARRAY" || fn.name == "JSON_OBJECT") continue;
+      add(fn.name.data(), scalar, mask(Dialect::MySQL) | mask(Dialect::MariaDB), fn.minimum, fn.maximum,
+          fn.result == MySqlJsonResult::Integer ? ValueType::Integer :
+          fn.result == MySqlJsonResult::Text ? ValueType::String : ValueType::Unknown, false, false, false);
+    }
     add("JSON_EXTRACT",scalar,MY|SQ,2,many);
     add("JSON_VALUE", scalar, mask(Dialect::MySQL) | mask(Dialect::MariaDB), 2, 2, ValueType::String);
     for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS|MY,0,many,ValueType::String);
@@ -391,6 +405,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     };
     constexpr DialectProfile snowflake{Dialect::Snowflake, SqlExtension::None};
     constexpr auto immutable = FunctionVolatility::Immutable;
+    for (const auto extension : {SqlExtension::Doris, SqlExtension::SelectDb})
+      for (const auto &fn : detail::dorisCollectionFunctions)
+        addProfile({Dialect::MySQL, extension}, fn.name, scalar, fn.minimum, fn.maximum, immutable, {}, fn.strict);
     const auto variant = snowflakeType("VARIANT", Nullability::Nullable);
     const auto array = snowflakeType("ARRAY", Nullability::NotNull);
     const auto object = snowflakeType("OBJECT", Nullability::NotNull);
@@ -512,6 +529,22 @@ const std::unordered_map<std::string, Entries> &registry() {
     SqlType textType;
     textType.family = TypeFamily::String;
     const auto text = std::make_shared<const SqlType>(std::move(textType));
+    const auto uuid = nativeType(TypeFamily::Unknown, "uuid");
+    // uuid_v4 and uuidv4 are distinct built-ins. Only the former returns bytes.
+    for (const auto name : {"EXPERIMENTAL_UUID_V4", "UUID_V4"})
+      addProfile(cockroach, name, scalar, 0, 0, volatileCall, nativeType(TypeFamily::VarBinary), true);
+    for (const auto name : {"GEN_RANDOM_ULID", "GEN_RANDOM_UUID", "UUID_GENERATE_V1",
+                            "UUID_GENERATE_V1MC", "UUID_GENERATE_V4", "UUIDV4"})
+      addProfile(cockroach, name, scalar, 0, 0, volatileCall, uuid, true);
+    for (const auto name : {"UUID_GENERATE_V3", "UUID_GENERATE_V5"})
+      addProfile(cockroach, name, scalar, 2, 2, immutable, uuid, true, {*uuid, *text});
+    for (const auto name : {"UUID_NIL", "UUID_NS_DNS", "UUID_NS_OID", "UUID_NS_URL", "UUID_NS_X500"})
+      addProfile(cockroach, name, scalar, 0, 0, immutable, uuid, true);
+    for (const auto name : {"GATEWAY_REGION", "REHOME_ROW"})
+      addProfile(cockroach, name, scalar, 0, 0, FunctionVolatility::Stable, text, false);
+    addProfile(cockroach, "DEFAULT_TO_DATABASE_PRIMARY_REGION", scalar, 1, 1,
+               FunctionVolatility::Stable, text, false, {*text});
+
     addProfile(openGauss, "PG_GET_TABLEDEF", scalar, 1, 1, FunctionVolatility::Stable, text, true);
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
@@ -573,7 +606,6 @@ const std::unordered_map<std::string, Entries> &registry() {
 
     constexpr DialectProfile yugabyte{Dialect::PostgreSQL, SqlExtension::YugabyteDb};
     constexpr auto stable = FunctionVolatility::Stable;
-    const auto uuid = nativeType(TypeFamily::Unknown, "uuid");
     const auto oid = nativeType(TypeFamily::Unknown, "oid");
     const auto record = nativeType(TypeFamily::Unknown, "record");
     const auto varchar = nativeType(TypeFamily::VarCharacter);
@@ -602,9 +634,12 @@ const Entry *operatorVariant(DialectProfile profile, const Entries &variants) {
     if (profile.dialect == Dialect::Oracle && profile.extension != SqlExtension::None &&
         (entry.info.name == "LAST_DAY" || entry.info.name == "TO_TIMESTAMP" ||
          oracleDirectedRounding(entry.info.name)) && entry.info.nativeProfile == SqlExtension::None) continue;
+    if (profile.extension != SqlExtension::None && entry.info.nativeProfile == SqlExtension::None &&
+        entry.info.name != "JSON_EXTRACT" && entry.info.name != "JSON_ARRAY" && entry.info.name != "JSON_OBJECT" &&
+        mySqlJsonFunction({profile.dialect}, entry.info.name)) continue;
     if (profile.dialect == Dialect::SQLServer && profile.extension != SqlExtension::None &&
         (entry.info.name == "CHOOSE" || extremumName(entry.info.name) ||
-         sqlServerConstructor(entry.info.name))) continue;
+         sqlServerConstructor(entry.info.name) || sqlServerJsonScalar(entry.info.name))) continue;
     if (profile.dialect == Dialect::PostgreSQL && profile.extension != SqlExtension::None &&
         entry.info.nativeProfile == SqlExtension::None &&
         (entry.info.name == "DATE_PART" || entry.info.name == "DATE_BIN")) continue;
@@ -866,6 +901,8 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if (profile == DialectProfile{Dialect::Oracle} && last < quoted.size() && quoted[last] &&
       (oracleMonthFunction(uppercaseName) || oracleRounding(uppercaseName) ||
        uppercaseName == "TO_DATE" || uppercaseName == "TO_TIMESTAMP")) return {};
+  if (isDorisGrammar(profile.extension) && last < quoted.size() && quoted[last] &&
+      detail::dorisCollectionFunction(uppercaseName)) return {};
   if (dialect == Dialect::MySQL && last < quoted.size() && quoted[last] && mySqlDateFunction(uppercaseName))
     return {};
   if ((dialect == Dialect::MySQL || dialect == Dialect::Oracle) &&
@@ -882,8 +919,10 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if (dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::None &&
       (uppercaseName == "NULLIF" || uppercaseName == "COALESCE" || extremumName(uppercaseName)) &&
       (name.size() != 1 || (last < quoted.size() && quoted[last]))) return {};
+  if (last < quoted.size() && quoted[last] &&
+      (mySqlJsonFunction(profile, uppercaseName) || mySqlJsonAggregate(profile, uppercaseName))) return {};
   if (dialect == Dialect::SQLServer && last < quoted.size() && quoted[last] &&
-      (sqlServerConstructor(uppercaseName) || sqlServerDateFunction(uppercaseName) ||
+      (sqlServerConstructor(uppercaseName) || sqlServerDateFunction(uppercaseName) || sqlServerJsonScalar(uppercaseName) ||
        extremumName(uppercaseName) || uppercaseName == "JSON_OBJECT" || uppercaseName == "JSON_ARRAY" ||
        uppercaseName == "STRING_AGG" || uppercaseName == "IIF" || uppercaseName == "CHOOSE" || uppercaseName == "ISNULL" || sqlServerExactPercentile(uppercaseName) ||
        sqlServerApproxPercentile(uppercaseName))) return {};

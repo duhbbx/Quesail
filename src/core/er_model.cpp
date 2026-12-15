@@ -4,6 +4,7 @@
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "table_design_internal.hpp"
+#include "postgres_view_comments.hpp"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -426,7 +427,7 @@ QStringList ddl(const Project& project, bool changesOnly,const Cancellation& can
     profile.version = project.version;
     profile.database = project.database;
     const bool sqlite = kind == K::SQLite;
-    QStringList detach, renames, removals, tables, references;
+    QStringList detach, renames, removals, tables, references, viewComments;
     QVector<ViewStatement> views;
     bool rebuild = false;
     for (int index = 0; index < project.entities.size(); ++index) {
@@ -447,6 +448,11 @@ QStringList ddl(const Project& project, bool changesOnly,const Cancellation& can
             const bool recreate = exists && (sqlite || nameKey(original.node,kind) != nameKey(current.node,kind));
             if (recreate)
                 detach << "DROP VIEW " + tableQualifiedName(profile,original.node);
+            if (design::supportsPostgresViewComments(kind)) {
+                const auto *baseline = exists && !recreate ? &original : nullptr;
+                viewComments << design::postgresViewComments(profile, current, baseline);
+                if (baseline && original.rawSql == current.rawSql) continue;
+            }
             views << ViewStatement{index,viewSql(profile,current,exists && !recreate),viewBody(current.rawSql,kind)};
             continue;
         }
@@ -492,7 +498,7 @@ QStringList ddl(const Project& project, bool changesOnly,const Cancellation& can
         }
         tables << tableChangeSql(profile,original,after);
     }
-    auto statements = detach + renames + removals + tables + references + orderViews(project,graph,views,cancel);
+    auto statements = detach + renames + removals + tables + references + orderViews(project,graph,views,cancel) + viewComments;
     if (rebuild) {
         statements.prepend("BEGIN IMMEDIATE");
         statements.prepend("PRAGMA legacy_alter_table=ON");

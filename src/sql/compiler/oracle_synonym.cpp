@@ -84,13 +84,7 @@ Statement Parser::oracleSynonymStatement() {
     synonym->target = referencedName(NameCompletionKind::OracleSynonymTarget);
     if (synonym->target.size() > 2)
       fail("an Oracle synonym target may specify at most one schema qualifier");
-    if (eat("@")) {
-      do {
-        if (synonym->databaseLink.size() >= 32)
-          fail("database link name exceeds the local name limit", DiagnosticCode::ResourceLimit);
-        synonym->databaseLink.push_back(namePart(true));
-      } while (eat("."));
-    }
+    if (at("@")) synonym->databaseLink = oracleQualifiedLinkSuffix();
     synonym->targetOrigin.end = previous().range.end;
   } else if (synonym->action == Action::Drop) {
     choices({"FORCE"});

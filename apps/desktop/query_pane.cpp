@@ -2,6 +2,8 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "query_error_location.hpp"
+#include "quesail/sql/statement_cursor.hpp"
 #include "data_pane.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
@@ -35,27 +37,6 @@ namespace {
 constexpr int draftByteLimit = quesail::editableScriptBytes * 2;
 constexpr int maxEditableSqlLines = 2'000'000;
 constexpr int maxEditableSqlLineLength = 2 * 1024 * 1024;
-
-// The splitter attaches comments after a semicolon to the following
-// statement. Keep the caret on the preceding statement while it is in
-// whitespace or a comment on the terminator line, up to the next SQL token.
-bool onStatementTail(std::string_view source, std::size_t end, std::size_t caret,
-                     quesail::sql::Dialect dialect) {
-    if (end >= caret || source[end] != ';') return false;
-    const auto tail = source.substr(end + 1);
-    const auto pos = caret - end - 1;
-    const auto first = tail.find_first_not_of(" \t");
-    if (first > pos) return true;
-    if (tail[first] == '\r' || tail[first] == '\n') return first == pos;
-    if (tail[first] != '-' && tail[first] != '#' && tail[first] != '/') return false;
-    const auto line = tail.substr(0, tail.find_first_of("\r\n"));
-    if (pos > line.size()) return false;
-    // Use the dialect lexer so e.g. MySQL --5 isn't treated as a comment.
-    const auto tokens = quesail::sql::lex(line, dialect);
-    return std::none_of(tokens.tokens.begin(), tokens.tokens.end(), [pos](const auto &token) {
-        return token.begin <= pos && token.kind != quesail::sql::TokenKind::Comment;
-    });
-}
 
 bool validateEditorSize(const QString &source) {
     int lines = 1;
@@ -203,38 +184,6 @@ quesail::DataFilter toDataFilterOp(ResultModel::FilterOperator op) {
 } // namespace
 
 void QueryPane::connectControls() {
-    // Diagnostics finish asynchronously. Keep the current INSERT position
-    // visible and restore the most recent check when the cursor leaves it.
-    checkStatus_->setTextFormat(Qt::PlainText);
-    currentCheckMessage_ = checkStatus_->text();
-    refreshCheckStatus_ = [this] {
-        static constexpr const char *kHelp =
-            "本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。";
-        const QString help = quesail::trText(QString::fromUtf8(kHelp));
-        const QString translatedMsg = quesail::trText(currentCheckMessage_);
-        const QString translatedHint = quesail::trText(insertColumnHint_);
-        const QString full = translatedHint.isEmpty() ? translatedMsg : translatedHint;
-        checkStatus_->setProperty("_fullStatusText", full);
-        const int cap = checkStatus_->maximumWidth() > 0 && checkStatus_->maximumWidth() < QWIDGETSIZE_MAX
-                            ? checkStatus_->maximumWidth()
-                            : 460;
-        checkStatus_->setText(checkStatus_->fontMetrics().elidedText(full, Qt::ElideRight, cap));
-        checkStatus_->setToolTip(translatedHint.isEmpty()
-            ? (full.isEmpty() ? help : QStringLiteral("<qt>%1<br/><br/>%2</qt>").arg(full.toHtmlEscaped(), help.toHtmlEscaped()))
-            : QStringLiteral("<qt>%1<br/>%2<br/><br/>%3</qt>").arg(translatedHint.toHtmlEscaped(),
-                translatedMsg.toHtmlEscaped(), help.toHtmlEscaped()));
-    };
-    connect(editor, &SqlEditor::diagnosticStatusChanged, checkStatus_, [this](const QString &text) {
-        currentCheckMessage_ = text;
-        if (refreshCheckStatus_)
-            refreshCheckStatus_();
-    });
-    connect(editor, &SqlEditor::insertPairHintChanged, checkStatus_, [this](const QString &hint) {
-        insertColumnHint_ = hint;
-        if (refreshCheckStatus_)
-            refreshCheckStatus_();
-    });
-
     resultTabs->tabBar()->setExpanding(false);
     resultTabs->tabBar()->setUsesScrollButtons(true);
     resultTabs->tabBar()->installEventFilter(new TabWheelScrollFilter(resultTabs->tabBar()));
@@ -1091,7 +1040,8 @@ void QueryPane::updateScriptPolicy(const QString &progress) {
     }
 }
 
-QString QueryPane::statementAtCursor(int *documentStart) const {
+QString QueryPane::statementAtCursor(int *documentStart, QString *hint) const {
+    if (hint) hint->clear();
     if (documentStart) *documentStart = 0;
     if (quesail::isCommandDatabase(statementDriver_) && !quesail::isRedisFamily(statementDriver_)) {
         if (documentStart) *documentStart = editor->textCursor().selectionStart();
@@ -1108,23 +1058,24 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
     const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-    const auto spans = quesail::sql::splitStatements(source, statementDialect_,
-        {quesail::sql::ScriptLimits{}.bytes, quesail::sql::maxQueryStatements});
-    if (spans.empty())
-        return {};
     const auto offset = std::size_t(sql.left(editor->textCursor().position()).toUtf8().size());
-    auto span = std::find_if(spans.begin(), spans.end(), [offset](const auto &entry) {
-        return offset <= entry.end;
-    });
-    if (span != spans.begin() && (span == spans.end() ||
-        onStatementTail(source, (span - 1)->end, offset, statementDialect_)))
-        --span;
-    const auto &current = *span;
+    const auto target = quesail::sql::statementAtOffset(source, statementDialect_, offset,
+        {quesail::sql::ScriptLimits{}.bytes, quesail::sql::maxQueryStatements});
+    if (!target.span) {
+        if (hint && target.clientCommand)
+            *hint = quesail::trText("编辑器会自动处理脚本分隔指令，请将光标移到 SQL 语句中。");
+        return {};
+    }
+    const auto &current = *target.span;
     if (documentStart) *documentStart = quesail::ui::editorLength(source.substr(0, current.begin));
     // Use the same dialect-aware source range as script execution. In
     // particular, SQL Server MERGE needs its original semicolon.
     const auto statement = quesail::sql::statementSource(source, current, statementDialect_);
-    return QString::fromUtf8(statement.data(), int(statement.size()));
+    const auto prefix = QString::fromStdString(target.scriptPrefix);
+    // The message links and live diagnostics add script-relative UTF-16
+    // positions to documentStart. Keep the original SQL aligned.
+    if (documentStart) *documentStart -= int(prefix.size());
+    return prefix + QString::fromUtf8(statement.data(), int(statement.size()));
 }
 
 void QueryPane::explainCurrent() {
@@ -1135,16 +1086,17 @@ void QueryPane::explainCurrent() {
     const auto cursor = editor->textCursor();
     auto sql = cursor.hasSelection() ? editor->selectedSqlOrAll() : QString{};
     int begin = cursor.selectionStart();
+    QString hint;
     if (sql.trimmed().isEmpty()) {
         try {
-            sql = statementAtCursor(&begin);
+            sql = statementAtCursor(&begin, &hint);
         } catch (const std::exception &error) {
             emit errorRequested("SQL 无法解释", QString::fromUtf8(error.what()));
             return;
         }
     }
     if (sql.isEmpty()) {
-        emit statusRequested("当前位置没有可解释的 SQL");
+        emit statusRequested(hint.isEmpty() ? quesail::trText("当前位置没有可解释的 SQL") : hint);
         return;
     }
     emit explainRequested(sql, begin);
@@ -1181,6 +1133,21 @@ bool QueryPane::hasActiveTransaction() const {
            transactionState == quesail::TransactionState::Failed;
 }
 
+void QueryPane::updateCommitMode(quesail::TransactionState state, bool sqlTransaction) {
+    const QSignalBlocker blocker(autoCommit);
+    // START TRANSACTION suspends automatic commits for one transaction.
+    // The toolbar's manual mode, by contrast, also covers the next statement.
+    if (state == quesail::TransactionState::Active || state == quesail::TransactionState::Failed) {
+        if (sqlTransaction && !hasActiveTransaction() && autoCommit->isChecked())
+            resumeAutoCommit_ = true;
+        autoCommit->setChecked(false);
+    } else if (state == quesail::TransactionState::Idle && resumeAutoCommit_) {
+        resumeAutoCommit_ = false;
+        autoCommit->setChecked(true);
+    }
+    transactionState = state;
+}
+
 void QueryPane::resetSession() {
     aiEvidence_ = {};
     sessionId = QUuid::createUuid().toString(QUuid::Id128);
@@ -1196,7 +1163,7 @@ void QueryPane::resetSession() {
             page->editor->invalidate();
     }
     updateResultColumnActions();
-    transactionState = quesail::TransactionState::Idle;
+    updateCommitMode(quesail::TransactionState::Idle, false);
     executing = false;
     updateTransaction(false);
 }
@@ -2859,9 +2826,11 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         planView->setPlan(outcome.explained ? outcome.estimatedPlan : quesail::EstimatedPlan{});
     }
     int count = 0;
-    int resultIndex = -1;
-    for (const auto &result : outcome.results) {
-        ++resultIndex;
+    const bool primaryOnly = outcome.results.isEmpty() && !outcome.result.columns.isEmpty() &&
+                             outcome.result.error.isEmpty() && !outcome.result.cancelled;
+    const auto resultCount = primaryOnly ? 1 : outcome.results.size();
+    for (int resultIndex = 0; resultIndex < resultCount; ++resultIndex) {
+        const auto &result = primaryOnly ? outcome.result : outcome.results.at(resultIndex);
         if (result.columns.isEmpty())
             continue;
         if (count >= 32)
@@ -3342,6 +3311,15 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
             if (outcome.estimatedPlan.request.genericParameters)
                 messages->appendPlainText(quesail::trText(QStringLiteral("执行计划使用占位符估算，参数值未发送。")));
         }
+        if (profile && profile->driver == quesail::DatabaseKind::Oracle && !outcome.result.cancelled &&
+            !outcome.explained && outcome.failedStatement >= 0 && source.document == editor->document()) {
+            for (const auto &statement : outcome.statementTrace) {
+                if (statement.index == outcome.failedStatement) {
+                    quesail::ui::linkOracleError(*messages, source, statement, outcome.result.error);
+                    break;
+                }
+            }
+        }
         messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty());
     } else {
         summary->setWordWrap(!outcome.result.error.isEmpty());
@@ -3356,7 +3334,9 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
             !outcome.result.cancelled && outcome.result.error.isEmpty() ? profile->id : QString{};
         showResults(outcome);
     }
-    transactionState = outcome.transactionState;
+    updateCommitMode(outcome.transactionState,
+                     profile && quesail::isMySqlFamily(profile->driver) &&
+                     outcome.transactionAction == quesail::TransactionAction::None);
     const bool canTrackSource = hasResults && profile && !profile->readOnly &&
         kind == quesail::WorkspaceTabKind::Query && !sessionContextChanged && !outcome.sessionClosed;
     if (hasResults && !canTrackSource) {
@@ -3372,11 +3352,6 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         primaryPage_->dataSource->editableSnapshot &&
         outcome.result.error.isEmpty() && !outcome.result.cancelled)
         emit autoEditResultRequested(*primaryPage_->dataSource, primaryPage_);
-    if (transactionState == quesail::TransactionState::Active ||
-        transactionState == quesail::TransactionState::Failed) {
-        const QSignalBlocker blocker(autoCommit);
-        autoCommit->setChecked(false);
-    }
     if (query && outcome.executedStatements > 1)
         messages->appendPlainText(quesail::trText(QString("已执行 %1 条语句 · %2 个结果"))
             .arg(outcome.executedStatements).arg(outcome.results.size()));
@@ -3499,8 +3474,6 @@ void QueryPane::changeEvent(QEvent *event) {
         updateSelectionInspector(activeResultGrid());
         if (transactionStatus)
             updateTransaction(stop && stop->isEnabled());
-        if (refreshCheckStatus_)
-            refreshCheckStatus_();
         if (analysis && !analysisPending_ && analysisOutcome_.analysis.totalStatements > 0)
             analysis->setPlainText(quesail::queryAnalysisText(analysisOutcome_));
         if (astView && !astPending_ && analysisOutcome_.analysis.totalStatements > 0)
@@ -3588,7 +3561,7 @@ QJsonObject QueryPane::sessionState() const {
                              {"crlf", script.crlf}, {"modified", dirty()}}},
         {"resultLayout", resultSplitter->orientation() == Qt::Horizontal ? "beside" : "below"},
         {"editorFocus", editorFocus}, {"outlineOpen", editorArea_->outlineOpen()},
-        {"autoCommit", autoCommit->isChecked()},
+        {"autoCommit", requestedAutoCommit()},
         {"kind", kind == quesail::WorkspaceTabKind::Preview ? "preview" :
                  kind == quesail::WorkspaceTabKind::Definition ? "definition" : "query"},
         {"profileId", profileId}, {"database", database}, {"schema", schema},

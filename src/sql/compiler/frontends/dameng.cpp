@@ -2,6 +2,49 @@
 
 namespace quesail::sql::compiler {
 
+bool DamengParser::callAhead() const {
+  if (at("CALL")) return true;
+  // DMSQL accepts a direct invocation. Keep a lone word out of the
+  // statement dispatcher: without a qualifier or argument list it is
+  // indistinguishable from a mistyped statement keyword.
+  return !at("EXEC") && !at("EXECUTE") && nameToken() && (at("(", 1) || at(".", 1) || at("@", 1));
+}
+
+Statement DamengParser::callStatement() {
+  Statement statement;
+  statement.kind = StatementKind::Call;
+  auto &syntax = statement.damengCall.emplace();
+  syntax.explicitCall = eat("CALL");
+  statement.routine = referencedName(NameCompletionKind::Procedure);
+  if (statement.routine.size() > 3)
+    fail("Dameng module calls expect [schema.][package.]module");
+  if (at("@")) statement.oracleRoutineLink = damengModuleLink();
+  syntax.parenthesized = eat("(");
+  if (!syntax.parenthesized || eat(")")) return statement;
+
+  std::unordered_set<std::string> used;
+  do {
+    const auto value = callArgument(statement.routine, statement.arguments.size(), used,
+                                    true, bool(statement.oracleRoutineLink));
+    requireScalar(value);
+    statement.arguments.push_back(value);
+  } while (eat(","));
+  expect(")");
+  return statement;
+}
+
+// Unlike an Oracle global database name, a DMSQL link is one identifier.
+// Preserve quoted case and never bind the remote module to a local overload.
+std::shared_ptr<const OracleDatabaseLinkReference> Parser::damengModuleLink() {
+  const auto begin = current().range.begin;
+  expect("@");
+  noteReferencedName(NameCompletionKind::OracleDatabaseLink);
+  const auto part = namePart();
+  return std::make_shared<const OracleDatabaseLinkReference>(OracleDatabaseLinkReference{
+      canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted),
+      {begin, part.range.end}});
+}
+
 bool DamengParser::sessionStatementAhead() const {
   return at("SET") && at("IDENTITY_INSERT", 1);
 }

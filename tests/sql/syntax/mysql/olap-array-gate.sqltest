@@ -1,0 +1,3 @@
+case array-markers-need-olap syntax-error LexicalError <<SQL
+SELECT array_max([1, ?]);
+SQL

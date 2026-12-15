@@ -1151,7 +1151,7 @@ protected:
 };
 class ContextSelect : public Select {
 public:
-    enum class View { List, Tree };
+    enum class View { List, Tree, FieldList };
     explicit ContextSelect(QWidget *parent = nullptr, View view = View::List);
 
     std::function<void()> opening;
@@ -1180,7 +1180,8 @@ private:
     QTreeView *tree_;
     QStandardItemModel *treeModel_;
     QLabel *empty_;
-    QSortFilterProxyModel *filter_;
+    class OptionFilter;
+    OptionFilter *filter_;
     QWidget *footer_ = nullptr;
 };
 class DecimalInput : public QDoubleSpinBox {
@@ -1959,6 +1960,8 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QSplitter::handle:horizontal { width:1px; }
         QSplitter::handle:vertical { height:1px; }
         QSplitter::handle:hover { background:%12; }
+        QLabel[sqlSeverity="error"] { color:%24; font-weight:600; }
+        QLabel[sqlSeverity="warning"] { color:%38; }
         QStatusBar { background:%35; border-top:1px solid %6; color:%8; }
         QStatusBar::item { border:0; }
         QLabel#muted { color:%9; }
@@ -1998,7 +2001,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
                                       c.accentSoft, c.accentBorder, c.accentText, c.danger, c.dangerHover,
                                       c.tabSelectedText, c.tabSelectedBorder, c.borderToolbar, c.bgPressed)
                                  .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
-                                      ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle);
+                                      ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle, c.warning);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }

@@ -13,6 +13,7 @@
 #include "quesail/nacos_commands.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/source_preview.hpp"
 #include "quesail/remote_sqlite.hpp"
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
@@ -422,15 +423,24 @@ public:
                     if(first=="SELECT")for(auto token:words)if(token.kind==sql::TokenKind::Word && text.toUtf8().mid(token.begin,token.end-token.begin).toUpper()=="SET_CONFIG")outcome.sessionContextChanged=true;
                     if(first=="CREATE")for(auto token:words)if(token.kind==sql::TokenKind::Word){auto raw=text.toUtf8().mid(token.begin,token.end-token.begin).toUpper();if(raw=="TEMP" || raw=="TEMPORARY")outcome.sessionContextChanged=true;}
                     QueryLimits current=limits;current.maxBytes=remaining;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
+                    StatementExecutionProgress progress;
                     if (onProgress) {
-                        StatementExecutionProgress started;
-                        started.sessionId = options.sessionId;
-                        started.statementIndex = int(i) + 1;
-                        started.totalStatements = int(statements.size());
-                        started.sqlPreview = text.simplified().left(240);
-                        started.completed = false;
-                        onProgress(started);
+                        progress.sessionId = options.sessionId;
+                        progress.statementIndex = int(i) + 1;
+                        progress.totalStatements = int(statements.size());
+                        progress.sqlPreview = text.simplified().left(240);
+                        onProgress(progress);
                     }
+                    const auto reportCompletion = [&](const QueryResult &result) {
+                        if (!onProgress) return;
+                        progress.completed = true;
+                        progress.succeeded = result.error.isEmpty() && !result.cancelled && !result.executionUnknown;
+                        progress.cancelled = result.cancelled;
+                        progress.elapsedMs = result.elapsedMs;
+                        progress.rowOrAffectedCount = result.rows.isEmpty() ? result.affectedRows : result.rows.size();
+                        progress.error = result.error.left(240);
+                        onProgress(progress);
+                    };
                     QueryResult result;
                     const auto* bound = bindings.value(int(i));
                     if (options.traceStatements) {
@@ -443,29 +453,27 @@ public:
                         outcome.statementTrace << QueryStatementTrace{int(i), begin + leadingSpace, previousPosition,
                             queryTraceText(bound ? bound->sql : text)};
                     }
-                    if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
-                        result = active.db->executeWithPreview(bound ? bound->sql : text,
-                            bound ? &bound->values : nullptr, current, cancel, preview);
-                    } else if (bound) {
-                        result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values)
-                                               : active.db->executeBound(bound->sql, bound->values, current, cancel);
-                    } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
-                                                  : active.db->execute(text, current, cancel);
-                    result.elapsedMs=statementTimer.elapsed();
-                    if (onProgress) {
-                        StatementExecutionProgress done;
-                        done.sessionId = options.sessionId;
-                        done.statementIndex = int(i) + 1;
-                        done.totalStatements = int(statements.size());
-                        done.sqlPreview = text.simplified().left(240);
-                        done.completed = true;
-                        done.succeeded = result.error.isEmpty() && !result.cancelled;
-                        done.cancelled = result.cancelled;
-                        done.elapsedMs = result.elapsedMs;
-                        done.rowOrAffectedCount = result.rows.isEmpty() ? result.affectedRows : result.rows.size();
-                        done.error = result.error.left(240);
-                        onProgress(done);
+                    try {
+                        if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
+                            result = active.db->executeWithPreview(bound ? bound->sql : text,
+                                bound ? &bound->values : nullptr, current, cancel, preview);
+                        } else if (bound) {
+                            result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values)
+                                                   : active.db->executeBound(bound->sql, bound->values, current, cancel);
+                        } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
+                                                      : active.db->execute(text, current, cancel);
+                    } catch (const std::exception &error) {
+                        // Preparation and later result sets can throw instead of
+                        // returning an error. Finish the same progress entry,
+                        // then preserve the original transaction/error path.
+                        result.error = QString::fromUtf8(error.what());
+                        result.cancelled = cancel->load();
+                        result.elapsedMs = statementTimer.elapsed();
+                        reportCompletion(result);
+                        throw;
                     }
+                    result.elapsedMs = statementTimer.elapsed();
+                    reportCompletion(result);
                     const QString commentTitle = extractLeadingSqlCommentTitle(text);
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
                     auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
@@ -553,7 +561,7 @@ public:
                     sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
                 bool assignedPrimarySource = false;
                 int resolvedCount = 0;
-                for (qsizetype r = 0; r < outcome.results.size() && resolvedCount < 32; ++r) {
+                for (qsizetype r = 0; r < outcome.results.size() && resolvedCount < 32 && !cancel->load(); ++r) {
                     if (outcome.results[r].columns.isEmpty())
                         continue;
                     if (r > lastMutationResultIndex && !resultSourceStatements.value(r).isEmpty()) {
@@ -1212,7 +1220,7 @@ bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode
                 target.advanced.initialSql.clear();
             }
             auto db=connectDatabase(target);
-            result.definition=readSourceDefinition(*db,target,node,token);
+            result.definition=readSourceForEditor(*db,target,node,token);
         } catch(const std::exception& error) {
             result.error=QString::fromUtf8(error.what());
         }

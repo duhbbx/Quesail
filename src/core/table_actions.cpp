@@ -3763,7 +3763,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto& node = schema.node;
                 write("-- Quesail Oracle table export. Prepare referenced tables before restoring.\n"
                       "-- SQL*Plus: run SET DEFINE OFF and SET SQLBLANKLINES ON before importing.\n");
-                for (auto ddl : definition(*db, p, node, cancel)) {
+                for (auto ddl : readOracleTableDdl(*db, schema, cancel)) {
                     if (!ddl.endsWith(';')) ddl += ';';
                     write((ddl + "\n").toUtf8());
                 }

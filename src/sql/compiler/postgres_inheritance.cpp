@@ -1,5 +1,6 @@
 #include "parser.hpp"
 
+#include <algorithm>
 #include <set>
 #include <unordered_map>
 
@@ -37,6 +38,68 @@ bool conflicts(const ColumnDefinition &left, const ColumnDefinition &right) {
          (a.scale && b.scale && a.scale != b.scale) ||
          (a.timeZone != TimeZoneKind::Unknown && b.timeZone != TimeZoneKind::Unknown && a.timeZone != b.timeZone);
 }
+
+std::optional<Diagnostic> mergeDefinition(ColumnDefinition &prior, const ColumnDefinition &value,
+                                          SourceRange origin, bool local) {
+  if (conflicts(prior, value))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
+                      "inherited column has incompatible definitions: " + value.name};
+  const bool notNull = prior.nonNullKnown || value.nonNullKnown;
+  if (local) prior = value;
+  prior.nonNullKnown = notNull;
+  if (notNull && prior.sqlType && prior.sqlType->nullability != Nullability::NotNull) {
+    auto type = *prior.sqlType;
+    type.nullability = Nullability::NotNull;
+    prior.sqlType = std::make_shared<const SqlType>(std::move(type));
+  }
+  return {};
+}
+} // namespace
+
+std::optional<Diagnostic> propagatePostgresColumnAddition(TableDefinition &child, const TableDefinition &parent,
+                                                          std::size_t previousWidth, SourceRange origin) {
+  // CREATE TABLE INHERITS places inherited fields first. A later ADD
+  // appends instead, or merges with a compatible local column in place.
+  std::unordered_map<std::string, std::size_t> positions;
+  for (std::size_t i = 0; i < child.columns.size(); ++i) positions.emplace(child.columns[i].name, i);
+  for (auto i = previousWidth; i < parent.columns.size(); ++i) {
+    const auto &value = parent.columns[i];
+    const auto [where, inserted] = positions.emplace(value.name, child.columns.size());
+    if (inserted) {
+      if (child.columns.size() >= 8192)
+        return Diagnostic{DiagnosticCode::ResourceLimit, origin, "PostgreSQL inheritance exceeds the column budget"};
+      child.columns.push_back(value);
+    } else if (auto error = mergeDefinition(child.columns[where->second], value, origin, false)) {
+      return error;
+    }
+  }
+  return {};
+}
+
+std::optional<Diagnostic> propagatePostgresColumnRename(TableDefinition &child, const std::string &from,
+                                                        const std::string &to, SourceRange origin) {
+  auto field = child.columns.end();
+  for (auto i = child.columns.begin(); i != child.columns.end(); ++i) {
+    if (i->name == from) field = i;
+    else if (i->name == to)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, "renamed inherited column already exists: " + to};
+  }
+  if (field == child.columns.end()) {
+    if (child.complete)
+      return Diagnostic{DiagnosticCode::UnknownColumn, origin, "inherited column not found: " + from};
+    child.columns.push_back({to});
+  } else field->name = to;
+  const auto rename = [&](std::vector<std::string> &fields) {
+    std::replace(fields.begin(), fields.end(), from, to);
+  };
+  rename(child.primaryKey);
+  for (auto &key : child.strictUniqueKeys) rename(key);
+  if (child.postgresTemporalKeys) {
+    auto keys = std::make_shared<std::vector<PostgresTemporalKeyDefinition>>(*child.postgresTemporalKeys);
+    for (auto &key : *keys) rename(key.columns);
+    child.postgresTemporalKeys = std::move(keys);
+  }
+  return {};
 }
 
 std::optional<Diagnostic> mergePostgresInheritedColumns(TableDefinition &child,
@@ -59,18 +122,7 @@ std::optional<Diagnostic> mergePostgresInheritedColumns(TableDefinition &child,
         return reject(DiagnosticCode::ResourceLimit, origin, "PostgreSQL inheritance exceeds the column budget");
       columns.push_back(value);
     } else {
-      auto &prior = columns[position->second];
-      if (conflicts(prior, value))
-        return reject(DiagnosticCode::InvalidQueryShape, origin,
-                      "inherited column has incompatible definitions: " + value.name);
-      const bool notNull = prior.nonNullKnown || value.nonNullKnown;
-      if (local) prior = value;
-      prior.nonNullKnown = notNull;
-      if (notNull && prior.sqlType && prior.sqlType->nullability != Nullability::NotNull) {
-        auto type = *prior.sqlType;
-        type.nullability = Nullability::NotNull;
-        prior.sqlType = std::make_shared<const SqlType>(std::move(type));
-      }
+      return mergeDefinition(columns[position->second], value, origin, local);
     }
     return {};
   };

@@ -1,3 +1,5 @@
+#include "doris_signature.hpp"
+#include "olap_explain.hpp"
 #include "frontends/frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -6,6 +8,24 @@
 namespace quesail::sql::compiler {
 const char *inspectionKindName(InspectionKind kind) {
   switch (kind) {
+  case InspectionKind::StarRocksMaterializedViews: return "MATERIALIZED VIEWS";
+  case InspectionKind::DorisCatalog: return "CATALOG";
+  case InspectionKind::DorisAnalyzers:
+  case InspectionKind::DorisTokenizers:
+  case InspectionKind::DorisTokenFilters:
+  case InspectionKind::DorisCharFilters:
+  case InspectionKind::DorisNormalizers:
+    for (const auto &policy : detail::dorisIndexPolicies)
+      if (policy.listing == kind) return policy.show;
+    return "";
+  case InspectionKind::DorisIndexBuildJobs: return "BUILD INDEX";
+  case InspectionKind::DorisMaterializedViewJobs: return "ALTER TABLE MATERIALIZED VIEW";
+  case InspectionKind::OlapPartitions: return "PARTITIONS";
+  case InspectionKind::OlapTemporaryPartitions: return "TEMPORARY PARTITIONS";
+  case InspectionKind::OlapColumnJobs: return "ALTER TABLE COLUMN";
+  case InspectionKind::OlapRollupJobs: return "ALTER TABLE ROLLUP";
+  case InspectionKind::StarRocksOptimizeJobs: return "ALTER TABLE OPTIMIZE";
+  case InspectionKind::StarRocksMaterializedViewJobs: return "ALTER MATERIALIZED VIEW";
   case InspectionKind::OceanBaseRecycleBin: return "RECYCLEBIN";
   case InspectionKind::TableGroups: return "TABLEGROUPS";
   case InspectionKind::DdlStatus: return "ADMIN SHOW DDL";
@@ -51,6 +71,7 @@ const char *mysqlReplicationInspectionName(InspectionKind kind, bool legacy) {
 }
 const char *inspectionObjectName(InspectionObject object) {
   switch (object) {
+  case InspectionObject::Catalog: return "CATALOG";
   case InspectionObject::Table: return "TABLE";
   case InspectionObject::View: return "VIEW";
   case InspectionObject::Database: return "DATABASE";
@@ -80,9 +101,24 @@ std::string_view mySqlExplainFormatName(MySqlExplainFormat format) {
 }
 
 bool Parser::mysqlExplainAhead() const {
-  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
-      (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
+  if (context_.dialect != Dialect::MySQL || (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
     return false;
+  const auto extension = context_.options.extension;
+  if (isOlapExtension(extension)) {
+    // DESC t [ALL] is metadata inspection. A mode-like identifier can
+    // still be a table, so look through the bounded prefix for a query.
+    if (at("EXPLAIN")) return true;
+    std::size_t i = 1;
+    for (const auto &option : detail::olapExplainOptions) {
+      if (!option.available(extension) || !at(option.word, i)) continue;
+      ++i;
+      if (option.requiresPlan(extension) && at("PLAN", i)) ++i;
+      if (option.acceptsProcess(extension) && at("PROCESS", i)) ++i;
+      break;
+    }
+    return queryAhead(i) || at("INSERT", i) || at("UPDATE", i) || at("DELETE", i);
+  }
+  if (extension != SqlExtension::None) return false;
   return at("ANALYZE", 1) || at("FORMAT", 1) || at("INTO", 1) || at("FOR", 1) || at("WITH", 1) ||
          at("INSERT", 1) || at("REPLACE", 1) || at("UPDATE", 1) || at("DELETE", 1) ||
          queryAhead(1);
@@ -94,6 +130,38 @@ Statement Parser::mysqlExplain() {
   result.kind = StatementKind::Explain;
   auto &command = result.mysqlExplain.emplace();
   command.origin.begin = take().range.begin;
+  const auto extension = context_.options.extension;
+  if (isOlapExtension(extension)) {
+    auto &plan = command.olap.emplace();
+    const auto keyword = [&] { context_.ddlOptionKeywords.push_back(take().range); };
+    if (at("FORMAT")) fail("当前方言不支持 MySQL EXPLAIN FORMAT，请使用原生计划选项",
+                           DiagnosticCode::UnsupportedSyntax);
+    if (current().kind == TokenKind::Word) {
+      if (const auto *option = detail::olapExplainOption(asciiUpper(current().value), extension)) {
+        plan.mode = option->mode;
+        keyword();
+        if (option->requiresPlan(extension)) {
+          if (!at("PLAN")) fail("指定计划阶段后需要 PLAN");
+          keyword();
+        }
+        if (option->acceptsProcess(extension) && at("PROCESS")) {
+          plan.process = true;
+          keyword();
+        }
+      }
+    }
+    plan.prefix = {command.origin.begin, previous().range.end};
+    command.analyze = plan.mode == OlapExplainMode::Analyze;
+    if (!queryAhead() && !at("INSERT") && !at("UPDATE") && !at("DELETE"))
+      fail("EXPLAIN 需要查询或数据操作语句");
+    auto explained = statement();
+    if (explained.replaceExisting || !detail::olapExplainSource(plan.mode, explained.kind))
+      fail(command.analyze ? "StarRocks EXPLAIN ANALYZE 仅支持查询和 INSERT" :
+                             "当前方言不支持该执行计划语句", DiagnosticCode::UnsupportedSyntax);
+    result.source = storeQuery(std::move(explained));
+    command.origin.end = previous().range.end;
+    return result;
+  }
   if (at("ANALYZE")) {
     if (!context_.options.mySqlAtLeast(8, 0, 18))
       fail("MySQL EXPLAIN ANALYZE requires MySQL 8.0.18 or later", DiagnosticCode::UnsupportedVersion);
@@ -195,8 +263,13 @@ Statement MySQLParser::inspectionStatement() {
   };
   auto target = [&](NameCompletionKind kind = NameCompletionKind::Relation) {
     out.target = referencedName(kind);
-    if (out.target.size() > 2)
-      fail("MySQL inspection names accept at most database.object");
+    const bool olapRelation = isOlapExtension(context_.options.extension) &&
+        (out.object == InspectionObject::Table || out.object == InspectionObject::View ||
+         out.object == InspectionObject::MaterializedView ||
+         (isDorisGrammar(context_.options.extension) && out.object == InspectionObject::Procedure));
+    if (out.target.size() > (olapRelation ? 3u : 2u))
+      fail(olapRelation ? "对象名称最多包含目录、数据库和对象名" :
+                          "MySQL inspection names accept at most database.object");
   };
   if (eat("DESCRIBE") || eat("DESC") || eat("EXPLAIN")) {
     if (at("SELECT") || at("INSERT") || at("REPLACE") || at("UPDATE") ||
@@ -206,6 +279,14 @@ Statement MySQLParser::inspectionStatement() {
            DiagnosticCode::UnsupportedSyntax);
     out.kind = InspectionKind::Describe;
     target();
+    if (isOlapExtension(context_.options.extension)) {
+      // ALL selects the base and rollup indexes. It never names a column.
+      if (eat("ALL")) {
+        out.describeAll = true;
+        context_.ddlOptionKeywords.push_back(previous().range);
+      }
+      return s;
+    }
     noteTableColumn(out.target);
     if (current().kind == TokenKind::String)
       pattern();
@@ -214,6 +295,154 @@ Statement MySQLParser::inspectionStatement() {
     return s;
   }
   expect("SHOW");
+  const bool star = context_.options.extension == SqlExtension::StarRocks;
+  const bool doris = isDorisGrammar(context_.options.extension);
+  if (doris && at("CREATE") && (at("FUNCTION", 1) ||
+      ((at("GLOBAL", 1) || at("LOCAL", 1) || at("SESSION", 1)) && at("FUNCTION", 2)))) {
+    expect("CREATE");
+    out.kind = InspectionKind::CreateDefinition;
+    out.object = InspectionObject::Function;
+    auto signature = std::make_shared<BasicDorisFunctionSignature<QualifiedName>>();
+    if (eat("GLOBAL")) signature->scope = DorisFunctionScope::Global;
+    else if (eat("SESSION")) signature->scope = DorisFunctionScope::Session;
+    else if (eat("LOCAL")) signature->scope = DorisFunctionScope::Local;
+    if (signature->scope != DorisFunctionScope::Default)
+      context_.ddlOptionKeywords.push_back(previous().range);
+    expect("FUNCTION");
+    target(NameCompletionKind::FunctionObject);
+    signature->origin.begin = current().range.begin;
+    expect("(");
+    if (!at(")")) {
+      do {
+        if (completionNameAhead()) nameCompletionProbe_->typeName = true;
+        if (at(".")) fail("当前不支持可变参数函数签名", DiagnosticCode::UnsupportedSyntax);
+        auto parameter = typeSpec();
+        // The dialect frontend checks each scalar leaf of nested collections.
+        if (!parameter.structured && !parameter.arrayDimensions) {
+          const auto token = asciiUpper(context_.ast.identifier(parameter.name.front().identifier));
+          if (parameter.name.size() != 1 || parameter.name.front().quoted ||
+              !detail::dorisSignatureType(token))
+            fail("不支持此 Doris 函数参数类型", DiagnosticCode::UnsupportedSyntax);
+          if (!detail::validDorisSignatureType(token, parameter))
+            fail("函数参数类型的长度、精度或修饰符不正确", DiagnosticCode::InvalidQueryShape);
+        }
+        signature->arguments.push_back(std::move(parameter));
+      } while (eat(","));
+    }
+    expect(")");
+    signature->origin.end = previous().range.end;
+    if (eat("FROM") || eat("IN")) {
+      signature->owner = referencedName(NameCompletionKind::Database);
+      if (signature->owner.size() > 2) fail("函数所属数据库最多包含目录名和库名");
+      if (out.target.size() == 2 &&
+          context_.ast.identifier(out.target.front().identifier) !=
+          context_.ast.identifier(signature->owner.back().identifier))
+        fail("函数名和所属数据库的限定名不一致", DiagnosticCode::InvalidQueryShape);
+    }
+    out.dorisFunction = std::move(signature);
+    return s;
+  }
+  // BRIEF qualifies the generated table definition, never the usual SHOW
+  // table listing. Keep it separate from the MySQL FULL/EXTENDED flags.
+  if (doris && eat("BRIEF")) {
+    out.dorisBrief = previous().range;
+    context_.ddlOptionKeywords.push_back(*out.dorisBrief);
+    expect("CREATE");
+    expect("TABLE");
+    out.kind = InspectionKind::CreateDefinition;
+    target(NameCompletionKind::Table);
+    return s;
+  }
+  if (doris && eat("CATALOG")) {
+    context_.ddlOptionKeywords.push_back(previous().range);
+    out.kind = InspectionKind::DorisCatalog;
+    out.object = InspectionObject::Catalog;
+    out.target.push_back(namePart());
+    return s;
+  }
+  if (doris && at("INVERTED")) {
+    context_.ddlOptionKeywords.push_back(take().range);
+    expect("INDEX");
+    context_.ddlOptionKeywords.push_back(previous().range);
+    for (const auto &policy : detail::dorisIndexPolicies) {
+      if (!at(policy.keyword)) continue;
+      if (!detail::dorisPolicyAvailable(context_.options, policy.listing))
+        fail("当前 Doris 版本不支持此倒排索引分析组件", DiagnosticCode::UnsupportedVersion);
+      out.kind = policy.listing;
+      context_.ddlOptionKeywords.push_back(take().range);
+      return s;
+    }
+    fail("需要 ANALYZER、TOKENIZER、TOKEN_FILTER、CHAR_FILTER 或 NORMALIZER");
+  }
+  if (doris && at("BUILD")) {
+    out.kind = InspectionKind::DorisIndexBuildJobs;
+    context_.ddlOptionKeywords.push_back(take().range);
+    expect("INDEX");
+    context_.ddlOptionKeywords.push_back(previous().range);
+    if (eat("FROM") || eat("IN")) {
+      auto owner = referencedName(NameCompletionKind::Database);
+      if (owner.size() != 1) fail("SHOW BUILD INDEX 只接受当前目录下的数据库名");
+      out.database = owner.front();
+    }
+    if (eat("WHERE")) s.where = expression();
+    orderBy(s);
+    limitOffset(s, true, false);
+    return s;
+  }
+  if ((star || doris) && (at("PARTITIONS") || (at("TEMPORARY") && at("PARTITIONS", 1)))) {
+    out.kind = eat("TEMPORARY") ? InspectionKind::OlapTemporaryPartitions : InspectionKind::OlapPartitions;
+    context_.ddlOptionKeywords.push_back(take().range);
+    expect("FROM");
+    target();
+    if (eat("WHERE")) s.where = expression();
+    orderBy(s);
+    limitOffset(s, true, false);
+    return s;
+  }
+  if ((star || doris) &&
+      (at("CATALOGS") || at("DATABASES") || at("SCHEMAS") || at("TABLES") || (at("FULL") && at("TABLES", 1)) ||
+       (at("ALTER") && at("TABLE", 1)) ||
+       (star && at("TABLE") && at("STATUS", 1)))) {
+    out.full = eat("FULL");
+    if (eat("ALTER")) {
+      expect("TABLE");
+      if (eat("COLUMN")) out.kind = InspectionKind::OlapColumnJobs;
+      else if (eat("ROLLUP")) out.kind = InspectionKind::OlapRollupJobs;
+      else if (star && eat("OPTIMIZE")) out.kind = InspectionKind::StarRocksOptimizeJobs;
+      else if (doris && eat("MATERIALIZED")) {
+        expect("VIEW");
+        out.kind = InspectionKind::DorisMaterializedViewJobs;
+      } else fail(star ? "SHOW ALTER TABLE 需要 COLUMN、ROLLUP 或 OPTIMIZE" :
+                         "SHOW ALTER TABLE 需要 COLUMN、ROLLUP 或 MATERIALIZED VIEW");
+      context_.ddlOptionKeywords.push_back(previous().range);
+    } else if (eat("CATALOGS")) {
+      out.kind = InspectionKind::Catalogs;
+      context_.ddlOptionKeywords.push_back(previous().range);
+    } else if (eat("DATABASES") || eat("SCHEMAS")) out.kind = InspectionKind::Databases;
+    else if (eat("TABLES")) out.kind = InspectionKind::Tables;
+    else {
+      expect("TABLE");
+      expect("STATUS");
+      out.kind = InspectionKind::TableStatus;
+    }
+    if (out.kind != InspectionKind::Catalogs &&
+        (eat("FROM") || ((star || out.kind != InspectionKind::Databases) && eat("IN")))) {
+      auto owner = referencedName(NameCompletionKind::Database);
+      if (out.kind == InspectionKind::Databases) {
+        if (owner.size() != 1) fail("SHOW DATABASES FROM 需要一个目录名");
+        out.target = std::move(owner);
+      } else if (owner.size() == 1) out.database = owner.front();
+      else if (owner.size() == 2) out.target = std::move(owner);
+      else fail("需要数据库名或目录名.数据库名");
+    }
+    if (!olapTableJobs(out.kind) && eat("LIKE")) pattern();
+    if ((star || !out.pattern) && eat("WHERE")) s.where = expression();
+    if (star || olapTableJobs(out.kind)) {
+      orderBy(s);
+      limitOffset(s, true, false);
+    }
+    return s;
+  }
   if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
       (at("COUNT") || at("WARNINGS") || at("ERRORS"))) {
     auto &diagnostics = out.diagnosticOptions.emplace();
@@ -238,6 +467,8 @@ Statement MySQLParser::inspectionStatement() {
     }
     return s;
   }
+  if ((star || doris) && at("EXTENDED"))
+    fail("当前方言不支持 SHOW EXTENDED", DiagnosticCode::UnsupportedSyntax);
   out.extended = eat("EXTENDED");
   out.full = eat("FULL");
   if (eat("GLOBAL")) out.scope = InspectionScope::Global;
@@ -251,8 +482,12 @@ Statement MySQLParser::inspectionStatement() {
     out.kind = InspectionKind::Columns; filter = database = true;
     if (!eat("FROM") && !eat("IN")) fail("expected FROM or IN before table name");
     target();
-  } else if (eat("INDEX") || eat("INDEXES") || eat("KEYS")) {
-    out.kind = InspectionKind::Indexes; filter = database = true; like = false;
+  } else if (eat("INDEX") || eat("INDEXES") || eat("KEYS") ||
+             (isOlapExtension(context_.options.extension) && eat("KEY"))) {
+    out.kind = InspectionKind::Indexes;
+    filter = !detail::dorisIndexListingNoFilter(context_.options);
+    database = true;
+    like = false;
     if (!eat("FROM") && !eat("IN")) fail("expected FROM or IN before table name");
     target();
   } else if (eat("TABLE")) {
@@ -318,6 +553,10 @@ Statement MySQLParser::inspectionStatement() {
       expect("VIEW");
       out.object = InspectionObject::MaterializedView;
     }
+    else if (isOlapExtension(context_.options.extension) && eat("CATALOG")) {
+      context_.ddlOptionKeywords.push_back(previous().range);
+      out.object = InspectionObject::Catalog;
+    }
     else if (eat("DATABASE") || eat("SCHEMA")) out.object = InspectionObject::Database;
     else if (eat("FUNCTION")) out.object = InspectionObject::Function;
     else if (eat("PROCEDURE")) out.object = InspectionObject::Procedure;
@@ -329,7 +568,7 @@ Statement MySQLParser::inspectionStatement() {
       out.object = InspectionObject::Sequence;
     }
     else fail("this SHOW CREATE object is not implemented", DiagnosticCode::UnsupportedSyntax);
-    if (out.object == InspectionObject::Database && eat("IF")) {
+    if (out.object == InspectionObject::Database && !star && !doris && eat("IF")) {
       expect("NOT"); expect("EXISTS"); out.ifNotExists = true;
     }
     if (context_.dialect == Dialect::TiDB &&
@@ -343,8 +582,29 @@ Statement MySQLParser::inspectionStatement() {
         : out.object == InspectionObject::Sequence ? NameCompletionKind::Sequence
         : out.object == InspectionObject::Table ? NameCompletionKind::Relation
         : NameCompletionKind::None;
-    target(kind);
-    if (out.object == InspectionObject::Database && out.target.size() != 1)
+    if (out.object == InspectionObject::Catalog && star && current().kind == TokenKind::String) {
+      const auto literal = take();
+      if (literal.value.find_first_not_of(" \t\n\r\f\v") == std::string::npos ||
+          literal.value.find('\0') != std::string::npos) fail("目录名称无效");
+      out.target.push_back({context_.ast.intern(literal.value), true, literal.range});
+      out.catalogLiteral = true;
+    } else {
+      if (isOlapExtension(context_.options.extension) &&
+          (out.object == InspectionObject::Database || out.object == InspectionObject::Catalog) && at("IF"))
+        fail("SHOW CREATE 需要对象名");
+      target((star || doris) && out.object == InspectionObject::Database ? NameCompletionKind::Database : kind);
+    }
+    if (doris && out.object == InspectionObject::MaterializedView && at("ON")) {
+      // A synchronous rollup belongs to one base table. A standalone
+      // asynchronous MV, in contrast, is itself a qualified relation.
+      if (out.target.size() != 1) fail("同步物化视图名不能带库名，请在 ON 后限定基表");
+      context_.ddlOptionKeywords.push_back(take().range);
+      out.dorisBaseTable = referencedName(NameCompletionKind::Table);
+      if (out.dorisBaseTable.size() > 3) fail("基表名最多包含目录、数据库和表名");
+    }
+    if (out.object == InspectionObject::Catalog && out.target.size() != 1)
+      fail("SHOW CREATE CATALOG 需要一个目录名");
+    if (out.object == InspectionObject::Database && out.target.size() != 1 && !doris)
       fail("SHOW CREATE DATABASE requires one database name");
   } else {
     fail("this SHOW form is not implemented in the local parser",
@@ -359,15 +619,28 @@ Statement MySQLParser::inspectionStatement() {
   if (out.scope != InspectionScope::Default && out.kind != InspectionKind::Variables &&
       out.kind != InspectionKind::Status)
     fail("GLOBAL / SESSION is only accepted for SHOW VARIABLES and STATUS");
-  if (database && (eat("FROM") || eat("IN")))
-    out.database = namePart();
+  if (database && (eat("FROM") || eat("IN"))) {
+    if ((star || doris) && (out.kind == InspectionKind::Columns || out.kind == InspectionKind::Indexes)) {
+      auto owner = referencedName(NameCompletionKind::Database);
+      if (owner.size() > 2) fail("需要数据库名或目录名.数据库名");
+      if (owner.size() == 2) out.catalog = owner.front();
+      out.database = owner.back();
+    } else out.database = namePart();
+  }
   // These are alternative spellings for the same database qualifier. Reject
   // contradictory qualifiers rather than silently choosing one.
+  if (out.database && out.target.size() == 3)
+    fail("已指定完整对象名，不能再次指定数据库");
   if (out.database && out.target.size() == 2 &&
       context_.ast.identifier(out.database->identifier) != context_.ast.identifier(out.target[0].identifier))
     fail("conflicting database qualifiers in SHOW statement");
   if (filter && like && eat("LIKE")) pattern();
-  else if (filter && eat("WHERE")) s.where = expression();
+  const bool starRelation = star && (out.kind == InspectionKind::Columns || out.kind == InspectionKind::Indexes);
+  if (filter && (!out.pattern || starRelation) && eat("WHERE")) s.where = expression();
+  if (starRelation) {
+    orderBy(s);
+    limitOffset(s, true, false);
+  }
   return s;
 }
 
@@ -447,7 +720,85 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     }
     return output;
   }
+  if (isOlapExtension(options.extension) && inspection.kind == InspectionKind::Catalogs) {
+    if (options.extension == SqlExtension::StarRocks) {
+      add("Catalog"); add("Type"); add("Comment");
+    } else {
+      add("CatalogId", ValueType::Integer); add("CatalogName"); add("Type"); add("IsCurrent");
+      add("CreateTime"); add("LastUpdateTime"); add("Comment");
+      output.complete = output.arityKnown = false;
+    }
+    return output;
+  }
   switch (inspection.kind) {
+  case InspectionKind::StarRocksMaterializedViews:
+    // The result grows as refresh metadata evolves. Bind known labels without
+    // treating a missing label as an error against a newer server.
+    for (const auto *column : {
+             "id", "database_name", "name", "refresh_type", "is_active", "inactive_reason", "partition_type",
+             "task_id", "task_name", "last_refresh_start_time", "last_refresh_finished_time",
+             "last_refresh_duration", "last_refresh_state", "last_refresh_force_refresh",
+             "last_refresh_start_partition", "last_refresh_end_partition", "last_refresh_base_refresh_partitions",
+             "last_refresh_mv_refresh_partitions", "last_refresh_error_code", "last_refresh_error_message",
+             "rows", "text", "extra_message", "query_rewrite_status", "creator", "last_refresh_process_time",
+             "last_refresh_job_id", "last_refresh_time", "warehouse", "refresh_mode", "refresh_trigger",
+             "refresh_policy", "resource_group", "query_rewrite_status_reason",
+             "base_table_refresh_version_times", "last_freshness_confirmed_at"})
+      add(column, ValueType::Unknown);
+    output.complete = output.arityKnown = false;
+    break;
+  case InspectionKind::DorisCatalog:
+    add("Key"); add("Value");
+    break;
+  case InspectionKind::OlapPartitions:
+  case InspectionKind::OlapTemporaryPartitions:
+    add("PartitionId", ValueType::Integer); add("PartitionName");
+    for (const auto *column : {"VisibleVersion", "VisibleVersionTime", "State", "PartitionKey",
+                               "Range", "DistributionKey", "Buckets", "ReplicationNum", "StorageMedium",
+                               "CooldownTime", "LastConsistencyCheckTime", "DataSize", "IsInMemory", "RowCount"})
+      add(column, ValueType::Unknown);
+    // Keys differ between shared-data, shared-nothing and external tables.
+    output.complete = output.arityKnown = false;
+    break;
+  case InspectionKind::DorisAnalyzers:
+  case InspectionKind::DorisTokenizers:
+  case InspectionKind::DorisTokenFilters:
+  case InspectionKind::DorisCharFilters:
+  case InspectionKind::DorisNormalizers:
+    for (const auto *column : {"id", "name", "type", "properties"}) add(column);
+    break;
+  case InspectionKind::DorisIndexBuildJobs:
+    // The build queue has a different result schema from schema changes
+    // and rollups. In particular, the index description is not IndexName.
+    add("JobId", ValueType::Integer);
+    for (const auto *field : {"TableName", "PartitionName", "AlterInvertedIndexes", "CreateTime", "FinishTime"})
+      add(field);
+    add("TransactionId", ValueType::Integer);
+    for (const auto *field : {"State", "Msg", "Progress"}) add(field);
+    break;
+  case InspectionKind::OlapColumnJobs:
+  case InspectionKind::StarRocksOptimizeJobs:
+    add("JobId", ValueType::Integer); add("TableName"); add("CreateTime"); add("FinishTime");
+    if (inspection.kind == InspectionKind::StarRocksOptimizeJobs) add("Operation");
+    else {
+      add("IndexName"); add("IndexId", ValueType::Integer); add("OriginIndexId", ValueType::Integer);
+      add("SchemaVersion");
+    }
+    for (const auto *column : {"TransactionId", "State", "Msg", "Progress", "Timeout"})
+      add(column, ValueType::Unknown);
+    // Additional output (e.g. Warehouse) depends on the deployment.
+    output.complete = output.arityKnown = false;
+    break;
+  case InspectionKind::OlapRollupJobs:
+  case InspectionKind::DorisMaterializedViewJobs:
+  case InspectionKind::StarRocksMaterializedViewJobs:
+    for (const auto *column : {"JobId", "TableName", "CreateTime",
+                               isDorisGrammar(options.extension) ? "FinishTime" : "FinishedTime", "BaseIndexName",
+                               "RollupIndexName", "RollupId", "TransactionId", "State", "Msg", "Progress", "Timeout"})
+      add(column, ValueType::Unknown);
+    // Older versions also accept FinishTime when filtering jobs.
+    output.complete = output.arityKnown = false;
+    break;
   case InspectionKind::Databases: add("Database"); break;
   case InspectionKind::Tables: {
     if (options.extension == SqlExtension::ManticoreSearch) {
@@ -455,7 +806,9 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
       add("Type");
       break;
     }
-    const auto database = inspection.database.value_or(context.database);
+    const auto database = isOlapExtension(options.extension) && inspection.target.size() == 2
+        ? inspection.target.back() : inspection.database.value_or(
+            isOlapExtension(options.extension) && context.separateMySqlSchema ? context.schema : context.database);
     if (!database.empty()) output.columns.push_back({"Tables_in_" + database, ValueType::String});
     else output.complete = output.arityKnown = false; // Dynamic result label is unknown.
     if (inspection.full) add("Table_type");
@@ -463,17 +816,28 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
   }
   case InspectionKind::Columns:
   case InspectionKind::Describe:
+    if (inspection.describeAll) { add("IndexName"); add("IndexKeysType"); }
     add("Field"); add("Type");
+    if (inspection.describeAll && isDorisGrammar(options.extension)) add("InternalType");
     if (inspection.full) add("Collation");
     add("Null"); add("Key"); add("Default"); add("Extra");
     if (inspection.full) { add("Privileges"); add("Comment"); }
+    if (inspection.describeAll && isDorisGrammar(options.extension)) {
+      add("Visible"); add("DefineExpr"); add("WhereClause");
+      output.complete = output.arityKnown = false;
+    }
     break;
   case InspectionKind::Indexes:
     add("Table"); add("Non_unique", ValueType::Integer); add("Key_name");
     add("Seq_in_index", ValueType::Integer); add("Column_name"); add("Collation");
     add("Cardinality", ValueType::Integer); add("Sub_part", ValueType::Integer);
     add("Packed"); add("Null"); add("Index_type"); add("Comment");
-    add("Index_comment"); add("Visible"); add("Expression");
+    if (isOlapExtension(options.extension)) {
+      if (isDorisGrammar(options.extension)) add("Properties");
+      output.complete = output.arityKnown = false;
+    } else {
+      add("Index_comment"); add("Visible"); add("Expression");
+    }
     break;
   case InspectionKind::TableStatus:
     for (auto name : {"Name", "Engine", "Version", "Row_format", "Rows", "Avg_row_length",
@@ -532,9 +896,32 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     if (!options.mySqlVersion) output.complete = output.arityKnown = false;
     break;
   case InspectionKind::CreateDefinition:
-    if (inspection.object == InspectionObject::Sequence) {
+    if (inspection.object == InspectionObject::Procedure && isDorisGrammar(options.extension)) {
+      // Stored procedure metadata depends on the server's PL/SQL service.
+      output.complete = output.arityKnown = false;
+      break;
+    }
+    if (inspection.dorisFunction && isDorisGrammar(options.extension)) {
+      add("Function Signature");
+      add("Create Function");
+      break;
+    }
+    if (inspection.object == InspectionObject::Catalog) {
+      add("Catalog");
+      add(isDorisGrammar(options.extension) ? "CreateCatalog" : "Create Catalog");
+    } else if (isOlapExtension(options.extension) && inspection.object == InspectionObject::Database) {
+      add("Database"); add("Create Database");
+    } else if (isOlapExtension(options.extension) && inspection.object == InspectionObject::Table) {
+      add("Table"); add("Create Table");
+    } else if (isOlapExtension(options.extension) && inspection.object == InspectionObject::View) {
+      add("View"); add("Create View");
+      output.complete = output.arityKnown = false;
+    } else if (inspection.object == InspectionObject::Sequence) {
       add("Table");
       add("Create Table");
+    } else if (isDorisGrammar(options.extension) && !inspection.dorisBaseTable.empty()) {
+      add("ViewName");
+      add("CreateStmt");
     } else if (inspection.object == InspectionObject::MaterializedView) {
       add("Materialized View");
       add("Create Materialized View");

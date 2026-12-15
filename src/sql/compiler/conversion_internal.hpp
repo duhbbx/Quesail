@@ -211,7 +211,8 @@ std::string normalizeConversionScript(Dialect, const std::string &,
                                       LanguageOptions,
                                       std::vector<Diagnostic> &,
                                       std::vector<std::size_t> *clientSeparators = nullptr,
-                                      std::vector<FirebirdClientToken> *firebirdTokens = nullptr);
+                                      std::vector<FirebirdClientToken> *firebirdTokens = nullptr,
+                                      std::optional<std::size_t> *unfinishedIdentifier = nullptr);
 RoutineCompilation compileRoutinePrefix(Dialect, std::string, LanguageOptions,
                                         const CatalogSnapshot *, NameResolutionContext = {},
                                         bool sqlServerBatch = false);
@@ -248,6 +249,7 @@ struct RoutineCompletionSite {
   std::size_t offset = std::string::npos;
   bool statement = false;
   bool sqlServerLoopJump = false;
+  bool sqlServerDeclarationName = false;
   bool oracleProcedureName = false;
   bool oracleScalarInitializer = false;
   SourceRange openExpression;
@@ -281,6 +283,8 @@ struct RoutineCompletionSite {
   bool declarationType = false;
   bool triggerRelation = false;
   std::vector<std::string> mariaDbTriggerUpdateColumnTable;
+  // Mode keywords coexist with type or bind expression candidates.
+  std::vector<std::string> damengParameterModes;
   bool damengTriggerCondition = false;
   bool oracleRefCursorReturn = false;
   bool anchorCanBeColumn = true;

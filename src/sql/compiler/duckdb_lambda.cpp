@@ -15,56 +15,77 @@ std::optional<DuckDbLambdaFunction> duckDbLambdaFunction(const std::vector<std::
   if (word == "LIST_REDUCE" || word == "ARRAY_REDUCE" || word == "REDUCE") return Kind::Reduce;
   return {};
 }
+bool Parser::clickHouseLambdaAhead() const {
+  if (!at("(")) return at("->", 1);
+  // Look only through a flat identifier list. A nested expression such as
+  // (f(a, b)) is an ordinary first argument, not a parameter declaration.
+  std::size_t offset = 1;
+  while (cursor_ + offset < tokens_.size()) {
+    const auto kind = tokens_[cursor_ + offset].kind;
+    if (kind != TokenKind::Word && kind != TokenKind::Identifier) return false;
+    if (at(")", offset + 1)) return at("->", offset + 2);
+    if (!at(",", offset + 1)) return false;
+    offset += 2;
+  }
+  return false;
+}
 bool Parser::duckDbLambdaAhead() const {
   if (!at("LAMBDA") || cursor_ + 2 >= tokens_.size()) return false;
   const auto &first = tokens_[cursor_ + 1];
   if (first.kind != TokenKind::Word && first.kind != TokenKind::Identifier) return false;
   return at(":", 2) || at(",", 2);
 }
-std::uint32_t Parser::duckDbLambdaReference(const QualifiedName &name) const {
+std::uint32_t Parser::lambdaReference(const QualifiedName &name) const {
   if (name.empty()) return 0;
   const auto &wanted = context_.ast.identifier(name.front().identifier);
-  for (auto index = duckDbLambdaScopes_.size(); index > duckDbLambdaVisibleFrom_; --index)
-    for (const auto &parameter : duckDbLambdaScopes_[index - 1])
+  for (auto index = lambdaScopes_.size(); index > lambdaVisibleFrom_; --index)
+    for (const auto &parameter : lambdaScopes_[index - 1])
       if (context_.ast.identifier(parameter.name.identifier) == wanted) return parameter.symbol;
   return 0;
 }
-void Parser::noteDuckDbLambdaLocals() {
-  if (duckDbLambdaScopes_.empty() || !completionNameAhead()) return;
+void Parser::noteLambdaLocals() {
+  if (lambdaScopes_.empty() || !completionNameAhead()) return;
   nameCompletionProbe_->duckDbColumnLambdaBody = duckDbColumnLambdaBody_;
-  auto &locals = nameCompletionProbe_->duckDbLambdaLocals;
+  auto &locals = nameCompletionProbe_->lambdaLocals;
   locals.clear();
   std::unordered_set<std::string> seen;
-  for (auto index = duckDbLambdaScopes_.size(); index > duckDbLambdaVisibleFrom_; --index)
-    for (const auto &parameter : duckDbLambdaScopes_[index - 1]) {
+  for (auto index = lambdaScopes_.size(); index > lambdaVisibleFrom_; --index)
+    for (const auto &parameter : lambdaScopes_[index - 1]) {
       const auto &name = context_.ast.identifier(parameter.name.identifier);
       if (seen.insert(name).second) locals.push_back(name);
     }
 }
-ExprId Parser::duckDbLambda() {
-  const auto start = take().range.begin;
-  DuckDbLambdaScope scope;
+ExprId Parser::lambdaExpression() {
+  // Share lexical scopes and IR symbols, not the dialect-specific introducer.
+  const bool arrow = context_.options.extension == SqlExtension::ClickHouse;
+  const auto start = arrow ? current().range.begin : take().range.begin;
+  const bool grouped = arrow && eat("(");
+  LambdaScope scope;
   std::unordered_set<std::string> names;
   do {
     if (scope.size() >= context_.options.limits.columnsPerQuery)
-      fail("DuckDB lambda parameter limit exceeded", DiagnosticCode::ResourceLimit);
+      fail(arrow ? "ClickHouse lambda parameter limit exceeded" : "DuckDB lambda parameter limit exceeded",
+           DiagnosticCode::ResourceLimit);
     auto name = namePart();
-    if (!names.insert(asciiUpper(context_.ast.identifier(name.identifier))).second) {
-      context_.report(DiagnosticCode::DuplicateAlias, name.range, "duplicate DuckDB lambda parameter");
+    const auto &spelling = context_.ast.identifier(name.identifier);
+    if (!names.insert(arrow ? spelling : asciiUpper(spelling)).second) {
+      context_.report(DiagnosticCode::DuplicateAlias, name.range,
+                      arrow ? "duplicate ClickHouse lambda parameter" : "duplicate DuckDB lambda parameter");
       throw ParseFailure{};
     }
-    scope.push_back({name, ++nextDuckDbLambdaSymbol_});
-  } while (eat(","));
-  expect(":");
-  duckDbLambdaScopes_.push_back(scope);
+    scope.push_back({name, ++nextLambdaSymbol_});
+  } while ((!arrow || grouped) && eat(","));
+  if (grouped) expect(")");
+  expect(arrow ? "->" : ":");
+  lambdaScopes_.push_back(scope);
   struct CloseScope {
-    std::vector<DuckDbLambdaScope> &scopes;
+    std::vector<LambdaScope> &scopes;
     ~CloseScope() { scopes.pop_back(); }
-  } close{duckDbLambdaScopes_};
+  } close{lambdaScopes_};
   const auto body = expression();
   requireScalar(body);
-  Expr result{ExprKind::DuckDbLambda, {start, previous().range.end}, "", {}, {body}};
-  result.duckDbLambda = std::make_shared<const DuckDbLambdaScope>(std::move(scope));
+  Expr result{ExprKind::DuckDbLambda, {start, previous().range.end}, arrow ? "->" : "", {}, {body}};
+  result.duckDbLambda = std::make_shared<const LambdaScope>(std::move(scope));
   return node(std::move(result));
 }
 void validateDuckDbLambdas(Compilation &c) {

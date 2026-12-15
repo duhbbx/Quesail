@@ -80,10 +80,7 @@ QMap<int, int> findFolds(const QByteArray &source, sc::Dialect dialect, lex::Dia
         if (begin >= end || end > bytes.size())
             return;
         const int first = int(std::upper_bound(lines.begin(), lines.end(), begin) - lines.begin()) - 1;
-        int last = int(std::upper_bound(lines.begin(), lines.end(), end - 1) - lines.begin()) - 1;
-        const auto nextLine = std::size_t(last + 1) < lines.size() ? lines[last + 1] : bytes.size();
-        if (bytes.substr(end, nextLine - end).find_first_not_of(" \t\r\n;,") != std::string_view::npos)
-            --last;
+        const int last = quesail::sqlFoldDisplayEnd(bytes, lines, end);
         if (last > first)
             candidates[first] = std::max(candidates[first], last);
     };
@@ -111,6 +108,12 @@ QMap<int, int> findFolds(const QByteArray &source, sc::Dialect dialect, lex::Dia
     // edited. Strings, quoted names and comment contents cannot start pairs.
     std::vector<std::size_t> parens;
     const auto lexed = lex::lex(bytes, lexicalDialect);
+    if (cancel->load()) return {};
+    for (const auto &span : quesail::sqlNamedFolds(bytes, lexed.tokens))
+        add(span.begin, span.end);
+    if (cancel->load()) return {};
+    for (const auto &span : quesail::sqlJoinFolds(bytes, lexed.tokens))
+        add(span.begin, span.end);
     if (cancel->load()) return {};
     for (const auto &pair : quesail::sqlBlockPairs(bytes, lexicalDialect, lexed.tokens)) {
         if (cancel->load()) return {};
@@ -516,15 +519,17 @@ void SqlTextView::addFoldActions(QMenu &menu, const QContextMenuEvent &event) {
 }
 
 void SqlTextView::foldCurrentBlock() {
+    if (!foldingEnabled_ || blockCount() <= 1 || blockCount() > maxFoldLines ||
+        document()->characterCount() > maxFoldBytes + 1)
+        return;
     const int curLine = textCursor().blockNumber();
     int targetStart = foldAtLine(curLine);
     if (targetStart < 0) {
-        const auto regions = quesail::findSqlFoldRegions(toPlainText(), lexicalDialect_);
+        const auto regions = quesail::sqlEditorFoldRegions(toPlainText(), lexicalDialect_);
         for (const auto &r : regions) {
-            if (r.startLine <= curLine && r.endLine >= curLine) {
-                folds_[r.startLine] = std::max(folds_.value(r.startLine, -1), r.endLine);
+            folds_[r.startLine] = std::max(folds_.value(r.startLine, -1), r.endLine);
+            if (r.startLine <= curLine && r.endLine >= curLine)
                 targetStart = r.startLine;
-            }
         }
     }
     if (targetStart >= 0)
@@ -532,8 +537,11 @@ void SqlTextView::foldCurrentBlock() {
 }
 
 void SqlTextView::foldAllBlocks() {
+    if (!foldingEnabled_ || blockCount() <= 1 || blockCount() > maxFoldLines ||
+        document()->characterCount() > maxFoldBytes + 1)
+        return;
     if (folds_.isEmpty()) {
-        const auto regions = quesail::findSqlFoldRegions(toPlainText(), lexicalDialect_);
+        const auto regions = quesail::sqlEditorFoldRegions(toPlainText(), lexicalDialect_);
         for (const auto &r : regions)
             folds_[r.startLine] = std::max(folds_.value(r.startLine, -1), r.endLine);
     }

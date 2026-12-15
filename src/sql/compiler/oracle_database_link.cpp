@@ -11,7 +11,7 @@ bool Parser::oracleDatabaseLinkAhead() const {
   return at("DATABASE", offset) && at("LINK", offset + 1);
 }
 
-std::string Parser::oracleDatabaseLinkName() {
+std::string Parser::oracleDatabaseLinkName(const OracleDatabaseLinkOptions *ddl) {
   // Oracle stores database link names in uppercase, including quoted names.
   constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#.@-";
   constexpr auto unqualifiedAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$#";
@@ -37,6 +37,16 @@ std::string Parser::oracleDatabaseLinkName() {
     while (!qualifier && (at(".") || (at("@") && previous().range.end == current().range.begin))) {
       const auto separator = take();
       qualifier = separator.value == "@";
+      if (qualifier && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
+        if (ddl) {
+          nameCompletionProbe_->oracleDatabaseLinkDdl = true;
+          nameCompletionProbe_->oraclePublicDatabaseLink = ddl->publicLink;
+        }
+        if (!ddl || ddl->action != OracleDatabaseLinkAction::Create) {
+          noteReferencedName(NameCompletionKind::OracleDatabaseLink);
+          nameCompletionProbe_->oracleLinkConnectionPrefix = asciiUpper(name) + "@";
+        }
+      }
       name += separator.value + component();
       if (name.size() > 128) fail("Oracle database link names have a 128-byte limit");
     }
@@ -68,12 +78,55 @@ void Parser::oracleDatabaseLinkReference(TableSource &table) {
         {begin, name.range.end}};
     return;
   }
-  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None || !eat("@"))
-    return;
-  const auto begin = previous().range.begin;
+  if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None && at("@"))
+    table.oracleDatabaseLink = oracleLinkSuffix();
+}
+
+OracleDatabaseLinkReference Parser::oracleLinkSuffix() {
+  const auto begin = current().range.begin;
+  expect("@");
   noteReferencedName(NameCompletionKind::OracleDatabaseLink);
   auto name = oracleDatabaseLinkName();
-  table.oracleDatabaseLink = OracleDatabaseLinkReference{std::move(name), {begin, previous().range.end}};
+  return {std::move(name), {begin, previous().range.end}};
+}
+
+QualifiedName Parser::oracleQualifiedLinkSuffix() {
+  const auto first = cursor_ + 1;
+  const auto link = oracleLinkSuffix();
+  // Sequences and synonyms store name parts. A connection qualifier belongs
+  // to the link itself, never to the routine or relation on its left.
+  QualifiedName parts;
+  if (link.name.find('@') != std::string::npos) {
+    parts.push_back({context_.ast.intern(link.name), true, {tokens_[first].range.begin, link.origin.end}});
+    return parts;
+  }
+  for (auto i = first; i < cursor_; i += 2) {
+    if (parts.size() >= 32) fail("database link name exceeds the local name limit", DiagnosticCode::ResourceLimit);
+    const auto &token = tokens_[i];
+    parts.push_back({context_.ast.intern(asciiUpper(token.value)), token.kind == TokenKind::Identifier, token.range});
+  }
+  return parts;
+}
+
+std::shared_ptr<const OracleDatabaseLinkReference> Parser::oracleRemoteInvocation(
+    const QualifiedName &routine, std::vector<ExprId> &arguments, bool procedure) {
+  if (routine.empty() || routine.size() > 3 ||
+      (!routine.back().quoted && context_.ast.identifier(routine.back().identifier) == "*"))
+    fail("expected [schema.][package.]routine before the Oracle database link");
+  auto link = context_.options.extension == SqlExtension::Dameng ? damengModuleLink()
+      : std::make_shared<const OracleDatabaseLinkReference>(oracleLinkSuffix());
+  expect("(");
+  if (!eat(")")) {
+    std::unordered_set<std::string> used;
+    do {
+      if (at("DISTINCT") || at("ALL")) fail("remote routines cannot take aggregate quantifiers");
+      const auto argument = callArgument(routine, arguments.size(), used, procedure, true);
+      requireScalar(argument);
+      arguments.push_back(argument);
+    } while (eat(","));
+    expect(")");
+  }
+  return link;
 }
 
 OracleDatabaseLinkSyntax::Identity Parser::oracleLinkIdentity(bool credential) {
@@ -153,7 +206,7 @@ Statement Parser::oracleDatabaseLinkStatement() {
   }
   if (!create) noteReferencedName(NameCompletionKind::OracleDatabaseLink);
   link->nameOrigin.begin = current().range.begin;
-  link->name = oracleDatabaseLinkName();
+  link->name = oracleDatabaseLinkName(link.get());
   link->nameOrigin.end = previous().range.end;
   if (link->action == Action::Drop) {
     if (!at(";") && current().kind != TokenKind::End)

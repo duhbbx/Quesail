@@ -88,7 +88,7 @@ QSet<int> viewDependencies(Database& db, const QString& ddl, const QHash<QString
 // Recreating a refresh schedule must not immediately populate the destination.
 QString schemaOnlyMaterializedView(const QString& ddl) {
     const auto bytes = ddl.toUtf8();
-    const auto lexed = sql::lex(std::string_view(bytes.constData(), bytes.size()), sql::Dialect::MySQL);
+    const auto lexed = sql::lex(std::string_view(bytes.constData(), bytes.size()), sql::Dialect::ClickHouse);
     int depth = 0, securityStart = -1;
     bool refresh = false, empty = false;
     for (int i = 0; i + 1 < int(lexed.tokens.size()); ++i) {

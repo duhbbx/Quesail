@@ -90,16 +90,7 @@ void QuerySessionController::bind(QueryPane &pane) {
     connect(&pane, &QueryPane::runStatementRequested, this, [this, &pane] {
         if (!profileFor(pane.profileId))
             return;
-        try {
-            int begin = 0;
-            const auto statement = pane.statementAtCursor(&begin);
-            if (statement.isEmpty())
-                emit statusChanged("当前位置没有可运行的 SQL");
-            else
-                run(pane, statement, begin);
-        } catch (const std::exception &error) {
-            emit errorOccurred("SQL 无法执行", QString::fromUtf8(error.what()));
-        }
+        runAtCursor(pane);
     });
     connect(&pane, &QueryPane::transactionRequested, this,
             [this, &pane](quesail::TransactionAction action) { submit(pane, {}, Mode::Run, -1, action); });
@@ -143,22 +134,27 @@ void QuerySessionController::runAuthorizedSql(QueryPane &pane, const QString &sq
              std::make_shared<AuthorizedSql>(AuthorizedSql{std::move(allowed), std::move(finished), atomicScript}));
 }
 
+void QuerySessionController::runAtCursor(QueryPane &pane) {
+    try {
+        int begin = 0;
+        QString hint;
+        const auto statement = pane.statementAtCursor(&begin, &hint);
+        if (statement.isEmpty())
+            emit statusChanged(hint.isEmpty() ? quesail::trText("当前位置没有可运行的 SQL") : hint);
+        else
+            run(pane, statement, begin);
+    } catch (const std::exception &error) {
+        emit errorOccurred("SQL 无法执行", QString::fromUtf8(error.what()));
+    }
+}
+
 void QuerySessionController::runEditor(QueryPane &pane) {
     if (!pane.allowSqlAction())
         return;
     const auto cursor = pane.editor->textCursor();
     if (!cursor.hasSelection() && pane.defaultQueryRunCurrent() &&
         pane.kind == quesail::WorkspaceTabKind::Query) {
-        try {
-            int begin = 0;
-            const auto statement = pane.statementAtCursor(&begin);
-            if (statement.isEmpty())
-                emit statusChanged("当前位置没有可运行的 SQL");
-            else
-                run(pane, statement, begin);
-        } catch (const std::exception &error) {
-            emit errorOccurred("SQL 无法执行", QString::fromUtf8(error.what()));
-        }
+        runAtCursor(pane);
         return;
     }
     run(pane, pane.editor->selectedSqlOrAll(), cursor.hasSelection() ? cursor.selectionStart() : 0);
@@ -188,7 +184,7 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         source = {document, document->revision(), documentStart, int(sql.size())};
     }
     const auto* profile = profileFor(pane.profileId);
-    const bool templates = profile && quesail::isMySqlFamily(profile->driver) && sql.contains("{{");
+    const bool templates = profile && quesail::mayHaveQueryTemplates(profile->driver, sql);
     if (!profile || (mode == Mode::Analyze && !templates) || action != quesail::TransactionAction::None ||
         (!templates && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
         pane.property("closingWorkspace").toBool() || service_.operationBusy()) {
@@ -215,7 +211,7 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         auto resolvedSource = source;
         QString error;
         try {
-            if (templates && expand) sql = expand(id,catalogDatabase,inputSql);
+            if (templates && expand && quesail::isMySqlFamily(kind)) sql = expand(id,catalogDatabase,inputSql);
             plan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect, versions);
             if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
@@ -350,7 +346,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     limits.maxRows = pane.limit->currentData().toInt();
     quesail::QueryExecutionOptions options;
     options.sessionId = pane.sessionId;
-    options.autoCommit = pane.autoCommit->isChecked();
+    options.autoCommit = pane.requestedAutoCommit();
     options.atomicScript = authorization && authorization->atomicScript && options.autoCommit &&
         (target.driver == quesail::DatabaseKind::SQLite || target.driver == quesail::DatabaseKind::PostgreSQL ||
          target.driver == quesail::DatabaseKind::HighGo);
@@ -483,7 +479,7 @@ void QuerySessionController::checkLiveSafety() {
     QString sql;
     try { sql = pane->statementAtCursor(&begin); }
     catch (const std::exception&) { return; }
-    if (quesail::isMySqlFamily(target.driver) && sql.contains("{{")) return;
+    if (quesail::mayHaveQueryTemplates(target.driver, sql)) return;
     if (!quesail::mightNeedQuerySafety(target.driver, sql)) return;
     const auto stop = liveSafetyCancel_ = quesail::cancellation();
     const auto session = pane->sessionId;

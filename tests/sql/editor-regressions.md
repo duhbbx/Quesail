@@ -71,28 +71,53 @@ SQL
 | 过程体与参数识别 | `clientCommentsAndRoutineBoundaries` | 补测 MySQL 行尾注释、DELIMITER、循环标签、变量和字符串，以及达梦触发器伪记录与下条语句的参数隔离。 |
 | 投影函数尚未闭合 | `replacementAndAliasSites`、`testCompletionBeforeClause` | 左括号触发时，依据方言内置函数目录，在补全分析副本中临时闭合 FROM 前的调用。测试 COUNT DISTINCT、聚合嵌套标量、子查询别名遮蔽、TRIM 的内部 FROM、跨语句隔离。采纳只写入候选，执行语法校验仍拒绝缺右括号的语句。 |
 | 紧邻子句补全 | `replacementAndAliasSites`、`testCompletionBeforeClause` | 在 FROM、WHERE、ORDER BY 等子句和 IS NULL、NOT IN、LIKE、BETWEEN、AND、OR 等谓词或运算符前插入表名或字段。验证含注释的谓词与 brand 等标识符的边界。Qt 实测 SQL Server 的 SELECT、UPDATE SET 后空格触发、继续键入前缀、Tab 采纳和单步撤销。无输入记录时不拆开已有标识符。 |
+| 视图定义跳转 | `testViewDefinitionNavigation` | 使用不同模式下的同名表、视图和物化视图，验证 SQL Server 方括号限定名、定义跳转及 Ctrl/Cmd 点击的目标类型。 |
+| INSERT 状态提示 | `testInsertStatusAfterDiagnostics` | 验证异步诊断更新后值位置仍显示目标字段，移出时恢复诊断提示。 |
+| F6 手动补全 | `testManualF6Completion` | 关闭自动补全后，F6 仍使用当前 Oracle 元数据提供表和别名字段。只读编辑器和 Ctrl+F6 不触发补全。 |
 | 自动补全触发条件 | `testCompletionPrefixTriggers`、`unifiedSettingsCategoriesTabsAndAtomicSave` | 最短前缀仅计算光标左侧的名称字符。检查预填 SQL 中间输入、退格、符号触发、仅前缀模式与手动请求。 |
 | 回车接受偏好 | `testCompletionPopupKeys`、`unifiedSettingsCategoriesTabsAndAtomicSave`、`databaseMenuRunsConsoleWithCompletion` | 验证设置对话框、JSON / SQLite 读写、默认启用、关闭时主键盘和小键盘回车换行、Tab 仍生效。命令行候选可见时，未采纳的回车不会执行命令。 |
 | 关键字大小写与首项 | `testCompletionKeywordCase` | 使用真实异步候选，直接按 Tab、主键盘回车和小键盘 Enter 接受首项。通用语法关键字跟随格式设置，保留模式沿用已输入前缀。对象名、类型和代码片段保持原样。 |
 | 补全弹窗按键 | `testCompletionPopupKeys` | 使用 Qt 键盘事件检查候选首行、详情列、Tab、回车、小键盘 Enter、空格与 Esc。无选中行或替换区间越界时，缩进和换行仍生效。 |
+| Oracle 序列名自动提示开关 | `testDesktopCatalogCompletion`、`unifiedSettingsCategoriesTabsAndAtomicSave`、`completion_test.cpp` | 默认开启。关闭后在 Oracle、达梦、OceanBase Oracle 表达式中隐藏序列名，保留手动请求、显式成员和 DDL 目标。验证 Oracle 可选 IF EXISTS 与表、视图、函数、过程、序列同屏候选，以及 IF 后只补 EXISTS。 |
 | 序列表达式和候选 | `dameng/sequence-values.sqltest`、`oceanbase-oracle/sequence-values.sqltest`、`completion_test.cpp`、`conversion_test.cpp`、`testDesktopCatalogCompletion` | 复用 Oracle 的表达式位置判定，区分同名列、聚合、窗口、嵌套查询和写入目标。验证本地序列 IR、同模式 DUAL 查询回读、跨模式拒绝、注释和非 BMP 字符后的替换位置。未校验真实服务端版本和会话当前值。 |
-| 标点边界及投影展开 | `replacementAndAliasSites`、`projectionExpansion`、`testDesktopCompletionScope` | 用全角逗号、等号、中英文和非 BMP 字符验证 UTF-8 与 UTF-16 替换范围。比较五种方言展开字段列表后的整句文本，保留限定名和注释，跳过隐藏字段。验证 PostgreSQL 同名表、MySQL 库名、SQL Server 三段名，限定符内的注释只保留一次。验证 CTE 列别名和内层别名遮蔽。过期或不完整的元数据、重名输出、重复别名、非限定多表查询、乘法及 COUNT 星号不会误展开。 |
+| SQL 文本选择与候选导航 | `testQuotedValueDragSelection`、`testPostgresCompletionNavigation` | INSERT 中从引号内首字符向右拖选，校验中文、双写引号及非 BMP 字符。PostgreSQL 字段弹窗处理上下键和翻页时保留编辑位置，Esc 关闭。 |
+| 隐式别名与回车 | `automaticAliasCompletion`、`testAutomaticAliasEnter` | 表、JOIN、子查询、CTE 和投影的单字母别名保留回车换行，编辑已有别名时保留后缀。检查后续子句前缀、字段引用、手动触发及实际键盘输入。 |
+| 标点边界及投影展开 | `replacementAndAliasSites`、`projectionExpansion`、`testDesktopCompletionScope` | 用全角逗号、等号、中英文和非 BMP 字符验证 UTF-8 与 UTF-16 替换范围。`testQualifiedStarCompletion` 验证达梦输入别名加星号时只出现字段展开项、Tab 替换与撤销、仅前缀模式及手动请求。覆盖 TOP、UNIQUE、多项投影及逗号两侧，比较字段展开后的整句文本，保留限定名和注释，跳过隐藏字段。验证 PostgreSQL 同名表、MySQL 库名、SQL Server 三段名，限定符内的注释只保留一次。验证 CTE 列别名和内层别名遮蔽。过期或不完整的元数据、重名输出、重复别名、非限定多表查询、乘法及 COUNT 星号不会误展开。 |
+| 数据页筛选与排序字段 | `dataFieldPickersPreserveColumnIdentity`、`dataPaneEditsAndRestoresAdvancedCriteria` | 普通和组合条件使用可搜索列选择器。省略下划线匹配字段，显式下划线保持字面含义，原名匹配优先。验证回车、取消、无结果、中文与列索引。 |
+| DuckDB 查询列前缀别名 | `duckdb/prefix-aliases.sqltest`、`duckDbPrefixAliasContexts` | SELECT 和 FROM 优先写法中的前缀别名进入投影模型，检查 CTE 输出、排序、QUALIFY 窗口别名、错误列、重复声明、Unicode 候选替换和格式化幂等。冒号与真实绑定参数独立，普通 PostgreSQL 不接收此写法。另见 `duckdb/relation-prefixes.sqltest`，覆盖 FROM、JOIN、派生表、VALUES、表函数的前缀别名，校验关联子查询和同名遮蔽、原表名隐藏及重复别名。 |
+| 脚本写入失败后停止 | `compilerAnalysisRunsInsideExecutionWithoutChangingSql` | 临时 SQLite 表触发主键冲突，验证后续 DELETE 未执行，先前自动提交的行仍存在，且中文和表情后的错误语句能按 UTF-16 偏移准确定位。 |
+| 跨库与跨模式候选 | `testQualifiedCatalogCompletion`、`mysqlRoutineMetadataFollowsOwner` | MySQL 按服务器标识符大小写设置解析库名、表、列和过程，并隔离同名表与过期快照。检验 OceanBase Oracle、达梦和 PostgreSQL 模式限定、混合大小写引号，以及 SQL Server 中文名称中段匹配。 |
+| MySQL 类型与字符集转换 | `mysql/conversion.sqltest`、`mySqlConversions`、`mySqlConversionCompletion` | 分开检查 CONVERT 的表达式、类型、USING 字符集和 CHAR 长度，验证列解析、排序规则冲突、中文后的替换范围与 IR 往返，保留 SQL Server 的类型在前写法。 |
+| MySQL 建表和连续建索引 | `mysqlIndexScriptOrder` | 注释字面量内的分号不切分语句，核对建表和四条建索引语句在 IR 中的名称、对象类型、次序与原文位置。 |
+| TiDB 中文视图与别名 | `tidbViewAliasScopes` | 通过 14 个左连接和 CASE 表达式生成中文列名，验证视图输出可见、内部表别名不能外泄、未知输出列会报错。 |
+| SQL Server 表提示 | `sqlServerHintFormatting` | 校验 CTE 内的组合提示与两种别名后的 WITH (NOLOCK) 在重复格式化后仍归属于各自的表。 |
+| Oracle 包体排版 | `oracleNestedPackageFormatting` | 复查包声明、嵌套 IF、ELSIF 和包初始化段的缩进，并比较重新编译后的过程节点顺序。 |
+| MySQL 版本分区注释 | `mysqlVersionedPartitionComments`、`mysql/partition-comments.sqltest` | 仅在 MySQL 建表的分区位置识别 `/*!50100 PARTITION BY … */`，验证分区键、界限、注释和原文偏移，格式化保留整个注释。显式低于 5.1 的配置、其它版本标记、语句分隔符及跨注释拼接仍不支持。 |
+| MySQL 长 SQL 格式化 | `mysqlLongUnionFormatting` | 对 20 段带排序和行数限制的 UNION ALL 及外层 JOIN 逐词比较映射、内容和位置，检查重复格式化与重新编译。 |
+| IRIS、Caché 谓词及脚本边界 | `testInterSystemsStatementBoundary`、`interSystemsPredicateCompletion`、`accessAndInterSystemsFrontends` | 单个左方括号是包含运算符。验证带中文、表情和分号的字符串后的语句定位、布尔类型、格式化往返、CASE 分支、百分号关键字及替换范围。区分 Access 的方括号名称与日期字面量。 |
+| 脚本命令与光标定位 | `statementCursorClientBoundaries`、`testCurrentStatementClientCommands` | 分隔符内部和同一行尾注仍定位原语句。`standaloneCursorScripts` 验证 MySQL 过程再次切分时保留分隔符上下文、不夹带此前的 SQL，空批次不会跨命令运行。DELIMITER、SET TERM、GO、独立斜杠及 plsqlUseSlash 指令行不选择相邻语句。检查引号、注释、CRLF、连续命令、脚本上限及解释请求。 |
+| 注释开头的查询结果 | `testCommentedQueryResultSelection` | Vastbase 的行注释、块注释和 CTE 使用执行切分器与查询分析器验证。模拟单结果和结果列表，零行但有列头仍显示表格，取消、失败和无结果时显示消息。 |
 | 选区及当前语句 | `testSelectedSqlLineBreaks`、`testCurrentStatementTerminator`、`testStatementAtLineEnd` | 选区中的软换行和分段符统一转成换行。SQL Server 保留原始 MERGE 分号。中英文及非 BMP 字符混排时，光标在分号后的行尾空白和同行注释中仍选中本句，进入下一句才切换。验证 MySQL 井号注释与双减号算术表达式。 |
 | 文件开头与注释边界 | `sqlSourcePrefixAndCommentLines` | 脚本切分、编译和格式化识别开头的 UTF-8 BOM，偏移按原文计算。覆盖 SQL Server 变量批次、MySQL DELIMITER、字符串内的 BOM 及 PostgreSQL 单独回车结束的行注释。 |
 | 已有分隔符的限定名 | `relationQualifierBoundaries`、`testDesktopCompletionScope` | 在库名或模式名中间接受候选，保留已有点号、注释、表名和后续语句。验证带连字符的模式、SQL Server 双点、Trino 三段名、Oracle 及 OceanBase Oracle 模式、MySQL 触发器 NEW 和 PostgreSQL 冲突更新行。桌面测试检查 UTF-16 光标位置及同一连接的缓存库名。 |
 | JOIN 条件与集合查询的候选隔离 | `incompleteQueryScopes` | 分析副本可以用空格临时覆盖 FROM 前的多余逗号，保留原始偏移，普通语法检查仍然拒绝错误写法。多处错误时按当前层级隔离后续 SELECT、JOIN 和逗号连接，保留 SQLite 自左向右的连接次序。嵌套的带括号连接树仍以正式解析成功时的作用域为准。 |
 | 未完成查询中的多表补全 | `incompleteQueryScopes` | 投影末尾多写逗号时，从 FROM、JOIN 和逗号连接中恢复表名和别名。覆盖表名前、AS 两侧的行注释与块注释，检查候选隔离及替换位置。 |
+| 相关子查询的排序、分组与分页 | `correlatedJoinTailCompletion`、`testDesktopCompletionScope` | 验证 MySQL 多表子查询中数据库前缀和内外层别名的候选。五种方言下，在 EXISTS 内 JOIN 条件中补全外层列。光标后缺少分组键、排序键或分页数量时，仅修复补全分析副本。验证注释和替换范围、CTE 输出列、内层同名遮蔽、兄弟查询隔离与原文语法错误。 |
 | 已闭合但条件未写完的子查询 | `incompleteQueryScopes` | 光标右侧遇到未写完的 WHERE、HAVING、ON、逻辑或比较表达式时，在分析副本中尝试补齐一处内部谓词。检查相关引用、内层同名遮蔽、LATERAL、普通派生表和跨语句隔离，原始语句仍报语法错误。 |
 | 瀚高 MySQL 模式 | `highGoSchemaCompletions` | 在当前库的模式名与另一个库的库名相同时，验证 USE、表名、写入列、函数、过程、跨模式同名表的字段候选及 IR 绑定。对照普通 MySQL 的跨库查找。 |
 | 文首 BOM 与光标位置 | `testCompletionBomOffsets`、`testSqlBlockPairs`、`testCurrentStatementTerminator` | 编辑器把已存在的 U+FEFF 算作一个字符。覆盖关键词按 Tab 接受和撤销、后续语句位置、中文与补充平面字符前缀、过程块关键字选区。 |
 | 补全替换范围 | `replacementAndAliasSites` | 验证实际应用候选后的完整 SQL，包括中文、表情、双引号及未闭合引号、方括号、反引号及后续语句。 |
 | 补全语法位置 | `replacementAndAliasSites` | 修复 AS 声明位置的字段干扰，保留 SELECT、COUNT、UPDATE SET、SHOW CREATE TABLE 和通配符 REPLACE 的引用候选。 |
 | SQL Server 可省略分号的语句边界 | `sqlserver/procedure-messages.sqltest` | SELECT、UPDATE、会话设置和 EXEC 后的 PRINT、IF、RETURN、BREAK 交还过程解析器。检查 CASE、注释、方括号标识符、未声明变量、THROW 和 MERGE 的分号要求以及错误参数列表。过程内 MERGE 和 CTE MERGE 必须带真实分号，注释中的分号无效。混合 USE、建表与过程控制的整批脚本仍待支持。 |
+| 方言查询与编辑器元数据 | `testDialectQueryCatalogDiagnostics` | 验证 DuckDB 的 FROM 优先查询、PostgreSQL 的 TABLE 和 VALUES 后续语句、达梦的 TOP、JOIN 和 UPDATE，检查中文列名与 UTF-16 标记位置。非本方言及无效起始语句不放宽后续检查。 |
+| SQL Server 变量声明 | `sqlServerDeclarationCompletion` | 检查 DECLARE 关键字、标量和表变量模板与回编译、函数参数和返回值、过程体内的类型槽。声明新变量时不填已有变量，初始化时按 GO 批次隔离可见变量。 |
+| SQL Server 转换表达式 | `sqlServerConversionCompletion` | CONVERT、TRY_CONVERT 的首参及 TRY_CAST 的 AS 后按类型补全。保留长度、逗号与样式参数，检查嵌套、限定或带引号的普通调用、函数签名和中文注释后的字节范围。 |
 | SQL Server 切库和跨库引用 | `sqlserver/database-context.sqltest`、`sqlServerDatabaseSelection`、`testSqlServerDatabaseDiagnostics`、`core_test.cpp` | 覆盖 USE、方括号转义、跨 GO 的库选择、临时表存续、变量失效和三段名回指原库。对同一连接的两个库检查列候选、无效列位置、更新快照后撤销旧标记及原生 SQL 回写。 |
 | SQL Server 消息与过程返回状态 | `sqlserver/procedure-messages.sqltest`、`sqlServerDeclaredVariableSpelling`、`conversion_test.cpp` | 验证 PRINT、带返回值的 RETURN、无外层 BEGIN 的过程体、条件分支及 GO 批次。检查过程参数和局部变量的引用、未声明变量、无效标量、函数中误用 PRINT、补全替换范围和同方言回写。跨方言转换遇到无映射的消息或过程状态时拒绝输出。 |
 | SQL Server 表变量 | `completion_test.cpp` 中的 `@inventory` 和 `dbo.LineList` | 未输入等号或右括号时，按批次、过程和类型解析 UPDATE、INSERT 和 OUTPUT INTO 的目标列，排除已赋值列、只读参数及同名实体表。验证别名和变量成员互不串用。 |
 | Gauss 系列函数脚本切分 | `gaussFunctionScriptBoundaries` | 验证函数返回类型后的 AS/IS、声明、局部函数、IF 和 CASE、斜杠后的注释、相邻 DROP 及不闭合的函数。对照 PostgreSQL 的美元引号、C 外部函数、SQL RETURN 谓词和 BEGIN ATOMIC 内的 END 别名。 |
 | Gauss 系列过程脚本切分 | `gaussProcedureScriptBoundaries` | 使用 GaussDB、openGauss、MogDB 的脚本方言测试未加引号的 AS/IS 过程体、局部过程、嵌套块、分支、独立斜杠及后续 SQL 字节位置。前向声明及默认值中的 CAST、IS NULL 不计为局部过程体，内层 DECLARE 中的局部子程序不会推迟外层结束。单独 CR 后的斜杠行和普通除法分别判断。过程体缺少配对的 BEGIN 和 END 时拒绝拆出内部语句。保留 PostgreSQL 的引号过程体与 BEGIN ATOMIC 行为。 |
+| SQL Server 跨库调用补全 | `sqlServerRoutinePrefixes`、`testSqlServerRoutineCompletion` | EXEC 和 EXECUTE 支持数据库与架构前缀，省略架构时从目标库提供显式架构。核对过程、标量函数与表值函数隔离，模糊前缀、参数、注释及方括号保留，采纳完成的调用再次编译。 |
 | SQL Server 省略架构名 | `sqlServerOmittedSchema`、`replacementAndAliasSites` | SELECT、INSERT、UPDATE、DELETE 的 `库名..表名` 在 AST 和 IR 中保留空架构位置。验证本库字段、跨库未知默认架构、显式三段名、候选替换范围、格式化与原方言回写。 |
 | 引号包围的会话变量 | `mysqlQuotedSessionVariables`、`testDesktopCompletionScope` | MySQL、MariaDB、OceanBase 和 TiDB 的 SET 赋值与后续引用，以及 MySQL 的 SELECT INTO。检查空前缀、未闭合引号、中间插入、转义、中文、账号主机、系统变量和后续 SQL。只使用当前脚本中已识别的声明。 |
 | 变量名中的客户端分隔符 | `mysql/session-variables.sqltest`、`conversion_test.cpp`、`clientCommentsAndRoutineBoundaries` | 变量名中的分隔符和整行 DELIMITER 不应改变切分、格式化与同方言回写，裸变量后紧邻的分隔符仍生效。MySQL 和 MariaDB 过程脚本验证 DELIMITER @@，普通语句中的未完成系统变量仍然报错。覆盖 LF、CRLF、单独 CR 的过程边界、格式化后重解析、参数补全及 UTF-8 替换范围。与注释冲突的分隔符（如 ##）会被拒绝。对照反引号标识符末尾的反斜杠、双写反引号及字符串内的反斜杠转义。绑定参数仅识别引号外的问号。 |
@@ -128,19 +153,24 @@ SQL
 | 分组与排序补全 | `replacementAndAliasSites` | PostgreSQL、MySQL、SQL Server、Oracle、SQLite、H2 在没有 WHERE 的 GROUP BY、HAVING、ORDER BY 中按表达式提示字段。对照 FROM 后的逗号，覆盖子查询、限定列及函数参数。 |
 | 语句片段优先级 | `statementSnippetBoundaries`、`testDesktopCompletionScope` | 语句开头完整输入 sf 时优先提供查询片段并选中表名。验证同名函数、光标右侧仍有标识符、已有 FROM 子句、关闭片段、中文及非 BMP 前缀。 |
 | 客户端参数与补全 | `testClientParameterCompletion`、`completionKeepsParameterOffsets` | 验证 MySQL、MariaDB、TiDB 的模板和编号参数，以及 SQL Server 的问号参数。覆盖参数后同一条查询和下一条查询的字段、中文参数的 UTF-8 偏移、字符串、注释、片段与存储过程。只改补全使用的副本。 |
+| 片段内补全与 Tab 导航 | `testSnippetCompletionTabStops` | Windows 换行、中文与表情混排时，接受表名后继续跳到字段、空占位符和最终位置。撤销或替换文档后不再跳到旧位置。 |
+| 查询作用域与列注释 | `testScopedCompletionComments` | 在 IRIS、Caché、PostgreSQL 的别名遮蔽、未完成 JOIN、UNION 及多条 SQL 下验证候选列来源和中文注释，检查弹窗的注释角色、摘要和悬浮说明。 |
 | 查询库片段替换 | `testSnippetReplacementBoundaries` | 验证组合字符与预组字符的等价匹配，非 BMP 字符、未闭合多词名称和紧邻新输入前缀的 WHERE。检查 MySQL 查询引用未闭合、只输入一个右花括号、名称含空格、相邻引用、WHERE、行内注释和下一条 SQL。注释和字符串内不提供片段。 |
 | INSERT 投影列对应 | `testInsertProjectionPairs`、`testInsertStatusAfterDiagnostics` | 验证显式目标列与 SELECT、VALUES 的双向定位、空位、子查询、数组、集合查询、TOP、DISTINCT ON、中文及表情偏移。遇到星号时停止推断后续列。异步诊断更新后保留提示，离开对应位置恢复最近检查结果。 |
 | 查询投影的字段注释 | `derivedColumnComments` | PostgreSQL、MySQL、SQL Server 和 SQLite 的直接字段、重命名、多层 CTE、星号和 JOIN 按 IR 绑定获取字段注释。表达式和集合运算不按名称猜测。继承的注释超过预算时仍提供字段名。 |
 | 写入和 DDL 的字段注释 | `testTargetColumnComments` | 为 SQL Server、MySQL、PostgreSQL 构造两张同名字段且注释不同的表。验证 JOIN、UPDATE、INSERT、删除列、索引和外键候选显示目标列的中文注释，插入文本只包含字段名。另测金仓及 CTE、派生表补全。未验证服务器端注释采集。 |
 | 编辑器列作用域 | `testDesktopCompletionScope` | 通过异步控制器核对 MySQL、PostgreSQL 的 CTE 遮蔽、JOIN 歧义列、已赋值目标列和重命名的列，检查界面不再补回被排除的字段。 |
 | 查询字段补全带表别名 | `explicitAliasColumnCompletion`、`testDesktopCompletionScope`、`unifiedSettingsCategoriesTabsAndAtomicSave` | 验证开关保存、当前作用域与外层别名、CTE、带引号的字段和标识符中途替换。已输入别名时不重复插入，未命名的来源和写入目标沿用原规则。 |
-| ClickHouse 标量 WITH | `clickHouseScalarScopes`、`clickHouseWithCompletion`、`clickhouse/scalar-with.sqltest` | 保留先前标量声明和普通 CTE 的作用域，表达式引用保留定义位置，不复制子树。覆盖嵌套遮蔽、重复声明和 merge 补全。不涵盖 lambda、前向引用或服务端自由变量解析。 |
+| ClickHouse 数组函数 | `clickHouseArrayLambdas`、`clickHouseLambdaCompletion`、`clickhouse/array-lambdas.sqltest` | 校验 arrayMap、arrayFilter、arrayExists、arrayAll、arrayFirst、arrayLast 及两个索引函数的箭头参数、嵌套遮蔽、数组字面量、类型、补全和格式化。只比较已知字面量长度，不推测运行时长度，不支持任意函数的箭头表达式或跨库生成。 |
+| ClickHouse 标量 WITH | `clickHouseScalarScopes`、`clickHouseWithCompletion`、`clickhouse/scalar-with.sqltest` | 保留先前标量声明和普通 CTE 的作用域，表达式引用保留定义位置，不复制子树。覆盖嵌套遮蔽、重复声明和 merge 补全。不涵盖 WITH 内的 lambda 定义、前向引用或服务端自由变量解析。 |
 | ClickHouse 动态表来源 | `clickHouseMergeSources`、`clickhouse/merge-source.sqltest` | 解析 merge 的字符串表名模式及可选库名，保留参数范围，排除同名物理表。支持别名与连接。模式实际匹配的表、字段和正则有效性由服务端确定。未覆盖动态参数或 REGEXP 库名。 |
 | MySQL 切换数据库后的补全 | `mysqlRoutineMetadataFollowsOwner` | 用离线快照测试 USE 后的 FROM、SHOW TABLES、再次 USE 和系统视图字段。仅提供同一连接、驱动及服务身份的有效数据库，排除失效快照，保留当前库对未限定表的绑定。 |
 | 联邦目录补全 | `testDesktopCatalogCompletion` | Trino、Doris、StarRocks 覆盖同名模式隔离、未加载的目录、失效快照、注释、关键字、分隔符转义，验证光标在名称中间时保留后续 WHERE。 |
 | 多字节替代引号 | `scriptDelimitersInsideTokens`、`compiler_test.cpp`、`completion_test.cpp` | 对照 2、3、4 字节定界符、错配、文本中的分号和注释、原方言回写，以及动态 SQL 完整和未闭合字面量的替换位置。 |
 | Oracle 客户端脚本 | `oracleAnonymousScriptBoundaries`、`oracleBatchAndCommentLayout` | 对照带局部过程、标签、嵌套块、CASE、替代引号的匿名块、缺失外层 END 的反例，以及多行除法和带注释的斜杠分隔行。覆盖 LF、CRLF 和单独 CR。五千行包体用于防止反复扫描已读内容。 |
 | 瀚高包分隔行 | `highGoLegacyCompatibility` | 瀚高 9.0 的包声明在斜杠后允许单行注释、同一行闭合的块注释，保留后续查询。带数字的斜杠行继续报错。 |
+| 独立注释与尾注 | `projectionCommentLineBoundaries` | 对 MySQL、PostgreSQL、Oracle、SQL Server 的三种预设和 CR、LF、CRLF 输入验证独立行的单行及块注释保留行边界，字段尾注仍在原字段所在行，并核对重复格式化及重新编译。 |
+| 别名和行尾注释对齐 | `projectionAliasAndCommentLayout` | 在四种方言的 SELECT 中分别验证 AS、隐式别名、连续行尾注释的开关和重复格式化。检查 ClickHouse 表名及别名原始大小写。 |
 | 格式化注释保真 | `oracleBatchAndCommentLayout` | 六个方言、三种预设、两种逗号位置。检查行尾注释、最后一条语句、注释中的空格和制表符。再次格式化结果应保持不变。 |
 | 长 SQL 文件 | `testLongFailedSqlExport` | 验证 MySQL 超过 256 KiB 的语句保留末尾含分号的多字节文本。用临时 SQLite 库验证执行失败后导出完整语句，超限时显示未导出条数。 |
 | 文件预处理 | `testSqlFileDirectiveLexing` | 验证 SQL*Plus 命令及文件包含跳过多行文本、带引号标识符、美元引号和嵌套注释。用临时目录测试真实的嵌套包含与循环引用，不执行 SQL。 |
@@ -166,6 +196,23 @@ SQL Server 未知目标库默认架构时，补全可插入显式架构，语义
 
 Gauss 系列用例验证客户端脚本切分。Gauss 系列的未加引号函数体和过程体仍需单独验证完整过程语法、语义及服务端行为。
 SQL Server 投影建表的推断范围限于当前脚本和已知对象。未接入 `INTO ... ON 文件组`、跨会话的全局临时表发现或完整的 IDENTITY 继承规则。
+
+- `foldNamedRegionsAndJoins`、`testNamedSqlFolds` 覆盖独占一行的命名注释区域、嵌套查询中多行 JOIN 的结束位置和编辑器立即折叠、后台折叠。引号和美元字符串内的伪标记、未闭合区域不生成命名折叠。禁用折叠时快捷操作也不应隐藏正文。
+
+- `testInsertProjectionPairs`、`testInsertStatusAfterDiagnostics` 检查未闭合的多行 VALUES、MySQL 分区目标与 ROW、PostgreSQL OVERRIDING、SQL Server TOP、表提示及 OUTPUT INTO。只标记显式目标列和对应表达式，输出目标列表不参与匹配。
+- `wideCteCompletionAndDepthBudget` 覆盖 PostgreSQL、Greenplum 和 Cloudberry 超过 5000 个词法单元的 CTE，用尾列补全和替换范围检验列传递。300 层括号应返回资源上限诊断。本用例仅覆盖本地前端。
+
+- `clientTemplateLayout` 对四种方言的单列、星号与限定星号执行三种预设的幂等检查。格式化器只原样保留 `${name}`、`#{row.id,jdbcType=BIGINT}` 这类客户端模板，保留源映射，不替换变量、不放宽执行语法。MySQL 按方言保留井号行注释，后续文字不能移出注释。
+
+- `unfinishedSelectBoundaries` 保留编辑中相邻顶层 SELECT 原有的换行，包含块注释和不同换行符。只对排版生效，不增加分号或改变执行切分。另验证集合运算、INSERT SELECT 和派生表。
+
+- `configuredSectionBreaks` 对比保留空行上限与语句间空行。覆盖行尾注释、单独注释、过程体、不同换行符与重复排版，语句间预设空行和原文保留行数取较大值。
+
+- `testCompletionOverlayLifetime` 同时测试编辑器自身和外层容器承载的候选列表。编辑区收窄至不足一行、只读切换、隐藏或光标不动仅更改选区时，旧候选不能遮挡其他面板或截获 Tab。使用手工送达的延迟结果检查恢复行为。
+
+- `incompleteQueryScopes` 还检查光标之前已闭合的派生表和 CTE。内层条件缺少最后一个操作数时，仅在补全副本中以等长空白掩蔽一个悬空词法单元。补全保留外层投影、注释、中文和表情后的替换位置，排除内层别名；正常语法检查仍报错。
+
+- `foldSharedLineKeepsFollowingSql` 和 `testNamedSqlFolds` 对比立即折叠与后台轮廓。多行 IN 列表、派生表、块注释或 CASE 末行还有其他 SQL 时，该行保持可见。结构范围仍包含闭合符，单独的右括号和 MySQL 的 END$$ 仍能折叠。
 
 ## 本地运行
 

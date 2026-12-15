@@ -1,6 +1,10 @@
 #include "frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "../postgres_vector.hpp"
+#include <cmath>
+#include <locale>
+#include <sstream>
 #include "../postgres_maintenance.hpp"
 #include "../postgresql_keywords.hpp"
 #include "../polardb_postgres.hpp"
@@ -1170,7 +1174,159 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     s.rowLocks.push_back(std::move(lock));
   }
 }
+void validatePostgresVectorIndex(Compilation &c, const ModelStatement &statement) {
+  if (statement.kind != StatementKind::Create || !statement.ddl ||
+      statement.ddl->object != ObjectKind::Index) return;
+  const auto &index = *statement.ddl;
+  if (index.indexMethod.size() != 1) return;
+  const auto &method = index.indexMethod.front();
+  const bool hnsw = method == "hnsw";
+  if (!hnsw && method != "ivfflat") return;
+  const auto report = [&](SourceRange range, std::string message) {
+    c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+  };
+  if (index.keys.size() != 1 || index.unique || !index.includeColumns.empty())
+    report(statement.origin, method + " requires a single key without UNIQUE or INCLUDE");
+  for (const auto &key : index.keys) {
+    checkStop(c);
+    const auto &expr = statement.expressions.at(key.expression);
+    if (key.descending || !key.nulls.empty())
+      report(expr.origin, method + " does not accept explicit key ordering");
+    if (key.operatorClass.empty()) continue;
+    // Other extensions may supply additional opclasses. Validate only the
+    // classes whose input and distance semantics are known here.
+    const auto &name = key.operatorClass.back();
+    const PostgresVectorClass *selected = nullptr;
+    for (const auto &entry : postgresVectorClasses)
+      if (entry.name == name) { selected = &entry; break; }
+    if (!selected) continue;
+    if (!hnsw && !selected->ivfflat) {
+      report(expr.origin, name + " is not an IVFFlat operator class");
+      continue;
+    }
+    SqlType input;
+    if (expr.castType) {
+      input = resolveDeclaredType(*expr.castType, c.model.sourceProfile(statement), TypeUse::Cast).type;
+    } else if (expr.binding && expr.binding->scope == statement.id && expr.binding->table < statement.tables.size()) {
+      const auto &table = statement.tables[expr.binding->table].definition;
+      if (table && expr.binding->column < table->columns.size()) {
+        const auto &column = table->columns[expr.binding->column];
+        if (column.sqlType) input = *column.sqlType;
+      }
+    }
+    const auto kind = postgresVectorKind(input);
+    if (kind == PostgresVectorKind::None) continue;
+    if (kind != selected->kind) {
+      report(expr.origin, name + " does not match the indexed vector type");
+      continue;
+    }
+    // Sparse index limits apply to the number of nonzero entries in
+    // individual rows, not to the declared dimension.
+    if (kind == PostgresVectorKind::Sparse) continue;
+    const std::uint64_t maximum = kind == PostgresVectorKind::Bit ? 64'000 :
+                                  kind == PostgresVectorKind::Half ? 4'000 : 2'000;
+    if (input.length && *input.length > maximum)
+      report(expr.origin, name + " exceeds the index dimension limit of " + std::to_string(maximum));
+  }
+
+  std::set<std::string> seen;
+  int m = 16, ef = 64;
+  SourceRange constraint = statement.origin;
+  bool valid = true;
+  for (const auto &option : index.postgresIndexStorage) {
+    checkStop(c);
+    if (option.name.size() != 1) continue;
+    const auto &name = option.name.front();
+    if (name != "m" && name != "ef_construction" && name != "lists") continue;
+    const auto &arg = option.argument;
+    if (hnsw ? name == "lists" : name != "lists") {
+      report(arg.range, name + " is not an option for " + method);
+      continue;
+    }
+    if (!seen.insert(name).second) {
+      report(arg.range, "duplicate " + method + " parameter: " + name);
+      valid = false;
+      continue;
+    }
+    const int minimum = name == "lists" ? 1 : name == "m" ? 2 : 4;
+    const int maximum = name == "lists" ? 32768 : name == "m" ? 100 : 1000;
+    auto spelling = std::string_view(arg.value);
+    if (!spelling.empty() && spelling.front() == '+') spelling.remove_prefix(1);
+    int value = 0;
+    const auto end = spelling.data() + spelling.size();
+    const auto parsed = std::from_chars(spelling.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value < minimum || value > maximum) {
+      report(arg.range, name + " requires an integer between " + std::to_string(minimum) +
+                        " and " + std::to_string(maximum));
+      valid = false;
+      continue;
+    }
+    if (name == "m") m = value;
+    if (name == "ef_construction") ef = value;
+    constraint = arg.range;
+  }
+  if (hnsw && valid && ef < 2 * m)
+    report(constraint, "HNSW ef_construction must be at least twice m");
+}
+
+PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &value, PostgresVectorKind kind) {
+  // Leave unusually large payloads and C-library-specific hexadecimal floats
+  // to the server. Storage is bounded by the input, never by a sparse dimension.
+  if (value.size() > 1024 * 1024 || value.find("0x") != std::string::npos ||
+      value.find("0X") != std::string::npos) return {};
+  std::istringstream stream(value);
+  stream.imbue(std::locale::classic());
+  const bool sparse = kind == PostgresVectorKind::Sparse;
+  const auto take = [&](char expected) {
+    stream >> std::ws;
+    if (stream.peek() != expected) return false;
+    stream.get();
+    return true;
+  };
+  const auto invalid = [&]() -> PostgresVectorLiteral {
+    return {{}, sparse ? "expected a sparse vector of the form {index:value,...}/dimensions"
+                       : "expected a nonempty vector of finite numbers in square brackets"};
+  };
+  if (!take(sparse ? '{' : '[')) return invalid();
+  std::uint64_t count = 0;
+  std::set<std::int64_t> nonzero;
+  if (!(sparse && take('}'))) {
+    for (;;) {
+      if ((count & 255u) == 0) checkStop(c);
+      // Do not apply pgvector's length limit to a different server.
+      if (count == 16'000 && c.options.extension == SqlExtension::CockroachDb) return {};
+      if (++count > 16'000)
+        return {{}, "vector literal exceeds 16000 entries"};
+      std::int64_t index = 0;
+      if (sparse && (!(stream >> index) || !take(':'))) return invalid();
+      float element = 0;
+      if (!(stream >> element) || !std::isfinite(element)) return invalid();
+      if (kind == PostgresVectorKind::Half && std::abs(element) >= 65520.0f)
+        return {{}, "halfvec element exceeds the finite half-precision range"};
+      if (sparse && element != 0 && !nonzero.insert(index).second)
+        return {{}, "sparsevec contains duplicate nonzero indices"};
+      if (take(sparse ? '}' : ']')) break;
+      if (!take(',')) return invalid();
+    }
+  }
+  if (sparse) {
+    std::int64_t dimensions = 0;
+    if (!take('/') || !(stream >> dimensions)) return invalid();
+    if (dimensions < 1 || dimensions > 1'000'000'000)
+      return {{}, "sparsevec dimension must be between 1 and 1000000000"};
+    if (!nonzero.empty() && (*nonzero.begin() < 1 || *nonzero.rbegin() > dimensions))
+      return {{}, "sparsevec index is outside the declared one-based range"};
+    count = static_cast<std::uint64_t>(dimensions);
+  }
+  stream >> std::ws;
+  if (!stream.eof()) return invalid();
+  return {count, nullptr};
+}
+
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
+  if (current().kind == TokenKind::Symbol &&
+      postgresDistanceOperator(context_.model.sourceProfile(), current().value) != PostgresDistance::None)
+    return {current().value, 70};
   if (usesCoreSqlGrammar(context_.options.extension)) {
     if (current().kind == TokenKind::Symbol &&
         (postgresRegexMatchOperator(current().value) || postgresOverlapOrRangeOperator(current().value)))

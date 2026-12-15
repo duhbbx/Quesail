@@ -566,15 +566,16 @@ bool WorkspaceTabs::matchesTabFilter(const QString& tabTitle, const QString& fil
 }
 
 QColor tabAccentColorForEnvironment(quesail::ConnectionEnvironment env, bool darkTheme) {
+    const auto colors = themePalette(darkTheme ? ThemeMode::Dark : ThemeMode::Light);
     switch (env) {
     case quesail::ConnectionEnvironment::Production:
-        return QColor(darkTheme ? QStringLiteral("#f87171") : QStringLiteral("#dc2626"));
+        return QColor(colors.badgeProdFg);
     case quesail::ConnectionEnvironment::Staging:
-        return QColor(darkTheme ? QStringLiteral("#fb923c") : QStringLiteral("#d97706"));
+        return QColor(colors.badgeStagingFg);
     case quesail::ConnectionEnvironment::Testing:
-        return QColor(darkTheme ? QStringLiteral("#facc15") : QStringLiteral("#ca8a04"));
+        return QColor(colors.badgeTestFg);
     case quesail::ConnectionEnvironment::Development:
-        return QColor(darkTheme ? QStringLiteral("#4ade80") : QStringLiteral("#16a34a"));
+        return QColor(colors.badgeDevFg);
     case quesail::ConnectionEnvironment::Unspecified:
         return {};
     }

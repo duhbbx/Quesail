@@ -2,6 +2,7 @@
 #include "result_model.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/catalog.hpp"
 #include <QHash>
 #include <QPair>
 #include <QSet>

@@ -38,6 +38,21 @@ bool builtinAcceptsDistinctAll(Dialect,std::string_view);
 bool nativeFunctionNeedsAdjacentParen(Dialect,std::string_view);
 bool postgresRegexMatchOperator(std::string_view);
 bool postgresSimilarMatchOperator(std::string_view);
+// These are overloadable operator spellings, not evidence of an installed
+// extension. In particular <-> is also used by built-in geometric types.
+enum class PostgresDistance { None, NumericVector, BitVector };
+inline PostgresDistance postgresDistanceOperator(DialectProfile profile, std::string_view op) {
+  if (profile.dialect != Dialect::PostgreSQL ||
+      (profile.extension != SqlExtension::None && profile.extension != SqlExtension::AlloyDb &&
+       profile.extension != SqlExtension::CockroachDb))
+    return PostgresDistance::None;
+  if (op == "<->" || op == "<#>" || op == "<=>") return PostgresDistance::NumericVector;
+  if (profile.extension == SqlExtension::None) {
+    if (op == "<+>") return PostgresDistance::NumericVector;
+    if (op == "<~>" || op == "<%>") return PostgresDistance::BitVector;
+  }
+  return PostgresDistance::None;
+}
 bool postgresOverlapOrRangeOperator(std::string_view);
 bool postgresCatalogOperatorsFirst(const NameResolutionContext &);
 const TableDefinition *postgresCompositeDefinition(const ModelProgram &,

@@ -3878,6 +3878,15 @@ int main() {
           const auto again = checkSqlScript(dialect, formatted.sql);
           require(again.ok() && again.statements == 2 && again.routines == 1,
                   "formatted script lost the procedure boundary");
+          const auto reset = "DELIMITER //" + eol + "SELECT 'one" + eol + "DELIMITER;" + eol +
+                             "two'//" + eol + "dELIMITER;  " + eol + "SELECT 2;" + eol + "SELECT 3;";
+          const auto checkedReset = checkSqlScript(dialect, reset);
+          const auto formattedReset = formatSql(dialect, reset);
+          require(checkedReset.ok() && checkedReset.statements == 3 && formattedReset.ok() &&
+                      checkSqlScript(dialect, formattedReset.sql).statements == 3,
+                  "compact delimiter reset lost a statement or consumed a literal");
+          require(!checkSqlScript(dialect, "DELIMITER //\nSELECT 1//\nDELIMITER;garbage\nSELECT 2;").ok(),
+                  "accepted a malformed compact delimiter reset");
           const auto conflict = "DELIMITER ##" + eol + "SELECT 1##";
           require(!formatSql(dialect, conflict).ok() && !checkSqlScript(dialect, conflict).ok(),
                   "comment delimiter swallowed client SQL");
@@ -4219,6 +4228,30 @@ int main() {
     }
     {
       const auto ora = Dialect::Oracle;
+      const auto block = compileRoutine(ora, "BEGIN SET TRANSACTION READ WRITE; SAVEPOINT before_move; "
+                                             "ROLLBACK TO SAVEPOINT before_move; COMMIT; END;");
+      std::vector<TransactionAction> actions;
+      for (const auto &step : block.model.nodes)
+        for (const auto &query : step.code.queries)
+          if (query.transaction) actions.push_back(query.transaction->action);
+      require(block.ok() && actions == std::vector<TransactionAction>{
+                  TransactionAction::OracleSet, TransactionAction::Savepoint,
+                  TransactionAction::RollbackTo, TransactionAction::Commit},
+              "Oracle nested transaction effects must be kept in the procedure model");
+      for (const std::string eol : {"\r", "\n", "\r\n"}) {
+        for (const bool commaFirst : {false, true}) {
+          const auto view = std::string("CREATE OR REPLACE VIEW v AS SELECT sku") +
+              (commaFirst ? "" : ",") + " -- product" + eol + (commaFirst ? "," : "") +
+              "(SELECT MAX(amount) FROM stock) AS available FROM inventory;";
+          const auto formatted = formatSql(ora, view);
+          const auto comment = formatted.sql.find("-- product");
+          const auto subquery = formatted.sql.find('(', comment);
+          require(formatted.ok() && comment != std::string::npos && subquery != std::string::npos &&
+                      formatted.sql.find_first_of("\r\n", comment) < subquery &&
+                      checkSqlScript(ora, formatted.sql).ok() && formatSql(ora, formatted.sql).sql == formatted.sql,
+                  "an Oracle view line comment swallowed a parenthesized projection");
+        }
+      }
       const std::string source = R"SQL(
 DECLARE
   CURSOR order_lines IS SELECT 1 AS line_qty FROM SYS.DUAL;

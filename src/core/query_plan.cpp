@@ -72,6 +72,8 @@ bool supportsExplainStatement(DatabaseKind kind, const QString &firstKeyword,
            first == QLatin1String("INSERT");
   if (QStringList{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"}.contains(first))
     return true;
+  if (kind == DatabaseKind::SQLite && first == QLatin1String("VALUES"))
+    return true;
   if (first == QLatin1String("TABLE") || first == QLatin1String("VALUES")) {
     return usesNativePostgres(kind) || kind == DatabaseKind::OpenGauss ||
            isMySqlFamily(kind) || kind == DatabaseKind::DuckDb ||

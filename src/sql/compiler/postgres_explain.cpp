@@ -5,19 +5,6 @@
 
 namespace quesail::sql::compiler {
 namespace {
-std::optional<bool> booleanOption(std::string_view value) {
-  const auto word = asciiUpper(value);
-  if (word == "1") return true;
-  if (word == "0") return false;
-  if (word.empty()) return {};
-  for (auto affirmative : {std::string_view("TRUE"), std::string_view("YES")})
-    if (affirmative.substr(0, word.size()) == word) return true;
-  for (auto negative : {std::string_view("FALSE"), std::string_view("NO")})
-    if (negative.substr(0, word.size()) == word) return false;
-  if (word == "ON") return true;
-  if (word == "OFF" || word == "OF") return false;
-  return {};
-}
 constexpr std::string_view formats[] = {"TEXT", "XML", "JSON", "YAML"};
 constexpr std::string_view serializations[] = {"NONE", "TEXT", "BINARY"};
 }
@@ -140,7 +127,7 @@ Statement Parser::postgresExplain() {
           const bool negative = at("-");
           if (signedArgument) take();
           const auto &boolean = current();
-          auto match = signedArgument ? std::optional<bool>{} : booleanOption(boolean.value);
+          auto match = signedArgument ? std::optional<bool>{} : postgresBooleanOption(boolean.value);
           if (boolean.kind == TokenKind::Number) {
             std::string digits;
             for (const auto ch : boolean.value)

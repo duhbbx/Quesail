@@ -46,13 +46,13 @@ QStringList statements(const QString& script) {
     const auto bytes=script.toUtf8();
     const std::string_view text(bytes.constData(),bytes.size());
     QStringList result;
-    for (const auto& part:sql::splitStatements(text,sql::Dialect::PostgreSQL))
+    for (const auto& part:sql::splitStatements(text,sql::Dialect::CockroachDb))
         result << QString::fromUtf8(bytes.mid(part.begin,part.end-part.begin)).trimmed();
     return result;
 }
 QString indexOn(const QString& definition,const CatalogNode& target) {
     const auto bytes=definition.toUtf8();
-    const auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::PostgreSQL);
+    const auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::CockroachDb);
     if (!result.diagnostics.empty()) fail("无法迁移物化视图索引定义。");
     const auto& tokens=result.tokens;
     const auto text=[&](size_t i){return bytes.mid(tokens.at(i).begin,tokens.at(i).end-tokens.at(i).begin);};

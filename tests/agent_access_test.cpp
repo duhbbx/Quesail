@@ -1,6 +1,7 @@
 #include "sqlite_fixture.hpp"
 #include "../src/core/ai_protocol.hpp"
 #include "../src/core/agent_commands.hpp"
+#include "../src/core/agent_sample.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/agent_management.hpp"
@@ -205,6 +206,87 @@ private slots:
         QCOMPARE(agentPermission(policy, changed), AgentPermission::Disabled);
         f.grant(AgentPermission::Disabled);
         QCOMPARE(runAgentTool(f.workspace, "quesail_query", query).code, QString("ACCESS_DENIED"));
+    }
+
+    void agentSqlPreservesQuotedContentAndCompoundBoundaries() {
+        struct RecordingDatabase final : Database {
+            QStringList sent;
+            QVector<bool> definition;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                sent << sql;
+                definition << definitionMode_;
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return {}; }
+        } db;
+        ConnectionProfile p;
+        p.driver = DatabaseKind::PostgreSQL;
+        for (const auto &statement : QStringList{
+                "SELECT 'value;A' AS v, 'John''s' AS author",
+                "SELECT $$a; -- text$$ AS a, $q$中文 /* note */ ' $q$ AS b",
+                "SELECT '100%2' AS pct, 'FROM orders' AS marker, '' AS blank"}) {
+            const auto result = queryAgentServer(db,p,"public",statement + ";",10,cancellation(),true);
+            QVERIFY2(result,qPrintable(result.code + " " + result.message));
+            QCOMPARE(result.data.value("sql").toString(),statement);
+            QCOMPARE(db.sent.takeLast(),"SELECT * FROM (" + statement + ") AS quesail_agent_result LIMIT 11");
+        }
+        QVERIFY(!queryAgentServer(db,p,"public","SELECT 'a;b'; SELECT 2",10,cancellation(),true));
+        QVERIFY(!queryAgentServer(db,p,"public","SELECT $tag$missing",10,cancellation(),true));
+        QVERIFY(db.sent.isEmpty());
+
+        p.driver = DatabaseKind::MySQL;
+        const QString jsonTable = "SELECT r.n, r.label FROM JSON_TABLE('[{\"label\":\"update; delete\"}]', "
+            "'$[*]' COLUMNS (n FOR ORDINALITY, label VARCHAR(20) PATH '$.label')) AS r";
+        const auto jsonRead = queryGenericSqlServer(db,p,{},jsonTable,10,cancellation(),true);
+        QVERIFY2(jsonRead,qPrintable(jsonRead.code + " " + jsonRead.message));
+        QCOMPARE(db.sent.takeLast(), jsonTable);
+        QVERIFY(!queryGenericSqlServer(db,p,{},jsonTable + " FOR UPDATE",10,cancellation(),true));
+        QVERIFY(!queryGenericSqlServer(db,p,{},jsonTable + "; DELETE FROM events",10,cancellation(),true));
+        QVERIFY(db.sent.isEmpty());
+        const QString mysqlBody = "CREATE PROCEDURE rollup_day() outer_block: BEGIN "
+            "DECLARE n INT DEFAULT 2; inner_loop: REPEAT SET n=n-1; "
+            "SELECT CASE WHEN n=0 THEN 'END;' ELSE 'continue' END; "
+            "UNTIL n=0 END REPEAT inner_loop; END /* done */ outer_block";
+        const auto acceptedMysql = executeAgentSql(db,p,{},mysqlBody+";",10,false,AgentPermission::FullAccess,1,cancellation());
+        QVERIFY2(acceptedMysql,qPrintable(acceptedMysql.message));
+        QCOMPARE(db.sent, QStringList{mysqlBody});
+        db.sent.clear();
+        p.driver = DatabaseKind::SQLServer;
+        const QString branch = "IF EXISTS (SELECT 1 FROM sysobjects) BEGIN PRINT N'ok;'; END "
+                               "ELSE BEGIN PRINT N'empty'; END;";
+        const auto batch = executeAgentSql(db,p,{},branch+"\r\nGO -- end",10,false,AgentPermission::FullAccess,1,cancellation());
+        QVERIFY2(batch,qPrintable(batch.message));
+        QCOMPARE(db.sent, QStringList{branch});
+        db.sent.clear();
+        p.driver = DatabaseKind::Oracle;
+        const QString cte = "WITH pairs AS (SELECT d.x,d.y FROM (SELECT 1 AS x,2 AS y FROM dual) d) "
+                            "SELECT p.x,p.y FROM pairs p";
+        const auto read = queryGenericSqlServer(db,p,{},cte,10,cancellation(),true);
+        QVERIFY2(read,qPrintable(read.code + " " + read.message));
+        QCOMPARE(db.sent.size(),1);
+        QCOMPARE(db.sent.takeLast(),cte);
+        QVERIFY(!queryGenericSqlServer(db,p,{},cte + "; DELETE FROM pairs",10,cancellation(),true));
+        QVERIFY(!queryGenericSqlServer(db,p,{},"WITH pairs AS (SELECT 1 AS x FROM dual) DELETE FROM t",
+                                       10,cancellation(),true));
+        QVERIFY(db.sent.isEmpty());
+        for (const auto &body : QStringList{
+                "BEGIN NULL; END;",
+                "BEGIN NULL; NULL; END;",
+                "DECLARE v VARCHAR2(10) := q'[x;y]'; BEGIN IF v IS NOT NULL THEN NULL; END IF; END;",
+                "CREATE OR REPLACE PROCEDURE nested_p AS PROCEDURE inner_p IS BEGIN NULL; END inner_p; "
+                "BEGIN inner_p; END nested_p;",
+                "CREATE OR REPLACE PROCEDURE demo_p AS BEGIN NULL; END;",
+                "CREATE OR REPLACE PACKAGE demo_pkg AS PROCEDURE p; FUNCTION f RETURN NUMBER; END demo_pkg;"}) {
+            const auto denied = executeAgentSql(db,p,{},body + "\n/",10,false,AgentPermission::ReadOnly,1,cancellation());
+            QVERIFY(!denied);
+            QVERIFY(db.sent.isEmpty());
+            const auto accepted = executeAgentSql(db,p,{},body + "\n/",10,false,AgentPermission::FullAccess,1,cancellation());
+            QVERIFY2(accepted,qPrintable(accepted.code + " " + accepted.message));
+            QCOMPARE(db.sent.size(),1);
+            QCOMPARE(db.sent.takeLast(),body);
+            QVERIFY(db.definition.last());
+        }
     }
 
     void configurableSqlExecutionLimits() {
@@ -432,6 +514,11 @@ private slots:
         const auto session = opened.value("session").toString();
         QVERIFY2(!session.isEmpty(), QJsonDocument(opened).toJson().constData());
         QVERIFY(own->execute("INSERT INTO agent_values VALUES (4, 'later', NULL)", {}, token).error.isEmpty());
+        const auto quoted = rpcCall(child, "quesail_query",
+            {{"session", session}, {"sql", "SELECT 'one;two' AS label, 'a''b' AS author, '中文 -- text' AS note"}}, 8);
+        const auto quotedRows = quoted.value("rows").toArray();
+        QCOMPARE(quotedRows.size(),1);
+        QCOMPARE(quotedRows.at(0).toArray(),QJsonArray({"one;two","a'b","中文 -- text"}));
         const auto pinned = rpcCall(child, "quesail_query", {{"session", session}, {"sql", "SELECT count(*) FROM agent_values"}}, 3);
         QVERIFY2(pinned.value("rows").toArray().size() == 1, QJsonDocument(pinned).toJson().constData());
         QCOMPARE(pinned.value("rows").toArray().at(0).toArray().at(0).toString(), QString("2"));

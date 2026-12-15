@@ -82,6 +82,7 @@ private:
         Authorization authorization;
     };
     const quesail::ConnectionProfile *profileFor(const QString &id) const;
+    void runAtCursor(QueryPane &);
     void submit(QueryPane &, const QString &, Mode, int documentStart = -1,
                 quesail::TransactionAction = quesail::TransactionAction::None);
     void dispatch(QueryPane&, const QString&, Mode, quesail::TransactionAction, const QueryMessageSource&,

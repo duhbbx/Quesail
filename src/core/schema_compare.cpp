@@ -1,8 +1,10 @@
 #include "quesail/schema_compare.hpp"
+#include "postgres_view_comments.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/table_design.hpp"
 
@@ -22,6 +24,22 @@ using K = DatabaseKind;
 
 QString normalizeName(const QString &name, bool caseInsensitive) {
     return caseInsensitive ? name.toCaseFolded() : name;
+}
+
+// Keep MySQL's legacy and explicit three-byte UTF-8 names equivalent.
+// Do not assume the same alias policy on compatible servers.
+bool sameEncodingName(const QString &a, const QString &b, DatabaseKind source, DatabaseKind target) {
+    if (a.compare(b, Qt::CaseInsensitive) == 0)
+        return true;
+    if (source != K::MySQL || target != K::MySQL)
+        return false;
+    const auto canonical = [](QString name) {
+        name = name.toLower();
+        if (name == "utf8" || name.startsWith("utf8_"))
+            name.insert(4, "mb3");
+        return name;
+    };
+    return canonical(a) == canonical(b);
 }
 
 QString effectiveSchema(const er::Project &project, const TableDefinition &table) {
@@ -103,6 +121,39 @@ QString formatObjectSummary(const TableObject &obj) {
     return {};
 }
 
+// Compare SQL fragments without changing the content of string literals,
+// quoted identifiers or comments. A line break ending a comment is significant.
+QString comparableSql(const QString &text, DatabaseKind dialect, bool foldWords = false) {
+    if (text.isEmpty())
+        return {};
+    const auto bytes = text.toUtf8();
+    const auto lexed = sql::lex(std::string_view(bytes.constData(), std::size_t(bytes.size())), scriptDialect(dialect));
+    if (!lexed.diagnostics.empty() || lexed.tokens.empty())
+        return text.trimmed();
+    QString result;
+    result.reserve(text.size());
+    std::size_t offset = 0;
+    bool afterComment = false;
+    for (const auto &token : lexed.tokens) {
+        if (offset && token.begin > offset) {
+            const std::string_view gap(bytes.constData() + offset, token.begin - offset);
+            result += afterComment && gap.find_first_of("\r\n") != std::string_view::npos ? '\n' : ' ';
+        }
+        const auto part = QString::fromUtf8(bytes.constData() + token.begin, int(token.end - token.begin));
+        result += foldWords && token.kind == sql::TokenKind::Word ? part.toCaseFolded() : part;
+        offset = token.end;
+        afterComment = token.kind == sql::TokenKind::Comment;
+    }
+    return result;
+}
+
+// Replacing these index classes by a normal B-tree changes what can be
+// indexed, even if physical table options are excluded from comparison.
+bool specializedIndex(const TableObject &obj) {
+    const auto method = obj.method.trimmed().toUpper();
+    return method == "SPATIAL" || method == "BITMAP" || method == "FULLTEXT";
+}
+
 QString normalizedIndexExpression(const TableObject &obj, DatabaseKind dialect, bool caseInsensitive) {
     const QString expr = obj.expression.trimmed();
     if (!expr.isEmpty()) {
@@ -117,7 +168,7 @@ QString normalizedIndexExpression(const TableObject &obj, DatabaseKind dialect, 
             }
         } catch (const std::exception &) {
         }
-        return normalizeName(expr.simplified(), caseInsensitive);
+        return comparableSql(expr, dialect, caseInsensitive);
     }
     if (!obj.columns.isEmpty()) {
         QStringList norm;
@@ -134,9 +185,9 @@ QString normalizedViewQuery(const TableDefinition &view, DatabaseKind dialect) {
     if (raw.isEmpty())
         return {};
     try {
-        return er::viewBody(raw, dialect).simplified();
+        return comparableSql(er::viewBody(raw, dialect), dialect);
     } catch (const std::exception &) {
-        return raw.simplified();
+        return comparableSql(raw, dialect);
     }
 }
 
@@ -154,6 +205,9 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
                             const SchemaCompareOptions &options,
                             bool renamed,
                             QVector<SchemaPropertyDiff> &out) {
+    const auto differentSql = [&](const QString &a, const QString &b, bool foldWords = false) {
+        return a != b && comparableSql(a, srcDialect, foldWords) != comparableSql(b, dstDialect, foldWords);
+    };
     if (renamed)
         out.push_back({QStringLiteral("表名"), src.node.object, dst.node.object});
 
@@ -165,6 +219,16 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             out.push_back({QStringLiteral("视图定义"), srcBody, dstBody});
         if (!options.ignoreComments && src.comment != dst.comment)
             out.push_back({QStringLiteral("视图注释"), src.comment, dst.comment});
+        if (!options.ignoreComments && design::supportsPostgresViewComments(dstDialect)) {
+            QHash<QString,QString> comments;
+            for (const auto &column : dst.columns)
+                if (!column.comment.isEmpty()) comments.insert(column.name, column.comment);
+            for (const auto &column : src.columns) {
+                const auto prior = comments.value(column.name);
+                if (column.comment != prior)
+                    out.push_back({quesail::trText(QStringLiteral("字段 %1.注释")).arg(column.name), column.comment, prior});
+            }
+        }
         return;
     }
 
@@ -174,9 +238,9 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
     if (!options.ignoreTableOptions) {
         if (src.engine.compare(dst.engine, Qt::CaseInsensitive) != 0)
             out.push_back({QStringLiteral("存储引擎"), src.engine, dst.engine});
-        if (src.charset.compare(dst.charset, Qt::CaseInsensitive) != 0)
+        if (!sameEncodingName(src.charset, dst.charset, srcDialect, dstDialect))
             out.push_back({QStringLiteral("字符集"), src.charset, dst.charset});
-        if (src.collation.compare(dst.collation, Qt::CaseInsensitive) != 0)
+        if (!sameEncodingName(src.collation, dst.collation, srcDialect, dstDialect))
             out.push_back({QStringLiteral("排序规则"), src.collation, dst.collation});
         if (src.rowFormat.compare(dst.rowFormat, Qt::CaseInsensitive) != 0)
             out.push_back({QStringLiteral("行格式"), src.rowFormat, dst.rowFormat});
@@ -192,13 +256,15 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
                            dst.strict ? QStringLiteral("是") : QStringLiteral("否")});
     }
 
+    const bool matchColumnNames = options.caseInsensitiveNames ||
+                                  (isMySqlFamily(srcDialect) && isMySqlFamily(dstDialect));
     QHash<QString, int> dstColIndex;
     for (int i = 0; i < dst.columns.size(); ++i)
-        dstColIndex.insert(normalizeName(dst.columns[i].name, options.caseInsensitiveNames), i);
+        dstColIndex.insert(normalizeName(dst.columns[i].name, matchColumnNames), i);
 
     QSet<QString> matchedDstCols;
     for (const auto &sc : src.columns) {
-        const QString key = normalizeName(sc.name, options.caseInsensitiveNames);
+        const QString key = normalizeName(sc.name, matchColumnNames);
         const auto it = dstColIndex.constFind(key);
         if (it == dstColIndex.cend()) {
             out.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(sc.name), formatColumnSummary(sc), QStringLiteral("(不存在)")});
@@ -206,7 +272,9 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
         }
         matchedDstCols.insert(key);
         const auto &dc = dst.columns[*it];
-        if (sc.type.simplified().compare(dc.type.simplified(), Qt::CaseInsensitive) != 0)
+        if (!options.caseInsensitiveNames && sc.name != dc.name)
+            out.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(sc.name), sc.name, dc.name});
+        if (differentSql(sc.type, dc.type, true))
             out.push_back({quesail::trText(QStringLiteral("字段 %1.类型")).arg(sc.name), sc.type, dc.type});
         if (sc.nullable != dc.nullable)
             out.push_back({quesail::trText(QStringLiteral("字段 %1.可空")).arg(sc.name),
@@ -231,22 +299,22 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
                            dc.autoIncrement ? QStringLiteral("是") : QStringLiteral("否")});
         if (!options.ignoreComments && sc.comment != dc.comment)
             out.push_back({quesail::trText(QStringLiteral("字段 %1.注释")).arg(sc.name), sc.comment, dc.comment});
-        if (sc.generatedExpression.simplified() != dc.generatedExpression.simplified() ||
+        if (differentSql(sc.generatedExpression, dc.generatedExpression) ||
             sc.generation.compare(dc.generation, Qt::CaseInsensitive) != 0) {
             out.push_back({quesail::trText(QStringLiteral("字段 %1.生成表达式")).arg(sc.name),
-                           sc.generatedExpression.simplified(),
-                           dc.generatedExpression.simplified()});
+                           sc.generatedExpression.trimmed(),
+                           dc.generatedExpression.trimmed()});
         }
         if (!options.ignoreTableOptions) {
-            if (sc.collation != dc.collation)
+            if (!sameEncodingName(sc.collation, dc.collation, srcDialect, dstDialect))
                 out.push_back({quesail::trText(QStringLiteral("字段 %1.排序规则")).arg(sc.name), sc.collation, dc.collation});
-            if (sc.attributes.simplified() != dc.attributes.simplified())
-                out.push_back({quesail::trText(QStringLiteral("字段 %1.属性")).arg(sc.name), sc.attributes.simplified(), dc.attributes.simplified()});
+            if (differentSql(sc.attributes, dc.attributes))
+                out.push_back({quesail::trText(QStringLiteral("字段 %1.属性")).arg(sc.name), sc.attributes.trimmed(), dc.attributes.trimmed()});
         }
     }
 
     for (const auto &dc : dst.columns) {
-        const QString key = normalizeName(dc.name, options.caseInsensitiveNames);
+        const QString key = normalizeName(dc.name, matchColumnNames);
         if (!matchedDstCols.contains(key))
             out.push_back({quesail::trText(QStringLiteral("字段 %1")).arg(dc.name), QStringLiteral("(不存在)"), formatColumnSummary(dc)});
     }
@@ -284,17 +352,27 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             const QString dExpr = normalizedIndexExpression(do_, dstDialect, options.caseInsensitiveNames);
             if (sExpr != dExpr)
                 out.push_back({quesail::trText(QStringLiteral("%1.字段")).arg(labelPrefix), sExpr, dExpr});
-            if (so.predicate.simplified() != do_.predicate.simplified())
-                out.push_back({quesail::trText(QStringLiteral("%1.条件")).arg(labelPrefix), so.predicate.simplified(), do_.predicate.simplified()});
+            if (normalizedIdentifierList(so.includedColumns, options.caseInsensitiveNames) !=
+                normalizedIdentifierList(do_.includedColumns, options.caseInsensitiveNames))
+                out.push_back({labelPrefix + ".INCLUDE", formatIdentifierList(so.includedColumns, srcDialect),
+                               formatIdentifierList(do_.includedColumns, dstDialect)});
+            if (so.nullsNotDistinct != do_.nullsNotDistinct)
+                out.push_back({labelPrefix + ".NULLS", so.nullsNotDistinct ? "NOT DISTINCT" : "DISTINCT",
+                               do_.nullsNotDistinct ? "NOT DISTINCT" : "DISTINCT"});
+            if (!options.ignoreTableOptions && differentSql(so.indexStorageParameters, do_.indexStorageParameters))
+                out.push_back({labelPrefix + ".WITH", so.indexStorageParameters, do_.indexStorageParameters});
+            if (differentSql(so.predicate, do_.predicate))
+                out.push_back({quesail::trText(QStringLiteral("%1.条件")).arg(labelPrefix), so.predicate.trimmed(), do_.predicate.trimmed()});
             if (so.enabled != do_.enabled)
                 out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             if (!options.ignoreComments && so.comment != do_.comment)
                 out.push_back({quesail::trText(QStringLiteral("%1.注释")).arg(labelPrefix), so.comment, do_.comment});
+            if ((!options.ignoreTableOptions || specializedIndex(so) || specializedIndex(do_)) &&
+                so.method.compare(do_.method, Qt::CaseInsensitive) != 0)
+                out.push_back({quesail::trText(QStringLiteral("%1.方法")).arg(labelPrefix), so.method, do_.method});
             if (!options.ignoreTableOptions) {
-                if (so.method.compare(do_.method, Qt::CaseInsensitive) != 0)
-                    out.push_back({quesail::trText(QStringLiteral("%1.方法")).arg(labelPrefix), so.method, do_.method});
                 if (so.tablespace != do_.tablespace)
                     out.push_back({quesail::trText(QStringLiteral("%1.表空间")).arg(labelPrefix), so.tablespace, do_.tablespace});
             }
@@ -340,17 +418,17 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
             break;
         }
         case TableObjectKind::Check:
-            if (so.expression.simplified() != do_.expression.simplified())
+            if (differentSql(so.expression, do_.expression))
                 out.push_back({quesail::trText(QStringLiteral("%1.表达式")).arg(labelPrefix),
-                               so.expression.simplified(), do_.expression.simplified()});
+                               so.expression.trimmed(), do_.expression.trimmed()});
             if (so.enabled != do_.enabled)
                 out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
                                do_.enabled ? QStringLiteral("是") : QStringLiteral("否")});
             break;
         case TableObjectKind::Trigger:
-            if (so.sql.simplified() != do_.sql.simplified())
-                out.push_back({quesail::trText(QStringLiteral("%1.定义")).arg(labelPrefix), so.sql.simplified(), do_.sql.simplified()});
+            if (differentSql(so.sql, do_.sql))
+                out.push_back({quesail::trText(QStringLiteral("%1.定义")).arg(labelPrefix), so.sql.trimmed(), do_.sql.trimmed()});
             if (so.enabled != do_.enabled)
                 out.push_back({quesail::trText(QStringLiteral("%1.启用")).arg(labelPrefix),
                                so.enabled ? QStringLiteral("是") : QStringLiteral("否"),
@@ -491,37 +569,81 @@ void prepareTableForCreate(TableDefinition &tbl, const ConnectionProfile &target
 
 void alignTableForModify(const TableDefinition &before, TableDefinition &desired,
                          const ConnectionProfile &target, const QString &targetSchema,
-                         const QString &sourceSchema, bool caseInsensitive) {
+                         const QString &sourceSchema, const SchemaCompareOptions &options) {
+    const bool caseInsensitive = options.caseInsensitiveNames;
+    if (options.ignoreComments)
+        desired.comment = before.comment;
+    if (options.ignoreTableOptions) {
+        desired.engine = before.engine;
+        desired.charset = before.charset;
+        desired.collation = before.collation;
+        desired.rowFormat = before.rowFormat;
+        desired.tablespace = before.tablespace;
+        desired.withoutRowid = before.withoutRowid;
+        desired.strict = before.strict;
+    }
+    if (target.driver == K::MySQL) {
+        if (sameEncodingName(desired.charset, before.charset, target.driver, target.driver))
+            desired.charset = before.charset;
+        if (sameEncodingName(desired.collation, before.collation, target.driver, target.driver))
+            desired.collation = before.collation;
+    }
     desired.node = before.node;
     desired.exists = before.exists;
     if (!before.node.tableProperties.isEmpty() && desired.node.tableProperties.isEmpty())
         desired.node.tableProperties = before.node.tableProperties;
 
-    QHash<QString, QString> beforeColNames;
+    // A case-only MySQL column edit is a rename. Treating it as a
+    // deletion plus an addition would destroy the column's data.
+    const bool mysqlColumns = isMySqlFamily(target.driver);
+    const bool matchColumnCaseInsensitively = caseInsensitive || mysqlColumns;
+    QHash<QString, const TableColumn *> beforeColumns;
     for (const auto &c : before.columns)
-        beforeColNames.insert(normalizeName(c.name, caseInsensitive), c.name);
+        beforeColumns.insert(normalizeName(c.name, matchColumnCaseInsensitively), &c);
 
     for (auto &c : desired.columns) {
-        const auto it = beforeColNames.constFind(normalizeName(c.name, caseInsensitive));
-        if (it != beforeColNames.cend())
-            c.originalName = *it;
-        else
+        const auto *old = beforeColumns.value(normalizeName(c.name, matchColumnCaseInsensitively));
+        if (!old) {
             c.originalName.clear();
+            continue;
+        }
+        c.originalName = old->name;
+        if (mysqlColumns && caseInsensitive)
+            c.name = old->name;
+        if (target.driver == K::MySQL && sameEncodingName(c.collation, old->collation, target.driver, target.driver))
+            c.collation = old->collation;
+        if (options.ignoreAutoIncrement) {
+            c.autoIncrement = old->autoIncrement;
+            if (c.generatedExpression.isEmpty() && old->generatedExpression.isEmpty())
+                c.generation = old->generation;
+        }
+        if (options.ignoreComments)
+            c.comment = old->comment;
+        if (options.ignoreTableOptions) {
+            c.collation = old->collation;
+            c.attributes = old->attributes;
+        }
     }
 
     auto objKey = [&](const TableObject &obj) {
         return QString::number(int(obj.kind)) + QLatin1Char(':') + normalizeName(obj.name, caseInsensitive);
     };
-    QHash<QString, QString> beforeObjNames;
+    QHash<QString, const TableObject *> beforeObjects;
     for (const auto &o : before.objects)
-        beforeObjNames.insert(objKey(o), o.name);
+        beforeObjects.insert(objKey(o), &o);
 
     for (auto &o : desired.objects) {
-        const auto it = beforeObjNames.constFind(objKey(o));
-        if (it != beforeObjNames.cend())
-            o.originalName = *it;
-        else
-            o.originalName.clear();
+        const auto *old = beforeObjects.value(objKey(o));
+        o.originalName = old ? old->name : QString();
+        if (old && o.kind == TableObjectKind::Index) {
+            if (options.ignoreComments)
+                o.comment = old->comment;
+            if (options.ignoreTableOptions) {
+                if (!specializedIndex(o) && !specializedIndex(*old)) o.method = old->method;
+                o.indexStorageParameters = old->indexStorageParameters;
+                o.tablespace = old->tablespace;
+            }
+        }
         if (o.kind != TableObjectKind::Trigger)
             o.sql.clear();
         if (o.kind == TableObjectKind::Index && o.expression.trimmed().isEmpty() && !o.columns.isEmpty()) {
@@ -551,11 +673,7 @@ QString renameTableSql(const ConnectionProfile &target, const TableDefinition &b
 }
 
 QString viewCreateOrReplaceSql(const ConnectionProfile &target, const TableDefinition &view, bool exists) {
-    QString body = view.rawSql.trimmed();
-    try {
-        body = er::viewBody(body, target.driver);
-    } catch (const std::exception &) {
-    }
+    const auto body = er::viewBody(view.rawSql, target.driver);
     const QString qualified = tableQualifiedName(target, view.node);
     const QString stmt = QStringLiteral("VIEW %1 AS\n%2").arg(qualified, body);
     if (!exists)
@@ -684,6 +802,7 @@ SchemaCompareResult compareSchemaProjects(const er::Project &source, const er::P
                                           const SchemaCompareOptions &options,
                                           const Cancellation &cancel) {
     SchemaCompareResult result;
+    result.options = options;
     result.sourceSchema = source.schema.isEmpty() ? source.database : source.schema;
     result.targetSchema = target.schema.isEmpty() ? target.database : target.schema;
 
@@ -1075,7 +1194,7 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
             }
         }
 
-        alignTableForModify(before, desired, target, destSchema, originSchemaRaw, true);
+        alignTableForModify(before, desired, target, destSchema, originSchemaRaw, result.options);
         statements << tableChangeSql(target, before, desired);
     }
 
@@ -1098,7 +1217,14 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
             view.node.schema = destSchema;
         }
         const bool isModify = (diff.kind == SchemaDiffKind::Modified);
-        if (isModify && target.driver == K::SQLite) {
+        if (design::supportsPostgresViewComments(target.driver)) {
+            const auto &previous = reverseDirection ? diff.sourceTable : diff.targetTable;
+            const auto *before = isModify && previous ? &*previous : nullptr;
+            if (!before || normalizedViewQuery(*before, target.driver) != normalizedViewQuery(view, target.driver))
+                statements << viewCreateOrReplaceSql(target, view, isModify);
+            if (!result.options.ignoreComments)
+                statements << design::postgresViewComments(target, view, before);
+        } else if (isModify && target.driver == K::SQLite) {
             statements << QStringLiteral("DROP VIEW ") + tableQualifiedName(target, view.node);
             statements << viewCreateOrReplaceSql(target, view, false);
         } else {

@@ -20,6 +20,7 @@ struct DecodedStringEscape {
   std::array<char, 4> bytes{};
 };
 std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view, bool allowZero = false);
+std::optional<DecodedStringEscape> decodeCockroachEscape(std::string_view);
 std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view, bool bytes);
 std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view);
 std::optional<std::string> decodeSqlUnicodeQuote(std::string_view, std::string_view escape, Compilation &);

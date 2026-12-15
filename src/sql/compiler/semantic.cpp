@@ -1,8 +1,16 @@
+#include "mysql_array_index.hpp"
+#include "mysql_json_functions.hpp"
+#include "mysql_generated.hpp"
+#include "calendar_fields.hpp"
+#include "doris_policy.hpp"
+#include "doris_columns.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/sqlserver_temporal.hpp"
 #include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "aggregate_functions.hpp"
+#include "db2_order.hpp"
+#include <unordered_map>
 #include "db2i.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -96,7 +104,8 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,profile,TypeUse::Literal).type):ValueType::Unknown;
       continue;
     }
-    if (e.kind == ExprKind::Cast || e.kind == ExprKind::Convert) {
+    if (e.kind == ExprKind::Cast || e.kind == ExprKind::TypeAnnotation || e.kind == ExprKind::Convert ||
+        (e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning)) {
       e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType, profile, TypeUse::Cast).type) : typeCategory(e.name, dialect);
       continue;
     }
@@ -117,7 +126,9 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       continue;
     }
     if (e.kind == ExprKind::Binary) {
-      if (e.value == "DIV") {
+      if (postgresDistanceOperator(profile, e.value) != PostgresDistance::None) {
+        e.type = ValueType::Unknown; // The overload is resolved during type inference.
+      } else if (e.value == "DIV") {
         e.type = ValueType::Integer;
       } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
         e.type = ValueType::Unknown;
@@ -201,6 +212,176 @@ class Semantics {
     }
     return q.expressions[id];
   }
+  // Reused CTEs can have many consumers. Inspect their ORDER BY once, and
+  // never inline their expressions into the consuming query's ID space.
+  std::unordered_map<QueryId, bool> db2ConstantOrdering;
+  bool db2ConstantSort(const ModelSelect &source) {
+    if (source.setOperation || source.valuesQuery) return false;
+    if (const auto hit = db2ConstantOrdering.find(source.id); hit != db2ConstantOrdering.end())
+      return hit->second;
+    std::vector<ExprId> pending;
+    for (const auto &order : source.orderBy) {
+      checkExpressionBudget();
+      const auto &key = expr(source, order.expression);
+      if (key.outputColumn) {
+        if (*key.outputColumn >= source.projections.size()) return false;
+        pending.push_back(source.projections[*key.outputColumn].expression);
+      } else if (key.kind == ExprKind::Number) {
+        // An ordinal may refer to an output expanded from a wildcard.
+        return false;
+      } else pending.push_back(order.expression);
+    }
+    bool constant = true;
+    while (constant && !pending.empty()) {
+      checkExpressionBudget();
+      const auto &value = expr(source, pending.back());
+      pending.pop_back();
+      switch (value.kind) {
+      case ExprKind::Number: case ExprKind::String: case ExprKind::BinaryLiteral:
+      case ExprKind::Boolean: case ExprKind::TypedLiteral: case ExprKind::Null:
+      case ExprKind::Parameter:
+        break;
+      case ExprKind::Cast: case ExprKind::Unary: case ExprKind::Binary:
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+        break;
+      default:
+        // An unknown expression is not proof of a constant sort.
+        constant = false;
+        break;
+      }
+    }
+    db2ConstantOrdering.emplace(source.id, constant);
+    return constant;
+  }
+  void db2InheritedSort(const ModelSelect &q, const ModelExpression &key,
+                        bool inWindow, bool rangeOffset = false) {
+    if (!key.rowBinding) return; // The binder reports missing or ambiguous sources.
+    const auto &table = q.tables.at(key.rowBinding->table);
+    switch (db2OrderSource(c.model, table, c.options.extension, inWindow)) {
+    case Db2OrderSource::Ineligible:
+      report(key, "Db2 ORDER OF requires an eligible nested table expression or CTE");
+      return;
+    case Db2OrderSource::MissingOrder:
+      report(key, "Db2 ORDER OF references a source without its own ORDER BY");
+      return;
+    case Db2OrderSource::Unknown: case Db2OrderSource::Unspecified:
+      return;
+    case Db2OrderSource::Ordered:
+      break;
+    }
+    const auto *source = &c.model.at(table.query - 1);
+    if ((c.options.extension == SqlExtension::None || (isDb2ForI(c.options.extension) && inWindow)) &&
+        db2ConstantSort(*source))
+      report(key, "Db2 ORDER OF requires an ordering that depends on source data");
+    // A single written key can inherit several sort expressions, including
+    // through another ORDER OF. RANGE offsets still require a single key.
+    for (std::size_t depth = 0; rangeOffset && depth < c.options.limits.nesting; ++depth) {
+      checkExpressionBudget();
+      if (source->orderBy.size() > 1) {
+        report(key, "Db2 RANGE with an offset cannot inherit multiple sort keys");
+        return;
+      }
+      if (source->orderBy.empty()) return;
+      const auto &inner = expr(*source, source->orderBy.front().expression);
+      if (inner.kind != ExprKind::Db2OrderOf || !inner.rowBinding) return;
+      const auto next = source->tables.at(inner.rowBinding->table).query;
+      if (!next) return;
+      source = &c.model.at(next - 1);
+    }
+  }
+  void db2WindowKeys(const ModelSelect &q, const ModelExpression &e) {
+    // Only the partition and sort expressions have these restrictions.
+    // The OLAP function arguments and frame offsets have different rules.
+    const auto count = e.window->partitions + e.window->ordering.size();
+    if (!count) return;
+    std::vector<ExprId> pending;
+    for (std::size_t i = 1; i <= count && i < e.operands.size(); ++i)
+      pending.push_back(e.operands[i]);
+    std::unordered_set<ExprId> seen;
+    while (!pending.empty()) {
+      checkExpressionBudget();
+      const auto id = pending.back();
+      pending.pop_back();
+      if (!id || !seen.insert(id).second) continue;
+      const auto &part = expr(q, id);
+      if (part.kind == ExprKind::Db2OrderOf) {
+        db2InheritedSort(q, part, true, e.window->frameUnit == "RANGE" && e.operands.size() > count + 1);
+        continue;
+      }
+      if (part.query) {
+        report(part, "Db2 window partition and ordering expressions cannot contain a subquery");
+        continue;
+      }
+      if (part.kind == ExprKind::Window) continue; // Diagnosed by the nesting walk.
+      if (part.kind == ExprKind::Call) {
+        if (callVolatility(part, c.dialect) == FunctionVolatility::Volatile)
+          report(part, "Db2 requires deterministic partition and order keys in OVER");
+        if (part.name.size() == 1 && (part.nameQuoted.empty() || !part.nameQuoted.front()) &&
+            (part.name.front() == "XMLQUERY" || part.name.front() == "XMLEXISTS"))
+          report(part, "Db2 does not allow XMLQUERY or XMLEXISTS in window keys");
+      }
+      pending.insert(pending.end(), part.operands.begin(), part.operands.end());
+    }
+  }
+  void db2Window(const ModelSelect &q, const ModelExpression &e,
+                 const ModelExpression &call, const std::string &name) {
+    if (db2WindowRequiresOrder(name) && e.window->ordering.empty())
+      report(e, "Db2 " + name + " requires ORDER BY inside OVER");
+    if (db2WindowForbidsFrame(name) && !e.window->frameUnit.empty())
+      report(e, "Db2 " + name + " cannot specify an explicit window frame");
+
+    for (const auto id : call.operands) {
+      checkExpressionBudget();
+      const auto &input = expr(q, id);
+      // A single star is already diagnosed by the Db2 COUNT(*) arity rule.
+      if (input.kind == ExprKind::Row || input.kind == ExprKind::NamedArgument ||
+          (input.kind == ExprKind::Star && call.operands.size() != 1))
+        report(input, "Db2 " + name + " requires scalar positional arguments");
+    }
+
+    const bool offset = name == "LAG" || name == "LEAD";
+    if (!offset && name != "NTILE" && name != "NTH_VALUE") return;
+    const auto index = name == "NTILE" ? 0u : 1u;
+    if (call.operands.size() <= index) return; // Optional offset or an arity error.
+    const auto &argument = expr(q, call.operands[index]);
+    const auto *value = &argument;
+    // NTILE and NTH_VALUE permit variables and casts, but not a per-row
+    // column. Do not guess whether an unresolved name denotes a variable.
+    if (!offset && argument.kind == ExprKind::Cast && argument.operands.size() == 1)
+      value = &expr(q, argument.operands.front());
+    const bool sign = value->kind == ExprKind::Unary && value->operands.size() == 1 &&
+                      (value->value == "+" || value->value == "-");
+    const bool negative = sign && value->value == "-";
+    if (sign) value = &expr(q, value->operands.front());
+    if (value->kind == ExprKind::Name && value->binding && !value->localSymbol) {
+      report(argument, "Db2 " + name + " position cannot depend on a row column");
+      return;
+    }
+    if (offset && (value->kind == ExprKind::Null || value->kind == ExprKind::String ||
+                   value->kind == ExprKind::Boolean || value->kind == ExprKind::Parameter ||
+                   value->kind == ExprKind::Binary || value->kind == ExprKind::Call || value->localSymbol)) {
+      report(argument, "Db2 " + name + " requires an integer constant offset");
+      return;
+    }
+    if (!offset && (value->kind == ExprKind::Binary || value->kind == ExprKind::Call ||
+                    value->kind == ExprKind::Window || value->query)) {
+      report(argument, "Db2 " + name + " requires a constant, variable or cast of one");
+      return;
+    }
+    if (value->kind != ExprKind::Number || value->value.empty()) return;
+    const bool integral = value->value.find_first_not_of("0123456789") == std::string::npos;
+    const bool zero = integral && value->value.find_first_not_of('0') == std::string::npos;
+    if (integral && !negative) {
+      std::int64_t number = 0;
+      const auto end = value->value.data() + value->value.size();
+      if (std::from_chars(value->value.data(), end, number).ec == std::errc::result_out_of_range)
+        report(argument, "Db2 " + name + " position is outside the BIGINT range");
+    }
+    if (offset && (!integral || (negative && !zero) || (zero && isDb2ForI(c.options.extension))))
+      report(argument, "invalid Db2 " + name + " offset for this platform");
+    if (!offset && (negative || zero))
+      report(argument, "Db2 " + name + " requires a positive position or bucket count");
+  }
   void frame(const ModelSelect &q, const ModelExpression &e) {
     if (!e.window || e.operands.empty())
       return;
@@ -224,6 +405,11 @@ class Semantics {
     if (e.windowValuePosition && (kind != RoutineKind::Window || name != "NTH_VALUE"))
       c.report(DiagnosticCode::InvalidQueryShape, e.windowValuePosition->origin,
                "FROM FIRST/LAST is specific to NTH_VALUE");
+    if (e.kind == ExprKind::Window && c.dialect == Dialect::Db2) {
+      db2WindowKeys(q, e);
+      if (kind == RoutineKind::Window && builtinCandidate(call, c.dialect))
+        db2Window(q, e, call, name);
+    }
     if (e.kind == ExprKind::Window && c.dialect == Dialect::SQLServer && spec.ordering.empty() &&
         (e.windowNullTreatment || !spec.frameUnit.empty()))
       report(e, "SQL Server window frames and explicit NULL treatment require ORDER BY");
@@ -435,6 +621,18 @@ class Semantics {
       report(e, "invalid argument count for RANDOM", DiagnosticCode::RoutineArgumentCount);
       return;
     }
+    if (isDorisGrammar(op->nativeProfile) && detail::dorisCollectionFunction(op->name)) {
+      if (op->name == "STRUCT_ELEMENT" && detail::dorisStructElementRemoved(c.options))
+        report(e, "Doris 4.1.3 起请改用 ELEMENT_AT 或下标访问 STRUCT", DiagnosticCode::UnsupportedVersion);
+      if ((op->name == "MAP" || op->name == "NAMED_STRUCT") && count % 2 && count >= op->minArguments)
+        report(e, op->name + " 的参数必须成对出现", DiagnosticCode::RoutineArgumentCount);
+      if (e.distinct) report(e, op->name + " 不支持 DISTINCT");
+      for (const auto id : e.operands) {
+        const auto &arg = expr(q, id);
+        if (arg.kind == ExprKind::Star || arg.kind == ExprKind::Row)
+          report(arg, op->name + " 需要标量或集合参数");
+      }
+    }
     if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
@@ -463,7 +661,8 @@ class Semantics {
           (negative && position > maxSigned + 1))
         continue; // A decimal constant outside the native ordinal range.
       if (negative || position == 0 || position > aggregate.arguments)
-        report(key, "GROUP_CONCAT ORDER BY position is outside the argument list");
+        report(key, aggregate.jsonArray ? "JSON_ARRAYAGG ORDER BY position is outside the argument list"
+                                        : "GROUP_CONCAT ORDER BY position is outside the argument list");
     }
   }
 
@@ -601,7 +800,7 @@ class Semantics {
           (!e.nameQuoted.empty() && e.nameQuoted.front())) return {};
       const auto name = asciiUpper(e.name.front());
       return (name == "ISNULL" || name == "COALESCE" || name == "NULLIF" || name == "CHOOSE" ||
-              sqlServerDateFunction(name) || sqlServerConstructor(name) || extremumName(name))
+              sqlServerDateFunction(name) || sqlServerConstructor(name) || sqlServerJsonScalar(name) || extremumName(name))
           ? name : std::string{};
     };
     auto value = [&](ExprId id) {
@@ -691,6 +890,54 @@ class Semantics {
         report(e,
                "SQL boolean literals are unavailable in this dialect baseline");
   }
+  void validateDorisBuildListing(const ModelSelect &q) {
+    // Only conjunctions of simple comparisons are accepted by the job
+    // manager. Use a worklist so a long AND chain does not recurse here.
+    std::vector<ExprId> work;
+    if (q.where) work.push_back(q.where);
+    while (!work.empty()) {
+      checkStop(c);
+      const auto &term = expr(q, work.back());
+      work.pop_back();
+      if (term.kind != ExprKind::Binary || term.operands.size() != 2) {
+        report(term, "SHOW BUILD INDEX 的 WHERE 只接受字段与字符串的比较");
+        continue;
+      }
+      if (term.value == "AND") {
+        work.push_back(term.operands[1]);
+        work.push_back(term.operands[0]);
+        continue;
+      }
+      const auto &field = expr(q, term.operands[0]);
+      const auto &value = expr(q, term.operands[1]);
+      const auto label = field.kind == ExprKind::Name && field.name.size() == 1
+          ? asciiUpper(field.name.front()) : std::string{};
+      if (!dorisBuildFilterColumn(label)) {
+        report(field, "索引构建任务只能按 TableName、PartitionName、State、CreateTime 或 FinishTime 筛选");
+        continue;
+      }
+      const bool time = label == "CREATETIME" || label == "FINISHTIME";
+      if (term.value != "=" && !(time && (term.value == ">" || term.value == ">=" ||
+          term.value == "<" || term.value == "<=" || term.value == "!=" || term.value == "<>"))) {
+        report(term, "此索引构建任务字段不支持该比较运算符");
+        continue;
+      }
+      if (value.kind != ExprKind::String && value.kind != ExprKind::Parameter)
+        report(value, "索引构建任务筛选值需要字符串");
+    }
+    for (const auto &key : q.orderBy) {
+      const auto &column = expr(q, key.expression);
+      if (column.kind != ExprKind::Name || column.name.size() != 1)
+        report(column, "SHOW BUILD INDEX 排序需要结果字段名");
+    }
+    for (auto id : {q.limit, q.offset}) if (id) {
+      const auto &n = expr(q, id);
+      if (n.kind != ExprKind::Parameter &&
+          (n.kind != ExprKind::Number || n.value.empty() || n.value.find_first_not_of("0123456789") != std::string::npos))
+        report(n, "SHOW BUILD INDEX 的 LIMIT 与 OFFSET 需要非负整数");
+    }
+  }
+
   void conditions(const ModelSelect &q) {
     if (q.context.environment == SemanticEnvironment::ProceduralCondition)
       for (const auto &p : q.projections)
@@ -701,6 +948,10 @@ class Semantics {
       condition(q, clause.deleteWhere);
     }
     condition(q, q.where);
+    if (q.dorisIndexPolicy)
+      detail::validateDorisPolicy(c, *q.dorisIndexPolicy, q.kind == StatementKind::DorisDropIndexPolicy);
+    if (q.inspection && q.inspection->kind == InspectionKind::DorisIndexBuildJobs)
+      validateDorisBuildListing(q);
     if (q.rowPolicy) condition(q, q.rowPolicy->check);
     if (q.oracleMultiInsert)
       for (const auto &branch : q.oracleMultiInsert->branches)
@@ -771,6 +1022,11 @@ class Semantics {
     if (q.ddl) {
       const auto &d = *q.ddl;
       condition(q, d.predicate);
+      if (isDorisGrammar(c.options.extension)) {
+        validateDorisColumns(d);
+        validateDorisIndexes(q, d);
+      }
+      if (c.options.extension == SqlExtension::StarRocks) validateStarRocksIndexes(q, d);
       if (d.olap) validateOlapLayout(d);
       auto constraint = [&](const auto &k) { condition(q, k.check); };
       auto column = [&](const auto &col) {
@@ -789,11 +1045,309 @@ class Semantics {
       }
     }
   }
+  void validateDorisColumns(const ModelDdl &d) {
+    const auto checkType = [&](const auto &column) {
+      if (!column.dorisRole || column.type.name.size() != 1) return;
+      const auto role = column.dorisRole->role;
+      const auto type = asciiUpper(column.type.name.front());
+      if (const auto *error = dorisColumnRoleError(role, type, column.type.structured || column.type.arrayDimensions))
+        c.report(DiagnosticCode::InvalidQueryShape, column.dorisRole->origin, error);
+    };
+    for (const auto &action : d.actions)
+      if (action.column) checkType(*action.column);
+    // A CREATE key is an ordered prefix. ALTER on an existing table need
+    // not repeat the table model, so don't infer it from an isolated action.
+    const bool aggregate = d.olap && d.olap->key == OlapKeyKind::Aggregate;
+    const bool explicitKeys = d.olap && d.olap->key != OlapKeyKind::Unspecified;
+    bool pastInlineKeys = false;
+    for (std::size_t i = 0; i < d.definitions.size(); ++i) {
+      checkStop(c);
+      const auto &column = d.definitions[i];
+      checkType(column);
+      if (column.dorisRole && column.dorisRole->role == DorisColumnRole::Key) {
+        if (explicitKeys ? i >= d.olap->keyColumns.size() : pastInlineKeys)
+          c.report(DiagnosticCode::InvalidQueryShape, column.dorisRole->origin,
+                   "Doris KEY columns must be in the leading key prefix");
+        continue;
+      }
+      pastInlineKeys = true;
+      if (column.dorisRole) {
+        if (!aggregate || i < d.olap->keyColumns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, column.dorisRole->origin,
+                   "Doris aggregation methods belong only to value columns of an AGGREGATE KEY table");
+      } else if (aggregate && i >= d.olap->keyColumns.size() &&
+                 (column.type.name.empty() || asciiUpper(column.type.name.back()) != "AGG_STATE")) {
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin, "missing aggregation method on Doris value column");
+      }
+    }
+  }
+  // Do not use the machine's locale or time zone when checking a wall
+  // clock schedule. Canonical date-only values start at midnight.
+  static bool starRocksStartTime(std::string_view text) {
+    if (text.size() == 8 || text.size() == 14) {
+      if (text.find_first_not_of("0123456789") != std::string_view::npos) return false;
+      auto normalized = std::string(text.substr(0, 4)) + "-" + std::string(text.substr(4, 2)) +
+                        "-" + std::string(text.substr(6, 2));
+      if (text.size() == 14)
+        normalized += " " + std::string(text.substr(8, 2)) + ":" + std::string(text.substr(10, 2)) +
+                      ":" + std::string(text.substr(12, 2));
+      return starRocksStartTime(normalized);
+    }
+    if ((text.size() != 10 && text.size() != 19) || !gregorianDateFields(text.substr(0, 10))) return false;
+    if (text.size() == 10) return true;
+    const auto pair = [&](std::size_t offset, int limit) {
+      const char a = text[offset], b = text[offset + 1];
+      return a >= '0' && a <= '9' && b >= '0' && b <= '9' && 10 * (a - '0') + (b - '0') < limit;
+    };
+    return text[10] == ' ' && text[13] == ':' && text[16] == ':' &&
+           pair(11, 24) && pair(14, 60) && pair(17, 60);
+  }
+
+  void validateDorisIndexProperties(const DorisIndexOptions &index) {
+    using Kind = DorisIndexType;
+    if (index.type == Kind::Inverted || index.type == Kind::Implicit) {
+      bool selected = false;
+      for (std::size_t i = 0; i < index.properties.size(); ++i) {
+        const auto key = asciiUpper(index.properties[i].first);
+        if (key != "ANALYZER" && key != "NORMALIZER") continue;
+        const auto kind = key == "ANALYZER" ? InspectionKind::DorisAnalyzers : InspectionKind::DorisNormalizers;
+        const auto range = i < index.propertyRanges.size() ? index.propertyRanges[i] : index.propertiesRange;
+        if (!detail::dorisPolicyAvailable(c.options, kind))
+          c.report(DiagnosticCode::UnsupportedVersion, range, "此版本不支持该倒排索引组件");
+        if (detail::dorisPolicyTrim(index.properties[i].second).empty())
+          c.report(DiagnosticCode::InvalidQueryShape, range, "倒排索引组件名称不能为空");
+        if (selected)
+          c.report(DiagnosticCode::InvalidQueryShape, range, "同一倒排索引不能同时指定 analyzer 和 normalizer");
+        selected = true;
+      }
+      return;
+    }
+    if (index.type != Kind::NgramBf && index.type != Kind::Ann) return;
+    const auto listRange = index.properties.empty() ? index.typeRange : index.propertiesRange;
+    bool method = false, metric = false, dimension = false;
+    for (std::size_t i = 0; i < index.properties.size(); ++i) {
+      checkStop(c);
+      const auto &property = index.properties[i].first;
+      const auto &value = index.properties[i].second;
+      const auto invalid = [&](std::string message) {
+        c.report(DiagnosticCode::InvalidQueryShape,
+                 i < index.propertyRanges.size() ? index.propertyRanges[i] : listRange, std::move(message));
+      };
+      const auto key = asciiUpper(property);
+      const auto integer = [&](int low, int high) {
+        const auto end = value.data() + value.size();
+        const auto begin = value.data() + (!value.empty() && value.front() == '+' ? 1 : 0);
+        int number = 0;
+        const auto result = std::from_chars(begin, end, number);
+        return result.ec == std::errc{} && result.ptr == end && number >= low && number <= high;
+      };
+      if (index.type == Kind::NgramBf) {
+        // Missing values use the engine defaults. Never inject defaults into
+        // the model, as they can change with the target server version.
+        if (key == "GRAM_SIZE") {
+          if (!integer(1, 255)) invalid("NGRAM_BF 的 gram_size 需要 1 到 255 之间的整数");
+        } else if (key == "BF_SIZE") {
+          if (!integer(64, 65535)) invalid("NGRAM_BF 的 bf_size 需要 64 到 65535 之间的整数");
+        } else invalid("NGRAM_BF 只接受 gram_size 和 bf_size 属性");
+      } else if (key == "INDEX_TYPE") method = !value.empty();
+      else if (key == "METRIC_TYPE") metric = !value.empty();
+      else if (key == "DIM") {
+        dimension = true;
+        if (!integer(1, std::numeric_limits<int>::max())) invalid("ANN 的 dim 需要正整数");
+      }
+    }
+    if (index.type == Kind::Ann && (!method || !metric || !dimension))
+      c.report(DiagnosticCode::InvalidQueryShape, listRange, "ANN 需要 index_type、metric_type 和 dim 属性");
+  }
+
+  void validateDorisIndexes(const ModelSelect &q, const ModelDdl &d) {
+    using Kind = DorisIndexType;
+    // For existing tables, restrict checks to concrete descriptors. A
+    // missing catalog entry or an opaque vendor type is not a scalar.
+    const auto existing = [&](const DorisIndexOptions &options, const auto &keys) {
+      validateDorisIndexProperties(options);
+      if (keys.size() != 1) return;
+      const auto &part = expr(q, keys.front().expression);
+      if (!part.binding) return;
+      const auto &type = c.model.types.get(part.sqlType);
+      const auto family = type.family;
+      const bool known = family != TypeFamily::Unknown && family != TypeFamily::Null;
+      if (options.type == Kind::Ann) {
+        if (type.structured || type.arrayDimensions > 1 ||
+            (known && (type.arrayDimensions != 1 || family != TypeFamily::Floating ||
+                       (type.bits && *type.bits != 32))))
+          report(part, "ANN 索引需要 ARRAY<FLOAT> 字段");
+        else if (type.nullability == Nullability::Nullable)
+          report(part, "ANN 索引需要 NOT NULL 字段");
+      } else if (options.type == Kind::NgramBf &&
+                 (type.structured || type.arrayDimensions ||
+                  (known && family != TypeFamily::String && family != TypeFamily::Character &&
+                   family != TypeFamily::VarCharacter))) {
+        report(part, "NGRAM_BF 索引需要字符串字段");
+      }
+    };
+    if (d.dorisIndex) existing(*d.dorisIndex, d.keys);
+    for (const auto &action : d.actions)
+      if (action.index && action.index->doris && !action.indexCreationSkipped)
+        existing(*action.index->doris, action.index->keys);
+    if (d.tableIndexes.empty()) return;
+
+    std::unordered_map<std::string, std::size_t> definitions;
+    for (std::size_t i = 0; i < d.definitions.size(); ++i) {
+      checkStop(c);
+      definitions.emplace(asciiUpper(d.definitions[i].name), i);
+    }
+    std::unordered_set<std::string> keys;
+    const auto layout = d.olap ? d.olap->key : OlapKeyKind::Unspecified;
+    if (layout == OlapKeyKind::Aggregate)
+      for (const auto &key : d.olap->keyColumns) keys.insert(asciiUpper(key));
+    for (const auto &index : d.tableIndexes) {
+      checkStop(c);
+      if (!index.doris || index.keys.size() != 1) continue;
+      validateDorisIndexProperties(*index.doris);
+      const auto &part = expr(q, index.keys.front().expression);
+      if (part.kind != ExprKind::Name || part.name.size() != 1) continue;
+      const auto name = asciiUpper(part.name.front());
+      const auto found = definitions.find(name);
+      if (found == definitions.end()) continue; // The binder reports missing columns.
+      const auto &column = d.definitions[found->second];
+      const auto method = index.doris->type;
+      if (method == Kind::Ann) {
+        if (layout != OlapKeyKind::Unspecified && layout != OlapKeyKind::Duplicate)
+          report(part, "ANN 索引需要 DUPLICATE KEY 表");
+        if (column.nullable.value_or(true)) report(part, "ANN 索引需要 NOT NULL 字段");
+      } else if (!keys.empty() && !keys.count(name)) {
+        report(part, "AGGREGATE KEY 表的索引只能引用键列");
+      }
+      const auto &type = column.type;
+      if (type.name.size() != 1 || (!type.nameQuoted.empty() && type.nameQuoted.front())) continue;
+      const auto base = asciiUpper(type.name.front());
+      if (method == Kind::Ann && (type.structured || type.arrayDimensions != 1 || base != "FLOAT"))
+        report(part, "ANN 索引需要 ARRAY<FLOAT> 字段");
+      else if (method == Kind::NgramBf && (type.structured || type.arrayDimensions ||
+               (base != "STRING" && base != "CHAR" && base != "VARCHAR")))
+        report(part, "NGRAM_BF 索引需要字符串字段");
+      else if ((method == Kind::Implicit || method == Kind::Inverted) &&
+               (type.structured || type.arrayDimensions > 1 || base == "JSON" || base == "JSONB" ||
+                base == "BITMAP" || base == "HLL" || base == "AGG_STATE"))
+        report(part, "该字段类型不支持 INVERTED 索引");
+    }
+  }
+
+  void validateStarRocksIndexProperties(const StarRocksIndexOptions &index) {
+    using Kind = StarRocksIndexType;
+    const auto invalid = [&](std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, index.typeRange, std::move(message));
+    };
+    bool vectorMethod = false;
+    for (const auto &[property, value] : index.properties) {
+      checkStop(c);
+      const auto key = asciiUpper(property);
+      if (index.type == Kind::Vector && key == "INDEX_TYPE" && !value.empty())
+        vectorMethod = true;
+      if (index.type == Kind::NgramBf && key == "CASE_SENSITIVE" &&
+          asciiUpper(value) != "TRUE" && asciiUpper(value) != "FALSE")
+        invalid("NGRAMBF case_sensitive must be true or false");
+      if (index.type == Kind::NgramBf && key == "GRAM_NUM") {
+        std::int32_t grams = 0;
+        const auto end = value.data() + value.size();
+        const auto begin = value.data() + (!value.empty() && value.front() == '+' ? 1 : 0);
+        const auto parsed = std::from_chars(begin, end, grams);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || grams <= 0)
+          invalid("NGRAMBF gram_num must be a positive integer");
+      }
+    }
+    if (index.type == Kind::Vector && !vectorMethod)
+      invalid("VECTOR requires a nonempty index_type property");
+  }
+
+  void validateStarRocksIndexes(const ModelSelect &q, const ModelDdl &d) {
+    if (d.starRocksIndex) validateStarRocksIndexProperties(*d.starRocksIndex);
+    if (d.olap && d.olap->view)
+      for (const auto &index : d.olap->view->indexes)
+        validateStarRocksIndexProperties(index);
+    for (const auto &action : d.actions)
+      if (action.index && action.index->starRocks && !action.indexCreationSkipped)
+        validateStarRocksIndexProperties(*action.index->starRocks);
+    if (d.tableIndexes.empty()) return;
+
+    // Only a CREATE with explicit columns gives us a closed set of native
+    // declarations. Do not guess keys or nullability for a catalog miss.
+    std::unordered_map<std::string, std::size_t> definitions;
+    for (std::size_t i = 0; i < d.definitions.size(); ++i) {
+      checkStop(c);
+      definitions.emplace(asciiUpper(d.definitions[i].name), i);
+    }
+    std::unordered_set<std::string> indexed, keys;
+    const bool restricted = d.olap && (d.olap->key == OlapKeyKind::Aggregate ||
+                                       d.olap->key == OlapKeyKind::Unique);
+    if (restricted)
+      for (const auto &key : d.olap->keyColumns) keys.insert(asciiUpper(key));
+    for (const auto &index : d.tableIndexes) {
+      checkStop(c);
+      if (!index.starRocks || index.keys.size() != 1) continue;
+      const auto &options = *index.starRocks;
+      validateStarRocksIndexProperties(options);
+      const auto &part = expr(q, index.keys.front().expression);
+      if (part.kind != ExprKind::Name || part.name.size() != 1) continue;
+      const auto name = asciiUpper(part.name.front());
+      if (!indexed.insert(name).second)
+        report(part, "multiple StarRocks indexes on column: " + part.name.front());
+      const auto found = definitions.find(name);
+      if (found == definitions.end()) continue; // resolved by the expression binder
+      const auto &column = d.definitions[found->second];
+      using Kind = StarRocksIndexType;
+      const auto method = options.type;
+      if (restricted && (method == Kind::Gin || method == Kind::Vector)) {
+        c.report(DiagnosticCode::InvalidQueryShape, options.typeRange,
+                 "GIN and VECTOR require a DUPLICATE KEY or PRIMARY KEY table");
+      } else if (restricted && !keys.count(name)) {
+        report(part, "this index requires a key column on an AGGREGATE KEY or UNIQUE KEY table");
+      }
+      const auto &type = column.type;
+      if (type.name.size() != 1 || (!type.nameQuoted.empty() && type.nameQuoted.front())) continue;
+      const auto base = asciiUpper(type.name.front());
+      const bool scalar = !type.structured && !type.arrayDimensions;
+      if (method == Kind::Vector) {
+        if (type.arrayDimensions != 1 || type.structured || base != "FLOAT")
+          report(part, "VECTOR requires an ARRAY<FLOAT> column");
+        else if (column.nullable.value_or(true))
+          report(part, "VECTOR requires a NOT NULL column");
+      } else if (method == Kind::Gin || method == Kind::NgramBf) {
+        if (!scalar || (base != "CHAR" && base != "VARCHAR" && base != "STRING"))
+          report(part, "GIN and NGRAMBF require a CHAR, VARCHAR or STRING column");
+      } else if (!scalar || base == "FLOAT" || base == "DOUBLE" || base == "JSON" ||
+                 base == "BITMAP" || base == "HLL" || base == "DECIMAL256") {
+        report(part, "unsupported StarRocks BITMAP index column type");
+      }
+    }
+  }
+
   void validateOlapLayout(const ModelDdl &d) {
     const auto &layout = *d.olap;
     const auto error = [&](SourceRange range, std::string message) {
       c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
     };
+    if (layout.view && c.options.extension == SqlExtension::StarRocks) {
+      const auto &view = *layout.view;
+      if (view.schedule) {
+        const auto &schedule = *view.schedule;
+        if (schedule.startRange.end && !starRocksStartTime(schedule.startTime))
+          error(schedule.startRange, "expected a valid StarRocks schedule date or date and time");
+        if (!schedule.interval || schedule.interval > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+          error(schedule.intervalRange, "refresh interval must be a positive signed integer");
+      }
+      if (view.request && view.request->lowerRange.end) {
+        const auto &request = *view.request;
+        // A partition key may be a string or number. Only compare bounds
+        // whose chronological interpretation is unambiguous.
+        if (request.lower == request.upper ||
+            (request.lower.size() == request.upper.size() &&
+             starRocksStartTime(request.lower) && starRocksStartTime(request.upper) &&
+             request.lower > request.upper))
+          error(request.upperRange, "materialized view partition END must be greater than START");
+      }
+    }
     if (layout.distribution == OlapDistribution::Random &&
         layout.key != OlapKeyKind::Unspecified && layout.key != OlapKeyKind::Duplicate)
       error(layout.distributionOrigin, "random distribution requires a DUPLICATE KEY table");
@@ -801,8 +1355,12 @@ class Semantics {
     if (doris && !layout.sortColumns.empty() && layout.key != OlapKeyKind::Unique)
       error(layout.sortOrigin, "Doris table ORDER BY requires UNIQUE KEY");
     if (d.definitions.empty()) return;
-    std::unordered_set<std::string> declared;
-    for (const auto &column : d.definitions) declared.insert(asciiUpper(column.name));
+    std::unordered_set<std::string> declared, collections;
+    for (const auto &column : d.definitions) {
+      const auto name = asciiUpper(column.name);
+      declared.insert(name);
+      if (doris && (column.type.structured || column.type.arrayDimensions)) collections.insert(name);
+    }
     const auto checkColumns = [&](const std::vector<std::string> &columns, SourceRange origin) {
       std::unordered_set<std::string> seen;
       for (const auto &name : columns) {
@@ -811,10 +1369,22 @@ class Semantics {
           error(origin, "unknown column in OLAP layout: " + name);
         else if (!seen.insert(key).second)
           error(origin, "duplicate column in OLAP layout: " + name);
+        else if (collections.count(key))
+          error(origin, "Doris 集合字段不能作为键、排序列或分桶列：" + name);
       }
     };
     checkColumns(layout.keyColumns, layout.keyOrigin);
     checkColumns(layout.distributionColumns, layout.distributionOrigin);
+    if (doris && (layout.key == OlapKeyKind::Aggregate || layout.key == OlapKeyKind::Unique)) {
+      std::unordered_set<std::string> keyColumns;
+      for (const auto &key : layout.keyColumns) keyColumns.insert(asciiUpper(key));
+      for (const auto &field : layout.distributionColumns) {
+        checkStop(c);
+        const auto name = asciiUpper(field);
+        if (declared.count(name) && !keyColumns.count(name))
+          error(layout.distributionOrigin, "Doris HASH distribution must use key columns: " + field);
+      }
+    }
     checkColumns(layout.sortColumns, layout.sortOrigin);
     if (doris && layout.keyColumns.size() <= d.definitions.size() &&
         !std::equal(layout.keyColumns.begin(), layout.keyColumns.end(), d.definitions.begin(),
@@ -891,7 +1461,9 @@ class Semantics {
         if (e.kind == ExprKind::Call) {
           const auto volatility = callVolatility(e, c.dialect);
           if (e.routineResolved || e.name.size() > 1 || volatility == FunctionVolatility::Stable ||
-              volatility == FunctionVolatility::Volatile)
+              volatility == FunctionVolatility::Volatile ||
+              (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None &&
+               mysql_generated::nonDeterministicBuiltin(e)))
             report(e, "functional index keys require deterministic native expressions");
         }
       }
@@ -927,7 +1499,9 @@ class Semantics {
       if (win) {
         if (!allowWindow || w.window || w.aggregate)
           report(e,
-                 w.window ? "window functions cannot be nested"
+                 w.window && c.dialect == Dialect::Db2
+                     ? "Db2 OLAP functions cannot be nested in one query block; compute the inner window in a CTE or derived table"
+                 : w.window ? "window functions cannot be nested"
                  : w.aggregate
                      ? "window functions cannot be arguments of an aggregate"
                      : "window functions are not allowed in this SQL clause");
@@ -944,7 +1518,9 @@ class Semantics {
           report(e, "Oracle LISTAGG OVER supports only a PARTITION BY clause");
         if (c.dialect != Dialect::OceanBase && !e.operands.empty() &&
             expr(q, e.operands.front()).mysqlGroupConcat)
-          report(e, "GROUP_CONCAT cannot be used as a window function in this dialect");
+          report(e, expr(q, e.operands.front()).mysqlGroupConcat->jsonArray
+                    ? "MariaDB JSON_ARRAYAGG cannot be used as a window function"
+                    : "GROUP_CONCAT cannot be used as a window function in this dialect");
       }
       if (agg) {
         if (!allowAggregate)
@@ -1149,25 +1725,73 @@ public:
       if (action.constraint)
         constraint(*action.constraint);
     }
+    const bool mysqlIndexes = c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None;
+    const bool incompatibleEngine = mysqlIndexes && !ddl.engine.empty() && asciiUpper(ddl.engine) != "INNODB";
+    const auto checkIndexShape = [&](const auto &keys) {
+      if (!mysqlIndexes) return;
+      if (const auto error = mysql_array_index::shapeError(keys))
+        c.report(error->code, error->range, error->message);
+      if (incompatibleEngine)
+        for (const auto &key : keys)
+          if (key.mysqlArray)
+            c.report(DiagnosticCode::InvalidQueryShape, key.mysqlArray->keyword, "MySQL 多值索引需要 InnoDB 引擎");
+    };
+    checkIndexShape(ddl.keys);
     const auto indexKey = [&](const auto &key) {
       if (key.mysqlExpressionKey) {
         const auto &part = expr(q, key.expression);
         if (part.kind == ExprKind::Name)
           report(part, "use an ordinary index column for a bare column reference");
       }
+      if (key.mysqlFunctionalInputs) {
+        for (const auto id : key.mysqlFunctionalInputs->columns) {
+          checkStop(c);
+          const auto &input = expr(q, id);
+          const auto *column = mysql_generated::boundField(q, input);
+          if (column && column->mysqlAutoIncrement)
+            report(input, "函数索引表达式不能引用 AUTO_INCREMENT 列");
+        }
+        // Only the final key result must be indexable. A path or JSON
+        // extraction inside a typed CAST / scalar function is legitimate.
+        const auto &part = expr(q, key.expression);
+        const auto &type = c.model.types.get(part.sqlType);
+        const auto native = type.opaqueName.empty() ? std::string{} : asciiUpper(type.opaqueName.back());
+        const bool path = part.kind == ExprKind::Binary && (part.value == "->" || part.value == "->>");
+        const auto function = part.kind == ExprKind::Call && part.name.size() == 1 &&
+            !part.routineResolved && (part.nameQuoted.empty() || !part.nameQuoted.front())
+            ? asciiUpper(part.name.front()) : std::string{};
+        // The native result can be known even without a catalog. Do not
+        // generalize by prefix: JSON_LENGTH and JSON_DEPTH return integers.
+        const auto *json = mySqlJsonFunction(c.model.sourceProfile(q), function);
+        const bool document = (json && json->result == MySqlJsonResult::Document) ||
+            function == "JSON_MERGE_PATCH" || function == "JSON_MERGE_PRESERVE";
+        if (path || document || function == "JSON_UNQUOTE" ||
+            native == "JSON" || native == "LONGTEXT" || native == "LONGBLOB")
+          report(part, "函数索引结果不能直接使用 JSON 或大对象，请转换为明确长度的可索引类型");
+      }
       scalar(key.expression, key.mysqlExpressionKey ? "functional index keys" : "index expressions");
       scalar(key.prefixLength);
     };
     for (const auto &key : ddl.keys) indexKey(key);
     if (ddl.oracleDomainIndex) validateOracleDomainIndex(q, ddl);
+    if (ddl.damengIndexKind == DamengIndexKind::Spatial) {
+      if (ddl.keys.size() != 1) {
+        c.report(DiagnosticCode::InvalidQueryShape, q.origin, "Dameng SPATIAL indexes require one column");
+      } else {
+        const auto &shape = expr(q, ddl.keys.front().expression);
+        if (shape.kind != ExprKind::Name || shape.name.size() != 1)
+          report(shape, "Dameng SPATIAL indexes require a geometry column");
+      }
+    }
     for (const auto &point : ddl.yugabyteSplitPoints)
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
     const auto tableIndex = [&](const auto &index) {
+      checkIndexShape(index.keys);
       if (index.ydb) return; // The YDB frontend validates native, case-sensitive keys and names.
       if (index.name) {
         const auto indexName=asciiUpper(*index.name);
-        if (indexName=="PRIMARY" || !indexNames.insert(indexName).second)
+        if ((!index.starRocks && !index.doris && indexName=="PRIMARY") || !indexNames.insert(indexName).second)
           c.report(DiagnosticCode::DuplicateAlias,index.origin,"invalid or repeated index name: "+*index.name);
       }
       std::set<std::string> columns;
@@ -1313,7 +1937,10 @@ public:
     const bool oracleMacroProhibited = c.dialect == Dialect::Oracle &&
         (view.ddl->object == ObjectKind::MaterializedView ||
          (view.ddl->object == ObjectKind::View && view.ddl->oracleView && view.ddl->oracleView->editioning));
-    const bool validateColumnNames = view.ddl->object == ObjectKind::View &&
+    const bool starRocksView = view.ddl->object == ObjectKind::MaterializedView &&
+                               c.options.extension == SqlExtension::StarRocks && view.ddl->olap &&
+                               view.ddl->olap->view;
+    const bool validateColumnNames = (view.ddl->object == ObjectKind::View || starRocksView) &&
         (sqlServer || c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB || c.dialect == Dialect::OceanBase);
     if (!oracleMacroProhibited && !validateColumnNames) return;
     const auto &attributes = view.ddl->sqlServerViewAttributes;
@@ -1334,6 +1961,11 @@ public:
           }) && declared.size() != source.projections.size())
         c.report(DiagnosticCode::InvalidQueryShape, view.origin,
                  "view column list does not match the SELECT output count");
+    } else if (starRocksView && view.derivedTableDefinition) {
+      for (const auto &column : view.derivedTableDefinition->columns) {
+        checkStop(c);
+        duplicate(column.name, source.origin);
+      }
     } else if (validateColumnNames) {
       for (const auto &projection : source.projections) {
         const auto &value = expr(source, projection.expression);
@@ -1342,6 +1974,55 @@ public:
         else if (sqlServer && value.kind != ExprKind::Star)
           report(value, "SQL Server view expression requires an output column name");
       }
+    }
+    if (starRocksView) {
+      const auto &layout = *view.ddl->olap;
+      // A wildcard or an unnamed expression may introduce additional output names.
+      const bool complete = !declared.empty() ||
+          (view.derivedTableDefinition && view.derivedTableDefinition->complete &&
+           view.derivedTableDefinition->arityKnown) ||
+          (!source.setOperation && !source.projections.empty() &&
+          std::all_of(source.projections.begin(), source.projections.end(), [&](const auto &projection) {
+            return !projection.alias.empty() || expr(source, projection.expression).kind == ExprKind::Name;
+          }));
+      const auto checkOutput = [&](const std::string &column, SourceRange origin) {
+        if (complete && !names.count(asciiUpper(column)))
+          c.report(DiagnosticCode::InvalidQueryShape, origin, "unknown materialized view output column: " + column);
+      };
+      std::unordered_set<std::string> indexNames, indexedColumns;
+      for (const auto &index : layout.view->indexes) {
+        checkStop(c);
+        if (!indexNames.insert(asciiUpper(index.name)).second)
+          c.report(DiagnosticCode::InvalidQueryShape, index.nameRange,
+                   "duplicate materialized view index: " + index.name);
+        if (!indexedColumns.insert(asciiUpper(index.column)).second)
+          c.report(DiagnosticCode::InvalidQueryShape, index.columnRange,
+                   "multiple materialized view indexes on column: " + index.column);
+        else checkOutput(index.column, index.columnRange);
+      }
+      if (layout.view->partitionColumn) {
+        std::unordered_set<std::string> partitions;
+        const auto &columns = layout.view->additionalPartitionColumns;
+        const auto &ranges = layout.view->partitionColumnRanges;
+        for (std::size_t i = 0; i <= columns.size(); ++i) {
+          checkStop(c);
+          const auto &column = i ? columns[i - 1] : *layout.view->partitionColumn;
+          const auto origin = i < ranges.size() ? ranges[i] : layout.view->partitionOrigin;
+          if (!partitions.insert(asciiUpper(column)).second)
+            c.report(DiagnosticCode::InvalidQueryShape, origin, "duplicate materialized view partition column: " + column);
+          else checkOutput(column, origin);
+        }
+      }
+      const auto checkKeys = [&](const std::vector<std::string> &columns, SourceRange origin) {
+        std::unordered_set<std::string> seenKeys;
+        for (const auto &column : columns) {
+          if (!seenKeys.insert(asciiUpper(column)).second)
+            c.report(DiagnosticCode::InvalidQueryShape, origin, "duplicate materialized view key: " + column);
+          else checkOutput(column, origin);
+        }
+      };
+      checkKeys(layout.distributionColumns, layout.distributionOrigin);
+      checkKeys(layout.sortColumns, layout.sortOrigin);
     }
     if (schemaBound) {
       for (const auto &projection : source.projections) {
@@ -1656,6 +2337,8 @@ public:
         }
       }
       for (const auto &o : q.orderBy) {
+        if (c.dialect == Dialect::Db2 && expr(q, o.expression).kind == ExprKind::Db2OrderOf)
+          db2InheritedSort(q, expr(q, o.expression), false);
         walk(q, o.expression, q.kind == StatementKind::Select, true);
         if (const auto &fill = o.clickHouseFill)
           for (const auto id : {fill->from, fill->to, fill->step, fill->staleness})
@@ -1664,6 +2347,12 @@ public:
       if (q.clickHouseInterpolation)
         for (const auto &item : q.clickHouseInterpolation->items)
           walk(q, item.expression, false, false);
+      if (q.oracleErrorLogging && q.oracleErrorLogging->tag) {
+        const auto tag = q.oracleErrorLogging->tag;
+        walk(q, tag, false, false);
+        if (expr(q, tag).kind == ExprKind::Row)
+          report(expr(q, tag), "LOG ERRORS requires a scalar statement tag");
+      }
       walk(q, q.mergeOn, false, false, c.dialect == Dialect::Db2 ? "Db2 MERGE ON" : "");
       for (const auto &clause : q.mergeClauses) {
         walk(q, clause.condition, false, false);

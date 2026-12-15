@@ -1,7 +1,9 @@
 #include "quesail/sql.hpp"
 #include "script_lines.hpp"
 #include "source_prefix.hpp"
+#include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
@@ -26,7 +28,12 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
         return word.size() == expected.size() && std::equal(word.begin(), word.end(), expected.begin(),
             [](unsigned char a, char b) { return std::toupper(a) == b; });
     };
+    detail::ClickHouseNumberContext clickHouseNumbers;
     auto emit = [&](TokenKind kind, std::size_t start) {
+        if (dialect == Dialect::ClickHouse && kind != TokenKind::Comment)
+            clickHouseNumbers.observe(kind == TokenKind::Word || kind == TokenKind::Identifier ||
+                                     kind == TokenKind::Number, kind == TokenKind::Symbol
+                                         ? s.substr(start, i - start) : std::string_view{});
         if (!lines) out.tokens.push_back({kind, start, i, h2BracketIdentifiers});
         if (!h2 || kind == TokenKind::Comment) return;
         auto token = s.substr(start, i - start);
@@ -59,7 +66,7 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
     const bool google = dialect == Dialect::GoogleSql;
     const bool snowflake = dialect == Dialect::Snowflake;
     const bool databend = dialect == Dialect::Databend;
-    const bool nestedComments = dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer ||
+    const bool nestedComments = isPostgresLexicalDialect(dialect) || dialect == Dialect::SQLServer ||
         dialect == Dialect::SparkSql || h2;
     const bool impala = dialect == Dialect::Impala;
     const bool warehouse = google || dialect == Dialect::SparkSql || impala;
@@ -75,6 +82,38 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
         }
         if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
         const auto start = i;
+        if (dialect == Dialect::ClickHouse) {
+            if (static_cast<unsigned char>(s[i]) >= 128) {
+                if (const auto width = detail::clickHouseSpaceWidth(s.substr(i))) {
+                    i += width;
+                    continue;
+                }
+            }
+            if (const auto number = detail::clickHouseNumber(s, start, clickHouseNumbers)) {
+                i = number->end;
+                emit(TokenKind::Number, start);
+                continue;
+            }
+            using Kind = detail::ClickHouseRegionKind;
+            if (const auto region = detail::clickHouseRegion(s, start)) {
+                i = region->end;
+                if (!region->closed)
+                    out.diagnostics.push_back({start, region->kind == Kind::BlockComment ? "注释缺少结束符 */" : "引号未闭合"});
+                if (region->kind == Kind::InvalidHash) {
+                    out.diagnostics.push_back({start, "ClickHouse 的 # 注释需要后接空格或 !"});
+                    emit(TokenKind::Symbol, start);
+                } else if (region->kind == Kind::Identifier) emit(TokenKind::Identifier, start);
+                else if (region->kind == Kind::String) emit(TokenKind::String, start);
+                else emit(TokenKind::Comment, start);
+                continue;
+            }
+            if (s[i] == '$') {
+                ++i;
+                while (i < s.size() && (detail::clickHouseWordByte(s[i]) || s[i] == '$')) ++i;
+                emit(i == start + 1 ? TokenKind::Symbol : TokenKind::Word, start);
+                continue;
+            }
+        }
         if (warehouse) {
             if (const auto quoted = detail::warehouseQuotedToken(s, i, google, !impala)) {
                 i = quoted->end;
@@ -87,7 +126,7 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
              (dialect != Dialect::MySQL || i + 2 == s.size() ||
               std::isspace(static_cast<unsigned char>(s[i + 2])))) ||
             ((dialect == Dialect::MySQL || google) && s[i] == '#') || (h2 && s.substr(i, 2) == "//")) {
-            const bool crEndsComment = google || h2 || dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL;
+            const bool crEndsComment = google || h2 || dialect == Dialect::SQLServer || isPostgresLexicalDialect(dialect);
             while (i < s.size() && s[i] != '\n' && (!crEndsComment || s[i] != '\r')) ++i;
             emit(TokenKind::Comment, start);
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
@@ -99,7 +138,7 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
             }
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
-        } else if (s[i] == '$' && (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino ||
+        } else if (s[i] == '$' && (isPostgresLexicalDialect(dialect) || dialect == Dialect::Trino ||
                    ((snowflake || databend || h2 || dialect == Dialect::SparkSql || dialect == Dialect::Vertica) && s.substr(i, 2) == "$$"))) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
@@ -110,20 +149,27 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
                 else i = close + tag.size();
                 emit(TokenKind::String, start);
             } else { ++i; emit(TokenKind::Symbol, start); }
-        } else if (((dialect == Dialect::PostgreSQL || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
+        } else if (((isPostgresLexicalDialect(dialect) || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
+                   (isPostgresLexicalDialect(dialect) && i + 1 < s.size() && s[i + 1] == '\'' &&
+                    (s[i] == 'B' || s[i] == 'b' || s[i] == 'X' || s[i] == 'x')) ||
                    s[i] == '\'' || s[i] == '"' ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || tdengine || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access || h2BracketIdentifiers) && s[i] == '[') ||
                    (dialect == Dialect::Access && s[i] == '#')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;
+            else if (isPostgresLexicalDialect(dialect) &&
+                     (s[i] == 'B' || s[i] == 'b' || s[i] == 'X' || s[i] == 'x')) ++i;
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
             bool closed = false;
-            const bool pgEscape = dialect == Dialect::PostgreSQL && opening == '\'' && start > 0 &&
+            const bool pgEscape = isPostgresLexicalDialect(dialect) && opening == '\'' && start > 0 &&
                 (s[start - 1] == 'e' || s[start - 1] == 'E') &&
                 (start == 1 || !wordPart(s[start - 2]));
             // MySQL backticks delimit identifiers (including @-variables).
             // Only a doubled backtick escapes the delimiter, as in the compiler.
-            const bool backslashEscapes = pgEscape ||
+            // Only a lower-case b introduces CockroachDB byte escapes. An
+            // escaped quote must not expose a semicolon or a parameter.
+            const bool byteEscape = dialect == Dialect::CockroachDb && s[start] == 'b' && opening == '\'';
+            const bool backslashEscapes = pgEscape || byteEscape ||
                 ((dialect == Dialect::MySQL || tdengine) && opening != '`') ||
                 ((snowflake || databend) && opening == '\'');
             while (i < s.size()) {
@@ -162,9 +208,27 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
             const auto name = i;
             while (i < s.size() && wordPart(s[i])) ++i;
             emit(i == name ? TokenKind::Symbol : TokenKind::Word, start);
-        } else if (wordStart(s[i])) {
-            while (i < s.size() && wordPart(s[i])) ++i;
+        } else if (dialect == Dialect::ClickHouse && static_cast<unsigned char>(s[i]) >= 128) {
+            // Do not absorb a following UTF-8 quotation mark into a word.
+            ++i;
+            while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xc0) == 0x80) ++i;
+            emit(TokenKind::Symbol, start);
+        } else if (wordStart(s[i]) || (dialect == Dialect::InterSystems && s[i] == '%' &&
+                                      i + 1 < s.size() && wordStart(s[i + 1]))) {
+            // Native identifiers and operators such as %STARTSWITH form one word.
+            ++i;
+            while (i < s.size() && wordPart(s[i]) &&
+                   (dialect != Dialect::ClickHouse || static_cast<unsigned char>(s[i]) < 128)) ++i;
             emit(TokenKind::Word, start);
+        } else if (dialect == Dialect::CockroachDb && s.substr(i, 3) == ":::") {
+            i += 3;
+            emit(TokenKind::Symbol, start);
+        } else if ((dialect == Dialect::PostgreSQL || dialect == Dialect::CockroachDb) && s[i] == '<' &&
+                   compiler::postgresDistanceOperator({compiler::Dialect::PostgreSQL,
+                       dialect == Dialect::CockroachDb ? compiler::SqlExtension::CockroachDb : compiler::SqlExtension::None},
+                       s.substr(i, 3)) != compiler::PostgresDistance::None) {
+            i += 3;
+            emit(TokenKind::Symbol, start);
         } else if (std::isdigit(static_cast<unsigned char>(s[i]))) {
             while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '.')) ++i;
             emit(TokenKind::Number, start);
@@ -191,7 +255,7 @@ void detail::visitScriptLines(std::string_view source, Dialect dialect, const Cl
 
 bool isCreateTrigger(std::string_view source,Dialect dialect) {
     const auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())return false;
-    if (dialect == Dialect::PostgreSQL) {
+    if (isPostgresLexicalDialect(dialect)) {
         auto token = parsed.tokens.begin();
         const auto eat = [&](std::string_view keyword) {
             while (token != parsed.tokens.end() && token->kind == TokenKind::Comment) ++token;

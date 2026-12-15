@@ -144,7 +144,7 @@ ExprId Parser::duckDbColumnSelector() {
         ~Restore() { value = previous; }
       } restore{duckDbColumnLambdaBody_, duckDbColumnLambdaBody_};
       duckDbColumnLambdaBody_ = true;
-      return duckDbLambda();
+      return lambdaExpression();
     }();
     const auto &argument = context_.ast.expression(selected);
     if (argument.kind == ExprKind::DuckDbLambda) {

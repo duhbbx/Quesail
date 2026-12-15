@@ -1,5 +1,9 @@
+#include "stack_budget.hpp"
+#include "doris_collections.hpp"
+#include "clickhouse_arrays.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
+#include "postgres_vector.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/null_comparison.hpp"
 #include "quesail/sql/compiler/literal_facts.hpp"
@@ -51,6 +55,11 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
     column.mysqlNdbVirtual = syntax.generated && !syntax.stored;
     column.mysqlNdbExplicitDisk = syntax.mysqlNdbStorage && syntax.mysqlNdbStorage->medium == MySqlNdbStorageMedium::Disk;
   }
+  if (hasFeatureGrammar(profile, SqlFeature::MySqlGeneratedColumns)) {
+    if (syntax.generated)
+      column.mysqlGenerated = syntax.stored ? MySqlGeneratedStorage::Stored : MySqlGeneratedStorage::Virtual;
+    column.mysqlAutoIncrement = syntax.identity == IdentityKind::AutoIncrement;
+  }
   column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::Flink)
     column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
@@ -60,6 +69,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
     column.derbyIdentityAlways = syntax.identity == IdentityKind::GeneratedAlways;
   }
   if (dialect == Dialect::PostgreSQL) {
+    column.postgresModifiersKnown = profile.extension == SqlExtension::None;
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated) {
       column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
@@ -199,7 +209,8 @@ SqlType cubridCollectionResult(StructuredTypeKind kind, const std::vector<SqlTyp
   return type;
 }
 
-SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
+SqlType pgNumericLiteral(std::string_view spelling, bool negative = false,
+                         SqlExtension extension = SqlExtension::None) {
   SqlType type;
   type.nullability = Nullability::NotNull;
   std::uint64_t magnitude = 0;
@@ -211,7 +222,7 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
     type.family = TypeFamily::Decimal;
   } else {
     type.family = TypeFamily::Integer;
-    type.bits = magnitude <= max32 + negative ? 32 : 64;
+    type.bits = extension != SqlExtension::CockroachDb && magnitude <= max32 + negative ? 32 : 64;
     type.unsignedInteger = false;
   }
   return type;
@@ -630,6 +641,26 @@ bool pgDifferentArrayElements(SqlType left, SqlType right) {
   }
   return false;
 }
+// Unlike a cast, ::: can guide a literal or overloaded expression but cannot
+// turn an already typed value into a different type. Defer unresolved domains.
+bool cockroachAnnotationMismatch(const ModelExpression &input, SqlType actual, SqlType expected) {
+  if (pgUntyped(actual) || pgTypeIsUnresolved(actual) || pgTypeIsUnresolved(expected)) return false;
+  if (bool(actual.arrayDimensions) != bool(expected.arrayDimensions)) return true;
+  actual.arrayDimensions = expected.arrayDimensions = 0;
+  const auto from = knownPgCategory(actual), to = knownPgCategory(expected);
+  if (from && to) {
+    if (from != to) return true;
+    if (*from == PgTypeCategory::Numeric && input.kind != ExprKind::Cast &&
+        input.kind != ExprKind::TypedLiteral && input.kind != ExprKind::TypeAnnotation &&
+        !input.binding && !input.localSymbol)
+      return false;
+    return pgDifferentArrayElements(actual, expected);
+  }
+  const bool fromUuid = postgresNativeType(actual, "uuid");
+  const bool toUuid = postgresNativeType(expected, "uuid");
+  return (fromUuid && (to || pgJsonType(expected))) || (toUuid && (from || pgJsonType(actual))) ||
+         (from && pgJsonType(expected)) || (to && pgJsonType(actual));
+}
 SqlType pgCommon(const std::vector<SqlType> &types) {
   if (types.empty()) return {};
   std::vector<SqlType> concrete;
@@ -656,6 +687,61 @@ SqlType pgCommon(const std::vector<SqlType> &types) {
   }
   return chosen;
 }
+// PostgreSQL fixes the descriptor of a recursive reference before binding
+// its UNION partner. The work table exposes TEXT for bare NULL/string
+// literals, but the original expressions still participate in UNION coercion.
+bool pgUnknownLiteral(const SqlType &type) {
+  return type.family == TypeFamily::Null || type.flavor == "untyped-string-literal";
+}
+
+bool pgRecursiveMismatch(const SqlType &seed, const SqlType &member) {
+  if (seed.flavor == "postgres-bind-parameter" || member.flavor == "postgres-bind-parameter")
+    return false;
+  if (pgUnknownLiteral(seed)) {
+    const auto group = knownPgCategory(member);
+    if (pgUnknownLiteral(member)) return false;
+    if (member.arrayDimensions || pgJsonType(member)) return true;
+    if (!group) return false;
+    if (*group != PgTypeCategory::Text) return true;
+    return member.family == TypeFamily::Character ||
+        (member.family == TypeFamily::VarCharacter && member.flavor != "TEXT" &&
+         member.lengthUnit == LengthUnit::Characters);
+  }
+  using F = TypeFamily;
+  const bool fixedLength = (seed.family == F::Character || seed.family == F::VarCharacter) && seed.length;
+  const bool fixedPrecision = (seed.family == F::Time || seed.family == F::Timestamp ||
+                               seed.family == F::Decimal) && seed.precision;
+  if (pgUnknownLiteral(member)) return fixedLength || fixedPrecision;
+  if (pgTypeIsUnresolved(seed) || pgTypeIsUnresolved(member)) return false;
+  if (bool(seed.arrayDimensions) != bool(member.arrayDimensions)) {
+    const auto &scalar = seed.arrayDimensions ? member : seed;
+    return knownPgCategory(scalar).has_value() || pgJsonType(scalar);
+  }
+  // PostgreSQL ignores dimensionality when comparing array types and
+  // can widen their elements in the same direction as scalar operands.
+  auto left = seed, right = member;
+  left.arrayDimensions = right.arrayDimensions = 0;
+  const auto a = knownPgCategory(left), b = knownPgCategory(right);
+  if (!a || !b) return false;
+  if (a != b) return true;
+  if (*a == PgTypeCategory::Numeric) {
+    const auto x = pgNumericRank(left), y = pgNumericRank(right);
+    if (!x || !y) return false;
+    return x < y || (fixedPrecision &&
+        (x != y || left.precision != right.precision || left.scale != right.scale));
+  }
+  if (*a == PgTypeCategory::Text)
+    return fixedLength && right.family != F::String &&
+        (left.family != right.family || left.length != right.length);
+  if (*a == PgTypeCategory::DateTime) {
+    if (left.family != right.family)
+      return !(left.family == F::Timestamp && right.family == F::Date && !fixedPrecision);
+    return (fixedPrecision && left.precision != right.precision) ||
+        (left.timeZone == TimeZoneKind::Without && right.timeZone == TimeZoneKind::With);
+  }
+  return false;
+}
+
 bool nonJsonMySqlType(TypeFamily family) {
   switch (family) {
   case TypeFamily::Integer: case TypeFamily::Numeric: case TypeFamily::Decimal: case TypeFamily::Floating:
@@ -712,6 +798,125 @@ bool mySqlJsonDefaultFits(const ModelSelect &query, const ModelExpression &expre
   return (first == whole.npos || whole.size() - first <= std::size_t(*type.precision - *type.scale)) &&
          (last == fraction.npos || last < std::size_t(*type.scale));
 }
+SqlType mySqlJsonCallType(Compilation &c, const ModelStatement &q, const ModelExpression &e,
+                          const MySqlJsonFunction &fn, const std::vector<SqlType> &inputs) {
+  using Role = MySqlJsonArgument;
+  // MariaDB stores JSON as text. Its lax paths, negative indexes and warning
+  // behavior are not equivalent to MySQL's native document operations.
+  const bool native = c.model.sourceProfile(q).dialect == Dialect::MySQL;
+  if (native) {
+    for (std::size_t i = 0; i < e.operands.size(); ++i) {
+      const auto &arg = q.expressions.at(e.operands[i]);
+      const auto role = fn.argument(i);
+      std::string error;
+      switch (role) {
+      case Role::Document:
+        if (arg.kind == ExprKind::String && !possibleJsonLiteral(arg.value, true))
+          error = "invalid JSON document literal";
+        else if (i < inputs.size() && nonJsonMySqlType(inputs[i].family))
+          error = "expected a JSON document or JSON text";
+        break;
+      case Role::Mode:
+        if (arg.kind == ExprKind::String) {
+          const auto mode = asciiUpper(arg.value);
+          if (mode != "ONE" && mode != "ALL") error = "expected 'one' or 'all'";
+        }
+        break;
+      case Role::Path: case Role::SinglePath: case Role::RemovePath: case Role::InsertPath:
+        if (arg.kind == ExprKind::String)
+          error = mySqlJsonPathProblem(arg.value, role, c.options);
+        break;
+      case Role::Key:
+        if (arg.kind == ExprKind::Null) error = "JSON object keys cannot be NULL";
+        break;
+      case Role::Value:
+        // Modification values are SQL scalars, including ordinary text.
+        // JSON_VALID also deliberately accepts malformed input.
+        break;
+      }
+      if (!error.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, arg.origin, std::string(fn.name) + ": " + error);
+    }
+  }
+  SqlType result;
+  if (fn.result == MySqlJsonResult::Integer) {
+    result.family = TypeFamily::Integer;
+    result.bits = 64;
+  } else if (native && fn.result == MySqlJsonResult::Document) {
+    result.opaqueName = {"json"};
+  } else {
+    result.family = TypeFamily::VarCharacter;
+    if (native) result.characterSet = {"utf8mb4"};
+  }
+  result.nullability = fn.form == MySqlJsonFunction::Form::Array || fn.form == MySqlJsonFunction::Form::Object
+      ? Nullability::NotNull : Nullability::Nullable;
+  return result;
+}
+
+SqlType sqlServerJsonScalarType(Compilation &c, const ModelStatement &q, const ModelExpression &e,
+                                const SqlServerJsonScalar &fn, const std::vector<SqlType> &inputs) {
+  const auto nativeJson = [](const SqlType &type) {
+    return type.opaqueName.size() == 1 && asciiUpper(type.opaqueName.front()) == "JSON";
+  };
+  const auto character = [](TypeFamily family) {
+    return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
+  };
+  // Unknown variables and catalog aliases are not proof of a type mismatch.
+  const auto known = [](TypeFamily family) {
+    return family != TypeFamily::Unknown && family != TypeFamily::Null;
+  };
+  const auto invalid = [&](std::size_t index, std::string message) {
+    c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.at(index)).origin, std::move(message));
+  };
+  if (!inputs.empty()) {
+    const auto &doc = inputs.front();
+    if (e.sqlServerJsonClause && e.sqlServerJsonClause->requiresJsonInput()) {
+      if (!nativeJson(doc) && (known(doc.family) || doc.structured || doc.arrayDimensions))
+        invalid(0, std::string(e.sqlServerJsonClause->keyword()) + " requires an input of SQL Server type json");
+    } else if (!nativeJson(doc) && known(doc.family) && !character(doc.family)) {
+      invalid(0, std::string(fn.name) + " expects text or a json document");
+    }
+  }
+  if (fn.pathIndex && fn.pathIndex < inputs.size()) {
+    const auto &path = inputs[fn.pathIndex];
+    if (nativeJson(path) || (known(path.family) && !character(path.family)))
+      invalid(fn.pathIndex, std::string(fn.name) + " requires a character path expression");
+  }
+  if (fn.name == "JSON_CONTAINS" && inputs.size() >= 3) {
+    const auto &search = inputs[1];
+    const auto family = search.family;
+    const bool numeric = family == TypeFamily::Integer || family == TypeFamily::Numeric ||
+                         family == TypeFamily::Decimal || family == TypeFamily::Floating;
+    if (nativeJson(search) || (known(family) && !numeric && !character(family) && family != TypeFamily::Boolean))
+      invalid(1, "JSON_CONTAINS requires a numeric, bit or character search value");
+    if (inputs.size() == 4) {
+      const auto mode = exactSignedIntegerLiteral(q, e.operands[3]);
+      if (mode && *mode != 0 && *mode != 1)
+        invalid(3, "JSON_CONTAINS search mode must be 0 (equality) or 1 (LIKE)");
+      else if (mode && *mode == 1 && known(family) && !character(family))
+        invalid(1, "JSON_CONTAINS LIKE mode requires a character search value");
+    }
+  }
+
+  SqlType result;
+  if (e.castType && e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning) {
+    result = resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type;
+  } else if (fn.integer) {
+    result.family = TypeFamily::Integer;
+    result.bits = 32;
+    result.unsignedInteger = false;
+  } else {
+    result.family = TypeFamily::VarCharacter;
+    result.nationalCharacter = true;
+    result.lengthUnit = LengthUnit::Utf16CodeUnits;
+    if (fn.name == "JSON_VALUE") result.length = 4000;
+    else result.flavor = "max";
+    if (!inputs.empty()) result.collation = inputs.front().collation;
+  }
+  result.nullability = Nullability::Nullable;
+  return result;
+}
+
 class Inference {
   Compilation &c;
   std::vector<std::vector<unsigned char>> states;
@@ -741,6 +946,7 @@ class Inference {
   std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
+  std::map<QueryId, std::size_t> firstExpandedStar;
   std::map<QueryId, SqlType> googleSqlValueTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> sparkSourceTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
@@ -1420,9 +1626,296 @@ class Inference {
     return type;
   }
 
+  SqlType clickHouseTupleMember(const SqlType &receiver, std::size_t index) {
+    auto field = receiver.structured->fields.at(index);
+    // Projecting a field preserves every surrounding Array layer.
+    field.arrayDimensions += receiver.arrayDimensions;
+    if (receiver.nullability == Nullability::Nullable)
+      field.nullability = Nullability::Nullable;
+    return field;
+  }
+
+  SqlType clickHouseMapFromArrays(const ModelStatement &q, const ModelExpression &call,
+                                  const std::vector<SqlType> &inputs) {
+    if (inputs.size() != 2) return {};
+    auto map = std::make_shared<StructuredSqlType>();
+    map->kind = StructuredTypeKind::Map;
+    std::optional<std::size_t> keyCount;
+    for (std::size_t side = 0; side < 2; ++side) {
+      const auto &input = q.expressions.at(call.operands[side]);
+      auto element = inputs[side];
+      std::optional<std::size_t> count;
+      if (input.kind == ExprKind::ArrayConstructor && !input.query) {
+        count = input.operands.size();
+        if (!side) {
+          for (const auto id : input.operands) {
+            checkStop(c);
+            const auto &key = q.expressions.at(id);
+            if (key.kind == ExprKind::Null) {
+              c.report(DiagnosticCode::InvalidQueryShape, key.origin, "mapFromArrays keys cannot contain NULL");
+              break;
+            }
+          }
+        }
+      } else if (input.kind == ExprKind::ClickHouseMap) {
+        count = input.operands.size() / 2;
+      }
+      if (!side) keyCount = count;
+      else if (count && keyCount && *count != *keyCount)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin, "mapFromArrays collections have different sizes");
+
+      if (element.arrayDimensions) {
+        --element.arrayDimensions;
+        element.nullability = !side || element.arrayDimensions || element.structured
+            ? Nullability::NotNull : Nullability::Unknown;
+      } else if (element.structured && element.structured->kind == StructuredTypeKind::Map) {
+        // A map input is a sequence of key/value tuples. Its value type
+        // alone is insufficient to represent the resulting field.
+        auto pair = std::make_shared<StructuredSqlType>();
+        pair->kind = StructuredTypeKind::Row;
+        pair->fields = element.structured->fields;
+        element = {};
+        element.structured = std::move(pair);
+        element.nullability = Nullability::NotNull;
+      } else {
+        if (element.structured || (element.family != TypeFamily::Unknown &&
+                                   element.opaqueName.empty() && element.flavor.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, input.origin, "mapFromArrays expects an Array or Map");
+        element = {};
+      }
+      map->fields.push_back(std::move(element));
+    }
+    SqlType result;
+    result.structured = std::move(map);
+    result.nullability = Nullability::NotNull;
+    return result;
+  }
+
+  SqlType clickHouseMapItems(const SqlType &map, bool keys) {
+    if (!map.structured || map.structured->kind != StructuredTypeKind::Map ||
+        map.structured->fields.size() != 2) return {};
+    auto result = map.structured->fields[keys ? 0 : 1];
+    result.arrayDimensions += 1 + map.arrayDimensions;
+    result.nullability = Nullability::NotNull;
+    return result;
+  }
+
+  SqlType clickHouseNamedPath(ModelExpression &e, SqlType receiver) {
+    for (std::size_t part = e.clickHouseTupleColumnParts; part < e.name.size(); ++part) {
+      checkStop(c);
+      if (part + 1 == e.name.size()) e.clickHouseTupleReceiver = intern(receiver);
+      const auto range = e.clickHouseNameRanges && part < e.clickHouseNameRanges->size()
+          ? e.clickHouseNameRanges->at(part) : e.origin;
+      if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Map &&
+          (e.name[part] == "keys" || e.name[part] == "values")) {
+        receiver = clickHouseMapItems(receiver, e.name[part] == "keys");
+        continue;
+      }
+      if (!receiver.structured || receiver.structured->kind != StructuredTypeKind::Row) {
+        // Object/JSON paths and native subcolumns can be dynamic. A lack
+        // of type facts does not prove that a named subcolumn is missing.
+        return {};
+      }
+      const auto &row = *receiver.structured;
+      const auto it = std::find(row.names.begin(), row.names.end(), e.name[part]);
+      if (it == row.names.end()) {
+        c.report(DiagnosticCode::UnknownColumn, range, "unknown ClickHouse tuple field: " + e.name[part]);
+        return {};
+      }
+      const auto index = static_cast<std::size_t>(it - row.names.begin());
+      if (index >= row.fields.size()) return {};
+      receiver = clickHouseTupleMember(receiver, index);
+    }
+    return receiver;
+  }
+
+  SqlType clickHouseTupleElement(const ModelStatement &q, ModelExpression &e,
+                                const std::vector<SqlType> &operands) {
+    if (operands.size() < 2 || operands.size() > 3) return {};
+    const auto &receiver = operands.front();
+    const auto &key = q.expressions.at(e.operands[1]);
+    const auto &indexType = operands[1];
+    e.clickHouseTupleReceiver = intern(receiver);
+    const auto invalid = [&](const char *message) {
+      c.report(DiagnosticCode::InvalidQueryShape, key.origin, message);
+      return SqlType{};
+    };
+    const auto missing = [&] {
+      if (operands.size() == 3) return operands.back();
+      return invalid("ClickHouse tuple has no element at the requested position or name");
+    };
+    const bool stringKey = indexType.family == TypeFamily::String || indexType.family == TypeFamily::Character ||
+                           indexType.family == TypeFamily::VarCharacter;
+    if (indexType.arrayDimensions || indexType.structured || (!stringKey &&
+        indexType.family != TypeFamily::Integer && indexType.family != TypeFamily::Unknown))
+      return invalid("tupleElement requires a constant integer or string key");
+    if (key.binding && !key.clickHouseScalar.scope)
+      return invalid("tupleElement cannot use a per-row column as its key");
+    if (!receiver.structured) {
+      // External metadata may describe Tuple, JSON or QBit as an opaque
+      // type. Do not claim that a member is absent without a field list.
+      if (receiver.opaqueName.empty() && receiver.family != TypeFamily::Unknown &&
+          receiver.family != TypeFamily::Null && receiver.flavor.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[0]).origin,
+                 "tupleElement requires a tuple or an array of tuples");
+      return {};
+    }
+    const auto &row = *receiver.structured;
+    if (row.kind != StructuredTypeKind::Row) {
+      c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[0]).origin,
+               "tupleElement cannot select a field of this collection");
+      return {};
+    }
+    std::size_t field = 0;
+    if (key.kind == ExprKind::String) {
+      const auto it = std::find(row.names.begin(), row.names.end(), key.value);
+      if (key.value.empty() || it == row.names.end()) return missing();
+      field = static_cast<std::size_t>(it - row.names.begin());
+      if (field >= row.fields.size()) return {};
+    } else {
+      bool negative = false;
+      const auto *number = &key;
+      if (key.kind == ExprKind::Unary && key.operands.size() == 1 && (key.value == "-" || key.value == "+")) {
+        negative = key.value == "-";
+        number = &q.expressions.at(key.operands.front());
+      }
+      // A constant expression / typed substitution can be valid without
+      // being locally evaluable. Never guess which result type it selects.
+      if (number->kind != ExprKind::Number) return {};
+      std::uint64_t position = 0;
+      const auto end = number->value.data() + number->value.size();
+      const auto parsed = std::from_chars(number->value.data(), end, position);
+      if (parsed.ec != std::errc{} || parsed.ptr != end)
+        return invalid("ClickHouse tuple position must be an integer");
+      if (!position || position > row.fields.size()) return missing();
+      field = negative ? row.fields.size() - static_cast<std::size_t>(position)
+                       : static_cast<std::size_t>(position - 1);
+    }
+    return clickHouseTupleMember(receiver, field);
+  }
+
+  SqlType clickHouseSubscript(const ModelStatement &q, const ModelExpression &e,
+                              const std::vector<SqlType> &operands) {
+    if (operands.size() != 2) return {};
+    auto receiver = operands[0];
+    const auto &index = operands[1];
+    if ((!receiver.arrayDimensions && receiver.family == TypeFamily::Null) ||
+        (!index.arrayDimensions && index.family == TypeFamily::Null))
+      return categoryType(ValueType::Null, Nullability::Nullable);
+    const bool nullOnMiss = e.kind == ExprKind::ClickHouseArrayElementOrNull;
+    const auto scalarRead = [&](SqlType result) {
+      // ClickHouse cannot put Nullable around an Array, Map or Tuple.
+      if (result.arrayDimensions || result.structured) result.nullability = Nullability::NotNull;
+      else if (nullOnMiss || index.nullability == Nullability::Nullable)
+        result.nullability = Nullability::Nullable;
+      return result;
+    };
+    if (receiver.arrayDimensions) {
+      if (index.arrayDimensions > 1 || index.structured ||
+          (index.family == TypeFamily::Integer && index.bits && *index.bits > 64) ||
+          (index.family != TypeFamily::Integer && index.family != TypeFamily::Unknown &&
+           !(index.arrayDimensions && index.family == TypeFamily::Null))) {
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                 "ClickHouse array indexes must be integers");
+        return {};
+      }
+      // A vector of integer positions gathers elements into a new array.
+      if (index.arrayDimensions) {
+        receiver.nullability = Nullability::NotNull;
+        return receiver;
+      }
+      --receiver.arrayDimensions;
+      // The canonical array stores the outer nullability. Keep the
+      // immediate element nullable if the substitution declared it so.
+      receiver.nullability = Nullability::Unknown;
+      const auto &base = q.expressions.at(e.operands.front());
+      if (base.clickHouseSubstitution) {
+        const auto &arg = base.clickHouseSubstitution->type;
+        if (arg.text == "Array" && arg.children.size() == 1) {
+          const auto &element = arg.children.front();
+          const bool nullable = element.text == "Nullable" ||
+              (element.text == "LowCardinality" && element.children.size() == 1 &&
+               element.children.front().text == "Nullable");
+          receiver.nullability = nullable ? Nullability::Nullable : Nullability::NotNull;
+        }
+      }
+      return scalarRead(std::move(receiver));
+    }
+    if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Map &&
+        receiver.structured->fields.size() == 2) {
+      const auto &key = receiver.structured->fields.front();
+      // A map lookup returns a single value. An array can itself be a
+      // map key, but it does not gather values as an array index would.
+      const auto knownShape = [](const SqlType &t) {
+        return t.arrayDimensions || t.structured ||
+               (t.family != TypeFamily::Unknown && t.opaqueName.empty() && t.flavor.empty());
+      };
+      if (knownShape(key) && knownShape(index) && key.arrayDimensions != index.arrayDimensions) {
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                 "ClickHouse map lookup has the wrong key dimensionality");
+        return {};
+      }
+      return scalarRead(receiver.structured->fields.back());
+    }
+    if (receiver.structured || (receiver.opaqueName.empty() && receiver.flavor.empty() &&
+        receiver.family != TypeFamily::Unknown && receiver.family != TypeFamily::Null))
+      c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[0]).origin,
+               "ClickHouse bracket access requires an array or map");
+    return {};
+  }
+
+  SqlType clickHouseArrayType(const ModelStatement &q, const ModelExpression &call,
+                             const std::vector<SqlType> &operands, ClickHouseArrayResult result) {
+    const auto &lambda = q.expressions.at(call.operands.front());
+    if (lambda.duckDbLambda->size() + 1 != call.argumentCount()) {
+      c.report(DiagnosticCode::RoutineArgumentCount, lambda.origin,
+               "ClickHouse array lambda needs one parameter per array");
+      return {};
+    }
+    // Unknown column and function types must not be treated as scalar values.
+    std::optional<std::size_t> literalSize;
+    for (std::size_t i = 1; i < call.argumentCount(); ++i) {
+      tick(0);
+      const auto &input = q.expressions.at(call.operands[i]);
+      if (input.kind == ExprKind::ArrayConstructor) {
+        if (literalSize && *literalSize != input.operands.size())
+          c.report(DiagnosticCode::InvalidQueryShape, input.origin, "ClickHouse array inputs must have equal lengths");
+        literalSize = input.operands.size();
+      } else if (input.kind == ExprKind::Number || input.kind == ExprKind::Boolean || input.kind == ExprKind::String) {
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin, "ClickHouse lambda requires array inputs");
+      }
+    }
+    SqlType type;
+    switch (result) {
+    case ClickHouseArrayResult::Mapped:
+      type = operands.front();
+      ++type.arrayDimensions;
+      type.nullability = Nullability::NotNull;
+      break;
+    case ClickHouseArrayResult::Filtered:
+      return operands.at(1);
+    case ClickHouseArrayResult::Element:
+      type = operands.at(1);
+      if (type.arrayDimensions) --type.arrayDimensions;
+      else return {};
+      type.nullability = Nullability::Unknown;
+      break;
+    case ClickHouseArrayResult::Predicate:
+    case ClickHouseArrayResult::Index:
+      type.family = TypeFamily::Integer;
+      type.bits = result == ClickHouseArrayResult::Predicate ? 8 : 32;
+      type.unsignedInteger = true;
+      break;
+    }
+    return type;
+  }
+
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
+    if (isDorisGrammar(c.options.extension))
+      return detail::dorisConstructor(c, c.model.at(query - 1), e, elements, "ARRAY", common);
     if (c.options.extension == SqlExtension::CrateDb) return crateDbArrayType(elements);
-    if (c.options.extension == SqlExtension::DuckDb) {
+    if (c.options.extension == SqlExtension::DuckDb || c.options.extension == SqlExtension::ClickHouse ||
+        isOlapExtension(c.options.extension)) {
       const auto type = common(elements);
       auto list = type;
       if (elements.empty()) list.family = TypeFamily::Null;
@@ -1622,6 +2115,21 @@ class Inference {
       return {};
     }
     if(column>=fields.size())return {};
+    if (((c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None) ||
+         isDorisGrammar(c.options.extension)) && q.kind == StatementKind::Select) {
+      // An ordinal at or after a star isn't a projection index. Defer
+      // to the expanded relation descriptor instead of typing it from a
+      // later, unrelated expression. Cache the boundary for wide queries.
+      auto [first, inserted] = firstExpandedStar.emplace(query, 0);
+      if (inserted) {
+        for (const auto &field : fields) {
+          tick(depth);
+          if (q.expressions.at(field.expression).kind == ExprKind::Star) break;
+          ++first->second;
+        }
+      }
+      if (column >= first->second) return {};
+    }
     // An expanded star can shift later expression ordinals. Its bound
     // definition supplies the column's type when this is a returning shape.
     if (q.expressions.at(fields[column].expression).kind==ExprKind::Star ||
@@ -2065,7 +2573,11 @@ class Inference {
     } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
       type = googleSqlValueColumn(c.model.queries.at(table.query - 1), binding.column, depth);
     } else if(table.query)type=projected(table.query,binding.column,depth);
-    const bool typedDynamicValue = type.flavor == "redshift-super" || type.flavor == "snowflake-semi-structured";
+    if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None &&
+        (table.workingTableOf || (q.setOperation && q.setOperation->recursive)) && pgUnknownLiteral(type))
+      type = pgCommon({type});
+    const bool typedDynamicValue = type.flavor == "redshift-super" || type.flavor == "snowflake-semi-structured" ||
+        (isDorisGrammar(c.options.extension) && (type.structured || type.arrayDimensions || !type.opaqueName.empty()));
     if(type.family==TypeFamily::Unknown && !typedDynamicValue && table.definition && binding.column<table.definition->columns.size()) {
       const auto &column=table.definition->columns[binding.column];
       type=column.sqlType?*column.sqlType:categoryType(column.type);
@@ -2099,12 +2611,26 @@ class Inference {
         return arm.expressions.at(projection.expression).kind == ExprKind::Star;
       });
     };
-    if (seed.projections.size() != member.projections.size() || hasStar(seed) || hasStar(member))
+    if (seed.hasCompositeExpansion || member.hasCompositeExpansion ||
+        seed.projections.size() != member.projections.size() || hasStar(seed) || hasStar(member))
       return;
     for (std::size_t i = 0; i < seed.projections.size(); ++i) {
       tick(0);
       const auto initial = projected(seed.id, i, 0);
       const auto recursive = projected(member.id, i, 0);
+      if (c.options.extension == SqlExtension::None) {
+        const auto &left = seed.expressions.at(seed.projections[i].expression);
+        const auto &right = member.expressions.at(member.projections[i].expression);
+        if (pgRecursiveMismatch(initial, recursive))
+          c.report(DiagnosticCode::InvalidQueryShape, left.origin,
+                   "递归查询第 " + std::to_string(i + 1) +
+                   " 列的起始类型与 UNION 结果不一致，请显式转换为相同的类型和精度");
+        else if (left.kind == ExprKind::Collate && right.kind == ExprKind::Collate &&
+                 !left.name.empty() && !right.name.empty() && left.name.back() != right.name.back())
+          c.report(DiagnosticCode::InvalidQueryShape, right.origin,
+                   "递归查询第 " + std::to_string(i + 1) + " 列显式指定了不同的排序规则");
+        continue;
+      }
       const auto initialRank = pgNumericRank(initial);
       const auto recursiveRank = pgNumericRank(recursive);
       if (!initialRank || !recursiveRank)
@@ -2121,6 +2647,12 @@ class Inference {
   }
   void windowTypes(const ModelStatement &q,const ModelExpression &e) {
     if(!e.window)return;
+    if (c.options.extension == SqlExtension::ClickHouse && !e.operands.empty()) {
+      const auto &call = q.expressions.at(e.operands.front());
+      if (call.kind == ExprKind::Call && call.argumentCount() &&
+          q.expressions.at(call.operands.front()).duckDbLambda)
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "ClickHouse array lambdas cannot use OVER");
+    }
     const auto &spec=*e.window;const auto first=1+spec.partitions+spec.ordering.size();
     auto known=[&](ExprId id)->const SqlType&{return c.model.types.get(q.expressions.at(id).sqlType);};
     const auto temporal=[](TypeFamily f){return f==TypeFamily::Date || f==TypeFamily::Time || f==TypeFamily::Timestamp;};
@@ -2524,6 +3056,63 @@ class Inference {
                  DiagnosticCode::UnsupportedSyntax, origin, message);
     return false;
   }
+  void checkPostgresVectorLiteral(SqlType &type, const std::string &value, SourceRange origin) {
+    const auto kind = postgresVectorKind(type);
+    if (kind == PostgresVectorKind::None || kind == PostgresVectorKind::Bit) return;
+    const auto facts = postgresVectorLiteral(c, value, kind);
+    if (facts.error)
+      c.report(DiagnosticCode::InvalidQueryShape, origin, facts.error);
+    else if (facts.dimensions && type.length && type.length != facts.dimensions)
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "vector literal size differs from the declared dimension");
+    else if (facts.dimensions)
+      type.length = facts.dimensions;
+  }
+
+  SqlType postgresDistanceType(const ModelStatement &q, const ModelExpression &e, PostgresDistance op,
+                               const std::vector<SqlType> &inputs) {
+    using Kind = PostgresVectorKind;
+    if (inputs.size() != 2) return {};
+    if (c.options.extension == SqlExtension::CockroachDb &&
+        !postgresNativeType(inputs.front(), "vector") && !postgresNativeType(inputs.back(), "vector"))
+      return {};
+    const auto left = postgresVectorKind(inputs.front()), right = postgresVectorKind(inputs.back());
+    // Without a known vector operand this might be geometry, text search,
+    // a trigram operator or a user overload. Do not infer a comparison.
+    if (left == Kind::None && right == Kind::None) return {};
+    const auto known = left == Kind::None ? right : left;
+    const bool bits = op == PostgresDistance::BitVector;
+    if (bits != (known == Kind::Bit) || (right != Kind::None && bits != (right == Kind::Bit))) return {};
+    if (inputs[0].opaqueName.size() == 2 && inputs[1].opaqueName.size() == 2 &&
+        inputs[0].opaqueName.front() != inputs[1].opaqueName.front()) return {};
+    auto lhs = inputs.front().length;
+    auto rhs = inputs.back().length;
+    if (left == Kind::None || right == Kind::None) {
+      const std::size_t i = left == Kind::None ? 0 : 1;
+      auto &dimension = i == 0 ? lhs : rhs;
+      dimension.reset();
+      const auto &input = q.expressions.at(e.operands.at(i));
+      if (input.kind == ExprKind::String) {
+        if (!bits) {
+          const auto parsed = postgresVectorLiteral(c, input.value, known);
+          if (parsed.error) c.report(DiagnosticCode::InvalidQueryShape, input.origin, parsed.error);
+          dimension = parsed.dimensions;
+        } else if (input.value.find_first_not_of("01") == std::string::npos) {
+          dimension = input.value.size();
+        }
+      } else if (input.kind != ExprKind::Parameter && input.kind != ExprKind::Null) {
+        // Do not guess which implicit casts or custom operators are installed.
+        return {};
+      }
+    }
+    if (lhs && rhs && lhs != rhs)
+      c.report(DiagnosticCode::InvalidQueryShape, e.origin, "distance operands must have the same dimension");
+    SqlType result;
+    result.family = TypeFamily::Floating;
+    result.bits = 64;
+    result.nullability = combined(inputs);
+    return result;
+  }
+
   void checkAlloyDbVectorLiteral(SqlType &type, const std::string &value, SourceRange origin) {
     const auto size = alloyDbVectorLiteralSize(c, value);
     if (!size)
@@ -2695,6 +3284,56 @@ class Inference {
     return {};
   }
 
+  // A conversion target is an input suggestion for the parameter editor,
+  // not proof of the value supplied by the caller. Never put this fact
+  // into sqlType or let it participate in overload or nullability checks.
+  void dorisCastParameters(ModelStatement &q, ExprId root, const SqlType &target, std::size_t depth) {
+    if (depth > detail::dorisCollectionLimit || detail::lowCompilerStack()) return;
+    tick(depth);
+    auto &value = q.expressions.at(root);
+    if (value.kind == ExprKind::Parameter && !value.localSymbol) {
+      if (target.structured || target.arrayDimensions) {
+        // The SQL client can pass serialized collection input to CAST.
+        value.castInputHint = intern(categoryType(ValueType::String));
+      } else if (target.family != TypeFamily::Unknown && target.family != TypeFamily::Null) {
+        auto hint = target;
+        hint.nullability = Nullability::Unknown;
+        value.castInputHint = intern(std::move(hint));
+      }
+      return;
+    }
+    if ((!target.structured && !target.arrayDimensions) || value.query || value.operands.empty()) return;
+    // Only descend through native constructors. A user-defined function
+    // returning a row has no positional relationship to its arguments.
+    std::string constructor;
+    if (value.kind == ExprKind::ArrayConstructor) constructor = "ARRAY";
+    else if (value.kind == ExprKind::Call && !value.routineResolved && !value.distinct && !value.window) {
+      const auto op = builtinOperator(c.model.sourceProfile(q), value.name, value.nameQuoted, value.argumentCount());
+      if (!op || !isDorisGrammar(op->nativeProfile)) return;
+      constructor = op->name;
+    } else return;
+    const auto &args = value.operands;
+    if (target.arrayDimensions) {
+      if (constructor != "ARRAY") return;
+      auto element = target;
+      --element.arrayDimensions;
+      for (auto item : args) dorisCastParameters(q, item, element, depth + 1);
+      return;
+    }
+    const auto &fields = target.structured->fields;
+    if (target.structured->kind == StructuredTypeKind::Map) {
+      if (constructor != "MAP" || args.size() % 2 || fields.size() != 2) return;
+      for (std::size_t i = 0; i < args.size(); ++i)
+        dorisCastParameters(q, args[i], fields[i % 2], depth + 1);
+    } else if (target.structured->kind == StructuredTypeKind::Row) {
+      if (constructor != "STRUCT" && constructor != "NAMED_STRUCT") return;
+      const std::size_t stride = constructor == "STRUCT" ? 1 : 2;
+      if (args.size() != fields.size() * stride) return;
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        dorisCastParameters(q, args[(i + 1) * stride - 1], fields[i], depth + 1);
+    }
+  }
+
   SqlType expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
@@ -2797,11 +3436,14 @@ class Inference {
           if (source.seed) type = common({type, expression(source.query, source.seed, depth + 1)});
           type.nullability = Nullability::Unknown;
         }
-        if (e.name.size() > 1) {
+        if (e.name.size() > 1 && !(e.clickHouseTupleColumnParts && type.structured)) {
           if (type.opaqueName.empty() &&
               (source.columnName || type.family == TypeFamily::Integer || type.family == TypeFamily::Floating ||
                type.family == TypeFamily::Decimal || type.family == TypeFamily::Boolean))
-            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "DuckDB cannot extract a field from this lambda parameter type");
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     c.options.extension == SqlExtension::ClickHouse
+                         ? "ClickHouse cannot extract a field from this lambda parameter type"
+                         : "DuckDB cannot extract a field from this lambda parameter type");
           type = {};
         }
       }
@@ -2829,7 +3471,7 @@ class Inference {
       type.nullability = Nullability::NotNull;
     }
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
-    else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber) {
+    else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber && e.kind != ExprKind::Db2OrderOf) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
       const auto &table = owner.tables.at(row.table);
@@ -2885,6 +3527,7 @@ class Inference {
       type.scale = 0;
       type.nullability = Nullability::Nullable;
       break;
+    case ExprKind::Db2OrderOf:
     case ExprKind::DatePart:
       // Grammar keywords have no SQL value and never carry NULL.
       type = {};
@@ -2911,6 +3554,10 @@ class Inference {
         break;
       }
       [[fallthrough]];
+    case ExprKind::OracleRemoteCall:
+      // The caller's catalog has no authoritative return type for a remote routine.
+      type = {};
+      break;
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
@@ -3108,6 +3755,20 @@ class Inference {
       }
       break;
     case ExprKind::Parameter:
+      if (e.clickHouseSubstitution) {
+        type = lowerClickHouseType(e.clickHouseSubstitution->type, depth + 1, [&](std::size_t level) {
+          tick(level);
+          if (detail::lowCompilerStack()) limit("ClickHouse parameter type nesting limit exceeded");
+        });
+        e.type = valueCategory(type);
+        const bool pagination = id == q.limit || id == q.offset ||
+            (q.limitBy && (id == q.limitBy->count || id == q.limitBy->offset));
+        if (pagination && (type.structured || type.arrayDimensions ||
+            (type.family != TypeFamily::Unknown && type.family != TypeFamily::Integer)))
+          c.report(DiagnosticCode::InvalidQueryShape, e.clickHouseSubstitution->type.origin,
+                   "ClickHouse LIMIT and OFFSET require integer parameters");
+        break;
+      }
       if (q.vitessSequence && q.vitessSequence->count == id) {
         type.family = TypeFamily::Integer;
         type.bits = 64;
@@ -3166,7 +3827,7 @@ class Inference {
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::PostgreSQL ||
           (c.dialect == Dialect::H2 && e.value.find_first_not_of("0123456789") == std::string::npos)) {
-        type = pgNumericLiteral(e.value);
+        type = pgNumericLiteral(e.value, false, c.options.extension);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
@@ -3281,6 +3942,7 @@ class Inference {
       if(e.castType) {
         validate(*e.castType, TypeUse::Literal, q);
         const bool profileLiteral = c.dialect == Dialect::GoogleSql ||
+            c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} ||
             c.options.extension == SqlExtension::AlloyDb || c.options.extension == SqlExtension::Dameng;
         const auto resolved = profileLiteral
             ? resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Literal)
@@ -3315,6 +3977,8 @@ class Inference {
              (type.family == TypeFamily::Time && !googleSqlTimeLiteral(e.value)) ||
              (type.family == TypeFamily::Decimal && !googleSqlDecimalLiteral(e.value, type))))
           c.report(DiagnosticCode::InvalidQueryShape, e.origin, "invalid GoogleSQL typed literal");
+        if (c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} || type.flavor == "cockroach-vector")
+          checkPostgresVectorLiteral(type, e.value, e.origin);
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
           checkAlloyDbVectorLiteral(type, e.value, e.origin);
         if (c.dialect == Dialect::Firebird &&
@@ -3386,6 +4050,25 @@ class Inference {
       type = e.castType ? mySqlUtcCastType(q, e, operands.front()) : timeZoneType(q, e, operands);
       e.routineVolatility = FunctionVolatility::Stable;
       break;
+    case ExprKind::TypeAnnotation:
+      if (e.castType && e.operands.size() == 1 && c.options.extension == SqlExtension::CockroachDb) {
+        const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Cast);
+        if (!declared.error.empty()) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, declared.error);
+          type = {};
+          break;
+        }
+        type = declared.type;
+        const auto &input = q.expressions.at(e.operands.front());
+        if (cockroachAnnotationMismatch(input, child(0), type))
+          c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin,
+                   "类型标注与表达式的类型不一致，如需转换请使用 CAST");
+        type.nullability = child(0).nullability;
+        const auto shape = arrayShapes.find({query, e.operands.front()});
+        if (type.arrayDimensions && shape != arrayShapes.end())
+          arrayShapes.insert_or_assign(std::make_pair(query, id), shape->second);
+      }
+      break;
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
         validate(*e.castType, TypeUse::Cast, q);
@@ -3395,6 +4078,11 @@ class Inference {
         if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
           c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (isDorisGrammar(c.options.extension) && e.kind == ExprKind::Cast && operands.size() == 1 &&
+            resolved.error.empty())
+          dorisCastParameters(q, e.operands.front(), type, 0);
+        if (isDorisGrammar(c.options.extension) && operands.size() == 1 && type.structured)
+          detail::checkDorisCastShape(c, operands.front(), type, *e.castType);
         if (c.dialect == Dialect::Cubrid && !operands.empty()) {
           const auto input = child(0);
           if ((cubridCollectionType(type) && cubridKnownScalar(input)) ||
@@ -3402,6 +4090,44 @@ class Inference {
                                                 valueCategory(type) == ValueType::Decimal)))
             c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                      "CUBRID cannot cast between a collection and this scalar type");
+        }
+        if ((c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} ||
+             type.flavor == "cockroach-vector") && !e.operands.empty()) {
+          const auto &input = q.expressions.at(e.operands.front());
+          if (input.kind == ExprKind::String)
+            checkPostgresVectorLiteral(type, input.value, input.origin);
+          else if (const auto kind = postgresVectorKind(type);
+                   kind != PostgresVectorKind::None && kind != PostgresVectorKind::Bit) {
+            const auto &source = child(0);
+            const auto sourceKind = postgresVectorKind(source);
+            std::optional<std::uint64_t> dimensions;
+            if (sourceKind != PostgresVectorKind::None && sourceKind != PostgresVectorKind::Bit)
+              dimensions = source.length;
+            // ARRAY(SELECT ...) has a runtime cardinality. Only a direct list
+            // constructor gives a width without inspecting the database.
+            if (input.kind == ExprKind::ArrayConstructor && !input.query) {
+              dimensions = input.operands.size();
+              for (const auto item : input.operands) {
+                tick(depth);
+                const auto &element = q.expressions.at(item);
+                if (element.kind == ExprKind::Null || element.kind == ExprKind::ArrayConstructor ||
+                    c.model.types.get(element.sqlType).arrayDimensions) {
+                  c.report(DiagnosticCode::InvalidQueryShape, element.origin,
+                           "vector inputs require a one-dimensional array without NULL elements");
+                  dimensions.reset();
+                  break;
+                }
+              }
+            }
+            if (dimensions) {
+              const auto maximum = kind == PostgresVectorKind::Sparse ? 1'000'000'000u : 16'000u;
+              if (!*dimensions || (type.flavor != "cockroach-vector" && *dimensions > maximum))
+                c.report(DiagnosticCode::InvalidQueryShape, input.origin, "input length is outside the vector dimension range");
+              else if (type.length && type.length != dimensions)
+                c.report(DiagnosticCode::InvalidQueryShape, e.origin, "vector cast cannot change the number of dimensions");
+              else type.length = dimensions;
+            }
+          }
         }
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type) && !e.operands.empty()) {
           const auto &input = q.expressions.at(e.operands.front());
@@ -3412,7 +4138,11 @@ class Inference {
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "SQL Server does not support an integer cast to hierarchyid");
         type.nullability=child(0).nullability==Nullability::Nullable?Nullability::Nullable:Nullability::Unknown;
-        if (e.kind==ExprKind::Convert && (e.value!="CONVERT" ||
+        if (e.kind == ExprKind::Convert && c.dialect == Dialect::MySQL &&
+            (e.value == "CAST CHARACTER SET" || e.value == "CONVERT USING") && e.name.size() == 1) {
+          type.characterSet = {mySqlLiteralCharacterSet("_" + e.name.front())};
+          if (type.characterSet.front() == "binary") type.family = type.length ? TypeFamily::Binary : TypeFamily::Bytes;
+        } else if (e.kind==ExprKind::Convert && (e.value!="CONVERT" ||
             (e.operands.size()==2 && child(1).nullability==Nullability::Nullable)))
           type.nullability=Nullability::Nullable;
         if (type.arrayDimensions && e.operands.size()==1) {
@@ -3546,7 +4276,7 @@ class Inference {
           tick(depth + 1);
           const auto &inner = q.expressions[operand];
           if (inner.kind == ExprKind::Number) {
-            type = pgNumericLiteral(inner.value, negative);
+            type = pgNumericLiteral(inner.value, negative, c.options.extension);
             break;
           }
           if (inner.kind != ExprKind::Unary || inner.value != "-" || inner.operands.size() != 1) break;
@@ -3701,6 +4431,15 @@ class Inference {
       if (c.options.extension == SqlExtension::MariaDbOracle && e.value == "CONCAT") {
         type = mariaDbOracleConcatType(operands);
         break;
+      }
+      if (c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} ||
+          c.options.extension == SqlExtension::CockroachDb) {
+        const auto distance = postgresDistanceOperator(c.model.sourceProfile(q), e.value);
+        if (distance != PostgresDistance::None) {
+          type = postgresDistanceType(q, e, distance, operands);
+          e.type = valueCategory(type);
+          break;
+        }
       }
       if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
         const auto dimensions = [&](SqlType input, ExprId id) -> std::optional<std::uint64_t> {
@@ -3994,6 +4733,54 @@ class Inference {
       break;
     }
     case ExprKind::Between:type.nullability=combined(operands);break;
+    case ExprKind::ClickHouseMap: {
+      if (operands.size() % 2) break;
+      std::vector<SqlType> keys, values;
+      keys.reserve(operands.size() / 2);
+      values.reserve(operands.size() / 2);
+      for (std::size_t i = 0; i < operands.size(); i += 2) {
+        checkStop(c);
+        if (!operands[i].arrayDimensions && (operands[i].family == TypeFamily::Null ||
+            operands[i].nullability == Nullability::Nullable))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                   "ClickHouse map keys cannot have a nullable type");
+        keys.push_back(operands[i]);
+        values.push_back(operands[i + 1]);
+      }
+      // Keep repeated keys in the IR. Common types are inferred per
+      // side, without requiring the key and value types to match.
+      auto map = std::make_shared<StructuredSqlType>();
+      map->kind = StructuredTypeKind::Map;
+      map->fields = {common(keys), common(values)};
+      type.structured = std::move(map);
+      type.nullability = Nullability::NotNull;
+      break;
+    }
+    case ExprKind::ClickHouseMapFromArrays:
+      type = clickHouseMapFromArrays(q, e, operands);
+      e.type = valueCategory(type);
+      break;
+    case ExprKind::ClickHouseMapProjection: {
+      if (operands.size() != 1) break;
+      const auto &input = operands.front();
+      if (!input.arrayDimensions && input.structured && input.structured->kind == StructuredTypeKind::Map) {
+        type = clickHouseMapItems(input, e.value == "mapKeys");
+        e.type = valueCategory(type);
+      } else if (input.arrayDimensions || input.structured || (input.opaqueName.empty() && input.flavor.empty() &&
+                 input.family != TypeFamily::Unknown && input.family != TypeFamily::Null)) {
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                 "ClickHouse mapKeys and mapValues require a map");
+      }
+      break;
+    }
+    case ExprKind::ClickHouseArrayElementOrNull:
+      type = clickHouseSubscript(q, e, operands);
+      e.type = valueCategory(type);
+      break;
+    case ExprKind::ClickHouseTupleElement:
+      type = clickHouseTupleElement(q, e, operands);
+      e.type = valueCategory(type);
+      break;
     case ExprKind::Row:
       if (c.dialect == Dialect::GoogleSql && e.castType) {
         const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal);
@@ -4009,6 +4796,7 @@ class Inference {
                      "GoogleSQL STRUCT field does not coerce to its declared type");
         type.nullability = Nullability::NotNull;
       } else if (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+                 c.options.extension == SqlExtension::ClickHouse ||
                  (c.dialect == Dialect::SparkSql && e.value == "STRUCT")) {
         auto row = std::make_shared<StructuredSqlType>();
         row->kind = StructuredTypeKind::Row;
@@ -4128,6 +4916,16 @@ class Inference {
       break;
     }
     case ExprKind::Subscript: {
+      if (isDorisGrammar(c.options.extension)) {
+        type = detail::dorisLookup(c, q, e, operands, e.value == ".");
+        e.type = valueCategory(type);
+        break;
+      }
+      if (c.options.extension == SqlExtension::ClickHouse) {
+        type = clickHouseSubscript(q, e, operands);
+        e.type = valueCategory(type);
+        break;
+      }
       if (c.dialect == Dialect::CouchbaseSql) break;
       if (c.options.extension == SqlExtension::CrateDb) {
         type = inferCrateDbSubscript(c, q, e, operands);
@@ -4283,6 +5081,15 @@ class Inference {
       break;
     }
     case ExprKind::BinaryLiteral:
+      if (c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} ||
+          (c.options.extension == SqlExtension::CockroachDb && e.value.compare(0, 2, "B'") == 0)) {
+        type = {};
+        type.opaqueName = {"bit"};
+        type.length = postgresBitLiteralWidth(e.value);
+        type.nullability = Nullability::NotNull;
+        e.type = ValueType::Unknown;
+        break;
+      }
       if (e.firebirdLiteralCharset) {
         type = firebirdEncodedLiteral(e);
         e.type = valueCategory(type);
@@ -4453,6 +5260,12 @@ class Inference {
         type.bits = 64;
         break;
       }
+      if (c.options.extension == SqlExtension::ClickHouse && e.argumentCount() && !e.name.empty() &&
+          q.expressions.at(e.operands.front()).duckDbLambda) {
+        if (const auto *function = clickHouseArrayFunction(e.name.back()))
+          type = clickHouseArrayType(q, e, operands, function->result);
+        break;
+      }
       if (c.options.extension == SqlExtension::DuckDb && e.argumentCount() >= 2 &&
           q.expressions.at(e.operands[1]).duckDbLambda) {
         if (const auto function = duckDbLambdaFunction(e.name)) {
@@ -4558,6 +5371,11 @@ class Inference {
         break;
       }
       if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::SQLServer} && !e.routineResolved) {
+        if (const auto *json = sqlServerJsonScalar(op->name)) {
+          type = sqlServerJsonScalarType(c, q, e, *json, operands);
+          e.type = valueCategory(type);
+          break;
+        }
         if (const auto *fn = sqlServerConstructor(op->name)) {
           type = sqlServerConstructorType(c, q, e, *fn, operands);
           break;
@@ -4617,6 +5435,15 @@ class Inference {
         type.nullability = combined(operands);
         for (const auto &input : operands)
           if (input.family == TypeFamily::Null) type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (op && isDorisGrammar(op->nativeProfile) && !e.routineResolved &&
+          detail::dorisCollectionFunction(op->name)) {
+        if (op->name == "ELEMENT_AT" || op->name == "STRUCT_ELEMENT")
+          type = detail::dorisLookup(c, q, e, operands, op->name == "STRUCT_ELEMENT");
+        else
+          type = detail::dorisConstructor(c, q, e, operands, op->name, common);
+        e.type = valueCategory(type);
         break;
       }
       if (op && op->nativeProfile == SqlExtension::Dameng && !e.routineResolved &&
@@ -4729,11 +5556,14 @@ class Inference {
             const bool untypedString = q.expressions.at(id).kind == ExprKind::String;
             const bool incompatibleOid = postgresNativeType(parameters[arg], "oid") &&
                 actual && value.family != TypeFamily::Integer && !untypedString;
+            const bool incompatibleUuid = op->nativeProfile == SqlExtension::CockroachDb &&
+                !untypedString && ((postgresNativeType(parameters[arg], "uuid") && (actual || pgJsonType(value))) ||
+                                   (expected && postgresNativeType(value, "uuid")));
             const bool gaussInstrCast = op->nativeProfile == SqlExtension::OpenGauss && op->name == "INSTR" &&
                 ((actual == PgTypeCategory::Numeric && expected == PgTypeCategory::Text) ||
                  (actual == PgTypeCategory::Boolean && expected == PgTypeCategory::Numeric));
             // Leave unknown, user-defined and string literal coercions to the server.
-            if (value.arrayDimensions || incompatibleOid ||
+            if (value.arrayDimensions || incompatibleOid || incompatibleUuid ||
                 (actual && expected && actual != expected && !gaussInstrCast && !untypedString))
               c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(id).origin,
                        "argument type is incompatible with the native " + op->name + " signature");
@@ -4795,6 +5625,29 @@ class Inference {
         }
         type.nullability = Nullability::Nullable;
         break;
+      }
+      if (op && !e.routineResolved) {
+        if (mySqlJsonAggregate(c.model.sourceProfile(q), op->name)) {
+          type = {};
+          if (c.dialect == Dialect::MySQL) {
+            type.opaqueName = {"json"};
+            if (op->name == "JSON_OBJECTAGG" && !e.operands.empty()) {
+              const auto &key = q.expressions.at(e.operands.front());
+              if (key.kind == ExprKind::Null)
+                c.report(DiagnosticCode::InvalidQueryShape, key.origin, "JSON_OBJECTAGG key cannot be NULL");
+            }
+          } else {
+            type.family = TypeFamily::VarCharacter;
+          }
+          type.nullability = Nullability::Nullable;
+          e.type = valueCategory(type);
+          break;
+        }
+        if (const auto *fn = mySqlJsonFunction(c.model.sourceProfile(q), op->name)) {
+          type = mySqlJsonCallType(c, q, e, *fn, operands);
+          e.type = valueCategory(type);
+          break;
+        }
       }
       if (jsonMembershipDialect(c.dialect) && op && !e.routineResolved &&
           (op->name == "JSON_ARRAY" || op->name == "JSON_OBJECT" || op->name == "JSON_EXTRACT")) {
@@ -5068,6 +5921,29 @@ class Inference {
         type.nullability = Nullability::NotNull;
         break;
       }
+      if (c.dialect == Dialect::Db2 && op->kind == RoutineKind::Window) {
+        if (name == "PERCENT_RANK" || name == "CUME_DIST" || name == "RATIO_TO_REPORT") {
+          type = {};
+          type.opaqueName = {"DECFLOAT"};
+          type.opaqueArguments = {std::to_string(int(TokenKind::Number)) + ":34"};
+          type.nullability = name == "RATIO_TO_REPORT" ? Nullability::Nullable : Nullability::NotNull;
+        } else if (name == "NTILE") {
+          const auto input = child(0);
+          type = categoryType(ValueType::Integer);
+          type.bits = input.family == TypeFamily::Integer ? input.bits : std::optional<int>{64};
+          type.unsignedInteger = false;
+          type.nullability = input.nullability;
+        } else if (op->resultFromFirst) {
+          type = child(0);
+          type.nullability = Nullability::Nullable;
+        } else {
+          // Db2 numbering and both spellings of the ranking operators return BIGINT.
+          type = categoryType(ValueType::Integer, Nullability::NotNull);
+          type.bits = 64;
+          type.unsignedInteger = false;
+        }
+        break;
+      }
       if (pg && op->kind==RoutineKind::Window &&
           ((name=="NTILE" && !operands.empty()) ||
            ((name=="NTH_VALUE" || name=="LAG" || name=="LEAD") && operands.size()>1))) {
@@ -5263,10 +6139,6 @@ class Inference {
       }
       if(name=="COUNT" || name=="COUNT_BIG" || name=="ROW_NUMBER" || name=="RANK" || name=="DENSE_RANK" || name=="GROUPING") {
         type.nullability=Nullability::NotNull;
-        if (c.dialect == Dialect::Db2 && op->kind == RoutineKind::Window) {
-          type.bits = 64;
-          type.unsignedInteger = false;
-        }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
       } else if (extremumName(name) && c.options.extension == SqlExtension::None &&
                  (c.dialect == Dialect::SQLServer || c.dialect == Dialect::MySQL) && !operands.empty()) {
@@ -5446,6 +6318,10 @@ class Inference {
       }
       if(omitted)type.nullability=Nullability::Nullable;
     }
+    if (e.clickHouseTupleColumnParts) {
+      type = clickHouseNamedPath(e, std::move(type));
+      e.type = valueCategory(type);
+    }
     if (e.trinoRowColumnParts)
       for (std::size_t i = e.trinoRowColumnParts; i < e.name.size(); ++i)
         type = trinoRowField(std::move(type), e.name[i], e.trinoNameRanges->at(i));
@@ -5497,7 +6373,12 @@ class Inference {
               preparedParameterType(owner, owner.expressions[id])) return;
           auto scalarType = expectedType;
           scalarType.arrayDimensions = 0;
-          if (!knownPgCategory(scalarType) && !pgJsonType(scalarType)) return;
+          const bool vectorOperand = (c.options.extension == SqlExtension::None &&
+                  postgresVectorKind(scalarType) != PostgresVectorKind::None) ||
+              (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(scalarType)) ||
+              (c.options.extension == SqlExtension::CockroachDb && postgresNativeType(scalarType, "vector"));
+          const bool uuid = c.options.extension == SqlExtension::CockroachDb && postgresNativeType(scalarType, "uuid");
+          if (!vectorOperand && !uuid && !knownPgCategory(scalarType) && !pgJsonType(scalarType)) return;
           const auto &e = owner.expressions[id];
           auto expected = expectedType;
           // A PostgreSQL parameter identity is a base type OID. Declared
@@ -5506,6 +6387,7 @@ class Inference {
           expected.precision.reset();
           expected.scale.reset();
           expected.length.reset();
+          if (vectorOperand) expected.opaqueArguments.clear();
           expected.collation.clear();
           if (expected.family == TypeFamily::Decimal) expected.unsignedInteger = false;
           if (expected.arrayDimensions) expected.arrayDimensions = 1;
@@ -5518,8 +6400,19 @@ class Inference {
           tick(0);
           localParameters |= parameter(e);
           const auto &args = e.operands;
-          if (args.size() == 1 && e.kind == ExprKind::Cast) {
+          if (args.size() == 1 && (e.kind == ExprKind::Cast || e.kind == ExprKind::TypeAnnotation)) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
+                     (c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::CockroachDb) &&
+                     postgresDistanceOperator(c.model.sourceProfile(q), e.value) != PostgresDistance::None) {
+            const bool bits = postgresDistanceOperator(c.model.sourceProfile(q), e.value) == PostgresDistance::BitVector;
+            const auto inferOther = [&](ExprId operand, ExprId other) {
+              const auto &type = typeOf(operand);
+              const auto kind = postgresVectorKind(type);
+              if (kind != PostgresVectorKind::None && bits == (kind == PostgresVectorKind::Bit)) here(other, type);
+            };
+            inferOther(args.front(), args.back());
+            inferOther(args.back(), args.front());
           } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
                      c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
             const auto &left = typeOf(args.front()), &right = typeOf(args.back());
@@ -5692,7 +6585,10 @@ class Inference {
           here(arm.where, boolean);
         }
         here(q.mergeOn, boolean);
-        for (const auto &clause : q.mergeClauses) here(clause.condition, boolean);
+        for (const auto &clause : q.mergeClauses) {
+          here(clause.condition, boolean);
+          here(clause.deleteWhere, boolean);
+        }
         if ((localParameters || q.insertSource == InsertSource::Query) && q.catalogChecked &&
             q.targetTable && *q.targetTable < q.tables.size()) {
           const auto &target = q.tables[*q.targetTable];
@@ -6025,6 +6921,16 @@ public:
           add(iteration.iterand, first.source == OracleIteratorSource::Indices || first.source == OracleIteratorSource::Pairs);
           if (iteration.valueIterand) add(*iteration.valueIterand, false);
         }
+      if (c.options.extension == SqlExtension::ClickHouse)
+        for (const auto &call : q.expressions) {
+          tick(0);
+          if (call.kind != ExprKind::Call || call.argumentCount() < 2) continue;
+          const auto &lambda = q.expressions.at(call.operands.front());
+          if (!lambda.duckDbLambda || lambda.duckDbLambda->size() + 1 != call.argumentCount()) continue;
+          for (std::size_t i = 0; i < lambda.duckDbLambda->size(); ++i)
+            lambdaTypes.emplace(lambda.duckDbLambda->at(i).symbol,
+                                LambdaTypeSource{q.id, call.operands.at(i + 1), 0, false});
+        }
       if (c.options.extension == SqlExtension::DuckDb)
         for (const auto &call : q.expressions) {
           tick(0);
@@ -6049,11 +6955,12 @@ public:
       if (c.dialect==Dialect::PostgreSQL && c.options.extension != SqlExtension::DuckDb)
         for (const auto &value:q.expressions) {
           tick(0);
-          if (value.kind!=ExprKind::Cast || !value.castType || !value.castType->arrayDimensions ||
+          if ((value.kind != ExprKind::Cast && value.kind != ExprKind::TypeAnnotation) ||
+              !value.castType || !value.castType->arrayDimensions ||
               value.operands.size()!=1 || q.expressions.at(value.operands.front()).kind!=ExprKind::ArrayConstructor ||
               q.expressions.at(value.operands.front()).query)
             continue;
-          const auto declared=resolveDeclaredType(*value.castType,c.dialect,TypeUse::Cast);
+          const auto declared=resolveDeclaredType(*value.castType,c.model.sourceProfile(q),TypeUse::Cast);
           if (!declared.error.empty()) continue;
           std::vector<ExprId> arrays{value.operands.front()};
           while (!arrays.empty()) {
@@ -6251,6 +7158,31 @@ public:
       for (auto &q:c.model.queries)
         for (auto &t:q.tables)
           if (t.pivot) finalizePostgresPivot(q,t);
+    // An ARRAY key casts each JSON element, not the document as a
+    // whole. Check the input after binding and inference, without guessing
+    // whether an unknown column or an arbitrary string contains JSON.
+    if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None)
+      for (const auto &q : c.model.queries) {
+        if (!q.ddl) continue;
+        const auto inspect = [&](const auto &keys) {
+          for (const auto &key : keys) {
+            if (!key.mysqlArray) continue;
+            tick(0);
+            const auto &cast = q.expressions.at(key.expression);
+            if (cast.operands.size() != 1) continue;
+            const auto &source = q.expressions.at(cast.operands.front());
+            const auto &type = c.model.types.get(source.sqlType);
+            if (source.kind == ExprKind::String && !possibleJsonLiteral(source.value, true))
+              c.report(DiagnosticCode::InvalidQueryShape, source.origin, "多值索引的源字符串不是有效的 JSON 文档");
+            else if (nonJsonMySqlType(type.family))
+              c.report(DiagnosticCode::InvalidQueryShape, source.origin, "多值索引的输入需要 JSON 文档或 JSON 文本");
+          }
+        };
+        inspect(q.ddl->keys);
+        for (const auto &index : q.ddl->tableIndexes) inspect(index.keys);
+        for (const auto &action : q.ddl->actions)
+          if (action.index && !action.indexCreationSkipped) inspect(action.index->keys);
+      }
     for (const auto &q : c.model.queries) {
       recursiveTypes(q);
       if (c.dialect != Dialect::PostgreSQL || q.kind != StatementKind::Create ||
@@ -6358,6 +7290,72 @@ public:
   }
 };
 }
+SqlType detail::dorisProjectionType(Compilation &c, const ModelStatement &query, ExprId root) {
+  std::size_t remaining = std::min<std::size_t>(c.options.limits.nodes, 4096);
+  const auto project = [&](auto &&self, ExprId id, std::size_t depth) -> SqlType {
+    if (!id || !remaining || depth > 32 || detail::lowCompilerStack()) return {};
+    if ((--remaining & 127u) == 0) checkStop(c);
+    const auto &e = query.expressions.at(id);
+    if (e.sqlType) return c.model.types.get(e.sqlType);
+    const auto columnType = [&](const ColumnBinding &binding) -> SqlType {
+      if (binding.scope != query.id || binding.table >= query.tables.size()) return {};
+      const auto &table = query.tables[binding.table].definition;
+      if (!table || binding.column >= table->columns.size()) return {};
+      const auto &field = table->columns[binding.column];
+      auto type = field.sqlType ? *field.sqlType : categoryType(field.type);
+      type.nullability = Nullability::Unknown; // The final pass accounts for outer joins.
+      return type;
+    };
+    if (!e.coalescedBindings.empty()) {
+      // USING can expose one column from several tables. Only propagate
+      // a shared shape, never a member list taken from an arbitrary side.
+      if (e.coalescedBindings.size() > remaining) return {};
+      std::vector<SqlType> columns;
+      columns.reserve(e.coalescedBindings.size());
+      for (const auto &binding : e.coalescedBindings) {
+        if (!remaining) return {};
+        if ((--remaining & 127u) == 0) checkStop(c);
+        auto type = columnType(binding);
+        if (!dorisFitsCollection(type, dorisCollectionLimit, remaining)) return {};
+        columns.push_back(std::move(type));
+      }
+      return common(columns);
+    }
+    if (e.binding) return columnType(*e.binding);
+    if (e.castType) {
+      auto result = resolveDeclaredType(*e.castType, c.model.sourceProfile(query), TypeUse::Cast);
+      if (!result.error.empty()) return {};
+      if (e.kind == ExprKind::Convert && e.value == "TRY_CAST")
+        result.type.nullability = Nullability::Nullable;
+      return result.type;
+    }
+    if (e.kind == ExprKind::Number) return mysqlNumericLiteral(e.value);
+    if (e.kind == ExprKind::Null) return categoryType(ValueType::Null);
+    if (e.kind == ExprKind::String) return categoryType(ValueType::String);
+    if (e.kind == ExprKind::Boolean) return categoryType(ValueType::Boolean);
+    std::string name;
+    if (e.kind == ExprKind::Call && !e.routineResolved) {
+      const auto op = builtinOperator(c.model.sourceProfile(query), e.name, e.nameQuoted, e.argumentCount());
+      if (!op || !isDorisGrammar(op->nativeProfile) || !dorisCollectionFunction(op->name) ||
+          e.operands.size() < op->minArguments || e.operands.size() > op->maxArguments ||
+          (op->name == "STRUCT_ELEMENT" && dorisStructElementRemoved(c.options))) return {};
+      name = op->name;
+    } else if (e.kind == ExprKind::ArrayConstructor && !e.query) name = "ARRAY";
+    else if (e.kind != ExprKind::Subscript) return {};
+    if (e.operands.size() > remaining) return {};
+    std::vector<SqlType> arguments;
+    arguments.reserve(e.operands.size());
+    for (auto child : e.operands) {
+      if (!remaining) return {};
+      arguments.push_back(self(self, child, depth + 1));
+    }
+    if (e.kind == ExprKind::Subscript || name == "ELEMENT_AT" || name == "STRUCT_ELEMENT")
+      return dorisLookup(c, query, e, arguments, e.value == "." || name == "STRUCT_ELEMENT", DorisTypePass::Preview);
+    return dorisConstructor(c, query, e, arguments, name, common, DorisTypePass::Preview);
+  };
+  return project(project, root, 0);
+}
+
 void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
   Inference(compilation).run(bindingOrder);
   if (compilation.dialect != Dialect::Trino) return;

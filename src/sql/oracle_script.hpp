@@ -19,6 +19,6 @@ inline bool oracleSlashLine(std::string_view line, bool afterTerminator) {
 }
 
 namespace quesail::sql::compiler {
-// Only an accepted outer anonymous block can delimit SQL without a slash.
-std::optional<std::size_t> oracleAnonymousBlockEnd(std::string_view source);
+// Only a complete outer PL/SQL block can delimit SQL without a slash.
+std::optional<std::size_t> oraclePlSqlBlockEnd(std::string_view source, bool packageSpec);
 }

@@ -426,7 +426,6 @@ class QueryPane : public WorkspacePane {
         return new quesail::ui::Button(text, name, icon);
     }
     void connectControls();
-    QString currentCheckMessage_, insertColumnHint_;
     void requestConversion();
     void requestOptimization();
     void requestDatabaseChange();
@@ -503,6 +502,8 @@ class QueryPane : public WorkspacePane {
     void showResults(const quesail::QueryOutcome &);
     bool previewing_ = false, savingScript_ = false;
     bool transactionsSupported_ = true;
+    bool resumeAutoCommit_ = false;
+    void updateCommitMode(quesail::TransactionState, bool sqlTransaction);
     const EditorSqlTools *sqlTools_ = nullptr;
     QLabel *scriptPolicy_;
     SqlEditorArea *editorArea_;
@@ -585,10 +586,11 @@ public:
     bool canRun(bool exclusiveOperation) const;
     void setSafetyReviewPending(bool);
     void updateWorkspaceActivity(Activity activity) override;
-    QString statementAtCursor(int *documentStart = nullptr) const;
+    QString statementAtCursor(int *documentStart = nullptr, QString *hint = nullptr) const;
     void explainCurrent();
     static QString resultSummary(const quesail::QueryResult &);
     bool hasActiveTransaction() const;
+    bool requestedAutoCommit() const { return resumeAutoCommit_ || autoCommit->isChecked(); }
     void resetSession();
     void startExecution(bool analyzeOnly, quesail::TransactionAction);
     void onStatementProgress(const quesail::StatementExecutionProgress &progress);
@@ -782,7 +784,6 @@ public:
     QJsonObject sessionState() const override;
 private:
     AiEvidence aiEvidence_;
-    std::function<void()> refreshCheckStatus_;
 protected:
     void showEvent(QShowEvent *) override;
     void changeEvent(QEvent *event) override;

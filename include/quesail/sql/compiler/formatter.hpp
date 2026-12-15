@@ -13,8 +13,8 @@ struct FormatStyle {
        breakBeforeBooleanOperators = true, indentSubqueries = true,
        indentCaseBranches = true, spacesAroundOperators = true,
        spaceAfterComma = true, spacesInParentheses = false,
-       alignAliases = false,
-       formatRoutineBodies = true, finalNewline = false;
+       alignAliases = false, alignTrailingComments = false,
+       formatRoutineBodies = true, finalNewline = false, breakBeforeSemicolon = false;
   unsigned blankLinesBetweenStatements = 1, maxEmptyLines = 1;
   KeywordCase keywordCase = KeywordCase::Upper;
   ListLayout selectList = ListLayout::Fit, insertColumns = ListLayout::Fit,
@@ -35,6 +35,8 @@ struct FormatOptions {
   LanguageOptions language;
   std::size_t maxOutputBytes = 8 * 1024 * 1024, maxVisits = 1000000;
   std::function<bool()> shouldStop;
+  // Editor drafts only. Never manufacture a closing token or cross a terminator.
+  bool allowIncompleteParentheses = false;
 };
 struct FormatTokenMapping {
   SourceRange before, after;

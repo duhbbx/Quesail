@@ -13,6 +13,30 @@ inline std::size_t clientLineEnd(std::string_view source, std::size_t begin) {
     return end;
 }
 
+// Called only in unquoted text with the default delimiter. Limit short
+// client commands to a line suffix, never a prefix of an arbitrary word.
+// Keep the byte width for cursor mapping and for preserving \G versus \g.
+inline std::size_t mySqlGoWidth(std::string_view source, std::size_t pos) {
+    if (pos >= source.size() || source[pos] != '\\' || pos + 1 == source.size() ||
+        (source[pos + 1] != 'G' && source[pos + 1] != 'g') ||
+        (pos && source[pos - 1] == '\\')) return 0;
+    const std::size_t width = pos + 2 < source.size() && source[pos + 2] == ';' ? 3 : 2;
+    const auto tail = source.find_first_not_of(" \t", pos + width);
+    if (tail == std::string_view::npos || source[tail] == '\r' || source[tail] == '\n' ||
+        source[tail] == '#') return width;
+    if (source.substr(tail, 2) == "--" &&
+        (tail + 2 == source.size() || std::string_view(" \t\r\n").find(source[tail + 2]) != std::string_view::npos))
+        return width;
+    return 0;
+}
+
+// Some migration scripts restore the default terminator with no space.
+// Only accept this exact command after switching away from semicolons.
+inline bool compactMySqlReset(std::string_view line, std::string_view current) {
+    return current != ";" && line.size() >= 10 && line[9] == ';' &&
+           line.find_first_not_of(" \t\r\n", 10) == std::string_view::npos;
+}
+
 // The client splitter, formatter and script checker all rely on the lexer
 // to skip quoted text and comments. A delimiter that itself starts a comment
 // would hide its terminator from one or more of those passes.

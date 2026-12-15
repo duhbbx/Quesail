@@ -111,6 +111,9 @@ constexpr auto featureTable = [] {
     {F::MySqlFullTextSearch},
     {F::MySqlOnlineDdl},
     {F::MySqlAlterIndex},
+    {F::MySqlGeneratedColumns, mysqlVersion<5, 7, 6>},
+    {F::MySqlColumnPlacement}, {F::MySqlColumnReorder},
+    {F::MySqlMultiValuedIndex, mysqlVersion<8, 0, 17>},
     {F::MySqlExpressionIndex, mysqlVersion<8, 0, 13>},
     {F::MySqlIndexVisibility, mysqlVersion<8, 0>},
     {F::MySqlIntersectExcept, mysqlVersion<8, 0, 31>},
@@ -123,6 +126,7 @@ constexpr auto featureTable = [] {
   for (const auto mode : {E::None, E::MariaDbOracle})
     registerFeatures({D::MariaDB, mode}, {
       {F::MySqlDo},
+      {F::MySqlGeneratedColumns, mariaDbVersion<5, 2>},
       {F::MariaDbSequences, mariaDbVersion<10, 3>},
       {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
       {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
@@ -136,11 +140,14 @@ constexpr auto featureTable = [] {
       {F::MySqlFullTextSearch},
       {F::MySqlOnlineDdl},
       {F::MySqlAlterIndex},
+      {F::MySqlColumnPlacement}, {F::MySqlColumnReorder}, {F::MySqlGuardedColumnReplacement},
       {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
     });
   registerFeatures({D::TiDB, E::None}, {
     {F::MySqlDo},
+    {F::MySqlGeneratedColumns},
     {F::MySqlOnlineDdl, tiDbVersion<3>},
+    {F::MySqlColumnPlacement}, {F::MySqlColumnReorder}, {F::MySqlGuardedColumnReplacement},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
     {F::MySqlIndexVisibility},
@@ -158,6 +165,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::OceanBase, E::None}, oceanBaseTableGroups);
   registerFeatures({D::Oracle, E::OceanBaseOracle}, oceanBaseTableGroups);
   registerFeatures({D::OceanBase, E::None}, {
+    {F::MySqlGeneratedColumns},
+    {F::MySqlColumnPlacement}, {F::OceanBaseBeforeColumn},
     {F::StandardTrim},
     {F::RoutineSqlBody},
     {F::MySqlAlterIndex},
@@ -222,6 +231,16 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, sqlServerVersion<16>},
     {F::SqlServerNamedWindows, sqlServerVersion<16, 160>},
     {F::SqlServerGenerateSeries, sqlServerVersion<16, 160>},
+    {F::SqlServerOpenJson, sqlServerVersion<13, 130>},
+    {F::SqlServerOpenJsonVariablePath, sqlServerVersion<14, 130>},
+    {F::SqlServerStringSplit, sqlServerVersion<13, 130>},
+    {F::SqlServerStringSplitOrdinal, sqlServerVersion<16, 130>},
+    {F::SqlServerJsonScalar, sqlServerVersion<13>},
+    {F::SqlServerJsonVariablePath, sqlServerVersion<14>},
+    {F::SqlServerIsJsonConstraint, sqlServerVersion<16>},
+    {F::SqlServerJsonPathExists, sqlServerVersion<16>},
+    {F::SqlServerJsonPathClauses, sqlServerVersion<17>},
+    {F::SqlServerJsonContains, sqlServerVersion<17>},
     {F::SqlServerApproxPercentiles, sqlServerVersion<16, 110>},
     {F::SqlServerExactPercentiles, sqlServerVersion<11, 110>},
     {F::SqlServerStringAgg, sqlServerVersion<14>},
@@ -289,6 +308,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
     {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList},
   });
+  for (const auto mode : {E::None, E::Db2ForI, E::Db2ForISystem, E::Db2ForZos})
+    registerFeatures({D::Db2, mode}, {{F::WindowNullTreatment}, {F::WindowValuePosition}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
@@ -382,6 +403,20 @@ bool hasFeatureGrammar(DialectProfile profile, SqlFeature feature) {
   return featureVersion(profile, feature) != nullptr;
 }
 
+FeatureStatus sqlServerRowFunctionStatus(SqlServerRowFunction kind, const LanguageOptions &options) {
+  if (kind == SqlServerRowFunction::GenerateSeries)
+    return featureStatus(Dialect::SQLServer, options, SqlFeature::SqlServerGenerateSeries);
+  // Products that reuse the T-SQL frontend have independent release numbers.
+  // Do not infer their feature set from a SQL Server compatibility level.
+  if (options.extension == SqlExtension::None) {
+    if (kind == SqlServerRowFunction::OpenJson)
+      return featureStatus(Dialect::SQLServer, options, SqlFeature::SqlServerOpenJson);
+    if (kind == SqlServerRowFunction::StringSplit)
+      return featureStatus(Dialect::SQLServer, options, SqlFeature::SqlServerStringSplit);
+  }
+  return FeatureStatus::Available;
+}
+
 FeatureStatus featureStatus(Dialect dialect, const LanguageOptions &options, SqlFeature feature) {
   const auto minimum = featureVersion({dialect, options.extension}, feature);
   if (!minimum) return FeatureStatus::Unavailable;
@@ -393,10 +428,23 @@ bool windowSupportsNullTreatment(Dialect dialect, std::string_view nativeName) {
          nativeName == "LAST_VALUE" || (dialect != Dialect::SQLServer && nativeName == "NTH_VALUE");
 }
 bool windowSupportsIgnoringNulls(Dialect dialect) {
-  return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle || dialect == Dialect::SQLServer;
+  return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
+         dialect == Dialect::SQLServer || dialect == Dialect::Db2;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
-  return dialect == Dialect::Oracle;
+  return dialect == Dialect::Oracle || dialect == Dialect::Db2;
+}
+bool db2WindowRequiresOrder(std::string_view name) {
+  return name == "LAG" || name == "LEAD" || name == "RANK" || name == "DENSE_RANK" ||
+         name == "DENSERANK" || name == "NTILE" || name == "CUME_DIST" || name == "PERCENT_RANK";
+}
+bool db2WindowForbidsFrame(std::string_view name) {
+  return db2WindowRequiresOrder(name) || name == "ROW_NUMBER" || name == "ROWNUMBER";
+}
+bool db2WindowNullArgument(std::string_view name, std::size_t precedingArguments) {
+  // A string in the third position of LEAD/LAG is still the default value.
+  return (precedingArguments == 3 && (name == "LAG" || name == "LEAD")) ||
+         (precedingArguments == 1 && (name == "FIRST_VALUE" || name == "LAST_VALUE"));
 }
 
 bool oracleExistenceGuardObject(ObjectKind kind) {

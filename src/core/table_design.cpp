@@ -38,6 +38,9 @@
 #include "postgres_catalog_names.hpp"
 #include "quesail/sql.hpp"
 #include "table_design_internal.hpp"
+#include "sqlserver_catalog_read.hpp"
+#include "mysql_column_default.hpp"
+#include "postgres_catalog_version.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/tdsql_table.hpp"
@@ -119,10 +122,33 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
     if(k==K::SQLite && c.autoIncrement){if(c.type.compare("INTEGER",Qt::CaseInsensitive)!=0 || !c.primaryKey)fail("SQLite 自增字段必须为 INTEGER 主键");out+=" PRIMARY KEY AUTOINCREMENT";}
-    if(!c.collation.isEmpty())out+=" COLLATE "+tableDdlIdentifier(c.collation,k);
+    if (!c.collation.isEmpty()) {
+        // New MySQL columns may have a different character set than the target table.
+        if (usesStandardMySqlDialect(k) && c.originalName.isEmpty()) {
+            static const QRegularExpression encodedType(
+                R"(\s(?:CHARACTER\s+SET|CHARSET)\s+)", QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression collationName(R"(^([A-Za-z][A-Za-z0-9]*)_[A-Za-z0-9_]+\z)");
+            const auto match = collationName.match(c.collation);
+            if (match.hasMatch() && !encodedType.match(effectiveType).hasMatch())
+                out += " CHARACTER SET " + match.captured(1);
+        }
+        out += " COLLATE " + tableDdlIdentifier(c.collation,k);
+    }
+    if (k == K::SQLServer && c.generatedExpression.isEmpty() && !c.protectedReason.isEmpty() &&
+        (c.generation == "STORED" || c.generation == "VIRTUAL"))
+        fail(quesail::trText(QStringLiteral("生成字段定义不可见")));
     if(!c.generatedExpression.isEmpty()) {
         design::expression(c.generatedExpression,k);
-        if(k==K::SQLServer)out=tableDdlIdentifier(c.name,k)+" AS ("+c.generatedExpression+")"+(c.generation=="STORED"?" PERSISTED":"");
+        if (k==K::SQLServer) {
+            // Computed columns derive their type and collation from the expression.
+            // Only a persisted expression accepts an explicit NOT NULL constraint.
+            out = tableDdlIdentifier(c.name,k) + " AS (" + c.generatedExpression + ")";
+            if (c.generation == "STORED") {
+                out += " PERSISTED";
+                if (!c.nullable || c.primaryKey) out += " NOT NULL";
+            }
+            return out;
+        }
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
@@ -405,6 +431,82 @@ QHash<QString, QStringList> oceanBaseMaterializedDependents(Database& db, const 
     return dependents;
 }
 
+// DM JDBC can omit both the character unit and the column remarks. Fetch
+// those together for this table only; older catalogs may expose just one view.
+static void completeDamengColumns(Database &db, TableDefinition &table, const Cancellation &cancel) {
+    const bool lengths = std::any_of(table.columns.cbegin(), table.columns.cend(), [](const auto &column) {
+        const auto base = column.type.section('(',0,0).trimmed().toUpper();
+        return base == "VARCHAR" || base == "VARCHAR2" || base == "CHAR";
+    });
+    const bool comments = std::any_of(table.columns.cbegin(), table.columns.cend(),
+                                      [](const auto &column) { return column.comment.isEmpty(); });
+    if (!lengths && !comments) return;
+
+    const auto read = [&](const QString &sql) -> std::optional<QueryResult> {
+        if (cancel && cancel->load()) fail("操作已停止");
+        QueryResult result;
+        try {
+            result = db.executeBound(sql, {table.node.schema, table.node.object},
+                                     {2048, 2*1024*1024, 16384}, cancel);
+        } catch (const std::exception &) {
+            if (cancel && cancel->load()) throw;
+            return {};
+        }
+        if (result.cancelled || (cancel && cancel->load())) fail("操作已停止");
+        if (!result.error.isEmpty() || result.truncated || result.cellTruncated) return {};
+        return result;
+    };
+    const auto apply = [&](const QueryResult &result, bool withLengths, int commentIndex) {
+        QHash<QString,int> rows, folded;
+        QSet<QString> duplicates;
+        for (int i=0; i<result.rows.size(); ++i) {
+            const auto name = result.rows.at(i).value(0).toString();
+            if (name.isEmpty()) continue;
+            rows.insert(name, i);
+            const auto key = name.toUpper();
+            if (folded.contains(key)) duplicates.insert(key);
+            folded.insert(key, i);
+        }
+        QSet<QString> seen;
+        for (const auto &column : std::as_const(table.columns)) {
+            const auto key = column.name.toUpper();
+            if (seen.contains(key)) duplicates.insert(key);
+            seen.insert(key);
+        }
+        for (auto &column : table.columns) {
+            // Only fold if both catalogs identify a unique column.
+            const auto key = column.name.toUpper();
+            const auto index = rows.value(column.name, duplicates.contains(key) ? -1 : folded.value(key,-1));
+            if (index < 0) continue;
+            const auto &row = result.rows.at(index);
+            if (withLengths)
+                column.type = normalizeDamengCharacterType(column.type, row.value(2).toString(),
+                                                            row.value(3).toInt(), row.value(4).toInt(), "auto");
+            if (commentIndex >= 0 && column.comment.isEmpty()) column.comment = row.value(commentIndex).toString();
+        }
+    };
+    if (lengths && comments) {
+        const auto both = read("SELECT c.column_name,c.data_type,c.char_used,c.char_length,c.data_length,r.comments "
+                               "FROM SYS.ALL_TAB_COLUMNS c LEFT JOIN SYS.ALL_COL_COMMENTS r "
+                               "ON r.owner=c.owner AND r.table_name=c.table_name AND r.column_name=c.column_name "
+                               "WHERE c.owner=? AND c.table_name=?");
+        if (both) {
+            apply(*both, true, 5);
+            return;
+        }
+    }
+    if (lengths) {
+        if (const auto result = read("SELECT column_name,data_type,char_used,char_length,data_length "
+                                     "FROM SYS.ALL_TAB_COLUMNS WHERE owner=? AND table_name=?"))
+            apply(*result, true, -1);
+    }
+    if (comments) {
+        if (const auto result = read("SELECT column_name,comments FROM SYS.ALL_COL_COMMENTS "
+                                     "WHERE owner=? AND table_name=?"))
+            apply(*result, false, 1);
+    }
+}
+
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (isGenericJdbc(p.driver)) {
         auto table=readGenericJdbcTable(db,node,cancel,details);
@@ -547,70 +649,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
         auto table = readJdbcTable(db, target, cancel);
-        if (p.driver == K::Dameng && node.kind == "table") {
-            try {
-                const auto dmCols = db.executeBound(
-                    "SELECT column_name, data_type, char_used, char_length, data_length "
-                    "FROM SYS.ALL_TAB_COLUMNS WHERE owner=? AND table_name=?",
-                    {target.schema, target.object}, {2048, 2 * 1024 * 1024, 8192}, cancel);
-                if (!dmCols.cancelled && dmCols.error.isEmpty()) {
-                    struct DamengColMeta { QString charUsed; int charLen = 0, byteLen = 0; };
-                    QHash<QString, DamengColMeta> byCol;
-                    for (const auto &row : dmCols.rows) {
-                        byCol.insert(row.value(0).toString(),
-                            {row.value(2).toString(), row.value(3).toInt(), row.value(4).toInt()});
-                    }
-                    for (auto &column : table.columns) {
-                        const auto found = byCol.constFind(column.name);
-                        if (found != byCol.cend()) {
-                            column.type = normalizeDamengCharacterType(
-                                column.type, found->charUsed, found->charLen, found->byteLen,
-                                QStringLiteral("auto"));
-                        }
-                    }
-                }
-            } catch (const std::exception &) {
-                if (cancel && cancel->load())
-                    throw;
-            }
-            try {
-                const auto dmComments = db.executeBound(
-                    "SELECT column_name, comments "
-                    "FROM SYS.ALL_COL_COMMENTS WHERE owner=? AND table_name=?",
-                    {target.schema, target.object}, {2048, 2 * 1024 * 1024, 16384}, cancel);
-                if (dmComments.cancelled || cancel->load())
-                    fail("操作已停止");
-                if (dmComments.error.isEmpty()) {
-                    QHash<QString, QString> commentByCol;
-                    QHash<QString, QString> commentByUpperCol;
-                    for (const auto &row : dmComments.rows) {
-                        const QString colName = row.value(0).toString();
-                        const QString comment = row.value(1).toString();
-                        if (!colName.isEmpty() && !comment.isEmpty()) {
-                            commentByCol.insert(colName, comment);
-                            const QString upper = colName.toUpper();
-                            if (!commentByUpperCol.contains(upper))
-                                commentByUpperCol.insert(upper, comment);
-                        }
-                    }
-                    for (auto &column : table.columns) {
-                        if (!column.comment.isEmpty())
-                            continue;
-                        const auto exact = commentByCol.constFind(column.name);
-                        if (exact != commentByCol.cend()) {
-                            column.comment = exact.value();
-                        } else {
-                            const auto folded = commentByUpperCol.constFind(column.name.toUpper());
-                            if (folded != commentByUpperCol.cend())
-                                column.comment = folded.value();
-                        }
-                    }
-                }
-            } catch (const std::exception &) {
-                if (cancel && cancel->load())
-                    throw;
-            }
-        }
+        if (p.driver == K::Dameng && node.kind == "table") completeDamengColumns(db,table,cancel);
         if (p.driver == K::YashanDb && node.kind == "table") {
             const auto identities = db.executeBound("SELECT column_name,generation_type FROM SYS.ALL_TAB_IDENTITY_COLS "
                 "WHERE owner=? AND table_name=? ORDER BY column_name", {target.schema,target.object},
@@ -650,7 +689,11 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         }
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
-        auto table = readJdbcTable(db,target,cancel,node.kind!="view",p.driver==K::HsqlDb || p.driver==K::Derby);
+        // Metadata searches use patterns. Some drivers still return rows for
+        // siblings or another schema even when underscores have been escaped.
+        const bool exactScope = usesPostgresTableDesignJdbc(p.driver) ||
+                                p.driver==K::HsqlDb || p.driver==K::Derby;
+        auto table = readJdbcTable(db,target,cancel,node.kind!="view",exactScope);
         if (p.driver==K::Derby && node.kind=="table" && !isSystemCatalogNode(p.driver,table.node)) {
             table.node.key=derbyTableId(db,table.node,cancel);
             if (table.node.key.isEmpty()) fail("无法确认 Derby 基表身份。");
@@ -688,17 +731,12 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         for(auto row:r.rows) {
             TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=row[2].toString()=="YES";if(row[4].toString()=="PRI")c.primaryKey=++pk;
             auto extra=row[5].toString();
-            if(row[3].isValid()) {
-                auto d=row[3].toString();
-                const bool temporal=QRegularExpression("^(CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)(\\([0-9]*\\))?$",QRegularExpression::CaseInsensitiveOption).match(d).hasMatch();
-                const bool numericType=QRegularExpression("^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|boolean|bool)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch();
-                if(k==K::MariaDB)c.defaultExpression=normalizeMariaDbColumnDefault(d,out.sqlMode.split(',').contains("NO_BACKSLASH_ESCAPES"),c.protectedReason);
-                else if(temporal)c.defaultExpression=d;
-                else if(extra.contains("DEFAULT_GENERATED",Qt::CaseInsensitive))c.defaultExpression="("+design::mysqlMetadataExpression(d,c.protectedReason)+")";
-                else if(numericType && QRegularExpression("^(?:-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[bB]'[01]+')$").match(d).hasMatch())c.defaultExpression=d;
-                else if(numericType){c.defaultExpression=d;c.protectedReason="复杂数值默认值请使用 SQL 修改";}
-                else if(d.isEmpty())c.defaultExpression="''";
-                else c.defaultExpression="0x"+QString::fromLatin1(d.toUtf8().toHex());
+            if (!row[3].isNull()) {
+                const auto raw = row[3].toString();
+                if (k == K::MariaDB)
+                    c.defaultExpression = normalizeMariaDbColumnDefault(raw, out.sqlMode.split(',').contains("NO_BACKSLASH_ESCAPES"), c.protectedReason);
+                else
+                    c.defaultExpression = design::mysqlColumnDefault(raw, c.type, extra, c.protectedReason);
             }
             extra.remove(QRegularExpression("\\bDEFAULT_GENERATED\\b",QRegularExpression::CaseInsensitiveOption));
             c.collation=row[6].toString();
@@ -708,15 +746,17 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             out.columns<<c;
         }
     } else if(usesNativePostgres(k)) {
+        const auto pgVersion = k == K::PostgreSQL ? design::postgresCatalogVersion(db.serverVersion()) : QVersionNumber{};
+        const bool oldIdentity = !pgVersion.isNull() && pgVersion.majorVersion() < 10;
+        const bool oldGenerated = !pgVersion.isNull() && pgVersion.majorVersion() < 12;
         const auto excludeHidden = k==K::CockroachDb && details ?
             QString(" AND NOT EXISTS(SELECT 1 FROM information_schema.columns c WHERE c.table_schema=s.nspname "
                     "AND c.table_name=t.relname AND c.column_name=a.attname AND c.is_hidden='YES')") : QString{};
         r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,"
-            "pg_get_expr(d.adbin,d.adrelid),"
-            "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0)," +
-            QString(k==K::HighGo || usesGaussWireCatalog(k) ? "COALESCE(pg_catalog.to_jsonb(a)->>'attidentity',''),"
+            "pg_get_expr(d.adbin,d.adrelid)," + design::postgresKeyOrdinal(pgVersion) + "," +
+            QString(oldIdentity ? "''," : k==K::HighGo || usesGaussWireCatalog(k) ? "COALESCE(pg_catalog.to_jsonb(a)->>'attidentity',''),"
                                             : "a.attidentity::text,")+
-            QString(k==K::HighGo || k==K::PolarDbPostgres || k==K::YugabyteDb || k==K::OpenTenBase || usesGaussWireCatalog(k) ?
+            QString(oldGenerated ? "'' " : k==K::HighGo || k==K::PolarDbPostgres || k==K::YugabyteDb || k==K::OpenTenBase || usesGaussWireCatalog(k) ?
                 "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','') " : "a.attgenerated::text ")+
             "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
             "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
@@ -728,7 +768,14 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         r=checked(db,"SELECT c.column_name,c.data_type,c.nullable,c.data_default,c.data_precision,c.data_scale,c.char_length,c.char_used,COALESCE(pk.position,0),c.virtual_column FROM all_tab_cols c LEFT JOIN (SELECT cc.owner,cc.table_name,cc.column_name,cc.position FROM all_cons_columns cc JOIN all_constraints ac ON ac.owner=cc.owner AND ac.constraint_name=cc.constraint_name WHERE ac.constraint_type='P') pk ON pk.owner=c.owner AND pk.table_name=c.table_name AND pk.column_name=c.column_name WHERE c.owner="+lit(node.schema)+" AND c.table_name="+lit(node.object)+" AND c.hidden_column='NO' ORDER BY c.column_id",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=row[2].toString()=="Y";c.defaultExpression=row[3].toString().trimmed();c.primaryKey=row[8].toInt();if(c.type=="NUMBER" && row[4].isValid())c.type+="("+row[4].toString()+","+QString::number(row[5].toInt())+")";if(c.type=="VARCHAR2" || c.type=="CHAR" || c.type=="NVARCHAR2" || c.type=="NCHAR")c.type+="("+row[6].toString()+QString((c.type=="VARCHAR2" || c.type=="CHAR") ? (row[7].toString()=="C" ? " CHAR" : " BYTE") : "")+")";if(row[9].toString()=="YES" || c.defaultExpression.contains("NEXTVAL",Qt::CaseInsensitive))c.protectedReason="标识 / 生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(k==K::SQLServer) {
-        r=checked(db,"SELECT c.name,TYPE_NAME(c.user_type_id),c.is_nullable,d.definition,c.max_length,c.precision,c.scale,c.is_identity,c.is_computed,COALESCE(ic.key_ordinal,0),c.collation_name,c.system_type_id,COLUMNPROPERTY(c.object_id,c.name,'GeneratedAlwaysType') FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.object_id=c.default_object_id LEFT JOIN sys.indexes i ON i.object_id=c.object_id AND i.is_primary_key=1 LEFT JOIN sys.index_columns ic ON ic.object_id=c.object_id AND ic.index_id=i.index_id AND ic.column_id=c.column_id WHERE c.object_id=OBJECT_ID("+lit(tableQualifiedName(p,node))+") ORDER BY c.column_id",cancel);
+        r=design::readSqlServerCatalog("SELECT c.name,TYPE_NAME(c.user_type_id) AS type_desc,c.is_nullable,"
+            "d.definition AS default_definition,c.max_length,c.precision,c.scale,c.is_identity,c.is_computed,"
+            "COALESCE(ic.key_ordinal,0) AS key_ordinal,c.collation_name,c.system_type_id,"
+            "COLUMNPROPERTY(c.object_id,c.name,'GeneratedAlwaysType') AS generated_always_type,"
+            "cc.definition AS computed_definition,cc.is_persisted FROM sys.columns c "
+            "LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id "
+            "LEFT JOIN sys.default_constraints d ON d.object_id=c.default_object_id LEFT JOIN sys.indexes i ON i.object_id=c.object_id AND i.is_primary_key=1 LEFT JOIN sys.index_columns ic ON ic.object_id=c.object_id AND ic.index_id=i.index_id AND ic.column_id=c.column_id WHERE c.object_id=OBJECT_ID("+lit(tableQualifiedName(p,node))+") ORDER BY c.column_id",
+            cancel, [&](const QString &sql) { return checked(db,sql,cancel); });
         for (const auto& row : r.rows) {
             TableColumn c;
             c.originalName = c.name = row[0].toString();
@@ -747,8 +794,13 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             c.autoIncrement = row[7].toBool();
             if (c.autoIncrement || row[8].toBool() || row[11].toInt() == rowVersionType || row[12].toInt() > 0)
                 c.protectedReason = "标识、计算或系统生成字段";
-            if (!row[10].toString().isEmpty())
+            if (row[8].toBool()) {
+                c.generatedExpression = row.value(13).toString().trimmed();
+                c.generation = row.value(14).toBool() ? "STORED" : "VIRTUAL";
+                if (c.generatedExpression.isEmpty()) c.protectedReason = "生成字段定义不可见";
+            } else if (!row[10].toString().isEmpty()) {
                 c.attributes = "COLLATE " + quoteIdentifier(row[10].toString(), k);
+            }
             out.columns << c;
         }
     } else fail("该数据库暂不支持表设计");
@@ -801,9 +853,27 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     if(!keys.isEmpty() && !inlineKey && !argoRowKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+tableDdlIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")"+
         (usesHiveFieldDdl(p.driver) ? " DISABLE NOVALIDATE" : "");
     QString suffix;
-    QString accessMethod;
+    QString partitionClause, accessMethod;
     if (p.driver==K::TdSql) suffix=tdSqlTableSuffix(after);
     else if (p.driver==K::GoldenDb) suffix=goldenDbTableSuffix(after);
+    else if (p.driver == K::PostgreSQL && after.node.tableProperties.value("partitionedTable").toBool()) {
+        const auto key = after.node.tableProperties.value("postgresPartitionKey").toString();
+        const auto parts = design::tokens(key, p.driver);
+        if (parts.size() < 4 || !QStringList{"RANGE", "LIST", "HASH"}.contains(parts.front().text) ||
+            parts[1].text != "(" || parts.last().text != ")")
+            fail("PostgreSQL 分区键定义无效。");
+        int depth = 0;
+        for (int i = 1; i < parts.size(); ++i) {
+            const auto &token = parts[i];
+            if (token.kind == sql::TokenKind::Comment || token.text == ";")
+                fail("PostgreSQL 分区键定义无效。");
+            if (token.text == "(") ++depth;
+            if (token.text == ")" && --depth == 0 && i != parts.size() - 1)
+                fail("PostgreSQL 分区键定义无效。");
+        }
+        if (depth != 0) fail("PostgreSQL 分区键定义无效。");
+        partitionClause = " PARTITION BY " + key;
+    }
     else if (p.driver==K::Cloudberry) {
         if (after.exists && !after.cloudberryDistribution.isEmpty()) {
             const auto placement=design::tokens(after.cloudberryDistribution,K::Cloudberry);
@@ -824,7 +894,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     const auto prefix=hybrid ? "CREATE HYBRID TABLE " : p.driver==K::SapHana && after.engine=="ROW"
         ? "CREATE ROW TABLE " : "CREATE TABLE ";
     return QString(prefix)+tableDdlName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
-        accessMethod+tableOptionsSql(p,after)+suffix;
+        partitionClause+accessMethod+tableOptionsSql(p,after)+suffix;
 }
 namespace {
 QString genericJdbcDesignIdentifier(const QString& name,K dialect) {
@@ -1406,7 +1476,12 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(!mysql(k) && k!=K::SQLite && k!=K::DatabricksSql && !usesHiveFieldDdl(k) && design::existingColumnOrder(before,after)!=design::columnOrder(after))fail("该引擎不支持原地修改字段顺序");
     // Renames must not collide with a still-existing column in the operation order.
     for(auto c:after.columns)if(!c.originalName.isEmpty() && c.originalName!=c.name)
-        for(auto old:before.columns)if(old.name.compare(c.name,exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
+        for (const auto &old : before.columns) {
+            if (mysql(k) && old.name == c.originalName)
+                continue;
+            if (old.name.compare(c.name, exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive) == 0)
+                fail("重命名的目标字段名已存在，请分次修改");
+        }
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
     const auto existingPrimary = primary(before);
     QSet<QString> hiveRemoved;
@@ -1557,21 +1632,21 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             statements << "ALTER TABLE " + table + " DROP PRIMARY KEY"+(k==K::DatabricksSql ? " RESTRICT" : "");
         else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(before.primaryKeyName,k)+(k==K::Snowflake ? " RESTRICT" : "");}
     }
+    const auto dropSqlServerDefault = [&](const TableColumn &old, const QString &currentName) {
+        if (!old.defaultConstraint.trimmed().isEmpty()) {
+            statements << "ALTER TABLE " + table + " DROP CONSTRAINT " +
+                          tableDdlIdentifier(old.defaultConstraint, k);
+        } else if (!old.defaultExpression.trimmed().isEmpty()) {
+            const auto drop = buildSqlServerDropDefaultConstraintSql(table, currentName);
+            if (!drop.isEmpty()) statements << drop;
+        }
+    };
     for(auto old:before.columns) {
         auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
         if(now==after.columns.end()) {
             if (usesHiveFieldDdl(k) && hiveRemoved.contains(old.name)) continue;
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
-            if (k == K::SQLServer) {
-                if (!old.defaultConstraint.trimmed().isEmpty()) {
-                    statements << "ALTER TABLE " + table + " DROP CONSTRAINT " +
-                        tableDdlIdentifier(old.defaultConstraint, k);
-                } else if (!old.defaultExpression.trimmed().isEmpty()) {
-                    const QString dropDefault = buildSqlServerDropDefaultConstraintSql(table, old.name);
-                    if (!dropDefault.isEmpty())
-                        statements << dropDefault;
-                }
-            }
+            if (k == K::SQLServer) dropSqlServerDefault(old, old.name);
             const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
                 tableDdlIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
             if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
@@ -1741,11 +1816,18 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(!changes.isEmpty())
                 statements<<"ALTER TABLE "+table+" MODIFY ("+column+" "+changes.join(' ')+")";
         } else if(k==K::SQLServer) {
-            if(old.defaultExpression!=now->defaultExpression){
-                if(!old.defaultConstraint.isEmpty())statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(old.defaultConstraint,k);
-                if(!now->defaultExpression.isEmpty())statements<<"ALTER TABLE "+table+" ADD DEFAULT "+now->defaultExpression+" FOR "+column;
+            // The column has already been renamed. Bind a replacement default only
+            // after the new type is in effect, and avoid rewriting a default-only column.
+            const bool replaceDefault = old.defaultExpression != now->defaultExpression;
+            if (replaceDefault) dropSqlServerDefault(old, now->name);
+            if (old.type != now->type || old.nullable != now->nullable || old.collation != now->collation) {
+                const auto attributes = now->collation.isEmpty() ? old.attributes :
+                    "COLLATE " + tableDdlIdentifier(now->collation, k);
+                statements << "ALTER TABLE " + table + " ALTER COLUMN " + column + " " + now->type +
+                    (attributes.isEmpty() ? QString{} : " " + attributes) + (now->nullable ? " NULL" : " NOT NULL");
             }
-            statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" "+now->type+" "+old.attributes+(now->nullable?" NULL":" NOT NULL");
+            if (replaceDefault && !now->defaultExpression.isEmpty())
+                statements << "ALTER TABLE " + table + " ADD DEFAULT " + now->defaultExpression + " FOR " + column;
         }
     }
     for(auto c:after.columns)if(c.originalName.isEmpty()) {
@@ -2629,13 +2711,12 @@ QString formatIdentifierWithQuotingPolicy(DatabaseKind kind, const QString &iden
     if (quoteIdentifiers)
         return quoteIdentifier(trimmed, kind);
 
-    static const QRegularExpression simpleIdentRe(QStringLiteral("\\A[A-Za-z_][A-Za-z0-9_$]*\\z"));
-    if (!simpleIdentRe.match(trimmed).hasMatch())
-        return quoteIdentifier(trimmed, kind);
-
-    if (kind == DatabaseKind::Dameng || usesOracleSql(kind) || kind == DatabaseKind::YashanDb)
-        return trimmed.toUpper();
-    return trimmed;
+    // Fold plain new names only. Mixed-case catalog names must keep their
+    // spelling and reserved words must still be delimited in minimal mode.
+    const bool foldsUpper = kind == DatabaseKind::Dameng || usesOracleSql(kind) || kind == DatabaseKind::YashanDb;
+    static const QRegularExpression plainLower(QStringLiteral("\\A[a-z][a-z0-9_]*\\z"));
+    const auto name = foldsUpper && plainLower.match(trimmed).hasMatch() ? trimmed.toUpper() : trimmed;
+    return quoteIdentifier(name, kind, IdentifierQuoting::Minimal);
 }
 
 QString formatDdlObjectName(DatabaseKind kind, const CatalogNode &node, DdlQualificationMode mode) {
@@ -2932,7 +3013,10 @@ QString buildSqlServerDropDefaultConstraintSql(const QString &qualifiedTable,
                "JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id\n"
                "WHERE dc.parent_object_id = OBJECT_ID(N'%1') AND c.name = N'%2';\n"
                "IF @df IS NOT NULL\n"
-               "    EXEC(N'ALTER TABLE %1 DROP CONSTRAINT ' + QUOTENAME(@df));")
+               "BEGIN\n"
+               "    DECLARE @ddl nvarchar(max) = N'ALTER TABLE %1 DROP CONSTRAINT ' + QUOTENAME(@df);\n"
+               "    EXEC(@ddl);\n"
+               "END;")
         .arg(escapedTable, escapedCol);
 }
 

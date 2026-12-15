@@ -1,6 +1,7 @@
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/table_design.hpp"
 
 #include <algorithm>
 #include <set>
@@ -134,6 +135,54 @@ QString objectDdl(Database& db, const QString& owner, const QString& name, const
     }
 }
 
+}
+
+QStringList readOracleTableDdl(Database& db, const TableDefinition& table, const Cancellation& cancel) {
+    const auto& owner = table.node.schema;
+    const auto& name = table.node.object;
+    const auto target = qualified(owner, name);
+    QStringList statements;
+    const auto append = [&](QString ddl) {
+        ddl = ddl.trimmed();
+        if (ddl.isEmpty()) fail("服务器未返回对象定义。");
+        if (!ddl.endsWith(';')) ddl += ';';
+        statements << ddl;
+    };
+    const auto comment = [&](const QString& column, const QString& text) {
+        if (text.isEmpty()) return;
+        const auto subject = column.isEmpty() ? "TABLE " + target : "COLUMN " + target + "." + identifier(column);
+        append("COMMENT ON " + subject + " IS " + literal(text));
+    };
+    append(objectDdl(db, owner, name, "TABLE", cancel));
+    if (table.detailsLoaded) {
+        // The inspector has already read index DDL. Constraint-backed indexes
+        // are included in GET_DDL('TABLE') and must not be emitted twice.
+        const auto indexDdl = table.node.tableProperties.value("oracleIndexDdl").toMap();
+        for (const auto& object : table.objects) {
+            if (object.kind == TableObjectKind::Index && !object.constraint)
+                append(indexDdl.value(object.name, object.sql).toString());
+        }
+        comment({}, table.comment);
+        for (const auto& field : table.columns) comment(field.name, field.comment);
+    } else {
+        // Single-table export loads only column types. Read dependent metadata
+        // in bulk without requiring privileges to inspect trigger definitions.
+        const auto indexes = read(db,
+            "SELECT DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM all_indexes i "
+            "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_type<>'LOB' "
+            "AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner "
+            "AND c.index_name=i.index_name AND c.constraint_type IN ('P','U')) ORDER BY i.owner,i.index_name",
+            {owner, name}, cancel);
+        for (const auto& row : indexes.rows) append(row.value(0).toString());
+        const auto comments = read(db,
+            "SELECT CAST(NULL AS VARCHAR2(128)),comments FROM all_tab_comments "
+            "WHERE owner=:1 AND table_name=:2 AND comments IS NOT NULL "
+            "UNION ALL SELECT column_name,comments FROM all_col_comments "
+            "WHERE owner=:3 AND table_name=:4 AND comments IS NOT NULL ORDER BY 1 NULLS FIRST",
+            {owner, name, owner, name}, cancel);
+        for (const auto& row : comments.rows) comment(row.value(0).toString(), row.value(1).toString());
+    }
+    return statements;
 }
 
 qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QString& table, const TaskContext& task,

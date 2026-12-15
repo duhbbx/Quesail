@@ -619,10 +619,12 @@ TableSource Parser::sqlServerTableFunctionSource() {
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
-  if (function->kind == SqlServerRowFunction::GenerateSeries &&
-      featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerGenerateSeries) != FeatureStatus::Available) {
+  if (sqlServerRowFunctionStatus(function->kind, context_.options) != FeatureStatus::Available) {
+    const auto requirement = function->kind == SqlServerRowFunction::GenerateSeries
+        ? " requires SQL Server 2022 and database compatibility level 160"
+        : " requires SQL Server 2016 and database compatibility level 130";
     context_.report(DiagnosticCode::UnsupportedVersion, source.name.front().range,
-                    "GENERATE_SERIES requires SQL Server 2022 and database compatibility level 160");
+                    std::string(sqlServerRowFunctionName(function->kind)) + requirement);
     throw ParseFailure{};
   }
   if (!recoveringXmlMethod) expect("(");
@@ -639,6 +641,15 @@ TableSource Parser::sqlServerTableFunctionSource() {
       syntaxNode();
       if (at("DISTINCT") || at("ALL"))
         fail("table-valued function arguments cannot use aggregate set quantifiers");
+      if (function->kind == SqlServerRowFunction::OpenJson && function->arguments.size() == 1 &&
+          completionNameAhead())
+        nameCompletionProbe_->sqlServerJsonPath = true;
+      if (function->kind == SqlServerRowFunction::StringSplit && function->arguments.size() == 2 &&
+          completionNameAhead() && featureStatus(context_.dialect, context_.options,
+              SqlFeature::SqlServerStringSplitOrdinal) == FeatureStatus::Available) {
+        nameCompletionProbe_->keywords = {"1", "0"};
+        nameCompletionProbe_->keywordPunctuation = true;
+      }
       ExprId argument;
       if (function->kind == SqlServerRowFunction::UserDefined && eat("DEFAULT"))
         argument = node({ExprKind::Default, previous().range, {}, {}, {}});
@@ -661,7 +672,17 @@ TableSource Parser::sqlServerTableFunctionSource() {
       column.name = namePart();
       column.type = typeSpec();
       if (current().kind == TokenKind::String) column.path = primary();
+      const bool jsonTarget = nameCompletionProbe_ && sqlServerJsonFragmentType(lowerTypeSpec(context_, column.type));
+      if (completionNameAhead()) {
+        nameCompletionProbe_->sqlServerJsonKeywords = true;
+        nameCompletionProbe_->sqlServerJsonPath = !column.path;
+        if (jsonTarget) nameCompletionProbe_->keywords = {"AS JSON"};
+      }
       if (eat("AS")) {
+        if (jsonTarget && completionNameAhead()) {
+          nameCompletionProbe_->sqlServerJsonKeywords = true;
+          nameCompletionProbe_->keywords = {"JSON"};
+        }
         expect("JSON");
         column.asJson = true;
       }
@@ -693,7 +714,33 @@ bool SQLServerParser::nameToken() const {
   if (current().kind==TokenKind::Word && sqlServerReservedWord(asciiUpper(current().value))) return false;
   return Parser::nameToken();
 }
+void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (context_.options.extension != SqlExtension::None || type.name.empty() || type.name.size() > 2 ||
+      asciiUpper(context_.ast.identifier(type.name.back().identifier)) != "JSON") return;
+  if (type.name.size() == 2 && asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "SYS") return;
+  // A user-defined alias called json can exist on older servers. Only a
+  // sys-qualified name unambiguously requests the engine type there.
+  if (!context_.options.sqlServerAtLeast(17)) {
+    if (type.name.size() == 1) return;
+    context_.report(DiagnosticCode::UnsupportedVersion, type.origin, "sys.json requires SQL Server 2025 or later");
+    throw ParseFailure{};
+  }
+  if (!type.arguments.empty() || !type.modifiers.empty() || type.arrayDimensions) {
+    context_.report(DiagnosticCode::InvalidQueryShape, type.origin, "SQL Server json accepts no type parameters");
+    throw ParseFailure{};
+  }
+}
 bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (nameCompletionProbe_ && context_.options.extension == SqlExtension::None && at("(") &&
+      cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset &&
+      (type.name.size() == 1 || (type.name.size() == 2 &&
+          asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "SYS"))) {
+    const auto name = asciiUpper(context_.ast.identifier(type.name.back().identifier));
+    if (name == "NVARCHAR" || name == "VARCHAR" || name == "VARBINARY") {
+      nameCompletionProbe_->keywords = {"MAX"};
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+  }
   if (type.name.empty() || asciiUpper(context_.ast.identifier(type.name.back().identifier)) != "XML" ||
       (type.name.size() > 1 && (type.name.size() != 2 ||
           asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "SYS"))) return false;

@@ -22,6 +22,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/namespace_design.hpp"
+#include "quesail/pgwire_export.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
@@ -64,6 +65,92 @@ private slots:
         started_=true; profile_.id="owned-pg-test"; profile_.name="Owned temporary PG"; profile_.driver=quesail::DatabaseKind::PostgreSQL;
         profile_.host=dir_.path(); profile_.port=55438; profile_.database="postgres"; profile_.user="quesail_test"; profile_.tls=false;
     }
+    void quotedSchemaCommentSurvivesFormattingAndExecution() {
+        using namespace quesail::sql::compiler;
+        auto db = quesail::connectDatabase(profile_);
+        const auto token = quesail::cancellation();
+        QVERIFY(db->execute("CREATE SCHEMA \"team-data\"",{},token).error.isEmpty());
+        const auto dialect = Dialect::PostgreSQL;
+        const std::string source = "comment on schema \"team-data\" is 'staff''s reports';";
+        const auto parsed = compile(dialect,source);
+        QVERIFY2(parsed->ok(),parsed->diagnostics.empty() ? "missing model" : parsed->diagnostics.front().message.c_str());
+        const auto formatted = formatSql(dialect,source);
+        QVERIFY(formatted.ok());
+        QVERIFY(formatted.sql.find("\"team-data\"") != std::string::npos);
+        const auto set = db->execute(QString::fromStdString(formatted.sql),{},token);
+        QVERIFY2(set.error.isEmpty(),qPrintable(set.error));
+        const auto result = db->execute("SELECT obj_description(oid,'pg_namespace') FROM pg_namespace "
+                                        "WHERE nspname='team-data'",{},token);
+        QCOMPARE(result.rows.value(0).value(0).toString(),QString("staff's reports"));
+        QVERIFY(!compile(dialect,"comment on schema team-data is 'bad'")->ok());
+    }
+
+    void postgresSchemaObjectsSeparateExtensionMembers() {
+        using namespace quesail;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        if (db->execute("SELECT 1 FROM pg_available_extensions WHERE name='citext'",{},token).rows.isEmpty())
+            QSKIP("citext is not installed in this temporary cluster distribution");
+        for (const auto *ddl : {
+                 "CREATE SCHEMA owned_ext",
+                 "CREATE EXTENSION citext WITH SCHEMA owned_ext",
+                 "CREATE VIEW owned_ext.ext_view AS SELECT 1 AS x",
+                 "CREATE SEQUENCE owned_ext.ext_ids",
+                 "ALTER EXTENSION citext ADD VIEW owned_ext.ext_view",
+                 "ALTER EXTENSION citext ADD SEQUENCE owned_ext.ext_ids",
+                 "CREATE VIEW owned_ext.user_view AS SELECT 'a'::owned_ext.citext AS tag",
+                 "CREATE SEQUENCE owned_ext.user_ids",
+                 "CREATE FUNCTION owned_ext.user_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'"}) {
+            const auto r = db->execute(ddl,{},token);
+            QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
+        }
+        const auto ddl = exportPostgresSchemaObjectsSql(*db,"owned_ext",{},token);
+        QVERIFY2(ddl.startsWith("CREATE EXTENSION IF NOT EXISTS \"citext\" WITH SCHEMA \"owned_ext\";"),
+                 qPrintable(ddl.left(180)));
+        QVERIFY(!ddl.contains("ext_view") && !ddl.contains("ext_ids") && !ddl.contains("$libdir"));
+        QVERIFY(ddl.contains("user_ids") && ddl.contains("user_fn") && ddl.contains("user_view"));
+        QVERIFY(ddl.contains("NO CYCLE;"));
+        QVERIFY(exportPostgresSchemaObjectsSql(*db,"owned_ext",{false,false,false},token).isEmpty());
+        QVERIFY(db->execute("DROP EXTENSION citext CASCADE",{},token).error.isEmpty());
+        QVERIFY(db->execute("DROP SCHEMA owned_ext CASCADE",{},token).error.isEmpty());
+        QVERIFY(db->execute("CREATE SCHEMA owned_ext",{},token).error.isEmpty());
+        const auto script = ddl.toStdString();
+        for (const auto &span : sql::splitStatements(script,sql::Dialect::PostgreSQL)) {
+            const auto statement = sql::statementSource(script,span,sql::Dialect::PostgreSQL);
+            const auto r = db->execute(QString::fromUtf8(statement.data(),int(statement.size())),{},token);
+            QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
+        }
+        const auto after = db->execute("SELECT owned_ext.user_fn(),tag FROM owned_ext.user_view",{},token);
+        QCOMPARE(after.rows.value(0).value(1).toString(),QString("a"));
+        QVERIFY(db->execute("DROP EXTENSION citext CASCADE",{},token).error.isEmpty());
+        QVERIFY(db->execute("DROP SCHEMA owned_ext CASCADE",{},token).error.isEmpty());
+    }
+
+    void postgresViewIncompatibleChangeIsActionableAndAtomic() {
+        using namespace quesail;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        CatalogNode n;
+        n.kind = "view";
+        n.schema = "public";
+        n.database = profile_.database;
+        n.object = n.name = "owned_type_check";
+        const auto before = applySourceChanges(profile_,{},n,
+            "CREATE OR REPLACE VIEW public.owned_type_check AS SELECT 7 AS item",false,token);
+        QVERIFY2(before.applied,qPrintable(before.error));
+        QVERIFY(db->execute("CREATE VIEW owned_dependent AS SELECT item FROM owned_type_check",{},token).error.isEmpty());
+        const auto change = applySourceChanges(profile_,before.definition,n,
+            "CREATE OR REPLACE VIEW public.owned_type_check AS SELECT '7'::text AS item",false,token);
+        QVERIFY(!change.applied && change.rolledBack);
+        QVERIFY2(change.error.contains("CREATE OR REPLACE VIEW"),qPrintable(change.error));
+        const auto read = db->execute("SELECT pg_typeof(item)::text FROM owned_dependent",{},token);
+        QCOMPARE(read.rows.value(0).value(0).toString(),QString("integer"));
+        const auto invalid = applySourceChanges(profile_,before.definition,n,
+            "CREATE OR REPLACE VIEW public.owned_type_check AS SELECT no_such_column AS item",false,token);
+        QVERIFY(!invalid.applied);
+        QVERIFY(!invalid.error.contains("依赖对象"));
+    }
+
     void viewAliasesAndMaterializedRefreshUseOwnedDatabase() {
         using namespace quesail;
         const auto token=cancellation();auto db=connectDatabase(profile_);
@@ -302,6 +389,36 @@ private slots:
             run("DROP SCHEMA trigger_design_owned CASCADE");
         }catch(const std::exception& e){QFAIL(e.what());}
     }
+    void postgresOverloadsRetainUtf8SourceAndDistinctIdentity() {
+        using namespace quesail;
+        auto db = connectDatabase(profile_);
+        const auto token = cancellation();
+        const auto run = [&](const QString &sql) { return db->execute(sql,{},token); };
+        QVERIFY(run("CREATE SCHEMA owned_overloads").error.isEmpty());
+        for (const auto &type : {QString("integer"),QString("text")}) {
+            const auto created = run(QString("CREATE FUNCTION owned_overloads.echo(v %1) RETURNS text "
+                                             "LANGUAGE sql AS $$ SELECT '订单🚢 %1 ' || v::text $$").arg(type));
+            QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
+        }
+        CatalogNode folder{"functions",{},profile_.database,"owned_overloads"};
+        const auto catalog = loadCatalog(*db,profile_,folder,token);
+        QCOMPARE(catalog.nodes.size(),2);
+        QVERIFY(catalog.nodes.front().key != catalog.nodes.last().key);
+        for (const auto &node : catalog.nodes) {
+            const auto source = readSourceDefinition(*db,profile_,node,token);
+            const auto type = node.detail.section(' ',1,1);
+            QVERIFY(type == "integer" || type == "text");
+            QVERIFY2(source.sql.contains("订单🚢 " + type),qPrintable(source.sql));
+            const auto value = run("SELECT owned_overloads.echo('7'::" + type + ")");
+            QCOMPARE(value.rows.value(0).value(0).toString(),"订单🚢 " + type + " 7");
+        }
+        const auto drop = changeCatalogObject(profile_,catalog.nodes.first(),CatalogObjectChange::Drop,token);
+        QVERIFY2(drop.applied,qPrintable(drop.error));
+        const auto remaining = loadCatalog(*db,profile_,folder,token);
+        QCOMPARE(remaining.nodes.size(),1);
+        QCOMPARE(remaining.nodes.first().key,catalog.nodes.last().key);
+    }
+
     void navigationObjectActionsUseExactRoutineSignatureAndCascade() {
         using namespace quesail;
         auto db = connectDatabase(profile_);
@@ -9330,6 +9447,34 @@ private slots:
         auto failed=quesail::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY(!failed.error.isEmpty());QVERIFY(failed.rolledBack);QVERIFY(!failed.partial);
         auto db=quesail::connectDatabase(profile_);auto actual=quesail::readTableDefinition(*db,profile_,baseline.node,cancel);QCOMPARE(actual.columns,baseline.columns);
     }
+    void dataEditorPostgresArrayProjectionKeepsNullAndEmptyDistinct() {
+        using namespace quesail;
+        auto db = connectDatabase(profile_);
+        auto token = cancellation();
+        const auto ddl = db->execute("CREATE TABLE public.array_display_owned "
+            "(id int PRIMARY KEY, labels text[] DEFAULT '{}'::text[])", {}, token);
+        QVERIFY2(ddl.error.isEmpty(),qPrintable(ddl.error));
+        const auto insert = db->execute("INSERT INTO public.array_display_owned VALUES "
+            "(1,DEFAULT),(2,ARRAY['a,b','xy',NULL]),(3,NULL)", {}, token);
+        QVERIFY2(insert.error.isEmpty(),qPrintable(insert.error));
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.schema = "public";
+        request.node.object = "array_display_owned";
+        request.pageSize = 2;
+        const auto page = readDataPage(profile_,request,token);
+        QVERIFY2(page.error.isEmpty(),qPrintable(page.error));
+        QCOMPARE(page.result.rows.size(),2);
+        QCOMPARE(page.result.rows[0][1].toString(),QString("{}"));
+        QCOMPARE(page.result.rows[1][1].toString(),QString("{\"a,b\",xy,NULL}"));
+        request.afterKey = {page.result.rows.last()[0]};
+        request.offset = 2;
+        const auto next = readDataPage(profile_,request,token);
+        QVERIFY2(next.error.isEmpty(),qPrintable(next.error));
+        QCOMPARE(next.result.rows.size(),1);
+        QVERIFY(!next.result.rows[0][1].isValid());
+    }
+
     void dataEditorPostgresBoundValuesVersionsAndRollback() {
         using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();
         db->execute("CREATE TABLE public.data_owned(id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,label text UNIQUE NOT NULL DEFAULT 'new',note text,payload bytea,doc jsonb)",{},token);
@@ -9344,6 +9489,44 @@ private slots:
         page=readDataPage(profile_,request,token);change.original=change.values=page.result.rows[0];change.version=page.versions[0];change.values[2]="must rollback";
         DataRowChange bad;bad.state=DataRowState::Inserted;bad.values.resize(5);bad.values[1]=page.result.rows[0][1];bad.touched={1};committed=commitDataChanges(profile_,page.schema,{change,bad},token);QVERIFY(!committed.error.isEmpty());QVERIFY(committed.rolledBack);actual=db->execute("SELECT note FROM public.data_owned WHERE id=1",{},token);QCOMPARE(actual.rows[0][0].toString(),QString(""));
         DataRowChange remove;remove.state=DataRowState::Deleted;remove.original=remove.values=page.result.rows[1];remove.version=page.versions[1];DataRowChange fresh;fresh.state=DataRowState::Inserted;fresh.values.resize(5);fresh.values[1]="inserted safely";fresh.touched={1};committed=commitDataChanges(profile_,page.schema,{remove,fresh},token);QVERIFY2(committed.error.isEmpty(),qPrintable(committed.error));QCOMPARE(committed.deleted,1);QCOMPARE(committed.inserted,1);
+    }
+    void compactPlansAndCteUpdatesKeepStatementBoundaries() {
+        using namespace quesail;
+        QueryService service;
+        QSignalSpy done(&service,&QueryService::completed);
+        QueryExecutionOptions options;
+        options.sessionId="owned-cte-bounds";
+        options.traceStatements=true;
+        QueryLimits limits;
+        limits.maxRows=1;
+        auto run=[&](const QString &text) {
+            if (!service.run(profile_,text,limits,options) || !done.wait(5000))
+                throw std::runtime_error("query did not complete");
+            return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);
+        };
+        const auto setup=run("CREATE TEMP TABLE plan_bounds(id integer PRIMARY KEY, n integer); "
+                             "INSERT INTO plan_bounds VALUES(1,0),(2,0),(3,0)");
+        QVERIFY2(setup.result.error.isEmpty(),qPrintable(setup.result.error));
+        const QString update="WITH changes AS (SELECT id, id*10 AS delta FROM plan_bounds) "
+                             "UPDATE plan_bounds AS b SET n=c.delta FROM changes AS c WHERE b.id=c.id";
+        options.explain=true;
+        for (const auto &sql : QStringList{"SELECT(1)", "VALUES(1)", "SELECT* FROM pg_catalog.pg_type",
+                                           "SELECT\r\n*\tFROM pg_catalog.pg_type", "SELECT/*note*/1"}) {
+            const auto result=run(sql+";");
+            QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));
+            QVERIFY(result.estimatedPlan.request.issued && result.estimatedPlan.request.received);
+            QVERIFY(result.estimatedPlan.request.commands.last().endsWith(sql));
+        }
+        options.explain=false;
+        const auto modified=run(update+";");
+        QVERIFY2(modified.result.error.isEmpty(),qPrintable(modified.result.error));
+        QCOMPARE(modified.executedStatements,1);
+        QCOMPARE(modified.statementTrace.size(),1);
+        QCOMPARE(modified.statementTrace.front().sql,update);
+        const auto total=run("SELECT sum(n) FROM plan_bounds");
+        QVERIFY2(total.result.error.isEmpty(),qPrintable(total.result.error));
+        QCOMPARE(total.result.rows.size(),1);
+        QCOMPARE(total.result.rows.front().front().toInt(),60);
     }
     void explainPreservesOriginalTransactionsAndNeverRunsDelete(){try{
         using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();db->setAutoCommit(true);db->execute("CREATE TABLE plan_owned(ID integer PRIMARY KEY)",{},token);db->execute("INSERT INTO plan_owned VALUES(1)",{},token);

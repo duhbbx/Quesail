@@ -1,0 +1,11 @@
+case bind-array-element valid <<SQL
+SELECT array_max([1, ?]), [?, ?], [[], [1, 2]];
+SQL
+
+case unclosed-array syntax-error ExpectedToken <<SQL
+SELECT array_max([1, 2);
+SQL
+
+case missing-array-expression syntax-error ExpectedToken <<SQL
+SELECT [1, , 2];
+SQL

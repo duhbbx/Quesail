@@ -1,8 +1,11 @@
 #include "quesail/kwdb.hpp"
 #include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
+#include "sqlserver_catalog_read.hpp"
+#include "oceanbase_index.hpp"
 #include "derby_objects.hpp"
 #include "postgres_catalog_names.hpp"
+#include "postgres_catalog_version.hpp"
 #include "quesail/goldendb.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/database_sql.hpp"
@@ -73,7 +76,119 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
 }
 QString paren(const QString& source,int ordinal=0,K kind=K::SQLite){auto ts=tokens(source,kind);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
 QStringList commaParts(const QString& source,K driver=K::SQLite){auto ts=tokens(source,driver);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
-void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(ddl,k);int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
+// pg_get_indexdef(index, column, ...) omits sort direction, operator
+// classes and expression parentheses. Read balanced spans from the full
+// definition and only publish the parsed fields after consuming the tail.
+bool postgresIndexDefinition(TableObject &object, const QString &ddl, K kind) {
+    const auto ts = tokens(ddl, kind);
+    int i = 0;
+    int size = int(ts.size());
+    if (size && ts.back().text == ";") --size;
+    const auto word = [&](const char *value) {
+        return i < size && ts[i].kind == sql::TokenKind::Word &&
+               ts[i].text.compare(QLatin1String(value), Qt::CaseInsensitive) == 0;
+    };
+    const auto identifier = [&] {
+        return i < size && (ts[i].kind == sql::TokenKind::Word || ts[i].kind == sql::TokenKind::Identifier);
+    };
+    const auto group = [&](QString &out) {
+        if (i >= size || ts[i].text != "(") return false;
+        const auto begin = ts[i++].end;
+        int depth = 1;
+        while (i < size) {
+            const auto &token = ts[i++];
+            if (token.kind != sql::TokenKind::Symbol) continue;
+            if (token.text == "(") ++depth;
+            if (token.text == ")" && --depth == 0) {
+                out = slice(ddl, begin, token.begin).trimmed();
+                return !out.isEmpty();
+            }
+        }
+        return false;
+    };
+    while (i < size && !word("ON")) ++i;
+    if (i == size) return false;
+    ++i;
+    if (word("ONLY")) ++i;
+    if (!identifier()) return false;
+    ++i;
+    if (i < size && ts[i].text == ".") {
+        ++i;
+        if (!identifier()) return false;
+        ++i;
+    }
+    TableObject parsed = object;
+    if (word("USING")) {
+        ++i;
+        if (!identifier()) return false;
+        parsed.method = ts[i++].text;
+    }
+    if (!group(parsed.expression)) return false;
+    parsed.includedColumns.clear();
+    parsed.indexStorageParameters.clear();
+    parsed.nullsNotDistinct = false;
+    parsed.predicate.clear();
+    if (word("INCLUDE")) {
+        ++i;
+        QString fields;
+        if (!group(fields)) return false;
+        parsed.includedColumns = parseIdentifierList(fields, kind);
+        if (parsed.includedColumns.isEmpty()) return false;
+    }
+    if (word("NULLS")) {
+        ++i;
+        if (word("NOT")) {
+            ++i;
+            parsed.nullsNotDistinct = true;
+        }
+        if (!word("DISTINCT")) return false;
+        ++i;
+    }
+    if (word("WITH")) {
+        ++i;
+        if (!group(parsed.indexStorageParameters)) return false;
+    }
+    if (word("TABLESPACE")) {
+        ++i;
+        if (!identifier()) return false;
+        const auto space = unquote(ts[i++].text);
+        if (space != "pg_default") parsed.tablespace = space;
+    }
+    if (word("WHERE")) {
+        ++i;
+        if (i == size) return false;
+        parsed.predicate = slice(ddl, ts[i].begin, ts[size - 1].end).trimmed();
+        i = size;
+    }
+    if (i != size) return false;
+    parsed.sql.clear();
+    object = std::move(parsed);
+    return true;
+}
+
+void parseIndex(TableObject& o,const QString& ddl,K k){
+    o.sql=ddl;
+    if (usesNativePostgres(k)) {
+        postgresIndexDefinition(o, ddl, k);
+        return;
+    }
+    auto ts=tokens(ddl,k);
+    if (k == K::Dameng) {
+        // Some catalog versions report NORMAL even for a spatial index.
+        // Inspect only the prefix, never the object name or the key list.
+        QString previous;
+        for (const auto &token : ts) {
+            if (token.kind == sql::TokenKind::Comment) continue;
+            if (token.kind != sql::TokenKind::Word) break;
+            const auto word = token.text.toUpper();
+            if (word == "INDEX") {
+                if (previous == "SPATIAL" || previous == "BITMAP") o.method = previous;
+                break;
+            }
+            previous = word;
+        }
+    }
+    int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
             for (;;) {
                 const auto parts = tokens(tail, k);
                 if (parts.isEmpty() || parts.front().kind != sql::TokenKind::Word)
@@ -272,7 +387,8 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
             parseIndex(object, definition, driver);
         }
         if (object.expression.isEmpty() || !object.enabled || row[4].toString() == "YES" ||
-            (object.method != "NORMAL" && object.method != "FUNCTION-BASED NORMAL"))
+            (object.method != "NORMAL" && object.method != "FUNCTION-BASED NORMAL" &&
+             object.method != "SPATIAL" && object.method != "BITMAP"))
             object.protectedReason = "此索引包含高级属性，请通过 SQL 修改。";
         d.objects << object;
     }
@@ -704,7 +820,12 @@ void readKwDbRelationalDetails(Database& db,TableDefinition& table,const Cancell
         if (row.value(0).toString()==table.node.object) table.comment = row.value(2).toString();
 }
 
-void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d,const Cancellation& cancel){auto k=p.driver;auto q=[&](const QString& s){return read(db,s,cancel);};auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);
+void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d,const Cancellation& cancel){auto k=p.driver;
+    const auto q = [&](const QString &sql) {
+        const auto load = [&](const QString &statement) { return read(db,statement,cancel); };
+        return k == K::SQLServer ? readSqlServerCatalog(sql,cancel,load) : load(sql);
+    };
+    auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);
     if(k==K::SQLite){sqliteDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
     if(k==K::Dameng){
         damengDetails(db,d,cancel);
@@ -733,12 +854,28 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (cancel->load()) throw;
             }
         }
-        const bool hasStatExpression = usesStandardMySqlDialect(k) &&
+        bool hasStatExpression = usesStandardMySqlDialect(k) &&
             QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(8, 0, 13);
-        r=q(QStringLiteral("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment") +
-            (hasStatExpression ? QStringLiteral(",expression") : QString()) +
-            QStringLiteral(" FROM information_schema.statistics") + filter +
-            QStringLiteral(" ORDER BY index_name,seq_in_index"));
+        const auto statistics = [&] {
+            return q(QStringLiteral("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment") +
+                     (hasStatExpression ? QStringLiteral(",expression") : QString()) +
+                     QStringLiteral(" FROM information_schema.statistics") + filter +
+                     QStringLiteral(" ORDER BY index_name,seq_in_index"));
+        };
+        try {
+            r = statistics();
+        } catch (const std::runtime_error &e) {
+            // Some MySQL-compatible endpoints advertise 8.x without adding
+            // STATISTICS.EXPRESSION. Do not mask permissions or other errors.
+            const auto message = QString::fromUtf8(e.what());
+            if (!hasStatExpression || (cancel && cancel->load()) ||
+                !message.contains("EXPRESSION",Qt::CaseInsensitive) ||
+                (!message.contains("Unknown column",Qt::CaseInsensitive) &&
+                 !message.contains("not found in any table",Qt::CaseInsensitive)))
+                throw;
+            hasStatExpression = false;
+            r = statistics();
+        }
         QMap<QString,int> indexes;
         for(auto row:r.rows){
             auto name=row[0].toString();
@@ -839,7 +976,11 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto defaultJoin = useDatabaseDefault ?
             " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "
             "LEFT JOIN "+catalog("tablespace")+" default_space ON default_space.oid=database_entry.dattablespace" : QString{};
-        const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname"+defaultTablespace+",'') FROM "+classes+
+        // pg_get_partkeydef and declarative partitioning first appeared in PostgreSQL 10.
+        const bool partitionCatalog = k == K::PostgreSQL && postgresCatalogVersion(db.serverVersion()) >= QVersionNumber(10);
+        const QString partitionFields = partitionCatalog
+            ? ",c.relkind::text,CASE WHEN c.relkind='p' THEN pg_catalog.pg_get_partkeydef(c.oid) END" : "";
+        const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname"+defaultTablespace+",'')"+partitionFields+" FROM "+classes+
             " c JOIN "+namespaces+" n ON n.oid=c.relnamespace LEFT JOIN "+catalog("tablespace")+
             " t ON t.oid=c.reltablespace"+defaultJoin+" LEFT JOIN "+descriptions+" d ON d.objoid=c.oid "
             "AND d.classoid='"+classes+"'::regclass AND d.objsubid=0 WHERE n.nspname="+l(d.node.schema)+
@@ -849,6 +990,34 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         if (!QRegularExpression(R"(\A[0-9]+\z)").match(oid).hasMatch()) fail("数据库返回了无效的表 OID");
         d.comment=scope.rows[0][1].toString();
         d.tablespace=scope.rows[0][2].toString();
+        if (partitionCatalog) {
+            d.partitions.clear();
+            d.node.tableProperties.remove("postgresPartitionKey");
+            d.node.tableProperties.remove("partitionedTable");
+            if (scope.rows[0].value(3).toString() == "p") {
+                const auto key = scope.rows[0].value(4).toString().trimmed();
+                if (key.isEmpty()) fail("PostgreSQL 分区键定义无效。");
+                d.node.tableProperties["partitionedTable"] = true;
+                d.node.tableProperties["postgresPartitionKey"] = key;
+                // Read direct children only. Each nested parent has its own key and bounds.
+                const auto children = q("SELECT n.nspname,ch.relname,pg_catalog.pg_get_expr(ch.relpartbound,ch.oid),"
+                    "CASE WHEN ch.relkind='p' THEN pg_catalog.pg_get_partkeydef(ch.oid) END,ts.spcname,ch.reltuples::bigint "
+                    "FROM pg_catalog.pg_inherits inh JOIN pg_catalog.pg_class ch ON ch.oid=inh.inhrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid=ch.relnamespace "
+                    "LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid=ch.reltablespace "
+                    "WHERE inh.inhparent="+oid+" AND ch.relispartition ORDER BY n.nspname,ch.relname");
+                for (const auto &row : children.rows) {
+                    TablePartitionInfo child;
+                    child.name = quoteIdentifier(row.value(0).toString(), k) + "." + quoteIdentifier(row.value(1).toString(), k);
+                    child.partitioningType = key;
+                    child.highValue = row.value(2).toString();
+                    child.subpartitioningType = row.value(3).toString();
+                    child.tablespace = row.value(4).toString();
+                    if (!row.value(5).isNull()) child.numRows = row.value(5).toLongLong();
+                    d.partitions.append(child);
+                }
+            }
+        }
         if (k==K::Cloudberry) {
             const auto layout=q("SELECT pg_catalog.pg_get_table_distributedby(c.oid),a.amname "
                 "FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_am a ON a.oid=c.relam WHERE c.oid="+oid);
@@ -1005,16 +1174,18 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         if (k==K::OceanBaseOracle || yashan) {
             const auto buildObIndexSql = [&](bool includeVisibility) {
                 return QString("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
-                               "i.partitioned,%1,i.status,i.tablespace_name "
+                               "i.partitioned,%1,i.status,i.tablespace_name%4 "
                                "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
                                "c.index_name=i.index_name AND c.table_owner=i.table_owner AND c.table_name=i.table_name "
-                               "WHERE i.table_owner=%2 AND i.table_name=%3"
+                               "%5WHERE i.table_owner=%2 AND i.table_name=%3"
                                " AND NOT EXISTS(SELECT 1 FROM all_constraints x WHERE x.index_owner=i.owner AND "
                                "x.index_name=i.index_name AND x.constraint_type IN ('P','U')) "
                                "ORDER BY i.owner,i.index_name,c.column_position")
                     .arg(includeVisibility ? QStringLiteral("i.visibility") : QStringLiteral("'VISIBLE' AS visibility"),
                          l(d.node.schema),
-                         l(d.node.object));
+                         l(d.node.object),
+                         yashan ? QString{} : QStringLiteral(",e.column_expression"),
+                         yashan ? QString{} : oceanBaseExpressionJoin("c"));
             };
             try {
                 r = q(buildObIndexSql(true));
@@ -1029,6 +1200,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 r = q(buildObIndexSql(false));
             }
             QMap<QPair<QString,QString>,int> indexes;
+            QSet<int> incomplete;
             for (const auto& row : r.rows) {
                 const auto owner=row[0].toString(), name=row[1].toString();
                 const auto key=qMakePair(owner,name);
@@ -1037,6 +1209,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                     object.name=object.originalName=owner==d.node.schema ? name : owner+"."+name;
                     object.unique=row[2].toString()=="UNIQUE";
                     object.method=row[3].toString();
+                    if (!yashan && object.method == "FUNCTION-BASED NORMAL") object.method = "NORMAL";
                     object.tablespace=row.value(9).toString();
                     if (owner!=d.node.schema || (object.method!="NORMAL" && !object.method.isEmpty()) ||
                         QStringList{"YES","Y"}.contains(row[6].toString()) || row[7].toString()=="INVISIBLE" || row[8].toString()=="UNUSABLE")
@@ -1044,13 +1217,20 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                     indexes[key]=d.objects.size();
                     d.objects << object;
                 }
-                auto& object=d.objects[indexes[key]];
-                if (row[4].isNull()) {
+                const auto index = indexes.value(key);
+                if (incomplete.contains(index)) continue;
+                auto &object = d.objects[index];
+                const auto column = row[4].toString();
+                const auto expression = row.value(10).toString().trimmed();
+                if (expression.isEmpty() && (column.isEmpty() || (!yashan && oceanBaseShadowColumn(column)))) {
                     object.protectedReason="索引列不可见，请使用 SQL 修改";
+                    object.expression.clear();
+                    incomplete.insert(index);
                     continue;
                 }
                 if (!object.expression.isEmpty()) object.expression+=", ";
-                object.expression+=quoteIdentifier(row[4].toString(),k)+(row[5].toString()=="DESC"?" DESC":"");
+                object.expression += expression.isEmpty() ? quoteIdentifier(column,k) : expression;
+                if (row[5].toString() == "DESC") object.expression += " DESC";
             }
             r=q("SELECT owner,trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+
                 " AND table_name="+l(d.node.object)+" ORDER BY owner,trigger_name");
@@ -1075,8 +1255,9 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 d.objects << object;
             }
         } else {
+            QVariantMap nativeIndexes;
             r=q("SELECT i.owner,i.index_name,i.uniqueness,i.tablespace_name,i.index_type,i.partitioned,i.status "
-                "FROM all_indexes i WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
+                "FROM all_indexes i WHERE i.index_type<>'LOB' AND i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
                 " AND NOT EXISTS(SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name)"
                 " ORDER BY i.owner,i.index_name");
             for (const auto& row : r.rows) {
@@ -1093,10 +1274,15 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 } else {
                     const auto ddl = q("SELECT DBMS_METADATA.GET_DDL('INDEX',"+l(indexName)+","+l(owner)+") FROM dual");
                     if (ddl.rows.isEmpty()) fail("索引定义不可见");
-                    parseIndex(index, ddl.rows[0][0].toString(), k);
+                    const auto sql = ddl.rows.front().value(0).toString();
+                    // Parsing clears the editable SQL for representable indexes.
+                    // Keep the exact native definition for the properties script.
+                    if (k == K::Oracle) nativeIndexes.insert(indexName, sql);
+                    parseIndex(index, sql, k);
                 }
                 d.objects << index;
             }
+            if (k == K::Oracle) d.node.tableProperties["oracleIndexDdl"] = nativeIndexes;
             r=q("SELECT trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+" AND table_name="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.enabled=row[1].toString()=="ENABLED";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("触发器定义不可见");o.sql=ddl.rows[0][0].toString();d.objects<<o;}
         }
     }

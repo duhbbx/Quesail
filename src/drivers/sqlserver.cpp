@@ -1,8 +1,8 @@
-#include <limits>
 #include "quesail/connection_options.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "collector.hpp"
+#include "sqlserver_results.hpp"
 #include "cancel_watch.hpp"
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
@@ -151,27 +151,16 @@ public:
             if (cancel->load()) { QueryResult stopped; stopped.cancelled=true; return stopped; }
             check(SQLExecute(stmt));
         }
-        auto output=std::move(validated.result);
-        bool hasResult=false;
-        qint64 bytesLeft=limits.maxBytes;
-        qsizetype rowsLeft=limits.maxRows;
-        int sets=0;
+        native::SqlServerResults results(limits);
         while (!cancel->load()) {
             SQLSMALLINT count=0;
             check(SQLNumResultCols(stmt,&count));
             if (!count) {
                 SQLLEN changed=0;
                 check(SQLRowCount(stmt,&changed));
-                if (changed>0) {
-                    const auto delta=std::min<qint64>(changed,std::numeric_limits<qint64>::max()-output.affectedRows);
-                    output.affectedRows += delta;
-                }
-            } else if (++sets>32 || bytesLeft<128 || rowsLeft==0) {
-                output.truncated=true;
-            } else {
-                QueryLimits part=limits;
-                part.maxRows=int(rowsLeft);
-                part.maxBytes=bytesLeft;
+                results.affected(changed);
+            } else if (const auto next = results.nextLimits()) {
+                const auto part = *next;
                 native::Collector collector(part);
                 QVector<SQLSMALLINT> types;
                 for (SQLUSMALLINT col=1; col<=count; ++col) {
@@ -221,25 +210,14 @@ public:
                     }
                     if (!collector.add(std::move(row))) break;
                 }
-                bytesLeft-=collector.result.cachedBytes;
-                rowsLeft-=collector.result.rows.size();
-                if (!hasResult) {
-                    collector.result.affectedRows=output.affectedRows;
-                    collector.result.truncated |= output.truncated;
-                    output=std::move(collector.result);
-                    hasResult=true;
-                } else {
-                    output.truncated |= collector.result.truncated;
-                    output.cellTruncated |= collector.result.cellTruncated;
-                    output.cachedBytes+=collector.result.cachedBytes;
-                    output.moreResults << std::move(collector.result);
-                }
+                results.append(std::move(collector.result));
             }
             if (cancel->load()) break;
             const auto more=SQLMoreResults(stmt);
             if (more==SQL_NO_DATA) break;
             check(more);
         }
+        auto output = results.take();
         if (cancel->load()) {
             output.cancelled=true;
             output.rows.clear();

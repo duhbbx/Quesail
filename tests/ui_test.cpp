@@ -1,3 +1,4 @@
+#include "popup_surface.hpp"
 #include "sqlite_fixture.hpp"
 #include "editor_completion_popup.hpp"
 #include "task_center.hpp"
@@ -6688,6 +6689,71 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         }));
         QCOMPARE(editor.toPlainText(), QString("USE owned_ne"));
     }
+    void sqlServerSetHighlightsInDmlAndSessionCommands() {
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::SQLServer);
+        editor.setPlainText("UPDATE inventory SET title = 'SET' WHERE id = 1;\nSET NOCOUNT ON;");
+        editor.resize(700,240);
+        editor.show();
+        const auto colorAt = [](const QTextBlock &block, int pos) {
+            for (const auto &range : block.layout()->formats())
+                if (range.start <= pos && pos < range.start + range.length)
+                    return range.format.foreground().color();
+            return QColor{};
+        };
+        const auto first = editor.document()->firstBlock();
+        const auto last = editor.document()->lastBlock();
+        QTRY_VERIFY(colorAt(first,0).isValid());
+        const auto keyword = colorAt(first,0);
+        QTRY_COMPARE(colorAt(first,first.text().indexOf("SET")),keyword);
+        QTRY_COMPARE(colorAt(last,0),keyword);
+        QVERIFY(colorAt(first,first.text().lastIndexOf("SET")) != keyword);
+    }
+    void keywordCaseOnSpaceIsImmediateAndLexicallyScoped() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::SQLServer);
+        editor.applyPreferences(ApplicationSettings{});
+        QTest::keyClicks(&editor,"select ");
+        QCOMPARE(editor.toPlainText(),QString("select "));
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"version":1,"uppercaseKeywordsOnSpace":true})");
+        file.close();
+        const auto path = dir.filePath("options.sqlite");
+        saveApplicationSettings(path,loadApplicationSettings(file.fileName()));
+        editor.applyPreferences(loadApplicationSettings(path));
+        editor.clear();
+        QTest::keyClicks(&editor,"select * from records where ");
+        QCOMPARE(editor.toPlainText(),QString("SELECT * FROM records WHERE "));
+        editor.undo();
+        QCOMPARE(editor.toPlainText(),QString("SELECT * FROM records where"));
+        const auto pressSpace = [&](const QString &text, int pos = -1) {
+            editor.setPlainText(text);
+            auto cursor = editor.textCursor();
+            cursor.setPosition(pos < 0 ? int(text.size()) : pos);
+            editor.setTextCursor(cursor);
+            QTest::keyClick(&editor,Qt::Key_Space);
+            return editor.toPlainText();
+        };
+        for (const auto &text : QStringList{"-- select","/* text\nselect","SELECT 'value\nfrom",
+                                           "SELECT [select","SELECT t.select","SELECT t. /*gap*/ select",
+                                           "SELECT @select","SELECT #select","SELECT preselect","SELECT :select",
+                                           "SELECT 1 AS select","SELECT \"select"})
+            QCOMPARE(pressSpace(text),text+" ");
+        QCOMPARE(pressSpace("selectable",6),QString("select able"));
+        QCOMPARE(pressSpace("select*",6),QString("SELECT *"));
+        QCOMPARE(pressSpace("select '订单' from"),QString("select '订单' FROM "));
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
+        QCOMPARE(pressSpace("SELECT $body$\nselect"),QString("SELECT $body$\nselect "));
+        editor.setDiagnosticContext(quesail::DatabaseKind::MySQL);
+        QCOMPARE(pressSpace("SELECT @select"),QString("SELECT @select "));
+        QCOMPARE(pressSpace("SELECT `select"),QString("SELECT `select "));
+        QCOMPARE(pressSpace("/* select */ update"),QString("/* select */ UPDATE "));
+        editor.setDiagnosticContext(quesail::DatabaseKind::MongoDb);
+        QCOMPARE(pressSpace("select"),QString("select "));
+    }
     void automaticCompletionAcceptsEnterAndResumesAfterEscape() {
         SqlEditor editor;editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);editor.resize(800,500);editor.show();editor.activateWindow();editor.setFocus();
         auto* popup=editor.findChild<QTreeView*>("sqlCompletionPopup");QVERIFY(popup);QSignalSpy completionReady(editor.findChild<SqlCompletionController*>(),&SqlCompletionController::ready);
@@ -7914,6 +7980,53 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         pane->run->click();
         QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 3, 3000);
         QVERIFY(review.isEmpty());
+    }
+
+    void oracleParseOffsetNavigatesWithinFailedStatement() {
+        using namespace quesail;
+        QueryPane pane({}, WorkspaceTabKind::Query);
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oracle;
+        const QString prefix = "-- 文😀\n", first = "SELECT 42 FROM dual;";
+        const QString query = "\n  CREATE VIEW v AS SELECT '订单😀' AS title " + QString(3000, ' ') +
+                              "\nFROM \"Ops\".\"Order Detail\"";
+        pane.editor->setPlainText(prefix + first + query);
+        auto *doc = pane.editor->document();
+        QueryMessageSource source{doc,doc->revision(),int(prefix.size()),int(first.size()+query.size())};
+        QueryOutcome failure;
+        failure.failedStatement = 1;
+        failure.statementTrace = {{0,0,int(first.size()),first},
+                                  {1,int(first.size()+3),source.length,queryTraceText(query)}};
+        const int offset = int(query.toUtf8().indexOf("\"Order Detail\""));
+        const auto show = [&](const QString &error) {
+            pane.messages->clear();
+            failure.result.error = error;
+            pane.applyOutcome(failure,QueryPane::resultSummary(failure.result),&profile,source);
+            return pane.messages->toPlainText().count("定位 SQL");
+        };
+        for (const auto &suffix : {QString("error occur at position: %1"), QString("[OCI offset=%1]")}) {
+            QCOMPARE(show("ORA-00942: table or view does not exist\n"+suffix.arg(offset)),3);
+            auto marker = pane.messages->document()->find("ORA-00942 ·");
+            QVERIFY(!marker.isNull());
+            pane.messages->setTextCursor(marker);
+            QTest::keyClick(pane.messages, Qt::Key_Return);
+            QCOMPARE(pane.editor->textCursor().selectedText(), QString("\"Ops\".\"Order Detail\""));
+        }
+        QCOMPARE(show("ORA-00942: table or view does not exist"),2);
+        failure.statementTrace.last().sql = "SELECT ? FROM other_table";
+        QCOMPARE(show(QString("ORA-00942: [OCI offset=%1]").arg(offset)),2);
+        failure.statementTrace.last().sql = queryTraceText(query);
+        failure.failedStatement = 0;
+        QCOMPARE(show(QString("ORA-00942: [OCI offset=%1]").arg(offset)),2);
+        failure.failedStatement = 1;
+        QCOMPARE(show("ORA-00942: [OCI offset=99999999999999]"),2);
+        QCOMPARE(show("ORA-00942: [OCI offset=0]"),2);
+        QCOMPARE(show("ORA-00942: [OCI offset="+QString::number(query.toUtf8().indexOf("订单"))+"]"),2);
+        profile.driver = DatabaseKind::PostgreSQL;
+        QCOMPARE(show(QString("ORA-00942: [OCI offset=%1]").arg(offset)),2);
+        profile.driver = DatabaseKind::Oracle;
+        pane.editor->insertPlainText("edited");
+        QCOMPARE(show(QString("ORA-00942: [OCI offset=%1]").arg(offset)),2);
     }
 
     void sqlMessagesShowSubmittedTextAndLocateSelection() {
@@ -9455,6 +9568,22 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(editor.toPlainText(), QString("SELECT 1;"));
         QVERIFY(message.isEmpty());
     }
+    void editorFormatsUnfinishedFinalExpression() {
+        QTemporaryDir dir;
+        SqlEditor editor;
+        const QString draft = "select a,b from events where id in (1,2";
+        editor.setPlainText(draft);
+        QString message;
+        formatEditorAsync(&editor, quesail::sql::compiler::Dialect::MySQL, dir.filePath("style"), {},
+                          []{ return true; }, [&](const QString &error) { message = error; });
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(), 5000);
+        QVERIFY2(message.isEmpty(), qPrintable(message));
+        QVERIFY2(editor.toPlainText().endsWith("(1, 2"), qPrintable(editor.toPlainText()));
+        QVERIFY(editor.toPlainText().contains("a, b"));
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), draft);
+    }
+
     void unifiedSettingsCategoriesTabsAndAtomicSave() {
         QTemporaryDir dir;const auto path=dir.filePath("settings.json");QFile legacy(dir.filePath("sql-format.yaml"));QVERIFY(legacy.open(QIODevice::WriteOnly));legacy.write("IndentWidth: 3\n");legacy.close();QCOMPARE(loadApplicationSettings(path).formatting.indentWidth,3u);
         bool saw=false;
@@ -9510,13 +9639,22 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 QTest::mouseClick(wrap, Qt::LeftButton);
                 check(wrap->isChecked(), "toggle changes the setting");
                 spin->setValue(4);
+                auto *semis = dialog->findChild<QCheckBox*>("formatBreakBeforeSemicolon");
+                check(semis && !semis->isChecked(), "keep semicolons inline by default");
+                if (semis) semis->setChecked(true);
                 dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);
                 auto *acceptOnEnter = dialog->findChild<QCheckBox*>("settingsCompletionAcceptOnEnter");
                 check(acceptOnEnter && acceptOnEnter->isChecked(), "Enter accepts candidates by default");
                 if (acceptOnEnter) acceptOnEnter->setChecked(false);
+                auto *uppercase = dialog->findChild<QCheckBox*>("settingsUppercaseKeywordsOnSpace");
+                check(uppercase && !uppercase->isChecked(), "keyword capitalization on space is opt-in");
+                if (uppercase) uppercase->setChecked(true);
                 auto *qualify = dialog->findChild<QCheckBox*>("settingsCompletionQualifyWithAlias");
                 check(qualify && !qualify->isChecked(), "optional alias qualification is off by default");
                 if (qualify) qualify->setChecked(true);
+                auto *sequences = dialog->findChild<QCheckBox*>("settingsCompletionSequenceNames");
+                check(sequences && sequences->isChecked(), "sequence suggestions enabled by default");
+                if (sequences) sequences->setChecked(false);
                 auto *prefixOnly = dialog->findChild<QCheckBox*>("settingsCompletionPrefixOnly");
                 check(prefixOnly && !prefixOnly->isChecked(), "prefix-only completion is opt-in");
                 if (prefixOnly) prefixOnly->setChecked(true);
@@ -9553,13 +9691,16 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
         QVERIFY(editApplicationSettings(nullptr,path,quesail::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
+        QVERIFY(saved.formatting.breakBeforeSemicolon);
         QCOMPARE(saved.queryStatementLimit, 240);
         QCOMPARE(saved.sqlFileStatementLimit, 4096);
         QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
         QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
         QVERIFY(!saved.sshCursorBlink);
         QVERIFY(!saved.completionAcceptOnEnter);
+        QVERIFY(saved.uppercaseKeywordsOnSpace);
         QVERIFY(saved.completionQualifyWithAlias);
+        QVERIFY(!saved.completionSequenceNames);
         QVERIFY(saved.completionPrefixOnly);
         QCOMPARE(saved.databaseConsole.inputFontSize, 15);
         QCOMPARE(saved.databaseConsole.outputFontSize, 18);
@@ -10864,10 +11005,10 @@ a
             const auto point = choices->viewport()->mapTo(popup, QPoint(rect.x() + 8, rect.center().y()));
             return image.pixelColor(qRound(point.x() * scale), qRound(point.y() * scale));
         };
-        const auto &themeColors = quesail::activeThemeSpec().colors;
-        QCOMPARE(rowBackground(0), QColor(themeColors.accentSoft));
-        QCOMPARE(rowBackground(2), QColor(themeColors.bgHover));
-        QCOMPARE(rowBackground(3), QColor(themeColors.bgSurface));
+        const auto colors = quesail::activeThemeSpec().colors;
+        QCOMPARE(rowBackground(0), QColor(colors.accentSoft));
+        QCOMPARE(rowBackground(2), QColor(colors.bgHover));
+        QCOMPARE(rowBackground(3), QColor(quesail::ui::popupFillColor()));
         if (const auto path = qEnvironmentVariable("QUESAIL_SELECT_SCREENSHOT"); !path.isEmpty())
             QVERIFY(popup->grab().save(path));
         QTest::keyClick(choices, Qt::Key_Escape);
@@ -11552,6 +11693,34 @@ a
                                      "resultCellDialog");
     }
 
+    void showCreateTableResultOpensReadOnlyDdl() {
+        quesail::ui::ObjectGrid grid;
+        ResultModel model;
+        grid.setModel(&model);
+        quesail::ui::configureResultGrid(&grid);
+        quesail::QueryResult result;
+        result.columns = {"Table","Create Table"};
+        result.columnTypes = {"VARCHAR","LONGTEXT"};
+        const QString ddl = "CREATE TABLE `notes` (\n  id BIGINT PRIMARY KEY,\n  txt TEXT COMMENT '原始;文本'\n)";
+        result.rows = {{"notes",ddl}};
+        model.setResult(result);
+        grid.show();
+        bool readOnly = false;
+        QString inspected;
+        QTimer::singleShot(20,&grid,[&] {
+            auto *dialog = grid.findChild<QDialog*>("resultCellDialog");
+            if (!dialog) return;
+            if (auto *text = dialog->findChild<QPlainTextEdit*>("resultCellText")) {
+                inspected = text->toPlainText();
+                readOnly = text->isReadOnly();
+            }
+            dialog->accept();
+        });
+        grid.doubleClicked(model.index(0,1));
+        QCOMPARE(inspected,ddl);
+        QVERIFY(readOnly);
+    }
+
     void resultGridsInspectJsonAndCopyEmptyNullBinaryAndHeaders(){
         quesail::ui::ObjectGrid grid;ResultModel model;grid.setModel(&model);quesail::ui::configureResultGrid(&grid);quesail::QueryResult result;result.columns={"first","second"};result.columnTypes={"TEXT","BLOB"};result.rows={{QString(""),QVariant{}},{QString("a\tb"),QByteArray::fromHex("00ff")}};model.setResult(result);grid.selectAll();
         QCOMPARE(quesail::ui::resultSelectionText(&grid),QString("\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(quesail::ui::resultSelectionText(&grid,true),QString("first\tsecond\n\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(model.headerData(0,Qt::Horizontal,Qt::DisplayRole).toString(),QString("first\nTEXT"));
@@ -11561,6 +11730,33 @@ a
         grid.doubleClicked(model.index(0,0));QVERIFY(inspected);
         grid.setCurrentIndex(model.index(0,0));bool contextOpened=false;QTimer::singleShot(20,&grid,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* action:menu->actions())labels<<action->text();QVERIFY(labels.contains("复制并包含列名"));contextOpened=true;menu->close();});QTest::keyClick(&grid,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(contextOpened);
         result.columns={"bounded"};result.columnTypes.clear();result.rows.clear();for(int i=0;i<10001;++i)result.rows<<QVector<QVariant>{i};model.setResult(result);grid.selectAll();QVERIFY_THROWS_EXCEPTION(std::runtime_error,quesail::ui::resultSelectionText(&grid));
+    }
+
+    void limitedCteSortKeepsTheExecutedSubset() {
+        QTemporaryDir dir;
+        MainWindow window(withSqliteFixture(dir.path()));
+        window.show();
+        auto *pane = qobject_cast<QueryPane *>(window.findChild<QTabWidget *>("queryTabs")->currentWidget());
+        QVERIFY(pane);
+        const QString query = "WITH items(n) AS (VALUES (5),(9),(1),(5)) "
+                              "SELECT n, count(*) AS qty FROM items GROUP BY n ORDER BY n DESC LIMIT 2;";
+        pane->editor->setPlainText(query);
+        QSignalSpy completed(window.findChild<quesail::QueryService *>(), &quesail::QueryService::completed);
+        pane->run->click();
+        QTRY_COMPARE(completed.size(),1);
+        QTRY_VERIFY(!pane->executing);
+        QCOMPARE(pane->model->rowCount(),2);
+        QCOMPARE(pane->model->displayedResult().rows.front().front().toInt(),9);
+        pane->table->horizontalHeader()->sectionClicked(0);
+        const auto sorted = pane->model->displayedResult();
+        QCOMPARE(sorted.rows.size(),2);
+        QCOMPARE(sorted.rows.front().front().toInt(),5);
+        QCOMPARE(sorted.rows.front().last().toInt(),2);
+        QCOMPARE(sorted.rows.back().front().toInt(),9);
+        pane->table->horizontalHeader()->sectionClicked(0);
+        QCOMPARE(pane->model->displayedResult().rows.front().front().toInt(),9);
+        QCOMPARE(pane->editor->toPlainText(),query);
+        QCOMPARE(completed.size(),1);
     }
 
     void queryResultFiltersAndSortsLocalRows() {
@@ -12190,6 +12386,44 @@ a
         QVERIFY(!metadata.snapshot(profiles[0], "main", {}));
         QVERIFY(metadata.snapshot(profiles[1], "main", {}));
         QCOMPARE(service.sessionCount(), 0);
+    }
+    void sqlTransactionsRestoreMySqlCommitMode() {
+        using namespace quesail;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.setConnectionCapabilities(profile.driver, true);
+        pane.autoCommit->setChecked(true);
+        QueryOutcome outcome;
+        outcome.sessionId = pane.sessionId;
+        const auto apply = [&](TransactionState state, TransactionAction action = TransactionAction::None) {
+            outcome.transactionState = state;
+            outcome.transactionAction = action;
+            pane.applyOutcome(outcome, {}, &profile);
+        };
+        apply(TransactionState::Active);
+        QVERIFY(!pane.autoCommit->isChecked());
+        apply(TransactionState::Active);
+        apply(TransactionState::Idle);
+        QVERIFY(pane.autoCommit->isChecked());
+        apply(TransactionState::Active);
+        QVERIFY(pane.sessionState().value("autoCommit").toBool());
+        apply(TransactionState::Failed);
+        QVERIFY(!pane.autoCommit->isChecked());
+        apply(TransactionState::Idle, TransactionAction::Rollback);
+        QVERIFY(pane.autoCommit->isChecked());
+        apply(TransactionState::Active);
+        pane.resetSession();
+        QVERIFY(pane.autoCommit->isChecked());
+        pane.autoCommit->setChecked(false);
+        apply(TransactionState::Active);
+        apply(TransactionState::Idle);
+        QVERIFY(!pane.autoCommit->isChecked());
+        pane.autoCommit->setChecked(true);
+        pane.beginTransaction->click();
+        apply(TransactionState::Active, TransactionAction::Begin);
+        apply(TransactionState::Idle, TransactionAction::Commit);
+        QVERIFY(!pane.autoCommit->isChecked());
     }
     void queryTabsOwnTransactionsAndShowMultipleResults(){
         QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),8);QCOMPARE(results->tabText(1),QString("结果 2"));auto* secondPage=results->widget(1);QVERIFY(secondPage);QVERIFY(!secondPage->findChild<QTableView*>("resultTable"));results->setCurrentIndex(1);auto* second=secondPage->findChild<QTableView*>("resultTable");QVERIFY(second && second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
@@ -14744,6 +14978,30 @@ a
         QCOMPARE(columns.columns[1].type,QString("DECIMAL(12,4)"));
     }
 
+    void sqlServerPersistedIsADisplayLabelOnly() {
+        using namespace quesail;
+        TableColumnModel columns(DatabaseKind::SQLServer);
+        TableColumn computed;
+        computed.name = "balance";
+        computed.type = "int";
+        computed.generatedExpression = "[gross]-[tax]";
+        computed.generation = "STORED";
+        computed.protectedReason = "computed";
+        columns.resetColumns({computed});
+        QCOMPARE(columns.index(0,10).data().toString(),QString("PERSISTED"));
+        QCOMPARE(columns.index(0,10).data(Qt::EditRole).toString(),QString("STORED"));
+        QVERIFY(columns.index(0,5).data().toString().contains("[gross]-[tax]"));
+        QVERIFY(columns.index(0,5).data().toString().contains("PERSISTED"));
+        QVERIFY(!(columns.flags(columns.index(0,10)) & Qt::ItemIsEditable));
+        computed.generation = "VIRTUAL";
+        columns.resetColumns({computed});
+        QVERIFY(!columns.index(0,5).data().toString().contains("PERSISTED"));
+        computed.generation = "STORED";
+        TableColumnModel mysql(DatabaseKind::MySQL);
+        mysql.resetColumns({computed});
+        QCOMPARE(mysql.index(0,10).data().toString(),QString("STORED"));
+    }
+
     void chineseInputKeepsSqlLineSpacing() {
         SqlEditor editor;
         editor.setPlainText("SELECT 1\nSELECT 2\nSELECT 3");
@@ -15495,6 +15753,57 @@ a
         QCOMPARE(firstFinished.count(), 0);
     }
 
+    void dataFieldPickersPreserveColumnIdentity() {
+        QTemporaryDir directory;
+        quesail::ConnectionProfile profile;
+        profile.id = "field-picker";
+        profile.database = quesail::test::sqliteFixture(directory.path());
+        auto db = quesail::connectDatabase(profile);
+        QVERIFY(db->execute("CREATE TABLE picker_fields(id INTEGER PRIMARY KEY, phone_number TEXT, "
+                            "phoneNumber TEXT, 手机_号码 TEXT)", {}, quesail::cancellation()).error.isEmpty());
+        quesail::CatalogNode node;
+        node.kind = "table";
+        node.name = node.object = "picker_fields";
+        node.schema = "main";
+        quesail::QueryService service;
+        DataPane pane(profile, node, service, [&profile] { return std::optional{profile}; });
+        pane.resize(960, 580);
+        pane.show();
+        pane.requestRefresh();
+        QTRY_VERIFY(pane.isLoaded());
+        for (const auto* id : {"dataFilterColumn", "dataSortColumn"}) {
+            auto* picker = pane.findChild<QComboBox*>(id);
+            QVERIFY(picker);
+            auto* search = picker->findChild<QLineEdit*>("contextPickerSearch");
+            auto* list = picker->findChild<QListView*>("contextPickerList");
+            QVERIFY(search && list);
+            QSignalSpy activated(picker, qOverload<int>(&QComboBox::activated));
+            picker->showPopup();
+            search->setText("PHONEnum");
+            QCOMPARE(list->model()->rowCount(), 2);
+            QCOMPARE(picker->currentData().toInt(), -1);
+            search->setText("phonenumber");
+            QCOMPARE(list->currentIndex().data().toString(), QString("phoneNumber"));
+            search->setText("phone_");
+            QCOMPARE(list->model()->rowCount(), 1);
+            QTest::keyClick(search, Qt::Key_Return);
+            QCOMPARE(activated.count(), 1);
+            QCOMPARE(picker->currentData().toInt(), 1);
+            QCOMPARE(picker->currentText(), QString("phone_number"));
+            picker->showPopup();
+            QVERIFY(search->text().isEmpty());
+            QCOMPARE(list->model()->rowCount(), 5);
+            search->setText("nobody");
+            QTest::keyClick(search, Qt::Key_Return);
+            QCOMPARE(activated.count(), 1);
+            search->setText("手机号");
+            QCOMPARE(list->currentIndex().data().toString(), QString("手机_号码"));
+            QTest::keyClick(search, Qt::Key_Escape);
+            QCOMPARE(picker->currentData().toInt(), 1);
+            QCOMPARE(activated.count(), 1);
+        }
+    }
+
     void dataPaneEditsAndRestoresAdvancedCriteria() {
         QTemporaryDir directory;
         quesail::ConnectionProfile profile;
@@ -15527,7 +15836,12 @@ a
             const auto add = [dialog](const char* id) { dialog->findChild<QToolButton*>(id)->click(); };
             const auto field = [](auto* row, QString name) {
                 auto* select = row->template findChild<QComboBox*>("dataCriteriaField");
-                select->setCurrentIndex(select->findData(name));
+                auto* search = select->template findChild<QLineEdit*>("contextPickerSearch");
+                QVERIFY(search);
+                select->showPopup();
+                search->setText(name);
+                QTest::keyClick(search, Qt::Key_Return);
+                QCOMPARE(select->currentData().toString(), name);
             };
             add("addDataCondition");
             add("addDataCondition");
@@ -15594,6 +15908,86 @@ a
         QCOMPARE(restored.cachedRows().rows.size(), 1);
         QCOMPARE(restored.cachedRows().rows[0][0].toInt(), 2);
         QCOMPARE(restored.viewSettings()["filterExpression"].toString(), QString("id = 2"));
+    }
+
+    void batchResultEditTargetsFollowTheSelectedGrid() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-batch";
+        profile.database = dir.filePath("batch.db");
+        QFile file(profile.database);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        auto database = connectDatabase(profile);
+        for (const auto *sql : {"CREATE TABLE a(id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+                                "CREATE TABLE b(id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+                                "INSERT INTO a VALUES (1,'left')", "INSERT INTO b VALUES (1,'right')"})
+            QVERIFY(database->execute(sql, {}, cancellation()).error.isEmpty());
+
+        QueryService service;
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.database = profile.database;
+        pane.setConnectionCapabilities(profile.driver, true);
+        pane.show();
+        connect(&pane, &QueryPane::autoEditResultRequested, &pane, [&](const QueryDataSource &source) {
+            if (source.editableSnapshot)
+                pane.editResultRows(service, profile, *source.editableSnapshot, [=] { return profile; }, false);
+        });
+        QSignalSpy done(&service, &QueryService::completed);
+        QSignalSpy committed(&service, &QueryService::dataCommitCompleted);
+        QueryExecutionOptions options;
+        options.sessionId = pane.sessionId;
+        options.trackResultSource = true;
+        const auto run = [&](const QString &sql) {
+            pane.startExecution(false, TransactionAction::None);
+            QVERIFY(service.run(profile, sql, {}, options));
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+            const auto outcome = qvariant_cast<QueryOutcome>(done.takeFirst().front());
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            pane.applyOutcome(outcome, {}, &profile);
+        };
+        run("SELECT * FROM main.a; SELECT COUNT(*) FROM main.b; SELECT * FROM main.b;");
+        QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
+        pane.resultTabs->setCurrentIndex(1);
+        QVERIFY(!pane.editingResultRows());
+        pane.resultTabs->setCurrentIndex(2);
+        auto *third = qobject_cast<QTableView*>(pane.resultTabs->currentWidget());
+        QVERIFY(third);
+        auto *draft = qobject_cast<DataGridModel*>(third->model());
+        QVERIFY(draft);
+        QCOMPARE(draft->index(0, 1).data(Qt::EditRole).toString(), QString("right"));
+        QVERIFY(draft->setData(draft->index(0, 1), "updated"));
+        pane.resultTabs->setCurrentIndex(0);
+        QVERIFY(pane.hasResultEdits());
+        QVERIFY(!qobject_cast<DataGridModel*>(pane.table->model()));
+        pane.resultTabs->setCurrentIndex(2);
+        QCOMPARE(third->model(), draft);
+        auto *edit = pane.findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(edit);
+        edit->findChild<QToolButton*>("commitCachedQueryRows")->click();
+        QTRY_COMPARE_WITH_TIMEOUT(committed.count(), 1, 5000);
+        QTRY_VERIFY(!pane.editingResultRows());
+        const auto saved = database->execute("SELECT a.label, b.label FROM a, b", {}, cancellation());
+        QCOMPARE(saved.rows, (QVector<QVector<QVariant>>{{"left", "updated"}}));
+        pane.resultTabs->setCurrentIndex(0);
+        QVERIFY(!pane.editingResultRows());
+        run("SELECT 1; SELECT * FROM main.a;");
+        QVERIFY(!pane.editingResultRows());
+        pane.resultTabs->setCurrentIndex(1);
+        QVERIFY(pane.editingResultRows());
+        run("SELECT * FROM main.a; SELECT * FROM main.b;");
+        QVERIFY(pane.editingResultRows());
+        pane.resultTabs->setCurrentIndex(1);
+        QVERIFY(pane.editingResultRows());
+        pane.resultTabs->setCurrentIndex(0);
+        QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
+        run("SELECT * FROM main.a; UPDATE b SET label=label WHERE id=1;");
+        QVERIFY(!pane.editingResultRows());
+        run("SELECT * FROM main.a" + QString(4110, ' ') + " ORDER BY id; SELECT 1;");
+        QVERIFY(!pane.editingResultRows());
     }
 
     void queryResultEditsAndInsertsInTheExistingGrid() {

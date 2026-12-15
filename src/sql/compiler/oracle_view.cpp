@@ -1,6 +1,8 @@
 #include "oracle_view.hpp"
 #include "parser.hpp"
 
+#include <algorithm>
+#include <map>
 #include <set>
 
 namespace quesail::sql::compiler {
@@ -13,6 +15,13 @@ std::string_view oracleViewActionName(OracleViewAction action) {
   case OracleViewAction::ReadWrite: return "READ WRITE";
   case OracleViewAction::ModifyMaterialized: return "ALTER";
   case OracleViewAction::ConsiderFresh: return "CONSIDER FRESH";
+  case OracleViewAction::AddKey: return "ADD";
+  case OracleViewAction::ModifyReliance: return "MODIFY CONSTRAINT";
+  case OracleViewAction::DropNamed: return "DROP CONSTRAINT";
+  case OracleViewAction::DropPrimary: return "DROP PRIMARY KEY";
+  case OracleViewAction::DropUnique: return "DROP UNIQUE";
+  case OracleViewAction::Editionable: return "EDITIONABLE";
+  case OracleViewAction::Noneditionable: return "NONEDITIONABLE";
   case OracleViewAction::PreserveTable: return "PRESERVE TABLE";
   }
   return {};
@@ -179,12 +188,122 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
   }
 }
 
+void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
+  const auto canonical = [&](const NamePart &name) {
+    return canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+  };
+  expect("(");
+  do {
+    syntaxNode();
+    if (columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("too many columns in Oracle view key", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) {
+      auto &probe = *nameCompletionProbe_;
+      if (parent || ddl.columns.empty()) {
+        noteTableColumn(parent ? *parent : ddl.name);
+        if (probe.columnTable.size() == 1 && ddl.name.size() == 2)
+          probe.columnTable.insert(probe.columnTable.begin(), canonical(ddl.name.front()));
+      } else {
+        auto &available = probe.oracleViewAliases.emplace();
+        for (const auto &alias : ddl.columns) available.push_back(canonical(alias));
+      }
+      for (const auto &prior : columns) probe.oracleViewKeyColumns.push_back(canonical(prior));
+    }
+    columns.push_back(namePart());
+  } while (eat(","));
+  expect(")");
+}
+
+// Unlike a table constraint, a view key must be disabled. Keep it out
+// of the physical constraints used for nullability, FDs and write plans.
+void Parser::oracleViewKey(const DdlSyntax &ddl, OracleViewSyntax &view, std::optional<NamePart> inlineAlias) {
+  syntaxNode();
+  auto &key = view.keys.emplace_back();
+  key.origin.begin = current().range.begin;
+  key.aliasesBefore = ddl.columns.size();
+  key.inlineColumn = inlineAlias.has_value();
+  if (eat("CONSTRAINT")) {
+    key.name = namePart();
+    offerOracleViewKeywords({"PRIMARY KEY", "UNIQUE"});
+    if (inlineAlias) offerOracleViewKeywords({"REFERENCES"});
+    else offerOracleViewKeywords({"FOREIGN KEY"});
+  }
+  if (eat("PRIMARY")) {
+    offerOracleViewKeywords({"KEY"});
+    expect("KEY");
+    key.kind = ConstraintKind::PrimaryKey;
+  } else if (eat("UNIQUE")) {
+    key.kind = ConstraintKind::Unique;
+  } else if (!inlineAlias && eat("FOREIGN")) {
+    offerOracleViewKeywords({"KEY"});
+    expect("KEY");
+    key.kind = ConstraintKind::ForeignKey;
+  } else if (inlineAlias && at("REFERENCES")) {
+    key.kind = ConstraintKind::ForeignKey;
+  } else {
+    fail("an Oracle view accepts only PRIMARY KEY, UNIQUE and REFERENCES constraints");
+  }
+  if (inlineAlias) key.columns.push_back(*inlineAlias);
+  else oracleViewFields(ddl, key.columns);
+  if (key.kind == ConstraintKind::ForeignKey) {
+    offerOracleViewKeywords({"REFERENCES"});
+    expect("REFERENCES");
+    key.referencedTable = referencedName(NameCompletionKind::Relation);
+    if (key.referencedTable.size() > 2) fail("Oracle REFERENCES expects [schema.]table or view");
+    if (at("(")) oracleViewFields(ddl, key.referencedColumns, &key.referencedTable);
+    if (!key.referencedColumns.empty() && key.referencedColumns.size() != key.columns.size())
+      fail("Oracle view foreign key column counts differ", DiagnosticCode::InvalidQueryShape);
+  }
+  offerOracleViewKeywords({"RELY DISABLE", "NORELY DISABLE", "DISABLE"});
+  if (at("RELY") || at("NORELY")) {
+    key.rely = eat("RELY");
+    if (!*key.rely) expect("NORELY");
+    offerOracleViewKeywords({"DISABLE"});
+  }
+  expect("DISABLE");
+  offerOracleViewKeywords({"NOVALIDATE"});
+  key.explicitNovalidate = eat("NOVALIDATE");
+  key.origin.end = previous().range.end;
+}
+
+void Parser::oracleViewColumns(DdlSyntax &ddl, OracleViewSyntax &view) {
+  expect("(");
+  do {
+    checkStop(context_);
+    if (!ddl.columns.empty())
+      offerOracleViewKeywords({"CONSTRAINT", "PRIMARY KEY", "UNIQUE", "FOREIGN KEY"});
+    if (constraintStart()) {
+      if (ddl.columns.empty()) fail("expected an Oracle view column alias before its keys");
+      oracleViewKey(ddl, view);
+      continue;
+    }
+    syntaxNode();
+    if (ddl.columns.size() >= context_.options.limits.columnsPerQuery)
+      fail("too many Oracle view columns", DiagnosticCode::ResourceLimit);
+    const auto alias = namePart();
+    ddl.columns.push_back(alias);
+    if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"VISIBLE", "INVISIBLE"});
+    if (at("VISIBLE") || at("INVISIBLE"))
+      view.visibility.emplace_back(ddl.columns.size() - 1, columnVisibility());
+    do {
+      offerOracleViewKeywords({"CONSTRAINT", "PRIMARY KEY", "UNIQUE", "REFERENCES"});
+      if (!constraintStart()) break;
+      oracleViewKey(ddl, view, alias);
+    } while (true);
+  } while (eat(","));
+  expect(")");
+}
+
 void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
   if (ddl.name.size() > 2) fail("Oracle view names permit at most a schema qualifier");
   auto view = ddl.oracleView ? std::make_shared<OracleViewSyntax>(*ddl.oracleView)
                              : std::make_shared<OracleViewSyntax>();
   if (!ddl.oracleView) view->origin.begin = current().range.begin;
   const bool materialized = ddl.object == ObjectKind::MaterializedView;
+  if (at("(")) {
+    if (materialized) columnList(ddl.columns);
+    else oracleViewColumns(ddl, *view);
+  }
   if (materialized) {
     oracleMaterializedOptions(*view, false);
   } else if (!view->editioning) {
@@ -249,7 +368,7 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
     }
   }
   view->origin.end = previous().range.end;
-  if (ddl.oracleView || view->bequeathCurrentUser || view->constraint ||
+  if (ddl.oracleView || !view->keys.empty() || !view->visibility.empty() || view->bequeathCurrentUser || view->constraint ||
       view->restriction == OracleViewRestriction::ReadOnly ||
       view->build || view->tablespace || view->usingIndex || view->refreshClause || view->queryRewrite)
     ddl.oracleView = std::move(view);
@@ -265,9 +384,55 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
     if (ddl.ifExists && context_.options.oracleMajor == 23 && context_.options.oracleReleaseUpdate == 26)
       fail("Oracle 23.26 rejects IF EXISTS on ALTER MATERIALIZED VIEW", DiagnosticCode::UnsupportedVersion);
     offerOracleViewKeywords({"CONSIDER FRESH"});
-  } else offerOracleViewKeywords({"RECOMPILE", "READ ONLY", "READ WRITE"});
+  } else {
+    offerOracleViewKeywords({"RECOMPILE", "READ ONLY", "READ WRITE", "ADD CONSTRAINT",
+                             "MODIFY CONSTRAINT", "DROP CONSTRAINT", "DROP PRIMARY KEY", "DROP UNIQUE"});
+    if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"EDITIONABLE", "NONEDITIONABLE"});
+  }
+  const auto constraintName = [&] {
+    if (completionNameAhead()) {
+      for (const auto &part : ddl.name)
+        nameCompletionProbe_->oracleViewConstraintTarget.push_back(
+            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+    }
+    view->constraint = namePart();
+  };
   if (eat("COMPILE") || (!materialized && eat("RECOMPILE"))) {
     view->action = OracleViewAction::Compile;
+  } else if (!materialized && eat("ADD")) {
+    view->action = OracleViewAction::AddKey;
+    offerOracleViewKeywords({"CONSTRAINT", "PRIMARY KEY", "FOREIGN KEY", "UNIQUE"});
+    oracleViewKey(ddl, *view);
+  } else if (!materialized && eat("MODIFY")) {
+    view->action = OracleViewAction::ModifyReliance;
+    offerOracleViewKeywords({"CONSTRAINT"});
+    expect("CONSTRAINT");
+    constraintName();
+    offerOracleViewKeywords({"RELY", "NORELY"});
+    view->alteredReliance = eat("RELY");
+    if (!*view->alteredReliance) expect("NORELY");
+  } else if (!materialized && eat("DROP")) {
+    offerOracleViewKeywords({"CONSTRAINT", "PRIMARY KEY", "UNIQUE"});
+    if (eat("CONSTRAINT")) {
+      view->action = OracleViewAction::DropNamed;
+      constraintName();
+    } else if (eat("PRIMARY")) {
+      view->action = OracleViewAction::DropPrimary;
+      offerOracleViewKeywords({"KEY"});
+      expect("KEY");
+    } else {
+      expect("UNIQUE");
+      view->action = OracleViewAction::DropUnique;
+      oracleViewFields(ddl, view->uniqueColumns);
+    }
+  } else if (!materialized && (at("EDITIONABLE") || at("NONEDITIONABLE"))) {
+    if (!context_.options.oracleAtLeast(12))
+      fail("the explicit Oracle view editionability property requires Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
+    if (eat("EDITIONABLE")) view->action = OracleViewAction::Editionable;
+    else {
+      expect("NONEDITIONABLE");
+      view->action = OracleViewAction::Noneditionable;
+    }
   } else if (!materialized && eat("READ")) {
     offerOracleViewKeywords({"ONLY", "WRITE"});
     if (eat("ONLY")) view->action = OracleViewAction::ReadOnly;
@@ -292,6 +457,9 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
 
 void retainOracleViewBindingDiagnostics(Compilation &c, ModelDdl &ddl, std::size_t first) {
   if (!ddl.oracleView || ddl.oracleView->force != true || first == c.diagnostics.size()) return;
+  // A FORCE view with constraints must still resolve its base objects.
+  // Editioning views additionally require an existing base table.
+  if (!ddl.oracleView->keys.empty() || ddl.oracleView->editioning || ddl.oracleView->restriction) return;
   const auto runtimeFailure = [](DiagnosticCode code) {
     switch (code) {
     case DiagnosticCode::UnknownTable:
@@ -316,11 +484,201 @@ void retainOracleViewBindingDiagnostics(Compilation &c, ModelDdl &ddl, std::size
   ddl.oracleView = std::move(view);
 }
 
+namespace {
+using ViewConstraints = std::vector<OracleConstraintDefinition>;
+
+OracleConstraintDefinition viewConstraint(const BasicOracleViewKey<std::string> &key) {
+  return {key.name, key.kind, key.columns, false, key.rely, false};
+}
+} // namespace
+
+void rememberOracleViewConstraints(TableDefinition &table, const ModelDdl &ddl) {
+  const auto &view = ddl.oracleView;
+  auto known = std::make_shared<ViewConstraints>();
+  if (view) {
+    for (const auto &key : view->keys) known->push_back(viewConstraint(key));
+    if (view->restriction)
+      known->push_back({view->constraint, ConstraintKind::Check, {}, false, {},
+                        view->restriction == OracleViewRestriction::ReadOnly});
+  }
+  // An unnamed CHECK OPTION can be represented entirely by the
+  // portable view node, without any Oracle-specific clauses.
+  if (!ddl.viewCheck.empty() && (!view || !view->restriction))
+    known->push_back({{}, ConstraintKind::Check, {}, false, {}, false});
+  table.oracleViewConstraintsComplete = true;
+  if (known->empty()) table.oracleConstraints.reset();
+  else table.oracleConstraints = std::move(known);
+  table.oracleViewEditionable = view ? view->editionable : std::nullopt;
+}
+
+std::optional<Diagnostic> alterOracleViewConstraints(TableDefinition &table, const ModelOracleView &view) {
+  using Action = OracleViewAction;
+  if (view.action == Action::Editionable || view.action == Action::Noneditionable) {
+    table.oracleViewEditionable = view.action == Action::Editionable;
+    return {};
+  }
+  const auto invalid = [&](std::string message) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, view.origin, std::move(message)};
+  };
+  ViewConstraints known = table.oracleConstraints ? *table.oracleConstraints : ViewConstraints{};
+  if (view.action == Action::AddKey) {
+    if (view.keys.size() != 1) return invalid("ALTER VIEW ADD requires one constraint");
+    const auto &key = view.keys.front();
+    for (const auto &other : known) {
+      if (key.name && key.name == other.name) return invalid("duplicate Oracle view constraint: " + *key.name);
+      if (key.kind == ConstraintKind::PrimaryKey && other.kind == key.kind)
+        return invalid("multiple primary keys on an Oracle view");
+    }
+    known.push_back(viewConstraint(key));
+  } else {
+    bool unknownName = false;
+    const bool named = view.action == Action::DropNamed || view.action == Action::ModifyReliance;
+    const auto match = std::find_if(known.begin(), known.end(), [&](const auto &item) {
+      if (named) {
+        if (!item.name) unknownName = true;
+        return item.name && item.name == view.constraint;
+      }
+      if (view.action == Action::DropPrimary) return item.kind == ConstraintKind::PrimaryKey;
+      return view.action == Action::DropUnique && item.kind == ConstraintKind::Unique && item.columns == view.uniqueColumns;
+    });
+    if (match == known.end()) {
+      if (table.oracleViewConstraintsComplete && !unknownName)
+        return invalid("constraint not found on Oracle view");
+      // A generated name may designate any unnamed constraint. Avoid
+      // retaining facts about a key which may just have been dropped.
+      if (unknownName && view.action == Action::DropNamed) {
+        known.erase(std::remove_if(known.begin(), known.end(), [&](const auto &item) {
+          if (item.name) return false;
+          if (item.readOnly) table.oracleViewReadOnly.reset();
+          return true;
+        }), known.end());
+        table.oracleViewConstraintsComplete = false;
+      }
+    } else if (view.action == Action::ModifyReliance) {
+      match->rely = view.alteredReliance;
+    } else {
+      if (match->readOnly) table.oracleViewReadOnly = false;
+      known.erase(match);
+    }
+  }
+  table.oracleConstraints = known.empty() ? nullptr : std::make_shared<const ViewConstraints>(std::move(known));
+  return {};
+}
+
+void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const ModelDdl &ddl,
+                            const NameResolutionContext &names, const CatalogSnapshot *catalog,
+                            const TableDefinition *existing) {
+  std::set<std::string_view> aliases, constraints;
+  if (existing && existing->complete && ddl.oracleView &&
+      (!ddl.oracleView->keys.empty() || !ddl.oracleView->uniqueColumns.empty())) {
+    for (const auto &column : existing->columns) {
+      checkStop(c);
+      aliases.insert(column.name);
+    }
+  }
+  for (std::size_t i = 0; i < ddl.columns.size(); ++i) {
+    checkStop(c);
+    const auto &alias = ddl.columns[i];
+    if (!aliases.insert(alias).second)
+      c.report(DiagnosticCode::DuplicateAlias, syntax.columns.at(i).range, "duplicate Oracle view alias: " + alias);
+  }
+  if (!ddl.oracleView || !syntax.oracleView) return;
+  const auto &written = *syntax.oracleView;
+  const auto &view = *ddl.oracleView;
+  const bool complete = view.action == OracleViewAction::Definition || (existing && existing->complete);
+  std::set<std::string_view> dropped;
+  for (std::size_t i = 0; i < view.uniqueColumns.size(); ++i) {
+    const auto &field = view.uniqueColumns[i];
+    const auto range = written.uniqueColumns.at(i).range;
+    if (!dropped.insert(field).second)
+      c.report(DiagnosticCode::InvalidQueryShape, range, "repeated Oracle UNIQUE column: " + field);
+    else if (complete && !aliases.count(field))
+      c.report(DiagnosticCode::UnknownColumn, range, "unknown Oracle view column: " + field);
+  }
+  std::size_t hidden = 0;
+  for (const auto &column : view.visibility) hidden += !column.second.visible;
+  if (hidden && hidden == ddl.columns.size())
+    c.report(DiagnosticCode::InvalidQueryShape, view.visibility.back().second.origin,
+             "an Oracle view must expose a visible column");
+  if (view.constraint) constraints.insert(*view.constraint);
+  bool primary = false;
+  // Resolve each parent once. The pending set only holds columns explicitly
+  // named in this statement, even for a very wide referenced relation.
+  std::map<std::vector<std::string>, std::vector<std::size_t>> parents;
+  for (std::size_t index = 0; index < view.keys.size(); ++index) {
+    checkStop(c);
+    const auto &key = view.keys[index];
+    const auto &decl = written.keys.at(index);
+    if (key.name && !constraints.insert(*key.name).second)
+      c.report(DiagnosticCode::InvalidQueryShape, decl.name->range, "duplicate Oracle view constraint: " + *key.name);
+    if (key.kind == ConstraintKind::PrimaryKey) {
+      if (primary) c.report(DiagnosticCode::InvalidQueryShape, key.origin, "multiple primary keys on an Oracle view");
+      primary = true;
+    }
+    std::set<std::string_view> used;
+    for (std::size_t i = 0; i < key.columns.size(); ++i) {
+      const auto &field = key.columns[i];
+      const auto range = decl.columns.at(i).range;
+      if (!used.insert(field).second)
+        c.report(DiagnosticCode::InvalidQueryShape, range, "repeated Oracle view key column: " + field);
+      else if (complete && !aliases.count(field))
+        c.report(DiagnosticCode::UnknownColumn, range, "unknown Oracle view key column: " + field);
+    }
+    if (key.referencedTable.empty()) continue;
+    used.clear();
+    const auto &target = key.referencedTable;
+    const bool self = !ddl.name.empty() && target.back() == ddl.name.back() &&
+                      (target.size() == 1 || target.front() == names.schema);
+    for (std::size_t i = 0; i < key.referencedColumns.size(); ++i) {
+      const auto &field = key.referencedColumns[i];
+      const auto range = decl.referencedColumns.at(i).range;
+      if (!used.insert(field).second)
+        c.report(DiagnosticCode::InvalidQueryShape, range, "repeated referenced column: " + field);
+      else if (self && complete && !aliases.count(field))
+        c.report(DiagnosticCode::UnknownColumn, range, "unknown referenced view column: " + field);
+    }
+    if (!self) parents[target].push_back(index);
+  }
+  if (!catalog || !catalog->current()) return;
+  for (const auto &[target, keys] : parents) {
+    checkStop(c);
+    const auto table = catalog->findTable(names, target);
+    if (!table) {
+      if (catalog->tableLookupComplete(names, target) && !catalog->findOracleSynonym(names, target))
+        c.report(DiagnosticCode::UnknownTable, written.keys.at(keys.front()).referencedTable.back().range,
+                 "unknown referenced table or view: " + target.back());
+      continue;
+    }
+    if (!table->complete) continue;
+    if (table->primaryKeyKnown && !table->primaryKey.empty()) {
+      for (const auto index : keys) {
+        const auto &key = view.keys[index];
+        if (key.referencedColumns.empty() && key.columns.size() != table->primaryKey.size())
+          c.report(DiagnosticCode::InvalidQueryShape, key.origin,
+                   "Oracle view foreign key width differs from the referenced primary key");
+      }
+    }
+    std::map<std::string_view, SourceRange> missing;
+    for (const auto index : keys) {
+      const auto &fields = view.keys[index].referencedColumns;
+      const auto &parts = written.keys.at(index).referencedColumns;
+      for (std::size_t i = 0; i < fields.size(); ++i) missing.emplace(fields[i], parts.at(i).range);
+    }
+    for (const auto &column : table->columns) {
+      if (missing.empty()) break;
+      checkStop(c);
+      missing.erase(column.name);
+    }
+    for (const auto &[field, range] : missing)
+      c.report(DiagnosticCode::UnknownColumn, range, "unknown referenced column: " + std::string(field));
+  }
+}
+
 void validateOracleViewSource(Compilation &c, const ModelDdl &ddl, const ModelStatement &source) {
   if (!ddl.oracleView || !ddl.oracleView->editioning || source.tables.empty()) return;
   const auto &base = source.tables.front();
   if (base.oracleSynonym != OracleSynonymResolution::None ||
-      (base.definition && base.definition->kind != ObjectKind::Table))
+      (base.definition && base.definition->kindKnown && base.definition->kind != ObjectKind::Table))
     c.report(DiagnosticCode::InvalidQueryShape, base.sourceNameOrigin,
              "an Oracle editioning view requires a base table");
   if (ddl.name.size() == 2 && base.name.size() == 2 && ddl.name.front() != base.name.front())

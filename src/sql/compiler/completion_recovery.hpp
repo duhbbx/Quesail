@@ -183,9 +183,16 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
         return d.code != DiagnosticCode::ExpectedToken && d.code != DiagnosticCode::UnsupportedSyntax;
       }))
     return {};
+  if (attempt.dialect == Dialect::Oracle && probe.oracleMergeTail) {
+    const auto &[at, suffix] = *probe.oracleMergeTail;
+    if (at <= cursor || at > input.size()) return {};
+    auto repaired = input;
+    repaired.insert(at, suffix);
+    return repaired;
+  }
   // The parser recognized a write target but the user has not entered
   // its value yet. Let ordinary binding resolve every joined table on retry.
-  if (probe.kind == NameCompletionKind::UpdateAssignmentTarget) {
+  if (probe.kind == NameCompletionKind::UpdateAssignmentTarget || probe.oracleAssignmentTarget) {
     const auto target = std::find_if(tokens.begin(), tokens.end(),
         [&](const Token &t) { return t.range.begin == cursor; });
     if (target == tokens.end()) return {};
@@ -208,6 +215,8 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
     bool needsOn = false;
     bool pendingWith = false;
     const Token *call = nullptr;
+    bool keyList = false;
+    bool predicate = false;
   };
   Frame root;
   std::vector<Frame> stack;
@@ -217,13 +226,40 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
     const auto &t = *significant[significant.size() - 1 - back];
     return t.kind == TokenKind::Word && asciiUpper(t.value) == value;
   };
-  // The cursor placeholder is already a complete operand. Only repair a
-  // predicate to its right, so source offsets through the cursor never move.
-  const auto predicateTail = [&]() -> std::string_view {
+  const auto comparison = [&](const Token &op) {
+    return op.kind == TokenKind::Symbol && (op.value == "=" || op.value == "<" ||
+        op.value == ">" || op.value == "<=" || op.value == ">=" ||
+        op.value == "<>" || op.value == "!=" || (isMySqlDialect(attempt.dialect) && op.value == "<=>"));
+  };
+  // The cursor placeholder is already a complete operand. Only repair
+  // tails to its right, so source offsets through the cursor never move.
+  const auto missingTail = [&]() -> std::string_view {
     if (significant.empty() || significant.back()->range.begin <= cursor) return {};
     std::size_t back = 0;
     for (auto it = significant.rbegin(); it != significant.rend() &&
          (*it)->kind == TokenKind::Symbol && (*it)->value == "("; ++it) ++back;
+    // A missing sort key or page bound invalidates the entire SELECT,
+    // including correlated references in an earlier JOIN. Supply only
+    // constants in this query frame and let the dialect parser vet them.
+    const auto &frame = stack.empty() ? root : stack.back();
+    if (!back && frame.query) {
+      const auto &last = *significant.back();
+      if (word(0, "GROUP") || word(0, "ORDER")) return " BY NULL";
+      if (frame.keyList && (word(0, "BY") || (last.kind == TokenKind::Symbol && last.value == ",")))
+        return " NULL";
+      if (frame.keyList && word(0, "NULLS")) return " LAST";
+      if (word(0, "LIMIT")) return " 1";
+      if (word(0, "OFFSET"))
+        return attempt.dialect == Dialect::SQLServer || attempt.dialect == Dialect::Oracle ? " 0 ROWS" : " 0";
+      const auto fetching = [&](std::size_t n) {
+        return word(n + 1, "FETCH") && (word(n, "FIRST") || word(n, "NEXT"));
+      };
+      if (fetching(0)) return " 1 ROWS ONLY";
+      if (last.kind == TokenKind::Number && fetching(1)) return " ROWS ONLY";
+      if ((word(0, "ROW") || word(0, "ROWS")) && fetching(2)) return " ONLY";
+      if (last.kind == TokenKind::Number && word(1, "OFFSET") &&
+          (attempt.dialect == Dialect::SQLServer || attempt.dialect == Dialect::Oracle)) return " ROWS";
+    }
     if (!back && word(0, "IN")) return " (NULL)";
     if (!back && word(0, "BETWEEN")) return " NULL AND NULL";
     if (!back && word(1, "BETWEEN") &&
@@ -249,13 +285,12 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
       return " NULL";
     if (back >= significant.size()) return {};
     const auto &op = *significant[significant.size() - 1 - back];
-    if (op.kind == TokenKind::Symbol && (op.value == "=" || op.value == "<" ||
-        op.value == ">" || op.value == "<=" || op.value == ">=" ||
-        op.value == "<>" || op.value == "!=" || (isMySqlDialect(attempt.dialect) && op.value == "<=>")))
+    if (comparison(op))
       return " NULL";
     return {};
   };
   std::optional<std::size_t> insertion, projectionComma;
+  std::optional<SourceRange> predicateTail;
   std::string repair;
   // Repair an unfinished SELECT COUNT(| FROM t or SUM(ABS(| FROM t.
   // Never close across a query boundary or reinterpret FROM inside a
@@ -289,6 +324,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
         break;
       }
       significant.clear();
+      predicateTail.reset();
       stack.clear();
       root = {};
       select = false;
@@ -304,12 +340,23 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
         stack.back().call = significant.back();
     } else if (token.kind == TokenKind::Symbol && token.value == ")") {
       if (stack.empty()) return {};
+      // A closed derived table or CTE before the cursor may still be
+      // missing the last predicate operand. Mask one dangling token in
+      // place, so the alias, comments and original edit range never move.
+      if (!predicateTail && token.range.end <= cursor && stack.back().query &&
+          stack.back().predicate && !significant.empty()) {
+        const auto &last = *significant.back();
+        if (word(0, "WHERE") || word(0, "HAVING") || word(0, "AND") || word(0, "OR") ||
+            word(0, "LIKE") || word(0, "IS") || word(0, "IN") ||
+            comparison(last))
+          predicateTail = last.range;
+      }
       // Editors often auto-close a subquery before its WHERE is written.
       // Keep the closing parenthesis and all outer clauses intact. Only
       // attempt one interior repair, in the same bounded parser retry.
       if (!insertion && (root.query || std::any_of(stack.begin(), stack.end(),
           [](const Frame &frame) { return frame.query; }))) {
-        repair = predicateTail();
+        repair = missingTail();
         if (!repair.empty()) insertion = token.range.begin;
       }
       stack.pop_back();
@@ -329,6 +376,18 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
         }
       }
       auto &frame = stack.empty() ? root : stack.back();
+      if (frame.query && (keyword == "WHERE" || keyword == "HAVING" || keyword == "ON"))
+        frame.predicate = true;
+      else if (frame.predicate && (keyword == "GROUP" || keyword == "ORDER" || keyword == "LIMIT" ||
+               keyword == "JOIN" || keyword == "UNION" || keyword == "EXCEPT" || keyword == "INTERSECT" ||
+               keyword == "SELECT" || keyword == "OFFSET" || keyword == "FETCH" || keyword == "WINDOW"))
+        frame.predicate = false;
+      if (frame.query && keyword == "BY" && (word(0, "ORDER") || word(0, "GROUP")))
+        frame.keyList = true;
+      else if (frame.keyList && (keyword == "HAVING" || keyword == "WINDOW" || keyword == "QUALIFY" ||
+               keyword == "LIMIT" || keyword == "OFFSET" || keyword == "FETCH" || keyword == "FOR" ||
+               keyword == "UNION" || keyword == "INTERSECT" || keyword == "EXCEPT" || keyword == "SELECT"))
+        frame.keyList = false;
       // Only a query-leading WITH starts a CTE list. A SELECT inside an
       // AS (...) child must not satisfy its parent's missing statement.
       if (keyword == "WITH" && (significant.empty() ||
@@ -346,7 +405,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
     significant.push_back(&token);
   }
   if (!select || significant.empty() || cursor >= end) return {};
-  std::string suffix(predicateTail());
+  std::string suffix(missingTail());
   const auto &last = *significant.back();
   if (last.range.begin > cursor && last.kind == TokenKind::Symbol && last.value == "," &&
       (stack.empty() ? root : stack.back()).pendingWith && significant.size() >= 2 &&
@@ -358,7 +417,7 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
   // the same budgets as subquery recovery. Never invent a derived source.
   const bool openExpression = !stack.empty() && significant.back()->range.begin == cursor &&
       std::none_of(stack.begin(), stack.end(), [](const Frame &f) { return f.derived; });
-  if (!insertion && !projectionComma && suffix.empty() && !root.pendingWith && !openExpression &&
+  if (!predicateTail && !insertion && !projectionComma && suffix.empty() && !root.pendingWith && !openExpression &&
       std::none_of(stack.begin(), stack.end(), [](const Frame &f) { return f.query || f.pendingWith; }))
     return {};
   // A line break also closes any trailing single-line comment.
@@ -374,6 +433,8 @@ inline std::optional<std::string> recoverQueryTail(const Compilation &attempt, c
   if (root.pendingWith) suffix += outerSelect;
   auto repaired = input.substr(0, end);
   if (projectionComma && *projectionComma < repaired.size()) repaired[*projectionComma] = ' ';
+  if (predicateTail && predicateTail->end <= repaired.size())
+    std::fill(repaired.begin() + predicateTail->begin, repaired.begin() + predicateTail->end, ' ');
   if (insertion) repaired.insert(*insertion, repair);
   repaired += suffix;
   return repaired;

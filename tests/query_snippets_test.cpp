@@ -134,6 +134,53 @@ private slots:
         const auto unicode=inspectQueryParameters(DatabaseKind::MySQL,"SELECT {{用户}}",{},{});
         QCOMPARE(unicode.parameters.size(),1);
     }
+    void writesKeepQuotedTemplatesVerbatim() {
+        using K = DatabaseKind;
+        const auto sql = QStringLiteral(
+            "INSERT INTO t(note) VALUES ('${value} {{key}} #{opt} :id ?');\n"
+            "UPDATE t SET note='it''s ${value}, {{key}}, ${1}' WHERE id=23;");
+        for (const auto driver : {K::MySQL, K::MariaDB, K::Oracle, K::SQLite, K::StarRocks,
+                                  K::Doris, K::SelectDb, K::PostgreSQL, K::SQLServer}) {
+            auto plan = inspectQueryParameters(driver, sql, {}, {});
+            QVERIFY(plan.parameters.isEmpty());
+            QCOMPARE(nativeQueryParameterSql(driver, sql, plan), sql);
+        }
+        QCOMPARE(expandQuerySnippets({}, "profile", "demo", sql), sql);
+    }
+
+    void analyticalArrayValueBindings() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        const QString query = QStringLiteral(
+            "SELECT array_max([1,${值}]), [${值},${x.y}], '${text}', `${field}` /* ${skip} */;\n"
+            "UPDATE t SET v=? WHERE id=${x.y};");
+        for (const auto kind : {K::StarRocks, K::Doris, K::SelectDb}) {
+            QVERIFY(mayHaveQueryParameters(kind, "SELECT array_max([1,${a}])"));
+            auto plan = inspectQueryParameters(kind, query, {}, {});
+            QCOMPARE(plan.parameters.size(), 3);
+            QCOMPARE(plan.parameters.front().name, QStringLiteral("${值}"));
+            QCOMPARE(plan.parameters.front().locations.size(), 2);
+            const auto native = nativeQueryParameterSql(kind, query, plan);
+            QCOMPARE(native, QString("SELECT array_max([1,?]), [?,?], '${text}', `${field}` /* ${skip} */;\n"
+                                     "UPDATE t SET v=? WHERE id=?;"));
+            const auto bound = bindQueryParameters(plan, {3, 17, 42});
+            QCOMPARE(bound.size(), 2);
+            QCOMPARE(bound.first().values, QVector<QVariant>({3, 3, 17}));
+            QCOMPARE(bound.last().values, QVector<QVariant>({42, 17}));
+            const auto bytes = query.toStdString();
+            const auto masked = completionParameterSql(kind, bytes, bytes.size());
+            QVERIFY(masked && masked->size() == bytes.size());
+            QCOMPARE(masked->find("UPDATE"), bytes.find("UPDATE"));
+            QCOMPARE(masked->at(bytes.find('$')), '?');
+            QVERIFY(!completionParameterSql(kind, bytes, bytes.find('$') + 2));
+            for (const auto *sample : {"SELECT '${foo}'", "SELECT `${col}`", "SELECT 1 -- ${x}",
+                                       "SELECT ${a + b}", "SELECT ${unfinished", "PREPARE x FROM '${x}'"})
+                QVERIFY(inspectQueryParameters(kind, sample, {}, {}).parameters.isEmpty());
+        }
+        for (const auto kind : {K::MySQL, K::PostgreSQL, K::SQLServer})
+            QVERIFY(inspectQueryParameters(kind, "SELECT ${a}", {}, {}).parameters.isEmpty());
+    }
+
     void postgresParameterBoundaries() {
         constexpr auto pg = DatabaseKind::PostgreSQL;
         for (const auto *sql : {"SELECT $1abc", "SELECT $2_3", "SELECT 1; SELECT $4名称"})

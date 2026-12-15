@@ -168,7 +168,8 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
             QString(package ? "" : " OR p.oid=ANY(k.pkgbodyfuncs)") + "))"
         : openGauss ? QString(package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : QString{};
     const auto schemaName=openTenBase ? "COALESCE(owner.nspname,n.nspname)" : "n.nspname";
-    const auto identity = readBound("SELECT pg_catalog.current_database(),"+QString(schemaName)+",p.proname,"+postgresRoutineKindSql(profile.driver)+","
+    const auto identity = readBound("SELECT pg_catalog.current_database(),"+QString(schemaName)+",p.proname,"+postgresRoutineKindSql(profile.driver,
+                profile.driver == DatabaseKind::PostgreSQL ? db.serverVersion() : QString{})+","
         "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
         "AND q.proname=p.proname AND q.oid<>p.oid" +
         QString(openGauss ? " AND q.propackageid=p.propackageid AND NOT q.proisprivate" : "") +
@@ -396,7 +397,8 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
             "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
             "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
             "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND ("+
-            postgresRoutineKindSql(profile.driver)+")::text=$4",
+            postgresRoutineKindSql(profile.driver,
+                profile.driver == DatabaseKind::PostgreSQL ? db.serverVersion() : QString{})+")::text=$4",
             {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);

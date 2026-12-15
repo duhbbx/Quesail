@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include <algorithm>
+#include <unordered_set>
 
 namespace quesail::sql::compiler {
 Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
@@ -168,6 +169,8 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted) return false;
   const bool google = context_.dialect == Dialect::GoogleSql;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const bool doris = isDorisGrammar(context_.options.extension);
+  const bool starRocks = context_.options.extension == SqlExtension::StarRocks;
   if (google && name == "STRUCT" && eat("<>")) {
     auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
     fields->kind = StructuredTypeKind::Row;
@@ -195,12 +198,18 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     return true;
   }
   auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  if (starRocks || doris) fields->olapDialect = context_.options.extension;
   fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
   if (name == "MAP") {
     fields->fields.push_back(typeSpec());
+    if (doris && (fields->fields.front().arrayDimensions || fields->fields.front().structured))
+      fail("Doris MAP 的键必须是标量类型", DiagnosticCode::InvalidQueryShape);
+    if (starRocks && (fields->fields.front().arrayDimensions || fields->fields.front().structured))
+      fail("StarRocks MAP keys must be scalar", DiagnosticCode::InvalidQueryShape);
     expect(",");
     fields->fields.push_back(typeSpec());
   } else if (!google || !at(">")) {
+    std::unordered_set<std::string> fieldNames;
     do {
       if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
         fail("STRUCT field limit exceeded", DiagnosticCode::ResourceLimit);
@@ -208,8 +217,19 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
       const auto next = tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).kind;
       if (!google || (nameToken() && (next == TokenKind::Word || next == TokenKind::Identifier)))
         field.push_back(namePart());
-      if (!google) expect(":");
+      if (starRocks || doris) {
+        const auto key = asciiUpper(context_.ast.identifier(field.front().identifier));
+        if (!fieldNames.insert(key).second)
+          context_.report(DiagnosticCode::DuplicateAlias, field.front().range, "STRUCT 中存在重名字段");
+      }
+      if (!starRocks && !google) expect(":");
       fields->fields.push_back(typeSpec());
+      if (doris && eat("COMMENT")) {
+        context_.ddlOptionKeywords.push_back(previous().range);
+        if (current().kind != TokenKind::String) fail("STRUCT 字段注释需要字符串");
+        fields->fieldComments.resize(fields->fields.size());
+        fields->fieldComments.back() = take().value;
+      }
     } while (eat(","));
   }
   expect(">");

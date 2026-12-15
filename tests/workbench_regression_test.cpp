@@ -7,6 +7,8 @@
 #include "data_compare_pane.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
+#include <QContextMenuEvent>
+#include <QMenu>
 #include "editor_completion.hpp"
 #include "editor_diagnostics.hpp"
 #include "estimated_plan_view.hpp"
@@ -96,6 +98,7 @@
 #include "quesail/postgres_materialized_view.hpp"
 #include "quesail/postgres_routine.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_analysis.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_data_source.hpp"
 #include "quesail/query_history.hpp"
@@ -158,6 +161,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QNetworkRequest>
 #include <QScopeGuard>
 #include <QScopedPointer>
@@ -196,23 +200,39 @@ private slots:
     void testSqlBlockPairs();
     void testSqlServerTokenSelection();
     void testDesktopCompletionScope();
+    void testNamedSqlFolds();
+    void testCommentedQueryResultSelection();
     void testSelectedSqlLineBreaks();
     void testCurrentStatementTerminator();
+    void testInterSystemsStatementBoundary();
+    void testCurrentStatementClientCommands();
     void testStatementAtLineEnd();
     void testDashedRelationCompletion();
     void testClientParameterCompletion();
     void testTargetColumnComments();
+    void testSnippetCompletionTabStops();
+    void testScopedCompletionComments();
     void testSnippetReplacementBoundaries();
     void testCompletionPopupKeys();
+    void testCompletionOverlayLifetime();
     void testCompletionKeywordCase();
     void testCompletionBomOffsets();
     void testCompletionBeforeClause();
     void testCompletionPrefixTriggers();
+    void testManualF6Completion();
+    void testAutomaticAliasEnter();
+    void testQualifiedStarCompletion();
+    void testQuotedValueDragSelection();
+    void testPostgresCompletionNavigation();
+    void testViewDefinitionNavigation();
     void testSqlFileDirectiveLexing();
     void testLongFailedSqlExport();
+    void testQualifiedCatalogCompletion();
     void testDesktopCatalogCompletion();
     void testEditorSyntaxLocations();
+    void testSqlServerRoutineCompletion();
     void testSqlServerDatabaseDiagnostics();
+    void testDialectQueryCatalogDiagnostics();
     void testMigrationBigintPreservation();
     void testSprintACloudAuthSnowflakeAndProxy();
     void testSprintB1NavigationDisplayAndClone();
@@ -713,6 +733,319 @@ void WorkbenchRegressionTest::testSqlFileDirectiveLexing() {
     QVERIFY_THROWS_EXCEPTION(std::runtime_error, expandSqlFileIncludes(dir.filePath("root.sql")));
 }
 
+void WorkbenchRegressionTest::testViewDefinitionNavigation() {
+    using namespace quesail;
+    SqlEditor editor;
+    auto snapshot = std::make_shared<MetadataSnapshot>();
+    snapshot->driver = DatabaseKind::SQLServer;
+    snapshot->database = "sales";
+    snapshot->schema = "dbo";
+    snapshot->searchPath = {snapshot->schema};
+    snapshot->verified = snapshot->tablesComplete = true;
+    snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    for (const auto &kind : {"table", "view", "materializedView"}) {
+        MetadataObject object;
+        object.database = "sales";
+        object.schema = kind;
+        object.kind = kind;
+        object.name = "DailyOrders";
+        snapshot->objects.push_back(object);
+    }
+    editor.setDiagnosticContext(snapshot->driver, snapshot->database, snapshot->schema);
+    editor.setMetadataSnapshot(snapshot);
+    editor.show();
+    editor.setFocus();
+    QSignalSpy jump(&editor, &SqlEditor::objectNavigationRequested);
+    for (const auto &object : snapshot->objects) {
+        const QString text = QStringLiteral("SELECT * FROM [%1].[DailyOrders]").arg(object.schema);
+        editor.setPlainText(text);
+        auto caret = editor.textCursor();
+        caret.setPosition(int(text.indexOf("DailyOrders")) + 3);
+        editor.setTextCursor(caret);
+        QVERIFY(editor.triggerDefinitionJump());
+        QCOMPARE(jump.size(), 1);
+        const auto request = jump.takeFirst();
+        QCOMPARE(request[0].toString(), object.schema);
+        QCOMPARE(request[1].toString(), object.name);
+        QVERIFY(request[2].toBool());
+        QCOMPARE(request[3].toString(), object.kind);
+        QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ControlModifier,
+                          editor.cursorRect().center());
+        QCOMPARE(jump.size(), 1);
+        const auto clicked = jump.takeFirst();
+        QCOMPARE(clicked[2].toBool(), object.kind != "table");
+        QCOMPARE(clicked[3].toString(), object.kind);
+        QCOMPARE(editor.toPlainText(), text);
+    }
+}
+
+void WorkbenchRegressionTest::testManualF6Completion() {
+    using namespace quesail;
+    SqlEditor editor;
+    ApplicationSettings settings;
+    settings.editorCompletion = false;
+    editor.applyPreferences(settings);
+    auto snapshot = std::make_shared<MetadataSnapshot>();
+    snapshot->driver = DatabaseKind::Oracle;
+    snapshot->database = "app";
+    snapshot->schema = "APP";
+    snapshot->searchPath = {snapshot->schema};
+    snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    snapshot->verified = snapshot->columnsComplete = snapshot->tablesComplete = true;
+    MetadataObject table;
+    table.database = snapshot->database;
+    table.schema = snapshot->schema;
+    table.kind = "table";
+    table.name = "SALES_ORDERS";
+    table.columns = {{"ORDER_ID", "NUMBER"}};
+    snapshot->objects.push_back(table);
+    editor.setDiagnosticContext(snapshot->driver, snapshot->database, snapshot->schema);
+    editor.setMetadataSnapshot(snapshot);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    auto *controller = editor.findChild<SqlCompletionController *>();
+    QVERIFY(controller);
+    QSignalSpy ready(controller, &SqlCompletionController::ready);
+    const QVector<QPair<QString, QString>> cases{
+        {"SELECT * FROM SALES_O|", "SALES_ORDERS"},
+        {"SELECT s.ORDER_I| FROM SALES_ORDERS s", "ORDER_ID"}
+    };
+    for (const auto &entry : cases) {
+        auto sql = entry.first;
+        const int pos = int(sql.indexOf('|'));
+        editor.setPlainText(sql.remove('|'));
+        auto cursor = editor.textCursor();
+        cursor.setPosition(pos);
+        editor.setTextCursor(cursor);
+        ready.clear();
+        QTest::keyClick(&editor, Qt::Key_F6);
+        QTRY_VERIFY(!ready.isEmpty());
+        const auto result = ready.last().front().value<EditorCompletionResult>();
+        QVERIFY(result.explicitRequest);
+        QVERIFY(std::any_of(result.items.cbegin(), result.items.cend(), [&](const auto &item) {
+            return item.label == entry.second;
+        }));
+        QCOMPARE(editor.toPlainText(), sql);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+    }
+    ready.clear();
+    QTest::keyClick(&editor, Qt::Key_F6, Qt::ControlModifier);
+    QVERIFY(!ready.wait(100));
+    editor.setReadOnly(true);
+    QTest::keyClick(&editor, Qt::Key_F6);
+    QVERIFY(!ready.wait(100));
+}
+
+void WorkbenchRegressionTest::testQuotedValueDragSelection() {
+    SqlEditor editor;
+    editor.resize(860, 340);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    const auto point = [&](int position) {
+        QTextCursor cursor(editor.document());
+        cursor.setPosition(position);
+        return editor.cursorRect(cursor).center();
+    };
+    for (const QString value : {"示例公司", "ab😀xy", "12345", "foo''bar", "首列"}) {
+        const auto text = QStringLiteral("INSERT INTO sales VALUES ('0','模拟','%1','后续')").arg(value);
+        editor.setPlainText(text);
+        const int first = int(text.indexOf(value));
+        const auto start = point(first);
+        const auto end = point(first + int(value.size()));
+        QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::NoModifier, start);
+        QMouseEvent move(QEvent::MouseMove, end, editor.viewport()->mapToGlobal(end),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(editor.viewport(), &move);
+        QTest::mouseRelease(editor.viewport(), Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(editor.textCursor().selectionStart(), first);
+        QCOMPARE(editor.textCursor().selectedText(), value);
+        QCOMPARE(editor.toPlainText(), text);
+    }
+}
+
+void WorkbenchRegressionTest::testPostgresCompletionNavigation() {
+    using namespace quesail;
+    SqlEditor editor;
+    auto data = std::make_shared<MetadataSnapshot>();
+    data->driver = DatabaseKind::PostgreSQL;
+    data->database = "app";
+    data->schema = "public";
+    data->searchPath = {data->schema};
+    data->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    data->verified = data->tablesComplete = data->columnsComplete = true;
+    MetadataObject table;
+    table.database = data->database;
+    table.schema = data->schema;
+    table.kind = "table";
+    table.name = "stock";
+    table.columns = {{"id", "int"}, {"qty", "int"}, {"value", "text"}};
+    data->objects.push_back(table);
+    editor.setDiagnosticContext(data->driver, data->database, data->schema);
+    editor.setCompletionTriggerDelayMs(0);
+    editor.setMetadataSnapshot(data);
+    editor.resize(840, 480);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    auto* popup = editor.findChild<SqlCompletionPopup*>();
+    QVERIFY(popup);
+    editor.setPlainText("SELECT s FROM stock s");
+    auto cursor = editor.textCursor();
+    cursor.setPosition(8);
+    editor.setTextCursor(cursor);
+    QTest::keyClicks(&editor, ".");
+    QTRY_VERIFY(popup->isVisible());
+    QVERIFY(popup->model()->rowCount() >= 3);
+    const auto step = [&](Qt::Key key, int expectedRow) {
+        QTest::keyClick(&editor, key);
+        QVERIFY(popup->isVisible());
+        QCOMPARE(popup->currentIndex().row(), expectedRow);
+        QCOMPARE(editor.textCursor().position(), 9);
+        QCOMPARE(editor.toPlainText(), QString("SELECT s. FROM stock s"));
+    };
+    step(Qt::Key_Down, 1);
+    step(Qt::Key_Down, 2);
+    step(Qt::Key_Up, 1);
+    step(Qt::Key_PageDown, qMin(8, popup->model()->rowCount() - 1));
+    step(Qt::Key_PageUp, qMax(0, popup->currentIndex().row() - 7));
+    QTest::keyClick(&editor, Qt::Key_Escape);
+    QVERIFY(!popup->isVisible());
+}
+
+void WorkbenchRegressionTest::testAutomaticAliasEnter() {
+    using namespace quesail;
+    SqlEditor editor;
+    editor.resize(840, 480);
+    editor.setCompletionTriggerDelayMs(0);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    auto* controller = editor.findChild<SqlCompletionController*>();
+    auto* popup = editor.findChild<SqlCompletionPopup*>();
+    QVERIFY(controller && popup);
+    QSignalSpy ready(controller, &SqlCompletionController::ready);
+    auto type = [&](QString text, const char* keys) {
+        const int pos = int(text.indexOf('|'));
+        editor.setPlainText(text.remove('|'));
+        auto cursor = editor.textCursor();
+        cursor.setPosition(pos);
+        editor.setTextCursor(cursor);
+        ready.clear();
+        QTest::keyClicks(&editor, keys);
+    };
+    for (auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::MySQL, DatabaseKind::Dameng}) {
+        editor.setDiagnosticContext(kind, "app", "public");
+        for (const auto* input : {"SELECT id | FROM stock", "SELECT id FROM stock |",
+                                  "SELECT id FROM stock s, stock |",
+                                  "SELECT s.id FROM stock s JOIN stock | ON s.id=a.id"}) {
+            type(input, "a");
+            QTRY_VERIFY(!ready.isEmpty());
+            const auto result = ready.last().front().value<EditorCompletionResult>();
+            QVERIFY(!result.explicitRequest && result.items.isEmpty());
+            QVERIFY(!popup->isVisible());
+            QTest::keyClick(&editor, Qt::Key_Return);
+            QCOMPARE(editor.toPlainText(), QString(input).replace("|", "a\n"));
+        }
+        type("SELECT id | FROM stock", "a");
+        QTRY_VERIFY(!ready.isEmpty());
+        ready.clear();
+        editor.showCompletion();
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(ready.last().front().value<EditorCompletionResult>().explicitRequest);
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        type("SELECT * FROM stock |", "wh");
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(&editor, Qt::Key_Return);
+        QCOMPARE(editor.toPlainText().trimmed(), QString("SELECT * FROM stock WHERE"));
+    }
+}
+
+void WorkbenchRegressionTest::testQualifiedStarCompletion() {
+    using namespace quesail;
+    SqlEditor editor;
+    editor.resize(840, 480);
+    auto data = std::make_shared<MetadataSnapshot>();
+    data->driver = DatabaseKind::Dameng;
+    data->database = "app";
+    data->schema = "DEMO";
+    data->searchPath = {data->schema};
+    data->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    data->verified = data->tablesComplete = data->columnsComplete = true;
+    MetadataObject table;
+    table.database = data->database;
+    table.schema = data->schema;
+    table.kind = "table";
+    table.name = "STOCK";
+    table.columns = {{"ID", "INT"}, {"QTY", "INT"}};
+    data->objects.push_back(table);
+    editor.setDiagnosticContext(data->driver, data->database, data->schema);
+    editor.setCompletionTriggerDelayMs(0);
+    editor.setMetadataSnapshot(data);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    auto* controller = editor.findChild<SqlCompletionController*>();
+    auto* popup = editor.findChild<SqlCompletionPopup*>();
+    QVERIFY(controller && popup);
+    QSignalSpy ready(controller, &SqlCompletionController::ready);
+    const auto typeStar = [&](QString sql) {
+        const int pos = int(sql.indexOf('|'));
+        editor.setPlainText(sql.remove('|'));
+        auto cursor = editor.textCursor();
+        cursor.setPosition(pos);
+        editor.setTextCursor(cursor);
+        ready.clear();
+        QTest::keyClicks(&editor, "*");
+    };
+    for (const auto* input : {"SELECT s.| FROM stock s", "SELECT TOP 5 s.| FROM stock s",
+                              "SELECT UNIQUE s.| FROM stock s", "/* 示例😀 */ SELECT 1,s.|,2 FROM stock s",
+                              "SELECT t.*,s.| FROM stock s JOIN stock t ON s.id=t.id"}) {
+        typeStar(input);
+        QTRY_VERIFY(!ready.isEmpty());
+        const auto result = ready.last().front().value<EditorCompletionResult>();
+        QVERIFY(!result.explicitRequest);
+        QCOMPARE(result.items.size(), 1);
+        const auto original = QString(input).replace('|', '*');
+        QCOMPARE(editor.toPlainText(), original);
+        QCOMPARE(result.items.front().begin, int(original.lastIndexOf('*')));
+        QCOMPARE(result.items.front().end, int(original.lastIndexOf('*')) + 1);
+        QTRY_VERIFY(popup->isVisible());
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.toPlainText(), QString(input).replace("|", "ID, s.QTY"));
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), original);
+    }
+    for (const auto* input : {"SELECT s.| FROM stock s JOIN stock s ON s.id=s.id",
+                              "SELECT 1 FROM stock s ORDER BY s.id, s.|",
+                              "SELECT 's.|' FROM stock s"}) {
+        typeStar(input);
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(ready.last().front().value<EditorCompletionResult>().items.isEmpty());
+        QVERIFY(!popup->isVisible());
+    }
+    for (const auto* input : {"SELECT COUNT(|) FROM stock", "SELECT s.qty | 2 FROM stock s", "SELECT | FROM stock"}) {
+        typeStar(input);
+        QVERIFY(!ready.wait(100));
+    }
+    ApplicationSettings settings;
+    settings.completionPrefixOnly = true;
+    settings.completionTriggerDelayMs = 0;
+    editor.applyPreferences(settings);
+    typeStar("SELECT s.| FROM stock s");
+    QVERIFY(!ready.wait(100));
+    editor.showCompletion();
+    QTRY_VERIFY(!ready.isEmpty());
+    QVERIFY(ready.last().front().value<EditorCompletionResult>().explicitRequest);
+}
+
 void WorkbenchRegressionTest::testCompletionPrefixTriggers() {
     SqlEditor editor;
     editor.setDiagnosticContext(quesail::DatabaseKind::MySQL, "test", "test");
@@ -900,6 +1233,66 @@ void WorkbenchRegressionTest::testCompletionKeywordCase() {
     accept(KeywordCase::Preserve, "Sel", Qt::Key_Enter, "Select");
     accept(KeywordCase::Preserve, "sel", Qt::Key_Return, "select");
     accept(KeywordCase::Preserve, "SEL", Qt::Key_Tab, "SELECT");
+    editor.setDiagnosticContext(quesail::DatabaseKind::Oracle, "app", "APP");
+    accept(KeywordCase::Lower, "drop sequence i", Qt::Key_Tab, "drop sequence if exists");
+}
+
+void WorkbenchRegressionTest::testCompletionOverlayLifetime() {
+    QWidget host;
+    host.resize(850, 560);
+    host.show();
+    host.activateWindow();
+    for (bool overlay : {false, true}) {
+        SqlEditor editor(&host, overlay ? &host : nullptr);
+        editor.resize(720, 400);
+        editor.setDiagnosticContext(quesail::DatabaseKind::Oracle);
+        editor.show();
+        editor.setFocus();
+        QTRY_VERIFY(editor.hasFocus());
+        auto *controller = editor.findChild<SqlCompletionController *>();
+        auto *popup = host.findChild<SqlCompletionPopup *>();
+        QVERIFY(controller && popup);
+        editor.setPlainText("sel; SELECT 2");
+        auto cursor = editor.textCursor();
+        cursor.setPosition(3);
+        editor.setTextCursor(cursor);
+        EditorCompletionResult result;
+        result.items.push_back({"SELECT", "SELECT", "query", "keyword", 0, 3, 6, 0, {}});
+        controller->ready(result);
+        QVERIFY(popup->isVisible());
+        editor.resize(720, 6);
+        QTRY_VERIFY(!popup->isVisible());
+        controller->ready(result);
+        QVERIFY(!popup->isVisible());
+        editor.resize(720, 400);
+        controller->ready(result);
+        QVERIFY(popup->isVisible());
+        editor.setReadOnly(true);
+        QVERIFY(!popup->isVisible());
+        editor.setReadOnly(false);
+        controller->ready(result);
+        QVERIFY(popup->isVisible());
+        cursor.setPosition(0);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        editor.setTextCursor(cursor);
+        QVERIFY(!popup->isVisible());
+        controller->ready(result);
+        QVERIFY(!popup->isVisible());
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.toPlainText().trimmed(), QString("sel; SELECT 2"));
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), QString("sel; SELECT 2"));
+        editor.moveCursor(QTextCursor::Start);
+        cursor = editor.textCursor();
+        cursor.setPosition(3);
+        editor.setTextCursor(cursor);
+        controller->ready(result);
+        QVERIFY(popup->isVisible());
+        editor.hide();
+        QVERIFY(popup->isHidden());
+        editor.show();
+        QVERIFY(!popup->isVisible());
+    }
 }
 
 void WorkbenchRegressionTest::testCompletionPopupKeys() {
@@ -980,6 +1373,133 @@ void WorkbenchRegressionTest::testCompletionPopupKeys() {
     QCOMPARE(editor.toPlainText(), prefix + "SELECT");
 }
 
+void WorkbenchRegressionTest::testSnippetCompletionTabStops() {
+    using namespace quesail;
+    auto data = std::make_shared<MetadataSnapshot>();
+    data->driver = DatabaseKind::MySQL;
+    data->database = data->schema = "app";
+    data->searchPath = {data->schema};
+    data->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    data->verified = data->columnsComplete = data->tablesComplete = true;
+    MetadataObject table;
+    table.kind = "table";
+    table.name = "parcel_archive";
+    table.database = table.schema = data->database;
+    table.columns = {{"weight", "int"}};
+    data->objects.push_back(table);
+    SqlEditor editor;
+    editor.setDiagnosticContext(data->driver, data->database, data->schema);
+    editor.setCompletionTriggerDelayMs(0);
+    editor.setMetadataSnapshot(data);
+    editor.resize(840, 480);
+    editor.show();
+    editor.activateWindow();
+    editor.setFocus();
+    QTRY_VERIFY(editor.hasFocus());
+    auto *popup = editor.findChild<SqlCompletionPopup *>();
+    QVERIFY(popup);
+    for (const auto key : {Qt::Key_Tab, Qt::Key_Return}) {
+        editor.setPlainText("SELECT 1;\n");
+        editor.moveCursor(QTextCursor::End);
+        QVERIFY(editor.insertSnippetWithPlaceholders(
+            "/* 货物 😀 */\r\nSELECT * FROM ${1:table} p\r\nWHERE p.${2:field} = ${3};$0"));
+        QCOMPARE(editor.textCursor().selectedText(), QString("table"));
+        QTest::keyClicks(&editor, "parcel_ar");
+        QTRY_VERIFY(popup->isVisible());
+        QTRY_COMPARE(popup->currentIndex().data().toString(), QString("parcel_archive"));
+        QTest::keyClick(&editor, key);
+        QCOMPARE(editor.toPlainText(), QString("SELECT 1;\n/* 货物 😀 */\nSELECT * FROM parcel_archive p\nWHERE p.field = ;"));
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.textCursor().selectedText(), QString("field"));
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.textCursor().position(), int(editor.toPlainText().lastIndexOf(';')));
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QCOMPARE(editor.textCursor().position(), int(editor.toPlainText().size()));
+        QVERIFY(!editor.advanceSnippetTabStop());
+    }
+    const QString raw = "SELECT ${1:col} FROM ${2:src}";
+    editor.setPlainText("SELECT 1;\n");
+    editor.moveCursor(QTextCursor::End);
+    QVERIFY(editor.insertSnippetWithPlaceholders(raw));
+    editor.undo();
+    QVERIFY(!editor.advanceSnippetTabStop());
+    QVERIFY(editor.insertSnippetWithPlaceholders(raw));
+    editor.setPlainText("SELECT 42;");
+    QVERIFY(!editor.advanceSnippetTabStop());
+    editor.setPlainText({});
+    QVERIFY(editor.insertSnippetWithPlaceholders("${1:src}$0"));
+    editor.insertPlainText("parcel_archive");
+    QVERIFY(editor.advanceSnippetTabStop());
+    QCOMPARE(editor.textCursor().position(), int(editor.toPlainText().size()));
+}
+
+void WorkbenchRegressionTest::testScopedCompletionComments() {
+    using namespace quesail;
+    for (auto kind : {DatabaseKind::Iris, DatabaseKind::Cache, DatabaseKind::PostgreSQL}) {
+        auto snapshot = std::make_shared<MetadataSnapshot>();
+        snapshot->driver = kind;
+        snapshot->database = "shop";
+        snapshot->schema = "public";
+        snapshot->caseSensitive = kind == DatabaseKind::PostgreSQL;
+        snapshot->searchPath = {snapshot->schema};
+        snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        snapshot->verified = snapshot->columnsComplete = snapshot->tablesComplete = true;
+        MetadataObject table;
+        table.database = snapshot->database;
+        table.schema = snapshot->schema;
+        table.kind = "table";
+        table.name = "orders";
+        table.columns = {{"order_code", "varchar(64)"}};
+        table.columns.first().comments = "订单编码";
+        snapshot->objects.push_back(table);
+        table.name = "shipments";
+        table.columns.first().name = "tracking";
+        table.columns.first().comments = "物流单号";
+        snapshot->objects.push_back(table);
+
+        SqlEditor editor;
+        editor.setDiagnosticContext(kind, snapshot->database, snapshot->schema);
+        editor.setMetadataSnapshot(snapshot);
+        editor.resize(840, 480);
+        editor.show();
+        editor.activateWindow();
+        editor.setFocus();
+        QTRY_VERIFY(editor.hasFocus());
+        auto *popup = editor.findChild<SqlCompletionPopup *>();
+        QVERIFY(popup);
+        QStringList queries{
+            "SELECT * FROM orders o WHERE o.|",
+            "SELECT o.| FROM orders o JOIN shipments s ON ",
+            "SELECT * FROM shipments o WHERE EXISTS (SELECT o.| FROM orders o WHERE ",
+            "SELECT * FROM shipments o; SELECT o.| FROM orders o",
+            "SELECT o.| FROM orders o UNION ALL SELECT tracking FROM shipments o"};
+        if (isInterSystems(kind))
+            queries << "SELECT %NOLOCK * FROM orders o WHERE o.order_code [ 'x' AND o.|";
+        for (auto sql : queries) {
+            const int point = int(sql.indexOf('|'));
+            editor.setPlainText(sql.remove(point, 1));
+            auto cursor = editor.textCursor();
+            cursor.setPosition(point);
+            editor.setTextCursor(cursor);
+            editor.showCompletion();
+            QTRY_VERIFY(popup->isVisible());
+            bool found = false;
+            for (int row = 0; row < popup->model()->rowCount(); ++row) {
+                const auto index = popup->model()->index(row, 0);
+                const auto name = index.data().toString();
+                QVERIFY2(name != "tracking", qPrintable(sql));
+                if (name != "order_code") continue;
+                found = true;
+                QCOMPARE(index.data(CompletionCommentRole).toString(), QString("订单编码"));
+                QVERIFY(index.data(Qt::ToolTipRole).toString().contains("订单编码"));
+                QVERIFY(index.sibling(row, 1).data().toString().contains("订单编码"));
+            }
+            QVERIFY2(found, qPrintable(sql));
+            QTest::keyClick(&editor, Qt::Key_Escape);
+        }
+    }
+}
+
 void WorkbenchRegressionTest::testSnippetReplacementBoundaries() {
     QString sql;
     int caret = 0;
@@ -1054,6 +1574,87 @@ void WorkbenchRegressionTest::testSnippetReplacementBoundaries() {
     }
 }
 
+void WorkbenchRegressionTest::testQualifiedCatalogCompletion() {
+    using namespace quesail;
+    for (const auto kind : {DatabaseKind::MySQL, DatabaseKind::PostgreSQL, DatabaseKind::Dameng,
+                            DatabaseKind::OceanBaseOracle, DatabaseKind::SQLServer}) {
+        const bool mysql = kind == DatabaseKind::MySQL;
+        const bool pg = kind == DatabaseKind::PostgreSQL;
+        auto current = std::make_shared<MetadataSnapshot>();
+        current->driver = kind;
+        current->database = "app";
+        current->schema = mysql ? "app" : pg ? "main" : "MAIN";
+        current->searchPath = {current->schema};
+        current->caseSensitive = !mysql;
+        current->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        current->verified = current->columnsComplete = current->tablesComplete = true;
+        MetadataObject table;
+        table.kind = "table";
+        table.database = current->database;
+        table.schema = current->schema;
+        table.name = pg ? "orders" : "ORDERS";
+        table.columns = {{"local_only", "int"}};
+        current->objects.push_back(table);
+
+        QVector<MetadataSnapshotPtr> peers;
+        if (kind == DatabaseKind::SQLServer) {
+            table.name = QStringLiteral("历史订单记录");
+            table.columns = {{QStringLiteral("金额"), "int"}};
+            current->objects.push_back(table);
+        } else {
+            table.schema = pg ? "stage" : "STAGE";
+            table.columns = {{"MixedCase", "varchar(20)"}, {"UPPER_COL", "int"}};
+            if (mysql) {
+                auto remote = std::make_shared<MetadataSnapshot>(*current);
+                remote->database = remote->schema = table.database = table.schema;
+                remote->searchPath = {remote->database};
+                remote->objects = {table};
+                peers.push_back(remote);
+            } else {
+                current->objects.push_back(table);
+            }
+        }
+        QString sql;
+        int caret = 0;
+        SqlCompletionController controller([&] { return std::make_pair(sql, caret); });
+        controller.setContext(kind, current->database, current->schema, false);
+        controller.setMetadataSnapshot(current, peers);
+        QSignalSpy ready(&controller, &SqlCompletionController::ready);
+        const auto request = [&](QString marked) {
+            caret = int(marked.indexOf('|'));
+            sql = marked.remove(caret, 1);
+            ready.clear();
+            controller.request(SqlCompletionController::Activation::Manual);
+            QTRY_VERIFY(!ready.isEmpty());
+        };
+        const auto apply = [&](const QString &label) {
+            if (ready.isEmpty()) return QString{};
+            const auto result = qvariant_cast<EditorCompletionResult>(ready.first().first());
+            for (const auto &item : result.items)
+                if (item.label == label)
+                    return QString(sql).replace(item.begin, item.end - item.begin, item.insertText);
+            return QString{};
+        };
+        if (kind == DatabaseKind::SQLServer) {
+            request("SELECT * FROM 订单|");
+            QCOMPARE(apply(table.name), QStringLiteral("SELECT * FROM 历史订单记录"));
+            request("SELECT 金| FROM 历史订单记录");
+            QCOMPARE(apply("金额"), QStringLiteral("SELECT 金额 FROM 历史订单记录"));
+            continue;
+        }
+        request("SELECT * FROM sta|");
+        QCOMPARE(apply(table.schema), pg ? QStringLiteral("SELECT * FROM stage.")
+                                         : QStringLiteral("SELECT * FROM STAGE."));
+        request("/* 😀 */ SELECT * FROM stage.ord|rs");
+        QCOMPARE(apply(table.name), QStringLiteral("/* 😀 */ SELECT * FROM stage.") + table.name);
+        request("SELECT o.| FROM stage.orders o");
+        QVERIFY(apply("local_only").isEmpty());
+        QCOMPARE(apply("MixedCase"), mysql ? QStringLiteral("SELECT o.MixedCase FROM stage.orders o")
+                                           : QStringLiteral("SELECT o.\"MixedCase\" FROM stage.orders o"));
+        if (mysql) QCOMPARE(apply("UPPER_COL"), QStringLiteral("SELECT o.UPPER_COL FROM stage.orders o"));
+    }
+}
+
 void WorkbenchRegressionTest::testDesktopCatalogCompletion() {
     using namespace quesail;
     for (auto kind : {DatabaseKind::Oracle, DatabaseKind::Dameng, DatabaseKind::OceanBaseOracle}) {
@@ -1071,9 +1672,11 @@ void WorkbenchRegressionTest::testDesktopCatalogCompletion() {
         sequence.name = "ENTRY_SEQ";
         sequence.comments = QStringLiteral("业务流水号");
         snapshot->objects.push_back(sequence);
-        const auto sql = QStringLiteral("/* 流水😀 */ SELECT entry_seq.nextval FROM dual");
+        auto sql = QStringLiteral("/* 流水😀 */ SELECT entry_seq.nextval FROM dual");
         const int begin = int(sql.indexOf("nextval"));
-        SqlCompletionController controller([&] { return std::make_pair(sql, begin + 2); });
+        int caret = begin + 2;
+        SqlCompletionController controller([&] { return std::make_pair(sql, caret); });
+        controller.setAutoTriggerDelayMs(0);
         controller.setContext(kind, snapshot->database, snapshot->schema, false);
         controller.setMetadataSnapshot(snapshot, {});
         QSignalSpy ready(&controller, &SqlCompletionController::ready);
@@ -1088,6 +1691,26 @@ void WorkbenchRegressionTest::testDesktopCatalogCompletion() {
         QCOMPARE(member->begin, begin);
         QCOMPARE(member->end, begin + 7);
         QCOMPARE(member->insertText, QStringLiteral("NEXTVAL"));
+
+        using Trigger = SqlCompletionController::Activation;
+        const auto checkSequence = [&](Trigger trigger, const QString &label, bool expected) {
+            ready.clear();
+            controller.request(trigger);
+            QTRY_VERIFY(!ready.isEmpty());
+            const auto reply = qvariant_cast<EditorCompletionResult>(ready.first().first());
+            QCOMPARE(reply.explicitRequest, trigger == Trigger::Manual);
+            QCOMPARE(std::any_of(reply.items.cbegin(), reply.items.cend(), [&](const auto &item) {
+                return item.kind == "sequence" && item.label == label;
+            }), expected);
+        };
+        controller.setSuggestSequenceNames(false);
+        checkSequence(Trigger::Automatic, "NEXTVAL", true);
+        sql = QStringLiteral("SELECT ent FROM dual");
+        caret = int(sql.indexOf(" FROM"));
+        checkSequence(Trigger::Automatic, "ENTRY_SEQ", false);
+        checkSequence(Trigger::Manual, "ENTRY_SEQ", true);
+        controller.setSuggestSequenceNames(true);
+        checkSequence(Trigger::Automatic, "ENTRY_SEQ", true);
     }
     for (auto kind : {DatabaseKind::Trino, DatabaseKind::StarRocks, DatabaseKind::Doris}) {
         auto current = std::make_shared<MetadataSnapshot>();
@@ -1176,6 +1799,52 @@ void WorkbenchRegressionTest::testDesktopCatalogCompletion() {
     }
 }
 
+void WorkbenchRegressionTest::testSqlServerRoutineCompletion() {
+    using namespace quesail;
+    auto local = std::make_shared<MetadataSnapshot>();
+    local->driver = DatabaseKind::SQLServer;
+    local->profileId = "offline";
+    local->identity = "reporting";
+    local->database = "app";
+    local->schema = "dbo";
+    local->searchPath = {local->schema};
+    local->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    local->verified = local->tablesComplete = local->columnsComplete = true;
+    auto archive = std::make_shared<MetadataSnapshot>(*local);
+    archive->database = "archive";
+    MetadataObject proc;
+    proc.database = archive->database;
+    proc.schema = "billing";
+    proc.name = "archive_save_tax";
+    proc.kind = "procedure";
+    proc.comments = QStringLiteral("保存税额");
+    archive->objects.push_back(proc);
+    auto other = std::make_shared<MetadataSnapshot>(*archive);
+    other->identity = "another-server";
+    other->objects[0].name = "archive_secret_tax";
+    QString text = QStringLiteral("/* 归档😀 */ EXEC @rc = [archive]..[ast] @amount = 2");
+    const int caret = int(text.indexOf("] @amount"));
+    SqlCompletionController controller([&] { return std::make_pair(text, caret); });
+    controller.setContext(DatabaseKind::SQLServer, "app", "dbo", false);
+    controller.setMetadataSnapshot(local, {other, archive});
+    QSignalSpy ready(&controller, &SqlCompletionController::ready);
+    controller.request(SqlCompletionController::Activation::Manual);
+    QTRY_VERIFY(!ready.isEmpty());
+    const auto result = qvariant_cast<EditorCompletionResult>(ready.first().first());
+    const auto item = std::find_if(result.items.cbegin(), result.items.cend(), [](const auto &entry) {
+        return entry.kind == "procedure" && entry.label == "billing.archive_save_tax";
+    });
+    QVERIFY(item != result.items.cend());
+    QVERIFY(std::none_of(result.items.cbegin(), result.items.cend(), [](const auto &entry) {
+        return entry.label.contains("secret");
+    }));
+    QCOMPARE(item->comment, proc.comments);
+    QCOMPARE(item->cursor, int(item->insertText.size()));
+    QCOMPARE(text.mid(item->begin, item->end - item->begin), QStringLiteral(".[ast]"));
+    text.replace(item->begin, item->end - item->begin, item->insertText);
+    QCOMPARE(text, QStringLiteral("/* 归档😀 */ EXEC @rc = [archive].[billing].[archive_save_tax] @amount = 2"));
+}
+
 void WorkbenchRegressionTest::testSqlServerDatabaseDiagnostics() {
     using namespace quesail;
     const auto database = [](const QString &name, const QString &field) {
@@ -1223,6 +1892,53 @@ void WorkbenchRegressionTest::testSqlServerDatabaseDiagnostics() {
     const auto valid = checkEditorSql("USE archive; SELECT old_qty FROM dbo.stock;", DatabaseKind::SQLServer,
                                       "app", "dbo", cancel, local, false, {}, {remote});
     QVERIFY(valid.diagnostics.isEmpty());
+}
+
+void WorkbenchRegressionTest::testDialectQueryCatalogDiagnostics() {
+    using namespace quesail;
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto snapshot = [](DatabaseKind driver) {
+        auto data = std::make_shared<MetadataSnapshot>();
+        data->driver = driver;
+        data->database = "app";
+        data->schema = driver == DatabaseKind::Dameng ? "DEMO" : "main";
+        data->searchPath = {data->schema};
+        data->caseSensitive = driver != DatabaseKind::DuckDb;
+        data->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        data->verified = data->tablesComplete = data->columnsComplete = true;
+        MetadataObject table;
+        table.kind = "table";
+        table.database = data->database;
+        table.schema = data->schema;
+        table.name = driver == DatabaseKind::Dameng ? "STOCK" : "stock";
+        table.columns = {{driver == DatabaseKind::Dameng ? "QTY" : "qty", "int", {}, 1}};
+        data->objects.push_back(table);
+        return data;
+    };
+    const auto marked = [&](DatabaseKind driver, const QString& sql) {
+        const auto data = snapshot(driver);
+        const auto checked = checkEditorSql(sql, driver, data->database, data->schema, cancel, data);
+        QStringList names;
+        for (const auto& d : checked.diagnostics)
+            if (d.metadata) names << sql.mid(d.begin, d.end - d.begin);
+        return names;
+    };
+    constexpr auto duck = DatabaseKind::DuckDb;
+    QCOMPARE(marked(duck, "/* 订单😀 */ FROM s:stock SELECT s.bad"), QStringList{"s.bad"});
+    QCOMPARE(marked(duck, "FROM stock WHERE missing = 1"), QStringList{"missing"});
+    QCOMPARE(marked(duck, "FROM stock SELECT qty; SELECT bad FROM stock"), QStringList{"bad"});
+    QCOMPARE(marked(duck, "FROM missing"), QStringList{"missing"});
+    QVERIFY(marked(duck, "FROM s:stock SELECT total:s.qty ORDER BY total").isEmpty());
+    QVERIFY(marked(duck, "FROM stock WHERE; SELECT bad FROM stock").isEmpty());
+    constexpr auto pg = DatabaseKind::PostgreSQL;
+    QCOMPARE(marked(pg, "/* A */ TABLE missing; SELECT bad FROM stock"), (QStringList{"missing", "bad"}));
+    QCOMPARE(marked(pg, "VALUES (1); SELECT bad FROM stock"), QStringList{"bad"});
+    QVERIFY(marked(pg, "FROM stock SELECT qty; SELECT bad FROM stock").isEmpty());
+    constexpr auto dm = DatabaseKind::Dameng;
+    QCOMPARE(marked(dm, "SELECT TOP 5 bad FROM stock"), QStringList{"bad"});
+    QCOMPARE(marked(dm, "SELECT s.qty FROM demo.stock s JOIN demo.stock t ON s.qty=t.缺失"), QStringList{"t.缺失"});
+    QCOMPARE(marked(dm, "UPDATE stock SET bad = 1 WHERE qty=1"), QStringList{"bad"});
+    QVERIFY(marked(dm, "SELECT s.qty FROM demo.stock s").isEmpty());
 }
 
 void WorkbenchRegressionTest::testEditorSyntaxLocations() {
@@ -1463,6 +2179,122 @@ void WorkbenchRegressionTest::testTargetColumnComments() {
     }
 }
 
+void WorkbenchRegressionTest::testNamedSqlFolds() {
+    struct FoldEditor : SqlEditor {
+        using SqlTextView::disableFolding;
+        using SqlTextView::foldAllBlocks;
+        using SqlTextView::foldCurrentBlock;
+        using SqlTextView::unfoldAllBlocks;
+        bool hasFoldActions() {
+            QMenu menu;
+            QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(), QPoint());
+            addFoldActions(menu, event);
+            return !menu.isEmpty();
+        }
+    };
+    // The immediate keyboard path and the delayed outline must leave
+    // subsequent SQL visible, even on a line shared with a closing token.
+    for (const auto &tail : {QStringLiteral("WHERE id IN (\n 1,\n 2\n) AND x=1;"),
+                             QStringLiteral("WHERE id IN (\n SELECT x FROM t2\n) OR id=2;"),
+                             QStringLiteral("/* 订单\nblock\n*/ WHERE x=2;"),
+                             QStringLiteral("WHERE id IN (\n 1,\n 2\n);")}) {
+        const auto text = QStringLiteral("SELECT id FROM t\n") + tail;
+        for (bool background : {false, true}) {
+            FoldEditor editor;
+            editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public");
+            editor.setPlainText(text);
+            if (background) {
+                editor.show();
+                QTRY_VERIFY(editor.hasFoldActions());
+            }
+            const auto block = [&](int i) { return editor.document()->findBlockByNumber(i); };
+            editor.setTextCursor(QTextCursor(block(1)));
+            editor.foldCurrentBlock();
+            QVERIFY(block(1).isVisible() && !block(2).isVisible());
+            QCOMPARE(editor.document()->lastBlock().isVisible(), !tail.endsWith(QStringLiteral(");")));
+            editor.unfoldAllBlocks();
+            QVERIFY(block(2).isVisible() && editor.document()->lastBlock().isVisible());
+            QCOMPARE(editor.toPlainText(), text);
+        }
+    }
+    const auto sql = QStringLiteral("-- region 订单\nSELECT 1;\nSELECT * FROM a\nLEFT JOIN b\n"
+                                    "  ON b.id=a.id\n  AND b.n<>1\nWHERE a.id>0;\n-- endregion\nSELECT 2;");
+    for (bool background : {false, true}) {
+        FoldEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public");
+        editor.setPlainText(sql);
+        if (background) {
+            editor.show();
+            QTRY_VERIFY(editor.hasFoldActions());
+        }
+        const auto block = [&](int i) { return editor.document()->findBlockByNumber(i); };
+        editor.setTextCursor(QTextCursor(block(0)));
+        editor.foldCurrentBlock();
+        QVERIFY(block(0).isVisible() && !block(1).isVisible() && !block(7).isVisible() && block(8).isVisible());
+        editor.unfoldAllBlocks();
+        editor.setTextCursor(QTextCursor(block(3)));
+        editor.foldCurrentBlock();
+        QVERIFY(block(3).isVisible() && !block(4).isVisible() && !block(5).isVisible() && block(6).isVisible());
+        editor.unfoldAllBlocks();
+        editor.disableFolding();
+        editor.foldCurrentBlock();
+        editor.foldAllBlocks();
+        QVERIFY(block(4).isVisible() && block(7).isVisible());
+        QCOMPARE(editor.toPlainText(), sql);
+    }
+}
+
+void WorkbenchRegressionTest::testCommentedQueryResultSelection() {
+    using namespace quesail;
+    ConnectionProfile profile;
+    profile.driver = DatabaseKind::Vastbase;
+    QueryPane pane({profile}, WorkspaceTabKind::Query);
+    pane.setConnectionCapabilities(profile.driver, true);
+    for (const std::string source : {"--12313\r\nSELECT COUNT(*) FROM shipments LIMIT 100;",
+                                     "-- 报表; 🚢\nSELECT 'a;--b' AS label;",
+                                     "/* SELECT ; */ SELECT 1;",
+                                     "-- 前缀\rWITH batch AS (SELECT 1 AS v) SELECT v FROM batch;"}) {
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        QCOMPARE(spans.size(), std::size_t(1));
+        QueryOutcome outcome;
+        outcome.analysis = analyzeQueryScript(profile, "public", source, spans, cancellation());
+        QCOMPARE(outcome.analysis.statements.size(), 1);
+        const auto &statement = outcome.analysis.statements.front();
+        QVERIFY2(statement.state == SqlAnalysisState::Parsed, qPrintable(statement.detail));
+        QCOMPARE(statement.kind, QString("SELECT"));
+        pane.editor->setPlainText(QString::fromStdString(source));
+        outcome.attemptedStatements = outcome.executedStatements = 1;
+        outcome.result.columns = QStringList{"qty"};
+        outcome.result.title = "amounts";
+        outcome.result.rows = {{42}};
+        for (const bool multiple : {true, false}) {
+            outcome.results.clear();
+            if (multiple) outcome.results.append(outcome.result);
+            pane.resultTabs->setCurrentWidget(pane.messages);
+            pane.applyOutcome(outcome, {}, &profile);
+            QVERIFY(pane.resultTabs->currentWidget() == pane.table);
+            QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->currentIndex()), QString("amounts"));
+            QCOMPARE(pane.model->rowCount(), 1);
+            QCOMPARE(pane.model->displayedResult().rows.front().front().toInt(), 42);
+        }
+    }
+    QueryOutcome empty;
+    empty.result.columns = QStringList{"qty"};
+    pane.applyOutcome(empty, {}, &profile);
+    QVERIFY(pane.resultTabs->currentWidget() == pane.table);
+    QCOMPARE(pane.model->rowCount(), 0);
+    QCOMPARE(pane.model->columnCount(), 1);
+    empty.result.error = "synthetic failure";
+    pane.applyOutcome(empty, {}, &profile);
+    QVERIFY(pane.resultTabs->currentWidget() == pane.messages);
+    empty.result.error.clear();
+    empty.result.cancelled = true;
+    pane.applyOutcome(empty, {}, &profile);
+    QVERIFY(pane.resultTabs->currentWidget() == pane.messages);
+    pane.applyOutcome(QueryOutcome{}, {}, &profile);
+    QVERIFY(pane.resultTabs->currentWidget() == pane.messages);
+}
+
 void WorkbenchRegressionTest::testSelectedSqlLineBreaks() {
     for (const auto driver : {quesail::DatabaseKind::SQLServer, quesail::DatabaseKind::Vastbase}) {
         quesail::ConnectionProfile profile;
@@ -1526,6 +2358,86 @@ void WorkbenchRegressionTest::testStatementAtLineEnd() {
         QVERIFY(read(first + "\n|SELECT 2;").startsWith("SELECT 2"));
         QVERIFY(read(first + "\n-- header\nSEL|ECT 2;").contains("SELECT 2"));
     }
+}
+
+void WorkbenchRegressionTest::testInterSystemsStatementBoundary() {
+    using K = quesail::DatabaseKind;
+    for (auto kind : {K::Iris, K::Cache}) {
+        quesail::ConnectionProfile profile;
+        profile.driver = kind;
+        QueryPane pane({profile}, quesail::WorkspaceTabKind::Query);
+        pane.setConnectionCapabilities(kind, true);
+        const auto first = QStringLiteral("SELECT id FROM items WHERE label [ '测;试😀'");
+        const auto second = QStringLiteral("\nSELECT label FROM items WHERE id = 42");
+        pane.editor->setPlainText(first + ";" + second + ";");
+        auto cursor = pane.editor->textCursor();
+        int start = -1;
+        cursor.setPosition(int(first.indexOf('[')) + 1);
+        pane.editor->setTextCursor(cursor);
+        QCOMPARE(pane.statementAtCursor(&start), first);
+        QCOMPARE(start, 0);
+        cursor.setPosition(int(first.size()) + 7);
+        pane.editor->setTextCursor(cursor);
+        QCOMPARE(pane.statementAtCursor(&start), second);
+        QCOMPARE(start, int(first.size()) + 1);
+        const QString line = QStringLiteral("SELECT %nolock id FROM items WHERE label [ '测;试😀' AND city %STARTSWITH 'A'");
+        QStringList spans;
+        applySqlBlockColors(line, kind, false, [&](int pos, int len, const QColor&) {
+            spans << line.mid(pos, len);
+        });
+        QVERIFY(spans.contains("%nolock"));
+        QVERIFY(spans.contains("%STARTSWITH"));
+        QVERIFY(spans.contains(QStringLiteral("'测;试😀'")));
+    }
+    const auto access = QStringLiteral("SELECT [begin;end] FROM records WHERE stamp = #2025-04-11#");
+    QStringList spans;
+    applySqlBlockColors(access, K::Access, false, [&](int pos, int len, const QColor&) {
+        spans << access.mid(pos, len);
+    });
+    QVERIFY(spans.contains("#2025-04-11#"));
+    QVERIFY(!spans.contains("end"));
+}
+
+void WorkbenchRegressionTest::testCurrentStatementClientCommands() {
+    quesail::ConnectionProfile profile;
+    profile.driver = quesail::DatabaseKind::MySQL;
+    QueryPane pane({profile}, quesail::WorkspaceTabKind::Query);
+    pane.setConnectionCapabilities(profile.driver, true);
+    const QString header = QString::fromUtf8("SELECT '😀';\nDELIMITER //");
+    const QString body = QString::fromUtf8("\nCREATE PROCEDURE p() BEGIN SELECT '测试'; END");
+    pane.editor->setPlainText(header + body + "// -- note\nDELETE FROM q//\nDELIMITER ;");
+    const auto move = [&](int position) {
+        auto cursor = pane.editor->textCursor();
+        cursor.setPosition(position);
+        pane.editor->setTextCursor(cursor);
+    };
+    int start = -1;
+    QString hint;
+    move(int(header.size()));
+    QVERIFY(pane.statementAtCursor(&start, &hint).isEmpty());
+    QVERIFY(!hint.isEmpty());
+    QCOMPARE(start, 0);
+    QSignalSpy requests(&pane, &QueryPane::explainRequested);
+    QSignalSpy statuses(&pane, &QueryPane::statusRequested);
+    pane.explainCurrent();
+    QCOMPARE(requests.count(), 0);
+    QCOMPARE(statuses.count(), 1);
+    QCOMPARE(statuses.first().first().toString(), hint);
+    move(int(header.size() + body.size() + 2));
+    const auto executable = QStringLiteral("DELIMITER //") + body;
+    QCOMPARE(pane.statementAtCursor(&start, &hint), executable);
+    QCOMPARE(start, int(header.indexOf("DELIMITER")));
+    QCOMPARE(start + executable.indexOf("测试"), pane.editor->toPlainText().indexOf("测试"));
+    QVERIFY(hint.isEmpty());
+    move(int(header.size() + body.size() + 8));
+    QCOMPARE(pane.statementAtCursor(), executable);
+    move(int(pane.editor->toPlainText().size()));
+    QVERIFY(pane.statementAtCursor().isEmpty());
+    const auto preceding = header + QString::fromUtf8("\nDELETE FROM ignored WHERE note='🍂'//");
+    pane.editor->setPlainText(preceding + body + "//\nDELIMITER ;");
+    move(int(preceding.size() + body.size()));
+    QCOMPARE(pane.statementAtCursor(&start), executable);
+    QCOMPARE(start + executable.indexOf("测试"), pane.editor->toPlainText().indexOf("测试"));
 }
 
 void WorkbenchRegressionTest::testCurrentStatementTerminator() {
@@ -1592,6 +2504,29 @@ void WorkbenchRegressionTest::testDesktopCompletionScope() {
                 if (item.kind == "column" && item.label == label) return item.insertText;
             return QString{};
         };
+        if (kind == DatabaseKind::MySQL) {
+            const QString nested = "SELECT * FROM app.users u WHERE EXISTS (SELECT 1 FROM app.orders o, ";
+            request(nested + "app.| )");
+            QTRY_VERIFY(!ready.isEmpty());
+            const auto sources = qvariant_cast<EditorCompletionResult>(ready.first().first());
+            for (const auto &tableName : {"users", "orders"}) {
+                const auto candidate = std::find_if(sources.items.cbegin(), sources.items.cend(), [&](const auto &entry) {
+                    return entry.kind == "table" && entry.label == tableName;
+                });
+                QVERIFY(candidate != sources.items.cend());
+                QCOMPARE(candidate->begin, caret);
+                QCOMPARE(candidate->end, caret);
+                QCOMPARE(candidate->insertText, QString::fromLatin1(tableName));
+            }
+            request(nested + "app.users c WHERE c.id = o.| )");
+            QTRY_VERIFY(!ready.isEmpty());
+            QCOMPARE(column("amount"), QString("amount"));
+            QVERIFY(column("name").isEmpty());
+            request(nested + "app.users c WHERE c.id = u.| ORDER BY )");
+            QTRY_VERIFY(!ready.isEmpty());
+            QCOMPARE(column("name"), QString("name"));
+            QVERIFY(column("amount").isEmpty());
+        }
         request(QString::fromUtf8("/* 金额😀 */ SELECT id，n|ame FROM users;"));
         QTRY_VERIFY(!ready.isEmpty());
         const auto fullWidth = qvariant_cast<EditorCompletionResult>(ready.first().first());
@@ -1898,9 +2833,18 @@ void WorkbenchRegressionTest::testInsertStatusAfterDiagnostics() {
     profile.driver = quesail::DatabaseKind::SQLServer;
     QueryPane pane({profile}, quesail::WorkspaceTabKind::Query);
     pane.setConnectionCapabilities(profile.driver, true);
+    pane.editor->setDiagnosticContext(profile.driver, "app", "dbo");
     auto *status = pane.findChild<QLabel *>("sqlCheckStatus");
     QVERIFY(status);
-    for (const QString &source : {QString("VALUES (1, 42)"), QString("SELECT 1, 42 FROM src")}) {
+    pane.editor->setPlainText("SELECT 1");
+    pane.editor->setLiveSafetyMarks({{0, 6, "large change <data>", false, false, true, true}});
+    QCOMPARE(status->property("sqlSeverity").toString(), QString("warning"));
+    QVERIFY(status->toolTip().contains("large change &lt;data&gt;"));
+    pane.editor->setLiveSafetyMarks({});
+    QVERIFY(status->property("sqlSeverity").toString().isEmpty());
+    for (const QString &source : {QString("VALUES (1, 42)"), QString("SELECT 1, 42 FROM src"),
+                                  QString("OUTPUT inserted.id VALUES (1, 2), (3, 42"),
+                                  QString("OUTPUT inserted.id INTO audit_log(id) SELECT id, 42 FROM src")}) {
         const QString text = "INSERT INTO dst(id, score) " + source;
         pane.editor->setPlainText(text);
         auto caret = pane.editor->textCursor();
@@ -1910,9 +2854,15 @@ void WorkbenchRegressionTest::testInsertStatusAfterDiagnostics() {
         pane.editor->diagnosticStatusChanged("检查已更新");
         QVERIFY(status->text().contains("score"));
         QVERIFY(status->toolTip().contains("检查已更新"));
+        pane.editor->diagnosticStatusChanged("1 处本地错误 <obj>");
+        QVERIFY(status->text().contains("score"));
+        QVERIFY(status->toolTip().contains("&lt;obj&gt;"));
+        QVERIFY(!status->toolTip().contains("检查已更新"));
+        QCOMPARE(status->textFormat(), Qt::PlainText);
         caret.setPosition(0);
         pane.editor->setTextCursor(caret);
-        QTRY_COMPARE(status->text(), QString("检查已更新"));
+        QTRY_COMPARE(status->text(), QString("1 处本地错误 <obj>"));
+        QVERIFY(!status->toolTip().contains("score"));
     }
 }
 
@@ -1942,12 +2892,28 @@ void WorkbenchRegressionTest::testInsertProjectionPairs() {
         pair(dialect, insert + "SELECT x, | FROM src", 1);
         pair(dialect, insert + "SELECT 1,2, |", 2);
         pair(dialect, insert + "VALUES (1,,|3)", 2, "3");
+        pair(dialect, insert + "VALUES (1,2,3), (4, |", 1);
+        pair(dialect, insert + "VALUES (1,2,3), (4, COALESCE(|5, 6", 1, "COALESCE(5, 6");
+        pair(dialect, insert + "VALUES (1, 2;\nSELECT |3", -1);
+        pair(dialect, insert + "VALUES (1, 2, 3, |4", -1);
         pair(dialect, insert + "SELECT a, t.*, |z FROM src t", -1);
         pair(dialect, insert + "SELECT a,b,c FROM s WHERE a IN (SELECT |x FROM t)", -1);
         pair(dialect, "INSERT INTO dst SELECT |x,y,z FROM s", -1);
     }
     pair(D::SQLServer, insert + "SELECT TOP (10) PERCENT WITH TIES |x, y, z FROM src ORDER BY x", 0, "x");
     pair(D::SQLServer, insert + "SELECT TOP |10 x, y, z FROM src", -1);
+    pair(D::SQLServer, "INSERT TOP (1+1) INTO dst WITH (TABLOCK) (a,b,c) VALUES (1,|2,3)", 1, "2");
+    pair(D::SQLServer, insert + "OUTPUT inserted.a INTO log(id) VALUES (1,|2,3)", 1, "2");
+    pair(D::SQLServer, insert + "OUTPUT inserted.|a INTO log(id) SELECT 1,2,3", -1);
+    pair(D::SQLServer, "INSERT INTO dst OUTPUT inserted.a INTO log(id) VALUES (|1)", -1);
+    pair(D::MySQL, insert + "VALUES ROW(1,2,3), ROW(4,COALESCE(|5,'🌱,1'),6)", 1, "COALESCE(5,'🌱,1')");
+    pair(D::MySQL, "INSERT INTO dst PARTITION(p0,p1) (a,b,c) VALUES (|1,2,3)", 0, "1");
+    pair(D::MySQL, insert + "VALUES (1,2,3) ON DUPLICATE KEY UPDATE c=VALUES(|c)", -1);
+    pair(D::MySQL, insert + "VALUES ROW(1,2,3), ROW|", -1);
+    pair(D::PostgreSQL, insert + "VALUES ROW(1,|2,3)", -1);
+    pair(D::PostgreSQL, insert + "OVERRIDING SYSTEM VALUE VALUES (1,|2,3)", 1, "2");
+    pair(D::PostgreSQL, insert + "OVERRIDING USER VALUE SELECT 1,|2,3", 1, "2");
+    pair(D::PostgreSQL, insert + "OVERRIDING SYSTEM |VALUE", -1);
     pair(D::SQLServer, insert + "SELECT 1,2,3\nGO -- end\nSELECT |4", -1);
     pair(D::PostgreSQL, insert + "WITH q AS (SELECT 1) SELECT 1, |2, 3 FROM q", 1, "2");
     pair(D::PostgreSQL, insert + "SELECT DISTINCT ON (x,y) |x, y, z FROM src", 0, "x");
@@ -2977,6 +3943,11 @@ void WorkbenchRegressionTest::testSprintJUuidInvisibleCharsHoverImportIgnoreAndM
     {
         const QStringList cols{QStringLiteral("id"), QStringLiteral("icon")};
         const QList<QStringList> rows{{QStringLiteral("1"), QStringLiteral("")}};
+
+        const QString mysqlPlain = ImportWizardDialog::buildInsertPreviewSql(
+            quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("order"),
+            {QStringLiteral("select"), QStringLiteral("a`b")}, rows, false, false, 20, false);
+        QCOMPARE(mysqlPlain, QStringLiteral("INSERT INTO `app`.`order` (`select`, `a``b`) VALUES ('1', '');\n"));
 
         const QString mysqlIgnore = ImportWizardDialog::buildInsertPreviewSql(
             quesail::DatabaseKind::MySQL, QStringLiteral("app"), QStringLiteral("items"),
@@ -4585,15 +5556,16 @@ void WorkbenchRegressionTest::testSprintQFeatures() {
 
     // Q2 (#7026): Stronger whole-row & header selection contrast + header highlightSections
     {
-        QWidget dummyLight;
-        const auto lightSpec = quesail::themeSpecById(QStringLiteral("light"));
-        quesail::ui::applyTheme(&dummyLight, lightSpec);
-        QVERIFY(dummyLight.styleSheet().contains(lightSpec.editor.selectionBg));
-        QVERIFY(dummyLight.styleSheet().contains(QStringLiteral("QHeaderView::section:checked")));
-
-        QWidget dummyDark;
-        quesail::ui::applyTheme(&dummyDark, quesail::ui::ThemeMode::Dark);
-        QVERIFY(dummyDark.styleSheet().contains(QStringLiteral("QHeaderView::section:checked")));
+        for (const auto &id : {"light", "dark", "light-yellow", "light-green"}) {
+            const auto theme = quesail::themeSpecById(QString::fromLatin1(id));
+            QWidget dummy;
+            quesail::ui::applyTheme(&dummy, theme);
+            const auto &ed = theme.editor;
+            QVERIFY(!ed.selectionBg.isEmpty() && !ed.selectionFg.isEmpty());
+            QVERIFY(dummy.styleSheet().contains(
+                QStringLiteral("QHeaderView::section:checked { background:%1; color:%2;")
+                    .arg(ed.selectionBg, ed.selectionFg)));
+        }
 
         quesail::ui::ObjectGrid grid;
         ResultModel model;
@@ -6283,6 +7255,16 @@ void WorkbenchRegressionTest::testSprintVFeatures() {
         QVERIFY(previewSql.contains(QStringLiteral("SELECT")));
         QVERIFY(previewSql.contains(QStringLiteral("invoices")));
         QVERIFY(previewSql.contains(QStringLiteral("LIMIT 250")));
+
+        page.request.filters = {{"id", quesail::DataFilter::AtLeast, 42},
+                                {"customer", quesail::DataFilter::StartsWith, "O'Brien_10%"}};
+        page.request.matchAny = true;
+        page.request.order = {{"customer", true}, {"id", false}};
+        pane.acceptPage(page);
+        const auto combined = pane.buildPreviewSelectSql();
+        QVERIFY2(combined.contains(">= '42' OR "), qPrintable(combined));
+        QVERIFY2(combined.contains("LIKE 'O''Brien!_10!%%' ESCAPE '!'"), qPrintable(combined));
+        QVERIFY2(combined.endsWith(QStringLiteral(R"(ORDER BY "customer" DESC, "id" ASC LIMIT 250)")), qPrintable(combined));
     }
 
     // V6 (TablePlus#2791): Multi-CSV batch selection banner formatting
@@ -6379,7 +7361,15 @@ void WorkbenchRegressionTest::testSprintVBugFixesAndRegressions() {
         task.sql = QStringLiteral("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (42);");
         task.targetDatabases = {dbA, dbB};
         task.transaction = true;
-        const auto report = quesail::executeMultiTargetSqlScript(base, task, {quesail::cancellation(), {}});
+        QVector<quesail::TaskProgress> updates;
+        const auto report = quesail::executeMultiTargetSqlScript(base, task, {
+            quesail::cancellation(), [&](const auto &progress) { updates.push_back(progress); }});
+        QCOMPARE(updates.size(), 3);
+        for (int i = 0; i < updates.size(); ++i) {
+            QCOMPARE(updates.at(i).done, qint64(i));
+            QCOMPARE(updates.at(i).total, qint64(2));
+            QCOMPARE(updates.at(i).unit, quesail::TaskUnit::Items);
+        }
         QCOMPARE(report.totalTargets, 2);
         QCOMPARE(report.succeededTargets, 2);
         QCOMPARE(report.failedTargets, 0);
@@ -6709,6 +7699,12 @@ void WorkbenchRegressionTest::testSprintXFeatures() {
         const auto plan = quesail::planParallelReadOnlyBatch(quesail::DatabaseKind::MySQL, readOnlyBatch, 2);
         QVERIFY(plan.eligibleForParallel);
         QCOMPARE(plan.statements.size(), 3);
+        QCOMPARE(plan.statements.first(), QStringLiteral("SELECT count(*) FROM users"));
+        QCOMPARE(plan.statements.last(), QStringLiteral("SELECT * FROM orders LIMIT 10"));
+        const auto utf8Plan = quesail::planParallelReadOnlyBatch(
+            quesail::DatabaseKind::PostgreSQL, QStringLiteral("SELECT '订单;项目'; SELECT 'abc';"), 2);
+        QVERIFY(utf8Plan.eligibleForParallel);
+        QCOMPARE(utf8Plan.statements, QStringList({"SELECT '订单;项目'", "SELECT 'abc'"}));
         QCOMPARE(plan.recommendedWorkers, 2);
         QVERIFY(plan.fallbackReason.isEmpty());
     }
@@ -8253,6 +9249,17 @@ void WorkbenchRegressionTest::testSprintAEFeatures() {
         QVERIFY(!renameBreaking.compatibleWithCreateOrReplace);
         QVERIFY(renameBreaking.requiresDropAndRecreate);
         QCOMPARE(renameBreaking.removedOrRenamedColumns.size(), 1);
+        const auto quoted = quesail::analyzePostgresViewReplacement(
+            QStringLiteral("CREATE VIEW v (\"Total\", \"a\"\"b\") AS SELECT x,y FROM t"),
+            QStringLiteral("CREATE OR REPLACE VIEW v WITH (security_barrier=true) "
+                           "AS SELECT x AS \"Total\", t.\"a\"\"b\" FROM t"));
+        QCOMPARE(quoted.existingColumns, QStringList({"Total", "a\"b"}));
+        QCOMPARE(quoted.candidateColumns, quoted.existingColumns);
+        QVERIFY(quoted.compatibleWithCreateOrReplace);
+        const auto changedCase = quesail::analyzePostgresViewReplacement(
+            QStringLiteral("CREATE VIEW v AS SELECT id AS \"OrderId\" FROM orders"),
+            QStringLiteral("CREATE VIEW v AS SELECT id AS OrderId FROM orders"));
+        QVERIFY(changedCase.requiresDropAndRecreate);
     }
 
     // AE8 & AE9: ResultViewStateSnapshot round-trip & trailing column width helper

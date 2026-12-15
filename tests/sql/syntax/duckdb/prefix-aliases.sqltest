@@ -1,0 +1,80 @@
+catalog shop <<SQL
+CREATE TABLE sales (id INTEGER, amount INTEGER, ordered_at TIMESTAMP);
+SQL
+
+case select-prefix valid catalog=shop <<SQL
+SELECT kind: id, subtotal: amount * 2 FROM sales ORDER BY subtotal;
+SQL
+
+case quoted-prefix valid catalog=shop <<SQL
+SELECT "Order Date": CAST(ordered_at AS DATE) FROM sales;
+SQL
+
+case cte-output valid catalog=shop <<SQL
+WITH billed AS (SELECT sku:id, doubled:amount*2 FROM sales)
+SELECT b.doubled FROM billed b ORDER BY b.sku;
+SQL
+
+case prefix-function valid catalog=shop <<SQL
+SELECT 日期:date(ordered_at), rounded:round(amount) FROM sales;
+SQL
+
+case from-first valid catalog=shop <<SQL
+FROM sales s SELECT total: sum(s.amount) ORDER BY total;
+SQL
+
+case missing-value syntax-error <<SQL
+SELECT label: FROM sales;
+SQL
+
+case double-alias syntax-error <<SQL
+SELECT label: 42 AS also_label;
+SQL
+
+case missing-column semantic-error UnknownColumn catalog=shop <<SQL
+SELECT total: missing + 2 FROM sales;
+SQL
+
+case output-scope semantic-error UnknownColumn catalog=shop <<SQL
+WITH billed AS (SELECT sku:id FROM sales) SELECT b.id FROM billed b;
+SQL
+
+case existing-cast valid catalog=shop <<SQL
+SELECT id::INTEGER AS sku FROM sales;
+SQL
+
+case prefix-qualify valid catalog=shop <<SQL
+SELECT seq: row_number() OVER (ORDER BY amount) FROM sales QUALIFY seq = 1;
+SQL
+
+case postfix-qualify valid catalog=shop <<SQL
+SELECT row_number() OVER (ORDER BY id) AS rn FROM sales QUALIFY rn BETWEEN 1 AND 2;
+SQL
+
+case no-input-qualify valid <<SQL
+SELECT k: row_number() OVER () QUALIFY k = 1;
+SQL
+
+case unknown-qualify semantic-error UnknownColumn catalog=shop <<SQL
+SELECT k: row_number() OVER () FROM sales QUALIFY missing = 1;
+SQL
+
+case qualified-not-output semantic-error UnknownColumn catalog=shop <<SQL
+SELECT k: row_number() OVER () FROM sales s QUALIFY s.k = 1;
+SQL
+
+case prefix-no-wildcard syntax-error <<SQL
+SELECT label: * FROM sales;
+SQL
+
+case prefix-no-bare-alias syntax-error <<SQL
+SELECT label: 1 other;
+SQL
+
+case prefix-quoted-and-commented valid <<SQL
+SELECT "x:y" /* hint */ : /* value */ -5, "x z":('a:b') ORDER BY "x:y";
+SQL
+
+case prefix-union valid <<SQL
+SELECT val: 1 UNION ALL SELECT val: 2 ORDER BY val;
+SQL

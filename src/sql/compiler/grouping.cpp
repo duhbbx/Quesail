@@ -128,8 +128,8 @@ class Grouping {
     // Cast identities, routine OIDs/search paths and structurally identical
     // subqueries require richer type/catalog facts. Their arena IDs or raw
     // spellings alone cannot prove that two expressions differ.
-    if (e.expandedOutputField || e.query || (e.postgresJson && e.castType) ||
-        e.kind == ExprKind::Cast || e.kind == ExprKind::Convert ||
+    if (e.expandedOutputField || e.query || ((e.postgresJson || e.sqlServerJsonClause) && e.castType) ||
+        e.kind == ExprKind::Cast || e.kind == ExprKind::TypeAnnotation || e.kind == ExprKind::Convert ||
         (e.kind == ExprKind::Call && e.name.size() != 1)) {
       active.erase(id);
       fingerprints[id] = std::nullopt;
@@ -160,7 +160,7 @@ class Grouping {
       }
       if (e.mysqlGroupConcat) {
         const auto &aggregate = *e.mysqlGroupConcat;
-        key << "group_concat:" << aggregate.arguments << ':' << int(aggregate.separator) << ':'
+        key << (aggregate.jsonArray ? "json_arrayagg:" : "group_concat:") << aggregate.arguments << ':' << int(aggregate.separator) << ':'
             << aggregate.hexSeparator << ':' << int(aggregate.limit) << ':';
         for (const auto &order : aggregate.ordering)
           key << order.descending << ':' << order.parenthesizedLiteral << ':';
@@ -170,6 +170,10 @@ class Grouping {
         for (const auto &order : e.aggregateInputOrder->ordering)
           key << order.descending << ':' << order.nulls << ':';
       }
+      if (e.oracleRoutineLink)
+        key << "remote:" << e.oracleRoutineLink->name.size() << ':' << e.oracleRoutineLink->name << ':';
+      if (e.sqlServerJsonClause)
+        key << "tsql-json-clause:" << e.sqlServerJsonClause->keyword() << ':';
       if (e.jsonConstructor) {
         const auto &json = *e.jsonConstructor;
         key << "json:" << int(json.nullPolicy) << ':' << json.returningJson << ':' << json.aggregate << ':';

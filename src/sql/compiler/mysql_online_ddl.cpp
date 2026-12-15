@@ -1,8 +1,12 @@
+#include "mysql_array_index.hpp"
 #include "mysql_online_ddl.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <list>
+#include <map>
 #include <utility>
 
 namespace quesail::sql::compiler {
@@ -102,6 +106,198 @@ std::optional<Diagnostic> tiDbIndexAlgorithmError(const ModelDdl &ddl) {
   return {};
 }
 
+bool mysqlPlacementSupported(DialectProfile profile, AlterKind action, MySqlColumnPosition position) {
+  if (action != AlterKind::AddColumn && action != AlterKind::ChangeColumn && action != AlterKind::ModifyColumn)
+    return false;
+  if (!hasFeatureGrammar(profile, action == AlterKind::AddColumn ? SqlFeature::MySqlColumnPlacement
+                                                               : SqlFeature::MySqlColumnReorder)) return false;
+  return position != MySqlColumnPosition::Before || hasFeatureGrammar(profile, SqlFeature::OceanBaseBeforeColumn);
+}
+
+bool mysqlColumnShapeAction(AlterKind kind) {
+  return kind == AlterKind::AddColumn || kind == AlterKind::DropColumn ||
+         kind == AlterKind::ChangeColumn || kind == AlterKind::ModifyColumn ||
+         kind == AlterKind::RenameColumn || kind == AlterKind::SetColumnVisibility;
+}
+
+std::optional<Diagnostic> applyMySqlColumnChanges(TableDefinition &table, const ModelDdl &ddl,
+                                                 DialectProfile declarationProfile) {
+  // Stable iterators let each move splice a single column. Rebuilding the
+  // vector after every FIRST/AFTER makes large migration scripts quadratic.
+  using Columns = std::list<ColumnDefinition>;
+  using Index = std::map<std::string, Columns::iterator>;
+  Columns columns;
+  Index active, pending;
+  for (auto &column : table.columns) {
+    columns.push_back(std::move(column));
+    const auto item = std::prev(columns.end());
+    active.emplace(asciiUpper(item->name), item);
+  }
+
+  // MySQL can swap names, including cycles longer than two. Reserve all
+  // original sources before assigning names, so a later CHANGE still sees
+  // the original column, including its ordinal, and never the replacement.
+  const bool simultaneous = declarationProfile.dialect == Dialect::MySQL && ddl.actions.size() > 1;
+  const auto rename = [](AlterKind kind) {
+    return kind == AlterKind::RenameColumn || kind == AlterKind::ChangeColumn;
+  };
+  if (simultaneous) {
+    for (const auto &action : ddl.actions) {
+      if (!rename(action.kind) || !action.name) continue;
+      auto original = active.extract(asciiUpper(*action.name));
+      if (original) pending.insert(std::move(original));
+    }
+  }
+  for (const auto &action : ddl.actions) {
+    const auto kind = action.kind;
+    if (!mysqlColumnShapeAction(kind)) continue;
+    const bool add = kind == AlterKind::AddColumn;
+    const auto error = [&](DiagnosticCode code, std::string message) {
+      return Diagnostic{code, action.origin, std::move(message)};
+    };
+    if ((!action.name && !action.column) ||
+        ((add || kind == AlterKind::ChangeColumn || kind == AlterKind::ModifyColumn) && !action.column) ||
+        (kind == AlterKind::RenameColumn && !action.newName))
+      return error(DiagnosticCode::InvalidQueryShape, "missing column declaration in ALTER TABLE");
+    const auto &input = action.name ? *action.name : action.column->name;
+    const auto name = asciiUpper(input);
+    auto &source = simultaneous && rename(kind) ? pending : active;
+    const auto found = source.find(name);
+    auto item = found == source.end() ? columns.end() : found->second;
+    if (add && item != columns.end()) {
+      if (action.ifNotExists) continue; // No replacement, no move.
+      return error(DiagnosticCode::InvalidQueryShape, "column is already declared in this script context");
+    }
+    if (!add && item == columns.end()) {
+      if (action.ifExists) continue;
+      if (table.complete)
+        return error(DiagnosticCode::UnknownColumn, "ALTER column not found in this script context");
+    }
+
+    const bool ttl = declarationProfile.dialect == Dialect::TiDB && table.tiDbTtlColumn &&
+                     asciiUpper(*table.tiDbTtlColumn) == name;
+    if (kind == AlterKind::DropColumn) {
+      if (ttl) return error(DiagnosticCode::InvalidQueryShape, "remove TTL before dropping its column");
+      if (item != columns.end()) {
+        active.erase(found);
+        columns.erase(item);
+      }
+      table.strictUniqueKeys.clear();
+      continue;
+    }
+    if (kind == AlterKind::SetColumnVisibility) {
+      if (item != columns.end() && action.columnVisibility) item->hidden = !action.columnVisibility->visible;
+      continue;
+    }
+    if (item == columns.end()) {
+      columns.emplace_back();
+      item = std::prev(columns.end());
+    } else {
+      source.erase(found);
+    }
+    if (kind == AlterKind::RenameColumn) {
+      item->name = *action.newName;
+    } else if (action.ifNotExists && !table.complete) {
+      // An unlisted column may already have a different type.
+      item->name = action.column->name;
+    } else {
+      *item = declaredColumn(*action.column, declarationProfile);
+    }
+    if (!add) table.strictUniqueKeys.clear();
+    const auto output = asciiUpper(item->name);
+    if (!active.emplace(output, item).second)
+      return error(DiagnosticCode::InvalidQueryShape, "renamed column already exists in this script context");
+    if (ttl) {
+      if (kind != AlterKind::RenameColumn && !possibleTiDbTtlColumn(item->type, item->sqlType.get()))
+        return error(DiagnosticCode::InvalidQueryShape, "the TTL column must retain a DATE, DATETIME or TIMESTAMP type");
+      table.tiDbTtlColumn = item->name;
+    }
+
+    if (!action.mysqlPlacement) continue;
+    const auto &position = *action.mysqlPlacement;
+    auto destination = columns.begin();
+    if (position.anchor) {
+      // A later CHANGE may have reserved the original name without moving
+      // its column yet. It remains a valid anchor until that action runs.
+      const auto reference = asciiUpper(*position.anchor);
+      const auto current = active.find(reference);
+      const auto reserved = pending.find(reference);
+      const auto anchor = current != active.end() ? current->second :
+                          reserved != pending.end() ? reserved->second : columns.end();
+      if (anchor == columns.end()) {
+        if (table.complete)
+          return Diagnostic{DiagnosticCode::UnknownColumn, position.origin, "unknown column position anchor: " + *position.anchor};
+        continue;
+      }
+      if (anchor == item)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, position.origin, "a column cannot be positioned relative to itself"};
+      destination = position.kind == MySqlColumnPosition::Before ? anchor : std::next(anchor);
+    }
+    columns.splice(destination, columns, item);
+  }
+  table.columns.assign(std::make_move_iterator(columns.begin()), std::make_move_iterator(columns.end()));
+  return {};
+}
+
+bool Parser::mysqlColumnReplacementGuard() {
+  if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlGuardedColumnReplacement)) return false;
+  if (!eat("IF")) return false;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"EXISTS"};
+  expect("EXISTS");
+  return true;
+}
+
+void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<NamePart, QualifiedName> &action) {
+  const auto profile = context_.model.sourceProfile();
+  if (!action.column || !mysqlPlacementSupported(profile, action.kind, MySqlColumnPosition::First)) return;
+  const bool before = mysqlPlacementSupported(profile, action.kind, MySqlColumnPosition::Before);
+  if (completionNameAhead()) {
+    auto &probe = *nameCompletionProbe_;
+    probe.keywords.insert(probe.keywords.end(), {"FIRST", "AFTER"});
+    if (before) probe.keywords.emplace_back("BEFORE");
+    probe.keywordPunctuation = true;
+  }
+  if (!at("FIRST") && !at("AFTER") && !(before && at("BEFORE"))) return;
+  auto &position = action.mysqlPlacement.emplace();
+  position.origin.begin = current().range.begin;
+  if (!eat("FIRST")) {
+    position.kind = eat("BEFORE") ? MySqlColumnPosition::Before : MySqlColumnPosition::After;
+    if (position.kind == MySqlColumnPosition::After) expect("AFTER");
+    if (completionNameAhead()) {
+      noteTableColumn(table);
+      auto &probe = *nameCompletionProbe_;
+      probe.mysqlPlacementAnchor = true;
+      const auto exclude = [&](const NamePart &part) {
+        probe.mysqlPlacementExcluded.push_back(
+            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+      };
+      exclude(action.column->name);
+      if (action.name) exclude(*action.name);
+    }
+    position.anchor = namePart();
+  }
+  position.origin.end = previous().range.end;
+}
+
+// CREATE/DROP INDEX use the same values as ALTER TABLE but no commas,
+// and each option can appear only once. Neither order is privileged.
+void Parser::mysqlIndexDirectives(DdlSyntax &ddl) {
+  bool algorithm = false, lock = false;
+  for (;;) {
+    if (completionNameAhead()) {
+      auto &probe = *nameCompletionProbe_;
+      probe.keywordPunctuation = true;
+      if (!algorithm && !at("ALGORITHM", 1)) probe.keywords.emplace_back("ALGORITHM");
+      if (!lock && !at("LOCK", 1)) probe.keywords.emplace_back("LOCK");
+    }
+    if (!at("ALGORITHM") && !at("LOCK")) return;
+    auto &seen = at("ALGORITHM") ? algorithm : lock;
+    if (seen) fail("同一索引语句不能重复指定 ALGORITHM 或 LOCK", DiagnosticCode::InvalidQueryShape);
+    seen = true;
+    mysqlAlterDirective(ddl);
+  }
+}
+
 bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
   const bool algorithm = at("ALGORITHM");
   if (!algorithm && !at("LOCK")) return false;
@@ -115,17 +311,26 @@ bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
   MySqlAlterDirective out;
   if (algorithm) {
     if (completionNameAhead()) {
-      const bool buildsIndex = dialect == Dialect::TiDB && tiDbIndexBuild(ddl.actions);
+      const bool standalone = dialect == Dialect::MySQL && ddl.object == ObjectKind::Index;
+      const bool buildsIndex = standalone || (dialect == Dialect::TiDB && tiDbIndexBuild(ddl.actions));
+      const bool multi = dialect == Dialect::MySQL && mysql_array_index::createsArrayIndex(ddl);
+      const auto *priorLock = standalone && !ddl.mysqlAlterDirectives.empty()
+          ? std::get_if<Lock>(&ddl.mysqlAlterDirectives.front().value) : nullptr;
+      const bool noLock = priorLock && *priorLock == Lock::None;
       for (const auto &[kind, text] : algorithms)
-        if (!algorithmError(dialect, language, kind, {}) && (!buildsIndex || kind != Algorithm::Instant))
+        if (!algorithmError(dialect, language, kind, {}) && (!buildsIndex || kind != Algorithm::Instant) &&
+            (!multi || kind == Algorithm::Copy || kind == Algorithm::Default) && (!noLock || kind != Algorithm::Copy))
           nameCompletionProbe_->keywords.emplace_back(text);
     }
     const auto found = std::find_if(std::begin(algorithms), std::end(algorithms),
                                     [&](auto choice) { return choice.second == value; });
     if (found == std::end(algorithms))
-      fail("expected a valid ALTER TABLE ALGORITHM value", DiagnosticCode::InvalidQueryShape);
+      fail(ddl.object == ObjectKind::Index ? "索引的 ALGORITHM 需要 DEFAULT、INPLACE 或 COPY" :
+            "expected a valid ALTER TABLE ALGORITHM value", DiagnosticCode::InvalidQueryShape);
     if (const auto error = algorithmError(dialect, language, found->first, current().range))
       fail(error->message, error->code);
+    if (dialect == Dialect::MySQL && ddl.object == ObjectKind::Index && found->first == Algorithm::Instant)
+      fail("MySQL 创建或删除索引不支持 ALGORITHM=INSTANT", DiagnosticCode::InvalidQueryShape);
     out.value = found->first;
   } else {
     if (completionNameAhead()) {
@@ -135,12 +340,16 @@ bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
           effective = *prior;
           break;
         }
+      const bool multi = dialect == Dialect::MySQL && mysql_array_index::createsArrayIndex(ddl);
       for (const auto &[kind, text] : locks)
-        if (!lockError(dialect, language, effective, kind, {})) nameCompletionProbe_->keywords.emplace_back(text);
+        if ((!multi || kind != Lock::None) && !lockError(dialect, language, effective, kind, {}))
+          nameCompletionProbe_->keywords.emplace_back(text);
     }
     const auto found = std::find_if(std::begin(locks), std::end(locks),
                                     [&](auto choice) { return choice.second == value; });
-    if (found == std::end(locks)) fail("expected a valid ALTER TABLE LOCK value", DiagnosticCode::InvalidQueryShape);
+    if (found == std::end(locks))
+      fail(ddl.object == ObjectKind::Index ? "索引的 LOCK 需要 DEFAULT、NONE、SHARED 或 EXCLUSIVE" :
+            "expected a valid ALTER TABLE LOCK value", DiagnosticCode::InvalidQueryShape);
     out.value = found->first;
   }
   out.origin = {begin, take().range.end};

@@ -1,0 +1,66 @@
+case conditional-range valid version=5.7.44 <<SQL
+CREATE TABLE sales (id INT, amount INT) ENGINE=InnoDB
+/*!50100 PARTITION BY RANGE (id)
+ (PARTITION old_rows VALUES LESS THAN (100) COMMENT='区间; A',
+  PARTITION current_rows VALUES LESS THAN MAXVALUE) */;
+SQL
+
+case conditional-hash valid version=8.0.34 <<SQL
+CREATE TABLE users (id INT) /*!50100 partition by hash(id) partitions 8 */;
+SQL
+
+case conditional-list valid <<SQL
+CREATE TABLE requests (tenant INT)
+  /*!50100
+  PARTITION BY LIST (tenant)
+  (PARTITION a VALUES IN (1,2), PARTITION b VALUES IN (3,4)) */;
+SQL
+
+case missing-key semantic-error UnknownColumn <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(missing) PARTITIONS 2 */;
+SQL
+
+case ordinary-inert valid <<SQL
+CREATE TABLE users (id INT) /* PARTITION BY HASH(missing) PARTITIONS 2 */;
+SQL
+
+case unsupported-version unsupported version=5.0.99 <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(id) PARTITIONS 2 */;
+SQL
+
+case different-guard unsupported <<SQL
+CREATE TABLE users (id INT) /*!80000 PARTITION BY HASH(id) PARTITIONS 2 */;
+SQL
+
+case misplaced unsupported <<SQL
+SELECT 1 /*!50100 PARTITION BY HASH(id) PARTITIONS 2 */;
+SQL
+
+case unrelated-body unsupported <<SQL
+CREATE TABLE users (id INT) /*!50100 ENGINE=InnoDB */;
+SQL
+
+case no-delimiter unsupported <<SQL
+CREATE TABLE users (id INT) /*!50100PARTITION BY HASH(id) PARTITIONS 2 */;
+SQL
+
+case multiple-commands unsupported <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(id) PARTITIONS 2; SELECT 1 */;
+SQL
+
+case clause-leak syntax-error <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(id) PARTITIONS 2 AS SELECT 1 */;
+SQL
+
+case incomplete-body unsupported <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH( */ id) PARTITIONS 2;
+SQL
+
+case inner-comment unsupported <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(id) -- hidden
+PARTITIONS 2 */;
+SQL
+
+case unterminated syntax-error <<SQL
+CREATE TABLE users (id INT) /*!50100 PARTITION BY HASH(id) PARTITIONS 2;
+SQL

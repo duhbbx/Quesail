@@ -1,3 +1,5 @@
+#include "doris_signature.hpp"
+#include "olap_explain.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -123,12 +125,112 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   auto query = [&](Node &parent, QueryId id, std::size_t skippedLocks = 0) {
     if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1, skippedLocks);
   };
+  if (sql.mysqlExplain && sql.mysqlExplain->olap) {
+    const auto &plan = *sql.mysqlExplain->olap;
+    if (const auto *option = detail::olapExplainOption(plan.mode)) {
+      std::string label = "EXPLAIN ";
+      label += option->word;
+      if (option->requiresPlan(parsed.options.extension)) label += " PLAN";
+      if (plan.process) label += " PROCESS";
+      child(std::move(label), plan.prefix);
+    }
+  }
+  if (sql.dorisIndexPolicy) {
+    const auto &policy = *sql.dorisIndexPolicy;
+    child(withName(detail::dorisPolicyKeyword(policy.listing), ast.identifier(policy.name.identifier)),
+          {policy.kindRange.begin, policy.nameRange.end});
+    for (std::size_t i = 0; i < policy.properties.size() && i < policy.propertyRanges.size(); ++i) {
+      if (!room(depth)) break;
+      child(policy.properties[i].first, policy.propertyRanges[i]);
+    }
+  }
+  if (sql.dorisIndexBuild) {
+    const auto &build = *sql.dorisIndexBuild;
+    if (build.index) child(withName("INDEX", ast.identifier(build.index->identifier)), build.indexRange);
+    child(withName("ON", nameOf(ast, build.table)), build.tableRange);
+    for (const auto &partition : build.partitions) {
+      if (!room(depth)) break;
+      child(withName(build.temporary ? "TEMPORARY PARTITION" : "PARTITION", partition.value), partition.origin);
+    }
+    for (const auto &job : build.jobs) {
+      if (!room(depth)) break;
+      child(withName("JOB", std::to_string(job.id)), job.origin);
+    }
+  }
+  if (sql.olapRefresh) {
+    const auto &refresh = *sql.olapRefresh;
+    if (!refresh.target.empty())
+      child(withName(olapRefreshObjectName(refresh.kind), nameOf(ast, refresh.target)),
+            {refresh.target.front().range.begin, refresh.target.back().range.end});
+    if (refresh.invalidCache)
+      child(*refresh.invalidCache ? "invalid_cache = true" : "invalid_cache = false", refresh.policyRange);
+    for (const auto &partition : refresh.partitions) {
+      if (!room(depth)) break;
+      child(withName("PARTITION", partition.value), partition.origin);
+    }
+  }
+  if (sql.olapNamespace) {
+    if (sql.olapNamespace->catalog)
+      child(withName("CATALOG", *sql.olapNamespace->catalog), sql.olapNamespace->catalogRange);
+    if (sql.useSchema)
+      child(withName("DATABASE", ast.identifier(sql.useSchema->identifier)), sql.useSchema->range);
+  }
+  if (sql.inspection && isOlapExtension(parsed.options.extension)) {
+    const auto &show = *sql.inspection;
+    if (!show.target.empty())
+      child(withName(inspectionKindName(show.kind), nameOf(ast, show.target)),
+            {show.target.front().range.begin, show.target.back().range.end});
+    if (show.dorisFunction) {
+      const auto &signature = *show.dorisFunction;
+      for (const auto &argument : signature.arguments) {
+        if (!room(depth)) break;
+        child(withName("TYPE", nameOf(ast, argument.name)), argument.origin);
+      }
+      if (!signature.owner.empty())
+        child(withName("FROM", nameOf(ast, signature.owner)),
+              {signature.owner.front().range.begin, signature.owner.back().range.end});
+    }
+    if (!show.dorisBaseTable.empty())
+      child(withName("ON", nameOf(ast, show.dorisBaseTable)),
+            {show.dorisBaseTable.front().range.begin, show.dorisBaseTable.back().range.end});
+    if (show.catalog) child(withName("CATALOG", ast.identifier(show.catalog->identifier)), show.catalog->range);
+    if (show.database) child(withName("DATABASE", ast.identifier(show.database->identifier)), show.database->range);
+  }
   if (sql.sqlServerPartitionDdl) {
     const auto &partition = *sql.sqlServerPartitionDdl;
     child(withName("PARTITION", ast.identifier(partition.name.identifier)), partition.origin);
   }
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
+    if (ddl.oracleView) {
+      const auto &view = *ddl.oracleView;
+      const auto label = [&](const auto &key) {
+        return withName(constraintLabel(key.kind), key.name ? ast.identifier(key.name->identifier) : std::string{});
+      };
+      if (view.action == OracleViewAction::Definition) {
+        std::size_t property = 0, next = 0;
+        for (std::size_t i = 0; i < ddl.columns.size() && room(depth); ++i) {
+          const auto &column = ddl.columns[i];
+          auto span = column.range;
+          if (property < view.visibility.size() && view.visibility[property].first == i)
+            span.end = view.visibility[property++].second.origin.end;
+          const auto first = next;
+          while (next < view.keys.size() && view.keys[next].aliasesBefore == i + 1 && view.keys[next].inlineColumn)
+            span.end = view.keys[next++].origin.end;
+          if (auto *entry = child(withName("COLUMN", ast.identifier(column.identifier)), span))
+            for (auto k = first; k < next && room(depth + 1); ++k)
+              add(entry->children, label(view.keys[k]), shifted(view.keys[k].origin, shift), depth + 1);
+          while (next < view.keys.size() && view.keys[next].aliasesBefore == i + 1 && room(depth)) {
+            const auto &key = view.keys[next++];
+            child(label(key), key.origin);
+          }
+        }
+      } else if (view.action == OracleViewAction::AddKey && !view.keys.empty()) {
+        child("ADD " + label(view.keys.front()), view.origin);
+      } else {
+        child(excerpt(shifted(view.origin, shift)), view.origin);
+      }
+    }
     if (ddl.postgresNamespace)
       for (const auto id : ddl.postgresNamespace->elements) {
         if (!id || id > ast.queryCount()) continue;
@@ -160,8 +262,32 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     for (const auto &key : ddl.constraints)
       child(withName(constraintLabel(key.kind), key.name ? ast.identifier(key.name->identifier) : ""),
             key.origin);
-    for (const auto &index : ddl.tableIndexes)
-      child(withName("INDEX", index.name ? ast.identifier(index.name->identifier) : ""), index.origin);
+    const auto functionalParts = [&](Node *parent, const auto &keys) {
+      if (!parent || !std::any_of(keys.begin(), keys.end(), [](const auto &part) {
+            return part.mysqlExpressionKey && part.mysqlKeyRange.end > part.mysqlKeyRange.begin;
+          })) return;
+      // The key-part range includes the expression wrapper and direction.
+      // A mixed index keeps its original key order in the outline.
+      const auto level = parent == &root ? depth : depth + 1;
+      for (const auto &part : keys) {
+        if (!room(level)) break;
+        const auto range = shifted(part.mysqlKeyRange, shift);
+        if (range.end <= range.begin) continue;
+        auto *entry = add(parent->children, excerpt(range), range, level);
+        if (!entry || !part.mysqlArray || !part.expression || !room(level + 1)) continue;
+        const auto &cast = ast.expression(part.expression);
+        if (cast.operands.size() != 1 || !cast.castType) continue;
+        const auto input = shifted(ast.expression(cast.operands.front()).range, shift);
+        add(entry->children, withName("JSON", excerpt(input)), input, level + 1);
+        const auto element = shifted({cast.castType->origin.begin, part.mysqlArray->keyword.end}, shift);
+        if (room(level + 1)) add(entry->children, withName("AS", excerpt(element)), element, level + 1);
+      }
+    };
+    functionalParts(&root, ddl.keys);
+    for (const auto &index : ddl.tableIndexes) {
+      auto *entry = child(withName("INDEX", index.name ? ast.identifier(index.name->identifier) : ""), index.origin);
+      functionalParts(entry, index.keys);
+    }
     if (ddl.sqlServerTableSwitch)
       child(withName("SWITCH TO", nameOf(ast, ddl.sqlServerTableSwitch->target)), ddl.sqlServerTableSwitch->origin);
     if (ddl.sqlServerAlterIndex) {
@@ -177,8 +303,14 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     if (ddl.postgresInheritance)
       for (const auto &parent : ddl.postgresInheritance->parents)
         child(withName("INHERITS", nameOf(ast, parent.name)), parent.origin);
-    for (const auto &action : ddl.actions)
-      child(excerpt(shifted(action.origin, shift)), action.origin);
+    for (const auto &action : ddl.actions) {
+      auto *entry = child(excerpt(shifted(action.origin, shift)), action.origin);
+      if (action.index) functionalParts(entry, action.index->keys);
+    }
+    for (const auto &directive : ddl.mysqlAlterDirectives) {
+      if (!room(depth)) break;
+      child(excerpt(shifted(directive.origin, shift)), directive.origin);
+    }
     if (ddl.tiDbTtl) child(excerpt(shifted(ddl.tiDbTtl->origin, shift)), ddl.tiDbTtl->origin);
     if (ddl.names.size() > 1)
       for (const auto &name : ddl.names)
@@ -296,6 +428,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     }
     child(std::move(label), branch.origin);
   }
+  if (sql.oracleErrorLogging) child("LOG ERRORS", sql.oracleErrorLogging->origin);
   if (sql.db2MergeElseIgnore) child("ELSE IGNORE", *sql.db2MergeElseIgnore);
   if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
   if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
@@ -442,6 +575,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     expressions.push_back(arm.where);
     for (const auto &assignment : arm.assignments) expressions.push_back(assignment.value);
   }
+  if (sql.oracleErrorLogging) expressions.push_back(sql.oracleErrorLogging->tag);
   for (const auto &branch : sql.mergeClauses) {
     expressions.push_back(branch.condition);
     expressions.push_back(branch.deleteWhere);
@@ -493,6 +627,7 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   if (stmt.ddl)
     return withName(verb + (stmt.ddl->postgresForeignTable ? " FOREIGN " : " ") + asciiUpper(objectKindName(stmt.ddl->object)),
                     nameOf(parsed.ast, stmt.ddl->name));
+  if (stmt.oracleCloseLink) return withName("ALTER SESSION CLOSE DATABASE LINK", stmt.oracleCloseLink->name);
   if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
@@ -517,7 +652,11 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   }
   if (stmt.target)
     return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind), nameOf(parsed.ast, stmt.target->name));
-  if (!stmt.routine.empty()) return withName(verb, nameOf(parsed.ast, stmt.routine));
+  if (!stmt.routine.empty()) {
+    auto routine = nameOf(parsed.ast, stmt.routine);
+    if (stmt.oracleRoutineLink) routine += "@" + stmt.oracleRoutineLink->name;
+    return withName(verb, routine);
+  }
   return stmt.kind == StatementKind::Select ? verb : statementKindName(stmt.kind);
 }
 

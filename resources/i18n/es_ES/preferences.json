@@ -106,6 +106,7 @@
     "仅刷新已打开的连接。缓存过期后暂停缺失对象检查。": "Solo actualiza las conexiones abiertas. Pausa las comprobaciones de objetos faltantes cuando expira la caché.",
     "仅在未配置自定义排序时生效；仍可随时手动切换升降序。": "Se aplica solo cuando no hay un orden personalizado configurado; aún puede alternar manualmente entre ascendente y descendente en cualquier momento.",
     "仅在输入名称前缀时自动补全": "Autocompletar solo al escribir un prefijo de nombre",
+    "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。": "Solo cambia la palabra clave completa anterior al cursor. Omite comentarios, cadenas y nombres entre comillas.",
     "优先显示未保存的标签页": "Priorizar pestañas sin guardar",
     "优化器预算超出范围": "El presupuesto del optimizador está fuera de rango",
     "优化成本权重超出范围": "El peso del coste de optimización está fuera de rango",
@@ -146,6 +147,7 @@
     "函数 / 过程参数": "Parámetros de función / procedimiento",
     "函数与存储过程": "Funciones y procedimientos almacenados",
     "函数调用参数": "Argumentos de llamada de función",
+    "分号单独换行": "Punto y coma en una línea aparte",
     "分类": "Categoría",
     "初始堆（-Xms）": "Montón inicial (-Xms)",
     "删除所选": "Eliminar selección",
@@ -275,6 +277,7 @@
     "按 Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Pulse Ctrl+Space, Alt+/ o Alt+Esc para activar manualmente.",
     "按 Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Pulse Option+Space, Option+/, Option+Esc o Ctrl+Space para activar manualmente.",
     "按当前方言和格式设置格式化显示 SQL": "Mostrar SQL formateado según el dialecto y la configuración de formato actuales",
+    "按空格时将常用 SQL 关键字转为大写": "Pasar palabras clave SQL comunes a mayúsculas al pulsar Espacio",
     "按行宽换行": "Ajustar línea según el ancho",
     "换行与间距": "Saltos de línea y espaciado",
     "换行符": "Salto de línea",
@@ -535,6 +538,12 @@
     "默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。": "Los valores predeterminados se aplican a las sesiones SSH que se abran a partir de ahora. Cada conexión puede reemplazar estos valores en su propia configuración.",
     "默认继承 Quesail 的环境。同名变量覆盖继承值；勾选“不传入”可移除该变量。不会修改系统环境。": "Hereda de forma predeterminada el entorno de Quesail. Las variables con el mismo nombre reemplazan los valores heredados; marque «No transmitir» para quitar una variable. El entorno del sistema no se modifica.",
     "（已提交 %1 / 上限 %2）": "(Confirmado %1 / Límite %2)",
-    "（当前系统未安装）": "(No instalado en este sistema)"
+    "（当前系统未安装）": "(No instalado en este sistema)",
+    "对齐 SELECT 列行尾注释": "Alinear comentarios al final de las columnas de SELECT",
+    "对齐 SELECT 别名": "Alinear alias de SELECT",
+    "按 F6、Ctrl+Space、Alt+/ 或 Alt+Esc 可手动触发。": "Completar manualmente con F6, Ctrl+Espacio, Alt+/ o Alt+Esc.",
+    "按 F6、Option+Space、Option+/、Option+Esc 或 Ctrl+Space 可手动触发。": "Completar manualmente con F6, Opción+Espacio, Opción+/, Opción+Esc o Ctrl+Espacio.",
+    "自动补全时提示 Oracle 序列名": "Sugerir nombres de secuencias de Oracle al autocompletar",
+    "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Si se desactiva, puede buscar secuencias con F6. Al escribir el nombre de una secuencia y un punto, se siguen sugiriendo NEXTVAL y CURRVAL."
   }
 }

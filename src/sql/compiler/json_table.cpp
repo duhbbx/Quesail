@@ -99,6 +99,10 @@ public:
   }
 };
 class JsonPathSyntax {
+  bool rootOnly = true;
+  bool multiMatch = false;
+  bool endsInIndex = false;
+  bool extendedArray = false;
   std::string_view text;
   std::size_t cursor = 0;
 
@@ -121,7 +125,10 @@ class JsonPathSyntax {
   }
   bool member() {
     whitespace();
-    if (consume('*')) return true;
+    if (consume('*')) {
+      multiMatch = true;
+      return true;
+    }
     if (current() == '"') {
       const auto start = cursor++;
       while (cursor < text.size()) {
@@ -150,6 +157,7 @@ class JsonPathSyntax {
   std::optional<Index> index() {
     Index result{consume("last"), 0};
     if (result.fromEnd) {
+      extendedArray = true;
       whitespace();
       if (!consume('-')) return result;
       whitespace();
@@ -168,6 +176,7 @@ class JsonPathSyntax {
   bool array() {
     whitespace();
     if (consume('*')) {
+      multiMatch = true;
       whitespace();
       return consume(']');
     }
@@ -177,6 +186,8 @@ class JsonPathSyntax {
     // A bare "last" may already have consumed the whitespace before "to".
     const bool gap = hadSpace || (cursor && std::string_view(" \t\r\n\f\v").find(text[cursor - 1]) != std::string_view::npos);
     if (gap && consume("to")) {
+      multiMatch = true;
+      extendedArray = true;
       if (!whitespace()) return false;
       const auto second = index();
       if (!second) return false;
@@ -188,6 +199,18 @@ class JsonPathSyntax {
     return consume(']');
   }
 public:
+  std::string problem(MySqlJsonArgument role, const LanguageOptions &options) {
+    if (!valid()) return "invalid MySQL JSON path";
+    if (extendedArray && !options.mySqlAtLeast(8, 0, 2))
+      return "JSON path ranges and last require MySQL 8.0.2 or later";
+    if (multiMatch && role != MySqlJsonArgument::Path)
+      return "JSON path cannot contain wildcards, recursive descent or array ranges here";
+    if (rootOnly && role == MySqlJsonArgument::RemovePath)
+      return "JSON_REMOVE cannot remove the document root";
+    if (!endsInIndex && role == MySqlJsonArgument::InsertPath)
+      return "JSON_ARRAY_INSERT path must end with an array index";
+    return {};
+  }
   explicit JsonPathSyntax(std::string_view source) : text(source) {}
   bool valid() {
     whitespace();
@@ -195,11 +218,15 @@ public:
     while (true) {
       whitespace();
       if (cursor == text.size()) return true;
+      rootOnly = false;
+      endsInIndex = false;
       if (consume('.')) {
         if (!member()) return false;
       } else if (consume('[')) {
         if (!array()) return false;
+        endsInIndex = true;
       } else if (consume("**")) {
+        multiMatch = true;
         whitespace();
         if (current() != '.' && current() != '[') return false;
       } else {
@@ -217,11 +244,18 @@ bool possibleJsonLiteral(std::string_view text, bool allowBom) {
   return JsonLiteralSyntax(text).possiblyValid();
 }
 
-bool possibleMySqlJsonPath(std::string_view text) {
-  if (text.size() > 16 * 1024) return true;
+static bool deferMySqlJsonPath(std::string_view text) {
   // Unquoted ECMAScript member escapes require full Unicode classification.
-  if (text.find("\\u") != std::string_view::npos) return true;
-  return JsonPathSyntax(text).valid();
+  return text.size() > 16 * 1024 || text.find("\\u") != std::string_view::npos;
+}
+
+bool possibleMySqlJsonPath(std::string_view text) {
+  return deferMySqlJsonPath(text) || JsonPathSyntax(text).valid();
+}
+
+std::string mySqlJsonPathProblem(std::string_view path, MySqlJsonArgument role, const LanguageOptions &options) {
+  if (deferMySqlJsonPath(path)) return {};
+  return JsonPathSyntax(path).problem(role, options);
 }
 
 bool mySqlBinaryLiteral(std::string_view literal) {
@@ -246,6 +280,47 @@ std::string mySqlLiteralCharacterSet(std::string_view introducer) {
   if (std::find(std::begin(mySqlLiteralCharsets), std::end(mySqlLiteralCharsets), name) ==
       std::end(mySqlLiteralCharsets)) return {};
   return name == "utf8" ? "utf8mb3" : name;
+}
+
+ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJsonFunction &fn) {
+  const std::string label(fn.name);
+  if (!fn.available(context_.dialect, context_.options)) {
+    context_.report(DiagnosticCode::UnsupportedVersion, name.front().range,
+                    label + " is unavailable in the selected database version");
+    throw ParseFailure{};
+  }
+  Expr call;
+  call.kind = ExprKind::Call;
+  call.name = std::move(name);
+  if (!at(")")) {
+    do {
+      const auto index = call.operands.size();
+      if (index >= fn.maximum)
+        fail("too many arguments to " + label, DiagnosticCode::RoutineArgumentCount);
+      if (index >= context_.options.limits.columnsPerQuery)
+        fail("routine argument limit exceeded", DiagnosticCode::ResourceLimit);
+      if (completionNameAhead()) nameCompletionProbe_->mySqlJsonArgument = fn.argument(index);
+      if (at("ALL") || at("DISTINCT") || at("DISTINCTROW") || at("*") || at(")") || at(","))
+        fail("expected a scalar argument to " + label);
+      const auto id = expression();
+      const auto kind = context_.ast.expression(id).kind;
+      if (kind == ExprKind::Star || kind == ExprKind::Row)
+        fail("JSON functions require scalar arguments");
+      requireScalar(id);
+      call.operands.push_back(id);
+    } while (eat(","));
+  }
+  if (fn.incompletePair(call.operands.size()))
+    fail(label + (fn.form == MySqlJsonFunction::Form::Object
+                    ? " requires key/value pairs" : " requires a document and path/value pairs"),
+         DiagnosticCode::RoutineArgumentCount);
+  if (call.operands.size() < fn.minimum)
+    fail("missing argument to " + label, DiagnosticCode::RoutineArgumentCount);
+  expect(")");
+  call.range = {begin, previous().range.end};
+  if (at("OVER") || (at("FILTER") && at("(", 1)) || (at("WITHIN") && at("GROUP", 1)))
+    fail("scalar JSON calls do not accept window or aggregate clauses");
+  return node(std::move(call));
 }
 
 ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {

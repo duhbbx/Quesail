@@ -14,6 +14,10 @@
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
+#include "oceanbase_index.hpp"
+#include "mysql_column_default.hpp"
+#include "postgres_catalog_version.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <algorithm>
@@ -25,7 +29,7 @@ using Rows = QVector<QVector<QVariant>>;
 constexpr int pageSize = 256;
 
 struct Queries {
-    QString objects, columns, foreignKeys, indexes, checks;
+    QString objects, columns, foreignKeys, indexes, checks, viewBodies;
     QString name;
     bool fetchFirst = false, checksPartial = false;
 };
@@ -46,6 +50,10 @@ Rows read(Database& database,const QString& query,const Cancellation& cancel,
     if (!result.error.isEmpty()) design::fail(result.error);
     if (result.truncated || result.cellTruncated) throw BatchLimit{};
     return std::move(result.rows);
+}
+
+bool postgresReverseCatalog(K kind) {
+    return usesPostgresCompatibleSql(kind);
 }
 
 QVersionNumber numericVersion(const QString& text, K kind) {
@@ -81,7 +89,9 @@ Queries sqliteQueries(bool views) {
 Queries mysqlQueries(K kind,const QString& scope,bool views,const QVersionNumber& version) {
     Queries q;
     q.name = "BINARY t.table_name";
-    q.objects = "SELECT t.table_name,t.table_type='VIEW',v.view_definition,t.table_comment"
+    const bool tableOptions = usesStandardMySqlDialect(kind) || kind == K::MariaDB;
+    q.objects = "SELECT t.table_name,t.table_type='VIEW',v.view_definition,t.table_comment" +
+                (tableOptions ? QStringLiteral(",t.engine,t.table_collation,t.row_format") : QString{}) +
                 " FROM information_schema.tables t LEFT JOIN information_schema.views v"
                 " ON v.table_schema=t.table_schema AND v.table_name=t.table_name WHERE t.table_schema="+scope+
                 (views ? " AND t.table_type IN ('BASE TABLE','VIEW')" : " AND t.table_type='BASE TABLE'");
@@ -115,19 +125,19 @@ Queries mysqlQueries(K kind,const QString& scope,bool views,const QVersionNumber
     return q;
 }
 
-Queries postgresQueries(const QString& scope,bool views,const QVersionNumber& version) {
+Queries postgresQueries(K kind,const QString& scope,bool views,const QVersionNumber& version) {
     Queries q;
     q.name = "t.relname";
     const QString tables = " FROM pg_class t JOIN pg_namespace s ON s.oid=t.relnamespace";
     const auto schema = " WHERE s.nspname="+scope;
     const auto inSchema = schema+" AND t.relname IN ($names)";
     q.objects = "SELECT t.relname,t.relkind='v',CASE WHEN t.relkind='v' THEN pg_get_viewdef(t.oid,false) ELSE '' END,"
-                "COALESCE(obj_description(t.oid,'pg_class'),'')" + tables + schema +
+                "COALESCE(obj_description(t.oid,$relation),'')" + tables + schema +
                 (views ? " AND t.relkind IN ('r','p','v')" : " AND t.relkind IN ('r','p')");
     const QString identity = version.majorVersion() >= 10 ? "a.attidentity::text" : "''";
     const QString generated = version.majorVersion() >= 12 ? "a.attgenerated::text" : "''";
     q.columns = "SELECT t.relname,a.attname,format_type(a.atttypid,a.atttypmod),NOT a.attnotnull,"
-                "pg_get_expr(d.adbin,d.adrelid),COALESCE(array_position(i.indkey::smallint[],a.attnum)+1,0),"
+                "pg_get_expr(d.adbin,d.adrelid)," + design::postgresKeyOrdinal(version) + ","
                 + identity + "," + generated + ",0,COALESCE(col_description(t.oid,a.attnum),''),'',p.conname" + tables +
                 " JOIN pg_attribute a ON a.attrelid=t.oid LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum"
                 " LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary"
@@ -137,30 +147,51 @@ Queries postgresQueries(const QString& scope,bool views,const QVersionNumber& ve
         return "CASE c."+field+" WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE'"
                " WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END";
     };
+    // Before WITH ORDINALITY, expand the arrays in a derived table.
+    // Both ends of a composite foreign key use the same subscript.
+    const bool legacy = !version.isNull() && version < QVersionNumber(9, 4);
+    const QString fkColumns = legacy
+        ? " JOIN (SELECT oid, generate_subscripts(conkey,1) AS position FROM pg_constraint WHERE contype='f') k ON k.oid=c.oid"
+          " JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[k.position]"
+          " JOIN pg_attribute b ON b.attrelid=rt.oid AND b.attnum=c.confkey[k.position]"
+        : " CROSS JOIN LATERAL unnest(c.conkey,c.confkey) WITH ORDINALITY k(source,target,position)"
+          " JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.source"
+          " JOIN pg_attribute b ON b.attrelid=rt.oid AND b.attnum=k.target";
     q.foreignKeys = "SELECT t.relname,c.conname,a.attname,rs.nspname,rt.relname,b.attname,"
                     + action("confdeltype") + ","+action("confupdtype")+
                     ",c.convalidated,c.condeferrable,c.condeferred"+tables+
                     " JOIN pg_constraint c ON c.conrelid=t.oid AND c.contype='f'"
                     " JOIN pg_class rt ON rt.oid=c.confrelid JOIN pg_namespace rs ON rs.oid=rt.relnamespace"
-                    " CROSS JOIN LATERAL unnest(c.conkey,c.confkey) WITH ORDINALITY k(source,target,position)"
-                    " JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.source"
-                    " JOIN pg_attribute b ON b.attrelid=rt.oid AND b.attnum=k.target" + inSchema +
+                    + fkColumns + inSchema +
                     " ORDER BY t.relname,c.conname,k.position";
+    const QString indexColumns = legacy
+        ? " JOIN (SELECT indexrelid,generate_series(1,indnatts::int) AS position FROM pg_index WHERE NOT indisprimary)"
+          " k ON k.indexrelid=i.indexrelid"
+          " LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[k.position-1]"
+        : " CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum,position)"
+          " LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum";
     const QString distinctKeys = version.majorVersion() >= 11 ? "i.indnkeyatts" : "i.indnatts";
     q.indexes = "SELECT t.relname,COALESCE(c.conname,n.relname),i.indisunique,c.contype='u',a.attname,0,"
-                "i.indpred IS NOT NULL,pg_get_indexdef(n.oid),0,am.amname,pg_get_indexdef(n.oid,k.position::int,true)"
+                "i.indpred IS NOT NULL,CASE WHEN k.position=1 THEN pg_get_indexdef(n.oid) ELSE '' END,0,am.amname"
                 + tables + " JOIN pg_index i ON i.indrelid=t.oid AND NOT i.indisprimary"
                 " JOIN pg_class n ON n.oid=i.indexrelid JOIN pg_am am ON am.oid=n.relam"
                 " LEFT JOIN pg_constraint c ON c.conindid=n.oid AND c.conrelid=t.oid AND c.contype='u'"
-                " CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum,position)"
-                " LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum" + inSchema +
+                + indexColumns + inSchema +
                 " AND k.position<="+distinctKeys+" ORDER BY t.relname,n.relname,k.position";
     q.checks = "SELECT t.relname,c.conname,pg_get_expr(c.conbin,c.conrelid),c.convalidated" + tables +
                " JOIN pg_constraint c ON c.conrelid=t.oid AND c.contype='c'"+inSchema;
+    // Only rewrite static catalog references. Scope and table literals are
+    // substituted together later, so names may contain pg_, %1 or $names.
+    const PostgresCatalogNames catalog(kind);
+    if (usesRenamedPostgresCatalog(kind)) {
+        for (auto *text : {&q.objects, &q.columns, &q.foreignKeys, &q.indexes, &q.checks})
+            text->replace("pg_", catalog.object(QString{}));
+    }
+    q.objects.replace("$relation", catalog.relationNameSql("class"));
     return q;
 }
 
-Queries oracleQueries(const QString& scope,bool views) {
+Queries oracleQueries(const QString& scope,bool views,bool oceanBase) {
     Queries q;
     q.name = "t.object_name";
     q.fetchFirst = true;
@@ -190,11 +221,20 @@ Queries oracleQueries(const QString& scope,bool views) {
                     " ORDER BY c.table_name,c.constraint_name,k.position";
     q.indexes = "SELECT i.table_name,COALESCE(c.constraint_name,i.index_name),CASE WHEN i.uniqueness='UNIQUE' THEN 1 ELSE 0 END,"
                 "CASE WHEN c.constraint_type='U' THEN 1 ELSE 0 END,k.column_name,CASE WHEN k.descend='DESC' THEN 1 ELSE 0 END,0,''"
+                + (oceanBase ? QStringLiteral(",0,'',e.column_expression") : QString{}) +
                 " FROM all_indexes i JOIN all_ind_columns k ON k.index_owner=i.owner AND k.index_name=i.index_name"
+                + (oceanBase ? design::oceanBaseExpressionJoin("k") : QString{}) +
                 " LEFT JOIN all_constraints c ON c.index_owner=i.owner AND c.index_name=i.index_name AND c.constraint_type IN ('P','U')"
                 " WHERE i.table_owner="+scope+" AND i.table_name IN ($names) AND (c.constraint_type IS NULL OR c.constraint_type<>'P')"
                 " ORDER BY i.table_name,i.index_name,k.column_position";
-    q.checks = "SELECT table_name,constraint_name,search_condition_vc,CASE WHEN status='ENABLED' THEN 1 ELSE 0 END"
+    // Oracle LONG values cannot participate in the ordered paging query.
+    // Fetch view text separately in the same bounded batches as the columns.
+    if (!oceanBase && views)
+        q.viewBodies = "SELECT view_name,text FROM all_views WHERE owner="+scope+" AND view_name IN ($names)";
+    q.checks = "SELECT table_name,constraint_name," +
+               (oceanBase ? QStringLiteral("search_condition_vc") : QStringLiteral("search_condition")) +
+               ",CASE WHEN status='ENABLED' THEN 1 ELSE 0 END" +
+               (oceanBase ? QString{} : QStringLiteral(",generated")) +
                " FROM all_constraints WHERE owner="+scope+" AND table_name IN ($names) AND constraint_type='C'";
     return q;
 }
@@ -238,16 +278,6 @@ Queries sqlServerQueries(const QString& scope,bool views) {
     q.checks = "SELECT t.name,c.name,c.definition,1-CONVERT(int,c.is_disabled)"+tables+
                " JOIN sys.check_constraints c ON c.parent_object_id=t.object_id"+inSchema;
     return q;
-}
-
-QString mysqlDefault(const QVariant& value,const QString& type,const QString& extra,K kind) {
-    if (value.isNull()) return {};
-    auto text = value.toString();
-    if (kind == K::MariaDB || extra.contains("DEFAULT_GENERATED",Qt::CaseInsensitive) ||
-        text.startsWith("CURRENT_TIMESTAMP",Qt::CaseInsensitive)) return text;
-    static const QRegularExpression numeric("^(tinyint|smallint|mediumint|int|bigint|decimal|numeric|float|double|real|bit)\\b",QRegularExpression::CaseInsensitiveOption);
-    if (numeric.match(type).hasMatch()) return text;
-    return text.isEmpty() ? QString("''") : "0x"+QString::fromLatin1(text.toUtf8().toHex());
 }
 
 void sqliteChecks(TableDefinition& table) {
@@ -299,7 +329,12 @@ void addColumns(Project& project,const Rows& rows,const QHash<QString,int>& ids)
         if (isMySqlFamily(kind)) {
             const auto extra = row[6].toString();
             c.autoIncrement = extra.contains("auto_increment",Qt::CaseInsensitive);
-            c.defaultExpression = mysqlDefault(row[4],c.type,extra,kind);
+            if (row[4].isNull())
+                c.defaultExpression.clear();
+            else if (kind == K::MariaDB)
+                c.defaultExpression = row[4].toString(); // Literal quotes are already part of the catalog value.
+            else
+                c.defaultExpression = design::mysqlColumnDefault(row[4].toString(), c.type, extra, c.protectedReason);
             c.generatedExpression = row[7].toString();
             if (!c.generatedExpression.isEmpty()) {
                 c.generation = extra.contains("STORED") ? "STORED" : "VIRTUAL";
@@ -307,7 +342,7 @@ void addColumns(Project& project,const Rows& rows,const QHash<QString,int>& ids)
             }
             if (extra.contains("on update",Qt::CaseInsensitive))
                 c.protectedReason = "请先读取完整结构再修改 ON UPDATE 字段";
-        } else if (quesail::usesNativePostgres(kind)) {
+        } else if (postgresReverseCatalog(kind)) {
             c.autoIncrement = !row[6].toString().isEmpty();
             if (c.autoIncrement) c.generation = row[6].toString() == "a" ? "ALWAYS" : "BY DEFAULT";
             if (!row[7].toString().isEmpty()) {
@@ -322,18 +357,33 @@ void addColumns(Project& project,const Rows& rows,const QHash<QString,int>& ids)
 
 void addObjects(Project& project,const Rows& rows,const QHash<QString,int>& ids,TableObjectKind kind) {
     int priorTable = -1;
+    QHash<int, QSet<QString>> implicitChecks;
     QString priorName;
     QStringList pieces;
     const auto finishIndex = [&] {
         if (priorTable < 0 || kind != TableObjectKind::Index) return;
         auto& o = project.entities[priorTable].table.objects.last();
-        o.expression = pieces.join(", ");
+        if (!postgresReverseCatalog(project.driver) &&
+            !(project.driver == K::OceanBaseOracle && !o.protectedReason.isEmpty()))
+            o.expression = pieces.join(", ");
     };
     for (const auto& row : rows) {
         const int index = ids.value(row[0].toString(),-1);
         if (index < 0) continue;
         auto& table = project.entities[index].table;
         const auto name = row[1].toString();
+        // Oracle reports NOT NULL both on the column and as a generated CHECK.
+        // The generated name differs across databases. Keep user-named and disabled checks.
+        if (kind == TableObjectKind::Check && project.driver == K::Oracle &&
+            row.value(4).toString() == "GENERATED NAME" && truth(row[3])) {
+            if (!implicitChecks.contains(index)) {
+                auto &checks = implicitChecks[index];
+                for (const auto &column : table.columns)
+                    if (!column.nullable)
+                        checks.insert(quoteIdentifier(column.name, project.driver) + " IS NOT NULL");
+            }
+            if (implicitChecks[index].contains(row[2].toString().trimmed())) continue;
+        }
         if (index != priorTable || name != priorName || kind == TableObjectKind::Check) {
             finishIndex();
             pieces.clear();
@@ -352,7 +402,12 @@ void addObjects(Project& project,const Rows& rows,const QHash<QString,int>& ids,
                 o.unique = truth(row[2]);
                 o.constraint = truth(row[3]);
                 o.method = row.value(9).toString();
-                if (truth(row[6])) {
+                if (postgresReverseCatalog(project.driver)) {
+                    parseIndexDefinition(o, row[7].toString(),
+                                         usesNativePostgres(project.driver) ? project.driver : K::PostgreSQL);
+                    if (!o.sql.isEmpty() || o.expression.isEmpty() || (truth(row[6]) && o.predicate.isEmpty()))
+                        o.protectedReason = "请先读取表达式索引的完整结构";
+                } else if (truth(row[6])) {
                     if (project.driver == K::SQLServer) o.predicate = row[7].toString();
                     else {
                         const auto sql = row[7].toString();
@@ -377,8 +432,15 @@ void addObjects(Project& project,const Rows& rows,const QHash<QString,int>& ids,
             o.referenceColumns << row[5].toString();
         } else if (kind == TableObjectKind::Index) {
             const auto column = row[4].toString();
-            if (!column.isEmpty()) o.columns << column;
             QString part = row.value(10).toString();
+            if (project.driver == K::OceanBaseOracle && (!part.trimmed().isEmpty() ||
+                                                         design::oceanBaseShadowColumn(column))) {
+                if (part.trimmed().isEmpty()) o.protectedReason = "请先读取表达式索引的完整结构";
+                else pieces << (truth(row[5]) ? part + " DESC" : part);
+                continue;
+            }
+            if (!column.isEmpty()) o.columns << column;
+            if (postgresReverseCatalog(project.driver)) continue;
             if (part.isEmpty() && !column.isEmpty()) {
                 part = quoteIdentifier(column,project.driver);
                 if (row.value(8).toInt() > 0) part += '('+row[8].toString()+')';
@@ -575,21 +637,28 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         return result;
     }
     const auto literal = [&](const QString& s) { return design::lit(s,kind); };
-    const auto scope = literal(schema);
-    const auto version = numericVersion(db.serverVersion(),kind);
+    const QString scope = "%1";
+    const auto schemaLiteral = literal(schema);
+    // JDBC product versions are not PostgreSQL feature versions. Use the
+    // pre-ordinality catalog queries for JDBC, including composite key order.
+    const auto version = (usesGaussJdbc(kind) || usesRenamedPostgresCatalog(kind)) ? QVersionNumber(9, 2)
+        : kind == K::PostgreSQL ? design::postgresCatalogVersion(db.serverVersion())
+        : numericVersion(db.serverVersion(),kind);
     const auto q = isMySqlFamily(kind) ? mysqlQueries(kind,scope,options.includeViews,version)
-        : quesail::usesNativePostgres(kind) ? postgresQueries(scope,options.includeViews,version)
-        : usesOracleSql(kind) ? oracleQueries(scope,options.includeViews)
+        : postgresReverseCatalog(kind) ? postgresQueries(kind,scope,options.includeViews,version)
+        : usesOracleSql(kind) ? oracleQueries(scope,options.includeViews,kind == K::OceanBaseOracle)
         : kind == K::SQLServer ? sqlServerQueries(scope,options.includeViews)
         : sqliteQueries(options.includeViews);
     if (q.checksPartial) result.notices << "此服务器的目录未提供 CHECK 表达式";
-    if (usesOracleSql(kind) && options.includeViews) result.notices << "Oracle 大批量导入视图名称和字段，视图查询可在对象定义中补齐";
+    bool missingViewText = false;
     result.notices << "批量目录用于浏览和设计，复杂对象修改前可读取完整表定义";
     const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
     QString after;
     int totalColumns = 0;
     while (!cancel->load()) {
         auto sql = q.objects;
+        sql.replace("$limit", QString::number(pageSize));
+        if (sql.contains("%1")) sql = sql.arg(schemaLiteral);
         if (!filter.isEmpty() && filter.size() <= pageSize) {
             QStringList requested;
             for (const auto& name : filter) requested << literal(name);
@@ -597,13 +666,15 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         }
         if (!after.isEmpty()) sql += " AND "+q.name+">"+literal(after);
         sql += " ORDER BY "+q.name;
-        if (q.fetchFirst) sql += " FETCH FIRST "+QString::number(pageSize)+" ROWS ONLY";
+        // The sort must happen before ROWNUM is applied (also works on 11g).
+        if (kind == K::Oracle) sql = "SELECT * FROM (" + sql + ") WHERE ROWNUM <= " + QString::number(pageSize);
+        else if (q.fetchFirst) sql += " FETCH FIRST "+QString::number(pageSize)+" ROWS ONLY";
         else if (kind != K::SQLServer) sql += " LIMIT "+QString::number(pageSize);
-        sql.replace("$limit",QString::number(pageSize));
         const auto rows = read(db,sql,cancel,pageSize);
         if (rows.isEmpty()) break;
         QHash<QString,int> page;
         QStringList names;
+        bool pageHasViews = false;
         for (const auto& row : rows) {
             const auto name = row[0].toString();
             if (!filter.isEmpty() && !filter.contains(name)) continue;
@@ -615,6 +686,13 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             const auto isView = truth(row[1]);
             table.node.kind = isView ? "view" : "table";
             if (kind == K::SQLite || isView) table.rawSql = row[2].toString();
+            pageHasViews |= isView;
+            if (!isView && (usesStandardMySqlDialect(kind) || kind == K::MariaDB)) {
+                table.engine = row.value(4).toString();
+                table.collation = row.value(5).toString();
+                table.charset = table.collation.section('_', 0, 0);
+                table.rowFormat = row.value(6).toString();
+            }
             table.comment = row[3].toString();
             page.insert(name,project.entities.size());
             names << literal(name);
@@ -624,14 +702,18 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             const auto load = [&](const auto& self,const QStringList& candidates) -> void {
                 const auto list = candidates.join(',');
                 const auto query = [&](QString text) {
-                    return text.isEmpty() ? Rows{} : read(db,text.replace("$names",list),cancel);
+                    if (text.isEmpty()) return Rows{};
+                    const bool scoped = text.contains("%1");
+                    text.replace("$names", scoped ? "%2" : "%1");
+                    return read(db, scoped ? text.arg(schemaLiteral, list) : text.arg(list), cancel);
                 };
-                Rows columns, keys, indexes, checks;
+                Rows columns, keys, indexes, checks, viewBodies;
                 try {
                     columns = query(q.columns);
                     keys = query(q.foreignKeys);
                     indexes = query(q.indexes);
                     checks = query(q.checks);
+                    if (pageHasViews) viewBodies = query(q.viewBodies);
                 } catch (const BatchLimit&) {
                     if (candidates.size() <= 1) throw;
                     const auto half = candidates.size()/2;
@@ -641,6 +723,11 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
                 }
                 totalColumns += int(columns.size());
                 if (totalColumns > 2000000) design::fail("字段总量超出单模型上限，请分范围导入");
+                for (const auto &row : viewBodies) {
+                    const auto index = page.value(row.value(0).toString(), -1);
+                    if (index >= 0 && project.entities[index].table.node.kind == "view")
+                        project.entities[index].table.rawSql = row.value(1).toString();
+                }
                 addColumns(project,columns,page);
                 addObjects(project,keys,page,TableObjectKind::ForeignKey);
                 addObjects(project,indexes,page,TableObjectKind::Index);
@@ -650,6 +737,8 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             for (int i : page) {
                 auto& entity = project.entities[i];
                 auto& t = entity.table;
+                if (usesOracleSql(kind) && t.node.kind == "view" && t.rawSql.trimmed().isEmpty())
+                    missingViewText = true;
                 if (kind == K::SQLite && t.node.kind == "table") {
                     sqliteChecks(t);
                     t.withoutRowid = t.rawSql.contains("WITHOUT ROWID",Qt::CaseInsensitive);
@@ -668,6 +757,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         if (rows.size() < pageSize) break;
     }
     if (cancel->load()) design::fail("逆向导入已停止");
+    if (missingViewText) result.notices << "Oracle 大批量导入视图名称和字段，视图查询可在对象定义中补齐";
     if (kind == K::SQLite) {
         const auto graph = makeGraph(project);
         for (const auto& edge : graph.edges) {

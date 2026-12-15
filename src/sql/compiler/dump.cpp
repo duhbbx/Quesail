@@ -1,5 +1,8 @@
+#include "doris_signature.hpp"
+#include "olap_explain.hpp"
 #include "sqlserver_query_hints.hpp"
 #include "vitess_inspection.hpp"
+#include "cockroach_hints.hpp"
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
@@ -81,8 +84,9 @@ void windowJson(std::ostream &out, const std::optional<WindowSpec> &spec) {
 }
 void windowNullTreatmentJson(std::ostream &out, const std::optional<WindowNullTreatmentSyntax> &treatment) {
   if (!treatment) return;
-  out << ",\"windowNullTreatment\":{\"mode\":" << json(windowNullTreatmentName(treatment->mode))
-      << ",\"range\":[" << treatment->origin.begin << ',' << treatment->origin.end << "]}";
+  out << ",\"windowNullTreatment\":{\"mode\":" << json(windowNullTreatmentName(treatment->mode));
+  if (treatment->db2StringArgument) out << ",\"db2StringArgument\":true";
+  out << ",\"range\":[" << treatment->origin.begin << ',' << treatment->origin.end << "]}";
 }
 void windowValuePositionJson(std::ostream &out, const std::optional<WindowValuePositionSyntax> &position) {
   if (!position) return;
@@ -254,9 +258,11 @@ void groupConcatJson(std::ostream &out, const std::shared_ptr<const MySqlGroupCo
   if (!aggregate) return;
   static constexpr const char *separators[] = {"default", "text", "hexadecimal"};
   static constexpr const char *limits[] = {"none", "count", "countOffset", "offsetCount"};
-  out << ",\"mysqlGroupConcat\":{\"arguments\":" << aggregate->arguments
-      << ",\"separator\":" << json(separators[static_cast<std::size_t>(aggregate->separator)])
-      << ",\"limit\":" << json(limits[static_cast<std::size_t>(aggregate->limit)]);
+  out << (aggregate->jsonArray ? ",\"mariaDbJsonArrayAgg\":{" : ",\"mysqlGroupConcat\":{")
+      << "\"arguments\":" << aggregate->arguments;
+  if (!aggregate->jsonArray)
+    out << ",\"separator\":" << json(separators[static_cast<std::size_t>(aggregate->separator)]);
+  out << ",\"limit\":" << json(limits[static_cast<std::size_t>(aggregate->limit)]);
   if (aggregate->separator == GroupConcatSeparator::Hexadecimal)
     out << ",\"hexSeparator\":" << json(aggregate->hexSeparator);
   out << ",\"ordering\":[";
@@ -270,7 +276,7 @@ void groupConcatJson(std::ostream &out, const std::shared_ptr<const MySqlGroupCo
   out << "]}";
 }
 template<class Name, class WriteName>
-void duckDbLambdaJson(std::ostream &out,
+void lambdaJson(std::ostream &out,
                      const std::shared_ptr<const std::vector<DuckDbLambdaParameter<Name>>> &parameters,
                      std::uint32_t reference, WriteName writeName) {
   if (reference) out << ",\"lambdaSymbol\":" << reference;
@@ -324,6 +330,12 @@ void mySqlJsonValueJson(std::ostream &out, const std::shared_ptr<const MySqlJson
       << ",\"characterSet\":" << json(syntax->characterSet)
       << ",\"pathIntroducer\":" << json(syntax->pathIntroducer) << '}';
 }
+void sqlServerJsonClauseJson(std::ostream &out, const std::shared_ptr<const SqlServerJsonClause> &constraint) {
+  if (!constraint) return;
+  out << ",\"sqlServerJsonClause\":{\"kind\":" << json(constraint->keyword()) << ",\"range\":";
+  range(out, constraint->origin);
+  out << '}';
+}
 void constructorJson(std::ostream &out,const std::optional<JsonConstructorSpec> &spec) {
   if (!spec) return;
   const auto policy=spec->nullPolicy==JsonNullPolicy::NullOnNull?"NULL ON NULL":
@@ -354,7 +366,7 @@ void intervalJson(std::ostream &out,const std::shared_ptr<const IntervalSpec> &s
   if(spec->fractionalPrecision)out<<",\"fractionalPrecision\":"<<*spec->fractionalPrecision;
   out<<'}';
 }
-const char *kind(ExprKind k) {
+const char *kind(ExprKind k, std::string_view value) {
   switch (k) {
   case ExprKind::Name:
     return "name";
@@ -394,6 +406,8 @@ const char *kind(ExprKind k) {
     return "oracleNestedCollectionElement";
   case ExprKind::OracleReturningColumn:
     return "oracleReturningColumn";
+  case ExprKind::OracleRemoteCall:
+    return "oracleRemoteCall";
   case ExprKind::OracleSequenceValue:
     return "oracleSequenceValue";
   case ExprKind::SequenceValue:
@@ -434,6 +448,8 @@ const char *kind(ExprKind k) {
     return "collate";
   case ExprKind::AtTimeZone:
     return "atTimeZone";
+  case ExprKind::TypeAnnotation:
+    return "typeAnnotation";
   case ExprKind::Cast:
     return "cast";
   case ExprKind::Convert:
@@ -487,7 +503,7 @@ const char *kind(ExprKind k) {
   case ExprKind::Row:
     return "row";
   case ExprKind::DuckDbLambda:
-    return "DuckDbLambda";
+    return value == "->" ? "ClickHouseLambda" : "DuckDbLambda";
   case ExprKind::CubridCollection:
     return "cubridCollection";
   case ExprKind::CubridCollectionPredicate:
@@ -504,6 +520,12 @@ const char *kind(ExprKind k) {
     return "composite-wildcard";
   case ExprKind::SqlServerTypeMethod:
     return "sqlserver-type-method";
+  case ExprKind::Db2OrderOf: return "db2OrderOf";
+  case ExprKind::ClickHouseMap: return "clickHouseMap";
+  case ExprKind::ClickHouseMapFromArrays: return "clickHouseMapFromArrays";
+  case ExprKind::ClickHouseMapProjection: return "clickHouseMapProjection";
+  case ExprKind::ClickHouseArrayElementOrNull: return "clickHouseArrayElementOrNull";
+  case ExprKind::ClickHouseTupleElement: return "clickHouseTupleElement";
   case ExprKind::Db2SpecialRegister: return "db2SpecialRegister";
   case ExprKind::MergeAction:
     return "mergeAction";
@@ -531,6 +553,71 @@ void nativeUpsertJson(std::ostream &out, const std::optional<NativeUpsert> &upse
 }
 void range(std::ostream &out, SourceRange r) {
   out << '[' << r.begin << ',' << r.end << ']';
+}
+template<class QName, class TargetWriter>
+void olapRefreshJson(std::ostream &out, const BasicOlapRefresh<QName> &refresh, TargetWriter writeTarget) {
+  out << ",\"olapRefresh\":{\"object\":" << json(olapRefreshObjectName(refresh.kind)) << ",\"target\":";
+  writeTarget(refresh.target);
+  out << ",\"range\":";
+  range(out, refresh.origin);
+  if (refresh.invalidCache) {
+    out << ",\"invalidCache\":" << (*refresh.invalidCache ? "true" : "false") << ",\"policyRange\":";
+    range(out, refresh.policyRange);
+  }
+  out << ",\"partitions\":[";
+  bool comma = false;
+  for (const auto &partition : refresh.partitions) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(partition.value) << ",\"range\":";
+    range(out, partition.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+void olapNamespaceJson(std::ostream &out, const OlapNamespace &command) {
+  const char *action = "useDatabase";
+  switch (command.kind) {
+  case OlapNamespaceKind::UseDatabase: break;
+  case OlapNamespaceKind::UseCatalog: action = "useCatalog"; break;
+  case OlapNamespaceKind::SetCatalog: action = "setCatalog"; break;
+  case OlapNamespaceKind::SwitchCatalog: action = "switchCatalog"; break;
+  }
+  out << ",\"olapNamespace\":{\"action\":" << json(action) << ",\"range\":";
+  range(out, command.origin);
+  if (command.catalog) {
+    out << ",\"catalog\":" << json(*command.catalog) << ",\"catalogRange\":";
+    range(out, command.catalogRange);
+    if (command.catalogLiteral) out << ",\"catalogLiteral\":true";
+  }
+  out << '}';
+}
+template<class Name, class PrintName>
+void cockroachHintsJson(std::ostream &out, const std::shared_ptr<const BasicCockroachTableHints<Name>> &hints,
+                        PrintName printName) {
+  if (!hints) return;
+  out << ",\"cockroachHints\":{\"shorthand\":" << (hints->shorthand ? "true" : "false") << ",\"range\":";
+  range(out, hints->origin);
+  out << ",\"items\":[";
+  bool comma = false;
+  for (const auto &item : hints->items) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(cockroachHintName(item.kind)) << ",\"range\":";
+    range(out, item.origin);
+    if (const auto *name = std::get_if<Name>(&item.index)) {
+      out << ",\"name\":";
+      printName(*name);
+    } else if (const auto *id = std::get_if<std::uint32_t>(&item.index)) {
+      out << ",\"id\":" << *id;
+    }
+    if (!std::holds_alternative<std::monostate>(item.index)) {
+      out << ",\"indexRange\":";
+      range(out, item.indexOrigin);
+    }
+    out << '}';
+  }
+  out << "]}";
 }
 template<class Name, class PrintNames>
 void indexHintsJson(std::ostream &out, const std::vector<BasicIndexHint<Name>> &hints, PrintNames printNames) {
@@ -673,6 +760,88 @@ void names(std::ostream &out, const Compilation &c, const QualifiedName &name) {
     namePartJson(out, c, p);
   }
   out << ']';
+}
+template<class Policy, class NameWriter>
+void dorisIndexPolicyJson(std::ostream &out, const Policy &policy, NameWriter writeName,
+                          const std::vector<DorisPolicyReference> *references = nullptr) {
+  out << ",\"dorisIndexPolicy\":{\"component\":" << json(detail::dorisPolicyKeyword(policy.listing))
+      << ",\"guarded\":" << (policy.guarded ? "true" : "false") << ",\"name\":";
+  writeName(policy.name);
+  out << ",\"range\":";
+  range(out, policy.origin);
+  out << ",\"kindRange\":";
+  range(out, policy.kindRange);
+  out << ",\"nameRange\":";
+  range(out, policy.nameRange);
+  if (!policy.properties.empty()) {
+    out << ",\"propertiesRange\":";
+    range(out, policy.propertiesRange);
+    out << ",\"properties\":[";
+    for (std::size_t i = 0; i < policy.properties.size(); ++i) {
+      if (i) out << ',';
+      out << "{\"key\":" << json(policy.properties[i].first) << ",\"value\":" << json(policy.properties[i].second);
+      if (i < policy.propertyRanges.size()) {
+        out << ",\"range\":";
+        range(out, policy.propertyRanges[i]);
+      }
+      out << '}';
+    }
+    out << ']';
+  }
+  if (references && !references->empty()) {
+    out << ",\"references\":[";
+    bool comma = false;
+    for (const auto &ref : *references) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"component\":" << json(detail::dorisPolicyKeyword(ref.listing))
+          << ",\"name\":" << json(ref.name) << ",\"range\":";
+      range(out, ref.origin);
+      out << '}';
+    }
+    out << ']';
+  }
+  out << '}';
+}
+template<class Build, class TableWriter, class IndexWriter>
+void dorisIndexBuildJson(std::ostream &out, const Build &build, TableWriter writeTable,
+                         IndexWriter writeIndex, const std::vector<std::string> *knownKeys = nullptr) {
+  out << ",\"dorisIndexBuild\":{\"table\":";
+  writeTable(build.table);
+  out << ",\"range\":";
+  range(out, build.origin);
+  out << ",\"tableRange\":";
+  range(out, build.tableRange);
+  if (build.index) {
+    out << ",\"index\":";
+    writeIndex(*build.index);
+    out << ",\"indexRange\":";
+    range(out, build.indexRange);
+  }
+  if (knownKeys && !knownKeys->empty()) {
+    out << ",\"keyColumns\":";
+    strings(out, *knownKeys);
+  }
+  if (!build.partitions.empty() || !build.jobs.empty()) {
+    out << ",\"selectorRange\":";
+    range(out, build.selectorRange);
+  }
+  out << ",\"temporary\":" << (build.temporary ? "true" : "false") << ",\"partitions\":[";
+  for (std::size_t i = 0; i < build.partitions.size(); ++i) {
+    if (i) out << ',';
+    out << "{\"name\":" << json(build.partitions[i].value) << ",\"range\":";
+    range(out, build.partitions[i].origin);
+    out << '}';
+  }
+  out << "],\"jobs\":[";
+  for (std::size_t i = 0; i < build.jobs.size(); ++i) {
+    if (i) out << ',';
+    // A job id may exceed the exact integer range of JSON viewer clients.
+    out << "{\"id\":" << json(std::to_string(build.jobs[i].id)) << ",\"range\":";
+    range(out, build.jobs[i].origin);
+    out << '}';
+  }
+  out << "]}";
 }
 void alias(std::ostream &out, const Compilation &c,
            const std::optional<NamePart> &p) {
@@ -841,6 +1010,88 @@ void questDbTimestampOverrideJson(std::ostream &out, const std::optional<BasicQu
   if (!timestamp) return;
   out << ",\"questDbTimestampOverride\":{\"column\":" << json(name(timestamp->column)) << ",\"range\":";
   range(out, timestamp->origin);
+  out << '}';
+}
+
+const char *clickHouseSettingKind(ClickHouseSettings::Kind kind) {
+  using Kind = ClickHouseSettings::Kind;
+  constexpr const char *names[]{"number", "string", "boolean", "null", "default", "identifier",
+                                "array", "tuple", "map", "mapConstructor", "substitution", "parameterType"};
+  static_assert(sizeof(names) / sizeof(names[0]) == static_cast<std::size_t>(Kind::ParameterType) + 1);
+  return names[static_cast<std::size_t>(kind)];
+}
+
+// Expose collection shape and typed fields, never the actual setting values
+// in maps, tuples, arrays or parameter assignments.
+void clickHouseChildrenJson(std::ostream &out, const std::vector<ClickHouseSettings::Value> &values) {
+  if (values.empty()) return;
+  out << ",\"children\":[";
+  bool first = true;
+  for (const auto &value : values) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(clickHouseSettingKind(value.kind)) << ",\"range\":";
+    range(out, value.origin);
+    if (value.kind == ClickHouseSettings::Kind::ParameterType) {
+      out << ",\"type\":" << json(value.text);
+      if (!value.fieldName.empty()) {
+        out << ",\"field\":" << json(value.fieldName) << ",\"fieldRange\":";
+        range(out, value.fieldRange);
+      }
+    }
+    clickHouseChildrenJson(out, value.children);
+    out << '}';
+  }
+  out << ']';
+}
+
+void clickHouseSettingsJson(std::ostream &out, const std::shared_ptr<const ClickHouseSettings> &settings) {
+  if (!settings) return;
+  out << ",\"clickHouseSettings\":{\"range\":";
+  range(out, settings->origin);
+  out << ",\"entries\":[";
+  using Kind = ClickHouseSettings::Kind;
+  bool comma = false;
+  for (const auto &entry : settings->entries) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(entry.name);
+    if (entry.queryParameter) out << ",\"queryParameter\":true";
+    else if (!settings->standalone || entry.kind != Kind::String) out << ",\"value\":" << json(entry.value);
+    clickHouseChildrenJson(out, entry.children);
+    out << ",\"kind\":" << json(clickHouseSettingKind(entry.kind)) << ",\"nameRange\":";
+    range(out, entry.nameRange);
+    out << ",\"valueRange\":";
+    range(out, entry.valueRange);
+    out << '}';
+  }
+  out << "]}";
+}
+void clickHouseSubstitutionJson(std::ostream &out, const std::shared_ptr<const ClickHouseSubstitution> &parameter) {
+  if (!parameter) return;
+  out << ",\"clickHouseSubstitution\":{\"name\":" << json(parameter->name) << ",\"nameRange\":";
+  range(out, parameter->nameRange);
+  out << ",\"type\":" << json(parameter->type.text) << ",\"typeRange\":";
+  range(out, parameter->type.origin);
+  clickHouseChildrenJson(out, parameter->type.children);
+  out << '}';
+}
+void clickHouseOutputJson(std::ostream &out, const std::shared_ptr<const ClickHouseOutput> &output) {
+  if (!output) return;
+  out << ",\"clickHouseOutput\":{\"format\":" << json(output->format) << ",\"range\":";
+  range(out, output->origin);
+  out << ",\"formatRange\":";
+  range(out, output->formatRange);
+  clickHouseSettingsJson(out, output->settings);
+  out << '}';
+}
+void clickHouseJoinJson(std::ostream &out, const std::optional<ClickHouseJoinModifiers> &join) {
+  if (!join) return;
+  constexpr const char *names[]{"default", "any", "all"};
+  out << ",\"clickHouseJoin\":{\"global\":" << (join->global ? "true" : "false")
+      << ",\"strictness\":" << json(names[static_cast<std::size_t>(join->strictness)])
+      << ",\"range\":";
+  range(out, join->origin);
   out << '}';
 }
 
@@ -3224,11 +3475,18 @@ void oracleDatabaseLinkJson(std::ostream &out, const std::shared_ptr<const Link>
   }
   out << '}';
 }
-void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<OracleDatabaseLinkReference> &link) {
+template <typename Reference>
+void oracleDatabaseLinkReferenceJson(std::ostream &out, const Reference &link,
+                                     const char *key = "oracleDatabaseLink") {
   if (!link) return;
-  out << ",\"oracleDatabaseLink\":{\"name\":" << json(link->name) << ",\"range\":";
+  out << ',' << json(key) << ":{\"name\":" << json(link->name) << ",\"range\":";
   range(out, link->origin);
   out << '}';
+}
+void damengCallJson(std::ostream &out, const std::optional<DamengCallSyntax> &call) {
+  if (!call) return;
+  out << ",\"damengCall\":{\"explicitCall\":" << (call->explicitCall ? "true" : "false")
+      << ",\"parenthesized\":" << (call->parenthesized ? "true" : "false") << '}';
 }
 void informixDatabaseSessionJson(std::ostream &out, const std::shared_ptr<const InformixDatabaseSession> &session) {
   if (!session) return;
@@ -3896,7 +4154,7 @@ void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<Q
   out << '}';
 }
 template<class Spec, class WriteName, class WriteTarget>
-void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
+void inspectionJson(std::ostream &out, const Compilation &c, const std::optional<Spec> &inspection,
                     WriteName writeName, WriteTarget writeTarget) {
   out << ",\"inspection\":";
   if (!inspection) { out << "null"; return; }
@@ -3916,6 +4174,33 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.column) writeName(*value.column); else out << "null";
   if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  if (value.catalog) { out << ",\"catalog\":"; writeName(*value.catalog); }
+  if (value.catalogLiteral) out << ",\"catalogLiteral\":true";
+  if (value.dorisFunction) {
+    const auto &signature = *value.dorisFunction;
+    out << ",\"functionSignature\":{\"scope\":" << json(dorisFunctionScopeName(signature.scope))
+        << ",\"range\":";
+    range(out, signature.origin);
+    out << ",\"owner\":";
+    writeTarget(signature.owner);
+    out << ",\"arguments\":[";
+    bool comma = false;
+    for (const auto &argument : signature.arguments) {
+      if (comma) out << ',';
+      dumpTypeSpec(out, c, argument);
+      comma = true;
+    }
+    out << "]}";
+  }
+  if (value.dorisBrief) {
+    out << ",\"briefRange\":";
+    range(out, *value.dorisBrief);
+  }
+  if (!value.dorisBaseTable.empty()) {
+    out << ",\"baseTable\":";
+    writeTarget(value.dorisBaseTable);
+  }
+  if (value.describeAll) out << ",\"describeAll\":true";
   if (value.pinotTableType)
     out << ",\"pinotTableType\":" << json(*value.pinotTableType == PinotTableType::Offline ? "OFFLINE" : "REALTIME");
   doltRevisionJson(out, value.doltRevision);
@@ -4117,6 +4402,23 @@ void rows(std::ostream &out, const std::vector<std::vector<ExprId>> &values) {
     numbers(out, row);
   }
   out << ']';
+}
+template <class Name, class Table>
+void oracleErrorLoggingJson(std::ostream &out, const std::optional<BasicOracleErrorLogging<Name>> &log,
+                            Table table) {
+  if (!log) return;
+  out << ",\"oracleErrorLogging\":{\"range\":";
+  range(out, log->origin);
+  if (!log->table.empty()) {
+    out << ",\"table\":";
+    table(log->table);
+    out << ",\"tableRange\":";
+    range(out, log->tableOrigin);
+  }
+  if (log->tag) out << ",\"tag\":" << log->tag;
+  if (log->unlimited) out << ",\"rejectLimit\":\"UNLIMITED\"";
+  else if (log->rejectLimit) out << ",\"rejectLimit\":" << *log->rejectLimit;
+  out << '}';
 }
 template <class Branch, class Columns>
 void mergeJson(std::ostream &out, ExprId on, RelationId source,
@@ -4504,6 +4806,9 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
               [&](const auto &columns) { names(out, c, columns); });
   out << ",\"routine\":";
   names(out, c, s.routine);
+  oracleErrorLoggingJson(out, s.oracleErrorLogging, [&](const auto &table) { names(out, c, table); });
+  damengCallJson(out, s.damengCall);
+  oracleDatabaseLinkReferenceJson(out, s.oracleRoutineLink);
   out << ",\"arguments\":";
   numbers(out, s.arguments);
   sqlServerExecuteJson(out, c, s.sqlServerExecute);
@@ -4522,6 +4827,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
       names(out, c, s.target->partitionSelection);
     }
     indexHintsJson(out, s.target->indexHints, [&](const auto &entries) { names(out, c, entries); });
+    cockroachHintsJson(out, s.target->cockroachHints, [&](const auto &entry) { alias(out, c, entry); });
     sqlServerHintsJson(out, s.target->sqlServerHints, [&](const auto &entry) { alias(out, c, entry); },
                        [&](const auto &entries) { names(out, c, entries); });
     out << '}';
@@ -4619,6 +4925,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     names(out, c, r.usingColumns);
     ksqlJoinJson(out, r.ksqlJoinWindow);
+    clickHouseJoinJson(out, r.clickHouseJoin);
     questDbTimeJoinJson(out, r.questDbTimeJoin, [&](const auto &name) { return c.ast.identifier(name.identifier); });
     out << '}';
   }
@@ -4649,6 +4956,9 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
 
   out << ",\"routine\":";
   strings(out, m.routine);
+  oracleErrorLoggingJson(out, m.oracleErrorLogging, [&](const auto &table) { strings(out, table); });
+  damengCallJson(out, m.damengCall);
+  oracleDatabaseLinkReferenceJson(out, m.oracleRoutineLink);
   if (const auto &invocation = m.oracleCollectionProcedure) {
     if (const auto *method = oracleCollectionMethodSpec(invocation->method))
       out << ",\"oracleCollectionProcedure\":{\"method\":" << json(method->name)
@@ -4665,6 +4975,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
     out << ",\"alias\":" << json(m.target->alias)
         << ",\"inheritance\":" << int(m.target->inheritance);
     indexHintsJson(out, m.target->indexHints, [&](const auto &entries) { strings(out, entries); });
+    cockroachHintsJson(out, m.target->cockroachHints, [&](const auto &entry) { out << json(entry); });
     sqlServerHintsJson(out, m.target->sqlServerHints, [&](const auto &entry) { out << json(entry); },
                        [&](const auto &entries) { strings(out, entries); });
     out << '}';
@@ -4679,6 +4990,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
     out << ",\"alias\":" << json(m.targetReference->alias)
         << ",\"inheritance\":" << int(m.targetReference->inheritance);
     indexHintsJson(out, m.targetReference->indexHints, [&](const auto &entries) { strings(out, entries); });
+    cockroachHintsJson(out, m.targetReference->cockroachHints, [&](const auto &entry) { out << json(entry); });
     sqlServerHintsJson(out, m.targetReference->sqlServerHints, [&](const auto &entry) { out << json(entry); },
                        [&](const auto &entries) { strings(out, entries); });
     out << '}';
@@ -4780,6 +5092,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     strings(out, r.usingColumns);
     ksqlJoinJson(out, r.ksqlJoinWindow);
+    clickHouseJoinJson(out, r.clickHouseJoin);
     questDbTimeJoinJson(out, r.questDbTimeJoin, [](const auto &name) -> const auto & { return name; });
     out << '}';
   }
@@ -5027,6 +5340,12 @@ void mySqlExplainJson(std::ostream &out, const std::optional<MySqlExplain> &mode
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
       << ",\"analyze\":" << (mode->analyze ? "true" : "false");
+  if (mode->olap) {
+    const auto *option = detail::olapExplainOption(mode->olap->mode);
+    out << ",\"planMode\":" << json(option ? option->word : "DEFAULT")
+        << ",\"process\":" << (mode->olap->process ? "true" : "false") << ",\"prefixRange\":";
+    range(out, mode->olap->prefix);
+  }
   if (mode->format) out << ",\"format\":" << json(mySqlExplainFormatName(*mode->format));
   if (mode->connection) out << ",\"connection\":" << *mode->connection;
   if (mode->schema) out << ",\"schema\":" << json(*mode->schema);
@@ -5235,6 +5554,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  clickHouseSettingsJson(out, s.clickHouseSettings);
+  clickHouseOutputJson(out, s.clickHouseOutput);
   netezzaMaintenanceJson(out, s.netezzaMaintenance, [&](const auto &n) { names(out, c, n); },
                          [&](const auto &n) { names(out, c, n); });
   ksqlQueryJson(out, s.ksqlQuery);
@@ -5268,13 +5589,14 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     sqlServerCursorJson(out, *s.sqlServerCursor, s.source, [&](const auto &n) { names(out, c, {n}); },
                         [&](const auto &q) { names(out, c, q); });
   sqlServerScalarsJson(out, c, s, [](const auto &item) -> const auto & { return item.variable; });
-  inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
+  inspectionJson(out, c, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
   couchbaseProjectionJson(out, s.couchbaseProjection);
   couchbaseBindingsJson(out, s.couchbaseBindings, [&](const auto &name) { namePartJson(out, c, name); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
       [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
+  oracleDatabaseLinkReferenceJson(out, s.oracleCloseLink, "oracleCloseLink");
   db2SchemaJson(out, s.db2Schema);
   db2zStorageJson(out, s.db2zStorage);
   if (s.mariaDbDual) {
@@ -5290,6 +5612,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   informixDatabaseSessionJson(out, s.informixDatabaseSession);
+  if (s.dorisIndexPolicy)
+    dorisIndexPolicyJson(out, *s.dorisIndexPolicy, [&](const NamePart &name) { namePartJson(out, c, name); });
+  if (s.dorisIndexBuild)
+    dorisIndexBuildJson(out, *s.dorisIndexBuild, [&](const auto &table) { names(out, c, table); },
+                        [&](const auto &index) { namePartJson(out, c, index); });
+  if (s.olapRefresh) olapRefreshJson(out, *s.olapRefresh, [&](const auto &target) { names(out, c, target); });
+  if (s.olapNamespace) olapNamespaceJson(out, *s.olapNamespace);
   if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
   if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
   if (s.vitessVSchema)
@@ -5473,6 +5802,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       names(out, c, t.partitionSelection);
     }
     indexHintsJson(out, t.indexHints, [&](const auto &entries) { names(out, c, entries); });
+    cockroachHintsJson(out, t.cockroachHints, [&](const auto &entry) { alias(out, c, entry); });
     sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { alias(out, c, entry); },
                        [&](const auto &entries) { names(out, c, entries); });
     clickHouseSamplingJson(out, t.clickHouseSampling);
@@ -5606,15 +5936,17 @@ std::string dumpAST(const Compilation &c) {
     if (id > 1)
       out << ',';
     const auto &e = c.ast.expression(id);
-    out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind))
+    out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind, e.value))
         << ",\"range\":";
     range(out, e.range);
     out << ",\"value\":" << json(e.value) << ",\"name\":";
+    clickHouseSubstitutionJson(out, e.clickHouseSubstitution);
     names(out, c, e.name);
     if (e.exasolLocalAlias) {
       out << ",\"exasolLocalAlias\":";
       range(out, *e.exasolLocalAlias);
     }
+    oracleDatabaseLinkReferenceJson(out, e.oracleRoutineLink);
     if (e.oracleSequenceDatabaseLink) {
       out << ",\"databaseLink\":";
       names(out, c, *e.oracleSequenceDatabaseLink);
@@ -5625,8 +5957,8 @@ std::string dumpAST(const Compilation &c) {
     if (e.h2IncomingValue) out << ",\"h2IncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
-    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-    windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::TypeAnnotation ? ",\"annotationType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson || e.sqlServerJsonClause) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+    windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);sqlServerJsonClauseJson(out,e.sqlServerJsonClause);
     informixLocationJson(out, e.informixLocation, [&](const auto &n) { names(out, c, {n}); });
     oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
@@ -5637,7 +5969,7 @@ std::string dumpAST(const Compilation &c) {
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
     postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     duckDbColumnsJson(out, e.duckDbColumns);
-    duckDbLambdaJson(out, e.duckDbLambda, e.duckDbLambdaSymbol,
+    lambdaJson(out, e.duckDbLambda, e.duckDbLambdaSymbol,
                      [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     mySqlJsonValueJson(out, e.mySqlJsonValue);
     out << ",\"query\":" << e.query
@@ -5693,6 +6025,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
     pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
+    clickHouseSettingsJson(out, m.clickHouseSettings);
+    clickHouseOutputJson(out, m.clickHouseOutput);
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
     netezzaMaintenanceJson(out, m.netezzaMaintenance, [&](const auto &n) { strings(out, n); },
@@ -5729,13 +6063,14 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                           m.source, [&](const auto &n) { out << json(n); },
                           [&](const auto &q) { strings(out, q); });
     sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
-    inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
+    inspectionJson(out, c, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
     couchbaseProjectionJson(out, m.couchbaseProjection);
     couchbaseBindingsJson(out, m.couchbaseBindings, [&](const auto &name) { out << json(name); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
         [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
+    oracleDatabaseLinkReferenceJson(out, m.oracleCloseLink, "oracleCloseLink");
     db2SchemaJson(out, m.db2Schema);
     db2zStorageJson(out, m.db2zStorage);
     if (m.mariaDbDual) {
@@ -5751,6 +6086,14 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     informixDatabaseSessionJson(out, m.informixDatabaseSession);
+    if (m.dorisIndexPolicy)
+      dorisIndexPolicyJson(out, *m.dorisIndexPolicy, [&](const std::string &name) { out << json(name); },
+                           &m.dorisIndexPolicy->references);
+    if (m.dorisIndexBuild)
+      dorisIndexBuildJson(out, *m.dorisIndexBuild, [&](const auto &table) { strings(out, table); },
+                          [&](const auto &index) { out << json(index); }, &m.dorisIndexBuild->keyColumns);
+    if (m.olapRefresh) olapRefreshJson(out, *m.olapRefresh, [&](const auto &target) { strings(out, target); });
+    if (m.olapNamespace) olapNamespaceJson(out, *m.olapNamespace);
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
     if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
     if (m.vitessVSchema)
@@ -5853,8 +6196,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (id > 1)
         out << ',';
       const auto &e = m.expressions[id];
-      out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind))
+      out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind, e.value))
           << ",\"value\":" << json(e.value) << ",\"name\":";
+      clickHouseSubstitutionJson(out, e.clickHouseSubstitution);
       strings(out, e.name);
       out << ",\"nameQuoted\":[";
       bool quoteComma = false;
@@ -5865,6 +6209,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << (quoted ? "true" : "false");
       }
       out << "],\"unicodeString\":" << (e.unicodeString ? "true" : "false");
+      oracleDatabaseLinkReferenceJson(out, e.oracleRoutineLink);
       if (e.oracleSequenceDatabaseLink) {
         out << ",\"databaseLink\":";
         strings(out, *e.oracleSequenceDatabaseLink);
@@ -5896,6 +6241,18 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
+      if (isDorisGrammar(c.model.sourceExtension) && e.kind == ExprKind::Subscript && e.value == "." &&
+          e.operands.size() == 2) {
+        const auto &key = m.expressions.at(e.operands.back());
+        out << ",\"dorisStructField\":" << json(key.value) << ",\"dorisStructFieldRange\":";
+        range(out, key.origin);
+      }
+      if (e.clickHouseTupleColumnParts)
+        out << ",\"clickHouseTupleColumnParts\":" << unsigned(e.clickHouseTupleColumnParts);
+      if (e.castInputHint && e.kind == ExprKind::Parameter)
+        out << ",\"castInputHint\":" << e.castInputHint;
+      if (e.clickHouseTupleReceiver)
+        out << ",\"clickHouseTupleReceiver\":" << e.clickHouseTupleReceiver;
       if (e.trinoRowColumnParts)
         out << ",\"trinoRowColumnParts\":" << unsigned(e.trinoRowColumnParts);
       if (e.redshiftSuperColumnParts)
@@ -5911,8 +6268,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       }
       out << ",\"operands\":";
       numbers(out, e.operands);
-      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
-      windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::TypeAnnotation ? ",\"annotationType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson || e.sqlServerJsonClause) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+      windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);sqlServerJsonClauseJson(out,e.sqlServerJsonClause);
       informixLocationJson(out, e.informixLocation, [&](const auto &n) { out << json(n); });
       oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
@@ -5923,7 +6280,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       postgresJsonPredicateJson(out, e.postgresJsonPredicate);
       postgresJsonCall(out, e.postgresJson, [](const std::string &name) { return name; });
       duckDbColumnsJson(out, e.duckDbColumns);
-      duckDbLambdaJson(out, e.duckDbLambda, e.duckDbLambdaSymbol, [](const auto &name) { return name; });
+      lambdaJson(out, e.duckDbLambda, e.duckDbLambdaSymbol, [](const auto &name) { return name; });
       mySqlJsonValueJson(out, e.mySqlJsonValue);
       if(e.kind==ExprKind::Case) out << ",\"implicitCaseElse\":" << (e.implicitCaseElse?"true":"false");
       if(e.kind==ExprKind::Call) out<<",\"routineKind\":"<<json(routineKindName(callKind(e,c.dialect)))
@@ -6090,6 +6447,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         strings(out, t.partitionSelection);
       }
       indexHintsJson(out, t.indexHints, [&](const auto &entries) { strings(out, entries); });
+      cockroachHintsJson(out, t.cockroachHints, [&](const auto &entry) { out << json(entry); });
       sqlServerHintsJson(out, t.sqlServerHints, [&](const auto &entry) { out << json(entry); },
                          [&](const auto &entries) { strings(out, entries); });
       clickHouseSamplingJson(out, t.clickHouseSampling);

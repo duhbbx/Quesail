@@ -123,6 +123,11 @@ struct MetadataLookupIndex {
   DatabaseKind driver;
   bool caseSensitive;
   std::map<std::string,std::shared_ptr<const sql::compiler::SqlType>> types;
+  // Distinct completion spellings shared by readers of this snapshot.
+  // Preserve snapshot order without revisiting every routine, index and
+  // other non-relation object on each completion keystroke.
+  std::vector<int> relationRows, functionRows, procedureRows;
+  std::vector<std::string> databaseNames, schemaNames;
   std::unordered_map<std::string,std::vector<std::size_t>> names;
   std::unordered_map<std::string,std::vector<std::size_t>> relationObjects;
   std::unordered_map<std::size_t, std::shared_ptr<const sql::compiler::PostgresTypeDefinition>> postgresTypes;
@@ -147,11 +152,28 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
   lookup->caseSensitive=snapshot_->caseSensitive;
   for (const auto &type:snapshot_->typeFacts)
     lookup->types.emplace(type.first,std::make_shared<const sql::compiler::SqlType>(type.second));
+  const bool sqlServer = snapshot_->driver == DatabaseKind::SQLServer;
+  const bool olap = isAnalyticalMySql(snapshot_->driver);
+  const bool peers = sqlServer || olap || isMySqlFamily(snapshot_->driver);
+  std::set<std::string> databases, schemas;
   lookup->names.reserve(std::size_t(snapshot_->objects.size()));
   for (int i = 0; i < snapshot_->objects.size(); ++i) {
     const auto &o = snapshot_->objects[i];
     const auto kind = o.kind == "view" || o.kind=="materializedView" ? "table" : o.kind.toStdString();
-    const auto schema = normalized(o.schema.toStdString());
+    if (kind == "table") lookup->relationRows.push_back(i);
+    else if (kind == "function" || kind == "package_function") lookup->functionRows.push_back(i);
+    else if (kind == "procedure" || kind == "package_procedure") lookup->procedureRows.push_back(i);
+    if (peers && kind == "database" && !o.name.isEmpty()) {
+      const auto name = o.name.toStdString();
+      if (databases.insert(name).second) lookup->databaseNames.push_back(name);
+    }
+    const auto rawSchema = o.schema.toStdString();
+    if ((sqlServer || olap) && (kind == "schema" || kind == "table" || kind == "function" || kind == "procedure") &&
+        (o.database.isEmpty() || o.database == snapshot_->database)) {
+      const auto &owner = kind == "schema" ? o.name.toStdString() : rawSchema;
+      if (!owner.empty() && schemas.insert(owner).second) lookup->schemaNames.push_back(owner);
+    }
+    const auto schema = normalized(rawSchema);
     const auto name = kind != "table" && kind != "sequence" && isMySqlFamily(snapshot_->driver)
         ? folded(o.name.toStdString()) : normalized(o.name.toStdString());
     const auto key = o.packageName.isEmpty() ? indexKey(kind, schema, name)
@@ -224,7 +246,7 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
 static const std::string &lookupDatabase(const sql::compiler::NameResolutionContext &ctx,
                                          const std::vector<std::string> &name) {
   if ((sql::compiler::isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && name.size() == 2) ||
-      (ctx.dialect == sql::compiler::Dialect::SQLServer && name.size() == 3))
+      ((ctx.dialect == sql::compiler::Dialect::SQLServer || ctx.olapCatalogs) && name.size() == 3))
     return name.front();
   return ctx.database;
 }
@@ -233,11 +255,20 @@ static bool compatibleSnapshot(const MetadataSnapshotPtr &current, const Metadat
          (!current || (current->profileId == candidate->profileId && current->identity == candidate->identity &&
                        current->driver == candidate->driver));
 }
+// MySQL lower_case_table_names applies to database qualifiers as well as
+// tables. A SQL Server database collation does not tell us the server collation.
+static bool matchesDatabase(const MetadataSnapshot &snapshot, std::string_view requested,
+                            bool allowFolding = true) {
+  const auto stored = snapshot.database.toStdString();
+  return requested == stored || (allowFolding && !snapshot.caseSensitive && isMySqlFamily(snapshot.driver) &&
+      folded(std::string(requested)) == folded(stored));
+}
 MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(std::string_view database) const {
-  if (database.empty() || (snapshot_ && database == snapshot_->database.toStdString()))
+  if (database.empty() || (snapshot_ && matchesDatabase(*snapshot_, database)))
     return {};
   for (const auto &alternate : related_)
-    if (compatibleSnapshot(snapshot_, alternate) && database == alternate->database.toStdString())
+    if (compatibleSnapshot(snapshot_, alternate) &&
+        matchesDatabase(*alternate, database, snapshot_ && !snapshot_->caseSensitive))
       return alternate;
   return {};
 }
@@ -246,7 +277,7 @@ MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
   using namespace sql::compiler;
   if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && (name.size() == 1 || name.size() == 2))
     return relatedSnapshot(lookupDatabase(ctx, name));
-  if (ctx.dialect == Dialect::SQLServer && !name.empty() && name.size() <= 3)
+  if ((ctx.dialect == Dialect::SQLServer || ctx.olapCatalogs) && !name.empty() && name.size() <= 3)
     return relatedSnapshot(lookupDatabase(ctx, name));
   if (ctx.dialect == Dialect::Informix)
     return relatedSnapshot(ctx.database);
@@ -262,7 +293,8 @@ const std::vector<std::size_t> *MetadataCatalog::relationObjectsFor(
     const auto relation = lookup_->names.find(indexKey("table", schemaKey, tableKey));
     if (relation == lookup_->names.end()) continue;
     const auto &object = snapshot_->objects[int(relation->second.front())];
-    if (object.kind != "table" && !(snapshot_->driver == DatabaseKind::SQLServer && object.kind == "view")) break;
+    if (object.kind != "table" && !(snapshot_->driver == DatabaseKind::SQLServer && object.kind == "view") &&
+        !(snapshot_->driver == DatabaseKind::StarRocks && kind == "index" && object.kind == "materializedView")) break;
     const auto found = lookup_->relationObjects.find(indexKey(kind, schemaKey, tableKey));
     return found == lookup_->relationObjects.end() ? nullptr : &found->second;
   }
@@ -314,6 +346,83 @@ std::vector<std::string> MetadataCatalog::tableIndexKeys(
     }
   return {};
 }
+std::vector<std::string> MetadataCatalog::matchingNamespaces(
+    const sql::compiler::NameResolutionContext &ctx, sql::compiler::CatalogObjectKind kind,
+    std::size_t limit, const sql::compiler::NamespaceNameFilter &accept) const {
+  using namespace sql::compiler;
+  const bool databases = kind == CatalogObjectKind::Database;
+  if (!limit || (!databases && kind != CatalogObjectKind::Schema)) return {};
+  if (ctx.dialect != Dialect::SQLServer && !ctx.olapCatalogs &&
+      !(databases && isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema))
+    return CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
+  // While the active snapshot is pending, the editor may already have
+  // sibling snapshots. Only expose an unambiguous connection identity.
+  auto identity = snapshot_;
+  if (!identity) {
+    for (const auto &peer : related_) {
+      if (!peer || peer->invalidated) continue;
+      if (!compatibleSnapshot(identity, peer)) return {};
+      if (!identity) identity = peer;
+    }
+  }
+  if (!identity) return {};
+  // A compatible SQL frontend can be supplied by other native and JDBC
+  // drivers. Preserve their own catalog semantics without inferring peers.
+  if (ctx.dialect == Dialect::SQLServer ? identity->driver != DatabaseKind::SQLServer
+                                       : !isMySqlFamily(identity->driver) &&
+                                         !(ctx.olapCatalogs && isAnalyticalMySql(identity->driver)))
+    return CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
+  const bool active = snapshot_ && !snapshot_->invalidated && lookup_;
+  if (!databases && (!active || !matchesDatabase(*snapshot_, ctx.database))) {
+    // Never substitute the active database's schemas for a missing peer.
+    const auto peer = relatedSnapshot(ctx.database);
+    if (!peer) return {};
+    return MetadataCatalog(peer).matchingNamespaces(ctx, kind, limit, accept);
+  }
+  std::vector<std::string> names;
+  std::set<std::string> seen;
+  const auto offer = [&](const std::string &name) {
+    if (names.size() < limit && !name.empty() && !seen.count(name) &&
+        (!accept || accept(name)) && seen.insert(name).second)
+      names.push_back(name);
+  };
+  const bool discoverCatalogs = databases && ctx.olapCatalogs && ctx.separateMySqlSchema &&
+                                ctx.database.empty() && isAnalyticalMySql(identity->driver);
+  if (active) {
+    if (databases) {
+      const auto current = snapshot_->database.toStdString();
+      // Owner spellings are distinct. Two or more guarantee at least
+      // one non-legacy owner without scanning the cache per keystroke.
+      const auto &owners = lookup_->schemaNames;
+      if (!discoverCatalogs || owners.size() > 1 || (!owners.empty() && owners.front() != current))
+        offer(current);
+    }
+    // On an OLAP catalog snapshot, database records name the children
+    // of the catalog. They must not become peer catalog suggestions.
+    const bool olap = ctx.olapCatalogs && ctx.separateMySqlSchema && isAnalyticalMySql(identity->driver);
+    if (olap && !databases) {
+      for (const auto &name : lookup_->databaseNames) {
+        if (names.size() == limit) break;
+        offer(name);
+      }
+    }
+    if (!olap || !databases) {
+      for (const auto &name : databases ? lookup_->databaseNames : lookup_->schemaNames) {
+        if (names.size() == limit) break;
+        offer(name);
+      }
+    }
+  }
+  // Peer names are sufficient. Do not build indexes for every database
+  // just to serve a qualifier completion on the active connection.
+  if (databases && !discoverCatalogs) {
+    for (const auto &peer : related_) {
+      if (names.size() == limit) break;
+      if (compatibleSnapshot(identity, peer)) offer(peer->database.toStdString());
+    }
+  }
+  return names;
+}
 std::vector<sql::compiler::CatalogObjectDefinition>
 MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
     sql::compiler::CatalogObjectKind kind,std::size_t limit) const {
@@ -339,7 +448,7 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if (!snapshot_ || snapshot_->invalidated) return out;
   const bool trinoCatalogs = isTrinoFamily(snapshot_->driver) && kind == K::Database;
-  if (!trinoCatalogs && ctx.database != snapshot_->database.toStdString()) return out;
+  if (!trinoCatalogs && !matchesDatabase(*snapshot_, ctx.database)) return out;
   auto found=kinds.find(kind);if(found==kinds.end())return out;
   for(const auto &o:snapshot_->objects) {
     if(out.size()>=limit)break;
@@ -460,23 +569,22 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
   if (auto alternate = relatedSnapshot(ctx.database))
     return MetadataCatalog(std::move(alternate)).matchingRelations(ctx, limit, accept);
   std::vector<sql::compiler::TableDefinition> out;
-  if (!snapshot_ || snapshot_->invalidated ||
-      ctx.database != snapshot_->database.toStdString())
+  if (!lookup_ || !snapshot_ || snapshot_->invalidated || !matchesDatabase(*snapshot_, ctx.database))
     return out;
-  for (const auto &o : snapshot_->objects) {
-    if (out.size() >= limit)
-      break;
-    if (o.kind != "table" && o.kind != "view" && o.kind != "materializedView")
-      continue;
+  const bool olap = ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver);
+  for (const auto row : lookup_->relationRows) {
+    if (out.size() >= limit) break;
+    const auto &o = lookup_->objects.at(row);
+    if (olap && !o.database.isEmpty() && o.database != snapshot_->database) continue;
     sql::compiler::TableDefinition t;
-    t.database = o.database.toStdString();
+    t.database = (olap && o.database.isEmpty() ? snapshot_->database : o.database).toStdString();
     t.schema = o.schema.toStdString();
     t.name = o.name.toStdString();
-    t.comment = o.comments.toStdString();
     t.kind = o.kind == "table"  ? sql::compiler::ObjectKind::Table
              : o.kind == "view" ? sql::compiler::ObjectKind::View
                                 : sql::compiler::ObjectKind::MaterializedView;
     if (accept && !accept(t.database,t.schema,t.name,t.kind)) continue;
+    t.comment = o.comments.toStdString();
     t.complete = snapshot_->columnsComplete;
     t.arityKnown = t.complete;
     if (usesNativePostgres(snapshot_->driver) && o.kind == "table" && o.type == "foreign table")
@@ -497,16 +605,16 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
   if (auto alternate = relatedSnapshot(ctx.database))
     return MetadataCatalog(std::move(alternate)).matchingRoutines(ctx, procedure, limit, accept);
   std::vector<sql::compiler::RoutineDefinition> out;
-  if (!snapshot_ || snapshot_->invalidated ||
-      ctx.database != snapshot_->database.toStdString())
+  if (!lookup_ || !snapshot_ || snapshot_->invalidated || !matchesDatabase(*snapshot_, ctx.database))
     return out;
-  for (const auto &o : snapshot_->objects) {
-    if (out.size() >= limit)
-      break;
-    if (o.kind != (procedure ? "procedure" : "function") &&
-        o.kind != (procedure ? "package_procedure" : "package_function"))
-      continue;
-    auto database=o.database.toStdString(),schema=o.schema.toStdString(),name=o.name.toStdString();
+  const bool olap = ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver);
+  const auto &rows = procedure ? lookup_->procedureRows : lookup_->functionRows;
+  for (const auto row : rows) {
+    if (out.size() >= limit) break;
+    const auto &o = lookup_->objects.at(row);
+    if (olap && !o.database.isEmpty() && o.database != snapshot_->database) continue;
+    auto database = (olap && o.database.isEmpty() ? snapshot_->database : o.database).toStdString();
+    auto schema = o.schema.toStdString(), name = o.name.toStdString();
     auto package = o.packageName.toStdString();
     if (accept && !accept(database, schema, package, name)) continue;
     auto &routine = out.emplace_back(sql::compiler::RoutineDefinition{std::move(database), std::move(schema),
@@ -537,15 +645,24 @@ std::vector<std::string> MetadataCatalog::resolvedSchemas(
     const sql::compiler::NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
   if (!snapshot_ || name.empty() || name.size() > 3 ||
-      lookupDatabase(ctx, name) != snapshot_->database.toStdString())
+      !matchesDatabase(*snapshot_, lookupDatabase(ctx, name)))
     return {};
   if (name.size() == 3 && name[0] != snapshot_->database.toStdString())
     return {};
+  if (ctx.olapCatalogs && (ctx.separateMySqlSchema || name.size() == 3)) {
+    // A selected catalog without a database has no trustworthy search
+    // path. In particular, do not bind to an identically named table in
+    // the database that happened to be selected when the cache was built.
+    const auto &owner = name.size() == 1 ? ctx.schema : name[name.size() - 2];
+    if (owner.empty()) return {};
+    return {owner};
+  }
   if (name.size() > 1) {
     const auto schema = name[name.size() - 2];
-    if (isMySqlFamily(snapshot_->driver) &&
-        schema != snapshot_->database.toStdString())
-      return {};
+    if (isMySqlFamily(snapshot_->driver)) {
+      if (!matchesDatabase(*snapshot_, schema)) return {};
+      return {snapshot_->database.toStdString()};
+    }
     return {schema};
   }
   if (ctx.dialect == sql::compiler::Dialect::Db2) {
@@ -573,9 +690,18 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
         indexKey("table", normalized(schema), normalized(name.back())));
     if (found == lookup_->names.end())
       continue;
-    const auto &object = snapshot_->objects[int(found->second.front())];
+    const bool olap = ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver);
+    auto row = found->second.begin();
+    if (olap) {
+      row = std::find_if(row, found->second.end(), [&](const auto index) {
+        const auto &owner = snapshot_->objects.at(int(index)).database;
+        return owner.isEmpty() || owner == snapshot_->database;
+      });
+    }
+    if (row == found->second.end()) continue;
+    const auto &object = snapshot_->objects.at(int(*row));
     sql::compiler::TableDefinition table;
-    table.database = object.database.toStdString();
+    table.database = (olap && object.database.isEmpty() ? snapshot_->database : object.database).toStdString();
     table.schema = object.schema.toStdString();
     table.name = object.name.toStdString();
     table.comment = object.comments.toStdString();
@@ -609,6 +735,10 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
       definition.comment = column.comments.toStdString();
       definition.nonNullKnown = object.kind == "table" && (column.nonNullKnown ||
           (table.damengGeneratedColumn && definition.name == table.damengGeneratedColumn->name));
+      if (isMySqlFamily(snapshot_->driver) && object.kind == "table") {
+        definition.mysqlGenerated = column.mysqlGenerated;
+        definition.mysqlAutoIncrement = column.mysqlAutoIncrement;
+      }
       definition.postgresGenerated = column.postgresGenerated;
       if (snapshot_->driver == DatabaseKind::Derby && object.kind == "table") {
         definition.derbyGeneratedExpression = column.derbyGeneration == DerbyColumnGeneration::Expression;
@@ -679,6 +809,11 @@ bool MetadataCatalog::tableLookupComplete(
     return false;
   for (const auto &schema : schemas) {
     bool known = snapshot_->searchPath.contains(QString::fromStdString(schema));
+    if (!known && ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver)) {
+      // A suggested schema or a partial external catalog is not proof
+      // that its tables were loaded. Only trust covered database paths.
+      return false;
+    }
     if (!known)
       for (const auto &object : snapshot_->objects)
         if (object.schema.toStdString() == schema &&
@@ -702,16 +837,19 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
     return MetadataCatalog(std::move(alternate)).findRoutines(scope, name, procedure);
   }
   std::vector<sql::compiler::RoutineDefinition> result;
-  if (!snapshot_ || !snapshot_->usable() || name.empty() ||
-      lookupDatabase(ctx, name) != snapshot_->database.toStdString())
+  if (!lookup_ || !snapshot_ || !snapshot_->usable() || name.empty() ||
+      !matchesDatabase(*snapshot_, lookupDatabase(ctx, name)))
     return result;
+  const bool olap = ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver);
   const auto append = [&](const std::string &key) {
     const auto found = lookup_->names.find(key);
     if (found == lookup_->names.end()) return;
     for (auto id : found->second) {
       using namespace sql::compiler;
-      const auto &o = snapshot_->objects[int(id)];
-      RoutineDefinition routine{o.database.toStdString(), o.schema.toStdString(),
+      const auto &o = lookup_->objects.at(int(id));
+      if (olap && !o.database.isEmpty() && o.database != snapshot_->database) continue;
+      RoutineDefinition routine{(olap && o.database.isEmpty() ? snapshot_->database : o.database).toStdString(),
+                                o.schema.toStdString(),
                                 o.name.toStdString(),
                                 std::size_t(std::max(0, o.minArgs)),
                                 std::size_t(std::max(0, o.maxArgs)), procedure,

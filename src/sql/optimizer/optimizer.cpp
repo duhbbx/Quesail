@@ -835,6 +835,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       }
       context.charge(sizeof(set)+set.size()*sizeof(compiler::ExprId));
     }
+    if (q.oracleErrorLogging)
+      context.fail(q.oracleErrorLogging->origin, "Oracle DML error logging needs the native write planner");
     if (q.kind==compiler::StatementKind::Merge) {
       using namespace compiler;
       if (q.h2MergeKeys)
@@ -899,7 +901,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
     if (q.prewhere || q.qualify || q.systemTime || q.context.cockroachHistoricalRead || q.limitBy || q.groupByAll ||
-        !q.clickHouseScalars.empty() || q.clickHouseInterpolation ||
+        !q.clickHouseScalars.empty() || q.clickHouseInterpolation || q.clickHouseSettings ||
+        std::any_of(q.relations.begin(), q.relations.end(), [](const auto &r) { return bool(r.clickHouseJoin); }) ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);
         }) ||
@@ -929,6 +932,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(table.oracleDatabaseLink->origin, "remote relations must use the database optimizer");
       if (table.oracleSynonym != compiler::OracleSynonymResolution::None)
         context.fail(table.sourceNameOrigin, "Oracle synonym access paths must use the database optimizer");
+      if (table.cockroachHints)
+        context.fail(table.cockroachHints->origin, "CockroachDB 表提示需由数据库优化器处理");
       if (!table.indexHints.empty())
         context.fail(table.indexHints.front().origin, "table index hints must use the database optimizer");
       if (!table.sqlServerHints.empty())
@@ -1040,12 +1045,20 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       for (const auto &projection:output.projections) context.charge(projection.alias.size());
     }
     for (const auto &e : q.expressions) {
+      if (e.sqlServerJsonClause)
+        context.fail(e.origin, "JSON function clauses require native SQL Server evaluation");
+      if (e.kind == compiler::ExprKind::Db2OrderOf)
+        context.fail(e.origin, "Db2 inherited sort keys require native planning");
+      if (e.kind == compiler::ExprKind::OracleRemoteCall)
+        context.fail(e.origin, "Oracle remote calls require a native database link session");
       if (e.kind == compiler::ExprKind::SequenceValue || e.kind == compiler::ExprKind::OracleSequenceValue)
         context.fail(e.origin, "sequence values depend on native evaluation order and session state");
       if (e.kind == compiler::ExprKind::Name && (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM"))
         context.fail(e.origin, "Oracle pseudocolumns require native row semantics");
       if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
-      if (e.mysqlGroupConcat) context.fail(e.origin, "GROUP_CONCAT must use the database optimizer");
+      if (e.mysqlGroupConcat)
+        context.fail(e.origin, e.mysqlGroupConcat->jsonArray ? "MariaDB JSON_ARRAYAGG must use the database optimizer"
+                                                            : "GROUP_CONCAT must use the database optimizer");
       if (e.kind == compiler::ExprKind::Db2SpecialRegister)
         context.fail(e.origin, "Db2 special registers must use the database's current session");
       if (e.aggregateInputOrder)

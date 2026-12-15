@@ -37,6 +37,10 @@ struct CompletionOptions {
   // the short column name would be unambiguous.
   bool qualifyColumnsWithAlias = false;
   KeywordCase keywordCase = KeywordCase::Upper;
+  // Expression names only. Explicit sequence members and DDL targets stay available.
+  bool suggestSequenceNames = true;
+  // Automatic popups must leave Enter available when naming a new alias.
+  bool automatic = false;
 };
 struct CompletionResult {
   std::vector<CompletionItem> items;

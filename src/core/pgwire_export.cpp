@@ -1,4 +1,5 @@
 #include "quesail/pgwire_export.hpp"
+#include "postgres_catalog_version.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
@@ -571,28 +572,48 @@ QString exportPostgresSchemaObjectsSql(Database& db, const QString& schema,
         return {};
     const TaskContext task{cancel, {}};
     QStringList blocks;
-    if (options.includeSequences) {
-        try {
-            const auto seqs = read(db,
-                QStringLiteral("SELECT sequencename,start_value,increment_by,min_value,max_value,cache_size,cycle "
-                               "FROM pg_catalog.pg_sequences WHERE schemaname=$1 ORDER BY sequencename"),
-                task, {trimmedSchema}, 4000);
-            for (const auto& row : seqs.rows) {
-                const QString seqName = row.value(0).toString();
-                if (seqName.isEmpty()) continue;
-                const auto minVal = row.value(3).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(3).toLongLong());
-                const auto maxVal = row.value(4).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(4).toLongLong());
-                blocks << buildPostgresSequenceDdl(
-                    trimmedSchema, seqName, row.value(1).toLongLong(), row.value(2).toLongLong(),
-                    minVal, maxVal, row.value(5).toLongLong(), row.value(6).toBool());
-            }
-        } catch (const std::exception&) {
-            if (cancel->load()) throw;
+    if (!options.includeSequences && !options.includeViews && !options.includeFunctions) return {};
+    const auto version = design::postgresCatalogVersion(db.serverVersion());
+    const auto extensions = read(db,
+        QStringLiteral("SELECT e.extname FROM pg_catalog.pg_extension e "
+                       "JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace "
+                       "WHERE n.nspname=$1 AND e.extname<>'plpgsql' ORDER BY e.extname"),
+        task, {trimmedSchema}, 4000);
+    for (const auto &row : extensions.rows) {
+        blocks << QStringLiteral("CREATE EXTENSION IF NOT EXISTS ") +
+            quoteIdentifier(row.at(0).toString(),DatabaseKind::PostgreSQL) +
+            QStringLiteral(" WITH SCHEMA ") + quoteIdentifier(trimmedSchema,DatabaseKind::PostgreSQL) + ';';
+    }
+    // OIDs can overlap between pg_class and pg_proc. Match the catalog as
+    // well as the object and only skip dependencies owned by an extension.
+    const auto userObject = [](bool routine) {
+        return QStringLiteral(" AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d "
+                              "WHERE d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e' ") +
+               (routine ? QStringLiteral("AND d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid)")
+                        : QStringLiteral("AND d.classid='pg_catalog.pg_class'::regclass AND d.objid=c.oid)"));
+    };
+    if (options.includeSequences && (version.isNull() || version >= QVersionNumber(10))) {
+        const auto seqs = read(db,
+            QStringLiteral("SELECT s.sequencename,s.start_value,s.increment_by,s.min_value,s.max_value,s.cache_size,s.cycle::int "
+                           "FROM pg_catalog.pg_sequences s JOIN pg_catalog.pg_namespace n ON n.nspname=s.schemaname "
+                           "JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=s.sequencename "
+                           "WHERE n.nspname=$1 AND c.relkind='S'") + userObject(false) + " ORDER BY s.sequencename",
+            task, {trimmedSchema}, 4000);
+        for (const auto& row : seqs.rows) {
+            const QString seqName = row.value(0).toString();
+            if (seqName.isEmpty()) continue;
+            const auto minVal = row.value(3).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(3).toLongLong());
+            const auto maxVal = row.value(4).isNull() ? std::optional<qint64>{} : std::optional<qint64>(row.value(4).toLongLong());
+            blocks << buildPostgresSequenceDdl(
+                trimmedSchema, seqName, row.value(1).toLongLong(), row.value(2).toLongLong(),
+                minVal, maxVal, row.value(5).toLongLong(), row.value(6).toBool());
         }
     }
     if (options.includeViews) {
         const auto views = read(db,
-            QStringLiteral("SELECT viewname,definition FROM pg_catalog.pg_views WHERE schemaname=$1 ORDER BY viewname"),
+            QStringLiteral("SELECT c.relname,pg_catalog.pg_get_viewdef(c.oid) FROM pg_catalog.pg_class c "
+                           "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                           "WHERE n.nspname=$1 AND c.relkind='v'") + userObject(false) + " ORDER BY c.relname",
             task, {trimmedSchema}, 4000);
         for (const auto& row : views.rows) {
             const QString viewName = row.value(0).toString();
@@ -610,9 +631,10 @@ QString exportPostgresSchemaObjectsSql(Database& db, const QString& schema,
         const auto funcs = read(db,
             QStringLiteral("SELECT pg_catalog.pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p "
                            "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-                           "WHERE n.nspname=$1 AND p.prokind IN ('f','p','w') "
-                           "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid=p.oid AND d.deptype='e') "
-                           "ORDER BY p.proname,p.oid"),
+                           "WHERE n.nspname=$1 AND ") +
+                (!version.isNull() && version < QVersionNumber(11)
+                    ? QStringLiteral("NOT p.proisagg") : QStringLiteral("p.prokind IN ('f','p','w')")) +
+                userObject(true) + " ORDER BY p.proname,p.oid",
             task, {trimmedSchema}, 4000);
         for (const auto& row : funcs.rows) {
             QString def = row.value(0).toString().trimmed();

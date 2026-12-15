@@ -222,7 +222,17 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
   return source;
 }
 RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+  std::optional<NamePart> prefixAlias;
+  if (context_.options.extension == SqlExtension::DuckDb && s.kind == StatementKind::Select &&
+      nameToken() && at(":", 1)) {
+    prefixAlias = declaredAlias();
+    expect(":");
+    if (nameToken() && at(":", 1)) fail("a table reference cannot have two prefix aliases");
+  }
   if (at("(") && !derivedTableAhead() && !dialectRowSourceAhead()) {
+    if (prefixAlias)
+      fail("aliases on joined table groups require a separate namespace",
+           DiagnosticCode::UnsupportedSyntax);
     if (depth_ >= context_.options.limits.nesting)
       fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
     struct Guard {
@@ -266,6 +276,16 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
       : productSource ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
+  if (lateralDerived) source.range.begin = lateralBegin;
+  if (prefixAlias) {
+    // Table functions install an implicit relation name. Keep their output
+    // columns intact and replace only the relation binding before scope entry.
+    if (source.alias && !source.inferredFunctionAlias)
+      fail("a table reference cannot have both prefix and postfix aliases");
+    source.alias = prefixAlias;
+    source.inferredFunctionAlias = false;
+    source.range.begin = prefixAlias->range.begin;
+  }
   if (aliases) {
     implicitRowSource(source, *aliases);
     if (source.alias || !source.name.empty()) {
@@ -274,7 +294,6 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     }
   }
   source.sourceLateralKeyword |= lateralKeyword;
-  if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
       source.googleSqlUnnest || source.firebirdProcedure || source.derbyTableFunction ||
       source.snowflakeFlatten || source.redshiftSuperSource ||

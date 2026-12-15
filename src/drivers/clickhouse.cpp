@@ -85,7 +85,7 @@ public:
     }
     QueryResult executeBound(const QString& statement, const QVector<QVariant>& parameters,
                              QueryLimits limits, const Cancellation& cancel) override {
-        native::validate(statement, sql::Dialect::MySQL);
+        native::validate(statement, sql::Dialect::ClickHouse);
         clickhouse::Query query(statement.toStdString());
         for (int i = 0; i < parameters.size(); ++i) {
             const auto& value = parameters[i];

@@ -24,6 +24,7 @@ QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringLi
 QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquoteTableIdentifier(t.text,kind);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
 bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
     a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
+    a.node.tableProperties.value("postgresPartitionKey")==b.node.tableProperties.value("postgresPartitionKey") &&
     a.node.tableProperties.value("tiDbPrimaryKeyType")==b.node.tableProperties.value("tiDbPrimaryKeyType") &&
     a.cloudberryDistribution == b.cloudberryDistribution && a.goldenDbPlacement == b.goldenDbPlacement && a.goldenDbShardKeys == b.goldenDbShardKeys &&
 
@@ -57,6 +58,38 @@ QString teradataForeignKey(const ConnectionProfile& p,const CatalogNode& table,c
         (dropping || object.method.isEmpty()?QString{}:object.method+" ")+tableDdlName(p,parent)+
         " ("+formatIdentifierList(object.referenceColumns,p.driver)+")";
 }
+static QString postgresIndexSuffix(const TableObject &o, K kind) {
+    if (o.includedColumns.isEmpty() && !o.nullsNotDistinct && o.indexStorageParameters.isEmpty())
+        return {};
+    if (!usesNativePostgres(kind) && !usesGaussJdbc(kind) && !usesPostgresTableDesignJdbc(kind))
+        fail("无效的约束类型");
+    QString suffix;
+    if (!o.includedColumns.isEmpty()) {
+        for (const auto &column : o.includedColumns)
+            name(column);
+        suffix += " INCLUDE (" + formatIdentifierList(o.includedColumns, kind) + ")";
+    }
+    if (o.nullsNotDistinct && !o.constraint) {
+        if (!o.unique) fail("无效的约束类型");
+        suffix += " NULLS NOT DISTINCT";
+    }
+    if (!o.indexStorageParameters.isEmpty()) {
+        // Also validate definitions deserialized from a project file.
+        const auto args = "(" + o.indexStorageParameters + ")";
+        expression(args, kind);
+        int depth = 0;
+        const auto ts = tokens(args, kind);
+        for (const auto &t : ts) {
+            if (t.kind != sql::TokenKind::Symbol) continue;
+            if (t.text == "(") ++depth;
+            if (t.text == ")" && --depth == 0 && t.end != ts.back().end)
+                fail("请填写单个表达式");
+        }
+        suffix += " WITH " + args;
+    }
+    return suffix;
+}
+
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Inceptor && o.kind==TableObjectKind::Check)fail("Inceptor 不支持 CHECK 约束。");if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+tableDdlIdentifier(o.name,k)+" ";
     if (k==K::Teradata && o.kind==TableObjectKind::ForeignKey) return teradataForeignKey(p,table,o,false);
     if ((k==K::Vertica || k==K::Exasol) && o.kind==TableObjectKind::ForeignKey) {
@@ -105,7 +138,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
     }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(usesHiveFieldDdl(k))out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
-    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
+    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out += (o.nullsNotDistinct ? "UNIQUE NULLS NOT DISTINCT (" : "UNIQUE (") + o.expression + ")" + postgresIndexSuffix(o,k);if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::Derby && !o.enabled) fail("请用原生 SQL 管理未执行约束。");
@@ -298,6 +331,19 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
                tableDdlIdentifier(fields.front(), k) + ") SYNC";
     }
     QString out="CREATE "+QString(o.unique?"UNIQUE ":"");
+    if (k == K::Dameng && (method == "SPATIAL" || method == "BITMAP")) {
+        if (o.unique || o.constraint || !o.enabled) fail("无效的约束类型");
+        if (method == "SPATIAL") {
+            const auto parts = tokens(o.expression, k);
+            const bool ordered = parts.size() == 2 && parts.last().kind == sql::TokenKind::Word &&
+                (parts.last().text.toUpper() == "ASC" || parts.last().text.toUpper() == "DESC");
+            if ((parts.size() != 1 && !ordered) ||
+                (parts.first().kind != sql::TokenKind::Word && parts.first().kind != sql::TokenKind::Identifier))
+                fail("索引方法格式无效");
+        }
+        out += method + " ";
+        method.clear();
+    }
     if(k==K::CockroachDb && (method=="GIN" || method=="INVERTED")) {
         if(o.unique)fail("CockroachDB 倒排索引不能设为 UNIQUE");
         out+="INVERTED ";
@@ -327,6 +373,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     } else {
         out+=" ("+o.expression+")";
     }
+    out += postgresIndexSuffix(o, k);
     if(mysql(k) && !method.isEmpty())out+=" USING "+method;
     if (!o.tablespace.isEmpty()) {
         if (!supportsIndexTablespace(k)) fail("该数据库的索引设计器不支持指定独立表空间");
@@ -807,6 +854,10 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }
-QJsonObject tableDefinitionJson(const TableDefinition& d){QJsonArray cols,objects;for(const auto& c:d.columns)cols.append(QJsonObject{{"originalName",c.originalName},{"name",c.name},{"type",c.type},{"default",c.defaultExpression},{"attributes",c.attributes},{"protected",c.protectedReason},{"nullable",c.nullable},{"primaryKey",c.primaryKey},{"comment",c.comment},{"generated",c.generatedExpression},{"generation",c.generation},{"collation",c.collation},{"defaultConstraint",c.defaultConstraint},{"autoIncrement",c.autoIncrement}});for(const auto& o:d.objects)objects.append(QJsonObject{{"kind",int(o.kind)},{"originalName",o.originalName},{"name",o.name},{"expression",o.expression},{"method",o.method},{"predicate",o.predicate},{"comment",o.comment},{"columns",QJsonArray::fromStringList(o.columns)},{"referenceColumns",QJsonArray::fromStringList(o.referenceColumns)},{"referenceDatabase",o.referenceDatabase},{"referenceSchema",o.referenceSchema},{"referenceTable",o.referenceTable},{"onDelete",o.onDelete},{"onUpdate",o.onUpdate},{"sql",o.sql},{"sqlMode",o.sqlMode},{"protected",o.protectedReason},{"unique",o.unique},{"constraint",o.constraint},{"deferrable",o.deferrable},{"initiallyDeferred",o.initiallyDeferred},{"enabled",o.enabled},{"tablespace",o.tablespace},{"tablespaceMovable",o.tablespaceMovable},{"migrationIssue",o.migrationIssue}});return {{"columns",cols},{"objects",objects},{"comment",d.comment},{"primaryKeyName",d.primaryKeyName},{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace},{"rawSql",d.rawSql},{"sqlMode",d.sqlMode},{"timescaleTimeColumn",d.timescaleTimeColumn},{"timescaleChunkInterval",d.timescaleChunkInterval},{"cloudberryDistribution",d.cloudberryDistribution},{"goldenDbPlacement",d.goldenDbPlacement},{"goldenDbShardKeys",QJsonArray::fromStringList(d.goldenDbShardKeys)},{"goldenDbGroups",QJsonArray::fromStringList(d.goldenDbGroups)},{"tdSqlLayout",d.tdSqlLayout},{"tdSqlShardKey",d.tdSqlShardKey},{"withoutRowid",d.withoutRowid},{"strict",d.strict},{"detailsLoaded",d.detailsLoaded}};}
-TableDefinition tableDefinitionFromJson(const QJsonObject& value){TableDefinition d;for(auto v:value["columns"].toArray()){auto a=v.toObject();TableColumn c;c.originalName=a["originalName"].toString();c.name=a["name"].toString();c.type=a["type"].toString();c.defaultExpression=a["default"].toString();c.attributes=a["attributes"].toString();c.protectedReason=a["protected"].toString();c.nullable=a["nullable"].toBool(true);c.primaryKey=a["primaryKey"].toInt();c.comment=a["comment"].toString();c.generatedExpression=a["generated"].toString();c.generation=a["generation"].toString();c.collation=a["collation"].toString();c.defaultConstraint=a["defaultConstraint"].toString();c.autoIncrement=a["autoIncrement"].toBool();d.columns<<c;}for(auto v:value["objects"].toArray()){auto a=v.toObject();TableObject o;o.kind=TableObjectKind(a["kind"].toInt());o.originalName=a["originalName"].toString();o.name=a["name"].toString();o.expression=a["expression"].toString();o.method=a["method"].toString();o.predicate=a["predicate"].toString();o.comment=a["comment"].toString();for(auto c:a["columns"].toArray())o.columns<<c.toString();for(auto c:a["referenceColumns"].toArray())o.referenceColumns<<c.toString();o.referenceDatabase=a["referenceDatabase"].toString();o.referenceSchema=a["referenceSchema"].toString();o.referenceTable=a["referenceTable"].toString();o.onDelete=a["onDelete"].toString("NO ACTION");o.onUpdate=a["onUpdate"].toString("NO ACTION");o.sql=a["sql"].toString();o.sqlMode=a["sqlMode"].toString();o.protectedReason=a["protected"].toString();o.unique=a["unique"].toBool();o.constraint=a["constraint"].toBool();o.deferrable=a["deferrable"].toBool();o.initiallyDeferred=a["initiallyDeferred"].toBool();o.enabled=a["enabled"].toBool(true);o.tablespace=a["tablespace"].toString();o.tablespaceMovable=a["tablespaceMovable"].toBool(true);o.migrationIssue=a["migrationIssue"].toString();d.objects<<o;}d.comment=value["comment"].toString();d.primaryKeyName=value["primaryKeyName"].toString();d.engine=value["engine"].toString();d.charset=value["charset"].toString();d.collation=value["collation"].toString();d.rowFormat=value["rowFormat"].toString();d.tablespace=value["tablespace"].toString();d.rawSql=value["rawSql"].toString();d.sqlMode=value["sqlMode"].toString();d.timescaleTimeColumn=value["timescaleTimeColumn"].toString();d.timescaleChunkInterval=value["timescaleChunkInterval"].toString();d.cloudberryDistribution=value["cloudberryDistribution"].toString();d.goldenDbPlacement=value["goldenDbPlacement"].toString();for(auto v:value["goldenDbShardKeys"].toArray())d.goldenDbShardKeys<<v.toString();for(auto v:value["goldenDbGroups"].toArray())d.goldenDbGroups<<v.toString();d.tdSqlLayout=value["tdSqlLayout"].toString();d.tdSqlShardKey=value["tdSqlShardKey"].toString();d.withoutRowid=value["withoutRowid"].toBool();d.strict=value["strict"].toBool();d.detailsLoaded=value["detailsLoaded"].toBool();return d;}
+QJsonObject tableDefinitionJson(const TableDefinition& d){QJsonArray cols,objects;for(const auto& c:d.columns)cols.append(QJsonObject{{"originalName",c.originalName},{"name",c.name},{"type",c.type},{"default",c.defaultExpression},{"attributes",c.attributes},{"protected",c.protectedReason},{"nullable",c.nullable},{"primaryKey",c.primaryKey},{"comment",c.comment},{"generated",c.generatedExpression},{"generation",c.generation},{"collation",c.collation},{"defaultConstraint",c.defaultConstraint},{"autoIncrement",c.autoIncrement}});for(const auto& o:d.objects)objects.append(QJsonObject{{"kind",int(o.kind)},{"originalName",o.originalName},{"name",o.name},{"expression",o.expression},{"method",o.method},{"predicate",o.predicate},{"comment",o.comment},{"columns",QJsonArray::fromStringList(o.columns)},{"referenceColumns",QJsonArray::fromStringList(o.referenceColumns)},{"referenceDatabase",o.referenceDatabase},{"referenceSchema",o.referenceSchema},{"referenceTable",o.referenceTable},{"onDelete",o.onDelete},{"onUpdate",o.onUpdate},{"sql",o.sql},{"sqlMode",o.sqlMode},{"protected",o.protectedReason},{"unique",o.unique},{"constraint",o.constraint},{"deferrable",o.deferrable},{"initiallyDeferred",o.initiallyDeferred},{"enabled",o.enabled},{"tablespace",o.tablespace},{"tablespaceMovable",o.tablespaceMovable},{"migrationIssue",o.migrationIssue},{"includedColumns",QJsonArray::fromStringList(o.includedColumns)},{"indexStorageParameters",o.indexStorageParameters},{"nullsNotDistinct",o.nullsNotDistinct}});return {{"columns",cols},{"objects",objects},{"comment",d.comment},{"primaryKeyName",d.primaryKeyName},{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace},{"rawSql",d.rawSql},{"sqlMode",d.sqlMode},{"timescaleTimeColumn",d.timescaleTimeColumn},{"timescaleChunkInterval",d.timescaleChunkInterval},{"cloudberryDistribution",d.cloudberryDistribution},{"goldenDbPlacement",d.goldenDbPlacement},{"goldenDbShardKeys",QJsonArray::fromStringList(d.goldenDbShardKeys)},{"goldenDbGroups",QJsonArray::fromStringList(d.goldenDbGroups)},{"tdSqlLayout",d.tdSqlLayout},{"tdSqlShardKey",d.tdSqlShardKey},{"withoutRowid",d.withoutRowid},{"strict",d.strict},{"detailsLoaded",d.detailsLoaded}};}
+TableDefinition tableDefinitionFromJson(const QJsonObject& value){TableDefinition d;for(auto v:value["columns"].toArray()){auto a=v.toObject();TableColumn c;c.originalName=a["originalName"].toString();c.name=a["name"].toString();c.type=a["type"].toString();c.defaultExpression=a["default"].toString();c.attributes=a["attributes"].toString();c.protectedReason=a["protected"].toString();c.nullable=a["nullable"].toBool(true);c.primaryKey=a["primaryKey"].toInt();c.comment=a["comment"].toString();c.generatedExpression=a["generated"].toString();c.generation=a["generation"].toString();c.collation=a["collation"].toString();c.defaultConstraint=a["defaultConstraint"].toString();c.autoIncrement=a["autoIncrement"].toBool();d.columns<<c;}for(auto v:value["objects"].toArray()){auto a=v.toObject();TableObject o;o.kind=TableObjectKind(a["kind"].toInt());o.originalName=a["originalName"].toString();o.name=a["name"].toString();o.expression=a["expression"].toString();o.method=a["method"].toString();o.predicate=a["predicate"].toString();o.comment=a["comment"].toString();for(auto c:a["columns"].toArray())o.columns<<c.toString();for(auto c:a["referenceColumns"].toArray())o.referenceColumns<<c.toString();o.referenceDatabase=a["referenceDatabase"].toString();o.referenceSchema=a["referenceSchema"].toString();o.referenceTable=a["referenceTable"].toString();o.onDelete=a["onDelete"].toString("NO ACTION");o.onUpdate=a["onUpdate"].toString("NO ACTION");o.sql=a["sql"].toString();o.sqlMode=a["sqlMode"].toString();o.protectedReason=a["protected"].toString();o.unique=a["unique"].toBool();o.constraint=a["constraint"].toBool();o.deferrable=a["deferrable"].toBool();o.initiallyDeferred=a["initiallyDeferred"].toBool();o.enabled=a["enabled"].toBool(true);o.tablespace=a["tablespace"].toString();o.tablespaceMovable=a["tablespaceMovable"].toBool(true);o.migrationIssue=a["migrationIssue"].toString();
+        for (const auto &column : a["includedColumns"].toArray()) o.includedColumns << column.toString();
+        o.indexStorageParameters = a["indexStorageParameters"].toString();
+        o.nullsNotDistinct = a["nullsNotDistinct"].toBool();
+        d.objects<<o;}d.comment=value["comment"].toString();d.primaryKeyName=value["primaryKeyName"].toString();d.engine=value["engine"].toString();d.charset=value["charset"].toString();d.collation=value["collation"].toString();d.rowFormat=value["rowFormat"].toString();d.tablespace=value["tablespace"].toString();d.rawSql=value["rawSql"].toString();d.sqlMode=value["sqlMode"].toString();d.timescaleTimeColumn=value["timescaleTimeColumn"].toString();d.timescaleChunkInterval=value["timescaleChunkInterval"].toString();d.cloudberryDistribution=value["cloudberryDistribution"].toString();d.goldenDbPlacement=value["goldenDbPlacement"].toString();for(auto v:value["goldenDbShardKeys"].toArray())d.goldenDbShardKeys<<v.toString();for(auto v:value["goldenDbGroups"].toArray())d.goldenDbGroups<<v.toString();d.tdSqlLayout=value["tdSqlLayout"].toString();d.tdSqlShardKey=value["tdSqlShardKey"].toString();d.withoutRowid=value["withoutRowid"].toBool();d.strict=value["strict"].toBool();d.detailsLoaded=value["detailsLoaded"].toBool();return d;}
 }

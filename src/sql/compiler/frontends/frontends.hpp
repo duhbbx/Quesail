@@ -8,6 +8,8 @@ public:
 
 protected:
   std::optional<Statement> dialectStatement() override;
+  Statement olapMetadataRefresh();
+  std::optional<Statement> olapNamespaceStatement();
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   Statement inspectionStatement() override;
@@ -22,14 +24,101 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+// Common single-column index grammar, with dialect-specific USING and
+// properties. Plain MySQL and the other MySQL derivatives never enter it.
+class OlapParser : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+protected:
+  void viewWords(std::initializer_list<std::string_view>);
+  bool viewKeyword(std::string_view);
+  void requireViewKeyword(std::string_view);
+  void indexOptions(StarRocksIndexOptions &);
+
+private:
+  bool customInlineIndexAhead(std::size_t offset) const override;
+  bool customTableElement(DdlSyntax &) override;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) override;
+  IndexElement mysqlIndexKey(const DdlSyntax &, bool special, bool alter, bool) override;
+  void customIndexTail(DdlSyntax &) override;
+  void indexOptions(DorisIndexOptions &);
+  template<class Options> std::shared_ptr<Options> readIndexOptions(SourceRange, SourceRange);
+};
+// Doris and SelectDB share the wire grammar with MySQL but use their own
+// collection declarations. Do not enable angle types in plain MySQL.
+class DorisParser final : public OlapParser {
+public:
+  using OlapParser::OlapParser;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  Statement indexPolicy(bool drop);
+  Statement indexBuild(bool cancel);
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId base) override;
+  std::size_t collectionDepth_ = 0;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) override {
+    if (completionNameAhead()) {
+      nameCompletionProbe_->typeName = true;
+      nameCompletionProbe_->dorisCollectionDepth = collectionDepth_;
+    }
+  }
+};
+class StarRocksParser final : public OlapParser {
+public:
+  using OlapParser::OlapParser;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  void materializedViewOptions(DdlSyntax &) override;
+  Statement inspectionStatement() override;
+  std::string viewString(SourceRange &);
+  QualifiedName viewName();
+  void refreshScheme(OlapViewOptions<NamePart> &);
+  void layoutKeyColumns(const DdlSyntax &, std::vector<NamePart> &) override;
+  void noteViewKey(const DdlSyntax &, const std::vector<NamePart> &);
+  void partitionScheme(const DdlSyntax &, OlapViewOptions<NamePart> &);
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) override {
+    return warehouseAngleTypeArguments(type);
+  }
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) override {
+    if (completionNameAhead()) nameCompletionProbe_->typeName = true;
+  }
+  void viewIndex(const DdlSyntax &, OlapViewOptions<NamePart> &);
+  void manualRefresh(OlapViewOptions<NamePart> &);
+};
 class ClickHouseParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
+  void dialectInsertSourcePrefix(Statement &) override;
+  void queryOutputTail(Statement &) override;
+  std::shared_ptr<const ClickHouseSettings> settingsClause(bool standalone);
+  std::string settingName(SourceRange &);
+  ClickHouseSettings::Value settingValue(bool parameter, std::size_t depth);
+  ExprId specializedValue() override;
+  ExprId limitValue() override;
+  ExprId postfix(ExprId base) override;
+  ExprId collectionExpression(ExprKind kind);
+  friend std::optional<SqlType> parseClickHouseCatalogType(Compilation &);
+  ExprId substitutionExpression(ClickHouseTypeSlot);
+  NamePart substitutionName();
+  ClickHouseSettings::Value settingParameterType(std::size_t depth,
+      ClickHouseTypeSlot slot = ClickHouseTypeSlot::Regular);
   bool scalarWithAhead() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
+  bool customAliasBoundary() const override;
+  bool modifiedJoinAhead() const;
+  std::optional<JoinKind> dialectJoinOperator(Relation &) override;
+  bool dialectJoinCondition(Relation &) override;
+  void queryTail(SelectStatement &) override;
 };
 class VitessParser final : public MySQLParser {
 public:
@@ -133,6 +222,7 @@ public:
   using Parser::Parser;
 
 protected:
+  ExprId postfix(ExprId) override;
   std::optional<Statement> dialectStatement() override;
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
@@ -174,7 +264,6 @@ private:
   bool paginationPrimary(std::size_t begin,ExprId) const;
   bool nameToken() const override;
   bool functionNameToken() const override;
-  ExprId postfix(ExprId) override;
   DdlGrammar ddlGrammar() const override;
   void materializedViewOptions(DdlSyntax &) override;
   void selectPrefix(SelectStatement &) override;
@@ -691,6 +780,19 @@ private:
   bool setTransactionCharacteristicsAhead() const override;
   bool dialectTransactionCharacteristic(TransactionSyntax &) override;
   void noteTransactionOptions(const TransactionSyntax &) override;
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  void namedTableReference(TableSource &, bool allowWildcard, NameCompletionKind) override;
+  void tableRevision(TableSource &, bool rowSource) override;
+  void indexFlags(TableSource &);
+  void commentDialectTarget(DdlSyntax &) override;
+  bool dropDialectDdl(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void indexVisibility(CockroachIndexSyntax &);
+  void indexTarget(QualifiedName &, DdlSyntax &, CockroachIndexSyntax &);
+  void indexStorage(DdlSyntax &, CockroachIndexSyntax &);
+  ExprId typeAnnotation(ExprId input, std::size_t begin, bool functionForm);
   ExprId historicalTimestamp();
   bool dialectExplainAhead() const override;
   Statement dialectExplain() override;
@@ -1442,14 +1544,17 @@ private:
   ExprId postfix(ExprId base) override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
-  bool nameToken() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
+  bool customAliasBoundary() const override {
+    return context_.options.extension == SqlExtension::None && at("LOG") && at("ERRORS", 1);
+  }
   void hierarchyClause(SelectStatement &) override;
   Statement packageStatement() override;
   DdlGrammar ddlGrammar() const override;
 
 protected:
+  bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &) override;
@@ -1526,6 +1631,8 @@ public:
   using OracleParser::OracleParser;
 
 private:
+  bool callAhead() const override;
+  Statement callStatement() override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
@@ -1580,6 +1687,7 @@ protected:
 
 private:
   Statement triggerModeStatement();
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool privilegeStatementAhead() const override;

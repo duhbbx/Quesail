@@ -1438,7 +1438,7 @@ IndexIR parseIndexToIr(const TableObject &index, DatabaseKind sourceKind) {
     } else {
         ir.hasExpressionKeys = true;
     }
-    ir.includeColumns = index.referenceColumns;
+    ir.includeColumns = index.includedColumns.isEmpty() ? index.referenceColumns : index.includedColumns;
     return ir;
 }
 

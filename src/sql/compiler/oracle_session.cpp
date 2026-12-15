@@ -81,8 +81,24 @@ Statement Parser::oracleSessionStatement() {
     nameCompletionProbe_->oracleSessionKeywords = true;
     nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
-  note({"SET"});
-  if (!eat("SET")) fail("only ALTER SESSION SET has a local model", DiagnosticCode::UnsupportedSyntax);
+  if (context_.options.extension == SqlExtension::None) {
+    note({"SET", "CLOSE DATABASE LINK"});
+    if (eat("CLOSE")) {
+      note({"DATABASE LINK"});
+      expect("DATABASE");
+      note({"LINK"});
+      expect("LINK");
+      noteReferencedName(NameCompletionKind::OracleDatabaseLink);
+      const auto begin = current().range.begin;
+      auto link = oracleDatabaseLinkName();
+      statement.oracleCloseLink = std::make_shared<const OracleDatabaseLinkReference>(
+          OracleDatabaseLinkReference{std::move(link), {begin, previous().range.end}});
+      if (!at(";") && current().kind != TokenKind::End)
+        fail("unexpected clause after ALTER SESSION CLOSE DATABASE LINK");
+      return statement;
+    }
+  } else note({"SET"});
+  if (!eat("SET")) fail("unsupported ALTER SESSION action", DiagnosticCode::UnsupportedSyntax);
   auto settings = std::make_shared<std::vector<OracleSessionSetting>>();
   const bool groupingPositions =
       featureStatus(context_.dialect, context_.options, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available;

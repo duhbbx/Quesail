@@ -94,6 +94,55 @@ private slots:
                  QStringLiteral("BOOLEAN"));
     }
 
+    void targetSchemaAndMixedCaseNamesSurvivePlanning() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        QTemporaryDir dir;
+        const auto source = sqliteFixture(dir.filePath("plan.sqlite"));
+        auto db = connectDatabase(source);
+        execSql(*db, R"(CREATE TABLE "Sales" ("OrderId" INT NOT NULL, "label" VARCHAR(40)))");
+        for (const auto kind : {K::Oracle, K::OceanBaseOracle, K::GaussDb, K::OpenGauss,
+                                K::PostgreSQL, K::Kingbase, K::UxDb}) {
+            ConnectionProfile target;
+            target.driver = kind;
+            target.database = "other";
+            for (const auto &schema : {QString("archive"), QString("Live")}) {
+                const auto plan = planDataTransfer(source, "main", target, schema, {}, DataTransferMode::SchemaOnly);
+                QCOMPARE(plan.tables.size(), 1);
+                const auto &table = plan.tables.front();
+                QCOMPARE(table.targetTable.schema, schema);
+                const auto prefix = QString("CREATE TABLE \"%1\".\"Sales\"").arg(schema);
+                QVERIFY2(table.createTableDdl.startsWith(prefix), qPrintable(table.createTableDdl));
+                QVERIFY(table.createTableDdl.contains("\"OrderId\""));
+                QVERIFY(!table.createTableDdl.contains("IF NOT EXISTS"));
+                QVERIFY(!table.createTableDdl.contains("\"main\"."));
+            }
+        }
+    }
+
+    void vectorAndArrayTextRemainDistinct() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        for (const auto *type : {"vector(3)", "halfvec(3)", "sparsevec(8)", "vector(3)[]"})
+            QCOMPARE(mapColumnTypeBetweenDialects(type, K::PostgreSQL, K::PostgreSQL), QString(type));
+        QTemporaryDir dir;
+        const auto source = sqliteFixture(dir.filePath("vectors.sqlite"));
+        const auto target = sqliteFixture(dir.filePath("copy.sqlite"));
+        auto db = connectDatabase(source);
+        execSql(*db, "CREATE TABLE embeddings (embedding vector(3), samples TEXT)");
+        execSql(*db, "INSERT INTO embeddings VALUES ('[1,0,-0.25]', '{1,0,-0.25}'), (NULL, '{}')");
+        const auto plan = planDataTransfer(source, "main", target, "main");
+        const auto report = runDataTransfer(source, target, plan, 1);
+        QVERIFY2(report.error.isEmpty(), qPrintable(report.error));
+        QCOMPARE(report.totalTransferredRows, 2);
+        const auto rows = connectDatabase(target)->execute(
+            "SELECT embedding, samples FROM embeddings ORDER BY rowid", {}, cancellation());
+        QCOMPARE(rows.rows.size(), 2);
+        QCOMPARE(rows.rows.first().at(0).toString(), QString("[1,0,-0.25]"));
+        QCOMPARE(rows.rows.first().at(1).toString(), QString("{1,0,-0.25}"));
+        QVERIFY(rows.rows.last().at(0).isNull());
+    }
+
     void endToEndSqliteTransferWithFkOrderingAndVerification() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -209,6 +258,64 @@ private slots:
         QCOMPARE(row1.rows[0][2].toString(), QStringLiteral("张敏 'Alice'"));
         QCOMPARE(row1.rows[0][3].toByteArray(), QByteArray::fromHex("89504e470d0a1a0a0001"));
         QVERIFY(row1.rows[0][4].isNull());
+    }
+
+    void generatedOnlyMappingDoesNotClearExistingRows() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = sqliteFixture(dir.filePath("virtual_src.sqlite"));
+        const auto target = sqliteFixture(dir.filePath("virtual_dst.sqlite"));
+        {
+            auto src = connectDatabase(source);
+            execSql(*src, "CREATE TABLE prices(total INTEGER)");
+            execSql(*src, "INSERT INTO prices VALUES(50)");
+            auto dst = connectDatabase(target);
+            execSql(*dst, "CREATE TABLE prices(cost INTEGER, total INTEGER AS (cost*2) VIRTUAL)");
+            execSql(*dst, "INSERT INTO prices(cost) VALUES(7)");
+        }
+        const auto plan = planDataTransfer(source, "main", target, "main", {"prices"},
+                                           DataTransferMode::DataOnly, DataTransferConflict::Truncate);
+        const auto report = runDataTransfer(source, target, plan);
+        QVERIFY(!report.error.isEmpty());
+        auto dst = connectDatabase(target);
+        const auto rows = dst->execute("SELECT total FROM prices", {}, cancellation());
+        QCOMPARE(rows.rows.size(), 1);
+        QCOMPARE(rows.rows.first().first().toInt(), 14);
+    }
+
+    void existingTargetComputesMappedGeneratedFields() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = sqliteFixture(dir.filePath("generated_src.sqlite"));
+        const auto target = sqliteFixture(dir.filePath("generated_dst.sqlite"));
+        {
+            auto src = connectDatabase(source);
+            execSql(*src, "CREATE TABLE metrics(id INTEGER PRIMARY KEY, cached INTEGER, amount INTEGER)");
+            execSql(*src, "INSERT INTO metrics VALUES (1, 99, 3), (2, 98, 4)");
+            auto dst = connectDatabase(target);
+            execSql(*dst, "CREATE TABLE metrics(id INTEGER PRIMARY KEY, computed INTEGER "
+                          "GENERATED ALWAYS AS (amount * 2) STORED, amount INTEGER)");
+        }
+        for (auto mode : {DataTransferMode::DataOnly, DataTransferMode::SchemaAndData}) {
+            auto plan = planDataTransfer(source, "main", target, "main", {"metrics"}, mode,
+                                        mode == DataTransferMode::DataOnly ? DataTransferConflict::Fail
+                                                                           : DataTransferConflict::Truncate);
+            QCOMPARE(plan.tables.size(), 1);
+            auto &mapping = plan.tables[0].columnMappings;
+            QCOMPARE(mapping.size(), 3);
+            mapping[1].targetColumnName = "Computed";
+            const auto report = runDataTransfer(source, target, plan);
+            QVERIFY2(report.error.isEmpty(), qPrintable(report.error));
+            QCOMPARE(report.tables[0].transferredRows, 2);
+            auto dst = connectDatabase(target);
+            auto rows = dst->execute("SELECT computed, amount FROM metrics ORDER BY id", {}, cancellation());
+            QCOMPARE(rows.rows.size(), 2);
+            QCOMPARE(rows.rows[0][0].toInt(), 6);
+            QCOMPARE(rows.rows[1][0].toInt(), 8);
+            QCOMPARE(rows.rows[1][1].toInt(), 4);
+        }
     }
 
     void conflictModesAndTableFilterWorkAsExpected() {

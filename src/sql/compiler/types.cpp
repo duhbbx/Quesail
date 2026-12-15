@@ -1,3 +1,5 @@
+#include "doris_signature.hpp"
+#include "postgres_vector.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/qualified_interval.hpp"
 #include "sqlserver_syntax.hpp"
@@ -292,7 +294,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
     const bool map = input.kind == StructuredTypeKind::Map;
-    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
+    const bool supported = (dialect == Dialect::MySQL && isOlapExtension(input.olapDialect)) ||
+        dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
         dialect == Dialect::GoogleSql || dialect == Dialect::Impala || dialect == Dialect::KsqlDb;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.size() != input.names.size() ||
@@ -303,7 +306,11 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     auto fields = std::make_shared<StructuredSqlType>();
     fields->kind = input.kind;
     for (const auto &item : input.fields) {
-      auto field = resolveDeclaredType(item, dialect, use);
+      // STRUCT/MAP members are declared in the native dialect even when
+      // the outer expression was CAST. MySQL's CAST list is not applicable.
+      auto field = dialect == Dialect::MySQL && isDorisGrammar(input.olapDialect)
+          ? resolveDeclaredType(item, DialectProfile{dialect, input.olapDialect}, use)
+          : resolveDeclaredType(item, dialect, use);
       if (!field.error.empty()) return field;
       if (dialect == Dialect::KsqlDb && map && fields->fields.empty() &&
           (field.type.family != TypeFamily::String || field.type.arrayDimensions || field.type.structured)) {
@@ -341,6 +348,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       }
       return result;
     }
+  if (dialect == Dialect::SQLServer && (syntax.name.size() == 1 ||
+      (syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS")) && upper(syntax.name.back()) == "JSON") {
+    if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+      result.error = "SQL Server json accepts no type parameters";
+    type.opaqueName = {"json"};
+    return result;
+  }
   if (dialect == Dialect::SQLServer && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
     static const std::set<std::string> nativeTypes{
         "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME", "DATETIME2", "DATETIMEOFFSET",
@@ -1322,8 +1336,100 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
 }
 } // namespace
 
+namespace {
+// ARRAY<T> stores the rank on T. Resolve the scalar domain here for
+// declarations, catalog metadata and casts without changing source spelling.
+std::optional<TypeResolution> dorisScalarType(
+    const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
+  if (syntax.structured || syntax.name.size() != 1 ||
+      (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
+  const auto name = upper(syntax.name.front());
+  const auto *entry = detail::dorisSignatureType(name);
+  if (!entry) return {};
+  if (!detail::validDorisSignatureType(name, syntax, true)) {
+    // Wire metadata can contain a MySQL integer display width. Keep the
+    // catalog fallback separate from authored SQL and routine signatures.
+    if (use == TypeUse::Catalog && !syntax.arrayDimensions && syntax.arguments.size() == 1 &&
+        syntax.modifiers.empty() && syntax.arguments.front().kind == TokenKind::Number &&
+        (name == "TINYINT" || name == "SMALLINT" || name == "INT" || name == "INTEGER" || name == "BIGINT") &&
+        integer(syntax.arguments.front().value).value_or(-1) > 0) return {};
+    return TypeResolution{{}, "Doris 类型的长度、精度或修饰符不正确"};
+  }
+  TypeResolution result;
+  auto &type = result.type;
+  type.arrayDimensions = syntax.arrayDimensions;
+  const auto argument = [&](std::size_t index) -> std::optional<int> {
+    return index < syntax.arguments.size() ? integer(syntax.arguments[index].value) : std::nullopt;
+  };
+  if (entry->modifier == detail::DorisSignatureModifier::Length) {
+    type.family = name == "VARCHAR" ? TypeFamily::VarCharacter : TypeFamily::Character;
+    type.lengthUnit = LengthUnit::Bytes;
+    if (const auto width = argument(0)) type.length = *width;
+  } else if (entry->modifier == detail::DorisSignatureModifier::PrecisionScale) {
+    type.family = TypeFamily::Decimal;
+    type.precision = argument(0);
+    if (type.precision) type.scale = argument(1).value_or(0);
+    if (name == "DECIMALV2") type.flavor = "doris-decimalv2";
+  } else if (entry->modifier == detail::DorisSignatureModifier::Fraction || name == "DATETIMEV1") {
+    type.family = name == "TIME" || name == "TIMEV2" ? TypeFamily::Time : TypeFamily::Timestamp;
+    type.precision = argument(0);
+    type.timeZone = name == "TIMESTAMPTZ" ? TimeZoneKind::With : TimeZoneKind::Without;
+  } else if (name == "DATE" || name == "DATEV1" || name == "DATEV2") {
+    type.family = TypeFamily::Date;
+  } else if (name == "BOOLEAN" || name == "BOOL") {
+    type.family = TypeFamily::Boolean;
+  } else if (name == "STRING" || name == "TEXT") {
+    type.family = TypeFamily::String;
+  } else if (name == "LARGEINT") {
+    type.family = TypeFamily::Integer;
+    type.bits = 128;
+    type.unsignedInteger = false;
+  } else if (name == "TINYINT" || name == "SMALLINT" || name == "INT" || name == "INTEGER" ||
+             name == "BIGINT" || name == "FLOAT" || name == "DOUBLE") {
+    return resolveDeclaredType(syntax, Dialect::MySQL, TypeUse::Declaration);
+  } else {
+    // IP, semi-structured and aggregation states are native domains.
+    type.opaqueName = {name};
+  }
+  return result;
+}
+} // namespace
+
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.dialect == Dialect::MySQL && isDorisGrammar(profile.extension))
+    if (auto native = dorisScalarType(syntax, use)) return std::move(*native);
+  if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::CockroachDb &&
+      syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    // Resolve aliases on a copy so the source spelling survives in the IR.
+    // Use CockroachDB's default integer width only for the ambiguous names.
+    if (name == "STRING" || name == "BYTES" || name == "BLOB" ||
+        name == "INT" || name == "INTEGER" || name == "INT64") {
+      auto canonical = syntax;
+      if (name == "STRING") canonical.name.front() = syntax.arguments.empty() ? "TEXT" : "VARCHAR";
+      else if (name == "BYTES" || name == "BLOB") canonical.name.front() = "BYTEA";
+      else canonical.name.front() = "BIGINT";
+      return resolveDeclaredType(canonical, profile.dialect, use);
+    }
+    if (name == "VECTOR") {
+      SqlType type;
+      type.opaqueName = {"vector"};
+      type.flavor = "cockroach-vector";
+      type.arrayDimensions = syntax.arrayDimensions ? 1 : 0;
+      if (!syntax.modifiers.empty() || syntax.arguments.size() > 1)
+        return {std::move(type), "CockroachDB VECTOR 只接受一个维数参数"};
+      if (!syntax.arguments.empty()) {
+        const auto dimension = integer(syntax.arguments.front().value);
+        if (syntax.arguments.front().kind != TokenKind::Number || !dimension || *dimension < 1)
+          return {std::move(type), "CockroachDB VECTOR 维数必须为正整数"};
+        type.length = *dimension;
+      }
+      return {std::move(type), {}};
+    }
+    if (name == "UUID" && (!syntax.arguments.empty() || !syntax.modifiers.empty()))
+      return TypeResolution{{}, "CockroachDB UUID 不接受长度或类型修饰符"};
+  }
   if (profile.extension == SqlExtension::Redshift && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
@@ -1455,6 +1561,34 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
           syntax.arguments.front().kind == TokenKind::Number && integer(syntax.arguments.front().value) == 6;
       if ((!syntax.arguments.empty() && !fixedTimestampPrecision) || syntax.arrayDimensions || !syntax.modifiers.empty())
         result.error = "TimesTen native type does not support these modifiers";
+      return result;
+    }
+  }
+  if (profile == DialectProfile{Dialect::PostgreSQL} && !syntax.name.empty() && syntax.name.size() <= 2) {
+    const auto last = syntax.name.size() - 1;
+    const auto base = canonicalIdentifier(Dialect::PostgreSQL, syntax.name.back(),
+                                          last < syntax.nameQuoted.size() && syntax.nameQuoted[last]);
+    if (base == "vector" || base == "halfvec" || base == "sparsevec" || base == "bit" || base == "varbit") {
+      auto result = resolveDeclaredType(syntax, profile.dialect, use);
+      if (!result.error.empty() || syntax.arguments.empty()) return result;
+      auto scalar = result.type;
+      scalar.arrayDimensions = 0;
+      const auto kind = postgresVectorKind(scalar);
+      if (kind == PostgresVectorKind::None) return result;
+      const auto dimension = integer(syntax.arguments.front().value);
+      const bool oneInteger = syntax.arguments.size() == 1 && syntax.arguments.front().kind == TokenKind::Number &&
+                              dimension && *dimension > 0;
+      if (kind == PostgresVectorKind::Bit) {
+        // VARBIT(n) is an upper bound rather than the width of the operand.
+        if (oneInteger && base == "bit" && syntax.modifiers.empty() && use != TypeUse::Signature)
+          result.type.length = *dimension;
+        return result;
+      }
+      const int maximum = kind == PostgresVectorKind::Sparse ? 1'000'000'000 : 16'000;
+      if (!oneInteger || *dimension > maximum)
+        result.error = base + " dimension must be an integer between 1 and " + std::to_string(maximum);
+      else if (use != TypeUse::Signature)
+        result.type.length = *dimension;
       return result;
     }
   }
@@ -1606,6 +1740,7 @@ std::optional<SqlType> catalogTypeFromText(DialectProfile profile, std::string t
   try {
     lex(parsed);
     if(!parsed.diagnostics.empty())return {};
+    if (profile.extension == SqlExtension::ClickHouse) return parseClickHouseCatalogType(parsed);
     auto parser=createParser(parsed);
     const auto syntax=parser->parseTypeAt(0);
     for(const auto &token:parsed.tokens)
