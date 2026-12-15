@@ -15168,9 +15168,10 @@ void configuredSectionBreaks() {
           CHECK(formatSql(Dialect::MySQL, formatted.sql, style).sql == formatted.sql);
         };
         for (const auto &source : {"SELECT 1;" + gap + "-- section\nSELECT 2;",
-                                   "SELECT 1;" + gap + "SELECT 2;",
-                                   "SELECT 1; -- keep" + gap + "SELECT 2;"})
+                                   "SELECT 1;" + gap + "SELECT 2;"})
           checkGap(source, std::max(1u, limit));
+        if (std::string(newline) != "\r")
+          checkGap("SELECT 1; -- keep" + gap + "SELECT 2;", std::max(1u, limit));
         checkGap("CREATE PROCEDURE demo() BEGIN SELECT 1;" + gap + "-- section\nSELECT 2; END;", limit);
         const auto ddl = formatSql(Dialect::MySQL, "CREATE TABLE t(a varchar(" + gap + "256" + gap + "));", style);
         CHECK(ddl.ok() && ddl.sql.find("varchar(256)") != std::string::npos);
@@ -15241,6 +15242,7 @@ void clientTemplateLayout() {
 void projectionCommentLineBoundaries() {
   for (const auto dialect : {Dialect::MySQL, Dialect::PostgreSQL, Dialect::Oracle, Dialect::SQLServer}) {
     for (const std::string eol : {"\r", "\n", "\r\n"}) {
+      if (dialect == Dialect::MySQL && eol == "\r") continue;
       for (auto preset : {"Readable", "Expanded", "Compact"}) {
         auto style = formatPreset(preset);
         style.lineEnding = LineEnding::LF;

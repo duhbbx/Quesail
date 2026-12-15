@@ -136,45 +136,151 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
   if (sql.empty() || sql.size() > language.limits.sourceBytes) return {};
   auto c = std::make_unique<Compilation>(Dialect::MySQL, std::string(sql), language, "<clickhouse-tail>");
   c->names.dialect = c->dialect;
+  bool parsedOk = false;
   try {
     lex(*c);
     if (!c->diagnostics.empty()) return {};
     auto parser = createParser(*c);
     parser->parse();
-    if (!parser->analysisDiagnostics().empty()) return {};
+    parsedOk = c->diagnostics.empty() && parser->analysisDiagnostics().empty() &&
+               c->statements.size() == 1;
   } catch (const CompilationAborted &) {
     return {};
   }
-  if (!c->diagnostics.empty() || c->statements.size() != 1) return {};
-  const auto &query = c->statements.front();
-  if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
-      query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
-  ClickHouseSelectTail result;
-  result.limited = query.limit.syntax != LimitSyntax::None || query.limitBy.has_value();
-  auto boundary = sql.size();
-  const auto recordSettings = [&](const ClickHouseSettings &settings) {
-    result.settingsEnd = settings.origin.end;
-    for (const auto &entry : settings.entries)
-      if (asciiUpper(entry.name) == "JOIN_USE_NULLS") result.joinUseNulls = true;
-  };
-  if (query.clickHouseOutput) {
-    boundary = query.clickHouseOutput->origin.begin;
-    if (query.clickHouseOutput->settings) recordSettings(*query.clickHouseOutput->settings);
-  }
-  if (query.clickHouseSettings) {
-    boundary = query.clickHouseSettings->origin.begin;
-    recordSettings(*query.clickHouseSettings);
-  }
-  for (const auto &token : c->tokens) {
-    if (token.range.begin >= boundary || token.kind == TokenKind::End) break;
-    if (token.kind == TokenKind::Comment) continue;
-    if (token.kind == TokenKind::Symbol && token.value == ";") break;
-    if (!result.bodyEnd) {
-      if (token.kind != TokenKind::Word) return {};
-      const auto head = asciiUpper(token.value);
-      if (head != "SELECT" && head != "WITH") return {};
+  if (parsedOk) {
+    const auto &query = c->statements.front();
+    if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
+        query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
+    ClickHouseSelectTail result;
+    result.limited = query.limit.syntax != LimitSyntax::None || query.limitBy.has_value();
+    auto boundary = sql.size();
+    const auto recordSettings = [&](const ClickHouseSettings &settings) {
+      result.settingsEnd = settings.origin.end;
+      for (const auto &entry : settings.entries)
+        if (asciiUpper(entry.name) == "JOIN_USE_NULLS") result.joinUseNulls = true;
+    };
+    if (query.clickHouseOutput) {
+      boundary = query.clickHouseOutput->origin.begin;
+      if (query.clickHouseOutput->settings) recordSettings(*query.clickHouseOutput->settings);
     }
-    result.bodyEnd = token.range.end;
+    if (query.clickHouseSettings) {
+      boundary = query.clickHouseSettings->origin.begin;
+      recordSettings(*query.clickHouseSettings);
+    }
+    for (const auto &token : c->tokens) {
+      if (token.range.begin >= boundary || token.kind == TokenKind::End) break;
+      if (token.kind == TokenKind::Comment) continue;
+      if (token.kind == TokenKind::Symbol && token.value == ";") break;
+      if (!result.bodyEnd) {
+        if (token.kind != TokenKind::Word) return {};
+        const auto head = asciiUpper(token.value);
+        if (head != "SELECT" && head != "WITH") return {};
+      }
+      result.bodyEnd = token.range.end;
+    }
+    if (!result.bodyEnd || result.bodyEnd > boundary || boundary > sql.size()) return {};
+    if (result.settingsEnd && (*result.settingsEnd <= result.bodyEnd || *result.settingsEnd > sql.size())) return {};
+    return result;
+  }
+
+  // Fallback lexical scan on c->tokens when ClickHouseParser rejects unquoted
+  // identifiers (e.g. system/some) or unmodeled ClickHouse clauses.
+  const auto &tokens = c->tokens;
+  const auto nextNonComment = [&](std::size_t idx) -> std::size_t {
+    while (idx < tokens.size() && tokens[idx].kind == TokenKind::Comment) ++idx;
+    return idx;
+  };
+  ClickHouseSelectTail result;
+  int parenDepth = 0;
+  bool seenFirst = false;
+  bool seenSelect = false;
+  bool seenSemi = false;
+  bool inSettings = false;
+  std::optional<std::size_t> settingsStart;
+  std::optional<std::size_t> formatStart;
+  std::optional<std::size_t> semiPos;
+
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    const auto &tok = tokens[i];
+    if (tok.kind == TokenKind::End) break;
+    if (tok.kind == TokenKind::Comment) continue;
+    if (seenSemi) return {};
+    if (tok.kind == TokenKind::Symbol && tok.value == "(") {
+      ++parenDepth;
+      continue;
+    }
+    if (tok.kind == TokenKind::Symbol && tok.value == ")") {
+      if (parenDepth == 0) return {};
+      --parenDepth;
+      continue;
+    }
+    if (parenDepth != 0) continue;
+    if (tok.kind == TokenKind::Symbol && tok.value == ";") {
+      seenSemi = true;
+      semiPos = tok.range.begin;
+      inSettings = false;
+      continue;
+    }
+    if (!seenFirst) {
+      seenFirst = true;
+      if (tok.kind != TokenKind::Word) return {};
+      const auto head = asciiUpper(tok.value);
+      if (head != "SELECT" && head != "WITH") return {};
+      if (head == "SELECT") seenSelect = true;
+      continue;
+    }
+    if (tok.kind == TokenKind::Word) {
+      const auto upper = asciiUpper(tok.value);
+      if (!seenSelect && (upper == "INSERT" || upper == "UPDATE" || upper == "DELETE")) return {};
+      if (upper == "SELECT") seenSelect = true;
+      if (upper == "UNION" || upper == "INTERSECT" || upper == "EXCEPT" || upper == "INTO") return {};
+      if (upper == "FOR") {
+        const auto nextIdx = nextNonComment(i + 1);
+        if (nextIdx < tokens.size() && tokens[nextIdx].kind == TokenKind::Word) {
+          const auto nextUpper = asciiUpper(tokens[nextIdx].value);
+          if (nextUpper == "UPDATE" || nextUpper == "SHARE") return {};
+        }
+      }
+      if (upper == "LIMIT" && !inSettings && !formatStart) result.limited = true;
+      if (upper == "SETTINGS") {
+        if (!settingsStart) settingsStart = tok.range.begin;
+        inSettings = true;
+        result.settingsEnd = tok.range.end;
+        continue;
+      }
+      if (upper == "FORMAT") {
+        const auto nextIdx = nextNonComment(i + 1);
+        if (nextIdx < tokens.size()) {
+          const auto &nextTok = tokens[nextIdx];
+          const auto nextUpper = nextTok.kind == TokenKind::Word ? asciiUpper(nextTok.value) : std::string{};
+          if ((nextTok.kind == TokenKind::Word || nextTok.kind == TokenKind::Identifier) &&
+              nextUpper != "SETTINGS" && nextUpper != "FORMAT") {
+            if (!formatStart) formatStart = tok.range.begin;
+            inSettings = false;
+            continue;
+          }
+        }
+      }
+    }
+    if (inSettings) {
+      result.settingsEnd = tok.range.end;
+      if ((tok.kind == TokenKind::Word || tok.kind == TokenKind::Identifier) &&
+          asciiUpper(tok.value) == "JOIN_USE_NULLS") {
+        result.joinUseNulls = true;
+      }
+    }
+  }
+  if (parenDepth != 0 || !seenSelect) return {};
+  auto boundary = sql.size();
+  if (settingsStart && *settingsStart < boundary) boundary = *settingsStart;
+  if (formatStart && *formatStart < boundary) boundary = *formatStart;
+  if (semiPos && *semiPos < boundary) boundary = *semiPos;
+
+  for (const auto &tok : tokens) {
+    if (tok.range.begin >= boundary || tok.kind == TokenKind::End) break;
+    if (tok.kind == TokenKind::Comment) continue;
+    if (tok.kind == TokenKind::Symbol && tok.value == ";") break;
+    result.bodyEnd = tok.range.end;
   }
   if (!result.bodyEnd || result.bodyEnd > boundary || boundary > sql.size()) return {};
   if (result.settingsEnd && (*result.settingsEnd <= result.bodyEnd || *result.settingsEnd > sql.size())) return {};

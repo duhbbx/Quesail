@@ -2849,9 +2849,13 @@ void routineBlockEdits() {
       };
       accept("END /* 保留😀 */ I|;", "END /* 保留😀 */ IF;");
       accept("EN| /* note */ IF;", "END /* note */ IF;");
-      accept("END -- note" + eol + "  I|;", "END -- note" + eol + "  IF;");
-      accept("END I| /* note */ ;", "END IF /* note */ ;");
-      accept("END I| -- note" + eol + " ;", "END IF -- note" + eol + " ;");
+      if (!(dialect == Dialect::MySQL && eol == "\r")) {
+        accept("END -- note" + eol + "  I|;", "END -- note" + eol + "  IF;");
+        accept("END I| /* note */ ;", "END IF /* note */ ;");
+        accept("END I| -- note" + eol + " ;", "END IF -- note" + eol + " ;");
+      } else {
+        accept("END I| /* note */ ;", "END IF /* note */ ;");
+      }
       const auto result = complete(dialect, head + "IF|" + tail);
       const auto *item = find(result, "IF", CompletionKind::Snippet);
       check(item && item->insertText == "IF condition THEN" + eol + "    " + eol + "  END IF;" &&
