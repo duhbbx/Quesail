@@ -5209,7 +5209,6 @@ void UiTest::packagedDatabaseArtwork() {
     using K = quesail::DatabaseKind;
     QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),117);
     QVERIFY(QFile::exists(":/database-icons/LICENSE"));
-    QVERIFY(QFile::exists(":/database-icons/NOTICE"));
     const auto verify = [](K kind,const QString &resource) {
         const auto expected = QIcon(resource).pixmap(48,48).toImage();
         QVERIFY(!expected.isNull());

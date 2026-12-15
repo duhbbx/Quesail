@@ -118,6 +118,5 @@
         <file alias="yugabytedb.png">png/yugabytedb.png</file>
         <file alias="zookeeper.png">png/zookeeper.png</file>
         <file alias="LICENSE">LICENSE</file>
-        <file alias="NOTICE">NOTICE</file>
     </qresource>
 </RCC>

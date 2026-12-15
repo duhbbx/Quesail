@@ -25,7 +25,7 @@
 | Azure Service Bus | ARM 访问令牌和订阅 ID / 资源组 / 命名空间。支持队列、主题和订阅浏览，环回协议验证队列路径。消息 peek 仍在后续计划。 |
 | Google Cloud Pub/Sub | 使用 Google Cloud OAuth 令牌和项目 ID。支持 topic、subscription 和元数据分页，环回协议验证资源路径。真实云账号待验收。 |
 
-16 种连接类型各有一枚 128 × 128 的透明 PNG，连接选择器、驱动管理和导航树使用同一映射。可用品牌图形来自 Valkey 官方素材和 Simple Icons，其余图标采用统一的 Lucide 分类图形。素材归属见[图标说明](../resources/database-icons/NOTICE)。
+16 种连接类型各有一枚 128 × 128 的透明 PNG，连接选择器、驱动管理和导航树使用同一映射。可用品牌图形来自 Valkey 官方素材和 Simple Icons，其余图标采用统一的 Lucide 分类图形。
 
 ## 先补已有入口
 

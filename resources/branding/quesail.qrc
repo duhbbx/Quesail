@@ -5,7 +5,6 @@
 
     <qresource prefix="/ai-providers">
         <file alias="LICENSE">ai-providers/LICENSE</file>
-        <file alias="NOTICE">ai-providers/NOTICE</file>
         <file alias="anthropic.png">ai-providers/anthropic.png</file>
         <file alias="claude-code.png">ai-providers/claude-code.png</file>
         <file alias="codex.png">ai-providers/codex.png</file>
