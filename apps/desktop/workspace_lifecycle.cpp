@@ -12,6 +12,7 @@
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_workspace_tools.hpp"
+#include "search_workbench_pane.hpp"
 #include "er_pane.hpp"
 #include "event_workspace.hpp"
 #include "object_design_pane.hpp"
@@ -154,6 +155,7 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     if(auto* ssh=dynamic_cast<SshPane*>(pane))ssh->disconnectHost();
     if(auto* redis=dynamic_cast<RedisBrowserPane*>(pane))redis->disconnect();
     if(auto* console=dynamic_cast<RedisConsolePane*>(pane))console->disconnect();
+    if(auto* search=dynamic_cast<SearchWorkbenchPane*>(pane))search->disconnect();
     if (sourcePane_ && sourceWorkspace(sourcePane_) == pane && sourcePane_->loading) {
         sourcePane_.clear();
         service_.cancel();

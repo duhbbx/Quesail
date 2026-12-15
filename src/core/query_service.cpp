@@ -167,7 +167,7 @@ public:
                     const auto operation=QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString();
                     searchCatalog=profile.driver==DatabaseKind::Meilisearch
                         ? outcome.result.affectedRows>0 && (isSearchIndexChange(operation) || operation=="task")
-                        : isSearchIndexChange(operation);
+                        : isSearchCatalogChange(operation);
                 }
                 const bool dynamoCatalog=profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 &&
                     QStringList{"createTable","updateTable","deleteTable"}.contains(

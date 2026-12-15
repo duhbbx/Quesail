@@ -632,7 +632,7 @@ public:
     QComboBox *connection,*limit;
     quesail::ui::ContextSelect *databaseContext,*schemaContext;
     QLabel *redisSessionDatabase;
-    QToolButton *run,*stop,*format,*searchCommands_,*exportButton,*explain,*conversion,*optimize;
+    QToolButton *run,*stop,*format,*searchCommands_,*searchWorkbench_,*exportButton,*explain,*conversion,*optimize;
     explicit QueryPane(const QVector<quesail::ConnectionProfile>& profiles,quesail::WorkspaceTabKind tabKind,QWidget* parent = nullptr) : WorkspacePane(parent) {
         kind=tabKind;setObjectName("queryPane");
         const bool query = kind == quesail::WorkspaceTabKind::Query;
@@ -642,7 +642,7 @@ public:
         // OverflowStrip 使用 compactToolbarRow 排布按钮，内边距和背景在 components.hpp 的 applyTheme 中设置。
         auto* viewToolbar=new quesail::ui::OverflowStrip;viewToolbar->setObjectName("queryViewToolbar");viewToolbar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);auto* views=viewToolbar->row();
         auto* openScript=button("打开 SQL","openSqlFile", quesail::ui::QuickActionIcon::Open);auto* saveScript=button("保存 SQL","saveSqlFile", quesail::ui::QuickActionIcon::Save);auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", quesail::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
-        format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);searchCommands_=button("命令模板","searchQuickCommands", quesail::ui::QuickActionIcon::Query);searchCommandMenu_=quesail::ui::attachToolbarMenu(searchCommands_);searchCommands_->setProperty("overflowExcluded", true);searchCommands_->hide();views->addWidget(searchCommands_);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
+        format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);searchCommands_=button("命令模板","searchQuickCommands", quesail::ui::QuickActionIcon::Query);searchCommandMenu_=quesail::ui::attachToolbarMenu(searchCommands_);searchCommands_->setProperty("overflowExcluded", true);searchCommands_->hide();views->addWidget(searchCommands_);searchWorkbench_=button("搜索工作台","openSearchWorkbench", quesail::ui::QuickActionIcon::Bi);searchWorkbench_->setProperty("overflowExcluded", true);searchWorkbench_->hide();connect(searchWorkbench_,&QToolButton::clicked,this,[this]{ emit searchWorkbenchRequested(profileId); });views->addWidget(searchWorkbench_);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
         auto *outlineToggle = button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
         outlineToggle_ = outlineToggle;
         views->addWidget(outlineToggle);
@@ -722,7 +722,7 @@ public:
         checkStatus->setMinimumWidth(0);
         checkStatus->setMaximumWidth(460);views->insertWidget(views->indexOf(parseAst),checkStatus);
         bindLiveSqlDiagnosticStatus(editor, checkStatus, true);
-        viewToolbar->complete({openScript,saveScript,saveToLibrary,format,searchCommands_,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
+        viewToolbar->complete({openScript,saveScript,saveToLibrary,format,searchCommands_,searchWorkbench_,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
@@ -815,5 +815,6 @@ signals:
     void contextChangeRequested(QueryContextPart);
     void namespaceListRequested(bool schema);
     void transactionRequested(quesail::TransactionAction);
+    void searchWorkbenchRequested(const QString &profileId);
     void autoCommitChanged();
 };

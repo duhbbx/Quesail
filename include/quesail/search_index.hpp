@@ -13,8 +13,17 @@ struct SearchIndexChange {
     QString name, expectedUuid;
 };
 
+struct SearchHttpRequest {
+    QByteArray method, path, contentType, body;
+    QString target;
+    bool writes = false;
+    bool refreshesCatalog = false;
+};
+
 QByteArray searchServiceAuthorization(const QString& user, const QString& password);
 bool isSearchIndexChange(const QString& operation);
+bool isSearchCatalogChange(const QString& operation);
 SearchIndexChange searchIndexChange(DatabaseKind, bool readOnly, const QJsonObject&);
+SearchHttpRequest searchManagementRequest(DatabaseKind, bool readOnly, const QJsonObject&);
 QString searchIndexUuid(const QString& name, const QJsonObject& settings);
 }

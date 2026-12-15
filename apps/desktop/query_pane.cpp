@@ -1006,6 +1006,12 @@ void QueryPane::updateSqlActions() {
         searchCommands_->setVisible(visible);
         searchCommands_->setEnabled(visible && scriptReady() && !editor->largeDocument() && !editor->isReadOnly());
     }
+    if (searchWorkbench_) {
+        const bool visible = kind == quesail::WorkspaceTabKind::Query && quesail::isSearchService(statementDriver_);
+        searchWorkbench_->setProperty("overflowExcluded", !visible);
+        searchWorkbench_->setVisible(visible);
+        searchWorkbench_->setEnabled(visible && !profileId.isEmpty());
+    }
     updateResultTabVisibility();
     const bool command = quesail::isCommandDatabase(statementDriver_);
     const bool cql = quesail::isCqlFamily(statementDriver_);
@@ -1173,6 +1179,43 @@ void QueryPane::rebuildSearchCommandMenu() {
                             {"index", "my_index"},
                             {"uuid", ""},
                             {"confirm", "my_index"}});
+
+    if (isSearch) {
+        searchCommandMenu_->addSeparator();
+        addTemplate(Icon::Info, QStringLiteral("集群健康检查"), QJsonObject{{"operation", "clusterHealth"}});
+        addTemplate(Icon::Network, QStringLiteral("查看集群节点"), QJsonObject{{"operation", "nodes"}});
+        addTemplate(Icon::Tables, QStringLiteral("查看分片分布"), QJsonObject{{"operation", "shards"}});
+        addTemplate(Icon::Document, QStringLiteral("列出索引模板"), QJsonObject{{"operation", "indexTemplates"}});
+        addTemplate(Icon::Add, QStringLiteral("写入/更新单条文档"),
+                    QJsonObject{{"operation", "indexDocument"},
+                                {"index", "my_index"},
+                                {"id", "doc-1"},
+                                {"body", QJsonObject{{"title", "示例"}, {"status", "active"}}}});
+        addTemplate(Icon::Edit, QStringLiteral("局部更新文档"),
+                    QJsonObject{{"operation", "updateDocument"},
+                                {"index", "my_index"},
+                                {"id", "doc-1"},
+                                {"body", QJsonObject{{"doc", QJsonObject{{"status", "published"}}}}}});
+        addTemplate(Icon::Remove, QStringLiteral("删除单条文档"),
+                    QJsonObject{{"operation", "deleteDocument"},
+                                {"index", "my_index"},
+                                {"id", "doc-1"}});
+        addTemplate(Icon::Import, QStringLiteral("Bulk 批量操作"),
+                    QJsonObject{{"operation", "bulk"},
+                                {"index", "my_index"},
+                                {"actions", QJsonArray{
+                                    QJsonObject{{"action", "index"}, {"id", "1"}, {"doc", QJsonObject{{"title", "Item 1"}}}}
+                                }}});
+        addTemplate(Icon::Link, QStringLiteral("更新别名 (updateAliases)"),
+                    QJsonObject{{"operation", "updateAliases"},
+                                {"body", QJsonObject{{"actions", QJsonArray{
+                                    QJsonObject{{"add", QJsonObject{{"index", "my_index"}, {"alias", "my_alias"}}}}
+                                }}}}});
+        addTemplate(Icon::Terminal, QStringLiteral("自由 REST 请求"),
+                    QJsonObject{{"operation", "rest"},
+                                {"method", "GET"},
+                                {"path", "/_cluster/health"}});
+    }
 
     if (isMeili) {
         addTemplate(Icon::Refresh, QStringLiteral("查看异步任务"),

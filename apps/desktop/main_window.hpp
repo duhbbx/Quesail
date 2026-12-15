@@ -51,6 +51,7 @@ class DataPane;
 class WorkspacePane;
 class RedisBrowserPane;
 class RedisConsolePane;
+class SearchWorkbenchPane;
 class SourcePane;
 class PackageSplitPane;
 class SqlEditor;
@@ -354,6 +355,7 @@ class MainWindow final : public QMainWindow {
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
+    SearchWorkbenchPane *openSearchWorkbench(const QString &id, const QString &section = {}, const QString &selectedIndex = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true,
                              SshViewMode viewMode = static_cast<SshViewMode>(0));
     QList<SshPane*> sshPanes() const;

@@ -4398,6 +4398,52 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"_id":"1"})",cancellation(),1),std::runtime_error);
     }
 
+    void elasticsearchManagementRequestValidatesExtendedOperations() {
+        constexpr auto driver = DatabaseKind::Elasticsearch;
+        QVERIFY(isSearchCatalogChange("createIndex"));
+        QVERIFY(isSearchCatalogChange("updateAliases"));
+        QVERIFY(isSearchCatalogChange("putIndexTemplate"));
+        QVERIFY(isSearchCatalogChange("closeIndex"));
+        QVERIFY(!isSearchCatalogChange("clusterHealth"));
+
+        const auto health = searchManagementRequest(driver, true, {{"operation", "clusterHealth"}});
+        QCOMPARE(health.method, QByteArray("GET"));
+        QCOMPARE(health.path, QByteArray("/_cluster/health"));
+        QVERIFY(!health.writes);
+
+        const auto shards = searchManagementRequest(driver, true, {{"operation", "shards"}, {"index", "orders-2026"}});
+        QVERIFY(shards.path.startsWith("/_cat/shards/orders-2026?"));
+
+        const auto roRestSearch = searchManagementRequest(driver, true, {
+            {"operation", "rest"}, {"method", "POST"}, {"path", "/orders-2026/_search"}, {"body", QJsonObject{}}
+        });
+        QCOMPARE(roRestSearch.method, QByteArray("POST"));
+        QVERIFY(!roRestSearch.writes);
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, true, {
+            {"operation", "rest"}, {"method", "DELETE"}, {"path", "/orders-2026"}
+        }), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, false, {
+            {"operation", "rest"}, {"method", "GET"}, {"path", "/../etc/passwd"}
+        }), std::runtime_error);
+
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, false, {
+            {"operation", "indexDocument"}, {"index", "orders-2026"}, {"id", "doc/bad"}, {"body", QJsonObject{}}
+        }), std::runtime_error);
+
+        const auto bulkActions = searchManagementRequest(driver, false, {
+            {"operation", "bulk"},
+            {"index", "orders-2026"},
+            {"actions", QJsonArray{
+                QJsonObject{{"action", "index"}, {"id", "1"}, {"doc", QJsonObject{{"title", "a"}}}},
+                QJsonObject{{"action", "delete"}, {"id", "2"}}
+            }}
+        });
+        QCOMPARE(bulkActions.method, QByteArray("POST"));
+        QCOMPARE(bulkActions.contentType, QByteArray("application/x-ndjson"));
+        QCOMPARE(bulkActions.path, QByteArray("/orders-2026/_bulk?refresh=wait_for"));
+        QVERIFY(bulkActions.body.endsWith('\n'));
+    }
+
     void cloudflareD1BindsDocumentedRestParameters() {
         const QString target = "aabbccddeeff00112233445566778899/3c2e49f0-a385-4c5a-a6a1-fad08527b2a0";
         const auto request = cloudflareD1SqlRequest(target, "SELECT '?1', ?2, ?1, ?3, ?4, ?5 -- ?9",

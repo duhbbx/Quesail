@@ -1083,6 +1083,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (supportsSearchIndexManagement(p.driver)) {
     if (node.kind == "searchIndexes") return R"({"operation":"indices"})";
     if (node.kind == "searchAliases") return R"({"operation":"aliases"})";
+    if (node.kind == "searchTemplates" || node.kind == "searchTemplate") return R"({"operation":"indexTemplates"})";
     if (node.kind == "searchIndex" || node.kind == "searchAlias") {
       QJsonObject command{{"operation","search"},{"index",node.object}};
       const auto idField=node.tableProperties.value("primaryKey").toString();
@@ -1298,6 +1299,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     QJsonObject command{{"operation","mapping"},{"index",n.object}};
     if (p.driver==DatabaseKind::Solr && n.kind=="searchAlias") command["alias"]=true;
     return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+  }
+  if (isSearchService(p.driver) && n.kind == "searchTemplate") {
+    return R"({"operation":"indexTemplates"})";
   }
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)

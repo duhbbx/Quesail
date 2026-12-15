@@ -549,7 +549,62 @@ void PriorityDatasourcesRegressionTest::elasticsearchHttpLoopbackBoundaryRegress
 
                 if (firstLine.contains("/_cat/indices")) {
                     sendHttp(200, "OK",
-                             R"([{"index":"orders-2026","uuid":"uuid123456","health":"green","status":"open","docs.count":"42"}])");
+                             R"([{"index":"orders-2026","uuid":"uuid123456","health":"green","status":"open","pri":"1","rep":"0","docs.count":"42","docs.deleted":"0","store.size":"4kb","pri.store.size":"4kb"}])");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cluster/health")) {
+                    sendHttp(200, "OK",
+                             R"({"cluster_name":"es-loopback","status":"green","number_of_nodes":1,"active_shards":2,"unassigned_shards":0,"active_shards_percent_as_number":100.0})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cat/nodes")) {
+                    sendHttp(200, "OK",
+                             R"([{"name":"node-1","ip":"127.0.0.1","node.role":"cdfhilmrstw","master":"*","heap.percent":"35","ram.percent":"48","cpu":"4","load_1m":"0.20","disk.used_percent":"40.0","uptime":"1h","version":"8.11.3"}])");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cat/shards")) {
+                    sendHttp(200, "OK",
+                             R"([{"index":"orders-2026","shard":"0","prirep":"p","state":"STARTED","docs":"42","store":"4kb","ip":"127.0.0.1","node":"node-1"}])");
+                    return;
+                }
+                if (firstLine.startsWith("PUT /orders-2026/_doc/d1")) {
+                    sendHttp(201, "Created", R"({"_index":"orders-2026","_id":"d1","_version":1,"result":"created"})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /orders-2026/_doc/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":1,"found":true,"_source":{"title":"Loopback Doc"}})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_update/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":2,"result":"updated"})");
+                    return;
+                }
+                if (firstLine.startsWith("DELETE /orders-2026/_doc/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":3,"result":"deleted"})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_bulk")) {
+                    sendHttp(200, "OK", R"({"took":4,"errors":false,"items":[{"index":{"_index":"orders-2026","_id":"b1","_version":1,"status":201}}]})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /_aliases")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("PUT /_index_template/logs_tmpl")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_index_template")) {
+                    sendHttp(200, "OK", R"({"index_templates":[{"name":"logs_tmpl","index_template":{"index_patterns":["logs-*"],"priority":100}}]})");
+                    return;
+                }
+                if (firstLine.startsWith("DELETE /_index_template/logs_tmpl")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_refresh")) {
+                    sendHttp(200, "OK", R"({"_shards":{"total":1,"successful":1,"failed":0}})");
                     return;
                 }
 
@@ -662,6 +717,60 @@ void PriorityDatasourcesRegressionTest::elasticsearchHttpLoopbackBoundaryRegress
     const auto recovered = runAsync(*db, QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
     QVERIFY2(recovered.error.isEmpty(), qPrintable(recovered.error));
     QCOMPARE(recovered.rows.size(), 1);
+
+    // 4b. Cluster telemetry, document CRUD, bulk, aliases, templates, refresh, and raw REST
+    const auto healthRes = runAsync(*db, QStringLiteral(R"({"operation":"clusterHealth"})"), {}, cancellation());
+    QVERIFY2(healthRes.error.isEmpty(), qPrintable(healthRes.error));
+    QCOMPARE(healthRes.rows.first().at(1).toString(), QStringLiteral("green"));
+
+    const auto nodesRes = runAsync(*db, QStringLiteral(R"({"operation":"nodes"})"), {}, cancellation());
+    QVERIFY2(nodesRes.error.isEmpty(), qPrintable(nodesRes.error));
+    QCOMPARE(nodesRes.rows.first().at(0).toString(), QStringLiteral("node-1"));
+
+    const auto shardsRes = runAsync(*db, QStringLiteral(R"({"operation":"shards"})"), {}, cancellation());
+    QVERIFY2(shardsRes.error.isEmpty(), qPrintable(shardsRes.error));
+    QCOMPARE(shardsRes.rows.first().at(3).toString(), QStringLiteral("STARTED"));
+
+    const auto putDoc = runAsync(*db, QStringLiteral(R"({"operation":"indexDocument","index":"orders-2026","id":"d1","body":{"title":"Loopback Doc"}})"), {}, cancellation());
+    QVERIFY2(putDoc.error.isEmpty(), qPrintable(putDoc.error));
+    QCOMPARE(putDoc.rows.first().at(3).toString(), QStringLiteral("created"));
+
+    const auto getDoc = runAsync(*db, QStringLiteral(R"({"operation":"getDocument","index":"orders-2026","id":"d1"})"), {}, cancellation());
+    QVERIFY2(getDoc.error.isEmpty(), qPrintable(getDoc.error));
+    QCOMPARE(getDoc.rows.first().at(3).toString(), QStringLiteral("true"));
+
+    const auto updDoc = runAsync(*db, QStringLiteral(R"({"operation":"updateDocument","index":"orders-2026","id":"d1","body":{"doc":{"title":"Updated"}}})"), {}, cancellation());
+    QVERIFY2(updDoc.error.isEmpty(), qPrintable(updDoc.error));
+    QCOMPARE(updDoc.rows.first().at(3).toString(), QStringLiteral("updated"));
+
+    const auto delDoc = runAsync(*db, QStringLiteral(R"({"operation":"deleteDocument","index":"orders-2026","id":"d1"})"), {}, cancellation());
+    QVERIFY2(delDoc.error.isEmpty(), qPrintable(delDoc.error));
+    QCOMPARE(delDoc.rows.first().at(3).toString(), QStringLiteral("deleted"));
+
+    const auto bulkRes = runAsync(*db, QStringLiteral(R"({"operation":"bulk","index":"orders-2026","actions":[{"action":"index","id":"b1","doc":{"title":"B1"}}]})"), {}, cancellation());
+    QVERIFY2(bulkRes.error.isEmpty(), qPrintable(bulkRes.error));
+    QCOMPARE(bulkRes.rows.first().at(2).toInt(), 1);
+    QCOMPARE(bulkRes.rows.first().at(3).toInt(), 0);
+
+    const auto aliasRes = runAsync(*db, QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"add":{"index":"orders-2026","alias":"orders-live"}}]}})"), {}, cancellation());
+    QVERIFY2(aliasRes.error.isEmpty(), qPrintable(aliasRes.error));
+
+    const auto putTmpl = runAsync(*db, QStringLiteral(R"({"operation":"putIndexTemplate","name":"logs_tmpl","body":{"index_patterns":["logs-*"],"priority":100,"template":{}}})"), {}, cancellation());
+    QVERIFY2(putTmpl.error.isEmpty(), qPrintable(putTmpl.error));
+    const auto listTmpl = runAsync(*db, QStringLiteral(R"({"operation":"indexTemplates"})"), {}, cancellation());
+    QVERIFY2(listTmpl.error.isEmpty(), qPrintable(listTmpl.error));
+    QCOMPARE(listTmpl.rows.first().at(0).toString(), QStringLiteral("logs_tmpl"));
+    const auto delTmpl = runAsync(*db, QStringLiteral(R"({"operation":"deleteIndexTemplate","name":"logs_tmpl","confirm":"logs_tmpl"})"), {}, cancellation());
+    QVERIFY2(delTmpl.error.isEmpty(), qPrintable(delTmpl.error));
+
+    const auto refRes = runAsync(*db, QStringLiteral(R"({"operation":"refreshIndex","index":"orders-2026"})"), {}, cancellation());
+    QVERIFY2(refRes.error.isEmpty(), qPrintable(refRes.error));
+
+    const auto restRes = runAsync(*db, QStringLiteral(R"({"operation":"rest","method":"GET","path":"/_cluster/health"})"), {}, cancellation());
+    QVERIFY2(restRes.error.isEmpty(), qPrintable(restRes.error));
+    QCOMPARE(restRes.rows.first().at(0).toInt(), 200);
+    QVERIFY(restRes.rows.first().at(2).toString().contains(QStringLiteral("es-loopback")));
+    QVERIFY(!runAsync(*dbRo, QStringLiteral(R"({"operation":"rest","method":"DELETE","path":"/orders-2026"})"), {}, cancellation()).error.isEmpty());
 
     // 5. Permission denied (HTTP 403) surfaces actionable error
     serverMode = Mode::Unauthorized;
@@ -1028,6 +1137,81 @@ void PriorityDatasourcesRegressionTest::liveElasticsearchBoundaries() {
         QStringLiteral(R"({"operation":"search","index":"%1","size":5,"query":{"match_all":{}}})").arg(idx),
         cap, cancellation());
     QVERIFY2(searched.error.isEmpty(), qPrintable(searched.error));
+
+    // Cluster telemetry, document CRUD, bulk, aliases, templates, refresh, close/open, and REST
+    const auto health = db->execute(QStringLiteral(R"({"operation":"clusterHealth"})"), {}, cancellation());
+    QVERIFY2(health.error.isEmpty(), qPrintable(health.error));
+    QVERIFY(!health.rows.isEmpty());
+
+    const auto nodes = db->execute(QStringLiteral(R"({"operation":"nodes"})"), {}, cancellation());
+    QVERIFY2(nodes.error.isEmpty(), qPrintable(nodes.error));
+    QVERIFY(!nodes.rows.isEmpty());
+
+    const auto shards = db->execute(
+        QStringLiteral(R"({"operation":"shards","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(shards.error.isEmpty(), qPrintable(shards.error));
+    QVERIFY(!shards.rows.isEmpty());
+
+    const auto putDoc = db->execute(
+        QStringLiteral(R"({"operation":"indexDocument","index":"%1","id":"d1","body":{"title":"Live Doc","status":"active"}})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(putDoc.error.isEmpty(), qPrintable(putDoc.error));
+    QCOMPARE(putDoc.rows.first().at(3).toString(), QStringLiteral("created"));
+
+    const auto getDoc = db->execute(
+        QStringLiteral(R"({"operation":"getDocument","index":"%1","id":"d1"})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(getDoc.error.isEmpty(), qPrintable(getDoc.error));
+    QCOMPARE(getDoc.rows.first().at(3).toString(), QStringLiteral("true"));
+
+    const auto updDoc = db->execute(
+        QStringLiteral(R"({"operation":"updateDocument","index":"%1","id":"d1","body":{"doc":{"status":"updated"}}})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(updDoc.error.isEmpty(), qPrintable(updDoc.error));
+    QCOMPARE(updDoc.rows.first().at(3).toString(), QStringLiteral("updated"));
+
+    const auto bulkRes = db->execute(
+        QStringLiteral(R"({"operation":"bulk","index":"%1","actions":[{"action":"index","id":"b1","doc":{"title":"Bulk 1"}},{"action":"index","id":"b2","doc":{"title":"Bulk 2"}}]})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(bulkRes.error.isEmpty(), qPrintable(bulkRes.error));
+    QCOMPARE(bulkRes.rows.first().at(2).toInt(), 2);
+    QCOMPARE(bulkRes.rows.first().at(3).toInt(), 0);
+
+    const auto aliasName = idx + QStringLiteral("_alias");
+    const auto addAlias = db->execute(
+        QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"add":{"index":"%1","alias":"%2"}}]}})").arg(idx, aliasName),
+        {}, cancellation());
+    QVERIFY2(addAlias.error.isEmpty(), qPrintable(addAlias.error));
+    const auto delAlias = db->execute(
+        QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"remove":{"index":"%1","alias":"%2"}}]}})").arg(idx, aliasName),
+        {}, cancellation());
+    QVERIFY2(delAlias.error.isEmpty(), qPrintable(delAlias.error));
+
+    const auto tmplName = idx + QStringLiteral("_tmpl");
+    const auto putTmpl = db->execute(
+        QStringLiteral(R"({"operation":"putIndexTemplate","name":"%1","body":{"index_patterns":["%2-*"],"priority":150,"template":{"settings":{"number_of_shards":1,"number_of_replicas":0}}}})").arg(tmplName, idx),
+        {}, cancellation());
+    QVERIFY2(putTmpl.error.isEmpty(), qPrintable(putTmpl.error));
+    const auto cleanupTmpl = qScopeGuard([&] {
+        (void)db->execute(
+            QStringLiteral(R"({"operation":"deleteIndexTemplate","name":"%1","confirm":"%1"})").arg(tmplName),
+            {}, cancellation());
+    });
+    const auto tmpls = db->execute(QStringLiteral(R"({"operation":"indexTemplates"})"), {}, cancellation());
+    QVERIFY2(tmpls.error.isEmpty(), qPrintable(tmpls.error));
+
+    const auto closed = db->execute(QStringLiteral(R"({"operation":"closeIndex","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(closed.error.isEmpty(), qPrintable(closed.error));
+    const auto opened = db->execute(QStringLiteral(R"({"operation":"openIndex","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(opened.error.isEmpty(), qPrintable(opened.error));
+
+    const auto delDoc = db->execute(
+        QStringLiteral(R"({"operation":"deleteDocument","index":"%1","id":"d1"})").arg(idx), {}, cancellation());
+    QVERIFY2(delDoc.error.isEmpty(), qPrintable(delDoc.error));
+
+    const auto restRes = db->execute(QStringLiteral(R"({"operation":"rest","method":"GET","path":"/_cluster/health"})"), {}, cancellation());
+    QVERIFY2(restRes.error.isEmpty(), qPrintable(restRes.error));
+    QCOMPARE(restRes.rows.first().at(0).toInt(), 200);
 
     ConnectionProfile ro = *prof;
     ro.readOnly = true;
