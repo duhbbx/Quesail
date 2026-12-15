@@ -1795,6 +1795,26 @@ ExprId Parser::primary() {
       fail("MATCH AGAINST requires a database profile with native full-text search", DiagnosticCode::UnsupportedSyntax);
     return mySqlFullTextSearch();
   }
+  if (context_.dialect == Dialect::SQLServer && current().kind == TokenKind::Word &&
+      (at("UPDATE") || at("COLUMNS_UPDATED")) && at("(", 1)) {
+    const bool columnTest = at("UPDATE");
+    const auto function = take();
+    expect("(");
+    auto syntax = std::make_shared<SqlServerTriggerTest>();
+    if (columnTest) {
+      if (completionNameAhead()) nameCompletionProbe_->sqlServerTriggerColumn = true;
+      const auto column = namePart();
+      syntax->column = canonicalIdentifier(context_.dialect, context_.ast.identifier(column.identifier), column.quoted);
+      syntax->columnOrigin = column.range;
+      if (at(".") || at(","))
+        fail("UPDATE requires one unqualified trigger column", DiagnosticCode::InvalidQueryShape);
+    }
+    expect(")");
+    Expr call{ExprKind::Call, {function.range.begin, previous().range.end}, "",
+              {{context_.ast.intern(asciiUpper(function.value)), false, function.range}}, {}};
+    call.sqlServerTriggerTest = std::move(syntax);
+    return node(std::move(call));
+  }
   const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT")) && at("(",1);
   const auto redshiftFunction = redshift && current().kind == TokenKind::Word && at("(", 1)
       ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;

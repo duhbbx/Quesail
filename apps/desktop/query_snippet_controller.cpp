@@ -8,6 +8,7 @@
 #include "sql_outline.hpp"
 #include "quesail/node_actions.hpp"
 #include <QDialogButtonBox>
+#include <QRegularExpression>
 #include <QDir>
 #include <QFile>
 #include <QFormLayout>
@@ -61,10 +62,17 @@ void QuerySnippetController::refreshCompletions() {
 }
 void QuerySnippetController::updateCompletions(const WorkspacePane &pane, SqlEditor &editor) {
     QVector<QPair<QString,QString>> candidates;
-    for (const auto &snippet : library_.snippets)
-        if (!snippet.archived && snippet.profileId == pane.profileId && snippet.database == pane.database)
-            candidates << qMakePair(snippet.name, snippet.description);
-    editor.setSnippetCompletions(std::move(candidates));
+    QHash<QString, QString> abbreviations;
+    static const QRegularExpression shortName(QStringLiteral("^[A-Za-z][A-Za-z0-9_]{1,31}$"));
+    for (const auto &snippet : library_.snippets) {
+        if (snippet.archived || snippet.profileId != pane.profileId || snippet.database != pane.database) continue;
+        candidates << qMakePair(snippet.name, snippet.description);
+        // Long scripts remain available through the explicit insertion dialog.
+        if (pane.kind == quesail::WorkspaceTabKind::Query && snippet.sql.size() <= 16384 &&
+            shortName.match(snippet.name).hasMatch())
+            abbreviations.insert(snippet.name.toLower(), snippet.sql);
+    }
+    editor.setSnippetCompletions(std::move(candidates), std::move(abbreviations));
 }
 void QuerySnippetController::bind(QueryPane &pane) {
     panes_ << &pane;
@@ -184,7 +192,8 @@ QuerySnippetPane::QuerySnippetPane(quesail::QuerySnippet baseline, const quesail
     name_->setMaxLength(140);
     name_->setText(draft.name);
     name_->setReadOnly(!baseline_.name.isEmpty());
-    name_->setToolTip("片段名称在工作区内唯一，保存后用于 SQL 引用");
+    name_->setToolTip(quesail::trText(QStringLiteral("片段名称在工作区内唯一，保存后用于 SQL 引用")) + "\n" +
+        quesail::trText(QStringLiteral("查询中可在语句开头输入完整短名展开片段。短名由 2 至 32 个英文字母、数字或下划线组成，以字母开头。")));
     description_->setObjectName("snippetDescription");
     description_->setMaxLength(4000);
     description_->setText(draft.description);

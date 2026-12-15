@@ -3,7 +3,7 @@
 
 namespace quesail::sql::compiler {
 bool Parser::oracleSynonymAhead() const {
-  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return false;
+  if (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OracleSynonym)) return false;
   std::size_t offset = 1;
   if (at("CREATE")) {
     if (at("OR", offset) && at("REPLACE", offset + 1)) offset += 2;
@@ -22,17 +22,21 @@ Statement Parser::oracleSynonymStatement() {
   result.kind = StatementKind::OracleSynonym;
   auto synonym = std::make_shared<OracleSynonymSyntax>();
   result.oracleSynonym = synonym;
+  const bool native = context_.options.extension == SqlExtension::None;
   const bool create = eat("CREATE");
   if (create) {
     if (eat("OR")) {
       expect("REPLACE");
       synonym->replace = true;
     }
+    if (!native && (at("EDITIONABLE") || at("NONEDITIONABLE")))
+      fail("synonym editioning is not supported by this profile", DiagnosticCode::UnsupportedVersion);
     if (eat("EDITIONABLE")) synonym->editionable = true;
     else if (eat("NONEDITIONABLE")) synonym->editionable = false;
   } else if (eat("DROP")) {
     synonym->action = Action::Drop;
   } else {
+    if (!native) fail("ALTER SYNONYM is not supported by this profile", DiagnosticCode::UnsupportedVersion);
     expect("ALTER");
     synonym->action = Action::Compile;
   }
@@ -47,6 +51,7 @@ Statement Parser::oracleSynonymStatement() {
     else choices({"IF EXISTS"});
   }
   if (at("IF")) {
+    if (!native) fail("guarded synonym DDL is not supported by this profile", DiagnosticCode::UnsupportedVersion);
     if (guards != FeatureStatus::Available)
       fail("guarded Oracle synonym DDL requires Oracle 19.28 or 23ai or later", DiagnosticCode::UnsupportedVersion);
     if (synonym->replace) fail("OR REPLACE cannot be combined with IF NOT EXISTS");
@@ -67,7 +72,10 @@ Statement Parser::oracleSynonymStatement() {
     fail(synonym->publicSynonym ? "a public Oracle synonym cannot be schema-qualified"
                                : "an Oracle synonym name may specify at most one schema qualifier");
   if (create) {
-    choices({"FOR", "SHARING"});
+    if (native) choices({"FOR", "SHARING"});
+    else choices({"FOR"});
+    if (!native && at("SHARING"))
+      fail("synonym SHARING is not supported by this profile", DiagnosticCode::UnsupportedVersion);
     if (eat("SHARING")) {
       if (!context_.options.oracleAtLeast(12))
         fail("Oracle synonym SHARING requires Oracle Database 12c or later", DiagnosticCode::UnsupportedVersion);
@@ -87,7 +95,8 @@ Statement Parser::oracleSynonymStatement() {
     if (at("@")) synonym->databaseLink = oracleQualifiedLinkSuffix();
     synonym->targetOrigin.end = previous().range.end;
   } else if (synonym->action == Action::Drop) {
-    choices({"FORCE"});
+    if (native) choices({"FORCE"});
+    else if (at("FORCE")) fail("DROP SYNONYM FORCE is not supported by this profile", DiagnosticCode::UnsupportedVersion);
     synonym->force = eat("FORCE");
   } else {
     if (synonym->publicSynonym) choices({"COMPILE"});

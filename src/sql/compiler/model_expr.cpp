@@ -1,4 +1,8 @@
 #include "model_internal.hpp"
+#include "postgres_routine_inputs.hpp"
+
+#include <charconv>
+#include <cstdint>
 
 namespace quesail::sql::compiler::model_detail {
 
@@ -396,6 +400,13 @@ auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Loo
       if (qualified && result.qualifier && prefix.size() == 1 && c.dialect == Dialect::PostgreSQL &&
           !detail::baseTableOwner(c.dialect, c.options.extension, t).empty())
         result.ambiguousQualifier = true;
+      if (qualified && prefix.size() == 1) {
+        // Never infer a unique alias from a second source with the same
+        // qualifier, even on dialects which match the column as well.
+        if (result.qualifier) result.qualifierDeclaration = {};
+        else if (t.aliasOrigin.begin < t.aliasOrigin.end && relationEquals(t.alias, prefix.front()))
+          result.qualifierDeclaration = t.aliasOrigin;
+      }
       result.qualifier |= qualified;
       const bool inlineDrillField = qualified && bool(t.drillFileRead);
       if (!t.definition || (!t.definition->complete && !inlineDrillField)) {
@@ -840,6 +851,9 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       }
       if (qualified && !found.qualifier)
         continue;
+      if (qualified && (star || !found.complete || !found.bindings.empty()) &&
+          !local && !iterand && !e.localRecordMember)
+        e.qualifierDeclaration = found.qualifierDeclaration;
       // ROWID belongs to a row source. ROWNUM belongs to the query block.
       // Never manufacture either column in the catalog or expand it in SELECT *.
       if (oracleImplicit && !qualified && e.name.back() == "ROWNUM" && found.bindings.empty()) {
@@ -927,6 +941,13 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         }
       }
       if (!found.complete) {
+        // A qualified name can still identify the owner without columns.
+        if (qualified && found.qualifier && !local &&
+            (it->query->id != m.id || m.scope.parent) && postgresPaginationScopes.count(it->query->id)) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "PostgreSQL pagination cannot reference a column of the current query");
+          return;
+        }
         // No binding is emitted for this reference. It could still read a
         // projected field from a visible source or a correlated outer frame.
         if (outputUsage.enabled() && !qualified) {
@@ -1204,6 +1225,68 @@ void Lowering::validateSqlServerTableArguments(const ModelStatement &query, cons
     }
   }
 
+// Resolve only native identities that are already known during binding.
+// Literal strings, unknown parameters and broad ValueTypes are not evidence
+// for a particular overload. Leave coercion decisions to the server.
+static std::string_view postgresArgumentIdentity(const ModelSelect &owner, ExprId id) {
+  if (!id || id >= owner.expressions.size()) return {};
+  const auto &arg = owner.expressions[id];
+  if (arg.kind == ExprKind::Cast && arg.castType)
+    return postgresRoutineInputName(*arg.castType);
+  if (arg.kind == ExprKind::Boolean) return "boolean";
+  if (arg.kind == ExprKind::Number && !arg.value.empty() && arg.value.size() <= 19 &&
+      arg.value.front() >= '0' && arg.value.front() <= '9') {
+    std::int64_t value = 0;
+    const auto end = arg.value.data() + arg.value.size();
+    const auto parsed = std::from_chars(arg.value.data(), end, value);
+    if (parsed.ec == std::errc{} && parsed.ptr == end)
+      return value <= 2147483647 ? "integer" : "bigint";
+  }
+  if (arg.kind != ExprKind::Name || !arg.binding || arg.binding->scope != owner.id ||
+      arg.binding->table >= owner.tables.size()) return {};
+  const auto &table = owner.tables[arg.binding->table].definition;
+  if (!table || arg.binding->column >= table->columns.size()) return {};
+  const auto &type = table->columns[arg.binding->column].sqlType;
+  if (!type || !type->opaqueName.empty() || type->structured || type->arrayDimensions ||
+      !type->flavor.empty()) return {};
+  switch (type->family) {
+  case TypeFamily::Date: return "date";
+  case TypeFamily::Boolean: return "boolean";
+  case TypeFamily::VarCharacter: return "varchar";
+  case TypeFamily::Integer:
+    if (type->bits == 16) return "smallint";
+    if (type->bits == 32) return "integer";
+    if (type->bits == 64) return "bigint";
+    break;
+  default: break;
+  }
+  return {};
+}
+
+static const RoutineDefinition *postgresExactScalar(const std::vector<RoutineDefinition> &candidates,
+                                                     const ModelSelect &owner, const ModelExpression &call) {
+  const auto count = call.operands.size();
+  if (candidates.size() < 2 || candidates.size() > 128 || !count || count > 100) return nullptr;
+  PostgresRoutineInputs actual;
+  actual.reserve(count);
+  for (const auto id : call.operands) {
+    const auto type = postgresArgumentIdentity(owner, id);
+    if (type.empty()) return nullptr;
+    actual.push_back(type);
+  }
+  const RoutineDefinition *exact = nullptr;
+  for (const auto &candidate : candidates) {
+    if (count < candidate.minArguments || (!candidate.variadic && count > candidate.maxArguments)) continue;
+    if (candidate.kind != RoutineKind::Scalar || count != candidate.maxArguments) return nullptr;
+    const auto signature = postgresRoutineInputs(candidate);
+    if (!signature) return nullptr;
+    if (*signature != actual) continue;
+    if (exact) return nullptr;
+    exact = &candidate;
+  }
+  return exact;
+}
+
 auto Lowering::validateRoutine(const std::vector<std::string> &name,
                             std::size_t arguments, bool procedure,
                             SourceRange origin, ModelExpression *call,
@@ -1380,7 +1463,23 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
       validateTableArguments();
       return result;
     }
+    // A user-defined overload (for example substr(date, int, int))
+    // cannot exclude a positional pg_catalog call of a different arity.
+    // Snapshots often omit the system schema. Keep the expression on the
+    // normal builtin semantic path instead of marking a catalog binding.
+    const auto postgresBuiltin = [&]() -> std::optional<ValueType> {
+      if (!postgresRoutineIdentities(c.dialect, c.options.extension) ||
+          !call || procedure || rowSource || !named.empty() || matchingArity ||
+          name.empty() || name.size() > 2 || (name.size() == 2 && name.front() != "pg_catalog"))
+        return {};
+      const bool quoted = name.size() <= call->nameQuoted.size() && call->nameQuoted[name.size() - 1];
+      const auto op = builtinOperator(activeProfile(), {"pg_catalog", name.back()}, {false, quoted}, arguments);
+      if (!op || op->nativeProfile != SqlExtension::None ||
+          arguments < op->minArguments || arguments > op->maxArguments) return {};
+      return op->fixedResult;
+    };
     if (localName) {
+      if (const auto builtin = postgresBuiltin()) return *builtin;
       if (outputMismatch) {
         reportOutputMismatch();
         return ValueType::Unknown;
@@ -1426,12 +1525,20 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
     }
     if (candidates.empty()) {
       if (const auto builtin = nativeFallback()) return *builtin;
+      if (const auto builtin = postgresBuiltin()) return *builtin;
       // Synonyms, system modules and remote targets may be absent from the local SQL Server catalog.
       if (!executedModule && catalog->routineLookupComplete(names, name, procedure) &&
           (!damengModule || catalog->routineLookupComplete(names, name, false)))
         c.report(DiagnosticCode::UnknownRoutine, origin,
                  "routine not found in current metadata snapshot");
       return ValueType::Unknown;
+    }
+    if (postgresRoutineIdentities(c.dialect, c.options.extension) &&
+        !procedure && !rowSource && owner && call && named.empty() && arguments == call->operands.size()) {
+      if (const auto *exact = postgresExactScalar(candidates, *owner, *call)) {
+        merge(*exact);
+        return result;
+      }
     }
     // SQLite resolves a matching fixed-arity overload before a variadic one
     // (e.g. one-argument aggregate max versus multi-argument scalar max).
@@ -1461,6 +1568,13 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
       reportOutputMismatch();
       return ValueType::Unknown;
     }
+    if (const auto builtin = postgresBuiltin()) return *builtin;
+    // A visible overload is not proof that another schema on a script
+    // search path cannot supply the missing arity or named arguments.
+    if (names.dialect == Dialect::PostgreSQL && name.size() == 1 &&
+        (names.postgresSearchPath || names.postgresSearchPathUnknown) &&
+        !catalog->routineLookupComplete(names, name, procedure))
+      return ValueType::Unknown;
     c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount, origin,
              matchingArity ? "named arguments do not match a visible routine signature"
                            : "no cached routine overload accepts this argument count");
@@ -1916,6 +2030,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       bool oracleReturningColumn = false;
     };
     std::vector<BindingWork> work{{root}};
+    std::vector<ExprId> postgresCalls;
     std::vector<ExprId> compositeWork;
     std::vector<ExprId> oracleAccess;
     const bool postgresTypes = catalog && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresUserTypes);
@@ -2024,6 +2139,36 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         if (e.castType) e.type = typeCategory(e.castType->name, c.dialect);
         else if (e.postgresJson->function == PostgresJsonFunction::Exists) e.type = ValueType::Boolean;
         else if (e.postgresJson->function == PostgresJsonFunction::Value) e.type = ValueType::String;
+      } else if (e.sqlServerTriggerTest) {
+        const auto &test = *e.sqlServerTriggerTest;
+        e.type = test.column ? ValueType::Boolean : ValueType::Binary;
+        e.routineKind = RoutineKind::Scalar;
+        e.routineResolved = true;
+        if (!names.sqlServerTriggerTable) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "UPDATE(column) and COLUMNS_UPDATED() require a SQL Server DML trigger");
+        } else if (test.column) {
+          const auto &subject = *names.sqlServerTriggerTable;
+          std::optional<std::size_t> match;
+          for (std::size_t i = 0; i < subject.columns.size(); ++i) {
+            if ((i & 255u) == 0) checkStop(c);
+            if (columnEquals(subject.columns[i].name, *test.column)) {
+              match = i;
+              break;
+            }
+          }
+          if (match) {
+            if (subject.columns[*match].sqlServerComputed)
+              c.report(DiagnosticCode::InvalidQueryShape, test.columnOrigin,
+                       "UPDATE(column) cannot reference a computed SQL Server column");
+            auto bound = std::make_shared<SqlServerTriggerTest>(test);
+            bound->subjectColumn = match;
+            e.sqlServerTriggerTest = std::move(bound);
+          } else if (subject.complete) {
+            c.report(DiagnosticCode::UnknownColumn, test.columnOrigin,
+                     "column not found on the SQL Server trigger subject: " + *test.column);
+          }
+        }
       } else if (e.sqlServerFullText) {
         e.type = ValueType::Boolean;
       } else if (e.mySqlFullText) {
@@ -2038,9 +2183,17 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
                  !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns &&
                  !collectionMember) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
-        e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
-                                 false, &m, rowSourceCall && id == root,
-                                 c.dialect == Dialect::Oracle ? &macroFormals : nullptr);
+        // Column operands have not been bound yet. Delay the single
+        // routine lookup until their descriptors are available.
+        if (catalog && postgresRoutineIdentities(c.dialect, c.options.extension) &&
+            !(rowSourceCall && id == root) && std::any_of(e.operands.begin(), e.operands.end(),
+                [&](ExprId arg) { return m.expressions.at(arg).kind == ExprKind::Name; })) {
+          postgresCalls.push_back(id);
+        } else {
+          e.type = validateRoutine(e.name, e.argumentCount(), false, e.origin, &e, namedActuals(m, e.operands),
+                                   false, &m, rowSourceCall && id == root,
+                                   c.dialect == Dialect::Oracle ? &macroFormals : nullptr);
+        }
         if (e.sqlServerJsonClause && e.castType)
           e.type = valueCategory(resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type);
         if (macroFormals) bindOracleMacroOperands(m, e, *macroFormals, ctes);
@@ -2090,6 +2243,17 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
           if (entry != pending.dorisPaths.end()) path.syntax = &c.ast.expression(entry->second).name;
         }
         bindName(m, e, visible, outer, shape, returningColumn, path.syntax ? &path : nullptr);
+        if (!postgresPaginationScopes.empty()) {
+          // The direct expression walk does not descend into a different
+          // query's expression arena. Check correlated reads here.
+          const auto forbidden = [&](const auto &ref) {
+            return ref.scope != m.id && postgresPaginationScopes.count(ref.scope);
+          };
+          if ((e.binding && forbidden(*e.binding)) || (e.rowBinding && forbidden(*e.rowBinding)) ||
+              std::any_of(e.coalescedBindings.begin(), e.coalescedBindings.end(), forbidden))
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "PostgreSQL pagination subquery cannot read the row being limited");
+        }
         if (path.receiverParts) {
           lowerDorisPath(m, id, path);
           continue; // Appending receiver/key nodes may have invalidated e.
@@ -2125,6 +2289,12 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
           }
         }
       }
+    }
+    for (auto it = postgresCalls.rbegin(); it != postgresCalls.rend(); ++it) {
+      if ((visits++ & 255u) == 0) checkStop(c);
+      auto &call = m.expressions.at(*it);
+      call.type = validateRoutine(call.name, call.argumentCount(), false, call.origin, &call,
+                                  namedActuals(m, call.operands), false, &m);
     }
     for (auto it = compositeWork.rbegin(); it != compositeWork.rend(); ++it) {
       if ((visits++ & 255u) == 0) checkStop(c);

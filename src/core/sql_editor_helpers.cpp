@@ -15,7 +15,10 @@ struct MappedToken {
     int end16 = 0;
     QString raw;
     QString upper;
+    bool oracleRemote = false;
 };
+
+void markOracleRemoteNames(QVector<MappedToken> &tokens);
 
 QVector<int> buildUtf8ToUtf16Map(const QByteArray &utf8) {
     QVector<int> map(utf8.size() + 1, 0);
@@ -70,6 +73,8 @@ QVector<MappedToken> lexAllTokens(const QString &sql, sql::Dialect dialect, int 
         const QString raw = sql.mid(s16, e16 - s16);
         all.push_back({tok.kind, s16, e16, raw, raw.toUpper()});
     }
+    if (dialect == sql::Dialect::Oracle && sql.contains(QLatin1Char('@')))
+        markOracleRemoteNames(all);
     return all;
 }
 
@@ -339,6 +344,29 @@ bool isIdentToken(const MappedToken &tok) {
     return tok.kind == sql::TokenKind::Word || tok.kind == sql::TokenKind::Identifier;
 }
 
+// Mark the whole qualified name, not just the word to the left of @.
+// Comments were removed by the lexer. A quoted "a@b" is a single identifier,
+// whereas owner.t@host.domain@connection is one remote path. Preserve the
+// range even if the user has only typed the first @ so far.
+void markOracleRemoteNames(QVector<MappedToken> &tokens) {
+    for (int i = 0; i < tokens.size();) {
+        if (!isIdentToken(tokens[i])) {
+            ++i;
+            continue;
+        }
+        const int first = i++;
+        bool remote = false;
+        while (i < tokens.size() && (isSymbol(tokens[i], ".") || isSymbol(tokens[i], "@"))) {
+            remote |= isSymbol(tokens[i], "@");
+            ++i;
+            if (i >= tokens.size() || !isIdentToken(tokens[i])) break;
+            ++i;
+        }
+        if (remote)
+            for (int j = first; j < i; ++j) tokens[j].oracleRemote = true;
+    }
+}
+
 } // namespace
 
 InsertColumnValueMatch findInsertColumnValuePair(const QString &sql, int cursorOffset, sql::Dialect dialect) {
@@ -408,27 +436,35 @@ ObjectIdentifierAtCursor findObjectIdentifierAtCursor(const QString &sql, int cu
         if (cursorOffset < tokens[i].start16 || cursorOffset > tokens[i].end16)
             continue;
 
+        if (tokens[i].oracleRemote) return {};
+        int first = i, last = i;
+        if (i >= 2 && isSymbol(tokens[i - 1], ".") && isIdentToken(tokens[i - 2]))
+            first -= 2;
+        else if (i + 2 < tokens.size() && isSymbol(tokens[i + 1], ".") && isIdentToken(tokens[i + 2]))
+            last += 2;
+
+        // With a DB link in the statement, r.id may denote a remote
+        // column. Leave alias references to the binder, but allow local
+        // sources alongside the remote join before diagnostics arrive.
+        if (dialect == sql::Dialect::Oracle &&
+            std::any_of(tokens.cbegin(), tokens.cend(), [](const auto &t) { return t.oracleRemote; }) &&
+            (first == 0 || !isWordIn(tokens[first - 1], {"FROM", "JOIN", "UPDATE", "INTO", "USING", "TABLE", "VIEW"})))
+            return {};
+        // Do not interpret a fragment of a longer path as schema.table.
+        if ((dialect == sql::Dialect::SapHana || dialect == sql::Dialect::Oracle) &&
+            ((first >= 2 && isSymbol(tokens[first - 1], ".") && isIdentToken(tokens[first - 2])) ||
+             (last + 2 < tokens.size() && isSymbol(tokens[last + 1], ".") && isIdentToken(tokens[last + 2]))))
+            return {};
         ObjectIdentifierAtCursor out;
         out.valid = true;
-        if (i >= 2 && tokens[i - 1].kind == sql::TokenKind::Symbol &&
-            tokens[i - 1].raw == QLatin1String(".") && isIdentToken(tokens[i - 2])) {
-            out.schema = unquoteIdentifier(tokens[i - 2].raw);
-            out.object = unquoteIdentifier(tokens[i].raw);
-            out.start = tokens[i - 2].start16;
-            out.length = tokens[i].end16 - tokens[i - 2].start16;
-            return out;
+        if (first != last) {
+            out.schema = unquoteIdentifier(tokens[first].raw);
+            out.schemaQuoted = tokens[first].kind == sql::TokenKind::Identifier;
         }
-        if (i + 2 < tokens.size() && tokens[i + 1].kind == sql::TokenKind::Symbol &&
-            tokens[i + 1].raw == QLatin1String(".") && isIdentToken(tokens[i + 2])) {
-            out.schema = unquoteIdentifier(tokens[i].raw);
-            out.object = unquoteIdentifier(tokens[i + 2].raw);
-            out.start = tokens[i].start16;
-            out.length = tokens[i + 2].end16 - tokens[i].start16;
-            return out;
-        }
-        out.object = unquoteIdentifier(tokens[i].raw);
-        out.start = tokens[i].start16;
-        out.length = tokens[i].end16 - tokens[i].start16;
+        out.object = unquoteIdentifier(tokens[last].raw);
+        out.objectQuoted = tokens[last].kind == sql::TokenKind::Identifier;
+        out.start = tokens[first].start16;
+        out.length = tokens[last].end16 - out.start;
         return out;
     }
     return {};
@@ -439,6 +475,11 @@ namespace {
 int parseQualifiedTable(const QVector<MappedToken> &tokens, int idx, int limit, QString &tableOut) {
     if (idx < 0 || idx >= limit || !isIdentToken(tokens[idx]))
         return idx;
+    if (tokens[idx].oracleRemote) {
+        tableOut.clear();
+        while (idx < limit && tokens[idx].oracleRemote) ++idx;
+        return idx;
+    }
     if (idx + 2 < limit && isSymbol(tokens[idx + 1], ".") && isIdentToken(tokens[idx + 2])) {
         if (idx + 4 < limit && isSymbol(tokens[idx + 3], ".") && isIdentToken(tokens[idx + 4])) {
             tableOut = unquoteIdentifier(tokens[idx + 2].raw) + QLatin1Char('.') +
@@ -969,12 +1010,24 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
         ((replacement.front() == QLatin1Char('"') && replacement.back() == QLatin1Char('"')) ||
          (replacement.front() == QLatin1Char('`') && replacement.back() == QLatin1Char('`')) ||
          (replacement.front() == QLatin1Char('[') && replacement.back() == QLatin1Char(']'))));
+    if (quotedNew && dialect == sql::Dialect::Oracle) {
+        // The replacement must lex as one delimited identifier, even when
+        // the requested name contains a link separator or escaped quote.
+        if (replacement.size() <= 2 || replacement.front() != QLatin1Char('"'))
+            return {};
+        for (int i = 1; i < replacement.size() - 1; ++i) {
+            if (replacement.at(i) != QLatin1Char('"')) continue;
+            if (++i >= replacement.size() - 1 || replacement.at(i) != QLatin1Char('"'))
+                return {};
+        }
+    }
     if (!quotedNew) {
         const QChar first = replacement.front();
         if (!first.isLetter() && first != QLatin1Char('_'))
             return {};
         for (const QChar ch : replacement) {
-            if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') && ch != QLatin1Char('$'))
+            if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') && ch != QLatin1Char('$') &&
+                !(dialect == sql::Dialect::Oracle && ch == QLatin1Char('#')))
                 return {};
         }
     }
@@ -985,12 +1038,13 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
 
     int hit = -1;
     for (int i = 0; i < tokens.size(); ++i) {
-        if (cursorOffset >= tokens[i].start16 && cursorOffset <= tokens[i].end16) {
+        if (isIdentToken(tokens[i]) && cursorOffset >= tokens[i].start16 &&
+            cursorOffset <= tokens[i].end16) {
             hit = i;
             break;
         }
     }
-    if (hit < 0 || !isIdentToken(tokens[hit]))
+    if (hit < 0)
         return {};
 
     static const QSet<QString> clauseStops = {
@@ -1013,22 +1067,38 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
         QStringLiteral("SUBPARTITION")
     };
 
+    const auto clauseBoundary = [&](const MappedToken &tok) {
+        return clauseStops.contains(tok.upper) ||
+               (dialect == sql::Dialect::Oracle &&
+                isWordIn(tok, {"CONNECT", "START", "MODEL", "MATCH_RECOGNIZE"}));
+    };
     const auto isAliasIdent = [&](const MappedToken &tok) {
         if (tok.kind == sql::TokenKind::Identifier)
             return true;
-        return tok.kind == sql::TokenKind::Word && !clauseStops.contains(tok.upper);
+        return tok.kind == sql::TokenKind::Word && !clauseBoundary(tok);
     };
 
-    if (!isAliasIdent(tokens[hit]))
+    if (!isAliasIdent(tokens[hit]) || tokens[hit].oracleRemote)
         return {};
 
     const QString targetName = unquoteIdentifier(tokens[hit].raw);
     if (targetName.isEmpty())
         return {};
 
+    const auto oracleName = [](const MappedToken &tok) {
+        if (tok.kind == sql::TokenKind::Identifier) return unquoteIdentifier(tok.raw);
+        // Match the compiler's ASCII fold, preserving non-ASCII spellings.
+        QString name = tok.raw;
+        for (int i = 0; i < name.size(); ++i)
+            if (name.at(i) >= QLatin1Char('a') && name.at(i) <= QLatin1Char('z'))
+                name[i] = name.at(i).toUpper();
+        return name;
+    };
+    const auto oracleTarget = dialect == sql::Dialect::Oracle ? oracleName(tokens[hit]) : QString{};
     const auto matchesTarget = [&](const MappedToken &tok) {
-        if (!isIdentToken(tok))
+        if (!isIdentToken(tok) || tok.oracleRemote)
             return false;
+        if (dialect == sql::Dialect::Oracle) return oracleName(tok) == oracleTarget;
         const QString candidate = unquoteIdentifier(tok.raw);
         return candidate.compare(targetName, Qt::CaseInsensitive) == 0;
     };
@@ -1055,6 +1125,9 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
             if (tok.raw == QLatin1String("(")) {
                 ++depth;
             } else if (tok.raw == QLatin1String(")") && depth > 0) {
+                // A sibling expression must not inherit a previous subquery's FROM.
+                inFromByDepth.remove(depth);
+                expectRelationByDepth.remove(depth);
                 --depth;
                 if (expectRelationByDepth.value(depth, false)) {
                     int nextIdx = i + 1;
@@ -1087,7 +1160,7 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
             continue;
         }
 
-        if (tok.kind == sql::TokenKind::Word && clauseStops.contains(tok.upper) &&
+        if (tok.kind == sql::TokenKind::Word && clauseBoundary(tok) &&
             tok.upper != QLatin1String("AS") && tok.upper != QLatin1String("PARTITION") &&
             tok.upper != QLatin1String("SUBPARTITION")) {
             inFromByDepth[depth] = false;
@@ -1102,6 +1175,9 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
                 relationNameIdents.insert(j + 1);
                 j += 2;
             }
+            // The alias follows the full remote name. Do not mistake a
+            // component of the link's domain for an alias qualifier.
+            while (j < tokens.size() && tokens[j].oracleRemote) ++j;
             // Skip optional Oracle PARTITION [FOR] (...) / SUBPARTITION [FOR] (...)
             while (j < tokens.size() && tokens[j].kind == sql::TokenKind::Word &&
                    (tokens[j].upper == QLatin1String("PARTITION") ||
@@ -1135,6 +1211,14 @@ SqlAliasRenameResult renameSqlAliasInStatement(const QString &sql, int cursorOff
             }
             expectRelationByDepth[depth] = false;
         }
+    }
+
+    if (dialect == sql::Dialect::Oracle) {
+        // This lexical command cannot distinguish shadowed declarations.
+        // Refuse an ambiguous rename rather than rewriting multiple scopes.
+        int declarations = 0;
+        for (int idx : aliasDecls)
+            if (matchesTarget(tokens[idx]) && ++declarations > 1) return {};
     }
 
     QVector<int> replaceIndices;
@@ -1215,7 +1299,7 @@ std::optional<QualifiedPathPrefix> extractQualifiedCompletionPrefix(
         if (reversedQualifiers.size() >= 4)
             break;
     }
-    if (reversedQualifiers.isEmpty())
+    if (reversedQualifiers.isEmpty() || tokens.back().oracleRemote)
         return std::nullopt;
     std::reverse(reversedQualifiers.begin(), reversedQualifiers.end());
     out.qualifiers = std::move(reversedQualifiers);
@@ -1276,12 +1360,23 @@ SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet) {
         if (ch == QLatin1Char('\\') && i + 1 < n && rawSnippet.at(i + 1) == QLatin1Char('$')) {
             out.text.append(QLatin1Char('$'));
             i += 2;
+            // An escaped braced stop must not turn its inner $N into
+            // a second, unescaped tab stop.
+            if (i + 1 < n && rawSnippet.at(i) == QLatin1Char('{') &&
+                rawSnippet.at(i + 1) == QLatin1Char('$')) {
+                out.text.append(QStringLiteral("{$"));
+                i += 2;
+            }
             continue;
         }
         if (ch == QLatin1Char('$') && i + 1 < n) {
             const QChar next = rawSnippet.at(i + 1);
             if (next == QLatin1Char('{')) {
-                int p = i + 2;
+                // Imported braced placeholders may have an extra dollar.
+                // Parse it here before the bare $N branch can consume the
+                // number and leave the surrounding braces in the SQL.
+                const bool innerDollar = i + 2 < n && rawSnippet.at(i + 2) == QLatin1Char('$');
+                const int p = i + (innerDollar ? 3 : 2);
                 int digitsEnd = p;
                 while (digitsEnd < n && rawSnippet.at(digitsEnd).isDigit())
                     ++digitsEnd;
@@ -1314,9 +1409,11 @@ SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet) {
                             if (braceDepth == 0) {
                                 closePos = cur;
                             } else {
-                                out.text.append(ch);
-                                ++i;
-                                continue;
+                                // No balancing brace in the remaining input.
+                                // Preserve it verbatim instead of rescanning
+                                // every nested opener and inventing stops.
+                                out.text.append(rawSnippet.mid(i));
+                                break;
                             }
                         }
                         const int startPos = static_cast<int>(out.text.size());
@@ -1325,6 +1422,12 @@ SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet) {
                         i = closePos + 1;
                         continue;
                     }
+                }
+                if (innerDollar) {
+                    // Invalid or overflowing stop numbers stay literal.
+                    out.text.append(rawSnippet.mid(i, digitsEnd - i));
+                    i = digitsEnd;
+                    continue;
                 }
             } else if (next.isDigit()) {
                 int digitsEnd = i + 1;

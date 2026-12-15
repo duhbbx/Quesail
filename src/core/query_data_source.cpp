@@ -103,6 +103,15 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
     };
     if (raw(0).toUpper() != "SELECT" || raw(1) != "*" || raw(2).toUpper() != "FROM")
         return {};
+    // The script lexer keeps T-SQL @locals and @@registers as whole
+    // words. A table variable cannot be reopened as a physical object,
+    // and a new batch cannot reproduce a variable-dependent filter.
+    // Decline the shortcut entirely instead of dropping its WHERE clause.
+    if (kind == DatabaseKind::SQLServer &&
+        std::any_of(tokens.begin() + 3, tokens.end(), [&](const sql::Token &token) {
+            return token.kind == sql::TokenKind::Word && bytes.at(int(token.begin)) == '@';
+        }))
+        return {};
     std::size_t end = tokens.size();
     if (raw(end - 1) == ";") --end;
     Relation relation;

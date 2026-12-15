@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "printer_internal.hpp"
 
 namespace quesail::sql::compiler::printer_detail {
@@ -200,7 +201,7 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     return value;
   };
   static const std::unordered_set<std::string> tidbNames{
-      "MIDDLEINT","INT1","INT3","FIXED","FLOAT4","FLOAT8","VARCHARACTER","VECTOR","SQL_TSI_YEAR"};
+      "VARCHARACTER","VECTOR","SQL_TSI_YEAR"};
   const auto spelling=t.name.size()==1?upper(t.name.front()):std::string{};
   const bool plainName = t.name.size() == 1 && (t.nameQuoted.empty() || !t.nameQuoted.front());
   const bool nativeFloatPrecision = firebird() && plainName && spelling == "FLOAT" && !t.arguments.empty();
@@ -215,6 +216,7 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
        (starRocks && (spelling == "STRING" || spelling == "LARGEINT" || spelling == "HLL" ||
                       spelling == "BITMAP" || spelling == "PERCENTILE" || spelling == "VARBINARY")) ||
        (doris && detail::dorisSignatureType(spelling)) ||
+       (mysql() && mysqlNumericBase(spelling) != spelling) ||
        (dialect==Dialect::TiDB && tidbNames.count(spelling))))
     put(spelling);
   else {

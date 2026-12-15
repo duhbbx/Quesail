@@ -5,6 +5,33 @@
 
 namespace quesail::sql::compiler {
 
+std::optional<Statement> DuckDbParser::dialectStatement() {
+  if (at("SUMMARISE"))
+    fail("DuckDB spells this command SUMMARIZE, for example SUMMARIZE SELECT * FROM t");
+  if (!at("SUMMARIZE") && !at("DESCRIBE") && !at("DESC"))
+    return PostgreSQLParser::dialectStatement();
+
+  Statement result;
+  result.kind = StatementKind::Inspect;
+  auto &inspection = result.inspection.emplace();
+  inspection.kind = at("SUMMARIZE") ? InspectionKind::DuckDbSummarize : InspectionKind::Describe;
+  take();
+  if (queryAhead()) {
+    // Retain the input query as a child. Its CTEs, tables and expressions
+    // belong to that scope, not to the fixed columns of the result.
+    auto input = statement(true);
+    if (input.kind != StatementKind::Select || input.ddl)
+      fail("DuckDB inspection requires a query that produces rows", DiagnosticCode::InvalidQueryShape);
+    result.source = storeQuery(std::move(input));
+  } else {
+    if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
+    inspection.target = referencedName(NameCompletionKind::Relation);
+    if (inspection.target.size() > 3)
+      fail("DuckDB inspection accepts at most catalog.schema.relation", DiagnosticCode::InvalidQueryShape);
+  }
+  return result;
+}
+
 std::pair<std::string, int> DuckDbParser::binaryOperator() const {
   if (at("//")) return {"//", 90};
   return PostgreSQLParser::binaryOperator();

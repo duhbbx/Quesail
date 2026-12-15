@@ -34,12 +34,68 @@ QThreadPool &pool() {
   Q_UNUSED(init);
   return p;
 }
+// Offer a second, explicit choice next to the best matching Oracle tables.
+// Copy the original projection (including whitespace and quoted identifiers),
+// never text normalized for parameter analysis. The ordinary completion edit
+// block applies the linked changes together and guards the document revision.
+void addProjectionAliasChoices(const sc::CompletionResult &completed, const QByteArray &bytes,
+                               const QString &text, int cursor, int limit, EditorCompletionResult &result) {
+  const auto &sites = completed.projectionAliasSites;
+  const auto range = completed.replacement;
+  if (sites.empty() || completed.suppressed || !completed.diagnostics.empty() ||
+      range.begin >= range.end || range.end > std::size_t(bytes.size()) ||
+      sites.front().begin >= range.begin || range.end - sites.front().begin > 1024) return;
+  const std::string_view sql(bytes.constData(), std::size_t(bytes.size()));
+  const int begin = cursor - quesail::ui::editorLength(sql.substr(sites.front().begin, range.end - sites.front().begin));
+  const int tableStart = cursor - quesail::ui::editorLength(sql.substr(range.begin, range.end - range.begin));
+  if (begin < 0 || begin >= tableStart || cursor > text.size()) return;
+  QVector<QPair<int, int>> positions;
+  auto offset = sites.front().begin;
+  int position = 0;
+  for (const auto &site : sites) {
+    if (site.begin < offset || site.begin >= site.end || site.end > range.begin) return;
+    position += quesail::ui::editorLength(sql.substr(offset, site.begin - offset));
+    const int length = quesail::ui::editorLength(sql.substr(site.begin, site.end - site.begin));
+    if (!length || position + length > tableStart - begin) return;
+    positions.push_back(qMakePair(position, length));
+    offset = site.end;
+    position += length;
+  }
+  const auto placeholder = text.mid(begin, positions.first().second);
+
+  int offered = 0;
+  for (int i = 0; i < result.items.size() && i + 1 < limit && offered < 3; ++i) {
+    const auto &table = result.items.at(i);
+    if (table.kind != QLatin1String("table") || table.begin != tableStart || table.end != cursor ||
+        table.selection || table.cursor != table.insertText.size()) continue;
+    auto alias = quesail::suggestFirstLetterTableAlias(table.label);
+    if (alias.isEmpty() || alias.toUtf8().size() > 30) continue;
+    if (quesail::identifierNeedsQuoting(alias.toUpper(), quesail::DatabaseKind::Oracle))
+      alias = quesail::quoteIdentifier(alias, quesail::DatabaseKind::Oracle);
+    QString projection = text.mid(begin, tableStart - begin);
+    for (auto it = positions.crbegin(); it != positions.crend(); ++it)
+      projection.replace(it->first, it->second, alias);
+    EditorCompletionItem choice;
+    choice.label = table.label + ' ' + alias;
+    choice.detail = placeholder + QStringLiteral(".* → ") + alias + QStringLiteral(".*");
+    choice.kind = QStringLiteral("snippet");
+    choice.begin = begin;
+    choice.end = cursor;
+    choice.insertText = projection + table.insertText + ' ' + alias;
+    choice.cursor = int(choice.insertText.size());
+    result.items.insert(++i, std::move(choice));
+    if (result.items.size() > limit) result.items.removeLast();
+    ++offered;
+  }
+}
+
 class CompletionTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
   QString text, database, schema;
   QVector<QByteArray> redisKeys;
   SearchCompletionContext searchContext;
+  QHash<QString, QString> abbreviations;
   int cursor = 0, recentInputLength = 0;
   quesail::DatabaseKind kind;
   bool calciteExtensions = false;
@@ -872,6 +928,12 @@ void CompletionTask::run() {
     quesail::MetadataCatalog catalog(metadata, related);
     sc::NameResolutionContext context{database.toStdString(),
                                       schema.toStdString(), dialect};
+    // A connection can leave the owner selector blank. The Oracle collector
+    // records CURRENT_SCHEMA, which may differ from the login name.
+    if (kind == quesail::DatabaseKind::Oracle && context.schema.empty() && metadata &&
+        metadata->driver == kind && metadata->database == database && metadata->usable() &&
+        metadata->searchPath.size() == 1)
+      context.schema = metadata->searchPath.front().toStdString();
     auto analysis = quesail::completionParameterSql(kind, bytes.toStdString(), std::size_t(byteCursor));
     if (!analysis) {
       result.status = "参数名称内不补全 SQL";
@@ -915,6 +977,9 @@ void CompletionTask::run() {
       result.items.push_back(std::move(out));
     }
     const auto range = completed.replacement;
+    if (!star && kind == quesail::DatabaseKind::Oracle && range.end == std::size_t(byteCursor) &&
+        !completed.projectionAliasSites.empty() && !options.language.shouldStop())
+      addProjectionAliasChoices(completed, bytes, text, cursor, int(options.maxItems), result);
     if (!star && !completed.suppressed && activation != SqlCompletionController::Activation::ColumnList &&
         range.begin <= std::size_t(byteCursor) && std::size_t(byteCursor) <= range.end &&
         range.end <= std::size_t(bytes.size()) && !options.language.shouldStop()) {
@@ -962,6 +1027,60 @@ void CompletionTask::run() {
         result.items << item;
       }
     }
+    // Only the compiler can authorize a whole-statement replacement. An exact
+    // local name is a secondary choice, never a fuzzy competitor for keywords,
+    // relations or columns. Leave the explicit {{snippet: ...}} path separate.
+    if (!star && completed.statementAbbreviation && completed.diagnostics.empty() &&
+        !completed.suppressed && !abbreviations.isEmpty() && !options.language.shouldStop() &&
+        result.items.size() < int(options.maxItems) && range.end == std::size_t(byteCursor) &&
+        range.begin < range.end && range.end - range.begin <= 32) {
+      const int begin = documentPosition(range.begin);
+      const QString name = text.mid(begin, cursor - begin);
+      const auto found = abbreviations.constFind(name.toLower());
+      if (found != abbreviations.cend()) {
+        EditorCompletionItem item;
+        item.label = name;
+        item.insertText = found.value();
+        item.kind = QStringLiteral("snippet");
+        item.detail = QStringLiteral("插入展开内容");
+        item.expandSnippet = true;
+        item.begin = begin;
+        item.end = cursor;
+        // Lex the inserted SQL, not the placeholder syntax. A final stop
+        // after the terminator (e.g. ;$0) must still land after one ';'.
+        if (cursor < text.size() && text.at(cursor) == ';') {
+          int end = int(item.insertText.size());
+          while (end && item.insertText.at(end - 1).isSpace()) --end;
+          const auto expanded = quesail::expandSnippetPlaceholders(item.insertText.left(end));
+          const auto &sql = expanded.text;
+          if (sql.endsWith(QLatin1Char(';')) &&
+              std::none_of(expanded.tabStops.cbegin(), expanded.tabStops.cend(), [&](const auto &stop) {
+                // Replacing a selected default must not remove the user's ';'.
+                return stop.length > 0 && stop.start + stop.length == sql.size();
+              })) {
+            const auto body = sql.toStdString();
+            const auto parsed = quesail::sql::lex(body, quesail::scriptDialect(kind, versions));
+            if (parsed.diagnostics.empty() && !parsed.tokens.empty() &&
+                parsed.tokens.back().kind == quesail::sql::TokenKind::Symbol &&
+                parsed.tokens.back().begin + 1 == body.size()) {
+              if (item.insertText.at(end - 1) == ';') {
+                item.insertText.truncate(end - 1);
+              } else {
+                // Replace the existing separator together with the short
+                // name, retaining the template's final cursor position.
+                item.insertText.truncate(end);
+                item.end = cursor + 1;
+              }
+            }
+          }
+        }
+        if (!item.insertText.isEmpty()) {
+          int position = int(result.items.size());
+          while (position && result.items.at(position - 1).kind == QLatin1String("snippet")) --position;
+          result.items.insert(position, std::move(item));
+        }
+      }
+    }
     if (!completed.diagnostics.empty())
       result.status =
           QString::fromStdString(completed.diagnostics.front().message);
@@ -972,6 +1091,7 @@ void CompletionTask::run() {
     else
       result.status =
           completed.parsedScope ? "语法与作用域补全" : "局部语法补全";
+    result.canUseMetadataRefresh = !completed.suppressed && !completed.metadataFresh;
     if(metadata && !metadata->objectWarning.isEmpty())result.status+=" · "+metadata->objectWarning;
   } catch (const std::exception &e) {
     result.status = QString::fromUtf8(e.what());
@@ -987,6 +1107,14 @@ SqlCompletionController::SqlCompletionController(Read read, QObject *parent)
   timer_.setSingleShot(true);
   timer_.setInterval(autoTriggerDelayMs_);
   connect(&timer_, &QTimer::timeout, this, &SqlCompletionController::start);
+  metadataDelay_.setSingleShot(true);
+  metadataDelay_.setInterval(140);
+  connect(&metadataDelay_, &QTimer::timeout, this, [this] {
+    if (activeRequest_ && metadataPending_ && canRefresh_) {
+      waitingVisible_ = true;
+      emit metadataWaitingChanged(true);
+    }
+  });
 }
 SqlCompletionController::~SqlCompletionController() {
   if (cancel_)
@@ -1001,12 +1129,14 @@ void SqlCompletionController::setContext(quesail::DatabaseKind kind,
                        serverVersions_.queryEngine == versions.queryEngine;
   if (sameScope && calciteExtensions_ == calciteExtensions && serverVersions_ == versions)
     return;
+  if (kind_ != kind || database_ != database) abbreviations_.clear();
   kind_ = kind;
   database_ = database;
   schema_ = schema;
   calciteExtensions_=calciteExtensions;
   serverVersions_ = versions;
   if (!sameScope) {
+    metadataPending_ = false;
     metadata_.reset();
     related_.clear();
     redisKeys_.clear();
@@ -1045,11 +1175,32 @@ void SqlCompletionController::noteEdit(int position, int removed, int added) {
   if (removed || position != insertionEnd_) insertionStart_ = position;
   insertionEnd_ = position + added;
 }
+void SqlCompletionController::setMetadataPending(bool pending) {
+  if (metadataPending_ == pending) return;
+  metadataPending_ = pending;
+  updateMetadataWait();
+}
+
+void SqlCompletionController::updateMetadataWait() {
+  // A cold cache or an empty result alone does not mean a read is pending.
+  if (activeRequest_ && metadataPending_ && canRefresh_) {
+    if (!waitingVisible_ && !metadataDelay_.isActive()) metadataDelay_.start();
+    return;
+  }
+  metadataDelay_.stop();
+  if (waitingVisible_) {
+    waitingVisible_ = false;
+    emit metadataWaitingChanged(false);
+  }
+}
+
 void SqlCompletionController::invalidate() {
   ++generation_;
   timer_.stop();
   requested_ = false;
   activeRequest_ = false;
+  canRefresh_ = false;
+  updateMetadataWait();
   if (cancel_)
     cancel_->store(true);
   emit cleared();
@@ -1172,6 +1323,8 @@ QString SqlCompletionController::normalizeCteColumnInsertText(const QString &sql
   return insertText.mid(dot + 1);
 }
 void SqlCompletionController::request(Activation activation) {
+  canRefresh_ = false;
+  updateMetadataWait();
   requested_ = true;
   activeRequest_ = true;
   activation_ = activation;
@@ -1290,6 +1443,7 @@ void SqlCompletionController::start() {
   task->related = related_;
   task->redisKeys = redisKeys_;
   task->searchContext = searchContext_;
+  if (quesail::isMySqlFamily(kind_)) task->abbreviations = abbreviations_;
   task->activation = activation_;
   task->cancel = std::make_shared<std::atomic_bool>(false);
   cancel_ = task->cancel;
@@ -1301,8 +1455,11 @@ void SqlCompletionController::start() {
       [this, stamp](const EditorCompletionResult &result) {
         running_ = false;
         cancel_.reset();
-        if (stamp == generation_)
+        if (stamp == generation_ && !requested_) {
+          canRefresh_ = result.canUseMetadataRefresh;
           emit ready(result);
+          updateMetadataWait();
+        }
         if (requested_)
           timer_.start(0);
       },

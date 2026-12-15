@@ -1007,6 +1007,7 @@
     "查询上下文已变化，请重新运行": "Der Abfragekontext hat sich geändert. Bitte erneut ausführen",
     "查询上下文已变化，请重新运行查询。": "Der Abfragekontext hat sich geändert. Führen Sie die Abfrage erneut aus.",
     "查询与结果": "Abfragen und Ergebnisse",
+    "查询中可在语句开头输入完整短名展开片段。短名由 2 至 32 个英文字母、数字或下划线组成，以字母开头。": "Geben Sie am Anfang einer SQL-Anweisung den vollständigen Kurznamen ein, um das Snippet einzufügen. Der Kurzname muss mit einem Buchstaben beginnen und aus 2 bis 32 Zeichen bestehen (A–Z, a–z, Ziffern oder Unterstriche).",
     "查询分词器": "Such-Analyzer",
     "查询参数未声明：": "Nicht deklarierter Abfrageparameter:",
     "查询参数未声明：%1": "Abfrageparameter nicht deklariert: %1",

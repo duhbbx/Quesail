@@ -110,7 +110,8 @@ void Parser::sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &funct
   spec.limit = limit != 0;
 }
 std::vector<std::string> sqlServerRelationCatalogName(std::vector<std::string> relation,
-                                                     const NameResolutionContext &names) {
+                                                     const NameResolutionContext &names,
+                                                     const CatalogSnapshot *catalog) {
   while (relation.size() > 1 && relation.front().empty()) relation.erase(relation.begin());
   if (relation.size() > 3 || relation.empty()) return {};
   if (relation.size() == 3 && relation[1].empty()) {
@@ -119,6 +120,27 @@ std::vector<std::string> sqlServerRelationCatalogName(std::vector<std::string> r
     if (asciiUpper(relation[0]) == "TEMPDB" && !relation[2].empty() && relation[2].front() == '#') {
       relation[1] = "dbo";
       return relation;
+    }
+    if (catalog && catalog->current()) {
+      auto scope = names;
+      if (relation.front() != scope.database) scope.schema.clear();
+      scope.database = relation.front();
+      const auto owners = catalog->sqlServerRelationPath(scope);
+      if (owners.size() == 1) {
+        relation[1] = owners.front();
+        return relation;
+      }
+      if (!owners.empty()) {
+        for (const auto &owner : owners) {
+          relation[1] = owner;
+          if (catalog->findTable(scope, relation)) return relation;
+          if (!catalog->tableLookupComplete(scope, relation)) return {};
+        }
+        // All candidate owners were checked. Preserve a definitive miss
+        // so that callers can issue their usual unknown-table diagnostic.
+        relation[1] = owners.front();
+        return relation;
+      }
     }
     if (names.schema.empty() || asciiUpper(relation[0]) != asciiUpper(names.database)) return {};
     relation[1] = names.schema;

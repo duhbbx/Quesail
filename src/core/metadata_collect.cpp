@@ -266,12 +266,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         database +
         " AND p.ordinal_position>0 ORDER BY r.routine_name,p.ordinal_position";
   } else if (usesNativePostgres(p.driver)) {
-    auto path = query("SELECT unnest(current_schemas(true))", 64);
     postgresRoutineType = "CASE WHEN (" + postgresRoutineKind + ")='p' THEN 'procedure' ELSE 'function' END";
-    if (schema.isEmpty())
-      for (const auto &row : path.rows)
-        out.searchPath << row[0].toString();
-    else {
+    if (schema.isEmpty()) {
+      const auto path = query("SELECT unnest(current_schemas(true))", 64);
+      // A truncated prefix cannot establish absence. Keep qualified lookup
+      // available without publishing a partial default namespace.
+      if (!path.truncated && !path.cellTruncated)
+        for (const auto &row : path.rows)
+          out.searchPath << row[0].toString();
+    } else {
       out.searchPath << "pg_catalog" << schema;
       out.searchPath.removeDuplicates();
     }
@@ -523,9 +526,11 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "SELECT s.name,o.name,c.column_id,c.name,CASE WHEN x.name IS NOT NULL AND xs.name IS NOT NULL "
         "THEN N'xml('+CASE WHEN c.is_xml_document=1 THEN N'DOCUMENT ' ELSE N'CONTENT ' END"
         "+QUOTENAME(xs.name)+N'.'+QUOTENAME(x.name)+N')' ELSE TYPE_NAME(c.user_type_id) END,"
-        "CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END "
+        "CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END,"
+        "CASE cc.is_persisted WHEN 1 THEN 'stored' WHEN 0 THEN 'virtual' END "
         "FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id JOIN "
-        "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.xml_schema_collections x "
+        "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.computed_columns cc "
+        "ON cc.object_id=c.object_id AND cc.column_id=c.column_id LEFT JOIN sys.xml_schema_collections x "
         "ON x.xml_collection_id=c.xml_collection_id LEFT JOIN sys.schemas xs ON xs.schema_id=x.schema_id "
         "WHERE o.type IN('U','V') AND "
         "o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
@@ -595,6 +600,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       if (out.commentsRead) column.comments = row.value(7).toString();
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      if (p.driver == DatabaseKind::SQLServer && row.size() > 6 && out.objects[*found].kind == "table") {
+        const auto storage = row[6].toString();
+        if (storage == "stored" || storage == "virtual") column.sqlServerComputedPersisted = storage == "stored";
+      }
       if ((isMySqlFamily(p.driver) || p.driver == DatabaseKind::Oracle) && row.size() > 6)
         column.hidden = row[6].toInt() == 1;
       if (mysqlComments && row.size() > 8 && out.objects[*found].kind == "table") {
@@ -900,14 +909,29 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     }
   }
-  if (p.driver == DatabaseKind::Oracle && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+  if (usesOracleSql(p.driver) && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
     const auto previousBytes = total;
     try {
+      // OceanBase exposes public synonyms under the internal owner __public.
+      // Keep that spelling out of the logical schema and completion labels.
+      const bool oceanBase = p.driver == DatabaseKind::OceanBaseOracle;
+      const QString publicOwner = oceanBase ? "owner IN ('__public','PUBLIC')" : "owner='PUBLIC'";
+      const QString source = oceanBase ? "sys.all_synonyms" : "all_synonyms";
       const auto rows = query("SELECT owner,synonym_name,table_owner,table_name,"
-                              "CASE WHEN db_link IS NULL THEN 0 ELSE 1 END FROM all_synonyms WHERE owner=" + sch +
-                              " OR (owner='PUBLIC' AND table_owner=" + sch + ") ORDER BY "
-                              "CASE WHEN owner='PUBLIC' THEN 1 ELSE 0 END,owner,synonym_name",
+                              "CASE WHEN db_link IS NULL THEN 0 ELSE 1 END FROM " + source + " WHERE owner=" + sch +
+                              " OR (" + publicOwner + " AND table_owner=" + sch + ") ORDER BY "
+                              "CASE WHEN " + publicOwner + " THEN 1 ELSE 0 END,owner,synonym_name",
                               std::min(4096, 20000 - int(out.objects.size())));
+      // Preserve ALL_OBJECTS' stable object IDs and its name-only fallback
+      // if the supplementary target query is denied or incomplete.
+      QHash<QString, int> existing;
+      if (oceanBase) {
+        for (int i = 0; i < out.objects.size(); ++i) {
+          const auto &object = out.objects.at(i);
+          if (object.kind == "synonym")
+            existing.insert(metadataObjectFingerprint(object.kind, object.schema, object.name), i);
+        }
+      }
       QVector<MetadataObject> synonyms;
       synonyms.reserve(rows.rows.size());
       for (const auto &row : rows.rows) {
@@ -916,6 +940,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         object.kind = "synonym";
         object.database = p.database;
         object.schema = row[0].toString();
+        if (oceanBase && object.schema == "__public") object.schema = "PUBLIC";
         object.name = row[1].toString();
         object.key = metadataObjectFingerprint(object.kind, object.schema, object.name);
         MetadataOracleSynonym target{row[2].toString(), row[3].toString(), row[4].toInt() == 1};
@@ -923,7 +948,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
           object.oracleSynonym = std::move(target);
         synonyms.push_back(std::move(object));
       }
-      out.objects += synonyms;
+      for (auto &object : synonyms) {
+        const auto index = existing.value(object.key, -1);
+        if (index >= 0) {
+          out.objects[index].oracleSynonym = std::move(object.oracleSynonym);
+        } else {
+          if (oceanBase) existing.insert(object.key, int(out.objects.size()));
+          out.objects.push_back(std::move(object));
+        }
+      }
       if ((rows.truncated || rows.cellTruncated) && out.objectWarning.isEmpty())
         out.objectWarning = "Oracle 同义词已达到读取上限";
     } catch (const std::exception &) {

@@ -127,6 +127,60 @@ void ClickHouseParser::dialectInsertSourcePrefix(Statement &statement) {
     fail("expected VALUES or a query after ClickHouse INSERT SETTINGS");
 }
 
+std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
+  // A source edit only needs syntax. Do not bind objects or reprint the SQL.
+  LanguageOptions language;
+  language.extension = SqlExtension::ClickHouse;
+  language.limits.statements = 1;
+  language.limits.nesting = 32;
+  if (sql.empty() || sql.size() > language.limits.sourceBytes) return {};
+  auto c = std::make_unique<Compilation>(Dialect::MySQL, std::string(sql), language, "<clickhouse-tail>");
+  c->names.dialect = c->dialect;
+  try {
+    lex(*c);
+    if (!c->diagnostics.empty()) return {};
+    auto parser = createParser(*c);
+    parser->parse();
+    if (!parser->analysisDiagnostics().empty()) return {};
+  } catch (const CompilationAborted &) {
+    return {};
+  }
+  if (!c->diagnostics.empty() || c->statements.size() != 1) return {};
+  const auto &query = c->statements.front();
+  if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
+      query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
+  ClickHouseSelectTail result;
+  result.limited = query.limit.syntax != LimitSyntax::None || query.limitBy.has_value();
+  auto boundary = sql.size();
+  const auto recordSettings = [&](const ClickHouseSettings &settings) {
+    result.settingsEnd = settings.origin.end;
+    for (const auto &entry : settings.entries)
+      if (asciiUpper(entry.name) == "JOIN_USE_NULLS") result.joinUseNulls = true;
+  };
+  if (query.clickHouseOutput) {
+    boundary = query.clickHouseOutput->origin.begin;
+    if (query.clickHouseOutput->settings) recordSettings(*query.clickHouseOutput->settings);
+  }
+  if (query.clickHouseSettings) {
+    boundary = query.clickHouseSettings->origin.begin;
+    recordSettings(*query.clickHouseSettings);
+  }
+  for (const auto &token : c->tokens) {
+    if (token.range.begin >= boundary || token.kind == TokenKind::End) break;
+    if (token.kind == TokenKind::Comment) continue;
+    if (token.kind == TokenKind::Symbol && token.value == ";") break;
+    if (!result.bodyEnd) {
+      if (token.kind != TokenKind::Word) return {};
+      const auto head = asciiUpper(token.value);
+      if (head != "SELECT" && head != "WITH") return {};
+    }
+    result.bodyEnd = token.range.end;
+  }
+  if (!result.bodyEnd || result.bodyEnd > boundary || boundary > sql.size()) return {};
+  if (result.settingsEnd && (*result.settingsEnd <= result.bodyEnd || *result.settingsEnd > sql.size())) return {};
+  return result;
+}
+
 void ClickHouseParser::queryTail(SelectStatement &query) {
   pagination(query);
   if (at("SETTINGS")) {

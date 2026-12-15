@@ -54,10 +54,11 @@ inline bool oracleSchemaQualifiedRelation(const ModelTable &table, const std::ve
   if (table.name.size() >= 2) return qualifier.front() == table.name[table.name.size() - 2];
   return table.definition && !table.definition->schema.empty() && qualifier.front() == table.definition->schema;
 }
-// Expand a missing schema only in the known current database. An empty
-// result means the catalog cannot authoritatively resolve this name.
+// Resolve an omitted schema against the target database's own search
+// path. An empty result means that a lookup would only be a guess.
 std::vector<std::string> sqlServerRelationCatalogName(std::vector<std::string>,
-                                                     const NameResolutionContext &);
+                                                     const NameResolutionContext &,
+                                                     const CatalogSnapshot * = nullptr);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
 std::optional<Diagnostic> copyOptionError(const ModelCopy &, SourceRange = {});
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
@@ -384,8 +385,10 @@ struct NameCompletionProbe {
   std::vector<std::string> expressionKeywords = {};
   bool trimDirection = false, trimFrom = false, trimOperand = false;
   bool columnVisibility = false;
+  bool mysqlUnsignedOption = false, mysqlZerofillOption = false;
   std::vector<std::string> duckDbMacroParameters = {};
   bool duckDbDropTableMacro = false;
+  bool duckDbInspectionSource = false;
   bool mysqlIndexDeclaration = false;
   enum class ArrayKeySlot { None, Key, Expression };
   ArrayKeySlot mysqlArraySlot = ArrayKeySlot::None;
@@ -411,10 +414,11 @@ struct NameCompletionProbe {
   std::vector<std::string> oracleViewKeyColumns = {};
   bool oracleReturningColumn = false;
   bool sqlServerExecResultType = false;
-  bool sqlServerSchemaBoundView = false;
+  bool sqlServerSchemaBoundModule = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
   bool sqlServerXmlRowMethod = false, sqlServerXmlWriteMethod = false;
+  bool sqlServerTriggerColumn = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
   std::vector<std::string> sqlServerFullTextTable;
   std::vector<std::string> sqlServerFullTextFirstColumn = {};
@@ -437,6 +441,8 @@ struct NameCompletionProbe {
   std::vector<std::string> postgresIndexChoices;
   bool collationName = false, collationSuffix = false;
   bool oraclePagination = false, oraclePaginationValue = false;
+  bool postgresPaginationValue = false;
+  std::optional<std::vector<std::string>> postgresPageWords;
   bool mysqlHandlerAliasOnly = false, mysqlHandlerExpression = false;
   std::string mysqlHandlerAlias = {};
   bool sqlServerGlobalCursor = false, sqlServerCursorUpdateColumns = false;
@@ -517,6 +523,11 @@ std::unique_ptr<Compilation> compileWithNameCompletion(
     NameResolutionContext, NameCompletionProbe &);
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
+bool sqlServerTriggerRowsetName(std::string_view);
+inline bool sqlServerTriggerRowsetName(const std::vector<std::string> &name) {
+  // Qualification disambiguates an ordinary catalog table such as dbo.inserted.
+  return name.size() == 1 && sqlServerTriggerRowsetName(name.front());
+}
 std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionContext &, std::string_view);
 const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameResolutionContext &, std::string_view);
 bool sqlServerSameTableType(const CatalogSnapshot *, const TableDefinition &, const TableDefinition &);

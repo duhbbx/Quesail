@@ -20,6 +20,8 @@ struct MetadataColumn {
   DerbyColumnGeneration derbyGeneration = DerbyColumnGeneration::Unknown;
   sql::compiler::MySqlGeneratedStorage mysqlGenerated = sql::compiler::MySqlGeneratedStorage::Ordinary;
   bool mysqlAutoIncrement = false;
+  // Present only for a computed SQL Server column. False means non-persisted.
+  std::optional<bool> sqlServerComputedPersisted = {};
 };
 struct MetadataOracleSynonym {
   QString schema, name;
@@ -144,6 +146,12 @@ private:
 class MetadataCatalog final : public sql::compiler::CatalogSnapshot {
 public:
   explicit MetadataCatalog(MetadataSnapshotPtr, QVector<MetadataSnapshotPtr> related = {});
+  // For lexical editor navigation before binding finishes. Input names have
+  // already been folded according to the dialect and identifier delimiters.
+  static std::optional<MetadataObject> exactCachedRelation(
+      const MetadataSnapshot &, const QStringList &owners, const QString &name);
+  // Index into this exact snapshot, never into a peer database's array.
+  std::optional<int> relationRow(const sql::compiler::TableDefinition &) const;
   std::vector<sql::compiler::TableDefinition> listRelations(const sql::compiler::NameResolutionContext&,std::size_t)const override;
   std::vector<sql::compiler::RoutineDefinition> listRoutines(const sql::compiler::NameResolutionContext&,bool,std::size_t)const override;
   std::vector<sql::compiler::TableDefinition> matchingRelations(const sql::compiler::NameResolutionContext&,
@@ -152,6 +160,8 @@ public:
       bool,std::size_t,const sql::compiler::RoutineNameFilter &) const override;
   std::vector<std::string> matchingNamespaces(const sql::compiler::NameResolutionContext &,
       sql::compiler::CatalogObjectKind, std::size_t, const sql::compiler::NamespaceNameFilter &) const override;
+  std::vector<sql::compiler::CatalogObjectDefinition> matchingObjects(const sql::compiler::NameResolutionContext &,
+      sql::compiler::CatalogObjectKind, std::size_t, const sql::compiler::CatalogObjectNameFilter &) const override;
   std::vector<sql::compiler::CatalogObjectDefinition> listObjects(const sql::compiler::NameResolutionContext&,sql::compiler::CatalogObjectKind,std::size_t) const override;
   std::optional<sql::compiler::CatalogObjectDefinition> findOracleSynonym(
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
@@ -165,12 +175,20 @@ public:
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> matchingTableObjects(const sql::compiler::NameResolutionContext &,
+      const std::vector<std::string> &, sql::compiler::CatalogObjectKind, std::size_t,
+      const sql::compiler::TableObjectNameFilter &) const override;
   std::vector<std::string> tableIndexKeys(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
+  std::vector<std::string> sqlServerRelationPath(const sql::compiler::NameResolutionContext &) const override;
   bool current()const override {return snapshot_ && snapshot_->usable();}
   std::optional<sql::compiler::TableDefinition>
   findTable(const sql::compiler::NameResolutionContext &,
             const std::vector<std::string> &) const override;
+  bool mayListOracleMembers(std::string_view) const override;
+  void visitCachedColumnNames(const sql::compiler::NameResolutionContext &,
+                              const std::vector<std::string> &,
+                              const std::function<bool(std::string)> &) const override;
   bool relationNameEquals(std::string_view, std::string_view) const override;
   bool columnNameEquals(std::string_view, std::string_view) const override;
   bool tableLookupComplete(const sql::compiler::NameResolutionContext &,
@@ -191,8 +209,6 @@ private:
                                       const std::vector<std::string> &name) const;
   const std::vector<std::size_t> *relationObjectsFor(const sql::compiler::NameResolutionContext &,
       const std::vector<std::string> &, const std::string &kind) const;
-  std::vector<std::string> listRelationObjects(const sql::compiler::NameResolutionContext &,
-      const std::vector<std::string> &, std::size_t limit, const std::string &kind) const;
   std::vector<std::string>
   resolvedSchemas(const sql::compiler::NameResolutionContext &,
                   const std::vector<std::string> &) const;

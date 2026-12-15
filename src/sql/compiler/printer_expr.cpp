@@ -944,6 +944,17 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
+        if (e.sqlServerTriggerTest) {
+          if (!mssql() || program.sourceDialect != dialect || e.window || e.withinGroup ||
+              e.distinct || !e.operands.empty())
+            fail("trigger column tests require native SQL Server DML trigger semantics");
+          if (const auto &column = e.sqlServerTriggerTest->column) {
+            put("UPDATE(");
+            name({*column});
+            put(")");
+          } else put("COLUMNS_UPDATED()");
+          break;
+        }
         if (program.sourceExtension != SqlExtension::None && program.sourceExtension != targetExtension &&
             (!e.routineResolved || e.routineSchema == "pg_catalog")) {
           const auto builtin = builtinOperator(program.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());

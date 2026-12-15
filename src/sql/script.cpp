@@ -197,7 +197,7 @@ bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](
 std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const std::vector<Token> &tokens) {
     std::vector<std::size_t> batches;
     std::size_t begin = detail::sqlTextStart(source), statement = begin;
-    bool control = false, routine = false, first = true;
+    bool control = false, routine = false;
     std::optional<std::size_t> declaration;
     const auto finish = [&] {
         if (control) batches.push_back(begin);
@@ -227,7 +227,6 @@ std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const 
             if (action == detail::GoLine::Separator) {
                 finish();
                 begin = statement = end;
-                first = true;
                 control = routine = false;
                 previous.clear();
                 continue;
@@ -242,14 +241,15 @@ std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const 
             control = detail::sqlServerControlKeyword(keyword, previous,
                 keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "");
         // Sending the declaration separately would destroy its variables
-        // before the next execution. Keep earlier independent statements
-        // (in particular USE) separate when no control block owns the batch.
-        if (!control && !routine && !declaration && first && keyword == "DECLARE") {
+        // before the next execution. T-SQL also permits a declaration
+        // after an unterminated SELECT/SET. Keep the whole current span
+        // from its last explicit separator through GO, leaving earlier
+        // semicolon-terminated statements (notably USE) independent.
+        if (!control && !routine && !declaration && keyword == "DECLARE") {
             const auto variable = word(i + 1);
             if (variable.size() > 1 && variable.front() == '@') declaration = statement;
         }
-        first = token.kind == TokenKind::Symbol && source[token.begin] == ';';
-        if (first) statement = token.end;
+        if (token.kind == TokenKind::Symbol && source[token.begin] == ';') statement = token.end;
         previous = keyword;
     }
     finish();
@@ -267,11 +267,55 @@ template<class Word> bool firebirdModulePrefix(Word word) {
     const auto kind = word(object);
     return kind == "FUNCTION" || kind == "PROCEDURE" || kind == "TRIGGER" || kind == "PACKAGE";
 }
-std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
+
+// Without SET TERM the semicolon belongs to PSQL until the outer block
+// ends. A local routine ends at END itself, not at the next semicolon.
+// Its declaration section may have any number of semicolon-terminated
+// variables. A forward declaration, in contrast, has no AS or block.
+struct FirebirdModuleBoundary {
+    enum class Local { None, Signature, Definition };
+    Local local = Local::None;
+    std::size_t depth = 0;
+    bool body = false, ended = false;
+
+    void word(std::string_view value, bool localDeclaration) {
+        if (ended) return;
+        if (!body) {
+            body = value == "AS";
+            return;
+        }
+        if (!depth && local == Local::None && localDeclaration) {
+            local = Local::Signature;
+        } else if (!depth && local == Local::Signature && value == "AS") {
+            local = Local::Definition;
+        } else if (value == "BEGIN" || (depth && value == "CASE")) {
+            ++depth;
+        } else if (value == "END" && depth && --depth == 0) {
+            if (local == Local::Definition) local = Local::None;
+            else ended = true;
+        }
+    }
+
+    bool internalSemicolon() {
+        if (!body || ended) return false;
+        if (!depth && local == Local::Signature) local = Local::None;
+        return true;
+    }
+};
+
+std::vector<std::string> prefix(std::string_view source, const std::vector<Token> &tokens) {
+    std::vector<std::string> words;
+    for (const auto &token : tokens) {
+        if (token.kind == TokenKind::Comment) continue;
+        words.push_back(upper(source.substr(token.begin, token.end - token.begin)));
+        if (words.size() == 12) break;
+    }
+    return words;
 }
-bool isCompoundDefinition(std::string_view source,Dialect dialect) {
-    if (isH2LexicalDialect(dialect)) return false;
-    const auto words = prefix(source, dialect);
+std::vector<std::string> prefix(std::string_view source, Dialect dialect) {
+    return prefix(source, lex(source, dialect).tokens);
+}
+bool compoundPrefix(const std::vector<std::string> &words, Dialect dialect) {
     if (words.empty()) return false;
     const auto& operation = words.front();
     if (dialect == Dialect::SapHana) {
@@ -309,6 +353,65 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     }
     return false;
 }
+} // namespace
+
+bool isCompoundDefinition(std::string_view source, Dialect dialect) {
+    return !isH2LexicalDialect(dialect) && compoundPrefix(prefix(source, dialect), dialect);
+}
+
+std::string oracleRpcStatement(std::string_view source) {
+    if (source.find(';') == std::string_view::npos) return std::string(source);
+    const auto parsed = lex(source, Dialect::Oracle);
+    const auto &tokens = parsed.tokens;
+    if (!parsed.diagnostics.empty()) return std::string(source);
+    auto cursor = tokens.size();
+    const auto previous = [&]() -> const Token * {
+        while (cursor) {
+            const auto &token = tokens[--cursor];
+            if (token.kind != TokenKind::Comment) return &token;
+        }
+        return nullptr;
+    };
+    const auto symbol = [&](const Token *token, char c) {
+        return token && token->kind == TokenKind::Symbol && token->end == token->begin + 1 &&
+               source[token->begin] == c;
+    };
+    auto *last = previous();
+    const Token *slash = nullptr;
+    if (symbol(last, '/') && last->begin) {
+        const auto line = source.find_last_of("\r\n", last->begin - 1);
+        const auto end = detail::clientLineEnd(source, last->begin);
+        if (line == std::string_view::npos || source.find_first_not_of(" \t", line + 1) != last->begin ||
+            !detail::oracleSlashLine(source.substr(last->begin, end - last->begin), true))
+            return std::string(source);
+        slash = last;
+        last = previous();
+    }
+    // Never reach back into a body to delete an internal separator.
+    if (!symbol(last, ';')) return std::string(source);
+    if (compoundPrefix(prefix(source, tokens), Dialect::Oracle)) {
+        std::string unit(source);
+        if (slash) unit.erase(slash->begin, 1);
+        return unit;
+    }
+    // Preserve comment and quoted text verbatim, even with repeated client
+    // terminators. Compact once rather than erasing each token separately.
+    auto first = cursor;
+    while (symbol(previous(), ';')) first = cursor;
+    std::string result;
+    result.reserve(source.size());
+    result.append(source.substr(0, tokens[first].begin));
+    auto offset = result.size();
+    for (std::size_t i = first; i < tokens.size(); ++i) {
+        const auto &token = tokens[i];
+        if (!symbol(&token, ';') && &token != slash) continue;
+        result.append(source.substr(offset, token.begin - offset));
+        offset = token.end;
+    }
+    result.append(source.substr(offset));
+    return result;
+}
+
 bool isPackageDefinition(std::string_view source,Dialect dialect) {
     if(dialect!=Dialect::Oracle)return false;
     const auto words=prefix(source,dialect);
@@ -438,8 +541,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     };
     bool postgresDefinitionEnded = false, postgresPackageNeedsSlash = false;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
-    bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
-    std::size_t firebirdBlocks = 0;
+    bool firebirdModule = false;
+    FirebirdModuleBoundary firebirdBoundary;
     const auto firstToken = [&](std::size_t begin) {
         auto token = std::lower_bound(parsed.tokens.begin(), parsed.tokens.end(), begin,
             [](const Token &entry, std::size_t offset) { return entry.begin < offset; });
@@ -472,6 +575,14 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         triggerDepth = 0;
         triggerBody = false;
         sqliteTrigger = false;
+    };
+    const auto appendTerminatedBlock = [&](std::size_t end) {
+        append(end);
+        // END; belongs to the submitted block, so delimiterSize is zero.
+        // A caret in a trailing comment still targets this block, never
+        // the next SQL statement on the following line.
+        if (cursor && end && end < cursor->offset && source[end - 1] == ';')
+            cursor->terminatorEnd = end;
     };
     const bool clientLines = dialect == Dialect::SQLServer || dialect == Dialect::MySQL ||
                              isPostgresLexicalDialect(dialect) || dialect == Dialect::Oracle;
@@ -661,18 +772,15 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
             const auto &token = parsed.tokens[index];
             const auto word = upper(source.substr(token.begin, token.end - token.begin));
-            if (!firebirdModuleBody && word == "AS") firebirdModuleBody = true;
-            if (firebirdModuleBody && !firebirdModuleEnded) {
-                if (!firebirdBlocks && word == "DECLARE" && index + 1 < parsed.tokens.size() &&
-                    parsed.tokens[index + 1].kind == TokenKind::Word) {
-                    const auto next = parsed.tokens[index + 1];
-                    const auto kind = upper(source.substr(next.begin, next.end - next.begin));
-                    firebirdLocalRoutine = kind == "PROCEDURE" || kind == "FUNCTION";
+            bool localDeclaration = false;
+            if (!firebirdBoundary.depth && word == "DECLARE") {
+                const auto next = firstToken(token.end);
+                if (next != parsed.tokens.end() && next->kind == TokenKind::Word) {
+                    const auto kind = upper(source.substr(next->begin, next->end - next->begin));
+                    localDeclaration = kind == "PROCEDURE" || kind == "FUNCTION";
                 }
-                if (word == "BEGIN" || (firebirdBlocks && word == "CASE")) ++firebirdBlocks;
-                if (word == "END" && firebirdBlocks && --firebirdBlocks == 0 && !firebirdLocalRoutine)
-                    firebirdModuleEnded = true;
             }
+            firebirdBoundary.word(word, localDeclaration);
         }
         if (dialect == Dialect::MySQL && source[i] == '\\' && delimiter == ";" && !plsqlUseSlash) {
             const auto width = detail::mySqlGoWidth(source, i);
@@ -700,8 +808,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 continue;
             }
             if (controlBatch()) { i += delimiter.size(); continue; }
-            if (firebirdModuleBody && !firebirdModuleEnded) {
-                if (!firebirdBlocks) firebirdLocalRoutine = false;
+            if (firebirdModule && delimiter == ";" && firebirdBoundary.internalSemicolon()) {
                 ++i;
                 continue;
             }
@@ -722,7 +829,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             if (isPostgresLexicalDialect(dialect) && compound) {
                 const auto first = static_cast<std::size_t>(firstToken(start) - parsed.tokens.begin());
                 if (const auto end = postgresRoutineEnd(source, parsed.tokens, first, index)) {
-                    append(*end);
+                    appendTerminatedBlock(*end);
                     i = start = *end;
                     postgresDefinitionEnded = true;
                     continue;
@@ -730,7 +837,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
             if (isPostgresLexicalDialect(dialect) && compound && isPackageDefinition(part, Dialect::Oracle)) {
                 if (const auto end = compiler::highGoPackageDefinitionEnd(source.substr(start)); end && *end > i - start) {
-                    append(start + *end);
+                    appendTerminatedBlock(start + *end);
                     i = start = start + *end;
                     postgresDefinitionEnded = true;
                     continue;
@@ -745,7 +852,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 compoundHeader = true;
                 if (dialect == Dialect::Oracle && i >= checkedThrough) {
                     if (const auto end = blockBoundary(index)) {
-                        append(*end);
+                        appendTerminatedBlock(*end);
                         i = start = *end;
                         continue;
                     }
@@ -783,8 +890,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             start = i;
             firebirdAtStatementStart = dialect == Dialect::Firebird;
             postgresDefinitionEnded = false;
-            firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
-            firebirdBlocks=0;
+            firebirdModule = false;
+            firebirdBoundary = {};
             sparkPrevious.clear();
             exasolEnded=exasolFunction;
             sparkProcedure=sparkEndSuffix=teradataActionGroup=exasolFunction=exasolBodyStarted=false;
@@ -803,14 +910,22 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     if (mysqlBlock) requireMySqlRoutineEnd(source.size(), parsed.tokens.size());
     append(source.size());
     if (!cursor && result.empty()) throw std::runtime_error("请先输入 SQL");
-    if (cursor && cursor->terminatorEnd && cursor->lineStart <= cursor->terminatorEnd) {
-        // Keep the separator, following whitespace and inline comments with
-        // the previous statement until the next real SQL token starts.
-        auto token = std::upper_bound(parsed.tokens.begin(), parsed.tokens.end(), cursor->terminatorEnd,
+    if (cursor && cursor->terminatorEnd) {
+        // An inline comment stays with the terminated statement even when
+        // the caret moves to a continuation line inside /* ... */. Stop at a
+        // newline outside trivia so a standalone leading comment still belongs
+        // to the next statement. Never change the actual submitted SQL span.
+        auto tail = cursor->terminatorEnd;
+        auto token = std::upper_bound(parsed.tokens.begin(), parsed.tokens.end(), tail,
             [](std::size_t at, const Token &entry) { return at < entry.end; });
-        while (token != parsed.tokens.end() && token->kind == TokenKind::Comment) ++token;
-        cursor->onTail = cursor->offset < cursor->terminatorEnd ||
-                         token == parsed.tokens.end() || token->begin > cursor->offset;
+        while (token != parsed.tokens.end() && token->kind == TokenKind::Comment &&
+               token->begin >= tail && token->begin <= cursor->offset) {
+            if (source.substr(tail, token->begin - tail).find_first_of("\r\n") != std::string_view::npos) break;
+            tail = token->end;
+            ++token;
+        }
+        cursor->onTail = cursor->lineStart <= tail &&
+            (cursor->offset < tail || token == parsed.tokens.end() || token->begin > cursor->offset);
     }
     return result;
 }

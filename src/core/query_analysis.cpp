@@ -25,6 +25,56 @@ QString label(SqlAnalysisState state) {
   }
   return {};
 }
+// Keep name components intact. A dot inside a quoted identifier is not
+// a qualifier, and the display list of referenced objects is truncated.
+void addCatalogTarget(SqlStatementAnalysis &item, const std::vector<std::string> &name, bool server) {
+  const std::size_t qualified = server ? 3 : 2;
+  if (name.empty() || name.size() > qualified || name.back().empty()) return;
+  if (server && name.back().front() == '#') return;
+  if (name.size() == qualified)
+    item.ddlDatabases.add(QString::fromStdString(name.front()));
+  else
+    item.ddlUsesSessionDatabase = true;
+}
+
+void collectCatalogTargets(DatabaseKind driver, sql::compiler::Dialect dialect,
+                           const sql::compiler::ModelStatement &statement, SqlStatementAnalysis &item) {
+  using namespace sql::compiler;
+  const bool server = driver == DatabaseKind::SQLServer && dialect == Dialect::SQLServer;
+  const bool mysql = isMySqlFamily(driver) && isMySqlDialect(dialect) &&
+                     !statement.context.separateMySqlSchema && !statement.context.olapCatalogs;
+  if (!server && !mysql) return;
+  if (statement.kind == StatementKind::UseSchema && statement.useSchema) {
+    if (statement.useSchema->size() <= 1024)
+      item.useDatabase = QString::fromStdString(*statement.useSchema);
+    return;
+  }
+  const auto target = [&](const auto &name) { addCatalogTarget(item, name, server); };
+  if (mysql && statement.trigger && !statement.trigger->temporary) {
+    target(statement.trigger->name);
+    target(statement.trigger->target);
+  }
+  if (server) {
+    if (statement.sqlServerCreateStatistics) target(statement.sqlServerCreateStatistics->table);
+    for (const auto &statistics : statement.sqlServerDropStatistics) target(statistics.table);
+  }
+  if (!statement.ddl || statement.ddl->temporary) return;
+  const auto &ddl = *statement.ddl;
+  if (ddl.object == ObjectKind::Database || (mysql && ddl.object == ObjectKind::Schema)) {
+    if (ddl.name.size() == 1) item.ddlDatabases.add(QString::fromStdString(ddl.name.front()));
+  } else if (ddl.object == ObjectKind::Index) {
+    target(ddl.indexedTable);
+  } else if (ddl.object == ObjectKind::Table || ddl.object == ObjectKind::View ||
+             ddl.object == ObjectKind::Function || ddl.object == ObjectKind::Procedure ||
+             ddl.object == ObjectKind::Sequence) {
+    target(ddl.name);
+    for (const auto &name : ddl.names) target(name);
+    for (const auto &rename : ddl.renames) {
+      target(rename.first);
+      target(rename.second);
+    }
+  }
+}
 } // namespace
 SqlExecutionAnalysis
 analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
@@ -47,6 +97,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       QCryptographicHash::hash(QByteArray(source.data(), int(source.size())),
                                QCryptographicHash::Sha256);
   std::size_t astBytes = 0, generatedBytes = 0;
+  qint64 catalogBytes = 0;
   const auto versions = compilerServerVersions(profile);
   const auto frontend = compilerProfileFor(profile.driver, versions);
   if (!frontend) {
@@ -111,6 +162,14 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         return (cancel && cancel->load()) ||
                std::chrono::steady_clock::now() >= deadline;
       };
+      sql::compiler::NameResolutionContext names{
+          profile.database.toStdString(), schema.toStdString(), dialect, {}};
+      if (dialect == sql::compiler::Dialect::SQLServer || sql::compiler::isMySqlDialect(dialect)) {
+        // Use the same script-local database in routine and ordinary SQL
+        // analysis. This is independent of the worker's actual USE result.
+        names = declarations->namesAtStatement(std::move(names));
+        declarations->applyLanguageOptions(options);
+      }
       const auto original = sql::statementSource(
           source, span,
           scriptDialect(profile.driver));
@@ -126,8 +185,6 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
         const bool sqlServerControl = dialect == sql::compiler::Dialect::SQLServer &&
             !sql::isCompoundDefinition(original, sql::Dialect::SQLServer);
-        const sql::compiler::NameResolutionContext names{
-            profile.database.toStdString(), schema.toStdString(), dialect, {}};
         auto routine = sqlServerControl
             ? sql::compiler::compileSqlServerBatch(std::string(original), options, declarations.get(), names)
             : sql::compiler::compileRoutine(dialect, std::string(original), options, declarations.get(), names);
@@ -135,7 +192,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
                   : routine.ast.oraclePackageBody ? "PACKAGE BODY"
                   : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? "EXECUTE BLOCK"
                       : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? "DO" : "PL/SQL BLOCK")
-                  : routine.ast.mySqlTrigger ? "TRIGGER"
+                  : (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) ? "TRIGGER"
+                  : routine.ast.mysqlEvent ? "EVENT"
                   : routine.ast.function ? "FUNCTION" : "PROCEDURE";
         if (routine.ok() && !sqlServerControl) {
           if (auto error = declarations->observe(routine))
@@ -143,6 +201,22 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         }
         if (routine.ok()) {
           item.state = SqlAnalysisState::Parsed;
+          // Creating a module writes its declaration, not the objects
+          // referenced or modified by the body when it is invoked later.
+          if (!sqlServerControl && !routine.ast.anonymousBlock) {
+            if (profile.driver == DatabaseKind::SQLServer &&
+                (!routine.ast.sqlServerTrigger ||
+                 routine.ast.sqlServerTrigger->scope != sql::compiler::SqlServerTriggerScope::Server))
+              addCatalogTarget(item, routine.ast.name, true);
+            if (isMySqlFamily(profile.driver) && sql::compiler::isMySqlDialect(dialect) &&
+                !names.separateMySqlSchema && !names.olapCatalogs) {
+              addCatalogTarget(item, routine.ast.name, false);
+              if (routine.ast.mySqlTrigger)
+                addCatalogTarget(item, routine.ast.mySqlTrigger->header.target, false);
+              if (routine.ast.mysqlEvent)
+                addCatalogTarget(item, routine.ast.mysqlEvent->renameTo, false);
+            }
+          }
           try {
             const auto json = sql::compiler::dumpRoutineModel(
                 routine, 2 * 1024 * 1024 - astBytes, options.shouldStop);
@@ -177,10 +251,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           generation.language.sqlServerResultAnalysis = sql::compiler::SqlServerResultAnalysis::None;
           generation.generation.maxBytes = 2 * 1024 * 1024 - generatedBytes;
           generation.generation.shouldStop = options.shouldStop;
-          generation.names = {profile.database.toStdString(),
-                              schema.toStdString(),
-                              dialect,
-                              {}};
+          generation.names = names;
           auto generated = sql::compiler::convertSql(
               dialect, dialect,
               std::string(original), generation);
@@ -215,11 +286,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       }
       auto result =
           sql::compiler::compile(dialect, std::string(original),
-                                 options, declarations.get(),
-                                 {profile.database.toStdString(),
-                                  schema.toStdString(),
-                                  dialect,
-                                  {}});
+                                 options, declarations.get(), std::move(names));
       if (result->ok())
         for (auto root : result->model.roots)
           if (auto error = declarations->observe(result->model, root))
@@ -242,6 +309,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       if (result->ok()) {
         item.state = SqlAnalysisState::Parsed;
         const auto &statement = result->model[result->model.roots.front() - 1];
+        if (result->model.roots.size() == 1)
+          collectCatalogTargets(profile.driver, dialect, statement, item);
         if (statement.source && ((statement.postgresExplain && statement.postgresExplain->analyze()) ||
                                  (statement.cockroachExplain && statement.cockroachExplain->analyze))) {
           const auto &planned = result->model.at(statement.source - 1);
@@ -325,8 +394,12 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     }
     report.statements << std::move(item);
   }
+  for (const auto &statement : report.statements) {
+    catalogBytes += 2 * statement.useDatabase.size();
+    for (const auto &name : statement.ddlDatabases.names) catalogBytes += 2 * name.size();
+  }
   report.elapsedMs = timer.elapsed();
-  report.payloadBytes = qint64(astBytes + 2 * generatedBytes);
+  report.payloadBytes = qint64(astBytes + 2 * generatedBytes) + catalogBytes;
   return report;
 }
 QString queryAnalysisText(const QueryOutcome &outcome) {

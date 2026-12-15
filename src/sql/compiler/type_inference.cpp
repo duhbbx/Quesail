@@ -47,6 +47,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax, DialectProfile profile) {
   const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
+  column.sqlServerComputed = dialect == Dialect::SQLServer && syntax.generated != 0;
   column.cqlStatic = syntax.cqlStatic;
   column.cnosDbRole = syntax.cnosDbRole;
   column.db2iSystemColumn = syntax.db2iSystemColumn;
@@ -469,6 +470,31 @@ SqlType mariaDbOracleConcatType(const std::vector<SqlType> &operands) {
   return type;
 }
 
+// Native MySQL predicates are signed 0/1 in numeric contexts. Preserve
+// Boolean on the producing node (WHERE, JOIN and CASE still need that fact).
+// Do not infer a one-digit domain from a BOOL column, a UDF or a parameter.
+bool mysqlPredicateNumber(const ModelExpression &expr, const SqlType &type) {
+  if (type.family != TypeFamily::Boolean || type.arrayDimensions || type.structured ||
+      type.sqliteAffinity || !type.opaqueName.empty() || !type.flavor.empty()) return false;
+  switch (expr.kind) {
+  case ExprKind::Boolean: case ExprKind::IsNull: case ExprKind::TruthTest:
+  case ExprKind::Between: case ExprKind::In: case ExprKind::Exists:
+  case ExprKind::Quantified: case ExprKind::LikeEscape: case ExprKind::Binary:
+    return true;
+  case ExprKind::Unary:
+    return expr.value == "NOT" || expr.value == "IS NULL" || expr.value == "IS NOT NULL";
+  default:
+    return false;
+  }
+}
+
+SqlType mysqlPredicateInteger(Nullability nullable) {
+  auto result = categoryType(ValueType::Integer, nullable);
+  result.bits = 64;
+  result.unsignedInteger = false;
+  return result;
+}
+
 bool mysqlArithmeticNumeric(const SqlType &type) {
   return !type.arrayDimensions && !type.sqliteAffinity && type.opaqueName.empty() &&
       type.flavor.empty() && (type.family == TypeFamily::Integer ||
@@ -483,6 +509,7 @@ std::optional<int> mysqlDivisionIncrement(const LanguageOptions &options) {
 
 std::optional<std::pair<int,int>> mysqlExactShape(const ModelSelect &query,
                                                  ExprId id, const SqlType &type) {
+  if (mysqlPredicateNumber(query.expressions.at(id), type)) return std::make_pair(1, 0);
   if (!mysqlArithmeticNumeric(type)) return {};
   if (type.family == TypeFamily::Decimal && type.precision && type.scale &&
       *type.precision >= 1 && *type.precision <= mysqlMaxPrecision &&
@@ -513,8 +540,18 @@ std::optional<std::pair<int,int>> mysqlExactShape(const ModelSelect &query,
 }
 
 std::optional<SqlType> mysqlNumericArithmetic(const ModelSelect &query,
-    const ModelExpression &expression, const SqlType &left, const SqlType &right,
+    const ModelExpression &expression, const SqlType &leftInput, const SqlType &rightInput,
     const LanguageOptions &options) {
+  // Only width and signedness are needed here. The caller combines
+  // nullability using the original operands, including DIV-by-zero rules.
+  const auto operand = [&](std::size_t i, const SqlType &input) -> const SqlType & {
+    if (options.extension != SqlExtension::None || input.family != TypeFamily::Boolean ||
+        !mysqlPredicateNumber(query.expressions.at(expression.operands.at(i)), input)) return input;
+    static const auto number = mysqlPredicateInteger(Nullability::Unknown);
+    return number;
+  };
+  const auto &left = operand(0, leftInput);
+  const auto &right = operand(1, rightInput);
   if (!mysqlArithmeticNumeric(left) || !mysqlArithmeticNumeric(right)) return {};
   SqlType result;
   const auto &op = expression.value;
@@ -550,8 +587,8 @@ std::optional<SqlType> mysqlNumericArithmetic(const ModelSelect &query,
   }
   // MOD scale and precision depend on the native display length.
   if (op == "%") return result;
-  const auto a = mysqlExactShape(query, expression.operands.at(0), left);
-  const auto b = mysqlExactShape(query, expression.operands.at(1), right);
+  const auto a = mysqlExactShape(query, expression.operands.at(0), leftInput);
+  const auto b = mysqlExactShape(query, expression.operands.at(1), rightInput);
   if (!a || !b) return result;
   const auto [p1, s1] = *a;
   const auto [p2, s2] = *b;
@@ -1209,6 +1246,7 @@ class Inference {
     auto result = common(arms);
     if (c.dialect != Dialect::MySQL || arms.size() < 2) return result;
     int whole = 0, scale = 0, signedBits = 0, unsignedBits = 0;
+    bool predicateArm = false, numberArm = false;
     bool widthsKnown = true;
     bool numeric = true, decimal = false, floating = false, shapeKnown = true;
     bool binary = false, string = false, onlyTextOrNumbers = true, lengthKnown = true;
@@ -1223,7 +1261,14 @@ class Inference {
       ++typed;
       const auto id = resultArm(e, i, arms.size());
       const auto &expr = q.expressions.at(id);
+      if (c.options.extension == SqlExtension::None && mysqlPredicateNumber(expr, arm)) {
+        predicateArm = true;
+        signedBits = 64;
+        whole = std::max(whole, 1);
+        continue;
+      }
       if (mysqlArithmeticNumeric(arm)) {
+        numberArm = true;
         floating |= arm.family == TypeFamily::Floating;
         decimal |= arm.family == TypeFamily::Decimal;
         if (arm.family == TypeFamily::Integer && (!arm.unsignedInteger || !arm.bits)) widthsKnown = false;
@@ -1263,7 +1308,9 @@ class Inference {
       if (arm.length) width = std::max(width, *arm.length);
       else lengthKnown = false;
     }
-    if (typed < 2) return result;
+    // Keep a pure boolean CASE boolean. A numeric alternative forces the
+    // predicate into integer context, including IF/IFNULL inside SUM.
+    if (typed < 2 || (predicateArm && (!numeric || !numberArm))) return result;
     // Do not guess the collation, encoding or byte width of a coercion.
     if (string && onlyTextOrNumbers) {
       if (result.family == TypeFamily::Unknown || !sameEncoding)
@@ -1283,6 +1330,13 @@ class Inference {
       if (shapeKnown && whole + scale <= mysqlMaxPrecision) {
         result.precision = whole + scale;
         result.scale = scale;
+      }
+    } else if (predicateArm) {
+      // An unsigned BIGINT was already handled in the DECIMAL branch.
+      result = categoryType(ValueType::Integer);
+      if (widthsKnown) {
+        result.bits = 64;
+        result.unsignedInteger = false;
       }
     } else if (widthsKnown && signedBits && unsignedBits) {
       result.unsignedInteger = false;
@@ -4638,7 +4692,11 @@ class Inference {
       }
       if (c.dialect == Dialect::MySQL &&
           (e.value=="+" || e.value=="-" || e.value=="*" || e.value=="/" || e.value=="%" || e.value=="DIV")) {
-        if (auto numeric = mysqlNumericArithmetic(q, e, a, b, c.options)) type = *numeric;
+        if (auto numeric = mysqlNumericArithmetic(q, e, a, b, c.options)) {
+          type = *numeric;
+          if (a.family == TypeFamily::Boolean || b.family == TypeFamily::Boolean)
+            e.type = valueCategory(type);
+        }
       }
       type.nullability=combined(operands);
       if (nullComparison(e.value) != NullComparison::None) type.nullability = Nullability::NotNull;
@@ -5152,6 +5210,10 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.sqlServerTriggerTest) {
+        type.family = e.sqlServerTriggerTest->column ? TypeFamily::Boolean : TypeFamily::VarBinary;
+        break;
+      }
       if (e.h2IncomingValue) {
         type = child(0);
         break;
@@ -6120,17 +6182,23 @@ class Inference {
         else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
+        auto input = child(0);
+        const bool predicate = c.model.sourceProfile(q) == DialectProfile{Dialect::MySQL} &&
+            (name == "SUM" || name == "AVG") && !e.operands.empty() &&
+            mysqlPredicateNumber(q.expressions.at(e.operands.front()), input);
+        if (predicate) input = mysqlPredicateInteger(input.nullability);
         const auto resolved = c.dialect == Dialect::Firebird &&
             (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX")
-            ? firebirdAggregateType(name, child(0),
+            ? firebirdAggregateType(name, input,
                 featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
-            : resolveAggregateType(c.dialect, name, child(0), c.options.db2Aggregates);
+            : resolveAggregateType(c.dialect, name, input, c.options.db2Aggregates);
         if(!resolved.error.empty())c.report(DiagnosticCode::InvalidQueryShape,e.operands.empty()?e.origin:q.expressions.at(e.operands[0]).origin,resolved.error);
         if(resolved.type.family!=TypeFamily::Unknown || !resolved.type.opaqueName.empty())type=resolved.type;
         if (c.dialect == Dialect::MySQL && type.family == TypeFamily::Decimal &&
             (name == "SUM" || name == "AVG") && !e.operands.empty()) {
           type.unsignedInteger = false;
-          const auto shape = mysqlExactShape(q, e.operands.front(), child(0));
+          if (predicate) e.type = valueCategory(type);
+          const auto shape = mysqlExactShape(q, e.operands.front(), operands.front());
           const auto growth = name == "SUM" ? std::optional<int>(22) : mysqlDivisionIncrement(c.options);
           if (shape && growth) {
             type.precision = std::min(mysqlMaxPrecision, shape->first + *growth);

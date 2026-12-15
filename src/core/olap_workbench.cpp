@@ -1,4 +1,5 @@
 #include "quesail/olap_workbench.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
@@ -640,6 +641,21 @@ bool isClickHouseExternalMetadataEngine(const QString& engineName) {
     return externalEngines.contains(e);
 }
 
+namespace {
+QString insertClickHouseClause(QString sql, const QByteArray &utf8, std::size_t offset, QString clause) {
+    // Count UTF-16 positions without decoding or normalizing any leading BOM.
+    if (!offset || offset > std::size_t(utf8.size())) return sql;
+    int at = 0;
+    for (std::size_t i = 0; i < offset; ++i) {
+        const auto byte = static_cast<unsigned char>(utf8.constData()[i]);
+        if ((byte & 0xc0) != 0x80) at += byte >= 0xf0 ? 2 : 1;
+    }
+    if (at < sql.size() && !sql.at(at).isSpace() && sql.at(at) != ';') clause += ' ';
+    sql.insert(at, clause);
+    return sql;
+}
+}
+
 ClickHouseFetchLimitResult applyClickHouseFetchLimit(const QString& sql, int fetchSize) {
     ClickHouseFetchLimitResult result;
     result.sql = sql;
@@ -652,132 +668,18 @@ ClickHouseFetchLimitResult applyClickHouseFetchLimit(const QString& sql, int fet
         return result;
     }
 
-    const int n = sql.size();
-    int i = 0;
-    int parenDepth = 0;
-    QString firstKeyword;
-    bool seenSelect = false;
-    bool hasTopLevelLimit = false;
-    int firstTrailingClausePos = -1;
-    int firstSemiPos = -1;
-    bool hasTrailingTokenAfterSemi = false;
-
-    auto isIdentChar = [](QChar c) {
-        return c.isLetterOrNumber() || c == QLatin1Char('_');
-    };
-
-    while (i < n) {
-        const QChar ch = sql.at(i);
-        if (ch.isSpace()) {
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char('-') && i + 1 < n && sql.at(i + 1) == QLatin1Char('-')) {
-            i += 2;
-            while (i < n && sql.at(i) != QLatin1Char('\n'))
-                ++i;
-            continue;
-        }
-        if (ch == QLatin1Char('/') && i + 1 < n && sql.at(i + 1) == QLatin1Char('*')) {
-            i += 2;
-            while (i + 1 < n && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
-                ++i;
-            i = (i + 1 < n) ? (i + 2) : n;
-            continue;
-        }
-        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
-            const QChar quote = ch;
-            ++i;
-            while (i < n) {
-                if (quote == QLatin1Char('\'') && sql.at(i) == QLatin1Char('\\') && i + 1 < n) {
-                    i += 2;
-                    continue;
-                }
-                if (sql.at(i) == quote) {
-                    if (i + 1 < n && sql.at(i + 1) == quote) {
-                        i += 2;
-                        continue;
-                    }
-                    ++i;
-                    break;
-                }
-                ++i;
-            }
-            continue;
-        }
-        if (firstSemiPos >= 0) {
-            hasTrailingTokenAfterSemi = true;
-            break;
-        }
-        if (ch == QLatin1Char('(')) {
-            ++parenDepth;
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char(')')) {
-            if (parenDepth > 0)
-                --parenDepth;
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char(';') && parenDepth == 0) {
-            firstSemiPos = i;
-            ++i;
-            continue;
-        }
-        if (isIdentChar(ch)) {
-            const int start = i;
-            while (i < n && isIdentChar(sql.at(i)))
-                ++i;
-            if (parenDepth == 0) {
-                const QString upperWord = sql.mid(start, i - start).toUpper();
-                if (firstKeyword.isEmpty())
-                    firstKeyword = upperWord;
-                if (upperWord == QLatin1String("SELECT"))
-                    seenSelect = true;
-                else if (upperWord == QLatin1String("LIMIT"))
-                    hasTopLevelLimit = true;
-                else if (seenSelect && firstTrailingClausePos < 0 &&
-                         (upperWord == QLatin1String("FORMAT") || upperWord == QLatin1String("SETTINGS"))) {
-                    firstTrailingClausePos = start;
-                }
-            }
-            continue;
-        }
-        ++i;
-    }
-
-    if (hasTrailingTokenAfterSemi) {
-        result.skipReason = QStringLiteral("Multi-statement scripts are not modified.");
+    const auto bytes = sql.toUtf8();
+    const auto tail = quesail::sql::compiler::clickHouseSelectTail(
+        std::string_view(bytes.constData(), std::size_t(bytes.size())));
+    if (!tail) {
+        result.skipReason = QStringLiteral("Automatic LIMIT requires a single supported SELECT.");
         return result;
     }
-    if ((firstKeyword != QLatin1String("SELECT") && firstKeyword != QLatin1String("WITH")) || !seenSelect) {
-        result.skipReason = QStringLiteral("Only SELECT / WITH SELECT read queries receive an automatic LIMIT.");
-        return result;
-    }
-    if (hasTopLevelLimit) {
+    if (tail->limited) {
         result.skipReason = QStringLiteral("Query already contains a top-level LIMIT clause.");
         return result;
     }
-
-    const QString limitClause = QStringLiteral("LIMIT %1").arg(fetchSize);
-    int insertBoundary = firstTrailingClausePos >= 0 ? firstTrailingClausePos
-                                                     : (firstSemiPos >= 0 ? firstSemiPos : n);
-    int bodyEnd = insertBoundary;
-    while (bodyEnd > 0 && sql.at(bodyEnd - 1).isSpace())
-        --bodyEnd;
-
-    QString out = sql.left(bodyEnd);
-    out += QLatin1Char(' ') + limitClause;
-    if (firstTrailingClausePos >= 0) {
-        out += QLatin1Char(' ') + sql.mid(firstTrailingClausePos);
-    } else if (firstSemiPos >= 0) {
-        out += sql.mid(firstSemiPos);
-    } else {
-        out += sql.mid(insertBoundary);
-    }
-
-    result.sql = out;
+    result.sql = insertClickHouseClause(sql, bytes, tail->bodyEnd, QStringLiteral(" LIMIT %1").arg(fetchSize));
     result.limitApplied = true;
     return result;
 }
@@ -822,110 +724,12 @@ QString ensureClickHouseCatalogSafeSettings(const QString& catalogSql) {
     if (catalogSql.trimmed().isEmpty())
         return {};
 
-    const int n = catalogSql.size();
-    int i = 0;
-    int parenDepth = 0;
-    int settingsPos = -1;
-    int formatPos = -1;
-    int semiPos = -1;
-    bool hasJoinUseNulls = false;
-
-    auto isIdentChar = [](QChar c) {
-        return c.isLetterOrNumber() || c == QLatin1Char('_');
-    };
-
-    while (i < n) {
-        const QChar ch = catalogSql.at(i);
-        if (ch.isSpace()) {
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char('-') && i + 1 < n && catalogSql.at(i + 1) == QLatin1Char('-')) {
-            i += 2;
-            while (i < n && catalogSql.at(i) != QLatin1Char('\n'))
-                ++i;
-            continue;
-        }
-        if (ch == QLatin1Char('/') && i + 1 < n && catalogSql.at(i + 1) == QLatin1Char('*')) {
-            i += 2;
-            while (i + 1 < n && !(catalogSql.at(i) == QLatin1Char('*') && catalogSql.at(i + 1) == QLatin1Char('/')))
-                ++i;
-            i = (i + 1 < n) ? (i + 2) : n;
-            continue;
-        }
-        if (ch == QLatin1Char('\'') || ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
-            const QChar q = ch;
-            ++i;
-            while (i < n) {
-                if (q == QLatin1Char('\'') && catalogSql.at(i) == QLatin1Char('\\') && i + 1 < n) {
-                    i += 2;
-                    continue;
-                }
-                if (catalogSql.at(i) == q) {
-                    if (i + 1 < n && catalogSql.at(i + 1) == q) {
-                        i += 2;
-                        continue;
-                    }
-                    ++i;
-                    break;
-                }
-                ++i;
-            }
-            continue;
-        }
-        if (ch == QLatin1Char('(')) {
-            ++parenDepth;
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char(')')) {
-            if (parenDepth > 0)
-                --parenDepth;
-            ++i;
-            continue;
-        }
-        if (ch == QLatin1Char(';') && parenDepth == 0) {
-            semiPos = i;
-            break;
-        }
-        if (isIdentChar(ch)) {
-            const int start = i;
-            while (i < n && isIdentChar(catalogSql.at(i)))
-                ++i;
-            if (parenDepth == 0) {
-                const QString upper = catalogSql.mid(start, i - start).toUpper();
-                if (upper == QLatin1String("JOIN_USE_NULLS"))
-                    hasJoinUseNulls = true;
-                else if (upper == QLatin1String("SETTINGS") && settingsPos < 0)
-                    settingsPos = start;
-                else if (upper == QLatin1String("FORMAT") && formatPos < 0)
-                    formatPos = start;
-            }
-            continue;
-        }
-        ++i;
-    }
-
-    if (hasJoinUseNulls)
-        return catalogSql;
-
-    const int tailBoundary = (formatPos >= 0) ? formatPos : (semiPos >= 0 ? semiPos : n);
-    int bodyEnd = tailBoundary;
-    while (bodyEnd > 0 && catalogSql.at(bodyEnd - 1).isSpace())
-        --bodyEnd;
-
-    const QString insertion = (settingsPos >= 0 && settingsPos < tailBoundary)
-        ? QStringLiteral(", join_use_nulls = 0")
-        : QStringLiteral(" SETTINGS join_use_nulls = 0");
-
-    QString out = catalogSql.left(bodyEnd) + insertion;
-    if (formatPos >= 0)
-        out += QLatin1Char(' ') + catalogSql.mid(formatPos);
-    else if (semiPos >= 0)
-        out += catalogSql.mid(semiPos);
-    else
-        out += catalogSql.mid(tailBoundary);
-    return out;
+    const auto bytes = catalogSql.toUtf8();
+    const auto tail = sql::compiler::clickHouseSelectTail(
+        std::string_view(bytes.constData(), std::size_t(bytes.size())));
+    if (!tail || tail->joinUseNulls) return catalogSql;
+    return insertClickHouseClause(catalogSql, bytes, tail->settingsEnd.value_or(tail->bodyEnd),
+        tail->settingsEnd ? QStringLiteral(", join_use_nulls = 0") : QStringLiteral(" SETTINGS join_use_nulls = 0"));
 }
 
 QString buildClickHouseDictionariesCatalogSql(const QString& database) {

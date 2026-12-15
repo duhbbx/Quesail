@@ -26,6 +26,8 @@ struct ObjectIdentifierAtCursor {
     QString object;
     int start = 0;
     int length = 0;
+    bool schemaQuoted = false;
+    bool objectQuoted = false;
 };
 
 struct ColumnCompletionTarget {
@@ -90,7 +92,8 @@ struct SnippetExpansion {
     QVector<SnippetTabStop> tabStops; // Ordered: >0 ascending, 0 last
 };
 
-/// Expands `${N:default}`, `${N}`, and `$N` snippet placeholders and computes tab-stop ranges.
+/// Expands $N and braced stops (with optional inner $ and default text).
+/// Only for editor insertion. Stored query references keep their original SQL.
 SnippetExpansion expandSnippetPlaceholders(const QString &rawSnippet);
 
 struct DuplicateLineEdit {

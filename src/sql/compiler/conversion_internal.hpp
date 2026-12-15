@@ -248,8 +248,12 @@ struct RoutineCompletionSite {
   ProceduralSymbolId unreadableIterationIndex = 0;
   std::size_t offset = std::string::npos;
   bool statement = false;
+  bool gaussExceptionSection = false;
+  bool gaussRethrow = false;
   bool sqlServerLoopJump = false;
   bool sqlServerDeclarationName = false;
+  bool sqlServerParameterType = false;
+  bool sqlServerNeedsReadOnly = false;
   bool oracleProcedureName = false;
   bool oracleScalarInitializer = false;
   SourceRange openExpression;

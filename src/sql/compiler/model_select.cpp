@@ -1,4 +1,5 @@
 #include "model_internal.hpp"
+#include "mysql_variables.hpp"
 
 namespace quesail::sql::compiler::model_detail {
 
@@ -1138,7 +1139,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (s.ddl && (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::Index))
           c.report(DiagnosticCode::InvalidQueryShape, e.range,
                    "a stored MySQL table or index expression cannot assign a user variable");
-        if (mysqlExpressionWrites.size() < 2048 && mysqlWrittenNames.insert(e.value).second)
+        if (mysqlExpressionWrites.size() < mySqlTrackedUserVariables && mysqlWrittenNames.insert(e.value).second)
           mysqlExpressionWrites.push_back({e.value, e.range});
       }
       out.interval=e.interval;
@@ -1257,6 +1258,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       out.aggregateInputOrder = e.aggregateInputOrder;
       out.mySqlJsonValue = e.mySqlJsonValue;
       out.sqlServerFullText = e.sqlServerFullText;
+      out.sqlServerTriggerTest = e.sqlServerTriggerTest;
       out.mySqlFullText = e.mySqlFullText;
       out.postgresJsonPredicate = e.postgresJsonPredicate;
       if (e.postgresJson) {
@@ -1653,7 +1655,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
              (c.dialect != Dialect::PostgreSQL && definition.columns.size() != syntax.columns.size())))
           c.report(DiagnosticCode::InvalidQueryShape, syntax.range,
                    "CTE column list does not match query output count");
-        for (const auto &name : syntax.columns) out.columns.push_back(identifier(c, name));
+        for (const auto &name : syntax.columns) {
+          out.columns.push_back(identifier(c, name));
+          out.columnOrigins.push_back(name.range);
+        }
         outputUsage.declaration(out.query, syntax.columns);
         assignCteColumns(definition, out.columns, syntax.range);
       }
@@ -1942,6 +1947,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
       if (out.informixLocation) out.sourceNameOrigin = out.informixLocation->origin;
       out.alias = t.alias ? identifier(c, *t.alias) : "";
+      if (t.alias) out.aliasOrigin = t.alias->range;
       if (t.ydbIndexView) {
         const auto &view = *t.ydbIndexView;
         out.ydbIndexView = {view.index ? std::optional{identifier(c, *view.index)} : std::nullopt,
@@ -2463,7 +2469,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (!t.columnAliases.empty()) {
           outputUsage.declaration(out.query, t.columnAliases);
           chargeColumns(t.columnAliases.size());
-          for (const auto &name : t.columnAliases) out.columnAliases.push_back(identifier(c, name));
+          for (const auto &name : t.columnAliases) {
+            out.columnAliases.push_back(identifier(c, name));
+            out.columnAliasOrigins.push_back(name.range);
+          }
           applyDerivedColumnAliases(definition, out.columnAliases, t.range);
         }
         applySqliteBooleanOutputNames(definition);
@@ -2477,12 +2486,17 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
                    "table variable is not declared in this batch: " + out.name.front());
         }
-      } else if (names.sqlServerTriggerTable && out.name.size() == 1 &&
-                 (asciiUpper(out.name.front()) == "INSERTED" || asciiUpper(out.name.front()) == "DELETED")) {
-        auto pseudo = std::make_shared<TableDefinition>(*names.sqlServerTriggerTable);
-        pseudo->name = asciiUpper(out.name.front()) == "INSERTED" ? "inserted" : "deleted";
-        out.definition = std::move(pseudo);
-        chargeColumns(out.definition->columns.size());
+      } else if (names.sqlServerTriggerTable && sqlServerTriggerRowsetName(out.name)) {
+        const auto &subject = *names.sqlServerTriggerTable;
+        chargeColumns(subject.columns.size());
+        // The subject supplies the shape, not the physical table identity or indexes.
+        auto rows = std::make_shared<TableDefinition>();
+        rows->name = out.name.front();
+        rows->columns = subject.columns;
+        rows->complete = subject.complete;
+        rows->arityKnown = subject.arityKnown;
+        out.sqlServerTriggerRowset = true;
+        out.definition = std::move(rows);
       } else if (cte) {
         if (out.tiDbSnapshot)
           c.report(DiagnosticCode::InvalidQueryShape, out.tiDbSnapshot->origin,
@@ -2539,11 +2553,11 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         // database can assign a different default schema to the same login.
         const bool omittedSchema = c.dialect == Dialect::SQLServer &&
                                    out.name.size() == 3 && out.name[1].empty();
-        const auto resolved = omittedSchema ? sqlServerRelationCatalogName(out.name, names)
+        const auto resolved = omittedSchema ? sqlServerRelationCatalogName(out.name, names, catalog)
                                             : std::vector<std::string>{};
         const auto &lookupName = omittedSchema ? resolved : out.name;
         const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
-        if ((c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) || edb) {
+        if (hasFeatureGrammar(activeProfile(), SqlFeature::OracleSynonym) || edb) {
           if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
             auto resolved = edb ? script->resolveEdbRelation(names, out.name)
                                 : script->resolveOracleRelation(names, out.name);
@@ -2555,7 +2569,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           // Resolve the public Oracle DUAL synonym only after catalog objects
           // and explicit synonyms. A private synonym can shadow it, even when
           // its target is broken or remote. Do not rewrite the source name.
-          if (!edb && catalog && !definition && out.oracleSynonym == OracleSynonymResolution::None &&
+          if (c.options.extension == SqlExtension::None && catalog && !definition && out.oracleSynonym == OracleSynonymResolution::None &&
               !out.name.empty() && out.name.back() == "DUAL" &&
               ((out.name.size() == 2 && out.name.front() == "SYS") ||
                (out.name.size() == 1 && catalog->tableLookupComplete(names, out.name)))) {
@@ -2650,8 +2664,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
               std::make_shared<const TableDefinition>(std::move(*definition));
         }
         using Synonym = OracleSynonymResolution;
-        if (edb && (out.oracleSynonym == Synonym::Remote || out.oracleSynonym == Synonym::Unresolved ||
-                    out.oracleSynonym == Synonym::Provisional)) m.catalogChecked = false;
+        if (out.oracleSynonym == Synonym::Remote || out.oracleSynonym == Synonym::Unresolved ||
+            out.oracleSynonym == Synonym::Provisional) m.catalogChecked = false;
         if (out.oracleSynonym == Synonym::Broken)
           c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
                    edb ? "EDB synonym target is not a visible relation" : "Oracle synonym target is no longer available");
@@ -2677,6 +2691,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (c.dialect == Dialect::PostgreSQL && !t.name.empty() && !t.query &&
           !t.columnAliases.empty() && out.columnAliases.empty()) {
         renamePostgresRelationColumns(t, out);
+        if (out.columnAliases.size() == t.columnAliases.size())
+          for (const auto &name : t.columnAliases) out.columnAliasOrigins.push_back(name.range);
         if (!out.definition->complete) m.catalogChecked = false;
       }
       if (out.hsqlDbHistory) {
@@ -3080,6 +3096,16 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      const bool transitionDdl = names.sqlServerTriggerTable &&
+          ((ddl.object == ObjectKind::Index && sqlServerTriggerRowsetName(ddl.indexedTable)) ||
+           (ddl.object == ObjectKind::Table && s.kind != StatementKind::Create &&
+            sqlServerTriggerRowsetName(ddl.name)));
+      if (transitionDdl) {
+        const auto &host = ddl.object == ObjectKind::Index ? s.ddl->indexedTable : s.ddl->name;
+        if (!host.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, {host.front().range.begin, host.back().range.end},
+                   "SQL Server trigger rowsets cannot be modified by DDL");
+      }
       if (ddl.snowflakeClone) {
         const auto &clone = *ddl.snowflakeClone;
         if (clone.snapshot && validateSnowflakeSnapshotExpression(c, m, *clone.snapshot))
@@ -3372,7 +3398,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             else def.complete = def.arityKnown = false;
           }
           def.name = local.name.back();
-          if (ddl.postgresInheritance) def.sessionTemporary = ddl.temporary;
+          if (ddl.postgresInheritance || (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None))
+            def.sessionTemporary = ddl.temporary;
           const bool spannerPostgres = c.options.extension == SqlExtension::SpannerPostgres;
           const bool mysqlGeneration = hasFeatureGrammar(activeProfile(), SqlFeature::MySqlGeneratedColumns);
           for (const auto &col : ddl.definitions) {
@@ -3401,6 +3428,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           chargeColumns(def.columns.size());
           local.definition =
               std::make_shared<const TableDefinition>(std::move(def));
+          local.pseudo = true;
+        } else if (transitionDdl) {
+          local.sqlServerTriggerRowset = true;
           local.pseudo = true;
         } else if (catalog && !local.name.empty()) {
           auto definition = catalog->findTable(names, local.name);
@@ -3497,6 +3527,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (m.target->definition && m.target->definition->snowflakeDynamicTable)
         c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
                  "Snowflake dynamic tables are read-only");
+      if (m.target->sqlServerTriggerRowset)
+        c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
+                 "SQL Server inserted and deleted trigger rowsets are read-only");
       if (m.target->sqlServerTableVariable) {
         const auto *binding = sqlServerLocalTableBinding(names, m.target->name.front());
         if (binding && binding->readOnly)
@@ -3642,8 +3675,11 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (catalog && catalog->current()) {
           if (!catalog->findTable(names, table) && catalog->tableLookupComplete(names, table))
             c.report(DiagnosticCode::UnknownTable, target.origin, "DROP STATISTICS target not found in the supplied catalog");
-          const auto indexes = catalog->listTableIndexes(names, table, c.options.limits.columnsPerQuery);
-          if (std::any_of(indexes.begin(), indexes.end(), [&](const auto &index) { return columnEquals(index, name); }))
+          const auto matches = [&](const auto &index) {
+            checkStop(c);
+            return columnEquals(index, name);
+          };
+          if (!catalog->matchingTableObjects(names, table, CatalogObjectKind::Index, 1, matches).empty())
             c.report(DiagnosticCode::InvalidQueryShape, target.nameOrigin, "statistics owned by an index require DROP INDEX");
         }
         m.sqlServerDropStatistics.push_back({std::move(table), std::move(name), target.origin, target.nameOrigin});
@@ -4043,7 +4079,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || olapPartitionListing(in.kind) ||
           (in.kind == InspectionKind::Describe && in.object == InspectionObject::Table) ||
-          in.kind == InspectionKind::TableStatistics ||
+          in.kind == InspectionKind::TableStatistics || in.kind == InspectionKind::DuckDbSummarize ||
           (in.kind == InspectionKind::Grants && in.object == InspectionObject::Table) ||
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
           (in.object == InspectionObject::Table || in.object == InspectionObject::View ||
@@ -4313,7 +4349,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       for (const auto &col:syntax.columns) sink.columns.push_back(identifier(c,col));
       for (const auto &p:syntax.projections)
         sink.projections.push_back({ids.at(p.expression),p.alias?identifier(c,*p.alias):""});
-      const auto table=catalog && !sink.table.empty()?catalog->findTable(names,sink.table):std::nullopt;
+      const bool transition = names.sqlServerTriggerTable && sqlServerTriggerRowsetName(sink.table);
+      const auto table = catalog && !transition && !sink.table.empty() ?
+          catalog->findTable(names, sink.table) : std::nullopt;
       const auto *binding = sink.tableVariable.empty() ? nullptr :
           sqlServerLocalTableBinding(names, sink.tableVariable);
       const auto local = binding ? binding->definition : nullptr;
@@ -4324,7 +4362,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (!sink.tableVariable.empty() && !local && names.sqlServerTablesComplete)
         c.report(DiagnosticCode::UnknownTable, sink.tableOrigin,
                  "OUTPUT INTO table variable is not declared in this batch: " + sink.tableVariable);
-      if (!sink.table.empty()) {
+      if (transition) {
+        c.report(DiagnosticCode::InvalidQueryShape, sink.tableOrigin,
+                 "SQL Server inserted and deleted trigger rowsets are read-only");
+      } else if (!sink.table.empty()) {
         if (table && table->kind!=ObjectKind::Table)
           c.report(DiagnosticCode::InvalidQueryShape,sink.tableOrigin,"OUTPUT INTO requires a table");
         else if (!table && catalog && catalog->tableLookupComplete(names,sink.table))
@@ -5525,10 +5566,23 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     const Frames noPaginationOuter;
     const auto &paginationOuter = c.dialect == Dialect::SQLite || c.dialect == Dialect::Oracle
         ? noPaginationOuter : outer;
-    bind(m, m.limit, {}, false, ctes, paginationOuter, pendingQueries,
-         std::make_shared<const Shape>());
-    bind(m, m.offset, {}, false, ctes, paginationOuter, pendingQueries,
-         std::make_shared<const Shape>());
+    if ((m.limit || m.offset) && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresPaginationScope)) {
+      // Resolve before checking the owner. Hiding the current FROM would
+      // silently bind an illegal inner reference to a same-named outer row.
+      postgresPaginationScopes.insert(m.id);
+      struct LeavePagination {
+        std::unordered_set<QueryId> &scopes;
+        QueryId id;
+        ~LeavePagination() { scopes.erase(id); }
+      } leavePagination{postgresPaginationScopes, m.id};
+      for (auto id : {m.limit, m.offset})
+        bind(m, id, visible, false, ctes, paginationOuter, pendingQueries, visibleShape);
+    } else {
+      bind(m, m.limit, {}, false, ctes, paginationOuter, pendingQueries,
+           std::make_shared<const Shape>());
+      bind(m, m.offset, {}, false, ctes, paginationOuter, pendingQueries,
+           std::make_shared<const Shape>());
+    }
     if (m.rowNumberRange)
       for (const auto endpoint : {m.rowNumberRange->first, m.rowNumberRange->last})
         bind(m, endpoint, {}, false, ctes, paginationOuter, pendingQueries, std::make_shared<const Shape>());
@@ -5599,10 +5653,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         auto &action = ddl.actions.front();
         if (action.ifNotExists && action.index && action.index->name) {
           const auto wanted = asciiUpper(*action.index->name);
-          const auto indexes = catalog->listTableIndexes(names, ddl.name, 1024);
-          action.indexCreationSkipped = std::any_of(indexes.begin(), indexes.end(), [&](const auto &index) {
+          const auto matches = [&](const auto &index) {
+            checkStop(c);
             return asciiUpper(index) == wanted;
-          });
+          };
+          action.indexCreationSkipped =
+              !catalog->matchingTableObjects(names, ddl.name, CatalogObjectKind::Index, 1, matches).empty();
         }
       }
       if (activeProfile() == DialectProfile{Dialect::PostgreSQL}) {

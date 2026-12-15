@@ -1702,7 +1702,7 @@ auto Lowering::sqlServerFunctionOutput(const ModelSelect &m, const ModelTable &t
       if (fts.relation.size() == 4 && !fts.relation.front().empty())
         c.report(DiagnosticCode::InvalidQueryShape, fts.relationOrigin,
                  "SQL Server full-text row sources cannot query a linked server");
-      const auto source = sqlServerRelationCatalogName(fts.relation, names);
+      const auto source = sqlServerRelationCatalogName(fts.relation, names, catalog);
       if (catalog && !source.empty()) {
         const auto definition = catalog->findTable(names, source);
         if (!definition && catalog->tableLookupComplete(names, source))
@@ -3440,18 +3440,9 @@ auto Lowering::matchesTable(const ModelSelect &m, std::size_t i, const std::vect
       const auto owner = detail::baseTableOwner(c.dialect, c.options.extension, t);
       if (!owner.empty() && relationEquals(owner, prefix.front())) return true;
     }
-    if (c.dialect == Dialect::Trino && t.alias.empty() && !t.name.empty() &&
-        prefix.size() > 1 && prefix.size() <= 3) {
-      if (prefix.size() <= t.name.size())
-        return std::equal(prefix.rbegin(), prefix.rend(), t.name.rbegin(), [&](const auto &left, const auto &right) {
-          return relationEquals(left, right);
-        });
-      const auto schema = t.definition ? t.definition->schema : m.context.schema;
-      const auto database = t.definition ? t.definition->database : m.context.database;
-      return !t.query && !t.pseudo && relationEquals(prefix.back(), t.name.back()) &&
-          relationEquals(prefix[prefix.size() - 2], t.name.size() > 1 ? t.name[t.name.size() - 2] : schema) &&
-          (prefix.size() == 2 || relationEquals(prefix.front(), database));
-    }
+    if (c.dialect == Dialect::Trino && prefix.size() > 1)
+      return detail::matchesTrinoTablePath(t, m.context, prefix, prefix.size(),
+          [&](const auto &a, const auto &b) { return relationEquals(a, b); });
     return (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
             oracleSchemaQualifiedRelation(t, prefix)) ||
            (t.pseudo && (c.dialect == Dialect::SQLServer || m.trigger) && prefix.size() == 1 &&

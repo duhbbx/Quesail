@@ -1098,14 +1098,24 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
   distinctOnClause(s);
 }
 void PostgreSQLParser::pagination(SelectStatement &s) {
+  const auto note = [&](bool value, std::vector<std::string> choices) {
+    if (!completionNameAhead() ||
+        !hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresPaginationScope))
+      return;
+    if (value) nameCompletionProbe_->postgresPaginationValue = true;
+    nameCompletionProbe_->postgresPageWords = std::move(choices);
+    nameCompletionProbe_->keywordPunctuation = true;
+  };
   const auto limit = [&] {
     if (!eat("LIMIT")) return false;
+    if (nameCompletionProbe_) note(true, {"ALL", "NULL"});
     if (!eat("ALL")) s.limit.count = paginationValue();
     s.limit.syntax = LimitSyntax::LimitOffset;
     return true;
   };
   const auto offset = [&] {
     if (!eat("OFFSET")) return;
+    if (nameCompletionProbe_) note(true, {"NULL"});
     const auto begin=cursor_;
     s.limit.offset = paginationValue();
     if ((at("ROW") || at("ROWS")) && !paginationPrimary(begin,s.limit.offset))
@@ -1120,11 +1130,37 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
   offset();
   if (limit()) return;
   if (eat("FETCH")) {
+    if (nameCompletionProbe_) note(false, {"FIRST", "NEXT"});
     if (!eat("FIRST")) expect("NEXT");
+    if (nameCompletionProbe_) note(true, {"ROW ONLY", "ROWS ONLY", "NULL"});
     const bool omitted=(at("ROW") || at("ROWS")) && (at("ONLY",1) || at("WITH",1));
     s.limit.count=omitted?node({ExprKind::Number,current().range,"1",{}, {}}):paginationValue(true);
+    if (nameCompletionProbe_) note(false, {"ROW", "ROWS"});
     if (!eat("ROW")) expect("ROWS");
-    if (eat("WITH")) {expect("TIES");s.limit.withTies=true;}
+    const auto ties = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresFetchWithTies);
+    const auto suggestTies = [&] {
+      return ties == FeatureStatus::Available && !s.orderBy.empty() &&
+             context_.ast.expression(s.limit.count).kind != ExprKind::Null &&
+             std::none_of(s.rowLocks.begin(), s.rowLocks.end(), [](const auto &lock) {
+               return lock.wait == RowLockWait::SkipLocked;
+             });
+    };
+    if (nameCompletionProbe_) {
+      std::vector<std::string> choices{"ONLY"};
+      if (suggestTies()) choices.emplace_back("WITH TIES");
+      note(false, std::move(choices));
+    }
+    if (eat("WITH")) {
+      if (nameCompletionProbe_) {
+        std::vector<std::string> choices;
+        if (suggestTies()) choices.emplace_back("TIES");
+        note(false, std::move(choices));
+      }
+      if (ties == FeatureStatus::RequiresNewerVersion)
+        fail("FETCH WITH TIES requires PostgreSQL 13 or later", DiagnosticCode::UnsupportedVersion);
+      expect("TIES");
+      s.limit.withTies = true;
+    }
     else expect("ONLY");
     s.limit.syntax=LimitSyntax::Fetch;
     if (!s.limit.offset) offset();

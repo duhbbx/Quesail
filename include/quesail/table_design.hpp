@@ -16,6 +16,10 @@ struct TableColumn {
     bool operator==(const TableColumn& c)const{return std::tie(originalName,name,type,defaultExpression,attributes,protectedReason,comment,generatedExpression,generation,collation,defaultConstraint,autoIncrement,nullable,primaryKey)==std::tie(c.originalName,c.name,c.type,c.defaultExpression,c.attributes,c.protectedReason,c.comment,c.generatedExpression,c.generation,c.collation,c.defaultConstraint,c.autoIncrement,c.nullable,c.primaryKey);}
     bool operator!=(const TableColumn& c)const{return !(*this==c);}
 };
+// Repair legacy designer dimensions placed after a numeric column modifier.
+// Only for MySQL-family column definitions, never arbitrary SQL text.
+QString normalizeMySqlColumnDimensions(const QString& type);
+
 enum class TableObjectKind { Index, ForeignKey, Check, Trigger };
 struct TableObject {
     TableObjectKind kind=TableObjectKind::Index;

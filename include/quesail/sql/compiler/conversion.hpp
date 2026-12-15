@@ -528,13 +528,47 @@ struct PgRoutineDirective {
   std::variant<LocalNamePolicy, PgPrintStrictParams, PgRoutineDebugDump> option;
   SourceRange origin;
 };
+struct SqlServerModuleExecution {
+  enum class Mode { Caller, Self, Owner, Principal };
+  Mode mode = Mode::Caller;
+  std::string principal;
+  bool unicode = false;
+  SourceRange origin;
+  const char *modeName() const {
+    switch (mode) {
+    case Mode::Caller: return "CALLER";
+    case Mode::Self: return "SELF";
+    case Mode::Owner: return "OWNER";
+    case Mode::Principal: return "PRINCIPAL";
+    }
+    return "";
+  }
+};
+struct SqlServerTriggerEvent {
+  std::string name;
+  SourceRange origin;
+};
 struct SqlServerTrigger {
   std::vector<std::string> relation;
   SourceRange relationOrigin;
   TriggerTiming timing = TriggerTiming::After;
   std::vector<TriggerEvent> events;
   bool notForReplication = false;
+  SqlServerTriggerScope scope = SqlServerTriggerScope::Relation;
+  // DDL events and event groups are server identifiers, not row events.
+  std::vector<SqlServerTriggerEvent> namedEvents;
+  bool forKeyword = false;
+  bool nativeCompilation = false;
   std::shared_ptr<const TableDefinition> subjectTable;
+};
+// A native Gauss procedure or anonymous block uses the outer token stream.
+// The introducer is AS/IS in a definition and DECLARE/BEGIN in an anonymous block.
+// A slash on a separate line belongs to the client, not to the SQL body.
+struct GaussProcedureBody {
+  SourceRange introducer;
+  bool isClause = false;
+  bool explicitDeclare = false;
+  std::optional<SourceRange> separator;
 };
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
@@ -563,6 +597,9 @@ struct RoutineAst {
   bool sqlServerInlineTable = false; // RETURNS TABLE [WITH ...] AS RETURN <query>
   std::optional<SourceRange> sqlServerSchemaBinding;
   std::optional<SourceRange> sqlServerEncryption;
+  std::optional<SourceRange> sqlServerRecompile;
+  std::optional<SqlServerModuleExecution> sqlServerExecuteAs;
+  std::optional<bool> sqlServerReturnsNullOnNullInput;
   std::shared_ptr<const MariaDbRowType> mariaDbRowResult;
   std::vector<RoutineOutputColumn> postgresOutputColumns;
   std::optional<OraclePackageBody> oraclePackageBody;
@@ -583,10 +620,15 @@ struct RoutineAst {
   std::vector<ProceduralSymbolId> parameters;
   std::uint32_t body = 0;
   SourceRange origin;
+  std::optional<GaussProcedureBody> gaussProcedure;
+  std::size_t scriptEnd() const {
+    return gaussProcedure && gaussProcedure->separator ? gaussProcedure->separator->end : origin.end;
+  }
 };
 // The token stream contains significant tokens, in source order.
 // Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
+bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index, const LanguageOptions &);
 bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0,
                     bool postgresPackages = false);
 // End offset of a HighGo package specification or body at the start of a script.
@@ -631,12 +673,17 @@ struct ScriptCheckResult {
   std::vector<SourceRange> oracleSqlMacroAttributes;
   std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
   std::vector<SourceRange> oracleReturningModifiers;
+  std::vector<SourceRange> gaussProcedureBoundaries; // Unquoted AS/IS, anonymous block start and standalone client slash.
   std::size_t statements = 0, routines = 0, sqlServerControlBatches = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}
 };
+// A successful non-procedural statement is available only during this call.
+// Origins in the model are relative to the supplied UTF-8 script offset.
+using ScriptModelVisitor = std::function<void(const ModelProgram &, std::size_t)>;
 ScriptCheckResult checkSqlScript(Dialect,std::string,LanguageOptions = {},
-                                const CatalogSnapshot * = nullptr,NameResolutionContext = {});
+                                const CatalogSnapshot * = nullptr,NameResolutionContext = {},
+                                const ScriptModelVisitor & = {});
 struct QualifierMapping {
   std::vector<std::string> source, target;
 };

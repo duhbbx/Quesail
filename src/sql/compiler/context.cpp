@@ -585,6 +585,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,
                                            std::move(file));
   names.dialect = d;
+  names.configureSqlServerQueryNames(d, options);
   setFabricWarehouseNamePolicy(names, options, catalog);
   if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
     names.edbCompatibility.emplace();

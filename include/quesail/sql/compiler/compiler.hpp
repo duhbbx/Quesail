@@ -320,6 +320,8 @@ struct ServerVersionOptions {
   std::optional<EngineVersion> nativeProductVersion;
   std::optional<OpenGaussMode> openGaussMode;
   bool postgresPackages = false;
+  // GaussDB shares PostgreSQL's core parser, not its procedure body syntax.
+  bool gaussProcedures = false;
   bool operator==(const ServerVersionOptions &other) const {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
@@ -332,7 +334,8 @@ struct ServerVersionOptions {
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         nativeProductVersion == other.nativeProductVersion &&
         mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable &&
-        queryEngine == other.queryEngine && postgresPackages == other.postgresPackages;
+        queryEngine == other.queryEngine && postgresPackages == other.postgresPackages &&
+        gaussProcedures == other.gaussProcedures;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
@@ -390,6 +393,10 @@ struct LanguageOptions : ServerVersionOptions {
   DrillQuotingState drillQuotingState;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
+  bool supportsGaussProcedures(Dialect dialect) const {
+    return dialect == Dialect::PostgreSQL &&
+           (extension == SqlExtension::OpenGauss || (extension == SqlExtension::None && gaussProcedures));
+  }
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
   // SQLite's native major*1000000 + minor*1000 + patch version encoding.
   std::optional<int> sqliteVersionNumber = {};
@@ -689,6 +696,13 @@ struct SqlServerFullTextProperty {
   SourceRange origin;
   bool unicodeString = false;
 };
+// UPDATE takes a column of the trigger subject, not a value expression
+// in the surrounding query. COLUMNS_UPDATED reads the whole change mask.
+struct SqlServerTriggerTest {
+  std::optional<std::string> column;
+  SourceRange columnOrigin;
+  std::optional<std::size_t> subjectColumn; // Bound shape index, never a bit position.
+};
 struct SqlServerFullTextPredicate {
   SqlServerFullTextTarget target = SqlServerFullTextTarget::Column;
   std::optional<SqlServerFullTextProperty> property;
@@ -799,6 +813,7 @@ struct Expr {
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  std::shared_ptr<const SqlServerTriggerTest> sqlServerTriggerTest = {};
   // MATCH columns followed by the AGAINST search expression.
   std::optional<MySqlFullTextMode> mySqlFullText = {};
   std::shared_ptr<const DuckDbColumnSelection<Projection>> duckDbColumns = {};
@@ -2563,7 +2578,8 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             StarRocksMaterializedViews, StarRocksMaterializedViewJobs,
                             OlapColumnJobs, OlapRollupJobs, StarRocksOptimizeJobs, DorisMaterializedViewJobs,
                             DorisCatalog, OlapPartitions, OlapTemporaryPartitions, DorisIndexBuildJobs,
-                            DorisAnalyzers, DorisTokenizers, DorisTokenFilters, DorisCharFilters, DorisNormalizers };
+                            DorisAnalyzers, DorisTokenizers, DorisTokenFilters, DorisCharFilters, DorisNormalizers,
+                            DuckDbSummarize };
 constexpr bool dorisIndexPolicyListing(InspectionKind kind) {
   return kind == InspectionKind::DorisAnalyzers || kind == InspectionKind::DorisTokenizers ||
          kind == InspectionKind::DorisTokenFilters || kind == InspectionKind::DorisCharFilters ||
@@ -2920,6 +2936,16 @@ struct ClickHouseOutput {
   SourceRange origin, formatRange;
   std::shared_ptr<const ClickHouseSettings> settings;
 };
+// UTF-8 insertion boundaries for a single parsed ClickHouse SELECT.
+// bodyEnd precedes output clauses, semicolons and trailing comments.
+struct ClickHouseSelectTail {
+  std::size_t bodyEnd = 0;
+  std::optional<std::size_t> settingsEnd;
+  bool limited = false;
+  bool joinUseNulls = false;
+};
+std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql);
+
 struct ClickHouseJoinModifiers {
   enum class Strictness { Default, Any, All };
   Strictness strictness = Strictness::Default;
@@ -6614,6 +6640,7 @@ struct ColumnDefinition {
   // catalog entry whose producer omitted its type modifier.
   bool postgresModifiersKnown = false;
   bool mysqlAutoIncrement = false;
+  bool sqlServerComputed = false; // Positive evidence of AS (expression), not an identity column.
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6728,6 +6755,9 @@ struct TableDefinition {
   using YdbIndexes = std::map<std::string, std::vector<std::string>, std::less<>>;
   std::shared_ptr<const YdbIndexes> ydbIndexes;
   std::string comment;
+  // Ephemeral provenance for local navigation. Only meaningful within the
+  // supplying catalog snapshot. Synthetic/script declarations have no row.
+  std::optional<std::size_t> catalogOrdinal = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -6900,6 +6930,14 @@ struct NameResolutionContext {
   std::optional<RedshiftSuperSettings> redshiftSuperSettings;
   bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
   bool olapCatalogs = false;
+  // Offline query identifiers use the database collation. Do not reuse
+  // sqlServerScalarCaseSensitive, which describes the instance instead.
+  std::optional<bool> sqlServerQueryCaseSensitive = {};
+  void configureSqlServerQueryNames(Dialect engine, const LanguageOptions &options) {
+    if (engine == Dialect::SQLServer && options.extension == SqlExtension::None &&
+        options.sqlServerCaseSensitiveIdentifiers.has_value())
+      sqlServerQueryCaseSensitive = options.sqlServerCaseSensitiveIdentifiers;
+  }
   void configureMySqlNamespaces(SqlExtension extension) {
     if (extension == SqlExtension::HighGoMySql) separateMySqlSchema = true;
     if (!isOlapExtension(extension)) return;
@@ -6910,6 +6948,9 @@ struct NameResolutionContext {
   }
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
+  // For a script SET search_path. Empty means that no written path can
+  // be resolved safely. Session defaults remain the catalog's responsibility.
+  std::vector<std::string> postgresRoutinePath() const;
 };
 bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDefinition &,
                                   const std::vector<std::string> &);
@@ -6962,16 +7003,31 @@ struct CatalogObjectDefinition {
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
 // provider.
 
+using TableObjectNameFilter = std::function<bool(const std::string &name)>;
 using NamespaceNameFilter = std::function<bool(const std::string &name)>;
+using CatalogObjectNameFilter = std::function<bool(const std::string &database, const std::string &schema,
+                                                    const std::string &name, const std::string &parent)>;
 using RelationNameFilter = std::function<bool(const std::string &database, const std::string &schema,
                                               const std::string &name, ObjectKind kind)>;
 using RoutineNameFilter = std::function<bool(const std::string &database, const std::string &schema,
                                             const std::string &packageName, const std::string &name)>;
 class CatalogSnapshot {
+protected:
+  // Resolve via the provider's qualified lookup, including script-local
+  // declarations and schema renames. Never recurse with an unqualified name.
+  std::vector<RoutineDefinition> postgresPathRoutines(const NameResolutionContext &,
+                                                     const std::string &, bool) const;
 public:
   // Completion enumeration is bounded and must never perform network I/O.
   virtual std::vector<TableDefinition> listRelations(const NameResolutionContext&,std::size_t) const {return {};}
   virtual std::vector<RoutineDefinition> listRoutines(const NameResolutionContext&,bool,std::size_t) const {return {};}
+  // A negative answer skips enumeration only: no currently listed Oracle
+  // routine or sequence can start with this qualifier. Never a binding test.
+  virtual bool mayListOracleMembers(std::string_view) const { return true; }
+  // Advisory names for interactively completing a missing physical source.
+  // They carry no type, arity or existence proof. Stop when the visitor returns false.
+  virtual void visitCachedColumnNames(const NameResolutionContext &, const std::vector<std::string> &,
+                                      const std::function<bool(std::string)> &) const {}
   // These overloads can push an in-memory completion predicate ahead of the result cap.
   virtual std::vector<TableDefinition> matchingRelations(const NameResolutionContext&,std::size_t,
                                                          const RelationNameFilter &) const;
@@ -6985,6 +7041,10 @@ public:
   // the cap without materializing columns or treating inferred names as DDL.
   virtual std::vector<std::string> matchingNamespaces(const NameResolutionContext &, CatalogObjectKind,
       std::size_t, const NamespaceNameFilter &) const;
+  // Evaluate visibility and spelling before consuming a completion slot.
+  // The predicate sees only identity fields, never comments or DDL payloads.
+  virtual std::vector<CatalogObjectDefinition> matchingObjects(const NameResolutionContext &, CatalogObjectKind,
+      std::size_t, const CatalogObjectNameFilter &) const;
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
   virtual bool hasSpannerChangeStream(const NameResolutionContext &, const std::vector<std::string> &) const {
     return false;
@@ -7014,9 +7074,18 @@ public:
   // Statistics names that can be managed independently of indexes.
   virtual std::vector<std::string> listTableStatistics(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const { return {}; }
+  // Resolve the owner first, then filter visible Index or Statistic names
+  // before applying the result limit. Never infer absence from a partial list.
+  virtual std::vector<std::string> matchingTableObjects(const NameResolutionContext &,
+      const std::vector<std::string> &, CatalogObjectKind, std::size_t, const TableObjectNameFilter &) const;
   // Empty means the ordered key is unknown. Included columns are not keys.
   virtual std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const { return {}; }
+  // Physical owners for unqualified SQL Server relations, in lookup order.
+  // An empty result means that the provider cannot establish the default.
+  virtual std::vector<std::string> sqlServerRelationPath(const NameResolutionContext &) const {
+    return {};
+  }
   virtual bool current() const {return true;}
   virtual ~CatalogSnapshot() = default;
   virtual std::optional<TableDefinition>
@@ -7049,6 +7118,8 @@ public:
   std::vector<CatalogObjectDefinition> objects;
   std::vector<std::string> matchingNamespaces(const NameResolutionContext &, CatalogObjectKind,
       std::size_t, const NamespaceNameFilter &) const override;
+  std::vector<CatalogObjectDefinition> matchingObjects(const NameResolutionContext &, CatalogObjectKind,
+      std::size_t, const CatalogObjectNameFilter &) const override;
   std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const override;
   std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
@@ -7058,6 +7129,9 @@ public:
       const std::vector<std::string> &, std::size_t) const override;
   std::vector<std::string> listTableStatistics(const NameResolutionContext &,
       const std::vector<std::string> &, std::size_t) const override;
+  std::vector<std::string> matchingTableObjects(const NameResolutionContext &,
+      const std::vector<std::string> &, CatalogObjectKind, std::size_t,
+      const TableObjectNameFilter &) const override;
   std::vector<std::string> tableIndexKeys(const NameResolutionContext &,
       const std::vector<std::string> &, std::string_view) const override;
   std::vector<TableDefinition> listRelations(const NameResolutionContext&,std::size_t) const override;
@@ -7159,6 +7233,7 @@ struct ModelExpression {
   std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
   std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
   std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
+  std::shared_ptr<const SqlServerTriggerTest> sqlServerTriggerTest = {};
   // MATCH columns followed by the AGAINST search expression.
   std::optional<MySqlFullTextMode> mySqlFullText = {};
   std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> duckDbColumns = {};
@@ -7194,6 +7269,9 @@ struct ModelExpression {
   std::shared_ptr<const std::vector<SourceRange>> clickHouseNameRanges;
   TypeId castInputHint = 0; // Suggested binding domain, distinct from an inferred expression type.
   TypeId clickHouseTupleReceiver = 0; // Type before selecting the last member, including on failed lookup.
+  // A unique written table qualifier may be known even without its column
+  // metadata. This source-only link is never evidence of a column or row.
+  SourceRange qualifierDeclaration = {};
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
@@ -7312,6 +7390,10 @@ struct ModelTable {
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
   std::optional<BasicYdbIndexView<std::string>> ydbIndexView;
   std::optional<BasicQuestDbTimestampOverride<std::string>> questDbTimestampOverride;
+  // Unlike implicit OUTPUT symbols these rowsets occur in the written FROM clause.
+  bool sqlServerTriggerRowset = false;
+  SourceRange aliasOrigin = {}; // Only an explicitly written relation alias.
+  std::vector<SourceRange> columnAliasOrigins = {}; // Written positional column aliases.
 };
 struct ScopeSymbol {
   std::string name;
@@ -7601,6 +7683,7 @@ struct ModelStatement {
     CteMaterialization materialization = CteMaterialization::Default;
     std::optional<BasicCteSearch<std::string>> search;
     std::optional<BasicCteCycle<std::string>> cycle;
+    std::vector<SourceRange> columnOrigins = {};
   };
   std::vector<CTE> ctes;
   std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars;

@@ -34,7 +34,6 @@
 namespace quesail::sql::compiler::routine_detail {
 
 struct Failure {};
-bool edbSplBlockStart(const std::vector<Token> &tokens, std::size_t at);
 bool oracleIterationNumeric(ValueType type);
 bool containsOracleIteratorClause(std::string_view sql);
 bool mySqlTriggerExtensionSupported(SqlExtension extension);
@@ -100,6 +99,9 @@ class RoutineParser {
 
   bool mariaOracle() const { return lexed.options.extension == SqlExtension::MariaDbOracle; }
 
+  bool gaussProcedureProfile() const {
+    return !out.ast.function && lexed.options.supportsGaussProcedures(lexed.dialect);
+  }
   bool edbProfile() const { return lexed.options.extension == SqlExtension::EdbAdvancedServer; }
   bool securityModeWritten = false;
   bool postgresVolatilityWritten = false;
@@ -621,6 +623,7 @@ class RoutineParser {
   }
   void mySqlTriggerDefinition(bool currentRole);
   void damengTriggerDefinition();
+  bool sqlServerModuleOptions();
   void sqlServerTriggerDefinition();
   void firebirdRoutine();
 

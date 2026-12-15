@@ -48,6 +48,13 @@ struct CompletionResult {
   SourceRange replacement;
   bool suppressed = false, truncated = false, parsedScope = false,
        metadataFresh = false;
+  // A complete, isolated word at the beginning of a statement. Hosts can
+  // match their own abbreviations without exposing snippet contents to SQL.
+  bool statementAbbreviation = false;
+  // Unquoted placeholder qualifiers in a standalone single-source projection.
+  // A host may offer a separate table + linked alias snippet. Never edit the
+  // projection as a side effect of accepting ordinary relation completions.
+  std::vector<SourceRange> projectionAliasSites;
 };
 // Read-only completion against an immutable, in-memory catalog. UTF-8 cursor
 // and replacement ranges; no connection, execution, or persistence.

@@ -152,12 +152,9 @@ public:
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override {
         native::validate(sql,sql::Dialect::Oracle,definitionMode_); native::Collector c(limits);
         if(cancel->load()){c.result.cancelled=true;return c.result;}native::CancelWatch stop(cancel,[this]{dpiConn_breakExecution(conn_);});
-        auto bytes=sql.toUtf8();
-        const auto tokens=sql::lex(bytes.toStdString(),sql::Dialect::Oracle).tokens;
-        // OCI excludes the SQL terminator, even when followed by trailing comments.
-        if(!definitionMode_) for (auto it=tokens.rbegin();it!=tokens.rend();++it) if (it->kind==sql::TokenKind::Symbol && bytes.at(it->begin)==';') { bytes.remove(it->begin,it->end-it->begin); break; }
+        const auto bytes = sql::oracleRpcStatement(sql.toStdString());
         dpiStmt* stmt=nullptr;
-        check(dpiConn_prepareStmt(conn_,0,bytes.constData(),bytes.size(),nullptr,0,&stmt));
+        check(dpiConn_prepareStmt(conn_,0,bytes.data(),bytes.size(),nullptr,0,&stmt));
         struct Release { dpiStmt* stmt; ~Release(){dpiStmt_release(stmt);} } release{stmt};
         uint32_t bindCount=0;check(dpiStmt_getBindCount(stmt,&bindCount));if(bindCount!=static_cast<uint32_t>(parameters.size()))native::fail("Oracle 绑定参数数量不匹配");
         struct BindResources{QVector<dpiVar*> vars;QVector<dpiLob*> lobs;~BindResources(){for(auto* var:vars)dpiVar_release(var);for(auto* lob:lobs)dpiLob_release(lob);}}bindings;

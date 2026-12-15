@@ -45,6 +45,25 @@ std::vector<bool> nullableJoinInputs(const ModelStatement &query, CheckStop chec
   return nullable;
 }
 
+// A Trino column can qualify its source by a suffix of catalog.schema.table.
+// Written parts win over defaults. A CTE or alias exposes only its local name.
+// Only compare the qualifier, even when the caller passes a trailing column.
+template <class Equal>
+bool matchesTrinoTablePath(const ModelTable &table, const NameResolutionContext &context,
+                           const std::vector<std::string> &parts, std::size_t count, Equal equal) {
+  if (count < 2 || count > 3 || count > parts.size() || !table.alias.empty() ||
+      table.name.empty() || table.name.size() > 3 || table.query || table.pseudo || table.trinoUnnest)
+    return false;
+  if (!equal(parts[count - 1], table.name.back())) return false;
+  const auto &schema = table.name.size() >= 2 ? table.name[table.name.size() - 2] :
+                       table.definition ? table.definition->schema : context.schema;
+  if (schema.empty() || !equal(parts[count - 2], schema)) return false;
+  if (count == 2) return true;
+  const auto &catalog = table.name.size() == 3 ? table.name.front() :
+                        table.definition ? table.definition->database : context.database;
+  return !catalog.empty() && equal(parts.front(), catalog);
+}
+
 // Catalog and database are distinct even if either identifier contains
 // dots. A derived table or an explicit alias hides the physical path.
 struct OlapTablePath {

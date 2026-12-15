@@ -16,6 +16,7 @@ protected:
   Statement triggerStatement() override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
+  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &) override;
   RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
@@ -359,6 +360,7 @@ public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TimescaleDbParser final : public PostgreSQLParser {

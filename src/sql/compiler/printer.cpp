@@ -487,11 +487,17 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
           std::all_of(q.projections.begin(), q.projections.end(), [&](const auto &field) {
             return expression(q, field.expression).kind == ExprKind::OracleSequenceValue;
           });
+      const bool synonymDdl = q.kind == StatementKind::OracleSynonym &&
+          hasFeatureGrammar(target, SqlFeature::OracleSynonym);
       const bool oceanBaseOracleDdl = targetExtension == SqlExtension::OceanBaseOracle && q.ddl &&
           (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::Sequence) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop);
       const bool macro = q.ddl && q.ddl->duckDbMacro && hasFeatureGrammar(target, SqlFeature::DuckDbMacros) &&
           (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
+      const bool duckDbInspection = targetExtension == SqlExtension::DuckDb &&
+          q.kind == StatementKind::Inspect && q.inspection &&
+          (q.inspection->kind == InspectionKind::DuckDbSummarize ||
+           q.inspection->kind == InspectionKind::Describe);
       const bool duckDbTimeZoneSelect = targetExtension == SqlExtension::DuckDb && q.kind == StatementKind::Select &&
           q.tables.empty() && q.ctes.empty() && !q.selectInto && !q.where && !q.having && !q.qualify &&
           !q.setOperation && !q.valuesQuery && !q.projections.empty() &&
@@ -583,8 +589,8 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
                (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
                 q.ddl->object == ObjectKind::Schema || q.ddl->object == ObjectKind::MaterializedView)));
       if (!prestoStatement && (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
-          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !oceanBaseOracleDdl && !oceanBaseSequenceRead &&
-           !macro && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
+          (!q.oceanBaseExplain && !q.damengExplain && !damengStatement && !tableGroup && !synonymDdl && !oceanBaseOracleDdl && !oceanBaseSequenceRead &&
+           !macro && !duckDbInspection && !duckDbTimeZoneSelect && !openGaussQuery && !openGaussDatabase &&
            !cockroachStatement && !yugabyteStatement && !olapViewDefinition && !olapInspection &&
            !dorisColumns && !dorisIndex && !starRocksDdl && !dorisCastProjection(q) &&
            !(q.kind == StatementKind::Explain && q.mysqlExplain && q.mysqlExplain->olap && isOlapExtension(targetExtension)) &&
@@ -1462,12 +1468,17 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       return;
     }
     case StatementKind::OracleSynonym: {
-      if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oracleSynonym)
+      if (!hasFeatureGrammar(program.sourceProfile(), SqlFeature::OracleSynonym) ||
+          program.sourceProfile() != DialectProfile{dialect, targetExtension} || !q.oracleSynonym)
         fail("Oracle synonyms require the native namespace, database link and editioning semantics");
       using Action = OracleSynonymAction;
       const auto &synonym = *q.oracleSynonym;
       const bool create = synonym.action == Action::Create;
       const bool drop = synonym.action == Action::Drop;
+      if (targetExtension == SqlExtension::OceanBaseOracle &&
+          ((!create && !drop) || synonym.editionable || synonym.force || synonym.guarded ||
+           synonym.sharing != OracleSynonymSharing::Default))
+        fail("synonym options require native Oracle deployment semantics");
       put(create ? "CREATE " : drop ? "DROP " : "ALTER ");
       if (create && synonym.replace) put("OR REPLACE ");
       if (create && synonym.editionable) put(*synonym.editionable ? "EDITIONABLE " : "NONEDITIONABLE ");
@@ -2454,6 +2465,21 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       break;
     }
     case StatementKind::Inspect: {
+      if (targetExtension == SqlExtension::DuckDb && program.sourceExtension == targetExtension &&
+          dialect == Dialect::PostgreSQL && program.sourceDialect == dialect && q.inspection) {
+        const auto &inspection = *q.inspection;
+        if ((inspection.kind != InspectionKind::DuckDbSummarize && inspection.kind != InspectionKind::Describe) ||
+            inspection.object != InspectionObject::Table || inspection.full || inspection.extended ||
+            inspection.column || inspection.database || inspection.catalog || inspection.pattern || q.where ||
+            inspection.target.size() > 3 || (bool(q.source) != inspection.target.empty()) ||
+            (q.source && (query(q.source).kind != StatementKind::Select || query(q.source).selectInto)))
+          fail("invalid DuckDB inspection source", DiagnosticCode::InvalidQueryShape);
+        put(inspectionKindName(inspection.kind));
+        put(" ");
+        if (q.source) statement(q.source);
+        else name(inspection.target);
+        break;
+      }
       const bool cnosDb = dialect == Dialect::CnosDb;
       if ((!mysql() && !trino() && !cnosDb) || program.sourceDialect != dialect || !q.inspection)
         fail("inspection statements require the source database's metadata semantics");

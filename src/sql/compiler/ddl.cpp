@@ -2258,7 +2258,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   if (nameCompletionProbe_ && nameCompletionProbe_->offset >= current().range.begin &&
       std::find(d.sqlServerViewAttributes.begin(), d.sqlServerViewAttributes.end(),
                 SqlServerViewAttribute::SchemaBinding) != d.sqlServerViewAttributes.end())
-    nameCompletionProbe_->sqlServerSchemaBoundView = true;
+    nameCompletionProbe_->sqlServerSchemaBoundModule = true;
   auto source = select(false, true);
   if (g.sqlserver && !source.orderBy.empty() && source.limit.syntax==LimitSyntax::None)
     fail("ORDER BY in a SQL Server view requires TOP or OFFSET");
@@ -2303,7 +2303,17 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (eat("OR")) {
-    if (g.sqlserver && eat("ALTER")) d.sqlServerCreateOrAlter = true;
+    if (g.sqlserver && context_.options.extension == SqlExtension::None) {
+      if (at("ALTER") && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerCreateOrAlter) ==
+                             FeatureStatus::RequiresNewerVersion)
+        fail("CREATE OR ALTER requires SQL Server 2016 SP1 or later", DiagnosticCode::UnsupportedVersion);
+      expect("ALTER");
+      d.sqlServerCreateOrAlter = true;
+      // Routines and triggers are handled by RoutineParser. No other
+      // CREATE modifiers are valid between ALTER and VIEW.
+      if (!at("VIEW"))
+        fail("expected VIEW, FUNCTION, PROC, PROCEDURE or TRIGGER after CREATE OR ALTER");
+    } else if (g.sqlserver && eat("ALTER")) d.sqlServerCreateOrAlter = true;
     else {
       expect("REPLACE");
       d.orReplace = true;

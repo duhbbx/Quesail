@@ -176,6 +176,11 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
     }
     parameter.output = eat("OUTPUT") || eat("OUT");
     if (!parameter.output) parameter.readOnly = eat("READONLY");
+    if (parameter.readOnly && !context_.options.sqlServerAtLeast(10)) {
+      context_.report(DiagnosticCode::UnsupportedVersion, previous().range,
+                      "table-valued parameters require SQL Server 2008 or later");
+      throw ParseFailure{};
+    }
     if (parameter.readOnly && (parameter.type->family != TypeFamily::Unknown || parameter.hasDefault ||
                                parameter.typeParts.size() > 2 || !specification.arguments.empty() ||
                                !specification.modifiers.empty())) {

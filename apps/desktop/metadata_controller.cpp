@@ -199,6 +199,7 @@ void MetadataController::removeProfile(const QString &id) {
     for (auto *editor : context.editors) {
       if (!context.tablePane)
         editor->setMetadataSnapshot({});
+      editor->setCompletionMetadataPending(false);
       editor->setMetadataSyncState({});
     }
   }
@@ -240,8 +241,13 @@ void MetadataController::updateContext(WorkspacePane &pane) {
 }
 
 void MetadataController::updateEditorSnapshots(const Context &context) {
-  if (!context.profile || context.sessionLocal ||
-      transactionOpen(context.profile->id, context.database)) {
+  const bool isolated = !context.profile || context.sessionLocal ||
+                        transactionOpen(context.profile->id, context.database);
+  // Editors can attach to a key after another tab started the read.
+  const bool pending = !isolated && std::any_of(requests_.cbegin(), requests_.cend(),
+      [&](const auto &request) { return request.key == context.key; });
+  for (auto *editor : context.editors) editor->setCompletionMetadataPending(pending);
+  if (isolated) {
     if (context.tablePane)
       context.tablePane->setBaseMetadataSnapshot({});
     else
@@ -285,9 +291,20 @@ bool MetadataController::request(const Context &context, bool refresh) {
     if (pending.key == context.key)
       return false;
   const auto id = QUuid::createUuid().toString();
-  if (!service_.metadata(*context.profile, context.database, context.schema, id, refresh))
+  using Policy = quesail::QueryService::MetadataRefreshPolicy;
+  const auto previous = refresh ? snapshot(context.key) : quesail::MetadataSnapshotPtr{};
+  // Automatic loading of Oracle schema B must not invalidate schema A on
+  // the same service. Explicit schema changes already invalidate all affected
+  // snapshots, and an invalidated entry stays unusable until replacement.
+  const bool revalidate = refresh && (context.profile->driver == quesail::DatabaseKind::Oracle ||
+      (previous && !previous->invalidated && !previous->usable() &&
+       quesail::isMySqlFamily(context.profile->driver)));
+  if (!service_.metadata(*context.profile, context.database, context.schema, id, refresh,
+                         revalidate ? Policy::Revalidate : Policy::Invalidate))
     return false;
   requests_.insert(id, {context.key, context.profile->id, context.database, refresh});
+  if (!context.sessionLocal && !transactionOpen(context.profile->id, context.database))
+    for (auto *editor : context.editors) editor->setCompletionMetadataPending(true);
   return true;
 }
 
@@ -305,6 +322,7 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     // refresh was preempted, so reconnect backoff would delay completion.
     entry.failures = 0;
     entry.retryAt = 0;
+    publish(request.key, request.profileId, &result);
     scheduleRefresh();
     return;
   }
@@ -365,6 +383,12 @@ void MetadataController::publish(const QString &key, const QString &profileId,
     if (!context.hasEditors() || !context.profile)
       continue;
     const bool primary = context.key == key;
+    if (refreshResult && refreshResult->superseded) {
+      // Clear the wait indication without republishing obsolete metadata.
+      if (primary)
+        for (auto *editor : context.editors) editor->setCompletionMetadataPending(false);
+      continue;
+    }
     if (!primary && !supportsRelatedDatabaseMetadata(context.profile->driver))
       continue;
     if (primary && refreshResult) {
@@ -402,11 +426,7 @@ void MetadataController::refreshCurrent() {
     return;
   }
   if (context.sessionLocal || transactionOpen(context.profile->id, context.database)) {
-    if (context.tablePane)
-      context.tablePane->setBaseMetadataSnapshot({});
-    else
-      for (auto *editor : context.editors)
-        editor->setMetadataSnapshot({});
+    updateEditorSnapshots(context);
     return;
   }
   const auto entry = cache_.constFind(context.key);
@@ -466,6 +486,7 @@ int MetadataController::clearMemoryCache() {
       for (auto *editor : context.editors) {
         if (!context.tablePane)
           editor->setMetadataSnapshot({});
+        editor->setCompletionMetadataPending(false);
         editor->setMetadataSyncState({});
       }
     }

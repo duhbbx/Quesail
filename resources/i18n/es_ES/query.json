@@ -1007,6 +1007,7 @@
     "查询上下文已变化，请重新运行": "El contexto de consulta ha cambiado. Vuelva a ejecutar",
     "查询上下文已变化，请重新运行查询。": "El contexto de consulta ha cambiado. Vuelva a ejecutar la consulta.",
     "查询与结果": "Consultas y resultados",
+    "查询中可在语句开头输入完整短名展开片段。短名由 2 至 32 个英文字母、数字或下划线组成，以字母开头。": "Escriba el nombre corto completo al inicio de una sentencia SQL para expandir el fragmento. Use de 2 a 32 caracteres (letras de la A a la Z, dígitos o guiones bajos) y empiece por una letra.",
     "查询分词器": "Analizador de consulta",
     "查询参数未声明：": "Parámetro de consulta no declarado:",
     "查询参数未声明：%1": "Parámetro de consulta no declarado: %1",

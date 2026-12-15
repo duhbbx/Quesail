@@ -7,6 +7,7 @@
 #include "editor_diagnostics.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/alias_references.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include <QRunnable>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -14,10 +15,68 @@
 #include <QJsonDocument>
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace {
 using namespace quesail::sql::compiler;
+// Resolve token boundaries once on the diagnostic worker. Moving the
+// caret never relaunches the compiler or looks up a database object.
+class AliasHighlights {
+  std::vector<SqlAliasReference> bytes_;
+  std::size_t steps_ = 0;
+  static constexpr std::size_t limit = 2048;
+public:
+  void collect(const ModelProgram &model, std::size_t base, std::string_view source,
+               const quesail::sql::LexResult &lexed, const LanguageOptions &options) {
+    if (base > source.size() || !lexed.diagnostics.empty()) return;
+    const auto stop = [&] {
+      return bytes_.size() >= limit || ++steps_ > 16384 ||
+             ((steps_ & 127u) == 0 && options.shouldStop && options.shouldStop());
+    };
+    const auto add = [&](SourceRange declaration, SourceRange range, AliasUse use) {
+      if (declaration.end > source.size() - base || range.end > source.size() - base ||
+          range.begin >= range.end || declaration.begin >= declaration.end) return;
+      const auto mark = [&](std::size_t start, std::size_t end, bool activate) {
+        if (bytes_.size() < limit && start < end)
+          bytes_.push_back({int(base + declaration.begin), int(base + declaration.end),
+                            int(start), int(end), activate});
+      };
+      if (use == AliasUse::OutputExpression) {
+        if (range.end - range.begin <= 2048) mark(base + range.begin, base + range.end, false);
+        return;
+      }
+      const auto &tokens = lexed.tokens;
+      auto it = std::lower_bound(tokens.begin(), tokens.end(), base + range.begin,
+                                 [](const auto &token, auto at) { return token.begin < at; });
+      const quesail::sql::Token *first = nullptr, *last = nullptr;
+      for (; it != tokens.end() && it->end <= base + range.end; ++it) {
+        if (stop()) return;
+        using Kind = quesail::sql::TokenKind;
+        if (it->kind != Kind::Word && it->kind != Kind::Identifier &&
+            !(it->kind == Kind::Symbol && source[it->begin] == '*')) continue;
+        if (!first) first = &*it;
+        last = &*it;
+      }
+      if (!first) return;
+      if (use == AliasUse::Qualifier) mark(first->begin, first->end, true);
+      if (use != AliasUse::Qualifier || last != first)
+        mark(last->begin, last->end, use == AliasUse::OutputReference);
+    };
+    visitAliasReferences(model, add, stop);
+  }
+
+  QVector<SqlAliasReference> positions(const QVector<int> &offsets) const {
+    QVector<SqlAliasReference> result;
+    result.reserve(int(bytes_.size()));
+    for (const auto &ref : bytes_)
+      result.push_back({offsets.at(ref.declaration), offsets.at(ref.declarationEnd),
+                        offsets.at(ref.begin), offsets.at(ref.end), ref.activate});
+    return result;
+  }
+};
+
 QThreadPool &checkPool() {
   static QThreadPool pool;
   static const bool configured = [] {
@@ -366,6 +425,81 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                                      : quesail::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = quesail::sql::lex(source, lexicalKind);
+    AliasHighlights aliases;
+    const auto collectAliases = [&](const ModelProgram &model, std::size_t base) {
+      if (text.size() <= 65535 && !options.shouldStop())
+        aliases.collect(model, base, source, originalTokens, options);
+    };
+    // Reuse the successful metadata pass. Bindings refer to their declaring
+    // query (including correlated references), never to a flat alias map.
+    std::map<int, SqlNavigationReference> links;
+    std::size_t linkSteps = 0;
+    const auto collectLinks = [&](const ModelProgram &model, std::size_t base,
+                                  const quesail::MetadataCatalog &catalog) {
+      if (!usableCatalog || text.size() > 65535 || base > source.size()) return;
+      const auto stop = [&] {
+        return ++linkSteps > 8192 || links.size() >= 2048 || options.shouldStop();
+      };
+      const auto add = [&](SourceRange range, int row, bool indirect) {
+        if (range.begin >= range.end || range.end > source.size() - base) return;
+        const auto &tokens = originalTokens.tokens;
+        auto it = std::lower_bound(tokens.begin(), tokens.end(), base + range.begin,
+                                   [](const auto &t, auto first) { return t.begin < first; });
+        for (; it != tokens.end() && it->end <= base + range.end; ++it) {
+          if (stop()) return;
+          if (it->kind != quesail::sql::TokenKind::Word &&
+              it->kind != quesail::sql::TokenKind::Identifier) continue;
+          const int first = int(it->begin);
+          auto &link = links.try_emplace(first, SqlNavigationReference{
+              first, int(it->end), row, indirect}).first->second;
+          if (link.row != row) link.row = -1;
+          link.indirect |= indirect;
+        }
+      };
+      std::unordered_map<const ModelTable *, int> rows;
+      const auto rowFor = [&](const ModelTable &t) {
+        auto entry = rows.emplace(&t, -1);
+        if (entry.second && t.definition && !t.name.empty() && !t.query && !t.workingTableOf &&
+            !t.pseudo && !t.sqlServerTableVariable && !t.sqlServerTriggerRowset &&
+            !t.oracleDatabaseLink && !t.informixLocation && !t.firebirdProcedure &&
+            !t.sqlServerTableFunction && !t.postgresTableFunction && !t.oracleRowSource &&
+            (t.oracleSynonym == OracleSynonymResolution::None ||
+             t.oracleSynonym == OracleSynonymResolution::Resolved))
+          entry.first->second = catalog.relationRow(*t.definition).value_or(-1);
+        return entry.first->second;
+      };
+      const auto relation = [&](const ModelTable &t) {
+        const bool synonym = t.oracleSynonym != OracleSynonymResolution::None;
+        const int row = rowFor(t);
+        if (t.definition || synonym || t.query || t.pseudo || t.oracleDatabaseLink ||
+            t.informixLocation || t.sqlServerTableVariable)
+          add(t.sourceNameOrigin, row, synonym);
+        // The link and each DNS component are part of the remote path,
+        // not local tables eligible for the lexical hover/F12 fallback.
+        if (t.oracleDatabaseLink) add(t.oracleDatabaseLink->origin, -1, true);
+        add(t.aliasOrigin, row, true);
+      };
+      for (const auto &q : model.queries) {
+        if (stop()) return;
+        if (q.target) relation(*q.target);
+        for (const auto &t : q.tables) {
+          if (stop()) return;
+          relation(t);
+        }
+        for (const auto &e : q.expressions) {
+          if (stop()) return;
+          if (e.kind != ExprKind::Name || e.name.size() < 2 || e.localSymbol ||
+              !e.coalescedBindings.empty()) continue;
+          const auto bind = [&](const auto &ref) {
+            if (!ref.scope || ref.scope > model.queries.size()) return;
+            const auto &tables = model.queries[ref.scope - 1].tables;
+            if (ref.table < tables.size()) add(e.origin, rowFor(tables[ref.table]), true);
+          };
+          if (e.binding) bind(*e.binding);
+          else if (e.rowBinding) bind(*e.rowBinding);
+        }
+      }
+    };
     auto catalogSource = source;
     std::vector<SourceRange> repairedPunctuation;
     // This is an editor lint, not a claim that every dialect prohibits Unicode
@@ -510,7 +644,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       quesail::MetadataCatalog catalog(snapshot, related);
       NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
       scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
-      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr, std::move(scope));
+      auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr,
+                                    std::move(scope), [&](const ModelProgram &model, std::size_t base) {
+                                      collectLinks(model, base, catalog);
+                                      collectAliases(model, base);
+                                    });
       for (const auto &d : c->diagnostics)
         if (d.message.rfind("疑似中文", 0) == 0)
           checked.diagnostics.push_back(d);
@@ -533,7 +671,10 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             (d.code == DiagnosticCode::UnknownColumn &&
              d.message.find("procedural variable") == std::string::npos);
       }
-    if (!usesScriptContext() && !usableCatalog) collectUnused(*c, 0);
+    if (!usesScriptContext() && !usableCatalog) {
+      collectUnused(*c, 0);
+      if (c->ok()) collectAliases(c->model, 0);
+    }
     if (!usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
       auto spans = quesail::sql::splitStatements(source, lexicalKind);
@@ -618,7 +759,13 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
           if (!checked->syntaxValid)
             continue;
-          if (!recovered) collectUnused(*checked, span.begin);
+          if (!recovered) {
+            collectUnused(*checked, span.begin);
+            if (checked->ok()) {
+              collectLinks(checked->model, span.begin, catalog);
+              collectAliases(checked->model, span.begin);
+            }
+          }
           metadataUsed = true;
           metadataTableOnly |= recovered;
           for (auto diagnostic : checked->diagnostics) {
@@ -691,6 +838,14 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         const auto begin = offsets.at(int(range.begin)), end = offsets.at(int(range.end));
         if (begin < end) out.unreferencedOutputs.push_back({begin, end});
       }
+    if (!options.shouldStop()) {
+      out.aliases = aliases.positions(offsets);
+      out.navigation.reserve(int(links.size()));
+      for (const auto &entry : links) {
+        const auto &link = entry.second;
+        out.navigation.push_back({offsets.at(link.begin), offsets.at(link.end), link.row, link.indirect});
+      }
+    }
     bool limited = false;
     int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0,dynamicWarnings=0;
     int scriptWarnings = 0;

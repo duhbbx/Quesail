@@ -179,6 +179,7 @@ constexpr auto featureTable = [] {
     {F::StandardTrim},
     {F::PostgresTrimList},
     {F::PostgresRowLocks},
+    {F::PostgresPaginationScope}, {F::PostgresFetchWithTies, postgresVersion<13>},
     {F::PostgresCompositeFields},
     {F::PostgresUserTypes}, {F::PostgresAlterTypeAttributes}, {F::PostgresDropTypeAttribute},
     {F::RoutineSqlBody},
@@ -213,6 +214,7 @@ constexpr auto featureTable = [] {
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},
     {F::WindowValuePosition},
+    {F::OracleSynonym},
     {F::OracleExistenceGuard, oracleExistenceGuardVersion},
     {F::OracleModernSetOperators, oracleVersion<21>},
     {F::OracleGroupingAliases, oracleVersion<23>},
@@ -246,12 +248,14 @@ constexpr auto featureTable = [] {
     {F::SqlServerStringAgg, sqlServerVersion<14>},
     {F::SqlServerStringAggOrder, sqlServerVersion<14, 110>},
     {F::SqlServerSequence, sqlServerVersion<11>},
+    // 2016 SP1. A major-only profile cannot distinguish RTM from SP1.
+    {F::SqlServerCreateOrAlter, sqlServerVersion<13>},
     {F::SqlServerDistinctComparison, sqlServerVersion<16>},
     {F::SqlServerJsonConstructor, sqlServerVersion<16>},
     {F::SqlServerJsonAggregate, sqlServerVersion<17>},
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
-  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
+  registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}, {F::OracleSynonym}});
   for (const auto mode : {E::YashanDb, E::Oscar, E::SunDb, E::XuguDb})
     registerFeatures({D::Oracle, mode}, {{F::RoutineSqlBody}});
   registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::NativeRoutineEmission},

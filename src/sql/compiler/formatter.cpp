@@ -8,6 +8,7 @@
 #include "../source_prefix.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
+#include "postgres_body_prefix.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -82,6 +83,7 @@ struct FToken {
   bool spaceBeforeParenthesis = false;
   bool wrappedStatementStart = false;
   bool oracleForallDmlStart = false;
+  bool gaussProcedureBoundary = false, postgresBodyLiteral = false;
   std::optional<std::size_t> pgDirectiveEnd;
   std::size_t ddlOptionListEnd = 0, ddlOptionEnd = 0;
   bool clickHouseJoinHead = false, clickHouseJoinTail = false, clickHouseSettings = false;
@@ -277,12 +279,18 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
     throw Failure{error.code, error.message, error.range};
   std::vector<FToken> result;
   result.reserve(tokens.tokens.size() + opaque.size());
-  for (const auto &t : tokens.tokens)
-    if (t.kind != TokenKind::End)
-      result.push_back(
-          {t.kind, t.range,
-           source.substr(t.range.begin, t.range.end - t.range.begin),
-           t.kind == TokenKind::Word ? upper(t.value) : std::string{}});
+  PostgresBodyPrefix bodyPrefix;
+  for (const auto &t : tokens.tokens) {
+    if (t.kind == TokenKind::End) continue;
+    result.push_back(
+        {t.kind, t.range,
+         source.substr(t.range.begin, t.range.end - t.range.begin),
+         t.kind == TokenKind::Word ? upper(t.value) : std::string{}});
+    if (d == Dialect::PostgreSQL) {
+      result.back().postgresBodyLiteral = t.kind == TokenKind::String && bodyPrefix.expectsBody();
+      bodyPrefix.consume(t);
+    }
+  }
   result.insert(result.end(), opaque.begin(), opaque.end());
   std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
     return a.range.begin < b.range.begin;
@@ -1153,22 +1161,29 @@ class Layout {
   std::optional<std::string> embeddedBody(std::size_t i) {
     auto &token = tokens[i];
     if (!style.formatRoutineBodies || dialect != Dialect::PostgreSQL ||
-        nesting >= 2 || !routine || token.kind != TokenKind::String ||
+        nesting >= 2 || !routine || !token.postgresBodyLiteral ||
         token.raw.empty() || token.raw[0] != '$')
       return {};
     std::string language;
+    const auto readLanguage = [&](std::size_t j) {
+      if (!tokens[j].is("LANGUAGE")) return;
+      const auto value = nextCodeToken(j + 1);
+      if (value < tokens.size()) language = upper(tokens[value].raw);
+    };
+    // A parameter or a RETURNS TABLE column named language must not
+    // override the actual LANGUAGE clause. Its value may follow comments.
+    std::size_t depth = 0;
     for (auto j = i; j > 0;) {
       --j;
       tick();
-      if (tokens[j].symbol(";"))
-        break;
-      if (tokens[j].is("LANGUAGE") && j + 1 < tokens.size())
-        language = upper(tokens[j + 1].raw);
+      if (tokens[j].symbol(";")) break;
+      if (tokens[j].symbol(")")) ++depth;
+      else if (depth && tokens[j].symbol("(")) --depth;
+      else if (!depth) readLanguage(j);
     }
     for (auto j = i + 1; j < tokens.size() && !tokens[j].symbol(";"); ++j) {
       tick();
-      if (tokens[j].is("LANGUAGE") && j + 1 < tokens.size())
-        language = upper(tokens[j + 1].raw);
+      readLanguage(j);
     }
     if (language.empty() && is(previousCodeToken(i), "DO")) language = "PLPGSQL";
     const bool plpgsql = language == "PLPGSQL" || language == "'PLPGSQL'" || language == "\"PLPGSQL\"";
@@ -1183,7 +1198,7 @@ class Layout {
       return {};
     auto body = token.raw.substr(tag.size(), token.raw.size() - 2 * tag.size());
     auto formatted = runFormat(dialect, body, style, options, nesting + 1, plpgsql);
-    if (!formatted.ok())
+    if (!formatted.ok() || formatted.sql.find(tag) != std::string::npos)
       return {};
     auto text = tag + out.eol + formatted.sql;
     while (text.size() >= out.eol.size() &&
@@ -1475,7 +1490,7 @@ public:
           ::quesail::sql::detail::oracleSlashLine(std::string_view(source).substr(
               t.range.begin, ::quesail::sql::detail::clientLineEnd(source, t.range.end) - t.range.begin),
               sym(previousCodeToken(i), ";"));
-      if (go || slash) {
+      if (go || slash || (t.gaussProcedureBoundary && t.symbol("/"))) {
         newLine(0);
         emit(i);
         if (go) {
@@ -1526,6 +1541,7 @@ public:
         statementStart = dialect == Dialect::Firebird && routine && !expressionCase;
         continue;
       }
+      if (t.gaussProcedureBoundary && (t.is("DECLARE") || t.is("BEGIN"))) routine = true;
       if (t.is("BEGIN") && (routine || nesting || dialect == Dialect::Oracle || dialect == Dialect::SQLServer ||
                            (dialect == Dialect::MariaDB && next(i, "NOT"))) &&
           !next(i, "TRAN") && !next(i, "TRANSACTION") &&
@@ -1546,10 +1562,10 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("DECLARE") &&
+      if (t.is("DECLARE") && blocks.empty() &&
           (dialect == Dialect::Oracle ||
-           (dialect == Dialect::PostgreSQL && (nesting > 0 || proceduralBody))) &&
-          blocks.empty()) {
+           (dialect == Dialect::PostgreSQL && (nesting > 0 || proceduralBody || t.gaussProcedureBoundary ||
+            (previousCodeToken(i) < tokens.size() && tokens[previousCodeToken(i)].gaussProcedureBoundary))))) {
         newLine(indent);
         emit(i);
         declarations.push_back({indent, false});
@@ -1759,14 +1775,19 @@ public:
       const bool sqlServerBodyStart = dialect == Dialect::SQLServer && t.is("AS") &&
           (state.ddl == "PROCEDURE" || state.ddl == "PROC" || state.ddl == "FUNCTION" || state.ddl == "TRIGGER") &&
           !is(previousCodeToken(i), "EXECUTE");
-      if (routine && (sqlServerBodyStart ||
+      if (routine && (sqlServerBodyStart || t.gaussProcedureBoundary ||
                       (dialect == Dialect::Oracle && (t.is("AS") || t.is("IS")))) &&
           !(options.language.extension == SqlExtension::Dameng && state.ddl == "TRIGGER" && blocks.empty()) &&
           top()) {
         newLine(routineBase);
         emit(i);
-        declarations.push_back({routineBase, routinePackage});
-        newLine(routineBase + style.indentWidth);
+        // An explicit DECLARE will open the declaration scope itself.
+        if (t.gaussProcedureBoundary && is(nextCodeToken(i + 1), "DECLARE")) {
+          newLine(routineBase);
+        } else {
+          declarations.push_back({routineBase, routinePackage});
+          newLine(routineBase + style.indentWidth);
+        }
         state = {};
         state.base = indent;
         state.depth = parens.size();
@@ -2003,7 +2024,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
                  (dialect == Dialect::PostgreSQL && token.is("DO")) ||
                  (dialect == Dialect::SQLServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
                                                    token.is("PRINT") || token.is("THROW") || token.is("RETURN"))) ||
-                 (dialect == Dialect::Oracle && (token.is("DECLARE") || token.is("BEGIN"))) ||
+                 ((dialect == Dialect::Oracle || language.supportsGaussProcedures(dialect)) &&
+                  (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
     std::vector<SourceRange> routineIdentifiers;
@@ -2011,6 +2033,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
       auto script = checkSqlScript(dialect, source, language);
       result.syntaxSupported = (script.routines != 0 || script.sqlServerControlBatches != 0) && script.ok();
       routineIdentifiers = std::move(script.sqlServerRoutineIdentifiers);
+      for (const auto range : script.gaussProcedureBoundaries) {
+        const auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
+            [](const auto &item, std::size_t offset) { return item.range.begin < offset; });
+        if (token != tokens.end() && token->range.begin == range.begin && token->range.end == range.end)
+          token->gaussProcedureBoundary = true;
+      }
       for (const auto range : script.oracleSqlMacroAttributes) markContextualKeywords(range);
       for (const auto range : script.oracleReturningModifiers) markContextualKeywords(range);
       for (const auto header : script.oracleForallHeaders) {
@@ -2349,6 +2377,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       }
       const auto markContext = [&](const Statement &statement) {
+        if (options.language.extension == SqlExtension::DuckDb && statement.inspection &&
+            (statement.inspection->kind == InspectionKind::DuckDbSummarize ||
+             statement.inspection->kind == InspectionKind::Describe)) {
+          const auto head = tokenAt(statement.range.begin);
+          if (head != tokens.end() && head->range.begin == statement.range.begin && head->kind == TokenKind::Word) {
+            head->identifier = false;
+            head->contextualKeyword = true;
+          }
+        }
         if (statement.postgresExplain || statement.cockroachExplain) {
           const auto keyword = tokenAt(statement.range.begin);
           if (keyword != tokens.end() && keyword->is("EXPLAIN")) keyword->contextualKeyword = true;

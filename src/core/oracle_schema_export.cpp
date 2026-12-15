@@ -1,6 +1,8 @@
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql_file_task.hpp"
 #include "quesail/table_design.hpp"
 
 #include <algorithm>
@@ -706,76 +708,15 @@ QStringList splitOracleScriptPreservingSlashBlocks(const QString& scriptSql) {
     if (scriptSql.trimmed().isEmpty())
         return out;
 
-    const QStringList lines = scriptSql.split(QLatin1Char('\n'));
-    QString buffer;
-    bool inPlSqlBlock = false;
-    bool inSingle = false;
-    bool inBlockComment = false;
-
-    auto startsPlSqlBlock = [](const QString& chunk) -> bool {
-        const QString upper = chunk.simplified().toUpper();
-        return upper.startsWith(QLatin1String("BEGIN")) ||
-               upper.startsWith(QLatin1String("DECLARE")) ||
-               upper.startsWith(QLatin1String("CREATE OR REPLACE PROCEDURE")) ||
-               upper.startsWith(QLatin1String("CREATE PROCEDURE")) ||
-               upper.startsWith(QLatin1String("CREATE OR REPLACE FUNCTION")) ||
-               upper.startsWith(QLatin1String("CREATE FUNCTION")) ||
-               upper.startsWith(QLatin1String("CREATE OR REPLACE TRIGGER")) ||
-               upper.startsWith(QLatin1String("CREATE TRIGGER")) ||
-               upper.startsWith(QLatin1String("CREATE OR REPLACE PACKAGE")) ||
-               upper.startsWith(QLatin1String("CREATE PACKAGE"));
-    };
-
-    for (const QString& rawLine : lines) {
-        const QString trimmedLine = rawLine.trimmed();
-        if (trimmedLine == QLatin1String("/")) {
-            const QString chunk = buffer.trimmed();
-            if (!chunk.isEmpty())
-                out.append(chunk);
-            buffer.clear();
-            inPlSqlBlock = false;
-            inSingle = false;
-            inBlockComment = false;
-            continue;
-        }
-
-        if (!buffer.isEmpty())
-            buffer.append(QLatin1Char('\n'));
-        buffer.append(rawLine);
-
-        if (!inPlSqlBlock && startsPlSqlBlock(buffer))
-            inPlSqlBlock = true;
-
-        // If outside PL/SQL block and we encounter a top-level ';' at end of line, flush statement(s)
-        if (!inPlSqlBlock && !inSingle && !inBlockComment && trimmedLine.endsWith(QLatin1Char(';')) &&
-            !trimmedLine.startsWith(QStringLiteral("--"))) {
-            const int n = buffer.size();
-            int stmtStart = 0;
-            bool sq = false;
-            for (int i = 0; i < n; ++i) {
-                const QChar c = buffer.at(i);
-                if (c == QLatin1Char('\'')) {
-                    if (sq && i + 1 < n && buffer.at(i + 1) == QLatin1Char('\''))
-                        ++i;
-                    else
-                        sq = !sq;
-                } else if (!sq && c == QLatin1Char(';')) {
-                    const QString stmt = buffer.mid(stmtStart, i - stmtStart).trimmed();
-                    if (!stmt.isEmpty())
-                        out.append(stmt);
-                    stmtStart = i + 1;
-                }
-            }
-            buffer = buffer.mid(stmtStart);
-        }
+    // Share the editor's Oracle lexer and block boundaries. EOF is a
+    // valid end of input for END; even without a SQL*Plus slash line.
+    const auto utf8 = scriptSql.toUtf8();
+    const std::string_view source(utf8.constData(), std::size_t(utf8.size()));
+    const sql::ScriptLimits limits{source.size(), maxSqlFileStatements};
+    for (const auto &span : sql::splitStatements(source, sql::Dialect::Oracle, limits)) {
+        const auto text = sql::statementSource(source, span, sql::Dialect::Oracle);
+        out.append(QString::fromUtf8(text.data(), int(text.size())).trimmed());
     }
-
-    QString rem = buffer.trimmed();
-    while (rem.endsWith(QLatin1Char(';')))
-        rem.chop(1);
-    rem = rem.trimmed();
-    if (!rem.isEmpty())
-        out.append(rem);
 
     return out;
 }

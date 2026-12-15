@@ -28,6 +28,11 @@ bool sqlServerSameTableType(const CatalogSnapshot *catalog, const TableDefinitio
   };
   return same(left.database, right.database) && same(left.schema, right.schema) && same(left.name, right.name);
 }
+bool sqlServerTriggerRowsetName(std::string_view name) {
+  if (name.size() != 7 && name.size() != 8) return false;
+  const auto folded = asciiUpper(name);
+  return folded == "INSERTED" || folded == "DELETED";
+}
 const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(
     const NameResolutionContext &context, std::string_view name) {
   if (!context.sqlServerTables) return nullptr;

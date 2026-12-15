@@ -303,6 +303,19 @@ class RoutineEmitter {
     q.selectInto->mode = pg() ? SelectIntoMode::ExactlyOne : SelectIntoMode::SingleRowOrUnchanged;
   }
   void validateAndLower() {
+    if (ast().dialect == Dialect::SQLServer && mssql() &&
+        ast().action == RoutineDefinitionAction::CreateOrAlter &&
+        featureStatus(target, options.targetLanguage.value_or(options.language), SqlFeature::SqlServerCreateOrAlter) ==
+            FeatureStatus::RequiresNewerVersion)
+      fail(ast().origin, "CREATE OR ALTER requires SQL Server 2016 SP1 or later", DiagnosticCode::UnsupportedVersion);
+    const bool sqlServerOptions = ast().sqlServerExecuteAs || ast().sqlServerRecompile ||
+        ast().sqlServerReturnsNullOnNullInput || ast().sqlServerEncryption || ast().sqlServerSchemaBinding;
+    if ((ast().sqlServerTrigger || sqlServerOptions) &&
+        (ast().dialect != Dialect::SQLServer || !mssql() || ast().extension != targetProfile().extension ||
+         !options.qualifiers.empty()))
+      fail(ast().origin, "SQL Server module options and trigger bindings require the original dialect and namespace");
+    if (ast().sqlServerTrigger && ast().sqlServerTrigger->nativeCompilation)
+      fail(ast().origin, "native SQL Server triggers require preserving the ATOMIC block and transaction options");
     if (ast().firebirdModule || firebird()) {
       if (!ast().firebirdModule || !firebird() || !options.qualifiers.empty())
         fail(ast().origin, "Firebird PSQL requires its own procedural and deployment semantics");
@@ -372,6 +385,9 @@ class RoutineEmitter {
              status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
                                                              DiagnosticCode::UnsupportedSyntax);
     }
+    if (ast().gaussProcedure)
+      fail(ast().gaussProcedure->introducer,
+           "the native Gauss procedure body requires a dedicated emitter", DiagnosticCode::UnsupportedSyntax);
     const bool postgresSql = ast().postgresBody != PostgresRoutineBody::PlPgSql;
     if (target != ast().dialect) {
       if (!ast().postgresDirectives.empty())
@@ -2285,9 +2301,72 @@ class RoutineEmitter {
     line("END;");
   }
 
+  void sqlServerModuleOptions() {
+    std::string clause;
+    const auto add = [&](const std::string &text) {
+      clause += clause.empty() ? "WITH " : ", ";
+      clause += text;
+    };
+    if (ast().sqlServerSchemaBinding) add("SCHEMABINDING");
+    if (ast().sqlServerEncryption) add("ENCRYPTION");
+    if (ast().sqlServerRecompile) add("RECOMPILE");
+    if (const auto &strict = ast().sqlServerReturnsNullOnNullInput)
+      add(*strict ? "RETURNS NULL ON NULL INPUT" : "CALLED ON NULL INPUT");
+    if (const auto &execution = ast().sqlServerExecuteAs) {
+      std::string option = "EXECUTE AS ";
+      if (execution->mode == SqlServerModuleExecution::Mode::Principal) {
+        if (execution->principal.empty() || execution->principal.find('\0') != std::string::npos)
+          fail(execution->origin, "invalid SQL Server execution principal");
+        option += execution->unicode ? "N'" : "'";
+        for (const char ch : execution->principal) {
+          if (ch == '\'') option += ch;
+          option += ch;
+        }
+        option += '\'';
+      } else option += execution->modeName();
+      add(option);
+    }
+    if (!clause.empty()) line(clause);
+  }
+
+  void sqlServerTrigger(const std::string &action) {
+    const auto &trigger = *ast().sqlServerTrigger;
+    const bool dml = trigger.scope == SqlServerTriggerScope::Relation;
+    const bool rowEvents = !trigger.relation.empty() && !trigger.events.empty() && trigger.namedEvents.empty();
+    const bool systemEvents = trigger.relation.empty() && trigger.events.empty() && !trigger.namedEvents.empty();
+    if (dml ? !rowEvents : !systemEvents)
+      fail(trigger.relationOrigin, "inconsistent SQL Server trigger scope and events");
+    line(action + "TRIGGER " + qualified(ast().name));
+    if (dml) line("ON " + qualified(trigger.relation));
+    else line(trigger.scope == SqlServerTriggerScope::Server ? "ON ALL SERVER" : "ON DATABASE");
+    sqlServerModuleOptions();
+    std::string events = trigger.forKeyword ? "FOR" : triggerTimingName(trigger.timing);
+    bool first = true;
+    const auto addEvent = [&](const std::string &name) {
+      events += first ? " " : ", ";
+      first = false;
+      events += name;
+    };
+    for (const auto event : trigger.events) addEvent(triggerEventName(event));
+    for (const auto &event : trigger.namedEvents) {
+      if (event.name.empty() || event.name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+        fail(event.origin, "invalid SQL Server event identifier");
+      addEvent(event.name);
+    }
+    line(events);
+    if (trigger.notForReplication) line("NOT FOR REPLICATION");
+    line("AS");
+    // The parser creates a synthetic list. Preserve explicit BEGIN / END
+    // blocks, and do not wrap an already unwrapped trigger statement list.
+    const auto &body = ast().nodes.at(ast().body);
+    if (body.children.empty()) fail(body.origin, "missing SQL Server trigger statements");
+    children(body.children);
+  }
+
 public:
   RoutineEmitter(const RoutineModel &m, Dialect d, ConversionOptions o)
       : model(m), target(d), options(std::move(o)) {}
+
   GeneratedSql run() {
     GeneratedSql result;
     try {
@@ -2342,6 +2421,11 @@ public:
           fail(ast().origin, "T-SQL routine replacement requires an explicit target dependency policy");
         header = ast().action == RoutineDefinitionAction::Alter ? "ALTER " : "CREATE OR ALTER ";
         break;
+      }
+      if (ast().sqlServerTrigger) {
+        sqlServerTrigger(header);
+        result.sql = std::move(output);
+        return result;
       }
       if (ast().definer) {
         const auto &owner=*ast().definer;
@@ -2448,10 +2532,7 @@ public:
         --indent;
         line("END;");
       } else if (mssql()) {
-        if (ast().sqlServerSchemaBinding)
-          line(ast().sqlServerEncryption ? "WITH SCHEMABINDING, ENCRYPTION" : "WITH SCHEMABINDING");
-        else if (ast().sqlServerEncryption)
-          line("WITH ENCRYPTION");
+        sqlServerModuleOptions();
         line("AS");
         if (ast().sqlServerInlineTable)
           emit(ast().body);

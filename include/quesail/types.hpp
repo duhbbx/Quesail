@@ -230,6 +230,7 @@ struct QueryOutcome {
     EstimatedPlan estimatedPlan;
     int attemptedStatements=0; // Original statements actually handed to a driver.
     bool scriptCommitted = false, scriptRolledBack = false;
+    CatalogDatabaseSet committedCatalogDatabases;
 };
 }
 Q_DECLARE_METATYPE(quesail::QueryResult)

@@ -118,17 +118,31 @@ void lower(RoutineCompilation &out, const std::string &source,
   } else if (catalog && sqlServerTrigger && !sqlServerTrigger->relation.empty()) {
     const auto &relation = sqlServerTrigger->relation;
     if (auto table = catalog->findTable(names, relation)) {
-      if (!completionAt && sqlServerTrigger->timing != TriggerTiming::InsteadOf &&
-          table->kind != ObjectKind::Table)
+      const bool insteadOf = sqlServerTrigger->timing == TriggerTiming::InsteadOf;
+      if (!completionAt && table->kindKnown && table->kind != ObjectKind::Table &&
+          !(insteadOf && table->kind == ObjectKind::View))
         report({DiagnosticCode::InvalidQueryShape, sqlServerTrigger->relationOrigin,
-                "SQL Server AFTER and FOR triggers require a table"});
+                insteadOf ? "SQL Server INSTEAD OF triggers require a table or view" :
+                            "SQL Server AFTER and FOR triggers require a table"});
       triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
     } else if (!completionAt && catalog->tableLookupComplete(names, relation)) {
       report({DiagnosticCode::UnknownTable, sqlServerTrigger->relationOrigin,
               "SQL Server trigger relation not found: " + relation.back()});
     }
   }
-  if (sqlServerTrigger) names.sqlServerTriggerTable = triggerRows;
+  if (sqlServerTrigger) {
+    out.ast.sqlServerTrigger->subjectTable = triggerRows;
+    out.model.syntax.sqlServerTrigger->subjectTable = triggerRows;
+    // An unresolved trigger subject still introduces both transition rowsets.
+    // Do not let an unrelated catalog table supply their columns.
+    if (!triggerRows && !sqlServerTrigger->relation.empty()) {
+      auto unknown = std::make_shared<TableDefinition>();
+      unknown->name = sqlServerTrigger->relation.back();
+      unknown->complete = unknown->arityKnown = false;
+      triggerRows = std::move(unknown);
+    }
+    names.sqlServerTriggerTable = triggerRows;
+  }
   const auto mySqlTriggerRows = mySqlTrigger ? std::make_shared<const MySqlTriggerRows>(
       MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows,
                       mySqlTrigger->header.eventMask()}) : nullptr;
@@ -291,7 +305,10 @@ void lower(RoutineCompilation &out, const std::string &source,
   const auto anchorTable = [&](const std::vector<std::string> &owner, SourceRange origin) {
     auto [entry, inserted] = anchorTables.try_emplace(owner);
     if (inserted && anchorCatalog) {
-      if (auto table = anchorCatalog->findTable(names, owner)) {
+      auto table = hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::OracleSynonym)
+          ? ScriptContext::resolveOracleRelationIn(*anchorCatalog, names, owner).table
+          : anchorCatalog->findTable(names, owner);
+      if (table) {
         std::size_t bytes = sizeof(TableDefinition) + table->columns.size() * sizeof(ColumnDefinition);
         for (const auto &column : table->columns) bytes += column.name.size();
         if (!charge(bytes, origin)) throw CompilationAborted{};
@@ -1811,7 +1828,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
             expressionProbe.sqlServerCursorDestination || expressionProbe.postgresReindexTarget ||
             expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
-            expressionProbe.sqlServerXmlWriteMethod ||
+            expressionProbe.sqlServerXmlWriteMethod || expressionProbe.sqlServerTriggerColumn ||
             !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
             !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty() ||
             expressionProbe.sqlServerLocalIndexColumns || expressionProbe.oracleIteratorRecord || expressionProbe.oracleIteratorCursors ||
@@ -2213,6 +2230,25 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
+      if (!completionAt && out.ast.function && out.ast.sqlServerSchemaBinding) {
+        // Derived inputs and CTE names are local. Walk their queries
+        // separately so that base objects inside them are checked too.
+        for (const auto &query : c->model.queries) {
+          for (const auto &table : query.tables) {
+            if (table.query || table.pseudo || table.sqlServerTableVariable ||
+                (table.sqlServerFunction && table.sqlServerFunction->kind != SqlServerRowFunction::UserDefined) ||
+                table.name.empty() || table.name.size() == 2)
+              continue;
+            const auto name = table.sourceNameOrigin;
+            const auto range = name.end && name.begin >= prefix.size()
+                ? SourceRange{node.expression.begin + (name.begin - prefix.size()),
+                              node.expression.begin + (name.end - prefix.size())}
+                : node.expression;
+            report({DiagnosticCode::InvalidQueryShape, range,
+                    "schema-bound function relation requires a two-part schema and object name"});
+          }
+        }
+      }
       if (!completionAt && out.ast.sqlServerInlineTable && returnQuery) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         if (c->model.roots.size() != 1 || root.kind != StatementKind::Select || root.selectInto ||
@@ -2233,25 +2269,6 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "an inline table-valued function cannot read a temporary table"});
         } else {
-          if (out.ast.sqlServerSchemaBinding) {
-            // Derived inputs and CTE names are local. Walk their queries
-            // separately so that base objects inside them are checked too.
-            for (const auto &query : c->model.queries) {
-              for (const auto &table : query.tables) {
-                if (table.query || table.pseudo || table.sqlServerTableVariable ||
-                    (table.sqlServerFunction && table.sqlServerFunction->kind != SqlServerRowFunction::UserDefined) ||
-                    table.name.empty() || table.name.size() == 2)
-                  continue;
-                const auto name = table.sourceNameOrigin;
-                const auto range = name.end && name.begin >= prefix.size()
-                    ? SourceRange{node.expression.begin + (name.begin - prefix.size()),
-                                  node.expression.begin + (name.end - prefix.size())}
-                    : node.expression;
-                report({DiagnosticCode::InvalidQueryShape, range,
-                        "schema-bound function relation requires a two-part schema and object name"});
-              }
-            }
-          }
           const bool insensitive = catalog && catalog->columnNameEquals("a", "A");
           std::set<std::string> fields;
           for (const auto &field : c->queryOutput->columns) {
@@ -2707,6 +2724,11 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
           e.origin = shiftRange(e.origin);
           shiftLink(e.oracleRoutineLink);
+          if (e.sqlServerTriggerTest && e.sqlServerTriggerTest->column) {
+            auto test = std::make_shared<SqlServerTriggerTest>(*e.sqlServerTriggerTest);
+            test->columnOrigin = shiftRange(test->columnOrigin);
+            e.sqlServerTriggerTest = std::move(test);
+          }
           if (e.sqlServerJsonClause) {
             auto clause = std::make_shared<SqlServerJsonClause>(*e.sqlServerJsonClause);
             clause->origin = shiftRange(clause->origin);

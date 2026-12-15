@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "doris_signature.hpp"
 #include "postgres_vector.hpp"
 #include "parser.hpp"
@@ -450,15 +451,16 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return resolveDeclaredType(plain, dialect, use);
     }
   }
-  if (dialect==Dialect::TiDB && syntax.name.size()==1 &&
-      (syntax.nameQuoted.empty() || !syntax.nameQuoted[0])) {
-    static const std::map<std::string,std::string> aliases{
-        {"MIDDLEINT","MEDIUMINT"},{"INT1","TINYINT"},{"INT2","SMALLINT"},{"INT3","MEDIUMINT"},
-        {"INT4","INT"},{"INT8","BIGINT"},{"FIXED","DECIMAL"},{"FLOAT4","FLOAT"},{"FLOAT8","DOUBLE"},
-        {"VARCHARACTER","VARCHAR"},{"SQL_TSI_YEAR","YEAR"}};
-    if (const auto found=aliases.find(name);found!=aliases.end()) {
-      auto plain=syntax;plain.name={found->second};plain.nameQuoted={false};
-      return resolveDeclaredType(plain,dialect,use);
+  if (mysql(dialect) && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
+      (use != TypeUse::Cast || dialect == Dialect::TiDB)) {
+    auto base = mysqlNumericBase(name);
+    if (dialect == Dialect::TiDB && name == "VARCHARACTER") base = "VARCHAR";
+    if (dialect == Dialect::TiDB && name == "SQL_TSI_YEAR") base = "YEAR";
+    if (base != name) {
+      auto plain = syntax;
+      plain.name.front() = std::string(base);
+      return resolveDeclaredType(plain, dialect, use);
     }
   }
   if(dialect==Dialect::PostgreSQL && syntax.name.size()==1 &&
@@ -780,10 +782,19 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       type.family=TypeFamily::Decimal;type.precision=38;type.scale=0;
     } else {
       type.family=TypeFamily::Integer;
-      type.bits=name=="SMALLINT" || name=="INT2"?16:name=="BIGINT" || name=="INT8"?64:name=="TINYINT"?8:name=="MEDIUMINT"?24:32;
+      type.bits = mysql(dialect) ? mysqlIntegerBits(name) :
+          name=="SMALLINT" || name=="INT2" ? 16 : name=="BIGINT" || name=="INT8" ? 64 :
+          name=="TINYINT" ? 8 : name=="MEDIUMINT" ? 24 : 32;
       type.unsignedInteger=(mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"))) || (dialect==Dialect::SQLServer && name=="TINYINT");
     }
-    if(!mysql(dialect) && !syntax.arguments.empty())error("integer type does not accept a length here");
+    if (mysql(dialect)) {
+      // Display width is not a storage size or a decimal precision.
+      count(1);
+      if (!syntax.arguments.empty() && (!arg(0) ||
+          syntax.arguments.front().value.find_first_not_of("0123456789") != std::string::npos))
+        error("integer display width must be a nonnegative integer");
+      if (has("ZEROFILL")) type.opaqueModifiers.push_back("ZEROFILL");
+    } else if (!syntax.arguments.empty()) error("integer type does not accept a length here");
   } else if(name=="FLOAT" || name=="REAL" || name=="DOUBLE" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") {
     type.family=TypeFamily::Floating;
     type.bits=name=="DOUBLE" || name=="BINARY_DOUBLE"?64:32;
@@ -814,6 +825,10 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     } else if(!syntax.arguments.empty()) {
       if(dialect==Dialect::PostgreSQL || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)error("this floating type does not accept precision arguments");
       opaque();
+    }
+    if (mysql(dialect) && (has("UNSIGNED") || has("ZEROFILL"))) {
+      type.unsignedInteger = true;
+      if (has("ZEROFILL") && type.opaqueModifiers.empty()) type.opaqueModifiers.push_back("ZEROFILL");
     }
   } else if(name=="BOOL" || name=="BOOLEAN") {type.family=TypeFamily::Boolean;if(mysql(dialect)){type.family=TypeFamily::Integer;type.bits=8;type.unsignedInteger=false;}}
   else if(name=="BIT" && dialect==Dialect::SQLServer){type.family=TypeFamily::Integer;type.bits=1;type.unsignedInteger=true;}
