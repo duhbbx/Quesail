@@ -10,7 +10,7 @@ case drop-qualified valid <<SQL
 DROP MATERIALIZED VIEW `analytics`.`daily-orders`;
 SQL
 
-case drop-force-not-silent unsupported <<SQL
+case drop-force-not-silent valid <<SQL
 DROP MATERIALIZED VIEW mv_orders FORCE;
 SQL
 
@@ -62,6 +62,6 @@ case table-key-in-view syntax-error ExpectedToken <<SQL
 CREATE MATERIALIZED VIEW daily DUPLICATE KEY(id) AS SELECT id FROM orders;
 SQL
 
-case closed-schedule unsupported <<SQL
+case closed-schedule valid <<SQL
 CREATE MATERIALIZED VIEW daily REFRESH ASYNC EVERY (INTERVAL 1 DAY) AS SELECT * FROM orders;
 SQL

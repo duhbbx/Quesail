@@ -643,6 +643,9 @@ class Semantics {
 
   void groupConcatArguments(const ModelSelect &q, const ModelExpression &e) {
     const auto &aggregate = *e.mysqlGroupConcat;
+    if (aggregate.jsonArray && aggregate.arguments != 1)
+      report(e, "MariaDB JSON_ARRAYAGG requires exactly one value expression",
+             DiagnosticCode::RoutineArgumentCount);
     const bool signedOrdinals = c.dialect == Dialect::TiDB || c.dialect == Dialect::OceanBase;
     const auto maxSigned = std::uint64_t(std::numeric_limits<std::int64_t>::max());
     for (std::size_t i = 0; i < aggregate.ordering.size(); ++i) {

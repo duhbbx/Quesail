@@ -11484,7 +11484,7 @@ void canonicalSqlRoundTrips() {
        "DELETE FROM items i USING other o WHERE i.id=o.id RETURNING i.id"},
       {Dialect::PostgreSQL,
        "SELECT id,CASE WHEN id>0 THEN 'yes' ELSE 'no' END,(SELECT id FROM "
-       "other o WHERE o.id=i.id) FROM items i WHERE id IN(SELECT id FROM "
+       "other o WHERE o.id=i.id) AS other_id FROM items i WHERE id IN(SELECT id FROM "
        "other) ORDER BY id LIMIT 3"},
       {Dialect::PostgreSQL, "SELECT id FROM a NATURAL LEFT JOIN b JOIN c "
                             "USING(id) WHERE id>=ALL(SELECT id FROM other)"},

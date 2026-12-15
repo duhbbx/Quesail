@@ -134,7 +134,11 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
   if (eat("STORING")) index.stored = CockroachStoredColumns::Storing;
   else if (eat("COVERING")) index.stored = CockroachStoredColumns::Covering;
   else if (eat("INCLUDE")) index.stored = CockroachStoredColumns::Include;
-  if (index.stored != CockroachStoredColumns::None) columnList(ddl.includeColumns);
+  if (index.stored != CockroachStoredColumns::None) {
+    columnList(ddl.includeColumns);
+    if (at("STORING") || at("COVERING") || at("INCLUDE"))
+      fail("duplicate stored column clause");
+  }
   if (!eat("WITH")) return;
   expect("(");
   std::set<std::string> names;

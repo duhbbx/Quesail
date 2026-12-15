@@ -14,13 +14,6 @@ inline bool computed(const ColumnDefinition &column) {
   return column.mysqlGenerated != MySqlGeneratedStorage::Ordinary;
 }
 
-// MySQL transition records do not expose generated fields. Trim only the
-// local image: normal SELECTs and the catalog keep their original ordinals.
-inline void restrictTriggerImage(TableDefinition &image, DialectProfile profile) {
-  if (profile.dialect != Dialect::MySQL || !hasFeatureGrammar(profile, SqlFeature::MySqlGeneratedColumns)) return;
-  image.columns.erase(std::remove_if(image.columns.begin(), image.columns.end(), computed), image.columns.end());
-}
-
 // Use the assignment's actual binding. UPDATE t JOIN u can write either
 // table, and ON DUPLICATE KEY exposes a second, incoming row for reads.
 inline const ColumnDefinition *boundField(const ModelStatement &q, const ModelExpression &field) {

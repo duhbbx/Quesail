@@ -265,8 +265,8 @@ Statement MySQLParser::inspectionStatement() {
     out.target = referencedName(kind);
     const bool olapRelation = isOlapExtension(context_.options.extension) &&
         (out.object == InspectionObject::Table || out.object == InspectionObject::View ||
-         out.object == InspectionObject::MaterializedView ||
-         (isDorisGrammar(context_.options.extension) && out.object == InspectionObject::Procedure));
+         (isDorisGrammar(context_.options.extension) &&
+          (out.object == InspectionObject::MaterializedView || out.object == InspectionObject::Procedure)));
     if (out.target.size() > (olapRelation ? 3u : 2u))
       fail(olapRelation ? "对象名称最多包含目录、数据库和对象名" :
                           "MySQL inspection names accept at most database.object");

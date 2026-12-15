@@ -32,24 +32,22 @@ std::string Parser::oracleDatabaseLinkName(const OracleDatabaseLinkOptions *ddl)
   if (!quoted && (!nameToken() || current().value.empty() || !letter(current().value.front())))
     fail("expected an unquoted Oracle database link name beginning with a letter, or a quoted name");
   auto name = component();
-  if (!quoted) {
-    bool qualifier = false;
-    while (!qualifier && (at(".") || (at("@") && previous().range.end == current().range.begin))) {
-      const auto separator = take();
-      qualifier = separator.value == "@";
-      if (qualifier && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
-        if (ddl) {
-          nameCompletionProbe_->oracleDatabaseLinkDdl = true;
-          nameCompletionProbe_->oraclePublicDatabaseLink = ddl->publicLink;
-        }
-        if (!ddl || ddl->action != OracleDatabaseLinkAction::Create) {
-          noteReferencedName(NameCompletionKind::OracleDatabaseLink);
-          nameCompletionProbe_->oracleLinkConnectionPrefix = asciiUpper(name) + "@";
-        }
+  bool hasQualifier = name.find('@') != std::string::npos;
+  while (!hasQualifier && (at(".") || (at("@") && previous().range.end == current().range.begin))) {
+    const auto separator = take();
+    hasQualifier = separator.value == "@";
+    if (hasQualifier && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
+      if (ddl) {
+        nameCompletionProbe_->oracleDatabaseLinkDdl = true;
+        nameCompletionProbe_->oraclePublicDatabaseLink = ddl->publicLink;
       }
-      name += separator.value + component();
-      if (name.size() > 128) fail("Oracle database link names have a 128-byte limit");
+      if (!ddl || ddl->action != OracleDatabaseLinkAction::Create) {
+        noteReferencedName(NameCompletionKind::OracleDatabaseLink);
+        nameCompletionProbe_->oracleLinkConnectionPrefix = asciiUpper(name) + "@";
+      }
     }
+    name += separator.value + component();
+    if (name.size() > 128) fail("Oracle database link names have a 128-byte limit");
   }
   // Quoted database components may start with a digit or underscore. A hyphen
   // is legal only in the domain, and the connection qualifier is a single part.

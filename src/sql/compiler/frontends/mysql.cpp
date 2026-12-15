@@ -1167,8 +1167,6 @@ ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool
       fail(label + " argument count exceeds budget", DiagnosticCode::ResourceLimit);
     operands.push_back(value());
     ++syntax->arguments;
-    if (jsonArray && at(","))
-      fail("MariaDB JSON_ARRAYAGG requires exactly one value expression", DiagnosticCode::RoutineArgumentCount);
   } while (eat(","));
   if (eat("ORDER")) {
     expect("BY");

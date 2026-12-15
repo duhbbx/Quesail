@@ -2569,13 +2569,16 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
         const auto &input = member.tables[i];
         if (input.workingTableOf != owner) continue;
         if (seen)
-          c.report(DiagnosticCode::InvalidQueryShape, input.sourceNameOrigin, "递归项只能直接引用工作表一次");
+          c.report(DiagnosticCode::UnsupportedSyntax, input.sourceNameOrigin,
+                   "recursive term can reference the working table only once directly");
         if (nullable[i])
-          c.report(DiagnosticCode::InvalidQueryShape, input.sourceNameOrigin, "递归工作表不能位于外连接补 NULL 的一侧");
+          c.report(DiagnosticCode::UnsupportedSyntax, input.sourceNameOrigin,
+                   "recursive working table cannot appear on the nullable side of an outer join");
         seen = true;
       }
       if (features->aggregate)
-        c.report(DiagnosticCode::InvalidQueryShape, member.origin, "PostgreSQL 递归项不能对工作表执行分组聚合");
+        c.report(DiagnosticCode::UnsupportedSyntax, member.origin,
+                 "PostgreSQL recursive term cannot aggregate over the working table");
       if (!syntax.orderBy.empty() || syntax.limit.syntax != LimitSyntax::None || !syntax.rowLocks.empty())
         c.report(DiagnosticCode::UnsupportedSyntax, syntax.range,
                  "递归 UNION 顶层不能指定 ORDER BY、分页或行锁，请将它们移到外层查询");

@@ -357,7 +357,7 @@ void Completer::outputAliases() {
           (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
         continue;
       add(label, spelling(label, quotedPrefix),
-          std::string("SELECT 输出列 · ") + valueTypeName(expr.type), CompletionKind::Column, 145);
+          std::string("SELECT output · ") + valueTypeName(expr.type), CompletionKind::Column, 145);
     }
   }
 

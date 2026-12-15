@@ -348,10 +348,13 @@ std::optional<BasicMySqlSpecialIndex<NamePart>> Parser::mysqlSpecialIndex() {
   return BasicMySqlSpecialIndex<NamePart>{kind, {}, take().range};
 }
 void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
+  if (index.kind == MySqlIndexKind::FullText && completionNameAhead())
+    nameCompletionProbe_->keywords.emplace_back("WITH PARSER");
   if (!at("WITH")) return;
   if (index.kind != MySqlIndexKind::FullText)
     fail("WITH PARSER requires a FULLTEXT index", DiagnosticCode::InvalidQueryShape);
   take();
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARSER"};
   expect("PARSER");
   index.parser = namePart();
 }
@@ -979,6 +982,10 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       auto &words = nameCompletionProbe_->keywords;
       words.insert(words.end(), {"GENERATED ALWAYS AS", "AS", "DEFAULT", "NULL", "NOT NULL", "COMMENT",
                                  "PRIMARY KEY", "UNIQUE"});
+      if (ddlGrammar().tidb && col.type.name.size() == 1 && !col.type.name.front().quoted) {
+        const auto typeName = asciiUpper(context_.ast.identifier(col.type.name.front().identifier));
+        if (typeName == "BIGINT" || typeName == "INT8") words.emplace_back("AUTO_RANDOM");
+      }
       nameCompletionProbe_->keywordPunctuation = true;
     }
     if (damengIdentity && !col.generated && col.identity == IdentityKind::None && completionNameAhead()) {
@@ -1144,8 +1151,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     else
       break;
   }
-  if (mysqlComputed && col.generated && (col.identity != IdentityKind::None || col.autoRandom))
-    fail("生成列不能同时使用自增或自动随机值");
+  if (mysqlComputed && !ddlGrammar().tidb && col.generated && (col.identity != IdentityKind::None || col.autoRandom))
+    fail("generated column cannot also use AUTO_INCREMENT or AUTO_RANDOM");
   if (col.defaultValue && (col.generated || col.hsqlDbBoundary))
     fail("generated column cannot also have DEFAULT");
   if (ddlGrammar().postgres && col.defaultValue && col.identity != IdentityKind::None)

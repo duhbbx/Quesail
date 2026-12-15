@@ -2623,12 +2623,13 @@ class Inference {
         const auto &right = member.expressions.at(member.projections[i].expression);
         if (pgRecursiveMismatch(initial, recursive))
           c.report(DiagnosticCode::InvalidQueryShape, left.origin,
-                   "递归查询第 " + std::to_string(i + 1) +
-                   " 列的起始类型与 UNION 结果不一致，请显式转换为相同的类型和精度");
+                   "recursive CTE column " + std::to_string(i + 1) +
+                   " changes its PostgreSQL type; cast the non-recursive term to the result type");
         else if (left.kind == ExprKind::Collate && right.kind == ExprKind::Collate &&
                  !left.name.empty() && !right.name.empty() && left.name.back() != right.name.back())
           c.report(DiagnosticCode::InvalidQueryShape, right.origin,
-                   "递归查询第 " + std::to_string(i + 1) + " 列显式指定了不同的排序规则");
+                   "recursive CTE column " + std::to_string(i + 1) +
+                   " specifies conflicting collations");
         continue;
       }
       const auto initialRank = pgNumericRank(initial);
@@ -3554,13 +3555,13 @@ class Inference {
         break;
       }
       [[fallthrough]];
-    case ExprKind::OracleRemoteCall:
-      // The caller's catalog has no authoritative return type for a remote routine.
-      type = {};
-      break;
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
+      break;
+    case ExprKind::OracleRemoteCall:
+      // The caller's catalog has no authoritative return type for a remote routine.
+      type = {};
       break;
     case ExprKind::SequenceValue:
       if (c.dialect == Dialect::H2) {

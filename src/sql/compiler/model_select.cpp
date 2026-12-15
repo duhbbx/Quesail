@@ -998,7 +998,6 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             c.report(DiagnosticCode::UnknownTable,syntax.targetOrigin,"MySQL trigger target not found in the supplied catalog");
           if(table && table->kind!=ObjectKind::Table)
             c.report(DiagnosticCode::InvalidQueryShape,syntax.targetOrigin,"MySQL triggers require a permanent base table");
-          if (table) mysql_generated::restrictTriggerImage(*table, activeProfile());
           if(!database.empty() && names.database!=database) {
             restoreNamespace.database=names.database;
             m.context.database=names.database=database;

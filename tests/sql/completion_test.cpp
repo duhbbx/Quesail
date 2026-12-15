@@ -1003,10 +1003,12 @@ void projectionExpansion() {
   users.columns.push_back({"private_id", ValueType::Integer});
   users.columns.back().hidden = true;
   const auto pg = Dialect::PostgreSQL;
-  const auto expand = [&](Dialect dialect, std::string marked, const std::string &expected) {
+  const auto expand = [&](Dialect dialect, std::string marked, const std::string &expected,
+                          bool trailingSpace = false) {
     const auto result = complete(dialect, marked, &catalog, dialect == Dialect::Oracle ? "PUBLIC" : "public");
     const auto *item = find(result, "展开全部字段", CompletionKind::Snippet);
-    check(item && item->cursor == item->insertText.size(), "no projection expansion for " + marked);
+    check(item && item->cursor + std::size_t(trailingSpace) == item->insertText.size(),
+          "no projection expansion for " + marked);
     marked.erase(marked.find('|'), 1);
     marked.replace(item->replacement.begin, item->replacement.end - item->replacement.begin, item->insertText);
     check(marked == expected, "wrong expanded projection: " + marked);
@@ -1031,6 +1033,8 @@ void projectionExpansion() {
   expand(Dialect::MySQL, "SELECT 1,o.|,3 FROM orders o", "SELECT 1,o.id, o.user_id, o.amount,3 FROM orders o");
   expand(Dialect::SQLServer, "SELECT TOP (5) o.*| FROM orders o", "SELECT TOP (5) o.id, o.user_id, o.amount FROM orders o");
   expand(Dialect::SQLite, "SELECT 1,|*,2 FROM orders", "SELECT 1,id, user_id, amount,2 FROM orders");
+  expand(pg, "SELECT id, u.*|FROM users u",
+         "SELECT id, u.id, u.name, u.\"DisplayName\", u.\"order\" FROM users u", true);
   expand(pg, "SELECT public.users.*| FROM users",
          "SELECT public.users.id, public.users.name, public.users.\"DisplayName\", public.users.\"order\" FROM users");
   expand(Dialect::SQLServer, "SELECT [app].[public].[users].|* FROM [app].[public].[users]",
@@ -1051,8 +1055,7 @@ void projectionExpansion() {
                           "SELECT 1, u.id *|, 3 FROM users u", "SELECT COALESCE(1, u.*|, 3) FROM users u",
                           "SELECT id FROM users u ORDER BY id,u.|*,name",
                           "SELECT id FROM users u WHERE id IN (1,u.*|,2)",
-                          "SELECT __nvd_completion__, COALESCE(1, *|, 3) FROM users",
-                          "SELECT id, u.*|FROM users u"}) {
+                          "SELECT __nvd_completion__, COALESCE(1, *|, 3) FROM users"}) {
     const auto at = sql.find('|');
     const auto result = complete(pg, sql, &catalog);
     check(result.replacement.begin == at && result.replacement.end == at, "non-projection star consumed: " + sql);
@@ -7631,13 +7634,18 @@ int main() {
     }
     {
       const auto catalog = fixture();
+      auto olapCatalog = catalog;
+      for (auto &table : olapCatalog.tables) table.schema.clear();
+      for (auto &routine : olapCatalog.routines) routine.schema.clear();
       const auto at = [&](Dialect dialect, SqlExtension extension, std::string sql) {
         lastCompletionInput = sql;
         const auto cursor = sql.find('|');
         sql.erase(cursor, 1);
         CompletionOptions options;
         options.language.extension = extension;
-        return completeSql(dialect, std::move(sql), cursor, &catalog, {"app", "public", dialect}, options);
+        const bool olap = isOlapExtension(extension);
+        return completeSql(dialect, std::move(sql), cursor, olap ? &olapCatalog : &catalog,
+                           {"app", olap ? "" : "public", dialect}, options);
       };
       const auto duck = [&](std::string sql) {
         return at(Dialect::PostgreSQL, SqlExtension::DuckDb, std::move(sql));

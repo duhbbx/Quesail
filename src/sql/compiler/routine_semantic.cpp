@@ -71,7 +71,6 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (auto table = catalog->findTable(names, header.target)) {
         if (!completionAt && (table->kind != ObjectKind::Table || table->sessionTemporary))
           report({DiagnosticCode::InvalidQueryShape, header.targetOrigin, "MySQL triggers require a permanent base table"});
-        mysql_generated::restrictTriggerImage(*table, {out.ast.dialect, out.ast.extension});
         triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
       } else if (!completionAt && catalog->tableLookupComplete(names, header.target)) {
         report({DiagnosticCode::UnknownTable, header.targetOrigin, "MySQL trigger target not found in the supplied catalog"});
