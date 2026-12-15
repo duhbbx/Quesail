@@ -172,6 +172,8 @@ class NavigationPane final : public QWidget {
                        const quesail::CatalogResult &result);
     void statusChanged(const QString &message);
     void errorOccurred(const QString &title, const QString &detail);
+    void missingDriverDetected(const QString &profileId, quesail::DatabaseKind driver,
+                               bool managedDownload, const QString &message);
 
   private:
     quesail::QueryService &service_;

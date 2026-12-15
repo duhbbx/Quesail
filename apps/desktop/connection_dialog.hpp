@@ -19,6 +19,7 @@ public:
     static void setFavoriteDrivers(const QSet<quesail::DatabaseKind> &kinds);
     static bool toggleFavoriteDriver(quesail::DatabaseKind kind);
     quesail::DatabaseKind driverKind() const { return kind_; }
+    bool autoDownloadDriver() const { return autoDownloadDriver_; }
     void resumeAfterDriverManagement(const QString& jar);
     ConnectionDialog(const quesail::ConnectionProfile&,bool editing,const QVector<quesail::ConnectionGroup>&,quesail::QueryService&,QWidget* parent=nullptr,bool chooseTypeFirst=false,bool readOnlyView=false);
     quesail::ConnectionProfile profile() const;
@@ -34,7 +35,7 @@ private:
     quesail::QueryService& service_;
     QString testId_, databaseListId_;
     std::optional<quesail::ConnectionProfile> testedProfile_, databaseListProfile_;
-    bool testing_=false,editing_=false,driverReady_=false,readOnlyView_=false;
+    bool testing_=false,editing_=false,driverReady_=false,readOnlyView_=false,autoDownloadDriver_=false;
     quesail::DatabaseKind kind_=quesail::DatabaseKind::Unknown;
     quesail::DatabaseKind pendingKind_=quesail::DatabaseKind::Unknown;
     QMap<int,quesail::ConnectionProfile> drafts_;
@@ -108,6 +109,7 @@ private:
     void showSettings();
     void showPicker();
     bool validate(bool requireName=true);
+    bool promptMissingDriverIfNeeded(const quesail::ConnectionProfile&);
     void loadInitialDatabases();
     void applyReadOnlyView();
     void setTesting(bool);

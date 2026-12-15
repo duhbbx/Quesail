@@ -173,7 +173,7 @@ void ConnectionController::runDialog(const quesail::ConnectionProfile &original,
                     draft->resumeAfterDriverManagement(jar);
                     runDialog(original, editing, id);
                 });
-            });
+            }, dialog->autoDownloadDriver());
             return;
         }
         if (result != QDialog::Accepted) return;

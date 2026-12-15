@@ -3,6 +3,7 @@
 #include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
+#include "quesail/driver_packages.hpp"
 #include "connection_search.hpp"
 #include "cloud_secret_dialog.hpp"
 #include "connection_categories.hpp"
@@ -1250,7 +1251,10 @@ void ConnectionDialog::buildSettings() {
         footer->setAlignment(button, Qt::AlignVCenter);
     }
     connect(drivers_, &QPushButton::clicked, this, [this] {
-        if (!testing_) done(ManageDrivers);
+        if (!testing_) {
+            autoDownloadDriver_ = false;
+            done(ManageDrivers);
+        }
     });
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool){
         updateCredentialInputStates();
@@ -1313,9 +1317,17 @@ void ConnectionDialog::buildSettings() {
         if (outcome.result.error.isEmpty())
             setResult(quesail::trText(QString("连接成功 · %1 · %2 ms")).arg(outcome.serverVersion)
                       .arg(outcome.result.elapsedMs), quesail::activeThemeSpec().colors.success);
-        else
+        else {
+            const auto check = quesail::checkMissingDriverForConnection(*tested);
+            if (check.reason == quesail::MissingDriverReason::JdbcJar ||
+                check.reason == quesail::MissingDriverReason::JavaRuntime ||
+                check.reason == quesail::MissingDriverReason::RedisLibrary) {
+                promptMissingDriverIfNeeded(*tested);
+                return;
+            }
             setResult(quesail::trText(QStringLiteral("连接失败：%1")).arg(outcome.result.error),
                       quesail::activeThemeSpec().colors.danger);
+        }
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
@@ -1351,13 +1363,19 @@ void ConnectionDialog::buildSettings() {
     });
 }
 void ConnectionDialog::resumeAfterDriverManagement(const QString& jar) {
+    autoDownloadDriver_ = false;
     if (!jar.isEmpty()) extra_->setJdbcDriverJar(jar);
     for (const auto& entry : quesail::driverRegistry()) if (entry.id == kind_) {
         driverNote_->setText(formatDriverNote(entry));
         driverReady_ = entry.ready;
-        test_->setEnabled(driverReady_ && !testing_);
+        const bool canGuide =
+            ((quesail::usesJdbcDriver(kind_) || kind_ == K::Oracle || kind_ == K::SQLServer) &&
+             quesail::jdbcBridgeSupported()) ||
+            (quesail::isRedisFamily(kind_) && quesail::managedRedisSupported());
+        test_->setEnabled((driverReady_ || canGuide) && !testing_);
         break;
     }
+    if (!testing_) setResult({});
 }
 
 void ConnectionDialog::chooseDriver(K kind) {
@@ -1739,7 +1757,11 @@ void ConnectionDialog::updateDriver() {
         break;
     }
     back_->setEnabled(!testing_);
-    test_->setEnabled(!testing_ && driverReady_);
+    const bool canGuide =
+        ((quesail::usesJdbcDriver(kind_) || kind_ == K::Oracle || kind_ == K::SQLServer) &&
+         quesail::jdbcBridgeSupported()) ||
+        (quesail::isRedisFamily(kind_) && quesail::managedRedisSupported());
+    test_->setEnabled(!testing_ && (driverReady_ || canGuide));
     if (!testing_) setResult({});
     if (readOnlyView_) applyReadOnlyView();
 }
@@ -2200,6 +2222,36 @@ void ConnectionDialog::editSshForwardRule(int index) {
     if (!testing_) setResult({});
 }
 
+bool ConnectionDialog::promptMissingDriverIfNeeded(const quesail::ConnectionProfile& p) {
+    const auto check = quesail::checkMissingDriverForConnection(p);
+    if (check.reason != quesail::MissingDriverReason::JdbcJar &&
+        check.reason != quesail::MissingDriverReason::JavaRuntime &&
+        check.reason != quesail::MissingDriverReason::RedisLibrary) {
+        return false;
+    }
+    quesail::ui::MessageDialog prompt(
+        QMessageBox::Question,
+        quesail::trText(QStringLiteral("缺少数据库驱动或运行时")),
+        check.message,
+        QMessageBox::NoButton,
+        this);
+    auto* goBtn = prompt.addButton(
+        check.managedDownloadAvailable
+            ? quesail::trText(QStringLiteral("前往下载并安装"))
+            : quesail::trText(QStringLiteral("前往驱动管理")),
+        QMessageBox::AcceptRole);
+    prompt.addButton(quesail::trText(QStringLiteral("取消")), QMessageBox::RejectRole);
+    prompt.setDefaultButton(goBtn);
+    prompt.exec();
+    if (prompt.clickedButton() == goBtn) {
+        autoDownloadDriver_ = check.managedDownloadAvailable;
+        done(ManageDrivers);
+    } else {
+        setResult(check.message, quesail::activeThemeSpec().colors.danger);
+    }
+    return true;
+}
+
 bool ConnectionDialog::validate(bool requireName) {
     auto p=profile();QString error;QWidget* focus=nullptr;
     if(requireName && p.name.isEmpty()){error="请填写连接名称。";focus=name_;}
@@ -2212,7 +2264,8 @@ bool ConnectionDialog::validate(bool requireName) {
         }
     }
     else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!quesail::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !quesail::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==quesail::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
-    if(error.isEmpty()){try{quesail::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:error.contains("代理") && tabs_->indexOf(extra_->proxyPage)>=0?extra_->proxyPage:quesail::usesJdbcDriver(p.driver) && (quesail::isManualJdbc(p.driver) || error.contains("JDBC JAR") || error.contains("Snowflake"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
+    if (error.isEmpty() && promptMissingDriverIfNeeded(p)) { return false; }
+    if(error.isEmpty()){try{quesail::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:error.contains("代理") && tabs_->indexOf(extra_->proxyPage)>=0?extra_->proxyPage:quesail::usesJdbcDriver(p.driver) && (quesail::isManualJdbc(p.driver) || error.contains("JDBC JAR") || error.contains("Snowflake"))?advancedPage_:generalPage_);setResult(error, quesail::activeThemeSpec().colors.danger);if(focus)focus->setFocus();return false;
 }
 void ConnectionDialog::setResult(const QString& text, const QString& color) {
     result_->setMessageColor(color);
@@ -2245,7 +2298,11 @@ void ConnectionDialog::setTesting(bool value) {
     back_->setEnabled(!value);
     drivers_->setEnabled(!value);
     save_->setEnabled(!value);
-    test_->setEnabled(!value && driverReady_);
+    const bool canGuide =
+        ((quesail::usesJdbcDriver(kind_) || kind_ == K::Oracle || kind_ == K::SQLServer) &&
+         quesail::jdbcBridgeSupported()) ||
+        (quesail::isRedisFamily(kind_) && quesail::managedRedisSupported());
+    test_->setEnabled(!value && (driverReady_ || canGuide));
     generalDatabases_->setEnabled(!value && driverReady_);
     initialDatabases_->setEnabled(!value && driverReady_);
 }

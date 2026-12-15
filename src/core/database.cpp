@@ -1,3 +1,4 @@
+#include "quesail/connection_options.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/driver_packages.hpp"
@@ -21,6 +22,7 @@
 #include "../drivers/jdbc_bridge.hpp"
 #endif
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <type_traits>
 #include <QThread>
 #include <QFile>
@@ -2348,6 +2350,122 @@ QString decodeLegacySingleByteText(const QByteArray &bytes, const QString &chars
         return out;
     }
     return decodeClientText(charsetName, bytes);
+}
+
+namespace {
+bool hasManagedJdbcDownload(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::H2:
+    case DatabaseKind::Dameng:
+    case DatabaseKind::Db2:
+    case DatabaseKind::Kingbase:
+    case DatabaseKind::GaussDb:
+    case DatabaseKind::OpenGauss:
+    case DatabaseKind::Trino:
+    case DatabaseKind::PrestoSql:
+    case DatabaseKind::Access:
+    case DatabaseKind::Ignite2:
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres:
+    case DatabaseKind::Iris:
+    case DatabaseKind::Neo4j:
+    case DatabaseKind::Hive:
+    case DatabaseKind::SparkSql:
+    case DatabaseKind::Oracle:
+    case DatabaseKind::SQLServer:
+        return true;
+    default:
+        return false;
+    }
+}
+
+QString driverDisplayNameForPrompt(DatabaseKind kind) {
+    for (const auto &entry : driverRegistry()) {
+        if (entry.id == kind) return quesail::trText(entry.name);
+    }
+    return databaseKindName(kind);
+}
+} // namespace
+
+MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &profile) {
+    MissingDriverCheck out;
+    out.driver = profile.driver;
+
+    bool usesJdbc = usesJdbcDriver(profile.driver);
+    if (!usesJdbc && profile.driver == DatabaseKind::Oracle) {
+        usesJdbc = oracleUsesJdbcThin(profile);
+    } else if (!usesJdbc && profile.driver == DatabaseKind::SQLServer) {
+        usesJdbc = sqlServerUsesJdbcThin(profile);
+        if (!usesJdbc &&
+            profile.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
+            profile.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
+#ifdef QUESAIL_HAS_SQLSERVER
+            usesJdbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
+#else
+            usesJdbc = true;
+#endif
+        }
+    }
+
+    if (usesJdbc) {
+        if (!jdbcBridgeSupported()) {
+            out.reason = MissingDriverReason::JdbcBridgeUnavailable;
+            out.message = quesail::trText(QStringLiteral("当前安装包未包含 JDBC 连接组件。"));
+            return out;
+        }
+        const QFileInfo jar(jdbcJarPath(profile.driver, profile.jdbcDriverJar));
+        const bool jarOk = jar.isFile() && jar.isReadable() &&
+                           jar.suffix().compare(QStringLiteral("jar"), Qt::CaseInsensitive) == 0;
+        if (!jarOk) {
+            out.reason = MissingDriverReason::JdbcJar;
+            out.managedDownloadAvailable = hasManagedJdbcDownload(profile.driver);
+            const QString name = driverDisplayNameForPrompt(profile.driver);
+            out.message = out.managedDownloadAvailable
+                ? quesail::trText(QStringLiteral("未找到 %1 所需的 JDBC 驱动，是否前往驱动管理页自动筛选并下载安装？")).arg(name)
+                : quesail::trText(QStringLiteral("未找到 %1 所需的官方 JDBC JAR，是否前往驱动管理页查看厂商下载页或选择本地 JAR？")).arg(name);
+            return out;
+        }
+
+        bool javaMissing = false;
+        const QString overrideJava = profile.driver == DatabaseKind::Cache
+            ? profile.cacheJava
+            : (isHiveThrift(profile.driver) ? profile.hiveJava : QString());
+        if (overrideJava.isEmpty()) {
+#ifdef QUESAIL_HAS_JDBC
+            javaMissing = !bundledJdbcAvailable();
+#else
+            javaMissing = true;
+#endif
+        } else {
+            const QFileInfo custom(overrideJava);
+            javaMissing = !custom.isAbsolute() || !custom.isFile() || !custom.isExecutable();
+        }
+        if (javaMissing) {
+            const auto pref = javaRuntimePreference().value_or(JavaRuntimePreference{});
+            out.reason = MissingDriverReason::JavaRuntime;
+            out.managedDownloadAvailable = pref.source == JavaRuntimeSource::Managed &&
+                                           !driverDownload(DriverPackage::Java).asset.isEmpty();
+            out.message = out.managedDownloadAvailable
+                ? quesail::trText(QStringLiteral("未检测到可用的 Java 运行时（需要 Java 17 及以上），是否前往驱动管理页自动下载并安装 JRE？"))
+                : quesail::trText(QStringLiteral("未检测到可用的 Java 运行时（需要 Java 17 及以上），是否前往驱动管理页配置或下载 JRE？"));
+            return out;
+        }
+        return out;
+    }
+
+    if (isRedisFamily(profile.driver) && managedRedisSupported()) {
+        for (const auto &entry : driverRegistry()) {
+            if (entry.id == profile.driver) {
+                if (!entry.ready) {
+                    out.reason = MissingDriverReason::RedisLibrary;
+                    out.managedDownloadAvailable = !driverDownload(DriverPackage::Redis).asset.isEmpty();
+                    out.message = quesail::trText(QStringLiteral("未找到 Redis 原生驱动，是否前往驱动管理页下载安装？"));
+                }
+                return out;
+            }
+        }
+    }
+    return out;
 }
 
 }

@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "quesail/driver_packages.hpp"
 
 using quesail::desktop::main_window_detail::button;
 using quesail::desktop::main_window_detail::connectionsDigest;
@@ -244,8 +245,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     !pendingEditAfterClose_.isEmpty();
          },
          [this](const QString &id) { return confirmConnectionTabClosure(id); },
-         [this](quesail::DatabaseKind driver, std::function<void(QString)> resume) {
-             openDriverManager(driver, std::move(resume));
+         [this](quesail::DatabaseKind driver, std::function<void(QString)> resume, bool autoDownload) {
+             openDriverManager(driver, std::move(resume), -1, autoDownload);
          }},
         this);
     connectionController_->setSshDefaults(preferences_.sshDefaults);
@@ -493,6 +494,50 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &QLabel::setText);
     connect(navigation_, &NavigationPane::errorOccurred, this,
             &MainWindow::showError);
+    connect(navigation_, &NavigationPane::missingDriverDetected, this,
+            [this](const QString &profileId, quesail::DatabaseKind driver,
+                   bool managedDownload, const QString &message) {
+                quesail::ui::MessageDialog prompt(
+                    QMessageBox::Question,
+                    quesail::trText(QStringLiteral("缺少数据库驱动或运行时")),
+                    message,
+                    QMessageBox::NoButton,
+                    this);
+                auto *goBtn = prompt.addButton(
+                    managedDownload
+                        ? quesail::trText(QStringLiteral("前往下载并安装"))
+                        : quesail::trText(QStringLiteral("前往驱动管理")),
+                    QMessageBox::AcceptRole);
+                prompt.addButton(quesail::trText(QStringLiteral("取消")), QMessageBox::RejectRole);
+                prompt.setDefaultButton(goBtn);
+                prompt.exec();
+                if (prompt.clickedButton() != goBtn) return;
+
+                openDriverManager(
+                    driver,
+                    [this, profileId](QString jar) {
+                        auto it = std::find_if(profiles_.begin(), profiles_.end(),
+                            [&](const auto &entry) { return entry.id == profileId; });
+                        if (it == profiles_.end()) return;
+                        if (!jar.isEmpty() && it->jdbcDriverJar != jar) {
+                            it->jdbcDriverJar = jar;
+                            try {
+                                store_.saveWorkspace(
+                                    quesail::WorkspaceProfiles{profiles_, navigation_->connectionGroups()});
+                            } catch (const std::exception &error) {
+                                showError(quesail::trText(QStringLiteral("无法保存连接配置")),
+                                          QString::fromUtf8(error.what()));
+                            }
+                        }
+                        if (quesail::checkMissingDriverForConnection(*it).reason ==
+                            quesail::MissingDriverReason::None) {
+                            if (auto *item = navigation_->connectionItem(profileId))
+                                navigation_->openConnection(item);
+                        }
+                    },
+                    -1,
+                    managedDownload);
+            });
     connect(
         &service_, &quesail::QueryService::catalogCompleted, this,
         [this](const QString &request, const quesail::CatalogResult &result) {

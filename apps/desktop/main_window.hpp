@@ -160,7 +160,8 @@ class MainWindow final : public QMainWindow {
     void applyDatabaseConsoleSettings();
     bool databaseConsoleHasTransaction(QWidget *) const;
     void openDriverManager(quesail::DatabaseKind selected = quesail::DatabaseKind::Unknown,
-                           std::function<void(QString)> resume = {}, int savedSection = -1);
+                           std::function<void(QString)> resume = {}, int savedSection = -1,
+                           bool autoDownload = false);
     bool returnFromDriverManager(WorkspacePane*);
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &);
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &, const QJsonObject& restoredState);

@@ -26,7 +26,7 @@ public:
         std::function<QVector<quesail::ConnectionGroup>()> groups;
         std::function<bool()> closingTabs;
         std::function<bool(const QString &)> prepareEdit;
-        std::function<void(quesail::DatabaseKind, std::function<void(QString)>)> openDrivers;
+        std::function<void(quesail::DatabaseKind, std::function<void(QString)>, bool)> openDrivers;
     };
 
     ConnectionController(quesail::QueryService &, const quesail::ProfileStore &,

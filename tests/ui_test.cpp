@@ -5793,6 +5793,8 @@ void UiTest::driverManagerFiltersAndFocusesConnectionDriver() {
     QVERIFY(back->isVisible());
     QVERIFY(!back->icon().isNull());
     QCOMPARE(navigation->currentRow(), 1);
+    QCOMPARE(search->text(), QString("H2"));
+    QVERIFY(grid->model()->rowCount() >= 1 && grid->model()->rowCount() <= 2);
     QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
              int(DatabaseKind::H2));
     for (int row = 0; row < grid->model()->rowCount(); ++row)

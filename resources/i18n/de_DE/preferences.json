@@ -233,6 +233,7 @@
     "已导出火焰图 HTML: %1": "Flame-Graph-HTML exportiert: %1",
     "已将%1设为默认 DDL 显示方式": "%1 als Standard-DDL-Anzeigemodus festgelegt",
     "已是最新": "Auf dem neuesten Stand",
+    "已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。": "Auf den für die aktuelle Verbindung erforderlichen Treiber gefiltert. Laden Sie ihn herunter oder wählen Sie eine lokale JAR-Datei und klicken Sie anschließend auf „Zurück zu den Verbindungseinstellungen“.",
     "已触发 JRE Full GC 并刷新 JVM 内存占用": "JRE Full GC ausgelöst und JVM-Speichernutzung aktualisiert",
     "已请求系统释放闲置堆内存页": "System aufgefordert, ungenutzte Heap-Speicherseiten freizugeben",
     "常驻内存 (RSS): %5 · 虚拟内存: %6\n": "Residenter Speicher (RSS): %5 · Virtueller Speicher: %6\n",
