@@ -8903,6 +8903,72 @@ private slots:
         CatalogNode sysColl{"mongoCollection", "system.indexes", "local", "", "system.indexes"};
         QVERIFY(!nodeActions(sysColl, true, DatabaseKind::MongoDb).contains(NodeAction::GenerateTableData));
     }
+
+    void relationalDataGeneratorPreviewSupportsAllEngines() {
+        const QList<DatabaseKind> engines{
+            DatabaseKind::Dameng,       DatabaseKind::Oracle,        DatabaseKind::YashanDb,
+            DatabaseKind::OceanBaseOracle, DatabaseKind::SQLServer,  DatabaseKind::DuckDb,
+            DatabaseKind::PostgreSQL,   DatabaseKind::MySQL,         DatabaseKind::SQLite,
+            DatabaseKind::Kingbase,     DatabaseKind::GaussDb,       DatabaseKind::OpenGauss,
+            DatabaseKind::Db2,          DatabaseKind::Trino,         DatabaseKind::ClickHouse,
+            DatabaseKind::Snowflake,    DatabaseKind::DatabricksSql, DatabaseKind::CustomJdbc,
+            DatabaseKind::JdbcX
+        };
+        const QVector<DocumentFieldSpec> starterFields{
+            {QStringLiteral("id"), QStringLiteral("BIGINT"), QStringLiteral("sequence"), QStringLiteral("1"), 0},
+            {QStringLiteral("title"), QStringLiteral("VARCHAR(120)"), QStringLiteral("series"), QStringLiteral("row_"), 0},
+            {QStringLiteral("status"), QStringLiteral("VARCHAR(32)"), QStringLiteral("choice"), QStringLiteral("active@60;pending@25;closed@15"), 0},
+            {QStringLiteral("amount"), QStringLiteral("DECIMAL(12,2)"), QStringLiteral("number"), QStringLiteral("10..999.99"), 0},
+            {QStringLiteral("created_at"), QStringLiteral("TIMESTAMP"), QStringLiteral("temporal"),
+             QStringLiteral("2026-12-01..2026-12-15"), 0}
+        };
+
+        for (const DatabaseKind kind : engines) {
+            DocumentGenerationSpec spec;
+            spec.targetKind = DataGenerationTargetKind::Relational;
+            spec.targetObject = QStringLiteral("sample_table");
+            spec.count = 3;
+            spec.seed = 42;
+            spec.fields = starterFields;
+            const auto docs = generateDocumentBatch(spec, 0, 3);
+            QCOMPARE(docs.size(), 3);
+
+            TableDefinition def;
+            def.node.kind = QStringLiteral("table");
+            def.node.object = QStringLiteral("sample_table");
+            QueryResult qres;
+            for (const auto &f : starterFields) {
+                TableColumn col;
+                col.name = f.name;
+                col.type = f.fieldType;
+                col.nullable = true;
+                def.columns.push_back(col);
+                qres.columns << f.name;
+                qres.columnTypes << f.fieldType;
+            }
+            for (const auto &doc : docs) {
+                QVector<QVariant> row;
+                for (const auto &f : starterFields) {
+                    const auto v = doc.value(f.name);
+                    row << (v.isDouble() ? v.toVariant() : QVariant(v.toString()));
+                }
+                qres.rows.push_back(std::move(row));
+            }
+            // Inject an explicit ISO-8601 Z timestamp to ensure normalization never throws.
+            qres.rows[0][4] = QStringLiteral("2026-12-15T13:18:01Z");
+
+            CatalogNode tableNode;
+            tableNode.kind = QStringLiteral("table");
+            tableNode.object = QStringLiteral("sample_table");
+            const QString sql = formatRelationalInsertSql(kind, tableNode, def, qres, 3);
+            QVERIFY2(!sql.trimmed().isEmpty(), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(sql.contains(QLatin1String("INSERT INTO")), qPrintable(databaseKindKey(kind) + ": " + sql));
+            if (kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle) {
+                QVERIFY2(sql.contains(QStringLiteral("TIMESTAMP '2026-12-15 13:18:01'")), qPrintable(sql));
+                QVERIFY2(!sql.contains(QStringLiteral("2026-12-15T13:18:01Z")), qPrintable(sql));
+            }
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(ResultExportTest)
