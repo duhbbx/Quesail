@@ -10,8 +10,10 @@
 #include "agent_mcp_settings.hpp"
 #include "quesail/agent_review.hpp"
 #include "quesail/agent_management.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
+#include "database_job.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
 #include "export_paths.hpp"
@@ -305,9 +307,11 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         QMenu menu(tabBar);
         if (QPointer<SshPane> pane(dynamic_cast<SshPane*>(target.data())); pane) {
             menu.setObjectName("sshWorkspaceTabMenu");
-            quesail::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
-                openSshWorkspace(id);
-            })->setObjectName("sshDuplicateSession");
+            if (pane->viewMode() != SshViewMode::SftpOnly) {
+                quesail::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
+                    openSshWorkspace(id);
+                })->setObjectName("sshDuplicateSession");
+            }
             auto* reconnect = quesail::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
                 if (pane) pane->reconnectHost();
             });
@@ -816,15 +820,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if(saved && result.partial && !pane->baseline.exists)
                     pane->markPackageCreationUncertain();
                 auto message =
-                    result.cancelled ? QString("定义操作已停止") : result.error;
+                    result.cancelled ? quesail::trText(QStringLiteral("定义操作已停止")) : quesail::ui::translateErrorText(result.error);
                 if (result.rolledBack)
-                    message += "\n本次修改已回滚。";
+                    message += quesail::trText(QStringLiteral("\n本次修改已回滚。"));
                 if (result.restored)
-                    message += pane->node.kind=="trigger"?"\n原触发器定义及执行顺序已恢复。":"\n原例程及授权已恢复。";
+                    message += quesail::trText(pane->node.kind=="trigger"?QStringLiteral("\n原触发器定义及执行顺序已恢复。"):QStringLiteral("\n原例程及授权已恢复。"));
                 if (result.partial)
-                    message += "\n对象可能已改变，请重新读取核对后再操作。";
+                    message += quesail::trText(QStringLiteral("\n对象可能已改变，请重新读取核对后再操作。"));
                 if (!result.warning.isEmpty())
-                    message += "\n" + result.warning;
+                    message += "\n" + quesail::ui::translateErrorText(result.warning);
                 pane->message->setText(message);
                 pane->setBusy(false);
                 if (!result.compileErrors.isEmpty())
@@ -1570,7 +1574,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),pane->profileId,node.database);
             runCurrent();
         });
-    const auto openEditableResult = [this, pane](const quesail::QueryDataSource &source, bool focusGrid) {
+    const auto openEditableResult = [this, pane](const quesail::QueryDataSource &source, bool focusGrid, QWidget *targetPage) {
         const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
             [&](const auto& p) { return p.id == pane->profileId; });
         if (profile == profiles_.cend() || profile->readOnly ||
@@ -1593,7 +1597,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     return std::nullopt;
                 return quesail::scopeDatabase(std::move(*authenticated), node);
             };
-            pane->editResultRows(service_, *profile, *source.editableSnapshot, resolve, focusGrid);
+            pane->editResultRows(service_, *profile, *source.editableSnapshot, resolve, focusGrid, targetPage);
             return;
         }
         quesail::CatalogNode node;
@@ -1604,7 +1608,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         createDataPane(*profile, node)->openSavedView({{"filterExpression", source.filter}});
     };
     connect(pane, &QueryPane::editSourceTableRequested, this,
-            [openEditableResult](const quesail::QueryDataSource &source) { openEditableResult(source, true); });
+            [openEditableResult](const quesail::QueryDataSource &source) { openEditableResult(source, true, nullptr); });
     connect(pane, &QueryPane::openSourceDataPaneRequested, this,
             [this, pane](const quesail::QueryDataSource &source) {
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
@@ -1619,7 +1623,63 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 createDataPane(*profile, node)->openSavedView({{"filterExpression", source.filter}});
             });
     connect(pane, &QueryPane::autoEditResultRequested, this,
-            [openEditableResult](const quesail::QueryDataSource &source) { openEditableResult(source, false); });
+            [openEditableResult](const quesail::QueryDataSource &source, QWidget *targetPage) { openEditableResult(source, false, targetPage); });
+    connect(pane, &QueryPane::refreshResultPageRequested, this,
+            [this, pane](QWidget *targetPage, const QString &sourceSql, const quesail::DataCommitResult &commitResult) {
+                auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
+                if (!authenticated || authenticated->readOnly || sourceSql.trimmed().isEmpty()) {
+                    pane->finishResultPageRefresh(targetPage, std::nullopt, std::nullopt, commitResult);
+                    return;
+                }
+                quesail::ConnectionProfile target = *authenticated;
+                if (target.driver != quesail::DatabaseKind::Kyuubi &&
+                    target.driver != quesail::DatabaseKind::BigQuery &&
+                    !pane->database.isEmpty() && !quesail::isFileDatabase(target.driver) &&
+                    !quesail::usesOracleSql(target.driver)) {
+                    target.database = pane->database;
+                } else if (target.driver == quesail::DatabaseKind::BigQuery && !pane->database.isEmpty()) {
+                    target.database = pane->database;
+                }
+                const QString schemaName = pane->schema;
+                quesail::QueryLimits limits;
+                if (pane->limit)
+                    limits.maxRows = pane->limit->currentData().toInt();
+                const quint64 generation = pane->resultPageGeneration(targetPage);
+                QPointer<QueryPane> paneGuard(pane);
+                QPointer<QWidget> pageGuard(targetPage);
+                struct RefreshedPageData {
+                    quesail::QueryResult result;
+                    std::optional<quesail::QueryDataSource> source;
+                };
+                runDatabaseJob(pane,
+                    [target = std::move(target), schemaName, sourceSql, limits]() -> RefreshedPageData {
+                        const auto cancel = quesail::cancellation();
+                        auto db = quesail::connectDatabase(target);
+                        if (!schemaName.isEmpty())
+                            quesail::applyQuerySchema(*db, target, schemaName, cancel);
+                        RefreshedPageData payload;
+                        payload.result = db->execute(sourceSql, limits, cancel);
+                        if (payload.result.error.isEmpty() && !payload.result.cancelled && !payload.result.columns.isEmpty()) {
+                            auto sourceProfile = target;
+                            if (target.driver == quesail::DatabaseKind::BigQuery && !schemaName.isEmpty())
+                                sourceProfile.database = target.database.section('.', 0, 0) + QLatin1Char('.') + schemaName;
+                            payload.source = quesail::queryDataSource(*db, sourceProfile, sourceSql, cancel, &payload.result);
+                            if (payload.source)
+                                payload.source->sourceSql = sourceSql;
+                        }
+                        return payload;
+                    },
+                    [paneGuard, pageGuard, generation, commitResult](std::optional<RefreshedPageData> payload, const QString &error) {
+                        if (!paneGuard || !pageGuard || paneGuard->resultPageGeneration(pageGuard) != generation)
+                            return;
+                        if (payload) {
+                            paneGuard->finishResultPageRefresh(pageGuard, std::move(payload->result),
+                                                               std::move(payload->source), commitResult, error);
+                        } else {
+                            paneGuard->finishResultPageRefresh(pageGuard, std::nullopt, std::nullopt, commitResult, error);
+                        }
+                    });
+            });
     connect(pane, &QueryPane::resultEditActivityChanged, this, &MainWindow::refreshWorkspaceActivity);
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
@@ -2136,7 +2196,7 @@ RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString 
 }
 
 void MainWindow::openSshWorkspace(const QString &id) {
-    auto *pane = createSshPane(id, false);
+    auto *pane = createSshPane(id, false, true, SshViewMode::TerminalOnly);
     if (!pane) return;
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
     const int index = addWorkspaceTab(pane, pane->tabTitle(entry->name));
@@ -2152,13 +2212,14 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
     if (driver == quesail::DatabaseKind::Ssh) {
         if (node.kind == QLatin1String("ssh_sftp")) {
             for (int i = 0; i < tabs_->count(); ++i) {
-                if (auto *existing = dynamic_cast<SshPane *>(tabs_->widget(i)); existing && existing->profileId == id) {
+                if (auto *existing = dynamic_cast<SshPane *>(tabs_->widget(i));
+                    existing && existing->profileId == id && existing->viewMode() == SshViewMode::SftpOnly) {
                     existing->showTab(1);
                     tabs_->setCurrentIndex(i);
                     return;
                 }
             }
-            if (auto *pane = createSshPane(id, false)) {
+            if (auto *pane = createSshPane(id, false, true, SshViewMode::SftpOnly)) {
                 pane->showTab(1);
                 tabs_->setCurrentIndex(addWorkspaceTab(pane, pane->tabTitle(entry->name)));
             }
@@ -2192,17 +2253,34 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
             tabs_->setCurrentIndex(index);
             return;
         }
-        if (node.kind == QLatin1String("ssh_monitor") || node.kind == QLatin1String("ssh_systemd") ||
-            node.kind == QLatin1String("ssh_nginx") || node.kind == QLatin1String("ssh_docker") ||
-            node.kind == QLatin1String("ssh_frp")) {
-            const auto section = node.kind == QLatin1String("ssh_systemd") ? ServerOpsPane::FocusSection::Systemd
-                : node.kind == QLatin1String("ssh_nginx") ? ServerOpsPane::FocusSection::Nginx
-                : node.kind == QLatin1String("ssh_docker") ? ServerOpsPane::FocusSection::Docker
-                : node.kind == QLatin1String("ssh_frp") ? ServerOpsPane::FocusSection::Frp
-                : ServerOpsPane::FocusSection::Monitor;
+        auto resolveServerOpsSection = [](const QString &kind) -> std::optional<ServerOpsPane::FocusSection> {
+            if (kind == QLatin1String("ssh_processes") || kind == QLatin1String("ssh_monitor"))
+                return ServerOpsPane::FocusSection::Processes;
+            if (kind == QLatin1String("ssh_systemd"))
+                return ServerOpsPane::FocusSection::Systemd;
+            if (kind == QLatin1String("ssh_nginx"))
+                return ServerOpsPane::FocusSection::Nginx;
+            if (kind == QLatin1String("ssh_docker"))
+                return ServerOpsPane::FocusSection::Docker;
+            if (kind == QLatin1String("ssh_frp"))
+                return ServerOpsPane::FocusSection::Frp;
+            if (kind == QLatin1String("ssh_dns"))
+                return ServerOpsPane::FocusSection::Dns;
+            if (kind == QLatin1String("ssh_firewall"))
+                return ServerOpsPane::FocusSection::Firewall;
+            if (kind == QLatin1String("ssh_python"))
+                return ServerOpsPane::FocusSection::Python;
+            if (kind == QLatin1String("ssh_updates"))
+                return ServerOpsPane::FocusSection::Updates;
+            if (kind == QLatin1String("ssh_file_search"))
+                return ServerOpsPane::FocusSection::FileSearch;
+            return std::nullopt;
+        };
+        if (const auto section = resolveServerOpsSection(node.kind)) {
             for (int i = 0; i < tabs_->count(); ++i) {
-                if (auto *existing = qobject_cast<ServerOpsPane *>(tabs_->widget(i)); existing && existing->profileId == id) {
-                    existing->openForSection(section);
+                if (auto *existing = qobject_cast<ServerOpsPane *>(tabs_->widget(i));
+                    existing && existing->profileId == id && existing->focusSection() == *section) {
+                    existing->openForSection(*section);
                     tabs_->setCurrentIndex(i);
                     return;
                 }
@@ -2211,9 +2289,9 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
                 *entry,
                 [this](const QString &targetId) { return connectionController_->authenticatedProfile(targetId); },
                 {},
-                section,
+                *section,
                 tabs_);
-            const int index = addWorkspaceTab(pane, QStringLiteral("%1 · %2").arg(entry->name, node.name));
+            const int index = addWorkspaceTab(pane, QStringLiteral("%1 · %2").arg(entry->name, quesail::trText(node.name)));
             tabs_->setCurrentIndex(index);
             return;
         }
@@ -2722,7 +2800,7 @@ QString sshSettingsPrefix(const QString &directory) {
 }
 }
 
-SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNow) {
+SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNow, SshViewMode viewMode) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &p) { return p.id == id; });
     if (entry == profiles_.cend() || entry->driver != quesail::DatabaseKind::Ssh) return nullptr;
@@ -2733,7 +2811,8 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
     auto profile = connectNow ? connectionController_->authenticatedProfile(id) : std::optional{*entry};
     if (!profile) return nullptr;
     if (!connectNow) profile->ssh.environment = connectionController_->sshEnvironment(*profile);
-    if (connectNow && profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
+    if (connectNow && viewMode != SshViewMode::SftpOnly &&
+        profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
         profile->ssh.environment == quesail::SshEnvironment::Production) {
         QMessageBox confirm(QMessageBox::Warning, "生产环境登录命令",
             quesail::trText(QString("在 %1@%2:%3 执行以下登录命令？\n\n%4"))
@@ -2747,12 +2826,14 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
         if (decision != QMessageBox::Yes && decision != QMessageBox::No) return nullptr;
         profile->ssh.runStartupCommand = decision == QMessageBox::Yes;
     }
-    QSet<int> usedNumbers;
-    for (auto *pane : sshPanes())
-        if (pane->profileId == id)
-            usedNumbers.insert(pane->sessionNumber());
     int session = 1;
-    while (usedNumbers.contains(session)) ++session;
+    if (viewMode != SshViewMode::SftpOnly) {
+        QSet<int> usedNumbers;
+        for (auto *pane : sshPanes())
+            if (pane->profileId == id && pane->viewMode() != SshViewMode::SftpOnly)
+                usedNumbers.insert(pane->sessionNumber());
+        while (usedNumbers.contains(session)) ++session;
+    }
     auto* pane = new SshPane(*profile, session, [this](const QString &hostId, const QString &key) {
         auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) { return p.id == hostId; });
         if (found == profiles_.end()) return false;
@@ -2779,11 +2860,11 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
         }
         const auto selected = chooseSshConnection(root->profileId);
         if (!anchor || selected.isEmpty()) return;
-        if (auto *child = createSshPane(selected, true)) {
+        if (auto *child = createSshPane(selected, true, true, SshViewMode::TerminalOnly)) {
             if (anchor) anchor->addSplit(child, orientation);
             else child->deleteLater();
         }
-    }, split, nullptr, connectNow, [this, id] { return connectionController_->authenticatedProfile(id); });
+    }, split, nullptr, connectNow, [this, id] { return connectionController_->authenticatedProfile(id); }, viewMode);
     pane->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
     if (!connectNow) return pane;
     QSettings settings;
@@ -3573,7 +3654,7 @@ void MainWindow::exportCurrent() {
     quesail::ui::ExportContext context;
     auto kind = quesail::DatabaseKind::SQLite;
     if (auto *pane = currentPane()) {
-        if (pane->hasResultEdits() || pane->committingResultEdits()) {
+        if (pane->hasActiveResultEdits() || pane->committingResultEdits()) {
             status_->setText("请先结束查询结果编辑再导出。");
             return;
         }
@@ -3581,9 +3662,7 @@ void MainWindow::exportCurrent() {
             status_->setText("请等待查询完成后再导出");
             return;
         }
-        auto *grid = qobject_cast<QTableView *>(pane->resultTabs->currentWidget());
-        auto *model = pane->editingResultRows() && grid == pane->table ? pane->model
-            : grid ? dynamic_cast<ResultModel *>(grid->model()) : pane->model;
+        auto *model = pane->activeResultSourceModel();
         if (model)
             result = model->displayedResult();
         context = pane->resultExportContext;
@@ -4687,7 +4766,13 @@ void MainWindow::restoreSession() {
         } else if (kind == "redisConsole") {
             if (!openRedisConsole(id, q["database"].toString(), q["commandDraft"].toString())) continue;
         } else if (kind == "ssh") {
-            auto *pane = createSshPane(id, false, false);
+            const auto parseViewMode = [](const QJsonObject &obj) {
+                const QString mode = obj["viewMode"].toString();
+                if (mode == QLatin1String("sftp")) return SshViewMode::SftpOnly;
+                if (mode == QLatin1String("all")) return SshViewMode::LegacyAll;
+                return SshViewMode::TerminalOnly;
+            };
+            auto *pane = createSshPane(id, false, false, parseViewMode(q));
             if (!pane) continue;
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                               [&](const auto &p) { return p.id == id; });
@@ -4696,7 +4781,7 @@ void MainWindow::restoreSession() {
             const auto children = q["children"].toArray();
             for (int index = 0; index < qMin(3, int(children.size())); ++index) {
                 const auto state = children.at(index).toObject();
-                if (auto *child = createSshPane(state["profileId"].toString(), true, false)) {
+                if (auto *child = createSshPane(state["profileId"].toString(), true, false, parseViewMode(state))) {
                     pane->addSplit(child, orientation);
                     child->restoreView(state);
                 }

@@ -26,6 +26,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QTime>
+#include <cmath>
 #include <limits>
 #include "quesail/cql_values.hpp"
 #include "quesail/cql_views.hpp"
@@ -539,7 +540,95 @@ QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVec
     for(auto index:primaryKeyColumns(d)){if(isNull(original[index]))fail("主键含 NULL，无法唯一定位记录");clauses<<quoteIdentifier(d.columns[index].name,k)+" = "+bindColumn(args,original[index],k,d.columns[index]);}
     if(clauses.isEmpty())fail("没有主键，无法写入记录");return clauses.join(" AND ");
 }
-bool equalValue(const QVariant& a,const QVariant& b){if(isNull(a) || isNull(b))return isNull(a)&&isNull(b);return a.userType()==b.userType() && a==b;}
+bool isSignedIntegerVariantType(int type) {
+    return type == QMetaType::SChar || type == QMetaType::Short ||
+           type == QMetaType::Int || type == QMetaType::Long ||
+           type == QMetaType::LongLong;
+}
+
+bool isUnsignedIntegerVariantType(int type) {
+    return type == QMetaType::UChar || type == QMetaType::UShort ||
+           type == QMetaType::UInt || type == QMetaType::ULong ||
+           type == QMetaType::ULongLong;
+}
+
+bool isFloatingVariantType(int type) {
+    return type == QMetaType::Float || type == QMetaType::Double;
+}
+
+bool isDateTimeVariantType(int type) {
+    return type == QMetaType::QDate || type == QMetaType::QTime ||
+           type == QMetaType::QDateTime;
+}
+
+bool equalValue(const QVariant& a, const QVariant& b) {
+    if (isNull(a) || isNull(b))
+        return isNull(a) && isNull(b);
+    const int ta = a.userType();
+    const int tb = b.userType();
+    if (ta == tb)
+        return a == b;
+    if (ta == QMetaType::QByteArray || tb == QMetaType::QByteArray ||
+        ta == QMetaType::Bool || tb == QMetaType::Bool)
+        return false;
+
+    const bool signedA = isSignedIntegerVariantType(ta);
+    const bool unsignedA = isUnsignedIntegerVariantType(ta);
+    const bool signedB = isSignedIntegerVariantType(tb);
+    const bool unsignedB = isUnsignedIntegerVariantType(tb);
+    if ((signedA || unsignedA) && (signedB || unsignedB)) {
+        if (signedA && signedB)
+            return a.toLongLong() == b.toLongLong();
+        if (unsignedA && unsignedB)
+            return a.toULongLong() == b.toULongLong();
+        const qint64 s = signedA ? a.toLongLong() : b.toLongLong();
+        const quint64 u = unsignedA ? a.toULongLong() : b.toULongLong();
+        return s >= 0 && static_cast<quint64>(s) == u;
+    }
+
+    auto matchIntAndString = [](const QVariant& intVar, bool isSigned, const QString& str) {
+        if (str.isEmpty() || str.trimmed() != str)
+            return false;
+        bool ok = false;
+        if (isSigned) {
+            const qint64 parsed = str.toLongLong(&ok);
+            return ok && str == QString::number(parsed) && parsed == intVar.toLongLong();
+        }
+        const quint64 parsed = str.toULongLong(&ok);
+        return ok && str == QString::number(parsed) && parsed == intVar.toULongLong();
+    };
+    if ((signedA || unsignedA) && tb == QMetaType::QString)
+        return matchIntAndString(a, signedA, b.toString());
+    if ((signedB || unsignedB) && ta == QMetaType::QString)
+        return matchIntAndString(b, signedB, a.toString());
+
+    const bool floatA = isFloatingVariantType(ta);
+    const bool floatB = isFloatingVariantType(tb);
+    if ((floatA && (floatB || signedB || unsignedB)) ||
+        (floatB && (signedA || unsignedA))) {
+        const double da = a.toDouble();
+        const double db = b.toDouble();
+        return std::isfinite(da) && std::isfinite(db) && da == db;
+    }
+    auto matchFloatAndString = [](double numVal, const QString& str) {
+        if (!std::isfinite(numVal) || str.isEmpty() || str.trimmed() != str)
+            return false;
+        bool ok = false;
+        const double parsed = str.toDouble(&ok);
+        return ok && std::isfinite(parsed) && parsed == numVal;
+    };
+    if (floatA && tb == QMetaType::QString)
+        return matchFloatAndString(a.toDouble(), b.toString());
+    if (floatB && ta == QMetaType::QString)
+        return matchFloatAndString(b.toDouble(), a.toString());
+
+    if (isDateTimeVariantType(ta) && tb == QMetaType::QString)
+        return a.toString() == b.toString();
+    if (isDateTimeVariantType(tb) && ta == QMetaType::QString)
+        return b.toString() == a.toString();
+
+    return false;
+}
 
 int dataColumn(const TableDefinition& schema, const QString& name) {
     for (int i = 0; i < schema.columns.size(); ++i)

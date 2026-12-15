@@ -25,7 +25,22 @@ public:
         int row = -1;
         int column = -1;
     };
-    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : hasView() ? displayRows_.size() : result_.rows.size(); }
+    int totalViewRowCount() const { return hasView() ? displayRows_.size() : result_.rows.size(); }
+    int pageSize() const { return pageSize_; }
+    int pageIndex() const { return pageIndex_; }
+    int pageCount() const {
+        const int total = totalViewRowCount();
+        return (pageSize_ <= 0 || total <= 0) ? 1 : (total + pageSize_ - 1) / pageSize_;
+    }
+    int pageStartRow() const {
+        return pageSize_ <= 0 ? 0 : qMin(pageIndex_ * pageSize_, totalViewRowCount());
+    }
+    int rowCount(const QModelIndex& parent = {}) const override {
+        if (parent.isValid()) return 0;
+        const int total = totalViewRowCount();
+        if (pageSize_ <= 0) return total;
+        return qMax(0, qMin(pageSize_, total - pageStartRow()));
+    }
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : result_.columns.size(); }
     QVariant data(const QModelIndex&, int role) const override;
     QVariant headerData(int, Qt::Orientation, int role) const override;
@@ -54,8 +69,14 @@ public:
     static bool sameHighlightValue(const QVariant& a, const QVariant& b);
     static QColor matchingCellBackground(bool dark);
     const quesail::QueryResult& result() const { return result_; }
-    int sourceRow(int row) const { return hasView() ? displayRows_.at(row) : row; }
+    int sourceRow(int row) const {
+        const int viewRow = pageStartRow() + row;
+        return hasView() ? displayRows_.at(viewRow) : viewRow;
+    }
     quesail::QueryResult displayedResult() const;
+    quesail::QueryResult currentPageResult() const;
+    void setPageSize(int size);
+    void setPageIndex(int page);
     const QVector<SortColumn>& sortColumns() const { return sort_; }
     const std::optional<Filter> filter() const { return filters_.size() == 1 ? std::optional<Filter>(filters_.first()) : std::nullopt; }
     const QVector<Filter>& filters() const { return filters_; }
@@ -74,6 +95,7 @@ public:
     bool hasFilter() const { return !filters_.isEmpty() || !whereFilter_.isEmpty(); }
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
+    void clampPageIndex();
     void rebuildView();
     void rebuildColumnCache();
     void rebuildSearchMatches();
@@ -101,4 +123,6 @@ private:
     QVector<SearchMatch> searchMatches_;
     QSet<quint64> searchMatchKeys_;
     int currentSearchMatchIndex_ = -1;
+    int pageSize_ = 0;
+    int pageIndex_ = 0;
 };

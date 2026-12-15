@@ -446,11 +446,16 @@ CatalogResult loadInfraCatalog(const ConnectionProfile &profile, const CatalogNo
                      profile.ssh.portForwards.isEmpty()
                          ? QString{}
                          : quesail::trText(QStringLiteral("%1 条规则")).arg(profile.ssh.portForwards.size()));
-            addChild(QStringLiteral("ssh_monitor"), QStringLiteral("系统监控与进程"), QStringLiteral("monitor"));
+            addChild(QStringLiteral("ssh_processes"), QStringLiteral("进程监控"), QStringLiteral("processes"));
             addChild(QStringLiteral("ssh_systemd"), QStringLiteral("Systemd 服务"), QStringLiteral("systemd"));
             addChild(QStringLiteral("ssh_nginx"), QStringLiteral("Nginx 配置"), QStringLiteral("nginx"));
             addChild(QStringLiteral("ssh_docker"), QStringLiteral("Docker 容器"), QStringLiteral("docker"));
             addChild(QStringLiteral("ssh_frp"), QStringLiteral("FRP 内网穿透"), QStringLiteral("frp"));
+            addChild(QStringLiteral("ssh_dns"), QStringLiteral("DNS 配置"), QStringLiteral("dns"));
+            addChild(QStringLiteral("ssh_firewall"), QStringLiteral("防火墙管理"), QStringLiteral("firewall"));
+            addChild(QStringLiteral("ssh_python"), QStringLiteral("Python 环境"), QStringLiteral("python"));
+            addChild(QStringLiteral("ssh_updates"), QStringLiteral("系统更新"), QStringLiteral("updates"));
+            addChild(QStringLiteral("ssh_file_search"), QStringLiteral("文件搜索"), QStringLiteral("file_search"));
         }
         return result;
     }

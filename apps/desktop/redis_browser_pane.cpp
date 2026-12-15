@@ -221,7 +221,7 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     const auto environment = quesail::sshEnvironmentLabel(profile.ssh.environment);
     auto *title = plainLabel(QString("%1 · db%2").arg(profile.name, database) +
                              (environment.isEmpty() ? QString{} : QString("  ·  %1").arg(environment)) +
-                             (profile.readOnly ? QStringLiteral("  ·  只读") : QString{}));
+                             (profile.readOnly ? quesail::trText(QStringLiteral("  ·  只读")) : QString{}));
     if (profile.ssh.environment == quesail::SshEnvironment::Production)
         title->setStyleSheet(title->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028");
     auto font = title->font();
@@ -726,9 +726,9 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
             const auto progress = totalKeys_ ? quesail::trText(QString("已加载 %1 / %2 个键")).arg(keys_.size()).arg(*totalKeys_)
                                              : quesail::trText(QString("已加载 %1 个键")).arg(keys_.size());
             status_->setText(progress +
-                (limited_ ? QStringLiteral(" · 已达浏览上限，请缩小匹配范围") :
-                 cursor_ == "0" ? QStringLiteral(" · 扫描完成") : QStringLiteral(" · 可以继续扫描")) +
-                (oversized_ ? QStringLiteral(" · 已跳过超出长度限制的键") : QString{}));
+                (limited_ ? quesail::trText(QStringLiteral(" · 已达浏览上限，请缩小匹配范围")) :
+                 cursor_ == "0" ? quesail::trText(QStringLiteral(" · 扫描完成")) : quesail::trText(QStringLiteral(" · 可以继续扫描"))) +
+                (oversized_ ? quesail::trText(QStringLiteral(" · 已跳过超出长度限制的键")) : QString{}));
             updateControls();
             if (!result.rows.isEmpty())
                 emptyPages_ = 0;

@@ -27,6 +27,14 @@ void setExportDirectory(QWidget &, const QString &customDirectory);
 QString resolveDefaultFileDirectory(const QWidget *, bool forWrite = false);
 QString exportDirectory(const QWidget *);
 QString defaultOpenDirectory(const QWidget *, const QString &preferredPath = {});
+void configureOpenFileDialog(QFileDialog &, const QWidget *parent,
+                             const QString &initialPath = {},
+                             const QString &filters = {},
+                             bool showHidden = false);
+QString chooseOpenFile(QWidget *parent, const QString &title,
+                       const QString &initialPath = {},
+                       const QString &filters = {},
+                       bool showHidden = false);
 QString defaultSaveFilePath(const QWidget *, const QString &defaultFileName,
                             const QString &preferredPath = {});
 QString exportStem(const ExportContext &, const QString &purpose,

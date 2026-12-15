@@ -12192,7 +12192,7 @@ a
         QCOMPARE(service.sessionCount(), 0);
     }
     void queryTabsOwnTransactionsAndShowMultipleResults(){
-        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),8);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),8);QCOMPARE(results->tabText(1),QString("结果 2"));auto* secondPage=results->widget(1);QVERIFY(secondPage);QVERIFY(!secondPage->findChild<QTableView*>("resultTable"));results->setCurrentIndex(1);auto* second=secondPage->findChild<QTableView*>("resultTable");QVERIFY(second && second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
         auto* begin=window.findChild<QToolButton*>("beginTransaction");auto* rollback=window.findChild<QToolButton*>("rollbackTransaction");QVERIFY(begin->isEnabled());begin->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(rollback->isEnabled());QCOMPARE(results->count(),8);QVERIFY(!begin->isEnabled());rollback->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!rollback->isEnabled());QCOMPARE(results->count(),8);QVERIFY(begin->isEnabled());
         auto* current=window.findChild<QToolButton*>("runStatement");editor->setPlainText("SELECT 3; SELECT 4;");auto cursor=editor->textCursor();cursor.setPosition(14);editor->setTextCursor(cursor);current->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);auto* first=window.findChild<QTableView*>("resultTable");QCOMPARE(first->model()->index(0,0).data(Qt::UserRole).toInt(),4);
     }
@@ -12858,7 +12858,7 @@ a
         columns.result.rows = {{"id", "INTEGER"}};
         columns.results = {columns.result};
         definition->applyOutcome(columns, "1 行", nullptr);
-        QCOMPARE(definition->resultTabs->currentWidget(), static_cast<QWidget *>(definition->table));
+        QCOMPARE(definition->activeResultGrid(), static_cast<QTableView *>(definition->table));
         QCOMPARE(visibleResultPages(*definition), 1);
         QueryOutcome failure;
         failure.result.error = "目录权限不足";
@@ -15623,7 +15623,7 @@ a
         const auto tabCount = tabs->count();
         auto* grid = pane->table;
         QCOMPARE(tabs->count(), tabCount);
-        QCOMPARE(pane->resultTabs->currentWidget(), grid);
+        QCOMPARE(pane->activeResultGrid(), static_cast<QTableView *>(grid));
         QVERIFY(!QApplication::activeModalWidget());
         QVERIFY(source->isHidden());
         auto* edit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
@@ -15671,12 +15671,59 @@ a
         QVERIFY(model->setData(model->index(1, 0), 3));
         commit->click();
         QTRY_COMPARE(committed.size(), 2);
-        QTRY_VERIFY(!pane->editingResultRows());
-        QCOMPARE(grid->model(), pane->model);
+        // Server DEFAULT on the inserted row triggers an automatic single-SELECT refresh and keeps the grid editable.
+        auto* editStatus = pane->findChild<QLabel*>("queryResultEditStatus");
+        QVERIFY(editStatus);
+        QTRY_VERIFY(pane->editingResultRows() && editStatus->text().contains(QStringLiteral("可继续编辑")));
+        auto* refreshedEdit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(refreshedEdit && !refreshedEdit->busy());
+        auto* refreshedModel = qobject_cast<DataGridModel*>(grid->model());
+        QVERIFY(refreshedModel && refreshedModel->pendingCount() == 0);
+        QCOMPARE(refreshedModel->rowCount(), 1);
+        QCOMPARE(refreshedModel->index(0, 1).data(Qt::EditRole).toString(), QStringLiteral("changed"));
         QVERIFY(source->isHidden());
         QVERIFY(pane->summary->text().contains("已提交"));
+        auto* footer = pane->findChild<QWidget*>("queryResultFooter");
+        auto* statusStrip = pane->findChild<QWidget*>("queryResultStatusStrip");
+        auto* selectionLabel = pane->findChild<QLabel*>("querySelectionSummary");
+        auto* filteredLabel = pane->findChild<QLabel*>("queryFilteredResultCount");
+        auto* resultHeader = pane->findChild<QWidget*>("resultHeader");
+        auto* pageProgress = pane->findChild<QLabel*>("queryResultPageProgress");
+        auto* totalRowLabel = pane->findChild<QLabel*>("queryResultRowCount");
+        auto* firstPage = pane->findChild<QToolButton*>("firstResultPage");
+        auto* prevPage = pane->findChild<QToolButton*>("previousResultPage");
+        auto* nextPage = pane->findChild<QToolButton*>("nextResultPage");
+        auto* lastPage = pane->findChild<QToolButton*>("lastResultPage");
+        auto* pageSizeBox = pane->findChild<QComboBox*>("queryResultPageSize");
+        auto* footerExport = pane->findChild<QToolButton*>("exportResultFooter");
+        QVERIFY(footer && statusStrip && selectionLabel && filteredLabel && resultHeader &&
+                pageProgress && totalRowLabel && firstPage && prevPage && nextPage && lastPage &&
+                pageSizeBox && footerExport);
+        QVERIFY(statusStrip->isVisible() && editStatus->isVisible());
+        QVERIFY(editStatus->text().contains("已提交"));
+        QVERIFY(footer->isVisible() && footerExport->isEnabled());
+        QVERIFY(!resultHeader->isAncestorOf(selectionLabel));
+        QVERIFY(!resultHeader->isAncestorOf(filteredLabel));
+        QVERIFY(statusStrip->isAncestorOf(selectionLabel));
+        QVERIFY(statusStrip->isAncestorOf(filteredLabel));
+        QVERIFY(statusStrip->isAncestorOf(editStatus));
+        QVERIFY(statusStrip->mapTo(pane, QPoint(0, 0)).y() < footer->mapTo(pane, QPoint(0, 0)).y());
         const auto saved = database->execute("SELECT label FROM inline_rows ORDER BY id", {}, cancel);
         QCOMPARE(saved.rows, (QVector<QVector<QVariant>>{{"first"}, {"changed"}, {"default label"}}));
+
+        // Pure UPDATE commit continues editing in place without requiring query re-execution.
+        QVERIFY(refreshedModel->setData(refreshedModel->index(0, 1), QStringLiteral("changed-again")));
+        refreshedEdit->findChild<QToolButton*>("commitCachedQueryRows")->click();
+        QTRY_COMPARE(committed.size(), 3);
+        QVERIFY(pane->editingResultRows());
+        QCOMPARE(refreshedModel->pendingCount(), 0);
+        QVERIFY(editStatus->text().contains(QStringLiteral("可继续编辑")));
+        const auto secondSaved = database->execute("SELECT label FROM inline_rows WHERE id = 2", {}, cancel);
+        QCOMPARE(secondSaved.rows.front().front().toString(), QStringLiteral("changed-again"));
+        QVERIFY(refreshedModel->setData(refreshedModel->index(0, 1), QStringLiteral("changed")));
+        refreshedEdit->findChild<QToolButton*>("commitCachedQueryRows")->click();
+        QTRY_COMPARE(committed.size(), 4);
+        QCOMPARE(refreshedModel->pendingCount(), 0);
 
         run("SELECT * FROM main.inline_rows WHERE id = 100;");
         QTRY_COMPARE(queried.size(), 2);
@@ -15684,15 +15731,148 @@ a
         QTRY_VERIFY(pane->editingResultRows());
         auto* emptyEdit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
         QVERIFY(emptyEdit && emptyEdit->findChild<QToolButton*>("insertCachedQueryRow")->isEnabled());
-        emptyEdit->findChild<QToolButton*>("closeCachedQueryRows")->click();
-        QVERIFY(!pane->editingResultRows());
-        QVERIFY(source->isVisible());
-        QCOMPARE(source->text(), QString("编辑结果"));
-        source->click();
-        QVERIFY(pane->editingResultRows());
-        run("SELECT * FROM main.inline_rows;");
+        QVERIFY(!emptyEdit->findChild<QToolButton*>("closeCachedQueryRows"));
+        QVERIFY(footer->isAncestorOf(emptyEdit));
+        QVERIFY(emptyEdit->mapTo(pane, QPoint(0, 0)).y() >= grid->mapTo(pane, QPoint(0, 0)).y());
+        QVERIFY(source->isHidden());
+
+        // Populate 105 more rows (total 108) and verify bottom pagination, selection strip above footer,
+        // and secondary result set footer controls without explicit enter/exit edit transitions.
+        run("WITH RECURSIVE cnt(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM cnt WHERE x < 114) "
+            "INSERT INTO main.inline_rows(id, label) SELECT x, 'row-' || x FROM cnt;");
         QTRY_COMPARE(queried.size(), 3);
+        run("SELECT * FROM main.inline_rows;");
+        QTRY_COMPARE(queried.size(), 4);
         QTRY_VERIFY(pane->editingResultRows());
+        QVERIFY(source->isHidden());
+        QCOMPARE(pane->model->totalViewRowCount(), 108);
+        QCOMPARE(pane->model->rowCount(), 100);
+        QCOMPARE(pageProgress->text(), QStringLiteral("第 1 / 2 页"));
+        QCOMPARE(totalRowLabel->text(), QStringLiteral("108 行"));
+        QVERIFY(!firstPage->isEnabled() && !prevPage->isEnabled());
+        QVERIFY(nextPage->isEnabled() && lastPage->isEnabled());
+
+        // Multi-cell selection places statistics in the strip above the footer, not top-right header.
+        grid->selectionModel()->select(
+            QItemSelection(grid->model()->index(0, 0), grid->model()->index(1, 1)),
+            QItemSelectionModel::ClearAndSelect);
+        QTRY_VERIFY(selectionLabel->isVisible() && !selectionLabel->text().isEmpty());
+        QVERIFY(statusStrip->isVisible());
+
+        // Navigate to Page 2 while staying inline-editable.
+        nextPage->click();
+        QTRY_VERIFY(pane->editingResultRows());
+        auto* page2Model = qobject_cast<DataGridModel*>(grid->model());
+        QVERIFY(page2Model);
+        QCOMPARE(page2Model->rowCount(), 8);
+        QCOMPARE(page2Model->headerData(0, Qt::Vertical, Qt::DisplayRole).toString(), QStringLiteral("101"));
+        QCOMPARE(pageProgress->text(), QStringLiteral("第 2 / 2 页"));
+        QVERIFY(firstPage->isEnabled() && prevPage->isEnabled());
+        QVERIFY(!nextPage->isEnabled() && !lastPage->isEnabled());
+
+        // Uncommitted edit blocks page navigation until discarded.
+        QVERIFY(page2Model->setData(page2Model->index(0, 1), QStringLiteral("page2-dirty")));
+        QVERIFY(!prevPage->isEnabled());
+        auto* page2Edit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(page2Edit);
+        page2Edit->findChild<QToolButton*>("discardCachedQueryRows")->click();
+        QVERIFY(prevPage->isEnabled());
+
+        // Changing page size shows all 108 rows on a single page.
+        const int idx250 = pageSizeBox->findData(250);
+        QVERIFY(idx250 >= 0);
+        pageSizeBox->setCurrentIndex(idx250);
+        emit pageSizeBox->activated(idx250);
+        QTRY_VERIFY(pane->editingResultRows());
+        QCOMPARE(pane->model->rowCount(), 108);
+        QCOMPARE(pageProgress->text(), QStringLiteral("第 1 / 1 页"));
+
+        // Multi-statement queries encapsulate per-result controls inside each result tab
+        // and allow independent inline editing on every eligible result set.
+        run("SELECT * FROM main.inline_rows; SELECT 1 AS alpha, 2 AS beta;");
+        QTRY_COMPARE(queried.size(), 5);
+        QVERIFY(pane->resultTabs->count() >= 3);
+        auto* tab0 = pane->resultTabs->widget(0);
+        auto* tab1 = pane->resultTabs->widget(1);
+        QVERIFY(tab0 && tab1 && tab0 != tab1);
+        pane->resultTabs->setCurrentWidget(tab1);
+        auto* tab1Footer = tab1->findChild<QWidget*>("queryResultFooter");
+        auto* tab1Header = tab1->findChild<QWidget*>("resultHeader");
+        auto* tab1Export = tab1->findChild<QToolButton*>("exportResultFooter");
+        auto* tab1Rows = tab1->findChild<QLabel*>("queryResultRowCount");
+        QVERIFY(tab1Header && tab1Footer && tab1Export && tab1Rows);
+        QVERIFY(tab1Header->isVisible() && tab1Footer->isVisible() && tab1Export->isEnabled());
+        QCOMPARE(tab1Rows->text(), QStringLiteral("1 行"));
+        QVERIFY(!tab1->findChild<CachedQueryRowsEditor*>("queryResultEditor"));
+
+        // Non-result tabs (消息) do not show result headers/footers/status strips.
+        pane->resultTabs->setCurrentWidget(pane->messages);
+        QVERIFY(!tab0->findChild<QWidget*>("resultHeader")->isVisible());
+        QVERIFY(!tab1Header->isVisible());
+        QVERIFY(!tab1Footer->isVisible());
+
+        // Same-table multi-statement query: both tabs are independently editable and filtered.
+        run("SELECT * FROM main.inline_rows; SELECT * FROM main.inline_rows;");
+        QTRY_COMPARE(queried.size(), 6);
+        QVERIFY(pane->resultTabs->count() >= 3);
+        auto* page0 = pane->resultTabs->widget(0);
+        auto* page1 = pane->resultTabs->widget(1);
+        QVERIFY(page0 && page1 && page0 != page1);
+        QTRY_VERIFY(page0->findChild<CachedQueryRowsEditor*>("queryResultEditor") != nullptr);
+
+        // Filter page0 independently; verify page0 shrinks to 1 row before inspecting page1.
+        auto* filterCol0 = page0->findChild<QComboBox*>("queryResultInlineFilterColumn");
+        auto* filterOp0 = page0->findChild<QComboBox*>("queryResultInlineFilterOp");
+        auto* filterVal0 = page0->findChild<QLineEdit*>("queryResultInlineFilterValue");
+        auto* filterApply0 = page0->findChild<QToolButton*>("applyQueryResultInlineFilter");
+        QVERIFY(filterCol0 && filterOp0 && filterVal0 && filterApply0);
+        const int col0Idx = filterCol0->findData(0);
+        const int eqOpIdx = filterOp0->findData(int(quesail::DataFilter::Equal));
+        QVERIFY(col0Idx >= 0 && eqOpIdx >= 0);
+        filterCol0->setCurrentIndex(col0Idx);
+        filterOp0->setCurrentIndex(eqOpIdx);
+        filterVal0->setText(QStringLiteral("1"));
+        filterApply0->click();
+        QTRY_COMPARE(pane->table->model()->rowCount(), 1);
+
+        // Switching to page1 lazily initializes it with its own un-filtered grid AND active inline editor.
+        pane->resultTabs->setCurrentWidget(page1);
+        QTRY_VERIFY(page1->findChild<CachedQueryRowsEditor*>("queryResultEditor") != nullptr);
+        auto* grid1 = pane->activeResultGrid();
+        QVERIFY(grid1 && grid1 != pane->table);
+        auto* editModel1 = qobject_cast<DataGridModel*>(grid1->model());
+        QVERIFY(editModel1);
+        QVERIFY(editModel1->rowCount() > 1);
+        auto* filterBar1 = page1->findChild<QWidget*>("queryResultFilterBar");
+        auto* filterVal1 = page1->findChild<QLineEdit*>("queryResultInlineFilterValue");
+        QVERIFY(filterBar1 && filterBar1->isVisible());
+        QVERIFY(filterVal1 && filterVal1->text().isEmpty());
+
+        // Committing an edit in page1 persists to DB, keeps page1 editable in place for follow-up edits,
+        // and invalidates sibling page0's snapshot.
+        QVERIFY(editModel1->setData(editModel1->index(0, 1), QStringLiteral("multi-edited")));
+        auto* edit1 = page1->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(edit1);
+        edit1->findChild<QToolButton*>("commitCachedQueryRows")->click();
+        QTRY_COMPARE(committed.size(), 5);
+        QVERIFY(page1->findChild<CachedQueryRowsEditor*>("queryResultEditor") == edit1);
+        QCOMPARE(editModel1->pendingCount(), 0);
+        auto* page1EditStatus = page1->findChild<QLabel*>("queryResultEditStatus");
+        QVERIFY(page1EditStatus && page1EditStatus->text().contains(QStringLiteral("可继续编辑")));
+        const auto multiSaved = database->execute("SELECT label FROM inline_rows ORDER BY id LIMIT 1", {}, cancel);
+        QCOMPARE(multiSaved.rows.front().front().toString(), QStringLiteral("multi-edited"));
+
+        QVERIFY(editModel1->setData(editModel1->index(0, 1), QStringLiteral("multi-edited-2")));
+        edit1->findChild<QToolButton*>("commitCachedQueryRows")->click();
+        QTRY_COMPARE(committed.size(), 6);
+        QCOMPARE(editModel1->pendingCount(), 0);
+        const auto multiSaved2 = database->execute("SELECT label FROM inline_rows ORDER BY id LIMIT 1", {}, cancel);
+        QCOMPARE(multiSaved2.rows.front().front().toString(), QStringLiteral("multi-edited-2"));
+
+        pane->resultTabs->setCurrentWidget(page0);
+        QVERIFY(!page0->findChild<CachedQueryRowsEditor*>("queryResultEditor"));
+        auto* page0EditStatus = page0->findChild<QLabel*>("queryResultEditStatus");
+        QVERIFY(page0EditStatus && page0EditStatus->text().contains(QStringLiteral("过期")));
     }
 
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
@@ -17122,30 +17302,147 @@ a
         sshProfile.ssh.host = QStringLiteral("127.0.0.1");
         sshProfile.ssh.port = 22;
         sshProfile.ssh.user = QStringLiteral("ops");
-        ServerOpsPane srvPaneObj(sshProfile, {}, {}, ServerOpsPane::FocusSection::Nginx);
-        auto* srvPane = &srvPaneObj;
+        sshProfile.ssh.authentication = SshAuthentication::Agent;
 
-        auto* nginxEd = srvPane->findChild<QPlainTextEdit*>("serverOpsNginxEditor");
-        auto* nginxValidate = srvPane->findChild<QToolButton*>("serverOpsNginxValidate");
-        auto* nginxDiag = srvPane->findChild<QLabel*>("serverOpsNginxDiag");
+        // Each ServerOpsPane section stays strictly isolated when opened for a host.
+        ServerOpsPane nginxPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Nginx);
+        QVERIFY(!nginxPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(!nginxPane.findChild<QPlainTextEdit*>("serverOpsFrpEditor"));
+        QVERIFY(!nginxPane.findChild<QPlainTextEdit*>("serverOpsSystemdEditor"));
+        QVERIFY(!nginxPane.findChild<QTableView*>("serverOpsDockerGrid"));
+        QVERIFY(!nginxPane.findChild<QTableView*>("serverOpsProcGrid"));
+        auto* nginxEd = nginxPane.findChild<QPlainTextEdit*>("serverOpsNginxEditor");
+        auto* nginxValidate = nginxPane.findChild<QToolButton*>("serverOpsNginxValidate");
+        auto* nginxDiag = nginxPane.findChild<QLabel*>("serverOpsNginxDiag");
         QVERIFY(nginxEd && nginxValidate && nginxDiag);
         nginxEd->setPlainText("server { listen 8088; server_name demo.local; }");
         nginxValidate->click();
         QVERIFY(nginxDiag->text().contains("demo.local"));
 
-        auto* systemdEd = srvPane->findChild<QPlainTextEdit*>("serverOpsSystemdEditor");
-        auto* systemdValidate = srvPane->findChild<QToolButton*>("serverOpsValidateSystemd");
-        auto* systemdDiag = srvPane->findChild<QLabel*>("serverOpsSystemdDiag");
+        ServerOpsPane systemdPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Systemd);
+        QVERIFY(!systemdPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(!systemdPane.findChild<QTableView*>("serverOpsProcGrid"));
+        QVERIFY(!systemdPane.findChild<QPlainTextEdit*>("serverOpsNginxEditor"));
+        QVERIFY(!systemdPane.findChild<QPlainTextEdit*>("serverOpsFrpEditor"));
+        auto* systemdEd = systemdPane.findChild<QPlainTextEdit*>("serverOpsSystemdEditor");
+        auto* systemdValidate = systemdPane.findChild<QToolButton*>("serverOpsValidateSystemd");
+        auto* systemdDiag = systemdPane.findChild<QLabel*>("serverOpsSystemdDiag");
         QVERIFY(systemdEd && systemdValidate && systemdDiag);
         systemdValidate->click();
         QVERIFY(systemdDiag->text().contains("Systemd 语法有效"));
 
-        auto* frpEd = srvPane->findChild<QPlainTextEdit*>("serverOpsFrpEditor");
-        auto* frpValidate = srvPane->findChild<QToolButton*>("serverOpsFrpValidate");
-        auto* frpDiag = srvPane->findChild<QLabel*>("serverOpsFrpDiag");
+        ServerOpsPane frpPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Frp);
+        QVERIFY(!frpPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(!frpPane.findChild<QPlainTextEdit*>("serverOpsNginxEditor"));
+        QVERIFY(!frpPane.findChild<QPlainTextEdit*>("serverOpsSystemdEditor"));
+        auto* frpEd = frpPane.findChild<QPlainTextEdit*>("serverOpsFrpEditor");
+        auto* frpValidate = frpPane.findChild<QToolButton*>("serverOpsFrpValidate");
+        auto* frpDiag = frpPane.findChild<QLabel*>("serverOpsFrpDiag");
         QVERIFY(frpEd && frpValidate && frpDiag);
         frpValidate->click();
         QVERIFY(frpDiag->text().contains("7000"));
+
+        ServerOpsPane dockerPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Docker);
+        QVERIFY(!dockerPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(dockerPane.findChild<QTableView*>("serverOpsDockerGrid"));
+        QVERIFY(!dockerPane.findChild<QPlainTextEdit*>("serverOpsNginxEditor"));
+        QVERIFY(!dockerPane.findChild<QPlainTextEdit*>("serverOpsFrpEditor"));
+
+        ServerOpsPane processesPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Processes);
+        QVERIFY(!processesPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(processesPane.findChild<QTableView*>("serverOpsProcGrid"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsSystemdEditor"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsNginxEditor"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsFrpEditor"));
+        QVERIFY(!processesPane.findChild<QTableView*>("serverOpsDockerGrid"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
+        QVERIFY(!processesPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
+        QVERIFY(!processesPane.findChild<QListWidget*>("serverOpsSearchResults"));
+
+        ServerOpsPane dnsPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Dns);
+        QVERIFY(!dnsPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(dnsPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+        QVERIFY(dnsPane.findChild<QLineEdit*>("serverOpsDnsDomain"));
+        QVERIFY(!dnsPane.findChild<QTableView*>("serverOpsProcGrid"));
+        QVERIFY(!dnsPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
+        QVERIFY(!dnsPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
+        QVERIFY(!dnsPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
+        QVERIFY(!dnsPane.findChild<QListWidget*>("serverOpsSearchResults"));
+
+        ServerOpsPane firewallPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Firewall);
+        QVERIFY(!firewallPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(firewallPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
+        QVERIFY(!firewallPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+        QVERIFY(!firewallPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
+        QVERIFY(!firewallPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
+
+        ServerOpsPane pythonPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Python);
+        QVERIFY(!pythonPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(pythonPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
+        QVERIFY(!pythonPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+        QVERIFY(!pythonPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
+        QVERIFY(!pythonPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
+
+        ServerOpsPane updatesPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Updates);
+        QVERIFY(!updatesPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(updatesPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
+        QVERIFY(!updatesPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+        QVERIFY(!updatesPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
+        QVERIFY(!updatesPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
+
+        ServerOpsPane fileSearchPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::FileSearch);
+        QVERIFY(!fileSearchPane.findChild<QTabWidget*>("serverOpsTabs"));
+        QVERIFY(fileSearchPane.findChild<QListWidget*>("serverOpsSearchResults"));
+        QVERIFY(fileSearchPane.findChild<QPlainTextEdit*>("serverOpsSearchPreview"));
+        QVERIFY(!fileSearchPane.findChild<QTableView*>("serverOpsProcGrid"));
+        QVERIFY(!fileSearchPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
+
+        // SshPane TerminalOnly vs SftpOnly keep their tabs hidden and strictly separated.
+        SshPane terminalPane(sshProfile, 1, {}, [] {}, {}, false, nullptr, false, {}, SshViewMode::TerminalOnly);
+        auto* termTabs = terminalPane.findChild<QTabWidget*>("sshWorkspaceTabs");
+        QVERIFY(termTabs && termTabs->tabBar()->isHidden());
+        QCOMPARE(termTabs->currentIndex(), 0);
+        QVERIFY(!termTabs->isTabVisible(1) && !termTabs->isTabVisible(2));
+
+        SshPane sftpPane(sshProfile, 1, {}, [] {}, {}, false, nullptr, false, {}, SshViewMode::SftpOnly);
+        auto* sftpTabs = sftpPane.findChild<QTabWidget*>("sshWorkspaceTabs");
+        QVERIFY(sftpTabs && sftpTabs->tabBar()->isHidden());
+        QCOMPARE(sftpTabs->currentIndex(), 1);
+        QVERIFY(!sftpTabs->isTabVisible(0) && !sftpTabs->isTabVisible(2));
+        QVERIFY(sftpPane.findChild<QCheckBox*>("sftpFollowTerminal")->isHidden());
+        QVERIFY(!sftpPane.findChild<QToolButton*>("sshSplit"));
+        QVERIFY(sftpPane.tabTitle(sshProfile.name).contains(QStringLiteral("SFTP")));
+
+        // MainWindow opens each SSH feature in its own workspace tab instead of reusing one mixed pane.
+        QTemporaryDir sshDir;
+        ProfileStore(QDir(sshDir.path()).filePath(QStringLiteral("connections.json"))).save({sshProfile});
+        MainWindow sshWin(sshDir.path());
+        auto* nav = sshWin.findChild<NavigationPane*>();
+        auto* sshTabs = sshWin.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(nav && sshTabs);
+        const int baseTabs = sshTabs->count();
+        auto openNode = [&](const QString& kind, const QString& label) {
+            CatalogNode node;
+            node.kind = kind;
+            node.name = label;
+            emit nav->infraNodeRequested(sshProfile.id, node);
+        };
+        openNode(QStringLiteral("ssh_nginx"), QStringLiteral("Nginx 配置"));
+        openNode(QStringLiteral("ssh_frp"), QStringLiteral("FRP 内网穿透"));
+        openNode(QStringLiteral("ssh_systemd"), QStringLiteral("Systemd 服务"));
+        openNode(QStringLiteral("ssh_docker"), QStringLiteral("Docker 容器"));
+        openNode(QStringLiteral("ssh_processes"), QStringLiteral("进程监控"));
+        openNode(QStringLiteral("ssh_dns"), QStringLiteral("DNS 配置"));
+        openNode(QStringLiteral("ssh_firewall"), QStringLiteral("防火墙管理"));
+        openNode(QStringLiteral("ssh_python"), QStringLiteral("Python 环境"));
+        openNode(QStringLiteral("ssh_updates"), QStringLiteral("系统更新"));
+        openNode(QStringLiteral("ssh_file_search"), QStringLiteral("文件搜索"));
+        openNode(QStringLiteral("ssh_forwards"), QStringLiteral("端口转发"));
+        QCOMPARE(sshTabs->count(), baseTabs + 11);
+        openNode(QStringLiteral("ssh_nginx"), QStringLiteral("Nginx 配置"));
+        QCOMPARE(sshTabs->count(), baseTabs + 11);
     }
 
     void memoryMonitorActionOpensDialogAndShowsBreakdown() {

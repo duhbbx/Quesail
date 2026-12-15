@@ -3,6 +3,7 @@
 #include "database_action_form.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "quesail/connection_options.hpp"
 #include "quesail/ssh_session.hpp"
 #include <QClipboard>
 #include <QDir>
@@ -23,10 +24,34 @@ using Icon = QuickActionIcon;
 constexpr auto entriesKey = "ssh/localKeyFiles";
 
 QString fingerprint(const QString &path) {
-    if (!QFileInfo(path).isFile()) return {};
-    QFile key(path + ".pub");
+    const QString resolved = quesail::expandLocalPath(path);
+    if (!QFileInfo(resolved).isFile()) return {};
+    QFile key(resolved + ".pub");
     if (!key.open(QIODevice::ReadOnly) || key.size() > 16384) return {};
     return quesail::sshPublicKeyFingerprint(key.read(16385));
+}
+
+bool looksLikePrivateKeyFile(const QString &path) {
+    const QString resolved = quesail::expandLocalPath(path);
+    const QFileInfo info(resolved);
+    if (!info.isFile() || !info.isReadable() || info.size() <= 0 || info.size() > 1024 * 1024)
+        return false;
+    QFile file(resolved);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(128);
+    return head.contains("-----BEGIN ") && head.contains("PRIVATE KEY-----");
+}
+
+bool shouldSkipSshDirectoryEntry(const QString &fileName) {
+    if (fileName.endsWith(QLatin1String(".pub"), Qt::CaseInsensitive) ||
+        fileName.endsWith(QLatin1String(".bak"), Qt::CaseInsensitive))
+        return true;
+    return fileName.startsWith(QLatin1String("known_hosts"), Qt::CaseInsensitive) ||
+        fileName.startsWith(QLatin1String("config"), Qt::CaseInsensitive) ||
+        fileName.startsWith(QLatin1String("authorized_keys"), Qt::CaseInsensitive) ||
+        fileName.compare(QLatin1String("environment"), Qt::CaseInsensitive) == 0 ||
+        fileName.compare(QLatin1String("rc"), Qt::CaseInsensitive) == 0;
 }
 
 class KeyDialog final : public Dialog {
@@ -54,8 +79,8 @@ public:
         quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         generate_ = add(tools, "生成 Ed25519", "sshGenerateKey", Icon::Add, [this] { generate(); });
         add(tools, "导入已有密钥", "sshImportKey", Icon::Import, [this] {
-            const auto path = QFileDialog::getOpenFileName(
-                this, "选择已有私钥", quesail::ui::defaultOpenDirectory(this, QDir::home().filePath(".ssh")));
+            const auto path = quesail::ui::chooseOpenFile(
+                this, "选择已有私钥", QDir::home().filePath(".ssh"), {}, true);
             if (!path.isEmpty()) registerKey(path);
         });
         copy_ = add(tools, "复制公钥指纹", "sshCopyFingerprint", Icon::Copy, [this] {
@@ -89,6 +114,9 @@ public:
             updateActions();
         });
         connect(keys_, &QListWidget::currentItemChanged, this, [this] { updateActions(); });
+        connect(keys_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
+            if (!selected().isEmpty()) accept();
+        });
         reload(current_);
     }
 
@@ -107,28 +135,44 @@ private:
     }
 
     void reload(const QString &path) {
-        auto entries = QSettings().value(entriesKey).toStringList();
-        if (!current_.isEmpty() && !entries.contains(current_)) entries.prepend(current_);
+        const QString expandedTarget = quesail::expandLocalPath(path);
+        const QString canonicalTarget = QFileInfo(expandedTarget).canonicalFilePath();
+        QStringList candidates;
+        const QString expandedCurrent = quesail::expandLocalPath(current_);
+        if (!expandedCurrent.isEmpty())
+            candidates << expandedCurrent;
+        candidates << QSettings().value(entriesKey).toStringList();
+        candidates << discoverSshPrivateKeys(QDir::home().filePath(".ssh"));
+
+        QSet<QString> seen;
         keys_->clear();
-        for (const auto &entry : std::as_const(entries)) {
-            const auto id = fingerprint(entry);
-            if (id.isEmpty()) continue;
-            const auto shortName = QFileInfo(entry).fileName();
-            auto *item = new QListWidgetItem(shortName + "\n" + id, keys_);
-            item->setToolTip(entry + '\n' + id);
-            item->setData(Qt::UserRole, entry);
-            if (entry == path) keys_->setCurrentItem(item);
+        for (const auto &rawEntry : std::as_const(candidates)) {
+            const QString expanded = quesail::expandLocalPath(rawEntry);
+            const QString canonical = QFileInfo(expanded).canonicalFilePath();
+            if (canonical.isEmpty() || seen.contains(canonical))
+                continue;
+            const auto id = fingerprint(canonical);
+            if (id.isEmpty() && !looksLikePrivateKeyFile(canonical))
+                continue;
+            seen.insert(canonical);
+            const auto shortName = QFileInfo(canonical).fileName();
+            const QString subtitle = !id.isEmpty() ? id : quesail::trText(QStringLiteral("未检测到同名 .pub 公钥"));
+            auto *item = new QListWidgetItem(shortName + "\n" + subtitle, keys_);
+            item->setToolTip(canonical + '\n' + subtitle);
+            item->setData(Qt::UserRole, canonical);
+            if (canonical == canonicalTarget || canonical == expandedTarget)
+                keys_->setCurrentItem(item);
         }
         if (!keys_->currentItem()) keys_->setCurrentRow(0);
         updateActions();
-        if (keys_->count() == 0) feedback_->setText("生成新密钥，或导入带有同名 .pub 文件的已有 OpenSSH 密钥。");
+        if (keys_->count() == 0) feedback_->setText("生成新密钥，或导入本机 OpenSSH / PEM 私钥文件。");
     }
 
     void updateActions() {
         const auto key = selected();
         detail_->setText(key);
         choose_->setEnabled(!key.isEmpty());
-        copy_->setEnabled(!key.isEmpty());
+        copy_->setEnabled(!key.isEmpty() && !fingerprint(key).isEmpty());
 #ifdef Q_OS_MACOS
         keychain_->setEnabled(!key.isEmpty() && !keychainBusy_);
         forget_->setEnabled(!keychainBusy_ && quesail::hasSshKeychainPassphrase(key));
@@ -136,9 +180,9 @@ private:
     }
 
     void registerKey(const QString &path) {
-        const auto canonical = QFileInfo(path).canonicalFilePath();
-        if (canonical.isEmpty() || fingerprint(canonical).isEmpty()) {
-            feedback_->setText("请选择带有效同名 .pub 公钥文件的 OpenSSH 私钥。");
+        const auto canonical = QFileInfo(quesail::expandLocalPath(path)).canonicalFilePath();
+        if (canonical.isEmpty() || (fingerprint(canonical).isEmpty() && !looksLikePrivateKeyFile(canonical))) {
+            feedback_->setText("请选择有效的 OpenSSH / PEM 私钥文件。");
             return;
         }
         QSettings settings;
@@ -193,7 +237,7 @@ private:
 
 #ifdef Q_OS_MACOS
     void updateKeychain(QString phrase) {
-        const auto path = selected();
+        const auto path = quesail::expandLocalPath(selected());
         if (path.isEmpty()) return;
         auto result = std::make_shared<QString>();
         const auto saving = !phrase.isEmpty();
@@ -220,6 +264,47 @@ private:
     QLabel *detail_, *feedback_;
     Button *generate_, *choose_, *copy_;
 };
+}
+
+QStringList discoverSshPrivateKeys(const QString &sshDirectory) {
+    const QString resolvedDir = quesail::expandLocalPath(sshDirectory);
+    if (resolvedDir.isEmpty())
+        return {};
+    const QDir dir(resolvedDir);
+    if (!dir.exists())
+        return {};
+
+    QSet<QString> seen;
+    QStringList discovered;
+    const auto tryAdd = [&](const QFileInfo &info) {
+        if (discovered.size() >= 32 || !info.isFile() || !info.isReadable())
+            return;
+        if (shouldSkipSshDirectoryEntry(info.fileName()))
+            return;
+        const QString canonical = info.canonicalFilePath();
+        if (canonical.isEmpty() || seen.contains(canonical))
+            return;
+        if (fingerprint(canonical).isEmpty() && !looksLikePrivateKeyFile(canonical))
+            return;
+        seen.insert(canonical);
+        discovered.append(canonical);
+    };
+
+    const QStringList preferredNames{
+        QStringLiteral("id_ed25519"),
+        QStringLiteral("id_ed25519_sk"),
+        QStringLiteral("id_ecdsa"),
+        QStringLiteral("id_ecdsa_sk"),
+        QStringLiteral("id_rsa"),
+        QStringLiteral("id_dsa"),
+    };
+    for (const auto &name : preferredNames)
+        tryAdd(QFileInfo(dir.filePath(name)));
+
+    const auto entries = dir.entryInfoList(QDir::Files | QDir::Hidden | QDir::Readable, QDir::Name);
+    for (const auto &entry : entries)
+        tryAdd(entry);
+    return discovered;
 }
 
 QString chooseSshKey(QWidget *parent, const QString &current, const QString &action) {

@@ -52,7 +52,8 @@ TextInput* ConnectionOptionsEditor::input(QFormLayout* form, QString key, QStrin
     return edit;
 }
 
-TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString label, bool directory) {
+TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString label, bool directory,
+                                         const QString& defaultDir, bool showHidden) {
     auto* row = new QWidget;
     auto* layout = inlineRow(row);
     auto* edit = new TextInput;
@@ -71,10 +72,11 @@ TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString
     form->addRow(caption, row);
     rows_[key] = row;
     watch(edit);
-    connect(browse, &QPushButton::clicked, this, [edit, directory, row] {
-        const QString startDir = quesail::ui::defaultOpenDirectory(row, edit->text());
-        const auto path = directory ? QFileDialog::getExistingDirectory(row, "选择文件夹", startDir)
-                                    : QFileDialog::getOpenFileName(row, "选择文件", startDir);
+    connect(browse, &QPushButton::clicked, this, [edit, directory, row, defaultDir, showHidden] {
+        const QString preferred = edit->text().trimmed().isEmpty() ? defaultDir : edit->text().trimmed();
+        const auto path = directory
+            ? QFileDialog::getExistingDirectory(row, "选择文件夹", quesail::ui::defaultOpenDirectory(row, preferred))
+            : quesail::ui::chooseOpenFile(row, "选择文件", preferred, {}, showHidden);
         if (!path.isEmpty()) edit->setText(path);
     });
     return edit;
@@ -160,7 +162,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
         "浏览器 SSO (externalbrowser)",
         "密钥对 (Key Pair)"})
         ->setToolTip("选择 Snowflake 认证方式；浏览器 SSO 无需本地密码，密钥对认证需指定 PEM/P8 私钥文件。");
-    file(advancedForm, "snowflakePrivateKeyFile", "Snowflake 私钥文件")->setPlaceholderText("选择 RSA PKCS#8 PEM 或 P8 私钥文件");
+    file(advancedForm, "snowflakePrivateKeyFile", "Snowflake 私钥文件", false, {}, true)->setPlaceholderText("选择 RSA PKCS#8 PEM 或 P8 私钥文件");
     file(advancedForm,"cacheJava","Caché 运行时")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
     auto* atelier=number(advancedForm,"atelierPort","Atelier 源码 API 端口",0,65535);
     atelier->setSpecialValueText("关闭");
@@ -258,9 +260,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     auto* ssl = sslForm_ = section(sslColumn, "传输加密", "shield-check");
     tls = check(ssl, "useTls", "使用 SSL");
     select(ssl, "sslVerification", "服务器验证", {"加密连接", "验证 CA 证书", "验证 CA 和服务器主机名"});
-    file(ssl, "sslCA", "CA 证书");
-    file(ssl, "sslCertificate", "客户端证书");
-    file(ssl, "sslKey", "客户端密钥");
+    file(ssl, "sslCA", "CA 证书", false, {}, true);
+    file(ssl, "sslCertificate", "客户端证书", false, {}, true);
+    file(ssl, "sslKey", "客户端密钥", false, {}, true);
     input(ssl, "sslServerName", "服务器主机名")->setPlaceholderText("默认使用数据库主机名");
     input(ssl, "sslCiphers", "TLS 密码套件")->setToolTip("例如 ECDHE-RSA-AES256-GCM-SHA384");
     auto* tlsVersions = select(ssl, "tlsVersions", "TLS 版本", {});
@@ -330,7 +332,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     select(auth, "sshAuthentication", "验证方法", {"密码", "公钥", "密码和公钥", "SSH Agent"});
     input(auth, "sshPassword", "密码", true);
     check(auth, "saveSshPassword", "保存密码");
-    file(auth, "sshKey", "私钥");
+    file(auth, "sshKey", "私钥", false, QDir::home().filePath(".ssh"), true)
+        ->setPlaceholderText(QStringLiteral("例如 ~/.ssh/id_ed25519"));
     auto *keys = new Button("SSH 密钥管理", "connection_sshKeyManager", QuickActionIcon::Key);
     rows_["sshKey"]->layout()->addWidget(keys);
     connect(keys, &Button::clicked, this, [this] {
@@ -342,7 +345,8 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     });
     input(auth, "sshPassphrase", "密钥密码", true);
     check(auth, "saveSshPassphrase", "保存密钥密码");
-    file(auth, "knownHosts", "known_hosts 文件")->setPlaceholderText("默认 ~/.ssh/known_hosts");
+    file(auth, "knownHosts", "known_hosts 文件", false, QDir::home().filePath(".ssh"), true)
+        ->setPlaceholderText("默认 ~/.ssh/known_hosts");
     auto* clearKey = new PushButton("清除已保存的主机密钥");
     clearKey->setObjectName("clearSshHostKey");
     buttonIcon(clearKey, "key-round");

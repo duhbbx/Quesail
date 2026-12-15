@@ -4,6 +4,7 @@
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "quesail/connection_options.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/local_store.hpp"
 #include <algorithm>
@@ -332,8 +333,9 @@ private:
 
 class SshPane::State {
 public:
-    State(SshPane* pane, QWidget* content, TrustHostKey trust, std::function<void()> status, RequestSplit split)
-        : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)) {
+    State(SshPane* pane, QWidget* content, TrustHostKey trust, std::function<void()> status,
+          RequestSplit split, SshViewMode viewMode)
+        : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)), viewMode_(viewMode) {
         qRegisterMetaType<quesail::SftpDirectory>();
         auto* root = new QVBoxLayout(content);
         root->setContentsMargins(12, 10, 12, 10);
@@ -357,7 +359,7 @@ public:
         header->addLayout(titles, 1);
         reconnect_ = button(header, "重连", "sshReconnect", Icon::Refresh, [this] { reconnect(); });
         disconnect_ = button(header, "断开", "sshDisconnect", Icon::Disconnect, [this] { stop("已断开"); });
-        if (split && !pane_->split_)
+        if (split && !pane_->split_ && viewMode_ != SshViewMode::SftpOnly)
             button(header, "分屏", "sshSplit", Icon::Columns, [this, split] {
                 QMenu menu(pane_);
                 menu.addAction("左右分屏", pane_, [this, split] { split(pane_, Qt::Horizontal); });
@@ -374,6 +376,19 @@ public:
         buildTerminal();
         buildFiles();
         buildForwards();
+        if (viewMode_ == SshViewMode::TerminalOnly) {
+            tabs_->setTabVisible(1, false);
+            tabs_->setTabVisible(2, false);
+            tabs_->setCurrentIndex(0);
+            if (tabs_->tabBar()) tabs_->tabBar()->setVisible(false);
+        } else if (viewMode_ == SshViewMode::SftpOnly) {
+            tabs_->setTabVisible(0, false);
+            tabs_->setTabVisible(2, false);
+            tabs_->setCurrentIndex(1);
+            if (tabs_->tabBar()) tabs_->tabBar()->setVisible(false);
+            follow_->hide();
+            showLocalDirectory(localDirectory_);
+        }
         root->addWidget(tabs_, 1);
         notice_->setWordWrap(true);
         root->addWidget(notice_);
@@ -454,21 +469,21 @@ public:
         });
         QObject::connect(worker, &Worker::x11Status, pane_, [this, generation](bool active, const QString &message) {
             if (generation != generation_) return;
-            const QString tag = active ? QStringLiteral(" · X11 已启用") : QStringLiteral(" · X11 未启用");
-            status_->setText(status_->text() + tag);
+            status_->setText(quesail::trText(active ? QStringLiteral("%1 · X11 已启用") : QStringLiteral("%1 · X11 未启用"))
+                                 .arg(status_->text()));
             if (!message.isEmpty()) status_->setToolTip(message);
         });
         QObject::connect(worker, &Worker::untrusted, pane_, [this, generation, allowStartup](const QString &key, const QString &fingerprint, bool mismatch, int hop) {
             if (generation != generation_) return;
             const auto &options = hop >= 0 ? profile_.sshJumps.at(hop) : profile_.ssh;
-            const auto stage = hop >= 0 ? quesail::trText(QString("第 %1 跳")).arg(hop + 1) : QStringLiteral("目标主机");
+            const auto stage = hop >= 0 ? quesail::trText(QString("第 %1 跳")).arg(hop + 1) : quesail::trText(QStringLiteral("目标主机"));
             const auto details = QString("%1 · %2\n%3").arg(stage, endpoint(options), fingerprint);
             stop("尚未连接");
             if (mismatch) {
                 notice_->setText(quesail::trText(QStringLiteral("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n%1")).arg(details));
                 return;
             }
-            if (QMessageBox::question(pane_, "核对 SSH 主机密钥",
+            if (QMessageBox::question(pane_, quesail::trText(QStringLiteral("核对 SSH 主机密钥")),
                     quesail::trText(QStringLiteral("%1\n\n请通过可信渠道核对指纹。是否信任此主机并继续连接？")).arg(details),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
             const QString targetHopId = hop >= 0
@@ -507,7 +522,9 @@ public:
             notice_->setText(message);
         });
         connectionCancel_ = quesail::cancellation();
-        const auto startup = allowStartup && profile_.ssh.runStartupCommand ? profile_.ssh.startupCommand : QString{};
+        const auto startup = (allowStartup && viewMode_ != SshViewMode::SftpOnly && profile_.ssh.runStartupCommand)
+            ? profile_.ssh.startupCommand
+            : QString{};
         call(shell_, [size = terminal_->cells(), cancel = connectionCancel_, startup](Worker* worker) {
             worker->connectShell(size, cancel, startup);
         });
@@ -553,15 +570,28 @@ public:
     }
     ResolveProfile resolveProfile;
     QJsonObject view() const {
-        return {{"profileId", profile_.id}, {"view", tabs_->currentIndex()}, {"followTerminal", follow_->isChecked()}};
+        const QString mode = viewMode_ == SshViewMode::TerminalOnly ? QStringLiteral("terminal")
+            : viewMode_ == SshViewMode::SftpOnly ? QStringLiteral("sftp")
+                                                 : QStringLiteral("all");
+        return {{"profileId", profile_.id}, {"view", tabs_->currentIndex()},
+                {"followTerminal", follow_->isChecked()}, {"viewMode", mode}};
     }
     void restoreView(const QJsonObject &state) {
-        follow_->setChecked(state["followTerminal"].toBool());
-        tabs_->setCurrentIndex(qBound(0, state["view"].toInt(), tabs_->count() - 1));
+        follow_->setChecked(viewMode_ == SshViewMode::LegacyAll && state["followTerminal"].toBool());
+        if (viewMode_ == SshViewMode::TerminalOnly)
+            tabs_->setCurrentIndex(0);
+        else if (viewMode_ == SshViewMode::SftpOnly)
+            tabs_->setCurrentIndex(1);
+        else
+            tabs_->setCurrentIndex(qBound(0, state["view"].toInt(), tabs_->count() - 1));
     }
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
     quesail::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
-    void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }
+    void focusTerminal() {
+        if (viewMode_ == SshViewMode::SftpOnly) return;
+        tabs_->setCurrentIndex(0);
+        terminal_->setFocus(Qt::ShortcutFocusReason);
+    }
     void setCursorAppearance(SshCursorStyle style, bool blinking) { terminal_->setCursorAppearance(style, blinking); }
 
 private:
@@ -577,7 +607,8 @@ private:
         if (!deploy) { QApplication::clipboard()->setText(path); return; }
         if (!online_) { notice_->setText("请重新连接后再部署公钥。"); return; }
         if (busy_) { notice_->setText("请等当前 SFTP 操作完成后再部署公钥。"); return; }
-        QFile publicKey(path + ".pub");
+        const QString resolvedKey = quesail::expandLocalPath(path);
+        QFile publicKey(resolvedKey + ".pub");
         if (!publicKey.open(QIODevice::ReadOnly) || publicKey.size() > 16384) {
             notice_->setText("无法读取所选密钥的配对公钥。");
             return;
@@ -591,8 +622,8 @@ private:
         verification.ssh.authentication = quesail::SshAuthentication::PublicKey;
         verification.ssh.password.clear();
         verification.ssh.passphrase = profile_.ssh.keyFile == path ? profile_.ssh.passphrase : QString{};
-        verification.ssh.keyFile = path;
-        if (verification.ssh.passphrase.isEmpty() && !quesail::hasSshKeychainPassphrase(path)) {
+        verification.ssh.keyFile = resolvedKey;
+        if (verification.ssh.passphrase.isEmpty() && !quesail::hasSshKeychainPassphrase(resolvedKey)) {
             bool accepted = false;
             verification.ssh.passphrase = QInputDialog::getText(pane_, "验证新密钥",
                 "请输入私钥密码。未加密的私钥可留空。", QLineEdit::Password, {}, &accepted);
@@ -1760,6 +1791,7 @@ quesail_cwd)OSC7"));
     SshPane* pane_;
     TrustHostKey trust_;
     std::function<void()> statusChanged_;
+    SshViewMode viewMode_;
     Profile profile_;
     WorkerThread shell_, files_;
     int generation_ = 0;
@@ -1795,8 +1827,8 @@ quesail_cwd)OSC7"));
 
 SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
                  std::function<void()> onStatus, RequestSplit split, bool child, QWidget* parent,
-                 bool connectNow, ResolveProfile resolveProfile)
-    : WorkspacePane(parent), sessionNumber_(sessionNumber), splitter_(new QSplitter(this)), split_(child) {
+                 bool connectNow, ResolveProfile resolveProfile, SshViewMode viewMode)
+    : WorkspacePane(parent), sessionNumber_(sessionNumber), splitter_(new QSplitter(this)), split_(child), viewMode_(viewMode) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     splitter_->setObjectName("sshSessionSplitter");
@@ -1816,7 +1848,7 @@ SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
         });
     }
     auto *content = new QWidget(splitter_);
-    state_ = std::make_unique<State>(this, content, std::move(trust), std::move(onStatus), std::move(split));
+    state_ = std::make_unique<State>(this, content, std::move(trust), std::move(onStatus), std::move(split), viewMode);
     setObjectName("sshWorkspace");
     kind = quesail::WorkspaceTabKind::Ssh;
     profileId = profile.id;
@@ -1876,6 +1908,11 @@ void SshPane::closeSplit() {
     deleteLater();
 }
 QString SshPane::tabTitle(const QString &profileName) const {
+    if (viewMode_ == SshViewMode::SftpOnly) {
+        const auto base = quesail::trText(QStringLiteral("%1 · SFTP 文件")).arg(profileName);
+        const auto environment = quesail::sshEnvironmentLabel(state_->profileEnvironment());
+        return environment.isEmpty() ? base : QString("[%1] %2").arg(environment, base);
+    }
     const auto title = sessionNumber_ == 1 ? profileName : QString("%1 (%2)").arg(profileName).arg(sessionNumber_);
     const auto environment = quesail::sshEnvironmentLabel(state_->profileEnvironment());
     return environment.isEmpty() ? title : QString("[%1] %2").arg(environment, title);

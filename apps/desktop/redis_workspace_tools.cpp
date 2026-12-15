@@ -401,7 +401,7 @@ void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profil
         const auto& result=resultPages_[index];
         consoleResultModel_->setResult(result);
         consoleResultStatus_->setText(quesail::trText(QString("%1 行%2")).arg(result.rows.size()).arg(
-            result.truncated || result.cellTruncated ? " · 已达到输出上限" : ""));
+            result.truncated || result.cellTruncated ? quesail::trText(QStringLiteral(" · 已达到输出上限")) : QString()));
     });
     connect(clear,&Button::clicked,this,[this] {
         console_->clear();
@@ -724,7 +724,7 @@ void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
             const auto& first=resultPages_.first();
             consoleResultModel_->setResult(first);
             consoleResultStatus_->setText(quesail::trText(QString("%1 行%2")).arg(first.rows.size()).arg(
-                first.truncated || first.cellTruncated ? " · 已达到输出上限" : ""));
+                first.truncated || first.cellTruncated ? quesail::trText(QStringLiteral(" · 已达到输出上限")) : QString()));
         } else {
             consoleResultModel_->setResult({});
             consoleResultStatus_->setText("该命令已执行，无表格数据。");

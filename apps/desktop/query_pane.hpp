@@ -38,7 +38,383 @@
 enum class QueryContextPart { Connection, Database, Schema };
 class EditorSqlTools;
 class CachedQueryRowsEditor;
+class QueryPane;
 namespace quesail { class QueryService; }
+
+class QueryResultPage final : public QWidget {
+    Q_OBJECT
+public:
+    static QToolButton* makeButton(const QString& text, const QString& name, quesail::ui::QuickActionIcon icon) {
+        return new quesail::ui::Button(text, name, icon);
+    }
+
+    bool isPrimary = false;
+    bool isPinned = false;
+    bool initialized = false;
+    bool wired = false;
+    bool queryTab = true;
+    bool definitionTab = false;
+    bool applyingMask = false;
+    quesail::MongoJsonFormat mongoJsonFormat = quesail::MongoJsonFormat::RelaxedIndented;
+    std::optional<quesail::QueryResult> pendingResult;
+    std::optional<quesail::QueryDataSource> pendingDataSource;
+    std::optional<quesail::QueryDataSource> dataSource;
+    quesail::QueryResult unmaskedResult;
+
+    QWidget *header = nullptr;
+    QLabel *titleLabel = nullptr;
+    QLabel *summaryLabel = nullptr;
+    QToolButton *filterBtn = nullptr, *locateSearchBtn = nullptr, *sortBtn = nullptr,
+        *columnsBtn = nullptr, *columnJumpBtn = nullptr, *inspectorBtn = nullptr,
+        *pinBtn = nullptr, *piiMaskBtn = nullptr, *sourceBtn = nullptr;
+    QWidget *mongoViewSwitchBar = nullptr;
+    QToolButton *mongoViewTable = nullptr, *mongoViewDocument = nullptr, *mongoViewJson = nullptr;
+
+    QWidget *filterBar = nullptr;
+    quesail::ui::Select *filterColumn = nullptr, *filterOp = nullptr;
+    quesail::ui::TextInput *filterValue = nullptr;
+    QToolButton *filterHistoryBtn = nullptr, *filterApplyBtn = nullptr,
+        *filterClearBtn = nullptr, *advancedCriteriaBtn = nullptr;
+    quesail::ui::Select *sortColumn = nullptr, *sortDirection = nullptr;
+
+    QWidget *searchBar = nullptr;
+    QLineEdit *searchInput = nullptr;
+    QToolButton *searchPrevBtn = nullptr, *searchNextBtn = nullptr, *searchCloseBtn = nullptr;
+    QLabel *searchCount = nullptr;
+
+    QSplitter *bodySplitter = nullptr;
+    quesail::ui::ObjectGrid *grid = nullptr;
+    ResultModel *model = nullptr;
+    QWidget *mongoJsonPanel = nullptr;
+    QToolButton *mongoJsonCopyAll = nullptr, *mongoJsonFormatBtn = nullptr;
+    QLabel *mongoJsonStatus = nullptr;
+    QPlainTextEdit *mongoJsonView = nullptr;
+    quesail::ui::CellInspectorDrawer *inspectorDrawer = nullptr;
+
+    QWidget *statusStrip = nullptr;
+    QLabel *selectionSummary = nullptr;
+    QLabel *filteredRows = nullptr;
+    QLabel *editStatus = nullptr;
+    QString noticeText;
+
+    QWidget *footer = nullptr;
+    QWidget *editHost = nullptr;
+    CachedQueryRowsEditor *editor = nullptr;
+    QAbstractItemDelegate *readDelegate = nullptr;
+    quint64 refreshGeneration = 0;
+    bool refreshingAfterCommit = false;
+    QWidget *paginationBar = nullptr;
+    QToolButton *firstPageBtn = nullptr, *prevPageBtn = nullptr, *nextPageBtn = nullptr,
+        *lastPageBtn = nullptr, *footerExportBtn = nullptr;
+    QLabel *pageProgress = nullptr, *rowCountLabel = nullptr;
+    quesail::ui::Select *pageSizeBox = nullptr;
+    quesail::Cancellation filterCancellation;
+
+    explicit QueryResultPage(bool primary, bool pinned, bool query, bool definition, QWidget *parent = nullptr)
+        : QWidget(parent), isPrimary(primary), isPinned(pinned), queryTab(query), definitionTab(definition) {
+        setObjectName(pinned ? QStringLiteral("pinnedResultPage")
+                             : primary ? QStringLiteral("primaryResultPage")
+                                       : QStringLiteral("secondaryResultPage"));
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        if (primary || pinned)
+            ensureInitialized();
+    }
+
+    void ensureInitialized() {
+        if (initialized)
+            return;
+        initialized = true;
+        auto *root = static_cast<QVBoxLayout *>(layout());
+        using Icon = quesail::ui::QuickActionIcon;
+
+        header = new QWidget(this);
+        header->setObjectName(QStringLiteral("resultHeader"));
+        header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *headerLayout = new QHBoxLayout(header);
+        headerLayout->setContentsMargins(10, 4, 10, 4);
+        const QString titleKey = isPinned ? QStringLiteral("固定结果")
+            : (queryTab ? QStringLiteral("查询结果")
+                        : definitionTab ? QStringLiteral("对象定义 / 结构")
+                                        : QStringLiteral("数据预览"));
+        titleLabel = new QLabel(quesail::trText(titleKey), header);
+        titleLabel->setObjectName(QStringLiteral("sectionTitle"));
+        headerLayout->addWidget(titleLabel);
+
+        const QString initialSummary = !isPrimary ? QString{}
+            : (queryTab ? QStringLiteral("运行 SQL 后查看结果")
+                        : definitionTab ? QStringLiteral("等待读取定义")
+                                        : QStringLiteral("等待加载数据"));
+        summaryLabel = new QLabel(initialSummary, header);
+        summaryLabel->setObjectName(QStringLiteral("muted"));
+        summaryLabel->setTextFormat(Qt::PlainText);
+        if (!queryTab)
+            summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        headerLayout->addStretch();
+        headerLayout->addWidget(summaryLabel);
+
+        filterBtn = makeButton("筛选", "queryResultFilter", Icon::Filter);
+        filterBtn->setToolTip("筛选当前结果的已缓存行");
+        locateSearchBtn = makeButton("定位查找", "queryResultLocateSearch", Icon::Search);
+        locateSearchBtn->setCheckable(true);
+        locateSearchBtn->setToolTip("在当前结果中高亮查找并前后定位，保留上下文行");
+        sortBtn = makeButton("排序", "queryResultSort", Icon::Down);
+        sortBtn->setToolTip("排序当前结果的已缓存行");
+        columnsBtn = makeButton("显示字段", "queryResultColumns", Icon::Columns);
+        columnJumpBtn = makeButton("跳转列", "queryResultColumnJump", Icon::Locate);
+        headerLayout->addWidget(filterBtn);
+        headerLayout->addWidget(locateSearchBtn);
+        headerLayout->addWidget(sortBtn);
+        headerLayout->addWidget(columnsBtn);
+        headerLayout->addWidget(columnJumpBtn);
+
+        if (isPrimary) {
+            mongoViewSwitchBar = new QWidget(header);
+            mongoViewSwitchBar->setObjectName("mongoViewSwitchBar");
+            auto *mongoSwitchLayout = new QHBoxLayout(mongoViewSwitchBar);
+            mongoSwitchLayout->setContentsMargins(0, 0, 0, 0);
+            mongoSwitchLayout->setSpacing(2);
+            mongoViewTable = makeButton("表格视图", "mongoViewTable", Icon::Tables);
+            mongoViewDocument = makeButton("文档视图", "mongoViewDocument", Icon::Document);
+            mongoViewJson = makeButton("JSON 视图", "mongoViewJson", Icon::Outline);
+            for (auto *mv : {mongoViewTable, mongoViewDocument, mongoViewJson}) {
+                mv->setCheckable(true);
+                mv->setAutoExclusive(true);
+                mongoSwitchLayout->addWidget(mv);
+            }
+            mongoViewTable->setChecked(true);
+            mongoViewSwitchBar->hide();
+            headerLayout->addWidget(mongoViewSwitchBar);
+        }
+
+        inspectorBtn = makeButton("行转列检视", "queryResultInspector", Icon::Columns);
+        inspectorBtn->setCheckable(true);
+        inspectorBtn->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
+        headerLayout->addWidget(inspectorBtn);
+
+        pinBtn = makeButton("固定结果", "pinQueryResult", Icon::Save);
+        pinBtn->setVisible(queryTab && !isPinned);
+        pinBtn->setToolTip("将当前结果快照固定到独立结果标签页，后续执行不会覆盖");
+        headerLayout->addWidget(pinBtn);
+
+        piiMaskBtn = makeButton("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
+        piiMaskBtn->setCheckable(true);
+        piiMaskBtn->setVisible(queryTab);
+        piiMaskBtn->setToolTip("按脱敏规则遮蔽当前结果中的敏感字段展示");
+        headerLayout->addWidget(piiMaskBtn);
+
+        sourceBtn = makeButton("编辑源表", "queryEditSourceTable", Icon::EditTable);
+        sourceBtn->hide();
+        headerLayout->addWidget(sourceBtn);
+        root->addWidget(header);
+
+        filterBar = new QWidget(this);
+        filterBar->setObjectName("queryResultFilterBar");
+        filterBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *filterRow = new QHBoxLayout(filterBar);
+        quesail::ui::compactToolbarRow(filterRow, 3, 3);
+        filterColumn = new quesail::ui::Select(filterBar);
+        filterColumn->setObjectName("queryResultInlineFilterColumn");
+        filterColumn->setAccessibleName("筛选字段");
+        filterColumn->addItem(quesail::trText(QStringLiteral("筛选字段")), -1);
+        filterRow->addWidget(filterColumn);
+        filterOp = new quesail::ui::Select(filterBar);
+        filterOp->setObjectName("queryResultInlineFilterOp");
+        filterOp->setAccessibleName("筛选条件");
+        filterOp->setContextMenuPolicy(Qt::CustomContextMenu);
+        filterRow->addWidget(filterOp);
+        filterValue = new quesail::ui::TextInput(filterBar);
+        filterValue->setObjectName("queryResultInlineFilterValue");
+        filterValue->setAccessibleName("筛选值");
+        filterValue->setPlaceholderText("筛选值");
+        filterValue->setClearButtonEnabled(true);
+        filterRow->addWidget(filterValue, 1);
+        filterHistoryBtn = makeButton("筛选历史", "queryResultFilterHistory", Icon::Events);
+        filterHistoryBtn->setToolTip("查看并复用最近筛选条件");
+        filterRow->addWidget(filterHistoryBtn);
+        sortColumn = new quesail::ui::Select(filterBar);
+        sortColumn->setObjectName("queryResultInlineSortColumn");
+        sortColumn->setAccessibleName("排序字段");
+        sortColumn->addItem(quesail::trText(QStringLiteral("默认顺序")), -1);
+        filterRow->addWidget(sortColumn);
+        sortDirection = new quesail::ui::Select(filterBar);
+        sortDirection->setObjectName("queryResultInlineSortDirection");
+        sortDirection->setAccessibleName("排序方向");
+        sortDirection->addItems({quesail::trText(QStringLiteral("升序")), quesail::trText(QStringLiteral("降序"))});
+        filterRow->addWidget(sortDirection);
+        filterApplyBtn = makeButton("应用", "applyQueryResultInlineFilter", Icon::Filter);
+        filterApplyBtn->setToolTip("应用筛选与排序到当前结果");
+        filterRow->addWidget(filterApplyBtn);
+        filterClearBtn = makeButton("清除", "clearQueryResultInlineFilter", Icon::Undo);
+        filterClearBtn->setToolTip("清除结果筛选条件");
+        filterRow->addWidget(filterClearBtn);
+        advancedCriteriaBtn = makeButton("筛选与排序", "queryResultAdvancedCriteria", Icon::Settings);
+        advancedCriteriaBtn->setToolTip("设置多条件筛选（AND / OR）、自定义 WHERE 或多列排序");
+        filterRow->addWidget(advancedCriteriaBtn);
+        filterBar->hide();
+        root->addWidget(filterBar);
+
+        searchBar = new QWidget(this);
+        searchBar->setObjectName("queryResultSearchBar");
+        searchBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *searchRow = new QHBoxLayout(searchBar);
+        searchRow->setContentsMargins(10, 3, 10, 3);
+        searchRow->setSpacing(6);
+        searchInput = new quesail::ui::TextInput(searchBar);
+        searchInput->setObjectName("queryResultSearchInput");
+        searchInput->setPlaceholderText("在当前结果中高亮查找（保留相邻上下文）");
+        searchInput->setClearButtonEnabled(true);
+        searchPrevBtn = makeButton("上一个", "queryResultSearchPrev", Icon::Up);
+        searchNextBtn = makeButton("下一个", "queryResultSearchNext", Icon::Down);
+        searchCount = new QLabel("0 匹配", searchBar);
+        searchCount->setObjectName("queryResultSearchCount");
+        searchCount->setMinimumWidth(68);
+        searchCloseBtn = makeButton("关闭", "queryResultSearchClose", Icon::Close);
+        searchRow->addWidget(searchInput, 1);
+        searchRow->addWidget(searchPrevBtn);
+        searchRow->addWidget(searchNextBtn);
+        searchRow->addWidget(searchCount);
+        searchRow->addWidget(searchCloseBtn);
+        searchBar->hide();
+        root->addWidget(searchBar);
+
+        bodySplitter = new QSplitter(Qt::Horizontal, this);
+        bodySplitter->setObjectName("resultBodySplitter");
+        bodySplitter->setChildrenCollapsible(false);
+        bodySplitter->setHandleWidth(1);
+        grid = new quesail::ui::ObjectGrid;
+        grid->setObjectName(isPinned ? QStringLiteral("pinnedResultTable") : QStringLiteral("resultTable"));
+        model = new ResultModel(grid);
+        model->setPageSize(definitionTab ? 0 : 100);
+        grid->setModel(model);
+        bodySplitter->addWidget(grid);
+
+        if (isPrimary) {
+            mongoJsonPanel = new QWidget(bodySplitter);
+            mongoJsonPanel->setObjectName("mongoJsonPanel");
+            auto *mongoPanelLayout = new QVBoxLayout(mongoJsonPanel);
+            mongoPanelLayout->setContentsMargins(0, 0, 0, 0);
+            mongoPanelLayout->setSpacing(0);
+            auto *mongoToolbar = new QWidget(mongoJsonPanel);
+            mongoToolbar->setObjectName("mongoJsonToolbar");
+            mongoToolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+            auto *mongoToolbarLayout = new QHBoxLayout(mongoToolbar);
+            quesail::ui::compactToolbarRow(mongoToolbarLayout, 6, 4);
+            mongoJsonStatus = new QLabel(QStringLiteral("当前页暂无文档"), mongoToolbar);
+            mongoJsonStatus->setObjectName("mongoJsonStatus");
+            mongoToolbarLayout->addWidget(mongoJsonStatus);
+            mongoToolbarLayout->addStretch();
+            mongoJsonCopyAll = makeButton("复制全部 JSON", "mongoJsonCopyAll", Icon::Copy);
+            mongoJsonFormatBtn = makeButton("JSON 格式", "mongoJsonFormatMenu", Icon::Settings);
+            mongoJsonFormatBtn->setProperty("toolbarMenu", true);
+            mongoJsonFormatBtn->setPopupMode(QToolButton::InstantPopup);
+            mongoToolbarLayout->addWidget(mongoJsonFormatBtn);
+            mongoToolbarLayout->addWidget(mongoJsonCopyAll);
+            mongoPanelLayout->addWidget(mongoToolbar);
+            mongoJsonView = new QPlainTextEdit(mongoJsonPanel);
+            mongoJsonView->setObjectName("mongoJsonView");
+            mongoJsonView->setReadOnly(true);
+            mongoJsonView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+            mongoJsonView->setLineWrapMode(QPlainTextEdit::NoWrap);
+            mongoPanelLayout->addWidget(mongoJsonView, 1);
+            mongoJsonPanel->hide();
+            bodySplitter->addWidget(mongoJsonPanel);
+        }
+
+        inspectorDrawer = new quesail::ui::CellInspectorDrawer;
+        inspectorDrawer->setObjectName("cellInspectorDrawer");
+        inspectorDrawer->hide();
+        bodySplitter->addWidget(inspectorDrawer);
+        bodySplitter->setStretchFactor(0, 1);
+        if (isPrimary) {
+            bodySplitter->setStretchFactor(1, 1);
+            bodySplitter->setStretchFactor(2, 0);
+        } else {
+            bodySplitter->setStretchFactor(1, 0);
+        }
+        root->addWidget(bodySplitter, 1);
+
+        statusStrip = new QWidget(this);
+        statusStrip->setObjectName("queryResultStatusStrip");
+        statusStrip->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *statusLayout = new QHBoxLayout(statusStrip);
+        statusLayout->setContentsMargins(10, 3, 10, 3);
+        statusLayout->setSpacing(12);
+        selectionSummary = new QLabel(statusStrip);
+        selectionSummary->setObjectName("querySelectionSummary");
+        selectionSummary->setTextFormat(Qt::PlainText);
+        selectionSummary->hide();
+        statusLayout->addWidget(selectionSummary);
+        filteredRows = new QLabel(statusStrip);
+        filteredRows->setObjectName("queryFilteredResultCount");
+        filteredRows->setTextFormat(Qt::PlainText);
+        filteredRows->hide();
+        statusLayout->addWidget(filteredRows);
+        editStatus = new QLabel(statusStrip);
+        editStatus->setObjectName("queryResultEditStatus");
+        editStatus->setTextFormat(Qt::PlainText);
+        editStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        editStatus->setWordWrap(true);
+        editStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        editStatus->hide();
+        statusLayout->addWidget(editStatus, 1);
+        statusStrip->hide();
+        root->addWidget(statusStrip);
+
+        footer = new QWidget(this);
+        footer->setObjectName("queryResultFooter");
+        footer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *footerLayout = new QVBoxLayout(footer);
+        footerLayout->setContentsMargins(0, 0, 0, 0);
+        footerLayout->setSpacing(0);
+        editHost = new QWidget(footer);
+        editHost->setObjectName("queryResultEditHost");
+        editHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *editHostLayout = new QVBoxLayout(editHost);
+        editHostLayout->setContentsMargins(0, 0, 0, 0);
+        editHostLayout->setSpacing(0);
+        editHost->hide();
+        footerLayout->addWidget(editHost);
+
+        paginationBar = new QWidget(footer);
+        paginationBar->setObjectName("queryResultPaginationBar");
+        paginationBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *nav = new QHBoxLayout(paginationBar);
+        quesail::ui::compactToolbarRow(nav, 3, 3, 6);
+        firstPageBtn = makeButton("首页", "firstResultPage", Icon::First);
+        prevPageBtn = makeButton("上一页", "previousResultPage", Icon::Previous);
+        pageProgress = new QLabel(quesail::trText(QStringLiteral("第 %1 / %2 页")).arg(1).arg(1), paginationBar);
+        pageProgress->setObjectName("queryResultPageProgress");
+        nextPageBtn = makeButton("下一页", "nextResultPage", Icon::Next);
+        lastPageBtn = makeButton("末页", "lastResultPage", Icon::Next);
+        pageSizeBox = new quesail::ui::Select(paginationBar);
+        pageSizeBox->setObjectName("queryResultPageSize");
+        for (int size : {100, 250, 500, 1000})
+            pageSizeBox->addItem(quesail::trText(QStringLiteral("%1 行 / 页")).arg(size), size);
+        pageSizeBox->addItem(quesail::trText(QStringLiteral("全部")), 0);
+        if (const int defaultIdx = pageSizeBox->findData(model->pageSize()); defaultIdx >= 0)
+            pageSizeBox->setCurrentIndex(defaultIdx);
+        rowCountLabel = new QLabel(paginationBar);
+        rowCountLabel->setObjectName("queryResultRowCount");
+        footerExportBtn = makeButton("导出", "exportResultFooter", Icon::Export);
+        nav->addWidget(firstPageBtn);
+        nav->addWidget(prevPageBtn);
+        nav->addWidget(pageProgress);
+        nav->addWidget(nextPageBtn);
+        nav->addWidget(lastPageBtn);
+        nav->addWidget(pageSizeBox);
+        nav->addWidget(rowCountLabel);
+        nav->addStretch(1);
+        nav->addWidget(footerExportBtn);
+        footerLayout->addWidget(paginationBar);
+        footer->hide();
+        root->addWidget(footer);
+        header->show();
+        bodySplitter->show();
+        grid->show();
+    }
+};
 
 class QueryPane : public WorkspacePane {
     Q_OBJECT
@@ -64,73 +440,61 @@ class QueryPane : public WorkspacePane {
     quesail::QueryOutcome analysisOutcome_;
     bool analysisPending_ = false, astPending_ = false, generatedPending_ = false, chartPending_ = false;
     quesail::DatabaseKind analysisDriver_ = quesail::DatabaseKind::Unknown;
-    QHash<QWidget *, quesail::QueryResult> pendingResultGrids_;
-    QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
-    QWidget *resultFilterBar_ = nullptr;
-    quesail::ui::Select *resultFilterColumn_ = nullptr, *resultFilterOp_ = nullptr;
-    quesail::ui::TextInput *resultFilterValue_ = nullptr;
-    QToolButton *resultFilterHistory_ = nullptr, *resultFilterApply_ = nullptr, *resultFilterClear_ = nullptr;
-    quesail::ui::Select *resultSortColumn_ = nullptr, *resultSortDirection_ = nullptr;
-    QToolButton *resultAdvancedCriteria_ = nullptr;
-    QToolButton *resultLocateSearch_ = nullptr;
-    QToolButton *resultInspectorToggle_ = nullptr, *piiMaskToggle_ = nullptr, *pinResultButton_ = nullptr;
-    QWidget *resultSearchBar_ = nullptr;
-    QLineEdit *resultSearchInput_ = nullptr;
-    QToolButton *resultSearchPrev_ = nullptr, *resultSearchNext_ = nullptr, *resultSearchClose_ = nullptr;
-    QLabel *resultSearchCount_ = nullptr;
+    QueryResultPage *primaryPage_ = nullptr;
     QVector<quesail::StatementExecutionProgress> executedStatements_;
     QVector<QWidget *> pinnedResultTabs_;
-    QLabel *resultFilteredRows_;
-    QWidget *mongoViewSwitchBar_ = nullptr;
-    QToolButton *mongoViewTable_ = nullptr, *mongoViewDocument_ = nullptr, *mongoViewJson_ = nullptr;
     QToolButton *formatDdlButton_ = nullptr;
     QString rawDefinitionDdl_;
     bool togglingDefinitionDdl_ = false;
-    QWidget *mongoJsonPanel_ = nullptr;
-    QToolButton *mongoJsonCopyAll_ = nullptr, *mongoJsonFormatBtn_ = nullptr;
-    QLabel *mongoJsonStatus_ = nullptr;
-    QPlainTextEdit *mongoJsonView_ = nullptr;
-    quesail::MongoJsonFormat mongoJsonFormat_ = quesail::MongoJsonFormat::RelaxedIndented;
+    quesail::QueryResult rawMongoResult_;
     QString lastQueryError_;
     void updateMongoViewControls();
     void applyMongoViewMode(const QString &mode);
     void refreshMongoJsonView();
-    QLabel *selectionSummary_ = nullptr;
     QLabel *envBadge_ = nullptr;
-    QSplitter *resultBodySplitter_ = nullptr;
-    quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;
     quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
-    quesail::QueryResult unmaskedPrimaryResult_;
-    quesail::QueryResult rawMongoResult_;
-    bool applyingMask_ = false;
+    bool piiMaskedByDefault_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
     QString customPrimaryResultTitle_;
+    void wireResultPage(QueryResultPage *);
+    void retranslatePageControls(QueryResultPage *);
+    QVector<QueryResultPage *> resultPages() const;
+    QueryResultPage *pageForGrid(const QTableView *) const;
+    QueryResultPage *activeResultPage() const;
     void hookGridSelection(QTableView *);
     void pinCurrentResult();
+    void pinPageResult(QueryResultPage *);
     void renameResultTab(int index);
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
-    std::optional<quesail::QueryDataSource> dataSource_;
-    CachedQueryRowsEditor* resultEditor_ = nullptr;
-    QAbstractItemDelegate* resultReadDelegate_ = nullptr;
-    void replacePrimaryResultModel(QAbstractItemModel*);
+    void replacePageResultModel(QueryResultPage *, QAbstractItemModel *);
     QString recordResultProfile_;
-    quesail::Cancellation resultFilterCancellation_;
-    QTableView *activeResultGrid() const;
-    void updateResultSearchHighlight();
-    void stepResultSearchMatch(int delta);
+    void updateResultSearchHighlight(QueryResultPage *page = nullptr);
+    void stepResultSearchMatch(int delta, QueryResultPage *page = nullptr);
     void updateResultColumnActions();
-    void syncResultFilterBar();
-    void rebuildResultFilterOperatorItems();
+    void updatePageColumnActions(QueryResultPage *);
+    void syncResultFilterBar(QueryResultPage *page = nullptr);
+    void rebuildResultFilterOperatorItems(QueryResultPage *page = nullptr);
     ResultModel* editableSourceModel(QTableView* grid) const;
-    void applyInlineResultFilter();
-    void applyInlineResultSort();
-    void clearInlineResultFilter();
+    void applyInlineResultFilter(QueryResultPage *page = nullptr);
+    void applyInlineResultSort(QueryResultPage *page = nullptr);
+    void clearInlineResultFilter(QueryResultPage *page = nullptr);
     void applyResultQuickFilter(QTableView* grid, std::optional<ResultModel::Filter> filter);
     void linkResultColumnToFilterBar(QTableView* grid, int column, const QVariant& initialValue = {});
     QString resultFilterHistoryKey(const QTableView* grid) const;
-    void prepareResultGrid(quesail::ui::ObjectGrid*);
+    void prepareResultGrid(QueryResultPage *);
+    void updateResultFooter(QueryResultPage *page = nullptr);
+    void updateResultStatusStripVisibility(QueryResultPage *page = nullptr);
+    void navigateResultPage(QueryResultPage *page, int targetPage);
+    void changeResultPageSize(QueryResultPage *page, int newSize);
+    void triggerActiveResultExport();
+    void triggerPageExport(QueryResultPage *);
+    void closeCleanResultEditor(QueryResultPage *page);
+    bool pageHasResultEdits(const QueryResultPage *page) const;
+    bool pageCommittingResultEdits(const QueryResultPage *page) const;
+    void invalidatePageResultEditing(QueryResultPage *page, const QString &notice = {});
+    void invalidateSiblingEditorsForTable(QueryResultPage *committedPage, const quesail::QueryDataSource &source);
     void editResultFilter(QTableView&);
     void showResultSortMenu(QTableView&, int column, const QPoint& screenPosition);
     void materializeResultPage();
@@ -155,6 +519,11 @@ class QueryPane : public WorkspacePane {
     Activity activity_{false, false};
     bool safetyReviewPending_ = false;
 public:
+    QTableView *activeResultGrid() const;
+    ResultModel *activeResultSourceModel() const;
+    int resultTabIndex(const QWidget *widget) const;
+    QWidget *primaryResultPage() const { return primaryPage_; }
+    bool hasActiveResultEdits() const;
     const quesail::QueryResult& primaryCachedResult() const { return model->result(); }
     struct AiEvidence {
         QString profile, database, schema, error;
@@ -168,12 +537,19 @@ public:
     void editResultRows(quesail::QueryService&, const quesail::ConnectionProfile&,
                         const quesail::EditableQuerySnapshot&,
                         std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile,
-                        bool focusGrid = true);
+                        bool focusGrid = true,
+                        QWidget *targetPage = nullptr);
     void closeCleanResultEditor();
-    bool editingResultRows() const { return resultEditor_ != nullptr; }
+    bool editingResultRows() const;
     bool hasResultEdits() const;
     bool committingResultEdits() const;
     void finishResultCellEditing();
+    quint64 resultPageGeneration(const QWidget *targetPage) const;
+    void finishResultPageRefresh(QWidget *targetPage,
+                                 std::optional<quesail::QueryResult> refreshedResult,
+                                 std::optional<quesail::QueryDataSource> refreshedSource,
+                                 const quesail::DataCommitResult &commitResult,
+                                 const QString &error = {});
     quesail::ScriptDocument script;
     bool dirty() const;
     bool defaultQueryRunCurrent_ = false;
@@ -187,7 +563,7 @@ public:
     void setShowColumnComments(bool show);
     void setDefaultQueryRunCurrent(bool enabled) { defaultQueryRunCurrent_ = enabled; }
     bool defaultQueryRunCurrent() const { return defaultQueryRunCurrent_; }
-    const std::optional<quesail::QueryDataSource> &dataSource() const { return dataSource_; }
+    const std::optional<quesail::QueryDataSource> &dataSource() const { return primaryPage_->dataSource; }
     qint64 cachedResultBytes() const;
     void restoreOutlineState(const QJsonObject &state) { editorArea_->setOutlineOpen(state["outlineOpen"].toBool()); }
     bool saveSqlFile(bool saveAs=false);
@@ -343,154 +719,23 @@ public:
         viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
-        // 结果标题栏单独设置整行外边距，控件之间沿用 Qt 样式的默认间距。
-        auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); resultHeader->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
-        auto* title = new QLabel(query ? "查询结果" : definition ? "对象定义 / 结构" : "数据预览");
-        title->setObjectName("sectionTitle");
-        headerLayout->addWidget(title);
-        summary = new QLabel(query ? "运行 SQL 后查看结果" : definition ? "等待读取定义" : "等待加载数据");
-        summary->setObjectName("muted");
-        summary->setTextFormat(Qt::PlainText);
-        if (!query) summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        headerLayout->addStretch();
-        headerLayout->addWidget(summary);
-        resultFilteredRows_ = new QLabel;
-        resultFilteredRows_->setObjectName("queryFilteredResultCount");
-        resultFilteredRows_->hide();
-        headerLayout->addWidget(resultFilteredRows_);
-        resultFilter_ = button("筛选", "queryResultFilter", Icon::Filter);
-        resultFilter_->setToolTip("筛选当前结果的已缓存行");
-        resultLocateSearch_ = button("定位查找", "queryResultLocateSearch", Icon::Search);
-        resultLocateSearch_->setCheckable(true);
-        resultLocateSearch_->setToolTip("在当前结果中高亮查找并前后定位，保留上下文行");
-        resultSort_ = button("排序", "queryResultSort", Icon::Down);
-        resultSort_->setToolTip("排序当前结果的已缓存行");
-        headerLayout->addWidget(resultFilter_);
-        headerLayout->addWidget(resultLocateSearch_);
-        headerLayout->addWidget(resultSort_);
-        resultColumns_ = button("显示字段", "queryResultColumns", Icon::Columns);
-        resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
-        headerLayout->addWidget(resultColumns_);
-        headerLayout->addWidget(resultColumnJump_);
-        mongoViewSwitchBar_ = new QWidget(resultHeader);
-        mongoViewSwitchBar_->setObjectName("mongoViewSwitchBar");
-        auto* mongoSwitchLayout = new QHBoxLayout(mongoViewSwitchBar_);
-        mongoSwitchLayout->setContentsMargins(0, 0, 0, 0);
-        mongoSwitchLayout->setSpacing(2);
-        mongoViewTable_ = button("表格视图", "mongoViewTable", Icon::Tables);
-        mongoViewDocument_ = button("文档视图", "mongoViewDocument", Icon::Document);
-        mongoViewJson_ = button("JSON 视图", "mongoViewJson", Icon::Outline);
-        for (auto* mv : {mongoViewTable_, mongoViewDocument_, mongoViewJson_}) {
-            mv->setCheckable(true);
-            mv->setAutoExclusive(true);
-            mongoSwitchLayout->addWidget(mv);
-        }
-        mongoViewTable_->setChecked(true);
-        mongoViewSwitchBar_->hide();
-        headerLayout->addWidget(mongoViewSwitchBar_);
-        resultInspectorToggle_ = button("行转列检视", "queryResultInspector", Icon::Columns);
-        resultInspectorToggle_->setCheckable(true);
-        resultInspectorToggle_->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
-        headerLayout->addWidget(resultInspectorToggle_);
-        pinResultButton_ = button("固定结果", "pinQueryResult", Icon::Save);
-        pinResultButton_->setVisible(query);
-        pinResultButton_->setToolTip("将当前结果快照固定到独立结果标签页，后续执行不会覆盖");
-        headerLayout->addWidget(pinResultButton_);
-        piiMaskToggle_ = button("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
-        piiMaskToggle_->setCheckable(true);
-        piiMaskToggle_->setVisible(query);
-        piiMaskToggle_->setToolTip("按脱敏规则遮蔽当前结果中的敏感字段展示");
-        headerLayout->addWidget(piiMaskToggle_);
-        selectionSummary_ = new QLabel;
-        selectionSummary_->setObjectName("querySelectionSummary");
-        selectionSummary_->setTextFormat(Qt::PlainText);
-        selectionSummary_->hide();
-        headerLayout->addWidget(selectionSummary_);
-        resultSource_ = button("编辑源表", "queryEditSourceTable", Icon::EditTable);
-        headerLayout->addWidget(resultSource_);
-        resultLayout->addWidget(resultHeader);
-        resultFilterBar_ = new QWidget;
-        resultFilterBar_->setObjectName("queryResultFilterBar");
-        resultFilterBar_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        auto* filterRow = new QHBoxLayout(resultFilterBar_);
-        quesail::ui::compactToolbarRow(filterRow, 3, 3);
-        resultFilterColumn_ = new quesail::ui::Select(resultFilterBar_);
-        resultFilterColumn_->setObjectName("queryResultInlineFilterColumn");
-        resultFilterColumn_->setAccessibleName("筛选字段");
-        resultFilterColumn_->addItem(quesail::trText(QStringLiteral("筛选字段")), -1);
-        filterRow->addWidget(resultFilterColumn_);
-        resultFilterOp_ = new quesail::ui::Select(resultFilterBar_);
-        resultFilterOp_->setObjectName("queryResultInlineFilterOp");
-        resultFilterOp_->setAccessibleName("筛选条件");
-        resultFilterOp_->setContextMenuPolicy(Qt::CustomContextMenu);
-        filterRow->addWidget(resultFilterOp_);
-        resultFilterValue_ = new quesail::ui::TextInput(resultFilterBar_);
-        resultFilterValue_->setObjectName("queryResultInlineFilterValue");
-        resultFilterValue_->setAccessibleName("筛选值");
-        resultFilterValue_->setPlaceholderText("筛选值");
-        resultFilterValue_->setClearButtonEnabled(true);
-        filterRow->addWidget(resultFilterValue_, 1);
-        resultFilterHistory_ = button("筛选历史", "queryResultFilterHistory", Icon::Events);
-        resultFilterHistory_->setToolTip("查看并复用最近筛选条件");
-        filterRow->addWidget(resultFilterHistory_);
-        resultSortColumn_ = new quesail::ui::Select(resultFilterBar_);
-        resultSortColumn_->setObjectName("queryResultInlineSortColumn");
-        resultSortColumn_->setAccessibleName("排序字段");
-        resultSortColumn_->addItem(quesail::trText(QStringLiteral("默认顺序")), -1);
-        filterRow->addWidget(resultSortColumn_);
-        resultSortDirection_ = new quesail::ui::Select(resultFilterBar_);
-        resultSortDirection_->setObjectName("queryResultInlineSortDirection");
-        resultSortDirection_->setAccessibleName("排序方向");
-        resultSortDirection_->addItems({quesail::trText(QStringLiteral("升序")), quesail::trText(QStringLiteral("降序"))});
-        filterRow->addWidget(resultSortDirection_);
-        resultFilterApply_ = button("应用", "applyQueryResultInlineFilter", Icon::Filter);
-        resultFilterApply_->setToolTip("应用筛选与排序到当前结果");
-        filterRow->addWidget(resultFilterApply_);
-        resultFilterClear_ = button("清除", "clearQueryResultInlineFilter", Icon::Undo);
-        resultFilterClear_->setToolTip("清除结果筛选条件");
-        filterRow->addWidget(resultFilterClear_);
-        resultAdvancedCriteria_ = button("筛选与排序", "queryResultAdvancedCriteria", Icon::Settings);
-        resultAdvancedCriteria_->setToolTip("设置多条件筛选（AND / OR）、自定义 WHERE 或多列排序");
-        filterRow->addWidget(resultAdvancedCriteria_);
-        resultFilterBar_->hide();
-        resultLayout->addWidget(resultFilterBar_);
-        resultSearchBar_ = new QWidget;
-        resultSearchBar_->setObjectName("queryResultSearchBar");
-        resultSearchBar_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        auto* searchRow = new QHBoxLayout(resultSearchBar_);
-        searchRow->setContentsMargins(10, 3, 10, 3);
-        searchRow->setSpacing(6);
-        resultSearchInput_ = new quesail::ui::TextInput(resultSearchBar_);
-        resultSearchInput_->setObjectName("queryResultSearchInput");
-        resultSearchInput_->setPlaceholderText("在当前结果中高亮查找（保留相邻上下文）");
-        resultSearchInput_->setClearButtonEnabled(true);
-        resultSearchPrev_ = button("上一个", "queryResultSearchPrev", Icon::Up);
-        resultSearchNext_ = button("下一个", "queryResultSearchNext", Icon::Down);
-        resultSearchCount_ = new QLabel("0 匹配", resultSearchBar_);
-        resultSearchCount_->setObjectName("queryResultSearchCount");
-        resultSearchCount_->setMinimumWidth(68);
-        resultSearchClose_ = button("关闭", "queryResultSearchClose", Icon::Close);
-        searchRow->addWidget(resultSearchInput_, 1);
-        searchRow->addWidget(resultSearchPrev_);
-        searchRow->addWidget(resultSearchNext_);
-        searchRow->addWidget(resultSearchCount_);
-        searchRow->addWidget(resultSearchClose_);
-        resultSearchBar_->hide();
-        resultLayout->addWidget(resultSearchBar_);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
-        resultBodySplitter_ = new QSplitter(Qt::Horizontal);
-        resultBodySplitter_->setObjectName("resultBodySplitter");
-        resultBodySplitter_->setChildrenCollapsible(false);
-        resultBodySplitter_->setHandleWidth(1);
-        inspectorDrawer_ = new quesail::ui::CellInspectorDrawer;
-        inspectorDrawer_->setObjectName("cellInspectorDrawer");
-        inspectorDrawer_->hide();
-        table = new quesail::ui::ObjectGrid; table->setObjectName("resultTable"); model = new ResultModel(table); table->setModel(model);
-        prepareResultGrid(table);
+        primaryPage_ = new QueryResultPage(true, false, query, definition, resultTabs);
+        table = primaryPage_->grid;
+        model = primaryPage_->model;
+        summary = primaryPage_->summaryLabel;
         messages = new QueryMessages(*editor);
         messages->statusChanged = [this](const QString& status) { emit statusRequested(status); };
         analysis=new QPlainTextEdit;analysis->setObjectName("queryAnalysis");analysis->setReadOnly(true);analysis->setMaximumBlockCount(400);analysis->setPlaceholderText("运行 SQL 后查看本地方言解析结果。");
-        resultTabs->addTab(table, quesail::ui::quickActionIcon(Icon::Tables, false), quesail::trText(QStringLiteral("数据"))); resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), quesail::trText(QStringLiteral("消息"))); resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false), quesail::trText(QStringLiteral("SQL 分析")));astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("语法树")));generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false), quesail::trText(QStringLiteral("规范 SQL")));planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false), quesail::trText(QStringLiteral("执行计划视图")));chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false), quesail::trText(QStringLiteral("图表")));resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+        resultTabs->addTab(primaryPage_, quesail::ui::quickActionIcon(Icon::Tables, false), quesail::trText(QStringLiteral("数据")));
+        resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), quesail::trText(QStringLiteral("消息")));
+        resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false), quesail::trText(QStringLiteral("SQL 分析")));
+        astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("语法树")));
+        generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");
+        generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false), quesail::trText(QStringLiteral("规范 SQL")));
+        planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false), quesail::trText(QStringLiteral("执行计划视图")));
+        chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false), quesail::trText(QStringLiteral("图表")));
+        resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
@@ -503,48 +748,15 @@ public:
             editor->ensureCursorVisible();
         };
         if (!query) {
-            resultTabs->setTabText(resultTabs->indexOf(table), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
+            resultTabs->setTabText(resultTabs->indexOf(primaryPage_), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
             for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(analysis),
                                static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView),
                                static_cast<QWidget*>(chartView)})
                 resultTabs->setTabVisible(resultTabs->indexOf(page), false);
             updateResultTabBar();
         }
-        resultBodySplitter_->addWidget(resultTabs);
-        mongoJsonPanel_ = new QWidget(resultBodySplitter_);
-        mongoJsonPanel_->setObjectName("mongoJsonPanel");
-        auto* mongoPanelLayout = new QVBoxLayout(mongoJsonPanel_);
-        mongoPanelLayout->setContentsMargins(0, 0, 0, 0);
-        mongoPanelLayout->setSpacing(0);
-        auto* mongoToolbar = new QWidget(mongoJsonPanel_);
-        mongoToolbar->setObjectName("mongoJsonToolbar");
-        mongoToolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        auto* mongoToolbarLayout = new QHBoxLayout(mongoToolbar);
-        quesail::ui::compactToolbarRow(mongoToolbarLayout, 6, 4);
-        mongoJsonStatus_ = new QLabel(QStringLiteral("当前页暂无文档"), mongoToolbar);
-        mongoJsonStatus_->setObjectName("mongoJsonStatus");
-        mongoToolbarLayout->addWidget(mongoJsonStatus_);
-        mongoToolbarLayout->addStretch();
-        mongoJsonCopyAll_ = button("复制全部 JSON", "mongoJsonCopyAll", Icon::Copy);
-        mongoJsonFormatBtn_ = button("JSON 格式", "mongoJsonFormatMenu", Icon::Settings);
-        mongoJsonFormatBtn_->setProperty("toolbarMenu", true);
-        mongoJsonFormatBtn_->setPopupMode(QToolButton::InstantPopup);
-        mongoToolbarLayout->addWidget(mongoJsonFormatBtn_);
-        mongoToolbarLayout->addWidget(mongoJsonCopyAll_);
-        mongoPanelLayout->addWidget(mongoToolbar);
-        mongoJsonView_ = new QPlainTextEdit(mongoJsonPanel_);
-        mongoJsonView_->setObjectName("mongoJsonView");
-        mongoJsonView_->setReadOnly(true);
-        mongoJsonView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-        mongoJsonView_->setLineWrapMode(QPlainTextEdit::NoWrap);
-        mongoPanelLayout->addWidget(mongoJsonView_, 1);
-        mongoJsonPanel_->hide();
-        resultBodySplitter_->addWidget(mongoJsonPanel_);
-        resultBodySplitter_->addWidget(inspectorDrawer_);
-        resultBodySplitter_->setStretchFactor(0, 1);
-        resultBodySplitter_->setStretchFactor(1, 1);
-        resultBodySplitter_->setStretchFactor(2, 0);
-        resultLayout->addWidget(resultBodySplitter_, 1);
+        resultLayout->addWidget(resultTabs, 1);
+
         results->setMinimumHeight(180); split->addWidget(results); split->setSizes({360, 350}); layout->addWidget(split,1);
         connectControls();
     }
@@ -590,7 +802,8 @@ signals:
     void exportRequested();
     void editSourceTableRequested(const quesail::QueryDataSource &);
     void openSourceDataPaneRequested(const quesail::QueryDataSource &);
-    void autoEditResultRequested(const quesail::QueryDataSource &);
+    void autoEditResultRequested(const quesail::QueryDataSource &, QWidget *targetPage = nullptr);
+    void refreshResultPageRequested(QWidget *targetPage, const QString &sourceSql, const quesail::DataCommitResult &commitResult);
     void resultEditActivityChanged();
     void editResultRecordRequested(const quesail::CatalogNode&, const QString& operation);
     void openNacosHistoryVersionRequested(const quesail::CatalogNode&, const QString& version);

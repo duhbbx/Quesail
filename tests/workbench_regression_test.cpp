@@ -3109,7 +3109,7 @@ void WorkbenchRegressionTest::testSprintKInListCommentTabsDmyDateAndFailedSqlExp
 
         QueryPane pane({sqlite}, quesail::WorkspaceTabKind::Query);
         pane.showResults(outcome);
-        QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->indexOf(pane.table)), QStringLiteral("工单头表"));
+        QCOMPARE(pane.resultTabs->tabText(pane.resultTabIndex(pane.table)), QStringLiteral("工单头表"));
         QVERIFY(pane.resultTabs->count() >= 3);
         bool foundSecond = false;
         for (int i = 0; i < pane.resultTabs->count(); ++i) {
@@ -3121,7 +3121,7 @@ void WorkbenchRegressionTest::testSprintKInListCommentTabsDmyDateAndFailedSqlExp
         // Simulate a manual rename and ensure subsequent refresh preserves custom title
         pane.customPrimaryResultTitle_ = QStringLiteral("核心工单");
         pane.showResults(outcome);
-        QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->indexOf(pane.table)), QStringLiteral("核心工单"));
+        QCOMPARE(pane.resultTabs->tabText(pane.resultTabIndex(pane.table)), QStringLiteral("核心工单"));
         pane.discardCachedResults();
         QVERIFY(pane.customPrimaryResultTitle_.isEmpty());
     }
@@ -17457,10 +17457,21 @@ void WorkbenchRegressionTest::testQueryResultViewingAndEditingParity() {
         QTRY_COMPARE_WITH_TIMEOUT(commitSpy.size(), 1, 5000);
         QVERIFY2(qvariant_cast<DataCommitResult>(commitSpy.first().at(1)).error.isEmpty(),
                  qPrintable(qvariant_cast<DataCommitResult>(commitSpy.first().at(1)).error));
-        QTRY_VERIFY(!pane.editingResultRows());
+        QTRY_COMPARE(editor->model()->pendingCount(), 0);
+        QVERIFY(pane.editingResultRows());
         QCOMPARE(pane.model->rowCount(), 3);
         QCOMPARE(pane.model->index(0, 1).data(Qt::UserRole).toString(), QStringLiteral("first-via-dialog"));
         QCOMPARE(pane.model->index(2, 0).data(Qt::UserRole).toInt(), 3);
+
+        // Editor stays attached and ready for consecutive edits and commits.
+        QVERIFY(editor->model()->setData(editor->model()->index(2, 1), QStringLiteral("third-continued")));
+        commitBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(commitSpy.size(), 2, 5000);
+        QVERIFY2(qvariant_cast<DataCommitResult>(commitSpy.at(1).at(1)).error.isEmpty(),
+                 qPrintable(qvariant_cast<DataCommitResult>(commitSpy.at(1).at(1)).error));
+        QTRY_COMPARE(editor->model()->pendingCount(), 0);
+        QVERIFY(pane.editingResultRows());
+        QCOMPARE(pane.model->index(2, 1).data(Qt::UserRole).toString(), QStringLiteral("third-continued"));
     }
 }
 

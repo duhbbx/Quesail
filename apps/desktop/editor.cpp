@@ -1949,10 +1949,10 @@ bool SqlEditor::viewportEvent(QEvent *event) {
         if(!messages.contains(mark.message))messages<<mark.message;
         if(messages.size()==3)break;
       }
-      const auto title=metadata?QString("对象与元数据检查"):error?QString("SQL 语法与语义错误"):safety?QString("写入风险"):warning?QString("SQL 警告"):QString("SQL 检查说明");
+      const auto title=metadata?quesail::trText(QStringLiteral("对象与元数据检查")):error?quesail::trText(QStringLiteral("SQL 语法与语义错误")):safety?quesail::trText(QStringLiteral("写入风险")):warning?quesail::trText(QStringLiteral("SQL 警告")):quesail::trText(QStringLiteral("SQL 检查说明"));
       const auto footer=quesail::trText(QString("第 %1 行 · 第 %2 列%3")).arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
-        .arg(metadata ? " · 依据本地目录快照" : error || safety ? " · 执行前检查"
-                      : warning ? " · 依据当前脚本" : " · 此语法可能尚未覆盖");
+        .arg(metadata ? quesail::trText(QStringLiteral(" · 依据本地目录快照")) : error || safety ? quesail::trText(QStringLiteral(" · 执行前检查"))
+                      : warning ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()));
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
@@ -1970,11 +1970,11 @@ bool SqlEditor::viewportEvent(QEvent *event) {
         if (lines.isEmpty() && !obj->definition.trimmed().isEmpty())
           lines << obj->definition.trimmed().left(240);
         const QString heading = (obj->schema.isEmpty() ? obj->name : obj->schema + QLatin1Char('.') + obj->name) +
-            QString(" (%1)").arg(obj->kind == QLatin1String("view") ? QStringLiteral("视图")
-                : obj->kind == QLatin1String("materializedView") ? QStringLiteral("物化视图")
-                : QStringLiteral("表"));
-        diagnosticCard_->present(heading, lines.isEmpty() ? QStringLiteral("暂无缓存字段详情") : lines.join('\n'),
-                                 QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"), false,
+            QString(" (%1)").arg(obj->kind == QLatin1String("view") ? quesail::trText(QStringLiteral("视图"))
+                : obj->kind == QLatin1String("materializedView") ? quesail::trText(QStringLiteral("物化视图"))
+                : quesail::trText(QStringLiteral("表")));
+        diagnosticCard_->present(heading, lines.isEmpty() ? quesail::trText(QStringLiteral("暂无缓存字段详情")) : lines.join('\n'),
+                                 quesail::trText(QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计")), false,
                                  QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
       } else {
         diagnosticCard_->hide();

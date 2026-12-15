@@ -141,8 +141,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (kind == "k8s_namespace")
         return {A::Preview, A::Separator, A::Refresh, A::CopyName};
-    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
                     "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search",
                     "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
         return {A::Preview, A::CopyName};
     if(kind=="connection") {

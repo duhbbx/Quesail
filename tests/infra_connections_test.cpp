@@ -369,15 +369,20 @@ private slots:
         CatalogNode sshRoot;
         sshRoot.kind = QStringLiteral("connection");
         const auto sshCat = loadInfraCatalog(ssh, sshRoot);
-        QCOMPARE(sshCat.nodes.size(), 8);
+        QCOMPARE(sshCat.nodes.size(), 13);
         QCOMPARE(sshCat.nodes[0].kind, QStringLiteral("ssh_terminal"));
         QCOMPARE(sshCat.nodes[1].kind, QStringLiteral("ssh_sftp"));
         QCOMPARE(sshCat.nodes[2].kind, QStringLiteral("ssh_forwards"));
-        QCOMPARE(sshCat.nodes[3].kind, QStringLiteral("ssh_monitor"));
+        QCOMPARE(sshCat.nodes[3].kind, QStringLiteral("ssh_processes"));
         QCOMPARE(sshCat.nodes[4].kind, QStringLiteral("ssh_systemd"));
         QCOMPARE(sshCat.nodes[5].kind, QStringLiteral("ssh_nginx"));
         QCOMPARE(sshCat.nodes[6].kind, QStringLiteral("ssh_docker"));
         QCOMPARE(sshCat.nodes[7].kind, QStringLiteral("ssh_frp"));
+        QCOMPARE(sshCat.nodes[8].kind, QStringLiteral("ssh_dns"));
+        QCOMPARE(sshCat.nodes[9].kind, QStringLiteral("ssh_firewall"));
+        QCOMPARE(sshCat.nodes[10].kind, QStringLiteral("ssh_python"));
+        QCOMPARE(sshCat.nodes[11].kind, QStringLiteral("ssh_updates"));
+        QCOMPARE(sshCat.nodes[12].kind, QStringLiteral("ssh_file_search"));
     }
 
     void nodeActionsSeparationCheck() {
@@ -388,7 +393,12 @@ private slots:
         };
 
         for (const QString &childKind : {QStringLiteral("ssh_terminal"), QStringLiteral("ssh_sftp"),
-                                         QStringLiteral("ssh_forwards"), QStringLiteral("ssh_monitor"),
+                                         QStringLiteral("ssh_forwards"), QStringLiteral("ssh_processes"),
+                                         QStringLiteral("ssh_systemd"), QStringLiteral("ssh_nginx"),
+                                         QStringLiteral("ssh_docker"), QStringLiteral("ssh_frp"),
+                                         QStringLiteral("ssh_dns"), QStringLiteral("ssh_firewall"),
+                                         QStringLiteral("ssh_python"), QStringLiteral("ssh_updates"),
+                                         QStringLiteral("ssh_file_search"),
                                          QStringLiteral("storage_bucket"), QStringLiteral("k8s_namespace"),
                                          QStringLiteral("k8s_resource_kind"), QStringLiteral("ldap_entry")}) {
             CatalogNode node;

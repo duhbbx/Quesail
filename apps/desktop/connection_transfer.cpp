@@ -438,7 +438,7 @@ void ConnectionController::importOpenSshConfig() {
                                  quesail::ui::isAccessibleDirectory(QFileInfo(sshConfig).absolutePath()))
                                     ? sshConfig
                                     : quesail::ui::defaultOpenDirectory(owner_, QDir::home().filePath(QStringLiteral(".ssh")));
-    const auto path = QFileDialog::getOpenFileName(owner_, "导入 OpenSSH 配置", initialPath);
+    const auto path = quesail::ui::chooseOpenFile(owner_, "导入 OpenSSH 配置", initialPath, {}, true);
     if (path.isEmpty()) return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024) {

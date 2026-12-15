@@ -1335,8 +1335,7 @@ void MainWindow::showQuickBi() {
     quesail::QueryResult result;
     quesail::ui::ExportContext context;
     if (const auto* query = currentPane()) {
-        const auto* grid = qobject_cast<QTableView*>(query->resultTabs->currentWidget());
-        const auto* model = grid ? dynamic_cast<ResultModel*>(grid->model()) : query->model;
+        const auto* model = query->activeResultSourceModel();
         if (model) result = model->displayedResult();
         context = query->resultExportContext;
     } else if (const auto* data = dynamic_cast<DataPane*>(tabs_->currentWidget())) {

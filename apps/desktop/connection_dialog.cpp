@@ -1010,8 +1010,10 @@ void ConnectionDialog::buildSettings() {
     auto *kubeParse = new Button("解析上下文", "parseKubeconfig", QuickActionIcon::Refresh);
     kubeRowLayout->addWidget(kubeParse);
     connect(kubeBrowse, &QPushButton::clicked, this, [this] {
-        const auto file = QFileDialog::getOpenFileName(
-            this, "选择 Kubeconfig 文件", quesail::ui::defaultOpenDirectory(this, kubeconfigPath_->text()));
+        const QString preferred = kubeconfigPath_->text().trimmed().isEmpty()
+            ? QDir::home().filePath(QStringLiteral(".kube"))
+            : kubeconfigPath_->text().trimmed();
+        const auto file = quesail::ui::chooseOpenFile(this, "选择 Kubeconfig 文件", preferred, {}, true);
         if (!file.isEmpty()) {
             kubeconfigPath_->setText(file);
             refreshKubeContexts(true);
@@ -1192,8 +1194,11 @@ void ConnectionDialog::buildSettings() {
         auto* field = initialDatabaseOnOwnTab(kind_) ? initialDatabase_ : database_;
         auto* completer = field->completer();
         static_cast<QStringListModel*>(completer->model())->setStringList(databases);
-        setResult(databases.isEmpty() ? "服务器没有返回可用的数据库"
-                                      : quesail::trText(QString("已读取 %1 个数据库%2")).arg(databases.size()).arg(outcome.truncated ? "（列表已截断）" : ""));
+        setResult(databases.isEmpty()
+                      ? quesail::trText(QStringLiteral("服务器没有返回可用的数据库"))
+                      : quesail::trText(outcome.truncated
+                                            ? QStringLiteral("已读取 %1 个数据库（列表已截断）")
+                                            : QStringLiteral("已读取 %1 个数据库")).arg(databases.size()));
         if (!databases.isEmpty()) {
             field->setFocus();
             completer->setCompletionPrefix({});
@@ -1288,10 +1293,10 @@ void ConnectionDialog::buildSettings() {
         if (!outcome.sshHostKey.isEmpty()) {
             const int hop = outcome.sshHostKeyHop;
             const auto &host = hop >= 0 ? tested->sshJumps.at(hop) : tested->ssh;
-            const auto warning = quesail::trText(QString("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。%4"))
-                .arg(host.host).arg(host.port).arg(outcome.sshFingerprint,
-                     outcome.sshHostKeyMismatch ? "已保存的密钥发生变化。是否替换并重新测试？"
-                                                : "是否信任此密钥并重新测试？");
+            const auto warning = quesail::trText(outcome.sshHostKeyMismatch
+                ? QStringLiteral("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。已保存的密钥发生变化。是否替换并重新测试？")
+                : QStringLiteral("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。是否信任此密钥并重新测试？"))
+                .arg(host.host).arg(host.port).arg(outcome.sshFingerprint);
             if (quesail::ui::MessageDialog::warning(this, "核对 SSH 主机密钥", warning,
                                      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
                 if (hop < 0) extra_->hostKey = outcome.sshHostKey;
@@ -2099,15 +2104,15 @@ void ConnectionDialog::refreshSshForwardTable() {
             .arg(rule.bindHost.trimmed().isEmpty()
                      ? (rule.mode == quesail::SshForwardMode::Remote ? QStringLiteral("0.0.0.0") : QStringLiteral("127.0.0.1"))
                      : rule.bindHost.trimmed())
-            .arg(rule.bindPort == 0 ? QStringLiteral("自动") : QString::number(rule.bindPort));
+            .arg(rule.bindPort == 0 ? quesail::trText(QStringLiteral("自动")) : QString::number(rule.bindPort));
         const QString targetText = rule.mode == quesail::SshForwardMode::Dynamic
-            ? QStringLiteral("SOCKS5 动态目标")
+            ? quesail::trText(QStringLiteral("SOCKS5 动态目标"))
             : QStringLiteral("%1:%2").arg(rule.targetHost).arg(rule.targetPort);
         auto *item = new QTreeWidgetItem(sshForwardTree_, {
             quesail::sshForwardModeLabel(rule.mode),
             bindText,
             targetText,
-            rule.autoStart ? QStringLiteral("是") : QStringLiteral("否"),
+            quesail::trText(rule.autoStart ? QStringLiteral("是") : QStringLiteral("否")),
             rule.name
         });
         item->setData(0, Qt::UserRole, i);

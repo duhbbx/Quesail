@@ -202,7 +202,7 @@ struct QueryResult {
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {
-    QString database, schema, object, filter;
+    QString database, schema, object, filter, sourceSql;
     std::shared_ptr<const EditableQuerySnapshot> editableSnapshot = {};
 };
 struct QueryOutcome {
@@ -214,6 +214,7 @@ struct QueryOutcome {
     QVector<QueryResult> results;
     QStringList statements;
     std::optional<QueryDataSource> dataSource;
+    QVector<std::optional<QueryDataSource>> resultDataSources;
     QVector<QueryStatementTrace> statementTrace;
     TransactionState transactionState=TransactionState::Idle;
     int executedStatements=0,failedStatement=-1;

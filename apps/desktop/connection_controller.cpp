@@ -1,6 +1,7 @@
 #include "connection_controller.hpp"
 #include "quesail/i18n.hpp"
 #include "connection_dialog.hpp"
+#include "quesail/connection_options.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/secret_store.hpp"
@@ -19,7 +20,7 @@
 
 namespace {
 bool unencryptedOpenSshKey(const QString &path) {
-    QFile key(path);
+    QFile key(quesail::expandLocalPath(path));
     if (!QFileInfo(key).isFile() || !key.open(QIODevice::ReadOnly) ||
         key.readLine(64).trimmed() != "-----BEGIN OPENSSH PRIVATE KEY-----")
         return false;
@@ -377,7 +378,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     if (p.ssh.enabled && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == quesail::SshAuthentication::PublicKey ||
          p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey) &&
-        !unencryptedOpenSshKey(p.ssh.keyFile) && !quesail::hasSshKeychainPassphrase(p.ssh.keyFile)) {
+        !unencryptedOpenSshKey(p.ssh.keyFile) && !quesail::hasSshKeychainPassphrase(quesail::expandLocalPath(p.ssh.keyFile))) {
         bool ok = false;
         p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
             "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);

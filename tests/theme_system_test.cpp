@@ -23,6 +23,7 @@
 #include "objects_pane.hpp"
 #include "popup_surface.hpp"
 #include "preferences_widgets.hpp"
+#include "ssh_key_dialog.hpp"
 #include "query_history_pane.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
@@ -65,6 +66,7 @@
 #include <QSet>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QStyleFactory>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
@@ -108,6 +110,8 @@ private slots:
     void grantPrivilegesDialogLayoutAndDropdown();
     void reportedPanesHeadersAndTabsTranslatedInEnUs();
     void menuShowRetranslationSkipsRedundantRelayoutAndTranslatesDynamicActions();
+    void documentModeTabBarBaseFollowsActiveTheme();
+    void reportedI18nLeaksRedisHeadersDiagnosticsAndRollback();
 };
 
 #ifndef Q_MOC_RUN
@@ -1673,7 +1677,7 @@ void ThemeSystemTest::i18nAndDependencyGraphRegressions() {
     CatalogNode sshConn;
     sshConn.kind = QStringLiteral("connection");
     const CatalogResult sshCatalog = loadInfraCatalog(sshProf, sshConn);
-    QCOMPARE(sshCatalog.nodes.size(), 8);
+    QCOMPARE(sshCatalog.nodes.size(), 13);
     for (const CatalogNode &child : sshCatalog.nodes) {
         QVERIFY2(NavigationPane::isTranslatableNode(child), qPrintable(child.kind));
         const QString translated = trText(child.name);
@@ -1759,6 +1763,47 @@ void ThemeSystemTest::defaultFileDialogDirectoriesAndSaveFilenames() {
     QCOMPARE(ui::defaultOpenDirectory(nullptr), existingDir);
     QCOMPARE(ui::defaultSaveFilePath(nullptr, QStringLiteral("backup.sql")),
              QDir(existingDir).filePath(QStringLiteral("backup.sql")));
+
+    // 5. Hidden dot-directories (.ssh) and extensionless private keys (id_ed25519) remain selectable.
+    const QString hiddenSshDir = QDir::cleanPath(tempDir.filePath(QStringLiteral(".ssh")));
+    QVERIFY(QDir().mkpath(hiddenSshDir));
+    const auto writeFixture = [](const QString &path, const QByteArray &data) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data), qint64(data.size()));
+    };
+    const QString edKey = QDir(hiddenSshDir).filePath(QStringLiteral("id_ed25519"));
+    const QString customKey = QDir(hiddenSshDir).filePath(QStringLiteral("id_custom"));
+    writeFixture(edKey, "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY\n-----END OPENSSH PRIVATE KEY-----\n");
+    writeFixture(edKey + QStringLiteral(".pub"),
+                 "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINotARealKeyForTestOnly test@quesail\n");
+    writeFixture(customKey, "-----BEGIN OPENSSH PRIVATE KEY-----\nCUSTOM\n-----END OPENSSH PRIVATE KEY-----\n");
+    writeFixture(QDir(hiddenSshDir).filePath(QStringLiteral("known_hosts")),
+                 "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINotARealKey\n");
+    writeFixture(QDir(hiddenSshDir).filePath(QStringLiteral("config")),
+                 "Host demo\n  HostName 127.0.0.1\n");
+
+    QFileDialog dirPicker(&host, QStringLiteral("选择已有私钥"));
+    ui::configureOpenFileDialog(dirPicker, &host, hiddenSshDir, {}, true);
+    QCOMPARE(dirPicker.fileMode(), QFileDialog::ExistingFile);
+    QVERIFY(dirPicker.filter().testFlag(QDir::Hidden));
+    QCOMPARE(dirPicker.directory().canonicalPath(), QFileInfo(hiddenSshDir).canonicalFilePath());
+
+    QFileDialog keyPicker(&host, QStringLiteral("选择已有私钥"));
+    keyPicker.setOption(QFileDialog::DontUseNativeDialog, true);
+    ui::configureOpenFileDialog(keyPicker, &host, edKey, {}, true);
+    QCOMPARE(keyPicker.directory().canonicalPath(), QFileInfo(hiddenSshDir).canonicalFilePath());
+    const QStringList selected = keyPicker.selectedFiles();
+    QVERIFY(!selected.isEmpty());
+    QCOMPARE(QFileInfo(selected.first()).fileName(), QStringLiteral("id_ed25519"));
+
+    const QStringList discovered = discoverSshPrivateKeys(hiddenSshDir);
+    QVERIFY(discovered.contains(QFileInfo(edKey).canonicalFilePath()));
+    QVERIFY(discovered.contains(QFileInfo(customKey).canonicalFilePath()));
+    QCOMPARE(discovered.first(), QFileInfo(edKey).canonicalFilePath());
+    QVERIFY(!discovered.contains(QFileInfo(edKey + QStringLiteral(".pub")).canonicalFilePath()));
+    QVERIFY(!discovered.contains(QFileInfo(QDir(hiddenSshDir).filePath(QStringLiteral("known_hosts"))).canonicalFilePath()));
+    QVERIFY(!discovered.contains(QFileInfo(QDir(hiddenSshDir).filePath(QStringLiteral("config"))).canonicalFilePath()));
 }
 
 void ThemeSystemTest::additionalI18nLeaksFixedInEnUs() {
@@ -2216,6 +2261,123 @@ void ThemeSystemTest::menuShowRetranslationSkipsRedundantRelayoutAndTranslatesDy
     QCoreApplication::processEvents();
 
     QVERIFY2(!label->text().isEmpty() && !hasCjkChar(label->text()), qPrintable(label->text()));
+}
+
+void ThemeSystemTest::documentModeTabBarBaseFollowsActiveTheme() {
+    const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+    QApplication::setStyle(new ui::ChromeStyle);
+    const auto restore = qScopeGuard([prevStyleName] {
+        ui::setCurrentThemeId(QStringLiteral("light"));
+        if (!prevStyleName.isEmpty()) {
+            if (auto *s = QStyleFactory::create(prevStyleName))
+                QApplication::setStyle(s);
+        }
+    });
+
+    QTabWidget tabs;
+    tabs.setDocumentMode(true);
+    tabs.addTab(new QWidget, QStringLiteral("Command Line"));
+    tabs.addTab(new QWidget, QStringLiteral("Slow Log"));
+    tabs.resize(520, 200);
+    tabs.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+
+    const auto sampleRightStrip = [&tabs]() -> QColor {
+        QCoreApplication::processEvents();
+        const QPixmap snap = tabs.grab();
+        const QImage img = snap.toImage();
+        const qreal dpr = snap.devicePixelRatio();
+        const int x = qRound((tabs.width() - 20) * dpr);
+        const int y = qRound((tabs.tabBar()->geometry().center().y()) * dpr);
+        return img.pixelColor(x, y);
+    };
+
+    ui::setCurrentThemeId(QStringLiteral("dark"));
+    ui::applyTheme(&tabs, themeSpecById(QStringLiteral("dark")));
+    const QColor darkBg(themeSpecById(QStringLiteral("dark")).colors.bgCanvas);
+    QTRY_COMPARE(sampleRightStrip(), darkBg);
+
+    ui::setCurrentThemeId(QStringLiteral("light"));
+    ui::applyTheme(&tabs, themeSpecById(QStringLiteral("light")));
+    const QColor lightBg(themeSpecById(QStringLiteral("light")).colors.bgCanvas);
+    QTRY_COMPARE(sampleRightStrip(), lightBg);
+}
+
+void ThemeSystemTest::reportedI18nLeaksRedisHeadersDiagnosticsAndRollback() {
+    const auto restoreLang = qScopeGuard([] { setCurrentUiLanguage(UiLanguage::ZhCn); });
+    ui::installUiAutoTranslator(qApp);
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    // 1. Synthetic result headers (Redis Pub/Sub, Elasticsearch) translate while real typed SQL CJK columns stay verbatim.
+    ResultModel pubSubModel;
+    QueryResult pubSubRes;
+    pubSubRes.columns = {QStringLiteral("接收时间"), QStringLiteral("频道"), QStringLiteral("模式"), QStringLiteral("消息")};
+    pubSubModel.setResult(std::move(pubSubRes));
+    for (int col = 0; col < pubSubModel.columnCount(); ++col) {
+        const QString display = pubSubModel.headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
+        const QString tooltip = pubSubModel.headerData(col, Qt::Horizontal, Qt::ToolTipRole).toString();
+        QVERIFY2(!display.isEmpty() && !hasCjkChar(display), qPrintable(display));
+        QVERIFY2(!tooltip.isEmpty() && !hasCjkChar(tooltip), qPrintable(tooltip));
+        QCOMPARE(pubSubModel.headerData(col, Qt::Horizontal, Qt::UserRole).toString(),
+                 QStringList({QStringLiteral("接收时间"), QStringLiteral("频道"), QStringLiteral("模式"), QStringLiteral("消息")}).at(col));
+    }
+
+    ResultModel esAndSqlModel;
+    QueryResult esAndSqlRes;
+    esAndSqlRes.columns = {QStringLiteral("文档 ID"), QStringLiteral("结果"), QStringLiteral("名称")};
+    esAndSqlRes.columnTypes = {QString(), QString(), QStringLiteral("varchar(64)")};
+    esAndSqlModel.setResult(std::move(esAndSqlRes));
+    QCOMPARE(esAndSqlModel.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString(), QStringLiteral("Document ID"));
+    QCOMPARE(esAndSqlModel.headerData(1, Qt::Horizontal, Qt::DisplayRole).toString(), QStringLiteral("Result"));
+    QVERIFY(esAndSqlModel.headerData(2, Qt::Horizontal, Qt::DisplayRole).toString().startsWith(QStringLiteral("名称\n")));
+
+    setCurrentUiLanguage(UiLanguage::ZhCn);
+    QCOMPARE(esAndSqlModel.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString(), QStringLiteral("文档 ID"));
+    QCOMPARE(esAndSqlModel.headerData(1, Qt::Horizontal, Qt::DisplayRole).toString(), QStringLiteral("结果"));
+    setCurrentUiLanguage(UiLanguage::EnUs);
+
+    // 2. Rollback/restore messages and prefixed newline keys translate cleanly via trText and translateErrorText.
+    const QStringList directKeys = {
+        QStringLiteral("  ·  只读"),
+        QStringLiteral(" · 扫描完成"),
+        QStringLiteral(" · 可以继续扫描"),
+        QStringLiteral(" · 已达浏览上限，请缩小匹配范围"),
+        QStringLiteral(" · 已跳过超出长度限制的键"),
+        QStringLiteral(" · 已达到输出上限"),
+        QStringLiteral("对象与元数据检查"),
+        QStringLiteral("SQL 语法与语义错误"),
+        QStringLiteral("写入风险"),
+        QStringLiteral("SQL 警告"),
+        QStringLiteral("SQL 检查说明"),
+        QStringLiteral(" · 依据本地目录快照"),
+        QStringLiteral(" · 执行前检查"),
+        QStringLiteral(" · 依据当前脚本"),
+        QStringLiteral(" · 此语法可能尚未覆盖"),
+        QStringLiteral("暂无缓存字段详情"),
+        QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"),
+        QStringLiteral("定义操作已停止"),
+        QStringLiteral("\n本次修改已回滚。"),
+        QStringLiteral("\n原触发器定义及执行顺序已恢复。"),
+        QStringLiteral("\n原例程及授权已恢复。"),
+        QStringLiteral("\n对象可能已改变，请重新读取核对后再操作。"),
+        QStringLiteral("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。是否信任此密钥并重新测试？"),
+        QStringLiteral("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。已保存的密钥发生变化。是否替换并重新测试？"),
+        QStringLiteral("已读取 %1 个数据库（列表已截断）"),
+        QStringLiteral("目标主机")
+    };
+    for (const QString &key : directKeys) {
+        const QString translated = quesail::trText(key);
+        QVERIFY2(translated != key && !hasCjkChar(translated), qPrintable(key + QStringLiteral(" -> ") + translated));
+    }
+    const QString sshTrustPrompt = quesail::trText(
+        QStringLiteral("SSH 服务器：%1:%2\n指纹：%3\n\n请通过可信渠道核对指纹。是否信任此密钥并重新测试？"))
+        .arg(QStringLiteral("10.0.0.1")).arg(22).arg(QStringLiteral("SHA256:demo"));
+    QVERIFY2(!hasCjkChar(sshTrustPrompt) && sshTrustPrompt.contains(QStringLiteral("Trust this key")),
+             qPrintable(sshTrustPrompt));
+
+    QVERIFY(!hasCjkChar(ui::translateErrorText(QStringLiteral("本次修改已回滚。"))));
+    const QString multiLine = ui::translateErrorText(QStringLiteral("Execution error\n本次修改已回滚。"));
+    QVERIFY2(!hasCjkChar(multiLine) && multiLine.contains(QStringLiteral("rolled back")), qPrintable(multiLine));
 }
 
 #endif

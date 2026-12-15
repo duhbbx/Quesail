@@ -236,7 +236,7 @@ void verifyHostKey(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
     std::unique_ptr<LIBSSH2_KNOWNHOSTS,decltype(&libssh2_knownhost_free)>
         hosts(libssh2_knownhost_init(session),&libssh2_knownhost_free);
     if (!hosts) fail("无法创建 SSH 主机密钥校验器");
-    const auto file=p.ssh.knownHostsFile.isEmpty() ? QDir::home().filePath(".ssh/known_hosts") : p.ssh.knownHostsFile;
+    const auto file=p.ssh.knownHostsFile.trimmed().isEmpty() ? QDir::home().filePath(".ssh/known_hosts") : expandLocalPath(p.ssh.knownHostsFile);
     if (QFileInfo::exists(file))
         libssh2_knownhost_readfile(hosts.get(),QFile::encodeName(file).constData(),LIBSSH2_KNOWNHOST_FILE_OPENSSH);
     libssh2_knownhost *match=nullptr;
@@ -251,9 +251,10 @@ void authenticate(LIBSSH2_SESSION *session,const ConnectionProfile &p) {
     const auto user=p.ssh.user.toUtf8();
     const auto mode=p.ssh.authentication;
     if (mode==SshAuthentication::PublicKey || mode==SshAuthentication::PasswordAndKey) {
-        const auto file=QFile::encodeName(p.ssh.keyFile);
+        const auto resolvedKey=expandLocalPath(p.ssh.keyFile);
+        const auto file=QFile::encodeName(resolvedKey);
         auto phrase=p.ssh.passphrase.toUtf8();
-        if (phrase.isEmpty()) phrase = sshKeychainPassphrase(p.ssh.keyFile);
+        if (phrase.isEmpty()) phrase = sshKeychainPassphrase(resolvedKey);
         const int rc=libssh2_userauth_publickey_fromfile_ex(session,user.constData(),user.size(),nullptr,
                 file.constData(),phrase.isEmpty()?nullptr:phrase.constData());
         phrase.fill('\0');

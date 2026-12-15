@@ -49,7 +49,8 @@ private:
     void optionalNumber(QFormLayout*, const QString& flag, const QString& key,
                         const QString& label, int minimum, int maximum);
     quesail::ui::TextInput* input(QFormLayout*,QString key,QString label,bool password=false);
-    quesail::ui::TextInput* file(QFormLayout*,QString key,QString label,bool directory=false);
+    quesail::ui::TextInput* file(QFormLayout*,QString key,QString label,bool directory=false,
+                               const QString& defaultDir={},bool showHidden=false);
     quesail::ui::CheckBox* check(QFormLayout*,QString key,QString label);
     quesail::ui::NumberInput* number(QFormLayout*,QString key,QString label,int min,int max);
     quesail::ui::Select* select(QFormLayout*,QString key,QString label,const QStringList&,bool editable=false);

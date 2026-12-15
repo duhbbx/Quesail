@@ -511,8 +511,9 @@ void validateConnectionOptions(const ConnectionProfile& p){
     }
     if(isManualJdbc(p.driver)) validateManualJdbc(p);
     if (p.driver == DatabaseKind::Snowflake && p.advanced.snowflakeAuthMode == SnowflakeAuthMode::KeyPair) {
-        const QFileInfo keyFile(p.advanced.snowflakePrivateKeyFile);
-        if (p.advanced.snowflakePrivateKeyFile.trimmed().isEmpty() || !keyFile.isFile() || !keyFile.isReadable())
+        const QString resolvedKey = expandLocalPath(p.advanced.snowflakePrivateKeyFile);
+        const QFileInfo keyFile(resolvedKey);
+        if (resolvedKey.isEmpty() || !keyFile.isFile() || !keyFile.isReadable())
             fail("Snowflake 密钥对认证需要选择可读取的私钥文件");
     }
     validateConnectionProxy(p);
@@ -663,9 +664,9 @@ void validateConnectionOptions(const ConnectionProfile& p){
         }
     }
     if(p.advanced.connectTimeout<1 || p.advanced.connectTimeout>600)fail("连接超时须在 1 至 600 秒之间");
-    if(p.ssh.enabled){if(!p.advanced.socketFile.isEmpty())fail("SSH 隧道使用数据库主机和端口，请取消本地 Socket 文件");if(p.ssh.host.isEmpty() || p.ssh.user.isEmpty())fail("请填写 SSH 主机和用户名");if(p.ssh.port<1 || p.ssh.port>65535)fail("SSH 端口无效");if((p.ssh.authentication==SshAuthentication::PublicKey || p.ssh.authentication==SshAuthentication::PasswordAndKey) && !QFileInfo(p.ssh.keyFile).isFile())fail("请选择可读取的 SSH 私钥文件");}
+    if(p.ssh.enabled){if(!p.advanced.socketFile.isEmpty())fail("SSH 隧道使用数据库主机和端口，请取消本地 Socket 文件");if(p.ssh.host.isEmpty() || p.ssh.user.isEmpty())fail("请填写 SSH 主机和用户名");if(p.ssh.port<1 || p.ssh.port>65535)fail("SSH 端口无效");if((p.ssh.authentication==SshAuthentication::PublicKey || p.ssh.authentication==SshAuthentication::PasswordAndKey) && !QFileInfo(expandLocalPath(p.ssh.keyFile)).isFile())fail("请选择可读取的 SSH 私钥文件");}
     if(p.http.enabled){if(!quesail::isMySqlFamily(p.driver) && !usesNativePostgres(p.driver) && p.driver!=DatabaseKind::SQLite)fail("该引擎不支持 HTTP 脚本隧道");QUrl url(p.http.url);if(!url.isValid() || url.host().isEmpty() || (url.scheme()!="http" && url.scheme()!="https"))fail("HTTP 隧道需要完整的 http / https 地址");if(!url.userInfo().isEmpty())fail("请在验证区域填写 HTTP 凭据，不要把密码写入网址");}
-    if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.isEmpty() && !QFileInfo(path).isFile())fail(quesail::trText(QStringLiteral("证书或密钥文件不存在：%1")).arg(path));
+    if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.trimmed().isEmpty() && !QFileInfo(expandLocalPath(path)).isFile())fail(quesail::trText(QStringLiteral("证书或密钥文件不存在：%1")).arg(path));
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled && (!p.ssl.certificateFile.isEmpty() != !p.ssl.keyFile.isEmpty()))fail("客户端证书与私钥需要同时提供");
 }
 QString oracleConnectDescriptor(const ConnectionProfile& p){
@@ -2942,6 +2943,15 @@ QString formatCopyableRedactedConnectionUrl(DatabaseKind kind,
 QString formatMissingDriverLibraryHint(DatabaseKind kind) {
     return quesail::trText(QStringLiteral("未找到 %1 所需的客户端库或 JDBC 驱动，请打开“驱动管理”安装或指定驱动包。"))
         .arg(databaseKindName(kind));
+}
+
+QString expandLocalPath(const QString &path) {
+    const QString trimmed = path.trimmed();
+    if (trimmed == QLatin1String("~"))
+        return QDir::homePath();
+    if (trimmed.startsWith(QStringLiteral("~/")) || trimmed.startsWith(QStringLiteral("~\\")))
+        return QDir::home().filePath(trimmed.mid(2));
+    return trimmed;
 }
 
 }

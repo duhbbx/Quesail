@@ -128,8 +128,9 @@ bool isTranslatableNavigationLabel(const quesail::CatalogNode &node) {
         "types", "statistics", "indexedViews", "extensions",
         "dbLinks", "dblinks", "foreignTables", "dynamicTables",
         "externalTables", "rules", "domains", "collations",
-        "ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
-        "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp"
+        "ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
+        "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+        "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search"
     };
     return systemFolders.contains(node.kind);
 }
@@ -1155,8 +1156,9 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
         return;
     }
-    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_monitor",
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
                     "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search",
                     "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(node.kind)) {
         emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
         return;

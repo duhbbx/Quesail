@@ -7018,6 +7018,39 @@ private slots:
         QVERIFY(html.contains(QStringLiteral("leafHot")));
         QVERIFY(html.contains(QStringLiteral("<svg")));
     }
+
+    void expandLocalPathResolvesTildeAndValidatesSshPrivateKey() {
+        QCOMPARE(quesail::expandLocalPath(QStringLiteral("~")), QDir::homePath());
+        QCOMPARE(quesail::expandLocalPath(QStringLiteral("  ~/.ssh/id_ed25519  ")),
+                 QDir::home().filePath(QStringLiteral(".ssh/id_ed25519")));
+        QCOMPARE(quesail::expandLocalPath(QStringLiteral("~/.ssh\\id_rsa")),
+                 QDir::home().filePath(QStringLiteral(".ssh\\id_rsa")));
+        QCOMPARE(quesail::expandLocalPath(QStringLiteral("  /tmp/custom_key  ")),
+                 QStringLiteral("/tmp/custom_key"));
+
+        QTemporaryDir dir;
+        const QString keyPath = dir.filePath(QStringLiteral("id_ed25519"));
+        QFile keyFile(keyPath);
+        QVERIFY(keyFile.open(QIODevice::WriteOnly));
+        keyFile.write("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----\n");
+        keyFile.close();
+
+        quesail::ConnectionProfile ssh;
+        ssh.driver = quesail::DatabaseKind::Ssh;
+        ssh.host = QStringLiteral("ssh.example.invalid");
+        ssh.port = 22;
+        ssh.user = QStringLiteral("ops");
+        ssh.ssh.enabled = true;
+        ssh.ssh.host = ssh.host;
+        ssh.ssh.port = ssh.port;
+        ssh.ssh.user = ssh.user;
+        ssh.ssh.authentication = quesail::SshAuthentication::PublicKey;
+        ssh.ssh.keyFile = keyPath;
+        quesail::validateConnectionOptions(ssh);
+
+        ssh.ssh.keyFile = QStringLiteral("~/.quesail-missing-key-06027");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::validateConnectionOptions(ssh));
+    }
 };
 QTEST_GUILESS_MAIN(CoreTest)
 #include "core_test.moc"

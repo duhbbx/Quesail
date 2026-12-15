@@ -572,11 +572,17 @@ inline QIcon objectIcon(const QString &kind, bool expandable = false) {
                                              {"ssh_terminal", Icon::Terminal},
                                              {"ssh_sftp", Icon::Folder},
                                              {"ssh_forwards", Icon::Network},
+                                             {"ssh_processes", Icon::Bi},
                                              {"ssh_monitor", Icon::Bi},
                                              {"ssh_systemd", Icon::Settings},
                                              {"ssh_nginx", Icon::Document},
                                              {"ssh_docker", Icon::Tables},
                                              {"ssh_frp", Icon::Link},
+                                             {"ssh_dns", Icon::Network},
+                                             {"ssh_firewall", Icon::Protection},
+                                             {"ssh_python", Icon::Functions},
+                                             {"ssh_updates", Icon::Refresh},
+                                             {"ssh_file_search", Icon::Search},
                                              {"storage_bucket", Icon::Folder},
                                              {"k8s_namespace", Icon::Folder},
                                              {"k8s_resource_kind", Icon::Tables},
@@ -609,13 +615,24 @@ inline QString translateErrorText(const QString &text) {
     const QString direct = quesail::trText(text);
     if (direct != text)
         return direct;
+    const auto translateLine = [](const QString &line) -> QString {
+        if (line.isEmpty())
+            return line;
+        const QString translated = quesail::trText(line);
+        if (translated != line)
+            return translated;
+        // Pack keys for appended status lines (e.g. "\n本次修改已回滚。") start with a leading newline.
+        const QString prefixedKey = QLatin1Char('\n') + line;
+        const QString prefixed = quesail::trText(prefixedKey);
+        if (prefixed != prefixedKey)
+            return prefixed.startsWith(QLatin1Char('\n')) ? prefixed.mid(1) : prefixed;
+        return line;
+    };
     if (!text.contains(QLatin1Char('\n')))
-        return text;
+        return translateLine(text);
     QStringList lines = text.split(QLatin1Char('\n'));
-    for (QString &line : lines) {
-        if (!line.isEmpty())
-            line = quesail::trText(line);
-    }
+    for (QString &line : lines)
+        line = translateLine(line);
     return lines.join(QLatin1Char('\n'));
 }
 inline void setTextMenuIcons(QMenu &menu) {
@@ -1037,6 +1054,13 @@ inline bool drawIndicatorPrimitive(QStyle::PrimitiveElement element, const QStyl
         const Qt::ArrowType arrow = open ? Qt::DownArrow
                                          : (option->direction == Qt::RightToLeft ? Qt::LeftArrow : Qt::RightArrow);
         drawChevron(*painter, option->rect, stroke, arrow, 3.5, open ? 1.8 : 2.1);
+        return true;
+    }
+    case QStyle::PE_FrameTabBarBase: {
+        const auto &c = activeThemeSpec().colors;
+        painter->fillRect(option->rect, QColor(c.bgCanvas));
+        painter->setPen(QColor(c.borderSubtle));
+        painter->drawLine(option->rect.bottomLeft(), option->rect.bottomRight());
         return true;
     }
     default:
@@ -1942,7 +1966,10 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:%3; border-bottom:1px solid %17; }
         QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#erToolbar, QWidget#erViewToolbar, QWidget#dictionaryHeader, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
-        QWidget#dataFooter, QWidget#dictionaryFooter, QWidget#dictionaryZoomBar { background:%35; border-top:1px solid %17; }
+        QWidget#dataFooter, QWidget#dictionaryFooter, QWidget#dictionaryZoomBar, QWidget#queryResultFooter { background:%35; border-top:1px solid %17; }
+        QWidget#queryResultEditToolbar { background:%35; border-bottom:1px solid %17; }
+        QWidget#queryResultStatusStrip { background:%4; border-top:1px solid %17; }
+        QLabel#querySelectionSummary, QLabel#queryFilteredResultCount, QLabel#queryResultEditStatus, QLabel#queryResultRowCount, QLabel#queryResultPageProgress { color:%9; background:transparent; }
         QLabel#erStatus { background:%35; border-top:1px solid %17; color:%9; }
         QToolButton[dictionaryThemeTile="true"] { background:%3; border:1px solid %6; border-radius:7px; padding:10px; color:%7; }
         QToolButton[dictionaryThemeTile="true"]:hover { background:%5; border-color:%12; }

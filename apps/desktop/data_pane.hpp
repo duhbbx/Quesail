@@ -26,6 +26,7 @@ class DataGridModel final : public QAbstractTableModel {
 public:
     quesail::TableDefinition schema;
     QVector<quesail::DataRowChange> rows;
+    int rowNumberOffset = 0;
     bool editable=false, canInsertSingleRow=false, canModifyCqlRow=false, canUpdateSingleRow=false;
     using QAbstractTableModel::QAbstractTableModel;
     int rowCount(const QModelIndex& p={})const override{return p.isValid()?0:rows.size();}
@@ -50,6 +51,8 @@ public:
     void discard();
     int pendingCount()const;
     QVector<quesail::DataRowChange> changes()const;
+    bool requiresServerRefreshAfterCommit() const;
+    void acceptCommittedChanges(QVector<int>& sourceRows, int baseRowCountBeforeApply);
     void applyCommittedChangesToResult(quesail::QueryResult& base, const QVector<int>& sourceRows) const;
     quesail::QueryResult exportResult()const;
     void setColumnFormat(int column, ResultModel::ColumnDisplayFormat format);
@@ -96,12 +99,17 @@ public:
     void finishCellEditing();
     void invalidate();
     bool dirty() const { return model_->pendingCount() > 0; }
-    bool busy() const { return preparing_ || !requestId_.isEmpty(); }
+    bool busy() const { return preparing_ || refreshing_ || !requestId_.isEmpty(); }
+    const QString& statusText() const { return statusText_; }
+    void setCommittedStatus(const QString& text);
+    void setRefreshing(bool refreshing, const QString& status = {});
     void updateActions();
     void applyCommittedTo(quesail::QueryResult& base) const;
 signals:
     void closed(const QString& status, bool stale);
+    void statusTextChanged(const QString& text);
     void committed(const quesail::DataCommitResult& result);
+    void refreshAfterCommitRequested(const quesail::DataCommitResult& result);
     void refreshRequested();
     void openSourceTableRequested();
     void activityChanged();
@@ -115,11 +123,14 @@ private:
     DataGridModel* model_;
     QString tableName_;
     QVector<int> sourceRows_;
+    int baseRowCount_ = 0;
+    bool hasVersions_ = false;
     QToolButton *insert_, *duplicate_ = nullptr, *paste_ = nullptr, *remove_, *commit_, *discard_,
-        *inspectCell_ = nullptr, *refresh_ = nullptr, *openSource_ = nullptr, *stop_, *close_;
-    QLabel* status_;
+        *inspectCell_ = nullptr, *refresh_ = nullptr, *openSource_ = nullptr, *stop_;
+    QString statusText_;
     QString requestId_;
-    bool preparing_ = false, stale_ = false, preserveStatusMessage_ = false;
+    bool preparing_ = false, refreshing_ = false, stale_ = false, preserveStatusMessage_ = false;
+    void setStatusText(const QString& text);
     QVector<int> selectedRows() const;
     void focusNewInsertedRow(int firstRow);
     void pasteClipboardRows();

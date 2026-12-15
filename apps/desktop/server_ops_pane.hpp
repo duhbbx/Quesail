@@ -27,7 +27,19 @@ public:
     using TrustHostKey = std::function<bool(const QString &, const QString &)>;
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
 
-    enum class FocusSection { Monitor = 0, Systemd = 1, Nginx = 2, Docker = 3, Frp = 4 };
+    enum class FocusSection {
+        Processes = 0,
+        Systemd = 1,
+        Nginx = 2,
+        Docker = 3,
+        Frp = 4,
+        Dns = 5,
+        Firewall = 6,
+        Python = 7,
+        Updates = 8,
+        FileSearch = 9,
+        Monitor = Processes
+    };
 
     ServerOpsPane(QVector<quesail::ConnectionProfile> profiles,
                   ResolveProfile resolveProfile,
@@ -36,17 +48,20 @@ public:
     ServerOpsPane(const quesail::ConnectionProfile &profile,
                   ResolveProfile resolveProfile,
                   TrustHostKey trustHostKey,
-                  FocusSection section = FocusSection::Monitor,
+                  FocusSection section = FocusSection::Processes,
                   QWidget *parent = nullptr);
     ~ServerOpsPane() override;
 
     QJsonObject sessionState() const override;
     void setSshProfiles(QVector<quesail::ConnectionProfile> profiles, const QString &preferredId = {});
     void openForSection(FocusSection section);
+    FocusSection focusSection() const { return focusedSection_; }
+    bool isDedicated() const { return dedicatedMode_; }
 
 private:
     using ExecDone = std::function<void(std::optional<quesail::SshExecResult>, QString)>;
 
+    void initLayout(QVector<quesail::ConnectionProfile> profiles, bool dedicated, FocusSection section);
     void runRemoteCommand(const QString &profileId, const QString &command, ExecDone done);
     void readRemoteFile(const QString &profileId, const QString &path,
                         std::function<void(std::optional<quesail::SftpFileSnapshot>, QString)> done);
@@ -56,10 +71,15 @@ private:
     QString selectedServerId() const;
     std::optional<quesail::ConnectionProfile> prepareProfile(const QString &profileId, QString *errorOut);
 
-    QWidget *buildProcessesAndSystemdTab();
-    QWidget *buildNginxAndFrpTab();
+    QWidget *buildProcessesTab();
+    QWidget *buildSystemdTab();
+    QWidget *buildNginxTab();
+    QWidget *buildFrpTab();
     QWidget *buildDockerTab();
-    QWidget *buildNetworkPythonTab();
+    QWidget *buildDnsTab();
+    QWidget *buildFirewallTab();
+    QWidget *buildPythonTab();
+    QWidget *buildUpdatesTab();
     QWidget *buildFileSearchTab();
     QWidget *buildClusterTab();
 
@@ -74,7 +94,10 @@ private:
     void refreshDockerContainers();
     void runDockerAction(const QString &action);
 
-    void refreshSystemPanels();
+    void refreshDns();
+    void refreshFirewall();
+    void refreshPython();
+    void refreshUpdates();
     void runFileSearch();
     void runClusterCommand();
 
@@ -82,6 +105,8 @@ private:
     ResolveProfile resolveProfile_;
     TrustHostKey trustHostKey_;
     std::shared_ptr<std::atomic_bool> cancel_;
+    FocusSection focusedSection_ = FocusSection::Monitor;
+    bool dedicatedMode_ = false;
 
     QComboBox *serverSelect_ = nullptr;
     QLabel *serverPromptLabel_ = nullptr;

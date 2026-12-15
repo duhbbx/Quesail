@@ -53,7 +53,7 @@ QString expandUserPath(QString raw) {
   raw = raw.trimmed();
   if (raw == QLatin1String("~"))
     return QDir::homePath();
-  if (raw.startsWith(QStringLiteral("~/")))
+  if (raw.startsWith(QStringLiteral("~/")) || raw.startsWith(QStringLiteral("~\\")))
     return QDir::home().filePath(raw.mid(2));
   return raw;
 }
@@ -167,6 +167,35 @@ QString defaultOpenDirectory(const QWidget *widget, const QString &preferredPath
     }
   }
   return resolveDefaultFileDirectory(widget, false);
+}
+
+void configureOpenFileDialog(QFileDialog &dialog, const QWidget *parent,
+                             const QString &initialPath, const QString &filters,
+                             bool showHidden) {
+  dialog.setAcceptMode(QFileDialog::AcceptOpen);
+  dialog.setFileMode(QFileDialog::ExistingFile);
+  if (showHidden)
+    dialog.setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+  if (!filters.isEmpty())
+    dialog.setNameFilter(filters);
+  const QString expanded = expandUserPath(initialPath);
+  if (!expanded.isEmpty() && !hasControlChars(expanded)) {
+    const QFileInfo info(expanded);
+    if (info.isFile() && isAccessibleDirectory(info.absolutePath(), false)) {
+      dialog.setDirectory(QDir::cleanPath(info.absolutePath()));
+      dialog.selectFile(QDir::cleanPath(info.absoluteFilePath()));
+      return;
+    }
+  }
+  dialog.setDirectory(defaultOpenDirectory(parent, expanded));
+}
+
+QString chooseOpenFile(QWidget *parent, const QString &title,
+                       const QString &initialPath, const QString &filters,
+                       bool showHidden) {
+  QFileDialog dialog(parent, title);
+  configureOpenFileDialog(dialog, parent, initialPath, filters, showHidden);
+  return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString{};
 }
 
 QString defaultSaveFilePath(const QWidget *widget, const QString &defaultFileName,

@@ -586,4 +586,5 @@ QString formatCopyableRedactedConnectionUrl(DatabaseKind kind,
                                             const QString &database,
                                             const QString &username);
 QString formatMissingDriverLibraryHint(DatabaseKind kind);
+QString expandLocalPath(const QString &path);
 }

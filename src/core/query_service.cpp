@@ -349,6 +349,8 @@ public:
                     active.catalogChangesPending=false;
                 }
             };
+            QVector<QString> resultSourceStatements;
+            int lastMutationResultIndex = -1;
             if(options.transaction!=TransactionAction::None) {
                 if(options.transaction==TransactionAction::Commit && active.db->transactionState()==TransactionState::Failed)
                     throw std::runtime_error("事务已失败，请先回滚，不能提交");
@@ -467,6 +469,7 @@ public:
                     const QString commentTitle = extractLeadingSqlCommentTitle(text);
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
                     auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
+                    resultSourceStatements << (more.isEmpty() ? text : QString{});
                     if(result.error.isEmpty() && !result.cancelled) {
                         if(profile.driver==DatabaseKind::Firebird && first=="SET")active.protectedSessionContext=true;
                         usedDatabase |= trackedUse;
@@ -479,7 +482,26 @@ public:
                         if (!commentTitle.isEmpty()) extra.title = QString("%1 (%2)").arg(commentTitle).arg(extraIdx + 1);
                         ++extraIdx;
                         remaining-=extra.cachedBytes;outcome.results<<std::move(extra);
+                        resultSourceStatements << QString{};
                     }
+                    const bool readOnlyStatement = !span.compound && QStringList{
+                        "SELECT", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "PRAGMA", "VALUES", "TABLE"
+                    }.contains(first);
+                    bool hasWithDml = false;
+                    if (first == "WITH") {
+                        const QByteArray utf = text.toUtf8();
+                        for (const auto& token : words) {
+                            if (token.kind == sql::TokenKind::Word) {
+                                const QByteArray word = utf.mid(token.begin, token.end - token.begin).toUpper();
+                                if (word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE") {
+                                    hasWithDml = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!readOnlyStatement || hasWithDml)
+                        lastMutationResultIndex = int(outcome.results.size()) - 1;
                     ++outcome.executedStatements;if(!result.error.isEmpty() || result.cancelled)break;outcome.failedStatement=-1;
                     if (options.atomicScript && active.db->transactionState() != TransactionState::Active) {
                         outcome.result.error = "驱动提前结束了 Agent SQL 事务，已停止后续语句";
@@ -521,16 +543,31 @@ public:
             const bool bigquery=profile.driver==DatabaseKind::BigQuery;
             const bool autocommitOnly=(profile.driver==DatabaseKind::CnosDb || profile.driver==DatabaseKind::IoTDb ||
                 profile.driver==DatabaseKind::Tdengine) && outcome.transactionState==TransactionState::Unavailable;
+            outcome.resultDataSources.resize(outcome.results.size());
             if (options.trackResultSource && (options.autoCommit || bigquery || autocommitOnly) && options.bindings.isEmpty() &&
                 (outcome.transactionState == TransactionState::Idle || bigquery || autocommitOnly) && !outcome.sessionContextChanged &&
                 !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
-                !outcome.result.cancelled && outcome.executedStatements == 1 &&
-                outcome.statements.size() == 1 && outcome.results.size() == 1 &&
-                !outcome.result.columns.isEmpty()) {
+                !outcome.result.cancelled && !outcome.results.isEmpty()) {
                 auto sourceProfile=profile;
                 if (bigquery && !options.schema.isEmpty())
                     sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
-                outcome.dataSource = queryDataSource(*active.db, sourceProfile, outcome.statements.front(), cancel, &outcome.result);
+                bool assignedPrimarySource = false;
+                int resolvedCount = 0;
+                for (qsizetype r = 0; r < outcome.results.size() && resolvedCount < 32; ++r) {
+                    if (outcome.results[r].columns.isEmpty())
+                        continue;
+                    if (r > lastMutationResultIndex && !resultSourceStatements.value(r).isEmpty()) {
+                        auto source = queryDataSource(*active.db, sourceProfile, resultSourceStatements[r], cancel, &outcome.results[r]);
+                        if (source)
+                            source->sourceSql = resultSourceStatements[r];
+                        outcome.resultDataSources[r] = std::move(source);
+                        ++resolvedCount;
+                    }
+                    if (!assignedPrimarySource) {
+                        outcome.dataSource = outcome.resultDataSources[r];
+                        assignedPrimarySource = true;
+                    }
+                }
             }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}

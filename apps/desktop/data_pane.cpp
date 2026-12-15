@@ -574,7 +574,8 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
                                            const quesail::EditableQuerySnapshot& snapshot,
                                            ResolveProfile resolveProfile)
     : grid_(grid), service_(service), driver_(profile.driver), resolveProfile_(std::move(resolveProfile)),
-      model_(new DataGridModel(this)), tableName_(snapshot.table.node.object) {
+      model_(new DataGridModel(this)), tableName_(snapshot.table.node.object),
+      baseRowCount_(result.result().rows.size()), hasVersions_(!snapshot.versions.isEmpty()) {
     namespace ui = quesail::ui;
     using Icon = ui::QuickActionIcon;
     setObjectName("queryResultEditor");
@@ -601,24 +602,15 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
     openSource_ = new ui::Button("在数据页打开", "openCachedQuerySourceTable", Icon::Tables);
     openSource_->setToolTip("在完整表数据视图中打开源表");
     stop_ = new ui::Button("停止", "stopCachedQueryCommit", Icon::Stop);
-    close_ = new ui::Button("退出编辑", "closeCachedQueryRows", Icon::Close);
     for (auto* button : {insert_, duplicate_, paste_, remove_, commit_, discard_, inspectCell_, refresh_, openSource_, stop_})
         tools->addWidget(button);
     tools->addStretch();
-    tools->addWidget(close_);
-    strip->complete({insert_, duplicate_, paste_, remove_, commit_, discard_, inspectCell_, refresh_, openSource_, stop_, close_});
+    strip->complete({insert_, duplicate_, paste_, remove_, commit_, discard_, inspectCell_, refresh_, openSource_, stop_});
     layout->addWidget(strip);
-    status_ = new QLabel;
-    status_->setObjectName("queryResultEditStatus");
-    status_->setTextFormat(Qt::PlainText);
-    status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    status_->setWordWrap(true);
-    status_->setContentsMargins(10, 3, 10, 4);
-    layout->addWidget(status_);
 
     quesail::DataPageResult page;
     page.schema = snapshot.table;
-    page.result = result.displayedResult();
+    page.result = result.currentPageResult();
     sourceRows_.reserve(result.rowCount());
     for (int row = 0; row < result.rowCount(); ++row) {
         const int srcRow = result.sourceRow(row);
@@ -626,6 +618,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
         if (!snapshot.versions.isEmpty())
             page.versions << snapshot.versions.value(srcRow);
     }
+    model_->rowNumberOffset = result.pageStartRow();
     const auto& table = page.schema;
     const bool trino = driver_ == quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(driver_);
     const bool streaming = quesail::isStreamingSql(driver_);
@@ -672,7 +665,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
         model_->discard();
         if (!stale_) {
             preserveStatusMessage_ = true;
-            status_->setText(quesail::trText(QStringLiteral("已放弃未提交的修改。")));
+            setStatusText(quesail::trText(QStringLiteral("已放弃未提交的修改。")));
         }
     });
     connect(commit_, &QToolButton::clicked, this, &CachedQueryRowsEditor::commit);
@@ -688,15 +681,11 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
         if (!busy())
             emit openSourceTableRequested();
     });
-    connect(close_, &QToolButton::clicked, this, [this] {
-        finishCellEditing();
-        if (!dirty() && !busy()) emit closed(stale_ ? status_->text() : QString{}, stale_);
-    });
     connect(stop_, &QToolButton::clicked, this, [this] {
         if (requestId_.isEmpty()) return;
         service_.cancel();
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("正在停止提交…")));
+        setStatusText(quesail::trText(QStringLiteral("正在停止提交…")));
     });
     connect(model_, &DataGridModel::pendingChanged, this, [this] {
         preserveStatusMessage_ = false;
@@ -721,6 +710,28 @@ void CachedQueryRowsEditor::focusNewInsertedRow(int firstRow) {
     grid_.scrollToBottom();
 }
 
+void CachedQueryRowsEditor::setStatusText(const QString& text) {
+    if (statusText_ == text)
+        return;
+    statusText_ = text;
+    emit statusTextChanged(statusText_);
+}
+
+void CachedQueryRowsEditor::setCommittedStatus(const QString& text) {
+    preserveStatusMessage_ = true;
+    setStatusText(text);
+}
+
+void CachedQueryRowsEditor::setRefreshing(bool refreshing, const QString& status) {
+    refreshing_ = refreshing;
+    if (!status.isEmpty()) {
+        preserveStatusMessage_ = true;
+        setStatusText(status);
+    }
+    updateActions();
+    emit activityChanged();
+}
+
 void CachedQueryRowsEditor::pasteClipboardRows() {
     if (busy() || stale_ || !model_->canAddRow())
         return;
@@ -729,14 +740,14 @@ void CachedQueryRowsEditor::pasteClipboardRows() {
     const auto parsedRows = DataGridModel::parseTabularClipboardRows(clipText);
     if (parsedRows.isEmpty()) {
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("剪贴板中没有可粘贴的表格数据。")));
+        setStatusText(quesail::trText(QStringLiteral("剪贴板中没有可粘贴的表格数据。")));
         return;
     }
     const int firstNew = model_->rowCount();
     const int pasted = model_->pasteRowsAsNew(parsedRows, false);
     if (pasted > 0) {
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("已粘贴 %1 条新行（待提交）")).arg(pasted));
+        setStatusText(quesail::trText(QStringLiteral("已粘贴 %1 条新行（待提交）")).arg(pasted));
         focusNewInsertedRow(firstNew);
     }
 }
@@ -751,11 +762,11 @@ void CachedQueryRowsEditor::updateStatusSummary() {
         else if (row.state == quesail::DataRowState::Deleted) ++deleted;
     }
     if (inserted + modified + deleted > 0) {
-        status_->setText(quesail::trText(QStringLiteral("待提交：新增 %1 · 修改 %2 · 删除 %3（目标表 %4）"))
-                             .arg(inserted).arg(modified).arg(deleted).arg(tableName_));
+        setStatusText(quesail::trText(QStringLiteral("待提交：新增 %1 · 修改 %2 · 删除 %3（目标表 %4）"))
+                          .arg(inserted).arg(modified).arg(deleted).arg(tableName_));
     } else {
-        status_->setText(quesail::trText(QStringLiteral("直接编辑 %1 · 双击单元格修改，支持新增、复制行、粘贴新行与删除"))
-                             .arg(tableName_));
+        setStatusText(quesail::trText(QStringLiteral("直接编辑 %1 · 双击单元格修改，支持新增、复制行、粘贴新行与删除"))
+                          .arg(tableName_));
     }
 }
 
@@ -824,7 +835,6 @@ void CachedQueryRowsEditor::updateActions() {
         refresh_->setEnabled(idle && !dirty());
     if (openSource_)
         openSource_->setEnabled(idle);
-    close_->setEnabled(idle && !dirty());
     stop_->setEnabled(!requestId_.isEmpty());
     updateStatusSummary();
 }
@@ -883,7 +893,7 @@ void CachedQueryRowsEditor::invalidate() {
     finishCellEditing();
     stale_ = true;
     preserveStatusMessage_ = true;
-    status_->setText(quesail::trText(QStringLiteral("查询上下文已变化。请退出编辑并重新运行查询。")));
+    setStatusText(quesail::trText(QStringLiteral("查询上下文已变化，请重新运行查询。")));
     updateActions();
 }
 
@@ -904,19 +914,19 @@ void CachedQueryRowsEditor::commit() {
     if (stale_ || !target) {
         if (!stale_) {
             preserveStatusMessage_ = true;
-            status_->setText(quesail::trText(QStringLiteral("连接未就绪，修改仍保留。")));
+            setStatusText(quesail::trText(QStringLiteral("连接未就绪，修改仍保留。")));
         }
         return;
     }
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (!service_.commitData(*target, model_->schema, model_->changes(), id)) {
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("正在执行另一项数据库操作，请稍后重试。")));
+        setStatusText(quesail::trText(QStringLiteral("正在执行另一项数据库操作，请稍后重试。")));
         return;
     }
     requestId_ = id;
     preserveStatusMessage_ = true;
-    status_->setText(quesail::trText(QStringLiteral("正在提交结果中的数据修改…")));
+    setStatusText(quesail::trText(QStringLiteral("正在提交结果中的数据修改…")));
 }
 
 void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitResult& result) {
@@ -926,18 +936,28 @@ void CachedQueryRowsEditor::finish(const QString& id, const quesail::DataCommitR
                                  (result.inserted || result.updated || result.deleted) && !result.rolledBack)) {
         stale_ = true;
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("%1\n提交结果需要核对。请退出编辑并重新运行查询。")).arg(result.error));
+        setStatusText(quesail::trText(QStringLiteral("%1\n提交结果需要核对，请重新运行查询。")).arg(result.error));
     } else if (result.error.isEmpty() && !result.cancelled) {
+        const bool needsRefresh = hasVersions_ || model_->requiresServerRefreshAfterCommit();
         emit committed(result);
-        emit closed(quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3。重新运行查询可查看最新结果。"))
-                        .arg(result.inserted).arg(result.updated).arg(result.deleted), true);
+        model_->acceptCommittedChanges(sourceRows_, baseRowCount_);
+        baseRowCount_ = qMax(0, baseRowCount_ - result.deleted) + result.inserted;
+        if (!needsRefresh) {
+            preserveStatusMessage_ = true;
+            setStatusText(quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3。可继续编辑。"))
+                              .arg(result.inserted).arg(result.updated).arg(result.deleted));
+            updateActions();
+            emit activityChanged();
+            return;
+        }
+        emit refreshAfterCommitRequested(result);
         return;
     } else if (result.cancelled) {
         preserveStatusMessage_ = true;
-        status_->setText(quesail::trText(QStringLiteral("提交已停止，修改仍保留。")));
+        setStatusText(quesail::trText(QStringLiteral("提交已停止，修改仍保留。")));
     } else {
         preserveStatusMessage_ = true;
-        status_->setText(result.error);
+        setStatusText(result.error);
     }
     updateActions();
     emit activityChanged();
@@ -1038,7 +1058,7 @@ QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
         }
         return text;
     }
-    if(index<0 || index>=rows.size())return {};auto state=rows[index].state;return QString(state==quesail::DataRowState::Inserted?"+ ":state==quesail::DataRowState::Deleted?"− ":state==quesail::DataRowState::Modified?"● ":"")+QString::number(index+1);
+    if(index<0 || index>=rows.size())return {};auto state=rows[index].state;return QString(state==quesail::DataRowState::Inserted?"+ ":state==quesail::DataRowState::Deleted?"− ":state==quesail::DataRowState::Modified?"● ":"")+QString::number(rowNumberOffset + index + 1);
 }
 Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     auto flags = QAbstractTableModel::flags(i);
@@ -1544,6 +1564,87 @@ void DataGridModel::useDefault(const QModelIndex& index) {
 void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==quesail::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=quesail::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}if(!searchHighlightQuery_.isEmpty())rebuildSearchMatches();endResetModel();emit pendingChanged();}
 int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=quesail::DataRowState::Clean)++n;return n;}
 QVector<quesail::DataRowChange> DataGridModel::changes()const{QVector<quesail::DataRowChange> out;for(auto row:rows)if(row.state!=quesail::DataRowState::Clean)out<<row;return out;}
+
+bool DataGridModel::requiresServerRefreshAfterCommit() const {
+    const bool hasGeneratedColumn = std::any_of(schema.columns.cbegin(), schema.columns.cend(),
+        [](const auto& col) { return !col.generatedExpression.isEmpty(); });
+    for (const auto& row : rows) {
+        if (row.state == quesail::DataRowState::Clean || row.state == quesail::DataRowState::Deleted)
+            continue;
+        if (!row.defaulted.isEmpty() || hasGeneratedColumn)
+            return true;
+        if (row.state == quesail::DataRowState::Inserted) {
+            for (int c = 0; c < schema.columns.size(); ++c) {
+                const auto& col = schema.columns.at(c);
+                const bool touched = row.touched.contains(c);
+                if (!touched) {
+                    if (col.primaryKey > 0 || col.autoIncrement ||
+                        !col.defaultExpression.isEmpty() || !col.defaultConstraint.isEmpty())
+                        return true;
+                } else if (col.autoIncrement && nullValue(row.values.value(c))) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void DataGridModel::acceptCommittedChanges(QVector<int>& sourceRows, int baseRowCountBeforeApply) {
+    QVector<int> deletedBase;
+    for (int r = 0; r < rows.size(); ++r) {
+        if (rows.at(r).state == quesail::DataRowState::Deleted && r < sourceRows.size() && sourceRows.at(r) >= 0)
+            deletedBase << sourceRows.at(r);
+    }
+    std::sort(deletedBase.begin(), deletedBase.end());
+    deletedBase.erase(std::unique(deletedBase.begin(), deletedBase.end()), deletedBase.end());
+    const int remainingBase = qMax(0, baseRowCountBeforeApply - int(deletedBase.size()));
+
+    beginResetModel();
+    QVector<quesail::DataRowChange> nextRows;
+    QVector<int> nextSourceRows;
+    nextRows.reserve(rows.size());
+    nextSourceRows.reserve(rows.size());
+    int appendOffset = 0;
+    for (int r = 0; r < rows.size(); ++r) {
+        auto row = rows.at(r);
+        if (row.state == quesail::DataRowState::Deleted)
+            continue;
+        if (row.state == quesail::DataRowState::Inserted) {
+            for (int c = 0; c < row.values.size(); ++c) {
+                if (!row.touched.contains(c) || row.defaulted.contains(c))
+                    row.values[c] = QVariant{};
+            }
+            row.original = row.values;
+            row.state = quesail::DataRowState::Clean;
+            row.touched.clear();
+            row.defaulted.clear();
+            nextRows << std::move(row);
+            nextSourceRows << (remainingBase + appendOffset++);
+            continue;
+        }
+        const int oldBase = r < sourceRows.size() ? sourceRows.at(r) : -1;
+        int newBase = oldBase;
+        if (oldBase >= 0) {
+            const int deletedBefore = int(std::lower_bound(deletedBase.cbegin(), deletedBase.cend(), oldBase) - deletedBase.cbegin());
+            newBase = oldBase - deletedBefore;
+        }
+        if (row.state == quesail::DataRowState::Modified) {
+            row.original = row.values;
+            row.state = quesail::DataRowState::Clean;
+            row.touched.clear();
+            row.defaulted.clear();
+        }
+        nextRows << std::move(row);
+        nextSourceRows << newBase;
+    }
+    rows = std::move(nextRows);
+    sourceRows = std::move(nextSourceRows);
+    if (!searchHighlightQuery_.isEmpty())
+        rebuildSearchMatches();
+    endResetModel();
+    emit pendingChanged();
+}
 
 void DataGridModel::applyCommittedChangesToResult(quesail::QueryResult& base, const QVector<int>& sourceRows) const {
     QVector<int> deletedIndices;

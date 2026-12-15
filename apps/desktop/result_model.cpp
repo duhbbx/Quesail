@@ -15,6 +15,15 @@ using Operator = ResultModel::FilterOperator;
 
 bool isNull(const QVariant& cell) { return !cell.isValid() || cell.isNull(); }
 
+bool containsCjk(const QString& text) {
+    for (const QChar ch : text) {
+        const ushort code = ch.unicode();
+        if (code >= 0x4E00 && code <= 0x9FFF)
+            return true;
+    }
+    return false;
+}
+
 struct Number {
     bool negative = false;
     quint64 whole = 0;
@@ -286,8 +295,17 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
         return result_.columns.value(section);
     if (orientation == Qt::Horizontal && role == Qt::UserRole + 4)
         return columnComments_.value(section);
+    const auto displayColumnTitle = [this](int col) -> QString {
+        const QString raw = result_.columns.value(col);
+        // Only translate synthetic CJK UI headers when columnTypes is empty; real SQL columns keep verbatim names.
+        if (quesail::currentUiLanguage() == quesail::UiLanguage::ZhCn ||
+            !result_.columnTypes.value(col).isEmpty() || !containsCjk(raw)) {
+            return raw;
+        }
+        return quesail::trText(raw);
+    };
     if (orientation == Qt::Horizontal && role == Qt::ToolTipRole) {
-        QString tip = result_.columns.value(section);
+        QString tip = displayColumnTitle(section);
         const QString type = result_.columnTypes.value(section);
         if (!type.isEmpty())
             tip += QLatin1Char('\n') + type;
@@ -299,8 +317,8 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
     if (role != Qt::DisplayRole)
         return {};
     if (orientation != Qt::Horizontal)
-        return QVariant(section + 1);
-    QString text = result_.columns.value(section);
+        return QVariant(pageStartRow() + section + 1);
+    QString text = displayColumnTitle(section);
     const QString type = result_.columnTypes.value(section);
     if (!type.isEmpty())
         text += QLatin1Char('\n') + type;
@@ -325,6 +343,7 @@ void ResultModel::setResult(quesail::QueryResult result) {
     whereRows_.clear();
     sort_.clear();
     displayRows_.clear();
+    pageIndex_ = 0;
     highlightedMatchValue_.reset();
     rebuildColumnCache();
     rebuildSearchMatches();
@@ -669,6 +688,47 @@ quesail::QueryResult ResultModel::displayedResult() const {
     return result;
 }
 
+quesail::QueryResult ResultModel::currentPageResult() const {
+    if (pageSize_ <= 0 && !hasView())
+        return result_;
+    auto result = result_;
+    result.rows.clear();
+    const int n = rowCount();
+    result.rows.reserve(n);
+    for (int row = 0; row < n; ++row)
+        result.rows << result_.rows[sourceRow(row)];
+    return result;
+}
+
+void ResultModel::clampPageIndex() {
+    const int count = pageCount();
+    if (pageIndex_ >= count)
+        pageIndex_ = qMax(0, count - 1);
+    if (pageIndex_ < 0)
+        pageIndex_ = 0;
+}
+
+void ResultModel::setPageSize(int size) {
+    const int normalized = size > 0 ? size : 0;
+    if (pageSize_ == normalized)
+        return;
+    beginResetModel();
+    pageSize_ = normalized;
+    pageIndex_ = 0;
+    rebuildSearchMatches();
+    endResetModel();
+}
+
+void ResultModel::setPageIndex(int page) {
+    const int clamped = qBound(0, page, qMax(0, pageCount() - 1));
+    if (pageIndex_ == clamped)
+        return;
+    beginResetModel();
+    pageIndex_ = clamped;
+    rebuildSearchMatches();
+    endResetModel();
+}
+
 void ResultModel::setSortColumn(int column, Qt::SortOrder order, bool append) {
     if (column < -1 || column >= columnCount()) return;
     beginResetModel();
@@ -680,6 +740,7 @@ void ResultModel::setSortColumn(int column, Qt::SortOrder order, bool append) {
         if (previous == sort_.end()) sort_ << SortColumn{column, order};
         else previous->order = order;
     }
+    pageIndex_ = 0;
     rebuildView();
     endResetModel();
 }
@@ -699,6 +760,7 @@ void ResultModel::setSortColumns(QVector<SortColumn> order) {
     }
     beginResetModel();
     sort_ = std::move(cleaned);
+    pageIndex_ = 0;
     rebuildView();
     endResetModel();
 }
@@ -722,6 +784,7 @@ void ResultModel::setFilters(QVector<Filter> filters, bool matchAny) {
     matchAny_ = matchAny;
     whereFilter_.clear();
     whereRows_.clear();
+    pageIndex_ = 0;
     rebuildView();
     endResetModel();
 }
@@ -734,6 +797,7 @@ void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
     matchAny_ = false;
     whereFilter_ = std::move(expression);
     whereRows_ = std::move(rows);
+    pageIndex_ = 0;
     rebuildView();
     endResetModel();
 }
@@ -741,6 +805,7 @@ void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
 void ResultModel::rebuildView() {
     displayRows_.clear();
     if (!hasView()) {
+        clampPageIndex();
         rebuildSearchMatches();
         return;
     }
@@ -774,6 +839,7 @@ void ResultModel::rebuildView() {
         }
     }
     if (sort_.isEmpty()) {
+        clampPageIndex();
         rebuildSearchMatches();
         return;
     }
@@ -785,6 +851,7 @@ void ResultModel::rebuildView() {
         }
         return false;
     });
+    clampPageIndex();
     rebuildSearchMatches();
 }
 
@@ -853,11 +920,23 @@ void ResultModel::appendPreview(const quesail::QueryResult &batch) {
         endResetModel();
         return;
     }
-    const auto first = rowCount();
-    beginInsertRows({}, first, first + int(batch.rows.size()) - 1);
-    result_.rows += batch.rows;
-    result_.cachedBytes += batch.cachedBytes;
-    endInsertRows();
+    if (pageSize_ > 0) {
+        const int oldVisible = rowCount();
+        const int newTotal = result_.rows.size() + batch.rows.size();
+        const int newVisible = qMax(0, qMin(pageSize_, newTotal - pageStartRow()));
+        if (newVisible > oldVisible)
+            beginInsertRows({}, oldVisible, newVisible - 1);
+        result_.rows += batch.rows;
+        result_.cachedBytes += batch.cachedBytes;
+        if (newVisible > oldVisible)
+            endInsertRows();
+    } else {
+        const auto first = rowCount();
+        beginInsertRows({}, first, first + int(batch.rows.size()) - 1);
+        result_.rows += batch.rows;
+        result_.cachedBytes += batch.cachedBytes;
+        endInsertRows();
+    }
     if (!searchHighlightQuery_.isEmpty()) {
         rebuildSearchMatches();
         if (rowCount() > 0 && columnCount() > 0)
@@ -871,7 +950,7 @@ void ResultModel::finishPreview(const quesail::QueryResult &result) {
         setResult(result);
         return;
     }
-    if (hasView()) {
+    if (hasView() || pageSize_ > 0) {
         beginResetModel();
         result_ = result;
         whereFilter_.clear();
