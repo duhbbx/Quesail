@@ -102,8 +102,9 @@ class HttpServiceDatabase final : public Database {
     QDeadlineTimer nacosTokenExpiry_{0};
     SolrMode solrMode_ = SolrMode::Unknown;
 
-    QByteArray get(const QByteArray &target,const Cancellation &cancel) {
-        const auto response = transport_.request("GET",target,{},headers_,cancel,timeout_);
+    QByteArray get(const QByteArray &target, const Cancellation &cancel, int timeoutMs = -1) {
+        const auto response = transport_.request("GET", target, {}, headers_, cancel,
+                                                 timeoutMs > 0 ? timeoutMs : timeout_);
         if (response.cancelled) throw Interrupted{};
         if (response.status == 401 || response.status == 403)
             fail(quesail::trText(QStringLiteral("%1 拒绝凭据或此账号无权访问探测接口")).arg(QString(info_.name)));
@@ -119,18 +120,19 @@ class HttpServiceDatabase final : public Database {
     }
 
     QJsonDocument readJson(const QByteArray &path, const Cancellation &cancel,
-                             const std::optional<QJsonObject> &body = {}) {
+                             const std::optional<QJsonObject> &body = {},
+                             int timeoutMs = -1) {
         QByteArray bytes;
         if (body) {
             auto headers = headers_;
             headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
             const auto response = transport_.request("POST", path, QJsonDocument(*body).toJson(QJsonDocument::Compact),
-                                                     headers, cancel, timeout_);
+                                                     headers, cancel, timeoutMs > 0 ? timeoutMs : timeout_);
             if (response.cancelled) throw Interrupted{};
             if (response.status != 200) fail(quesail::trText(QString("请求失败，服务返回 HTTP %1")).arg(response.status));
             bytes = response.body;
         } else {
-            bytes = get(path, cancel);
+            bytes = get(path, cancel, timeoutMs);
         }
         const auto doc = QJsonDocument::fromJson(bytes);
         if (doc.isNull()) fail("服务返回了无效的 JSON");
@@ -1974,28 +1976,33 @@ class HttpServiceDatabase final : public Database {
         return quesail::trText(QString("%1 返回 HTTP %2。")).arg(serviceName).arg(status);
     }
 
+    int searchRequestTimeoutMs() const {
+        const int seconds = qBound(1, profile_.advanced.readTimeout > 0
+            ? profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
+        return seconds * 1000;
+    }
+
     native::HttpResponse sendSearchRequest(const SearchHttpRequest &request, const Cancellation &cancel) {
         auto headers = headers_;
         if (!request.contentType.isEmpty() && !request.body.isEmpty())
             headers << qMakePair(QByteArray("Content-Type"), request.contentType);
-        const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
-            profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
-        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, seconds * 1000);
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, searchRequestTimeoutMs());
         if (response.cancelled || cancel->load()) throw Interrupted{};
         return response;
     }
 
     void changeSearchIndex(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
         const auto request = searchIndexChange(info_.kind, profile_.readOnly, command);
+        const int requestTimeout = searchRequestTimeoutMs();
         if (!request.expectedUuid.isEmpty()) {
             const auto settings = readJson('/' + QUrl::toPercentEncoding(request.name) +
-                "/_settings/index.uuid?flat_settings=true", cancel);
+                "/_settings/index.uuid?flat_settings=true", cancel, {}, requestTimeout);
             if (searchIndexUuid(request.name, settings.object()) != request.expectedUuid)
                 fail("索引身份已变化，请刷新目录后重新选择。");
         }
         auto headers = headers_;
         if (!request.body.isEmpty()) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
-        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, timeout_);
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, requestTimeout);
         if (response.cancelled || cancel->load()) throw Interrupted{};
         const auto payload = QJsonDocument::fromJson(response.body).object();
         if (response.status < 200 || response.status >= 300) {
@@ -2217,7 +2224,7 @@ class HttpServiceDatabase final : public Database {
             const bool aliases = operation == "aliases";
             const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index,filter,routing.index,routing.search,is_write_index"
                                                     : "/_cat/indices?format=json&h=index,uuid,health,status,pri,rep,docs.count,docs.deleted,store.size,pri.store.size",
-                                           cancel);
+                                           cancel, {}, searchRequestTimeoutMs());
             if (!result.isArray()) fail("目录响应格式无效");
             out.result.columns = QStringList{aliases ? "别名" : "索引", "属性"};
             for (const auto &value : result.array()) {
@@ -2244,7 +2251,7 @@ class HttpServiceDatabase final : public Database {
             fail("请选择一个具体的索引或别名");
         const auto path = "/" + QUrl::toPercentEncoding(name);
         if (operation == "mapping") {
-            const auto doc = readJson(path + "/_mapping", cancel);
+            const auto doc = readJson(path + "/_mapping", cancel, {}, searchRequestTimeoutMs());
             if (!doc.isObject()) fail("字段映射响应格式无效");
             out.result.columns = QStringList{"索引", "字段映射"};
             const auto object = doc.object();
@@ -2276,7 +2283,7 @@ class HttpServiceDatabase final : public Database {
         for (const auto& key : {"fields","highlight","aggs","aggregations","track_total_hits"})
             if (input.contains(key)) query.insert(key,input.value(key));
         if (!query.contains("track_total_hits")) query["track_total_hits"] = false;
-        const auto result = readJson(path + "/_search", cancel, query);
+        const auto result = readJson(path + "/_search", cancel, query, searchRequestTimeoutMs());
         const auto payload = result.object();
         if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
         out.result.columns = QStringList{"文档 ID", "结果"};
