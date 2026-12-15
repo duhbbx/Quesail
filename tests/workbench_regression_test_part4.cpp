@@ -1,4 +1,9 @@
 #include "workbench_regression_test.hpp"
+#include "mongo_workbench_pane.hpp"
+#include <QListWidget>
+#include <QStackedWidget>
+#include <QTableWidget>
+#include <QTreeWidget>
 
 void WorkbenchRegressionTest::testSprintBAFeatures() {
     // BA1: Dynamic SQL execution plan (\gexec)
@@ -5670,5 +5675,279 @@ void WorkbenchRegressionTest::testQueryResultViewingAndEditingParity() {
         QTRY_COMPARE(editor->model()->pendingCount(), 0);
         QVERIFY(pane.editingResultRows());
         QCOMPARE(pane.model->index(2, 1).data(Qt::UserRole).toString(), QStringLiteral("third-continued"));
+    }
+
+    // 5. MongoDB workbench core command helpers & explain reply summarizer.
+    {
+        QString err;
+        const QJsonObject findCmd = quesail::mongoFindCommand(
+            QStringLiteral("orders"),
+            QStringLiteral("{\"status\":\"paid\"}"),
+            QStringLiteral("{\"total\":1}"),
+            QStringLiteral("{\"_id\":-1}"),
+            5000, -10, &err);
+        QVERIFY2(!findCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(findCmd.value(QStringLiteral("find")).toString(), QStringLiteral("orders"));
+        QCOMPARE(findCmd.value(QStringLiteral("limit")).toInt(), 1000);
+        QCOMPARE(findCmd.value(QStringLiteral("skip")).toInt(), 0);
+        QCOMPARE(findCmd.value(QStringLiteral("filter")).toObject().value(QStringLiteral("status")).toString(),
+                 QStringLiteral("paid"));
+
+        QVERIFY(quesail::mongoFindCommand(QStringLiteral("orders"), QStringLiteral("{bad"), {}, {}, 10, 0, &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        const QJsonArray stages{
+            QJsonObject{{QStringLiteral("$match"), QJsonObject{{QStringLiteral("active"), true}}}},
+            QJsonObject{{QStringLiteral("$group"), QJsonObject{{QStringLiteral("_id"), QStringLiteral("$region")},
+                                                                {QStringLiteral("cnt"), QJsonObject{{QStringLiteral("$sum"), 1}}}}}}
+        };
+        const QJsonObject aggCmd = quesail::mongoAggregateCommand(QStringLiteral("orders"), stages, false, 200, &err);
+        QVERIFY2(!aggCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(aggCmd.value(QStringLiteral("aggregate")).toString(), QStringLiteral("orders"));
+        QCOMPARE(aggCmd.value(QStringLiteral("pipeline")).toArray().size(), 2);
+
+        const QJsonObject aggExplain = quesail::mongoAggregateCommand(QStringLiteral("orders"), stages, true, 200, &err);
+        QVERIFY(aggExplain.contains(QStringLiteral("explain")));
+        QCOMPARE(aggExplain.value(QStringLiteral("verbosity")).toString(), QStringLiteral("executionStats"));
+
+        QVERIFY(quesail::mongoAggregateCommand(
+                    QStringLiteral("orders"), QJsonArray{QJsonObject{{QStringLiteral("notDollar"), 1}}}, false, 100, &err)
+                    .isEmpty());
+
+        const QJsonObject idxCmd = quesail::mongoCreateIndexCommand(
+            QStringLiteral("orders"), QStringLiteral("{\"email\":1,\"createdAt\":-1}"),
+            QString(), true, true, 3600, QStringLiteral("{\"active\":true}"), &err);
+        QVERIFY2(!idxCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(idxCmd.value(QStringLiteral("createIndexes")).toString(), QStringLiteral("orders"));
+        const QJsonObject idxSpec = idxCmd.value(QStringLiteral("indexes")).toArray().first().toObject();
+        QCOMPARE(idxSpec.value(QStringLiteral("name")).toString(), QStringLiteral("createdAt_-1_email_1"));
+        QVERIFY(idxSpec.value(QStringLiteral("unique")).toBool());
+        QVERIFY(idxSpec.value(QStringLiteral("sparse")).toBool());
+        QCOMPARE(idxSpec.value(QStringLiteral("expireAfterSeconds")).toInt(), 3600);
+        QVERIFY(idxSpec.contains(QStringLiteral("partialFilterExpression")));
+
+        const QJsonObject namedIdxCmd = quesail::mongoCreateIndexCommand(
+            QStringLiteral("orders"), QStringLiteral("{\"email\":1}"),
+            QStringLiteral("idx_custom_email"), false, false, -1, QString(), &err);
+        QVERIFY2(!namedIdxCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(namedIdxCmd.value(QStringLiteral("indexes")).toArray().first().toObject()
+                     .value(QStringLiteral("name")).toString(),
+                 QStringLiteral("idx_custom_email"));
+
+        QVERIFY(quesail::mongoDropIndexCommand(QStringLiteral("orders"), QStringLiteral("_id_"), &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+        QVERIFY(quesail::mongoDropIndexCommand(QStringLiteral("orders"), QStringLiteral("*"), &err).isEmpty());
+        const QJsonObject dropIdx = quesail::mongoDropIndexCommand(QStringLiteral("orders"), QStringLiteral("email_1"), &err);
+        QCOMPARE(dropIdx.value(QStringLiteral("dropIndexes")).toString(), QStringLiteral("orders"));
+        QCOMPARE(dropIdx.value(QStringLiteral("index")).toString(), QStringLiteral("email_1"));
+
+        const QJsonObject insCmd = quesail::mongoInsertDocumentCommand(
+            QStringLiteral("orders"), QStringLiteral("{\"sku\":\"A1\",\"qty\":2}"), &err);
+        QVERIFY2(!insCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(insCmd.value(QStringLiteral("insert")).toString(), QStringLiteral("orders"));
+
+        const QJsonObject repCmd = quesail::mongoReplaceDocumentCommand(
+            QStringLiteral("orders"), QStringLiteral("doc-1"), QStringLiteral("{\"sku\":\"A2\"}"), &err);
+        QVERIFY2(!repCmd.isEmpty(), qPrintable(err));
+        QCOMPARE(repCmd.value(QStringLiteral("updates")).toArray().first().toObject()
+                     .value(QStringLiteral("u")).toObject().value(QStringLiteral("_id")).toString(),
+                 QStringLiteral("doc-1"));
+        QVERIFY(quesail::mongoReplaceDocumentCommand(
+                    QStringLiteral("orders"), QStringLiteral("doc-1"), QStringLiteral("{\"$set\":{\"a\":1}}"), &err)
+                    .isEmpty());
+        QVERIFY(quesail::mongoReplaceDocumentCommand(
+                    QStringLiteral("orders"), QStringLiteral("doc-1"), QStringLiteral("{\"_id\":\"doc-2\"}"), &err)
+                    .isEmpty());
+
+        const QJsonObject delCmd = quesail::mongoDeleteDocumentCommand(QStringLiteral("orders"), QStringLiteral("doc-1"), &err);
+        QVERIFY2(!delCmd.isEmpty(), qPrintable(err));
+        QVERIFY(quesail::mongoDeleteDocumentCommand(QStringLiteral("orders"), QJsonValue::Null, &err).isEmpty());
+
+        const QJsonObject expCmd = quesail::mongoExplainCommand(
+            QStringLiteral("{\"find\":\"orders\",\"filter\":{\"status\":\"paid\"}}"),
+            QStringLiteral("executionStats"), &err);
+        QVERIFY2(!expCmd.isEmpty(), qPrintable(err));
+        QVERIFY(quesail::mongoExplainCommand(
+                    QStringLiteral("{\"find\":\"orders\",\"$db\":\"admin\"}"), QStringLiteral("executionStats"), &err)
+                    .isEmpty());
+
+        const QString ixExplainReply = QStringLiteral(R"({
+            "queryPlanner": {
+                "winningPlan": {
+                    "stage": "FETCH",
+                    "inputStage": { "stage": "IXSCAN", "indexName": "status_1" }
+                }
+            },
+            "executionStats": {
+                "nReturned": 12,
+                "executionTimeMillis": 3,
+                "totalKeysExamined": 12,
+                "totalDocsExamined": 12
+            }
+        })");
+        const auto ixSummary = quesail::summarizeMongoExplainReply(ixExplainReply);
+        QVERIFY(ixSummary.valid);
+        QCOMPARE(ixSummary.winningStage, QStringLiteral("FETCH"));
+        QCOMPARE(ixSummary.indexName, QStringLiteral("status_1"));
+        QCOMPARE(ixSummary.nReturned, 12LL);
+        QCOMPARE(ixSummary.keysExamined, 12LL);
+        QCOMPARE(ixSummary.docsExamined, 12LL);
+        QCOMPARE(ixSummary.executionTimeMillis, 3LL);
+        QVERIFY(!ixSummary.isCollectionScan);
+
+        const QString aggExplainReply = QStringLiteral(R"({
+            "stages": [
+                {
+                    "$cursor": {
+                        "queryPlanner": { "winningPlan": { "stage": "COLLSCAN" } },
+                        "executionStats": { "nReturned": 50, "totalDocsExamined": 500, "totalKeysExamined": 0, "executionTimeMillis": 9 }
+                    }
+                },
+                { "$group": { "_id": "$status" } }
+            ]
+        })");
+        const auto aggSummary = quesail::summarizeMongoExplainReply(aggExplainReply);
+        QVERIFY(aggSummary.valid);
+        QVERIFY(aggSummary.isCollectionScan);
+        QVERIFY(aggSummary.stages.contains(QStringLiteral("$group")));
+        QCOMPARE(aggSummary.docsExamined, 500LL);
+        QVERIFY(!quesail::summarizeMongoExplainReply(QStringLiteral("{}")).valid);
+    }
+
+    // 6. MongoDB nodeActions, QueryPane quick button, and MongoWorkbenchPane UI & session round-trip.
+    {
+        QVERIFY(quesail::nodeActions(QStringLiteral("connection"), true, DatabaseKind::MongoDb).contains(NodeAction::OpenMongoWorkbench));
+        QVERIFY(quesail::nodeActions(QStringLiteral("database"), true, DatabaseKind::MongoDb).contains(NodeAction::OpenMongoWorkbench));
+        const auto collActions = quesail::nodeActions(QStringLiteral("mongoCollection"), true, DatabaseKind::MongoDb);
+        QVERIFY(collActions.contains(NodeAction::OpenMongoWorkbench));
+        QVERIFY(collActions.contains(NodeAction::GenerateTableData));
+        QVERIFY(quesail::nodeActions(QStringLiteral("index"), true, DatabaseKind::MongoDb).contains(NodeAction::OpenMongoWorkbench));
+
+        ConnectionProfile mongoProfile;
+        mongoProfile.id = QStringLiteral("mongo-wb-test");
+        mongoProfile.name = QStringLiteral("Local Mongo");
+        mongoProfile.driver = DatabaseKind::MongoDb;
+        mongoProfile.host = QStringLiteral("127.0.0.1");
+        mongoProfile.port = 27017;
+        mongoProfile.database = QStringLiteral("appdb");
+
+        QueryPane qPane({mongoProfile}, WorkspaceTabKind::Query);
+        qPane.profileId = mongoProfile.id;
+        qPane.database = mongoProfile.database;
+        qPane.show();
+        auto *mongoBtn = qPane.findChild<QToolButton *>(QStringLiteral("openMongoWorkbench"));
+        QVERIFY(mongoBtn);
+        QVERIFY(!mongoBtn->isVisibleTo(&qPane));
+        qPane.updateMongoWorkbenchAction(DatabaseKind::MongoDb);
+        QVERIFY(mongoBtn->isVisibleTo(&qPane));
+        QVERIFY(mongoBtn->isEnabled());
+
+        QSignalSpy wbReqSpy(&qPane, &QueryPane::mongoWorkbenchRequested);
+        mongoBtn->click();
+        QCOMPARE(wbReqSpy.size(), 1);
+        QCOMPARE(wbReqSpy.first().at(0).toString(), mongoProfile.id);
+
+        QueryService service;
+        QString draftedSql;
+        QString draftedDb;
+        MongoWorkbenchPane wb(
+            mongoProfile,
+            service,
+            [mongoProfile] { return std::optional<ConnectionProfile>(mongoProfile); },
+            [&](const QString &sql, const QString &db) { draftedSql = sql; draftedDb = db; },
+            [] {});
+        wb.resize(1100, 760);
+        wb.show();
+
+        auto *wbTabs = wb.findChild<QTabWidget *>(QStringLiteral("mongoWorkbenchTabs"));
+        QVERIFY(wbTabs && wbTabs->count() == 4);
+
+        wb.openSection(QStringLiteral("documents"), QStringLiteral("analytics"), QStringLiteral("events"));
+        QCOMPARE(wbTabs->currentIndex(), 1);
+        QCOMPARE(wb.currentDatabase(), QStringLiteral("analytics"));
+        QCOMPARE(wb.currentCollection(), QStringLiteral("events"));
+
+        // Verify 3-mode viewer stack switches cleanly.
+        auto *viewStack = wb.findChild<QStackedWidget *>(QStringLiteral("mongoDocsViewStack"));
+        auto *treeBtn = wb.findChild<QToolButton *>(QStringLiteral("mongoDocsViewTreeBtn"));
+        auto *jsonBtn = wb.findChild<QToolButton *>(QStringLiteral("mongoDocsViewJsonBtn"));
+        auto *tableBtn = wb.findChild<QToolButton *>(QStringLiteral("mongoDocsViewTableBtn"));
+        QVERIFY(viewStack && treeBtn && jsonBtn && tableBtn);
+        treeBtn->click();
+        QCOMPARE(viewStack->currentIndex(), 1);
+        jsonBtn->click();
+        QCOMPARE(viewStack->currentIndex(), 2);
+        tableBtn->click();
+        QCOMPARE(viewStack->currentIndex(), 0);
+
+        // Verify aggregation pipeline builder: add, toggle enable/disable, move, preview, open draft.
+        wb.openSection(QStringLiteral("aggregation"), QStringLiteral("analytics"), QStringLiteral("events"));
+        QCOMPARE(wbTabs->currentIndex(), 2);
+        auto *stageList = wb.findChild<QListWidget *>(QStringLiteral("mongoAggStageList"));
+        auto *moveUpBtn = wb.findChild<QToolButton *>(QStringLiteral("mongoAggMoveUpBtn"));
+        auto *openQueryBtn = wb.findChild<QToolButton *>(QStringLiteral("mongoAggOpenQueryBtn"));
+        auto *previewEditor = wb.findChild<SqlEditor *>(QStringLiteral("mongoAggPipelinePreview"));
+        QVERIFY(stageList && moveUpBtn && openQueryBtn && previewEditor);
+        QCOMPARE(stageList->count(), 1); // Initial $match
+        wb.addAggregationStagePreset(QStringLiteral("$group"));
+        wb.addAggregationStagePreset(QStringLiteral("$limit"));
+        QCOMPARE(stageList->count(), 3);
+        QCOMPARE(wb.buildAggregationPipeline(true).size(), 3);
+
+        // Disable middle stage ($group) and verify enabled pipeline has 2 stages.
+        stageList->item(1)->setCheckState(Qt::Unchecked);
+        QCOMPARE(wb.buildAggregationPipeline(true).size(), 2);
+        QCOMPARE(wb.buildAggregationPipeline(false).size(), 3);
+
+        stageList->setCurrentRow(2);
+        moveUpBtn->click();
+        QCOMPARE(stageList->currentRow(), 1);
+        openQueryBtn->click();
+        QVERIFY(draftedSql.contains(QStringLiteral("\"aggregate\"")));
+        QCOMPARE(draftedDb, QStringLiteral("analytics"));
+
+        // Verify sessionState & restoreView round-trip.
+        wb.openSection(QStringLiteral("indexes"), QStringLiteral("analytics"), QStringLiteral("events"));
+        QCOMPARE(wbTabs->currentIndex(), 3);
+        const QJsonObject saved = wb.sessionState();
+        QCOMPARE(saved.value(QStringLiteral("kind")).toString(), QStringLiteral("mongoWorkbench"));
+        QCOMPARE(saved.value(QStringLiteral("database")).toString(), QStringLiteral("analytics"));
+        QCOMPARE(saved.value(QStringLiteral("selectedCollection")).toString(), QStringLiteral("events"));
+        QCOMPARE(saved.value(QStringLiteral("activeTab")).toInt(), 3);
+
+        MongoWorkbenchPane restored(
+            mongoProfile,
+            service,
+            [mongoProfile] { return std::optional<ConnectionProfile>(mongoProfile); },
+            nullptr,
+            [] {});
+        restored.restoreView(saved);
+        auto *restoredTabs = restored.findChild<QTabWidget *>(QStringLiteral("mongoWorkbenchTabs"));
+        QVERIFY(restoredTabs);
+        QCOMPARE(restoredTabs->currentIndex(), 3);
+        QCOMPARE(restored.currentDatabase(), QStringLiteral("analytics"));
+        QCOMPARE(restored.currentCollection(), QStringLiteral("events"));
+
+        // Verify context menus on Collections, Documents, and Indexes tables instantiate cleanly.
+        for (const auto &pair : {
+                 qMakePair(QStringLiteral("mongoCollectionsTable"), QStringLiteral("mongoCollectionsContextMenu")),
+                 qMakePair(QStringLiteral("mongoDocsTable"), QStringLiteral("mongoDocsContextMenu")),
+                 qMakePair(QStringLiteral("mongoIndexesTable"), QStringLiteral("mongoIndexesContextMenu"))}) {
+            auto *tbl = wb.findChild<QTableWidget *>(pair.first);
+            QVERIFY(tbl);
+            bool menuShown = false;
+            QTimer::singleShot(0, &wb, [&] {
+                if (auto *menu = wb.findChild<QMenu *>(pair.second)) {
+                    menuShown = !menu->actions().isEmpty();
+                    menu->close();
+                }
+            });
+            QContextMenuEvent ctxEv(QContextMenuEvent::Mouse, QPoint(4, 4), tbl->viewport()->mapToGlobal(QPoint(4, 4)));
+            QApplication::sendEvent(tbl->viewport(), &ctxEv);
+            QVERIFY2(menuShown, qPrintable(pair.second));
+        }
+
+        wb.disconnect();
+        restored.disconnect();
     }
 }

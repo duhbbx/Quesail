@@ -163,4 +163,55 @@ struct MongoVersionCompatProfile {
     int maxWireVersion = 13;
 };
 MongoVersionCompatProfile mongoCompatibilityProfileForVersion(int majorVersion, int minorVersion);
+
+struct MongoExplainSummary {
+    bool valid = false;
+    QString winningStage;
+    QString indexName;
+    QStringList stages;
+    qint64 docsExamined = -1;
+    qint64 keysExamined = -1;
+    qint64 nReturned = -1;
+    qint64 executionTimeMillis = -1;
+    bool isCollectionScan = false;
+    QString error;
+};
+
+QJsonObject mongoFindCommand(const QString& collection,
+                             const QString& filterJson = {},
+                             const QString& projectionJson = {},
+                             const QString& sortJson = {},
+                             int limit = 50,
+                             int skip = 0,
+                             QString* error = nullptr);
+QJsonObject mongoAggregateCommand(const QString& collection,
+                                  const QJsonArray& stagesArray,
+                                  bool explain = false,
+                                  int maxDocs = 500,
+                                  QString* error = nullptr);
+QJsonObject mongoCreateIndexCommand(const QString& collection,
+                                    const QString& keysJson,
+                                    const QString& name = {},
+                                    bool unique = false,
+                                    bool sparse = false,
+                                    int ttlSeconds = -1,
+                                    const QString& partialFilterJson = {},
+                                    QString* error = nullptr);
+QJsonObject mongoDropIndexCommand(const QString& collection,
+                                  const QString& indexName,
+                                  QString* error = nullptr);
+QJsonObject mongoInsertDocumentCommand(const QString& collection,
+                                       const QString& docJson,
+                                       QString* error = nullptr);
+QJsonObject mongoReplaceDocumentCommand(const QString& collection,
+                                        const QJsonValue& idValue,
+                                        const QString& docJson,
+                                        QString* error = nullptr);
+QJsonObject mongoDeleteDocumentCommand(const QString& collection,
+                                       const QJsonValue& idValue,
+                                       QString* error = nullptr);
+QJsonObject mongoExplainCommand(const QString& innerCommandJson,
+                                const QString& verbosity = QStringLiteral("executionStats"),
+                                QString* error = nullptr);
+MongoExplainSummary summarizeMongoExplainReply(const QString& replyJson);
 }
