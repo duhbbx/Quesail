@@ -110,6 +110,9 @@ public:
     } catch (const std::exception &error) {
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, error.what()});
+    } catch (...) {
+      result.diagnostics.push_back(
+          {sc::DiagnosticCode::InvalidQueryShape, {}, quesail::trText(QStringLiteral("未知内部异常")).toStdString()});
     }
     emit completed(result);
     formatSlots.release();

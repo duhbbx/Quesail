@@ -1,4 +1,5 @@
 #include "file_analytics_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
@@ -529,24 +530,27 @@ void FileAnalyticsPane::addFiles(const QStringList &paths) {
     };
     auto batch = std::make_shared<InspectBatch>();
 
-    auto *thread = QThread::create([pending, cancel, batch] {
-        for (const QString &filePath : pending) {
-            if (cancel->load()) {
-                batch->cancelled = true;
-                return;
+    auto *thread = quesail::ui::createGuardedThread(
+        "file-analytics",
+        [pending, cancel, batch] {
+            for (const QString &filePath : pending) {
+                if (cancel->load()) {
+                    batch->cancelled = true;
+                    return;
+                }
+                auto source = quesail::inspectLocalFile(filePath, 100, cancel);
+                if (source.preview.cancelled || cancel->load()) {
+                    batch->cancelled = true;
+                    return;
+                }
+                if (!source.preview.error.isEmpty()) {
+                    batch->errors.append(QStringLiteral("%1：%2").arg(QFileInfo(filePath).fileName(), source.preview.error));
+                    continue;
+                }
+                batch->inspected.push_back(std::move(source));
             }
-            auto source = quesail::inspectLocalFile(filePath, 100, cancel);
-            if (source.preview.cancelled || cancel->load()) {
-                batch->cancelled = true;
-                return;
-            }
-            if (!source.preview.error.isEmpty()) {
-                batch->errors.append(QStringLiteral("%1：%2").arg(QFileInfo(filePath).fileName(), source.preview.error));
-                continue;
-            }
-            batch->inspected.push_back(std::move(source));
-        }
-    });
+        },
+        [batch](const QString &err) { batch->errors.append(err); });
     inspectThread_ = thread;
 
     connect(thread, &QThread::finished, this, [this, generation, batch] {
@@ -648,9 +652,12 @@ void FileAnalyticsPane::runQuery() {
     updateActionStates();
 
     auto result = std::make_shared<quesail::LocalFileQueryResult>();
-    auto *thread = QThread::create([sourcesCopy, sql, limits, cancel, result] {
-        *result = quesail::queryLocalFiles(sourcesCopy, sql, limits, cancel);
-    });
+    auto *thread = quesail::ui::createGuardedThread(
+        "file-analytics",
+        [sourcesCopy, sql, limits, cancel, result] {
+            *result = quesail::queryLocalFiles(sourcesCopy, sql, limits, cancel);
+        },
+        [result](const QString &err) { result->error = err; });
     queryThread_ = thread;
 
     connect(thread, &QThread::finished, this, [this, generation, result] {

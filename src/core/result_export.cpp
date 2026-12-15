@@ -3160,4 +3160,24 @@ QString formatRowsWithCustomRowDelimiter(const QVector<QStringList>& rows,
         renderedRows << r.join(columnDelimiter);
     return renderedRows.join(rowSep);
 }
+
+SafeResult<TableInsertProjection> tryProjectTableInsert(
+    const QueryResult& result, const TableDefinition& def, DatabaseKind driver) noexcept {
+    return catchToSafeResult([&] { return projectTableInsert(result, def, driver); });
+}
+
+SafeResult<QByteArray> tryExportResult(
+    const QueryResult& result, ResultExportFormat format, DatabaseKind driver,
+    const QString& tableName, const ExportOptions& options) noexcept {
+    return catchToSafeResult([&] { return exportResult(result, format, driver, tableName, options); });
+}
+
+SafeResult<QByteArray> tryExportInsertRows(
+    const QueryResult& result, DatabaseKind driver, const QString& schema,
+    const QString& tableName, const Cancellation& cancel,
+    bool postgresIdentity, const QString& database, const ExportOptions& options) noexcept {
+    return catchToSafeResult([&] {
+        return exportInsertRows(result, driver, schema, tableName, cancel, postgresIdentity, database, options);
+    });
+}
 }

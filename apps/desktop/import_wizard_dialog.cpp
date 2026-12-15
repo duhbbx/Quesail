@@ -1201,6 +1201,8 @@ void ImportWizardDialog::reloadPreview() {
             }
         } catch (const std::exception &e) {
             result.error = QString::fromUtf8(e.what());
+        } catch (...) {
+            result.error = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
         if (cancel->load())
@@ -1761,6 +1763,9 @@ void ImportWizardDialog::startImport() {
         } catch (const std::exception &e) {
             if (!cancel->load())
                 fatalError = QString::fromUtf8(e.what());
+        } catch (...) {
+            if (!cancel->load())
+                fatalError = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
         const bool cancelled = cancel->load();

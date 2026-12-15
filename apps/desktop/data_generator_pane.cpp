@@ -1,5 +1,6 @@
 #include "data_generator_pane.hpp"
 
+#include "background_job.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
@@ -234,11 +235,10 @@ QString formatPreviewOutcomeSql(quesail::DatabaseKind driver,
             vals.push_back(idx < row.size() ? row.at(idx) : QVariant{});
         projected.rows.push_back(std::move(vals));
     }
-    try {
-        return quesail::formatRelationalInsertSql(driver, node, def, projected, maxRows);
-    } catch (const std::exception &e) {
-        return quesail::trText(QStringLiteral("-- 预览生成失败：%1")).arg(QString::fromUtf8(e.what()));
-    }
+    const auto formatted = quesail::tryFormatRelationalInsertSql(driver, node, def, projected, maxRows);
+    if (!formatted.ok)
+        return quesail::trText(QStringLiteral("-- 预览生成失败：%1")).arg(formatted.error);
+    return formatted.value;
 }
 
 } // namespace
@@ -927,6 +927,8 @@ void DataGeneratorPane::loadScopesAsync(const QString &desiredScope) {
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
         Q_UNUSED(targetKind);
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, scopes, desiredScope, error, connSeq]() {
@@ -1005,6 +1007,8 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, targetKind, objects, scopeNode, desiredObject, error, objSeq]() {
             if (!guard || guard->objectRequestSeq_ != objSeq || guard->currentProfileId() != profileId) return;
@@ -1131,6 +1135,8 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, targetKind, node, relDef, docFields, error, connSeq]() {
@@ -1457,7 +1463,10 @@ void DataGeneratorPane::refreshLocalPreviewSnippet() {
             node.database = spec.database;
             node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
             const auto qres = documentsToQueryResult(spec.fields, docs);
-            previewEditor_->setPlainText(quesail::formatRelationalInsertSql(currentDriver(), node, def, qres, 5));
+            const auto formatted = quesail::tryFormatRelationalInsertSql(currentDriver(), node, def, qres, 5);
+            previewEditor_->setPlainText(
+                formatted.ok ? formatted.value
+                             : quesail::trText(QStringLiteral("-- 预览生成失败：%1")).arg(formatted.error));
             return;
         }
         const int sampleCount = qBound(1, int(spec.count), 5);
@@ -1516,8 +1525,15 @@ void DataGeneratorPane::startGeneration(bool preview) {
             node.kind = QStringLiteral("table");
             node.database = spec.database;
             node.object = spec.targetObject.isEmpty() ? QStringLiteral("sample_table") : spec.targetObject;
-            const QString sql = quesail::formatRelationalInsertSql(currentDriver(), node, def,
-                                                                   documentsToQueryResult(spec.fields, docs), int(take));
+            const auto formatted = quesail::tryFormatRelationalInsertSql(
+                currentDriver(), node, def, documentsToQueryResult(spec.fields, docs), int(take));
+            if (!formatted.ok) {
+                statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(formatted.error));
+                previewEditor_->setPlainText(quesail::trText(QStringLiteral("-- 生成失败：%1")).arg(formatted.error));
+                updateActionStates();
+                return;
+            }
+            const QString &sql = formatted.value;
             fullGeneratedScript_ = sql;
             previewEditor_->setPlainText(sql);
             statusLabel_->setText(preview
@@ -1557,21 +1573,28 @@ void DataGeneratorPane::startGeneration(bool preview) {
         const auto scoped = quesail::scopeDatabase(profile, task.node);
         const bool scriptOnly = preview || relOutputMode_->currentData().toString() == QLatin1String("script");
 
-        auto *worker = QThread::create([guard, scoped, task, def, scriptOnly, token]() {
-            const auto outcome = quesail::runTableTask(
-                scoped, task, token, {},
-                [guard](const quesail::TaskProgress &progress) {
-                    const qint64 done = progress.done;
-                    const qint64 total = progress.total;
-                    QMetaObject::invokeMethod(qApp, [guard, done, total]() {
-                        if (!guard || !guard->running_) return;
-                        if (total > 0) {
-                            guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
-                            guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在生成：%1 / %2 行"))
-                                                             .arg(QLocale().toString(done), QLocale().toString(total)));
-                        }
-                    }, Qt::QueuedConnection);
-                });
+        auto *worker = quesail::ui::createGuardedThread("data-generator", [guard, scoped, task, def, scriptOnly, token]() {
+            quesail::TableTaskResult outcome;
+            try {
+                outcome = quesail::runTableTask(
+                    scoped, task, token, {},
+                    [guard](const quesail::TaskProgress &progress) {
+                        const qint64 done = progress.done;
+                        const qint64 total = progress.total;
+                        QMetaObject::invokeMethod(qApp, [guard, done, total]() {
+                            if (!guard || !guard->running_) return;
+                            if (total > 0) {
+                                guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
+                                guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在生成：%1 / %2 行"))
+                                                                 .arg(QLocale().toString(done), QLocale().toString(total)));
+                            }
+                        }, Qt::QueuedConnection);
+                    });
+            } catch (const std::exception &e) {
+                outcome.error = QString::fromUtf8(e.what());
+            } catch (...) {
+                outcome.error = quesail::trText(QStringLiteral("未知内部异常"));
+            }
 
             QString sqlPreview;
             if (!outcome.result.columns.isEmpty() && !outcome.result.rows.isEmpty()) {
@@ -1613,30 +1636,36 @@ void DataGeneratorPane::startGeneration(bool preview) {
     const bool mongoshStyle = targetKind == quesail::DataGenerationTargetKind::MongoDb &&
                               mongoOutputMode_->currentData().toString() == QLatin1String("script_mongosh");
 
-    auto *worker = QThread::create([guard, profile, spec, preview, mongoshStyle, token]() {
+    auto *worker = quesail::ui::createGuardedThread("data-generator", [guard, profile, spec, preview, mongoshStyle, token]() {
         quesail::DocumentGenerationResult res;
-        if (mongoshStyle && spec.outputMode == quesail::DocumentOutputMode::ScriptOnly) {
-            const qint64 take = qBound(qint64(1), spec.count, qint64(5000));
-            const auto docs = quesail::generateDocumentBatch(spec, 0, int(take));
-            res.applied = true;
-            res.generatedCount = take;
-            res.samplePreview = quesail::formatMongoInsertScript(spec.targetObject, docs.mid(0, qMin(int(docs.size()), 5)),
-                                                                 spec.mongoOrdered, true);
-            res.fullOutputScript = quesail::formatMongoInsertScript(spec.targetObject, docs, spec.mongoOrdered, true);
-            res.report = quesail::trText(QStringLiteral("已生成 %1 条 mongosh insertMany 脚本。")).arg(QLocale().toString(take));
-        } else {
-            res = quesail::executeDocumentDataGeneration(
-                profile, spec, token,
-                [guard](qint64 done, qint64 total) {
-                    QMetaObject::invokeMethod(qApp, [guard, done, total]() {
-                        if (!guard || !guard->running_) return;
-                        if (total > 0) {
-                            guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
-                            guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在写入：%1 / %2 条"))
-                                                             .arg(QLocale().toString(done), QLocale().toString(total)));
-                        }
-                    }, Qt::QueuedConnection);
-                });
+        try {
+            if (mongoshStyle && spec.outputMode == quesail::DocumentOutputMode::ScriptOnly) {
+                const qint64 take = qBound(qint64(1), spec.count, qint64(5000));
+                const auto docs = quesail::generateDocumentBatch(spec, 0, int(take));
+                res.applied = true;
+                res.generatedCount = take;
+                res.samplePreview = quesail::formatMongoInsertScript(spec.targetObject, docs.mid(0, qMin(int(docs.size()), 5)),
+                                                                     spec.mongoOrdered, true);
+                res.fullOutputScript = quesail::formatMongoInsertScript(spec.targetObject, docs, spec.mongoOrdered, true);
+                res.report = quesail::trText(QStringLiteral("已生成 %1 条 mongosh insertMany 脚本。")).arg(QLocale().toString(take));
+            } else {
+                res = quesail::executeDocumentDataGeneration(
+                    profile, spec, token,
+                    [guard](qint64 done, qint64 total) {
+                        QMetaObject::invokeMethod(qApp, [guard, done, total]() {
+                            if (!guard || !guard->running_) return;
+                            if (total > 0) {
+                                guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
+                                guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在写入：%1 / %2 条"))
+                                                                 .arg(QLocale().toString(done), QLocale().toString(total)));
+                            }
+                        }, Qt::QueuedConnection);
+                    });
+            }
+        } catch (const std::exception &e) {
+            res.error = QString::fromUtf8(e.what());
+        } catch (...) {
+            res.error = quesail::trText(QStringLiteral("未知内部异常"));
         }
         QMetaObject::invokeMethod(qApp, [guard, res, preview, spec, id = profile.id]() {
             if (!guard) return;
@@ -2407,6 +2436,8 @@ void DataGeneratorPane::sortMultiTablesByForeignKeysAsync() {
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, defs, error, seq, connSeq]() {
@@ -2752,6 +2783,8 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
         const int totalSelected = selected.size();

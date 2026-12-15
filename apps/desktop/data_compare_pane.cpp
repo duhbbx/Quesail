@@ -1,4 +1,5 @@
 #include "data_compare_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -832,6 +833,8 @@ void DataComparePane::loadScopesForSide(Side side, const quesail::ConnectionProf
             }
         } catch (const std::exception &e) {
             result->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            result->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
 
@@ -925,6 +928,8 @@ void DataComparePane::loadTablesForSide(Side side, const quesail::ConnectionProf
                 result->cancelled = true;
         } catch (const std::exception &e) {
             result->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            result->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
 
@@ -1006,6 +1011,8 @@ void DataComparePane::startCompare() {
             out->data = quesail::compareTableData(srcProfile, srcTable, dstProfile, dstTable, options, cancel);
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
 
@@ -1185,9 +1192,12 @@ void DataComparePane::applySyncSql() {
     updateActionStates();
 
     auto out = std::make_shared<quesail::DataSyncApplyResult>();
-    auto *thread = QThread::create([profile = *targetProfile, statements, cancel, out] {
-        *out = quesail::applyDataSyncSql(profile, statements, kDefaultSyncBatchSize, cancel);
-    });
+    auto *thread = quesail::ui::createGuardedThread(
+        "data-compare",
+        [profile = *targetProfile, statements, cancel, out] {
+            *out = quesail::applyDataSyncSql(profile, statements, kDefaultSyncBatchSize, cancel);
+        },
+        [out](const QString &err) { out->error = err; });
 
     connect(thread, &QThread::finished, this, [this, out] {
         busy_ = false;

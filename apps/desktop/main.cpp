@@ -31,6 +31,7 @@
 #include <QTimer>
 #include <QTranslator>
 #include <exception>
+#include <typeinfo>
 
 namespace {
 class QuesailApplication final : public QApplication {
@@ -41,10 +42,16 @@ public:
         try {
             return QApplication::notify(receiver, event);
         } catch (const std::exception &error) {
-            handleUncaughtException(QString::fromUtf8(error.what()));
+            const QString detail = QString::fromUtf8(error.what());
+            quesail::recordUnhandledExceptionReport(
+                QStringLiteral("QtEventLoop"), QString::fromUtf8(typeid(error).name()), detail);
+            handleUncaughtException(detail);
             return false;
         } catch (...) {
-            handleUncaughtException(quesail::trText(QStringLiteral("未知内部异常")));
+            const QString detail = quesail::trText(QStringLiteral("未知内部异常"));
+            quesail::recordUnhandledExceptionReport(
+                QStringLiteral("QtEventLoop"), QStringLiteral("unknown_non_std_exception"), detail);
+            handleUncaughtException(detail);
             return false;
         }
     }

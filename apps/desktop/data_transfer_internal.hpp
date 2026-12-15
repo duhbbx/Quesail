@@ -1,6 +1,7 @@
 #pragma once
 
 #include "data_transfer_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "editor.hpp"

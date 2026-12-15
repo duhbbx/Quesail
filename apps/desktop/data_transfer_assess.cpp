@@ -137,6 +137,8 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
                 out->dstSchemas = quesail::discoverMigrationSchemas(*dstProfile, cancel);
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -249,6 +251,8 @@ void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
             out->schemas = quesail::discoverMigrationSchemas(dst, cancel);
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -334,6 +338,7 @@ void DataTransferPane::refreshTargetInspection() {
         try {
             *out = quesail::inspectTargetSchema(dst, targetSchema, cancel);
         } catch (const std::exception &) {
+        } catch (...) {
         }
     });
     activeThread_ = thread;
@@ -591,6 +596,8 @@ void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
             }
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -682,6 +689,8 @@ void DataTransferPane::collectTargetPortraitAsync() {
                 dst, targetSchema, hasSrcPortrait ? &srcPortraitCopy : nullptr, indexOverhead, cancel);
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -786,6 +795,8 @@ void DataTransferPane::runPreChecksAsync() {
             }
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -1310,6 +1321,8 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
                 src, srcSchemas, dst, dstSchema, selMode, objConflict, dataConflict, cancel);
         } catch (const std::exception &e) {
             out->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -1512,11 +1525,13 @@ void DataTransferPane::askCopilotQuestionAsync(const QString &question) {
 
     setTaskBusy(true);
     auto *thread = QThread::create([memPtr, dir, planCopy, reportCopy, stage, activeKey, question, remoteReq] {
-        quesail::MigrationLlmInvoker invoker;
-        if (remoteReq)
-            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-        quesail::answerMigrationTaskQuestion(
-            *memPtr, dir, planCopy, &reportCopy, stage, activeKey, question, invoker);
+        quesail::ui::safeRunWorker("data-transfer-ai", [&] {
+            quesail::MigrationLlmInvoker invoker;
+            if (remoteReq)
+                invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+            quesail::answerMigrationTaskQuestion(
+                *memPtr, dir, planCopy, &reportCopy, stage, activeKey, question, invoker);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -1571,11 +1586,16 @@ void DataTransferPane::runAiAssessmentAnalysisAsync() {
 
     setTaskBusy(true);
     auto *thread = QThread::create([memPtr, dir, srcPortrait, tgtPortrait, checks, lenPol, execOpts, remoteReq, advicePtr] {
-        quesail::MigrationLlmInvoker invoker;
-        if (remoteReq)
-            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-        *advicePtr = quesail::analyzeMigrationAssessmentWithAi(
-            *memPtr, dir, srcPortrait, tgtPortrait, checks, lenPol, execOpts, invoker);
+        quesail::ui::safeRunWorker(
+            "data-transfer-ai",
+            [&] {
+                quesail::MigrationLlmInvoker invoker;
+                if (remoteReq)
+                    invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+                *advicePtr = quesail::analyzeMigrationAssessmentWithAi(
+                    *memPtr, dir, srcPortrait, tgtPortrait, checks, lenPol, execOpts, invoker);
+            },
+            [advicePtr](const QString &err) { advicePtr->riskSummary = err; });
     });
     activeThread_ = thread;
 
@@ -1693,10 +1713,15 @@ void DataTransferPane::runAiVerificationAttributionAsync() {
 
     setTaskBusy(true);
     auto *thread = QThread::create([memPtr, dir, planCopy, verCopy, remoteReq, outPtr] {
-        quesail::MigrationLlmInvoker invoker;
-        if (remoteReq)
-            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-        *outPtr = quesail::analyzeMigrationVerificationDiffsWithAi(*memPtr, dir, planCopy, verCopy, invoker);
+        quesail::ui::safeRunWorker(
+            "data-transfer-ai",
+            [&] {
+                quesail::MigrationLlmInvoker invoker;
+                if (remoteReq)
+                    invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+                *outPtr = quesail::analyzeMigrationVerificationDiffsWithAi(*memPtr, dir, planCopy, verCopy, invoker);
+            },
+            [outPtr](const QString &err) { outPtr->summary = err; });
     });
     activeThread_ = thread;
 
@@ -1779,10 +1804,12 @@ void DataTransferPane::generateAiReportSummaryAsync() {
 
     setTaskBusy(true);
     auto *thread = QThread::create([memPtr, dir, repCopy, analysisCopy, remoteReq, sumPtr] {
-        quesail::MigrationLlmInvoker invoker;
-        if (remoteReq)
-            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-        *sumPtr = quesail::generateMigrationReportAiSummary(*memPtr, dir, repCopy, analysisCopy, invoker);
+        quesail::ui::safeRunWorker("data-transfer-ai", [&] {
+            quesail::MigrationLlmInvoker invoker;
+            if (remoteReq)
+                invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+            *sumPtr = quesail::generateMigrationReportAiSummary(*memPtr, dir, repCopy, analysisCopy, invoker);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -1870,43 +1897,42 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
 
-    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, kbCopy, maOpts, srcKind, srcVer,
+    auto *thread = QThread::create([guarded, memPtr, dir, planPtr, kbCopy, maOpts, srcKind, srcVer,
                                     dstProfile = *dstOpt, dstKind, dstVer, targetSchema,
                                     conflict, unresolved, remoteReq, maSummaryPtr, healedResultsPtr, resultsMutex, cancel] {
-        quesail::MigrationLlmInvoker invoker;
-        quesail::MigrationToolLlmInvoker toolInvoker;
-        if (remoteReq) {
-            invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-            toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
-        }
-
-        auto executor = [dstProfile, targetSchema, conflict, cancel, healedResultsPtr, resultsMutex](
-                            const QString &objKey, const QString &ddl,
-                            quesail::MigrationObjectKind kind, const QString &targetName) {
-            const auto execRes = quesail::executeSingleObjectDdl(
-                dstProfile, targetSchema, ddl, kind, targetName, conflict, cancel);
-            if (execRes.ok) {
-                QMutexLocker lk(resultsMutex.get());
-                healedResultsPtr->insert(objKey, ddl);
+        quesail::ui::safeRunWorker("data-transfer-heal", [&] {
+            quesail::MigrationLlmInvoker invoker;
+            quesail::MigrationToolLlmInvoker toolInvoker;
+            if (remoteReq) {
+                invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+                toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
             }
-            return execRes;
-        };
 
-        auto progressCb = [this, guarded](const quesail::MigrationAutoHealEvent &ev) {
-            QMetaObject::invokeMethod(
-                this,
-                [guarded, ev] {
-                    if (!guarded || !guarded->copilotPanel_)
+            auto executor = [dstProfile, targetSchema, conflict, cancel, healedResultsPtr, resultsMutex](
+                                const QString &objKey, const QString &ddl,
+                                quesail::MigrationObjectKind kind, const QString &targetName) {
+                const auto execRes = quesail::executeSingleObjectDdl(
+                    dstProfile, targetSchema, ddl, kind, targetName, conflict, cancel);
+                if (execRes.ok) {
+                    QMutexLocker lk(resultsMutex.get());
+                    healedResultsPtr->insert(objKey, ddl);
+                }
+                return execRes;
+            };
+
+            auto progressCb = [guarded](const quesail::MigrationAutoHealEvent &ev) {
+                quesail::ui::postToGui(guarded, [guarded, ev] {
+                    if (!guarded->copilotPanel_)
                         return;
                     guarded->copilotPanel_->appendActivityLine(
                         QStringLiteral("[%1] %2: %3").arg(ev.status, ev.objectKey, ev.detail));
-                },
-                Qt::QueuedConnection);
-        };
+                });
+            };
 
-        *maSummaryPtr = quesail::runMultiAgentParallelRepair(
-            *memPtr, dir, *planPtr, srcKind, srcVer, dstKind, dstVer,
-            unresolved, executor, maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
+            *maSummaryPtr = quesail::runMultiAgentParallelRepair(
+                *memPtr, dir, *planPtr, srcKind, srcVer, dstKind, dstVer,
+                unresolved, executor, maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -2048,28 +2074,30 @@ void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
     auto *thread = QThread::create([memPtr, planCopy, objKey, srcOpt = *srcOpt, srcVer,
                                     dstOpt = *dstOpt, dstVer, targetSchema, conflict,
                                     kbCopy, remoteReq, maxAdvRounds, outPtr, cancel] {
-        quesail::MigrationLlmInvoker convLlm;
-        quesail::MigrationLlmInvoker criticLlm;
-        quesail::MigrationToolLlmInvoker toolLlm;
-        if (remoteReq) {
-            convLlm = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-            criticLlm = convLlm;
-            toolLlm = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
-        }
-        auto liveExec = [dstOpt, targetSchema, conflict, cancel](
-                            const QString &, const QString &ddl,
-                            quesail::MigrationObjectKind kind, const QString &tName) {
-            if (dstOpt.readOnly)
-                return quesail::SingleObjectExecutionResult{};
-            return quesail::executeSingleObjectDdl(dstOpt, targetSchema, ddl, kind, tName, conflict, cancel);
-        };
-        quesail::MigrationObjectExecutor optExec;
-        if (!dstOpt.readOnly)
-            optExec = liveExec;
+        quesail::ui::safeRunWorker("data-transfer-ai", [&] {
+            quesail::MigrationLlmInvoker convLlm;
+            quesail::MigrationLlmInvoker criticLlm;
+            quesail::MigrationToolLlmInvoker toolLlm;
+            if (remoteReq) {
+                convLlm = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+                criticLlm = convLlm;
+                toolLlm = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+            }
+            auto liveExec = [dstOpt, targetSchema, conflict, cancel](
+                                const QString &, const QString &ddl,
+                                quesail::MigrationObjectKind kind, const QString &tName) {
+                if (dstOpt.readOnly)
+                    return quesail::SingleObjectExecutionResult{};
+                return quesail::executeSingleObjectDdl(dstOpt, targetSchema, ddl, kind, tName, conflict, cancel);
+            };
+            quesail::MigrationObjectExecutor optExec;
+            if (!dstOpt.readOnly)
+                optExec = liveExec;
 
-        *outPtr = quesail::runAdversarialPackageOrRoutineMigration(
-            *memPtr, planCopy, objKey, srcOpt.driver, srcVer, dstOpt.driver, dstVer,
-            nullptr, optExec, convLlm, criticLlm, toolLlm, &kbCopy, maxAdvRounds, cancel);
+            *outPtr = quesail::runAdversarialPackageOrRoutineMigration(
+                *memPtr, planCopy, objKey, srcOpt.driver, srcVer, dstOpt.driver, dstVer,
+                nullptr, optExec, convLlm, criticLlm, toolLlm, &kbCopy, maxAdvRounds, cancel);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -2174,27 +2202,26 @@ void DataTransferPane::runAiPreConvertManualObjectsAsync() {
     const auto cancel = activeCancel_;
     QPointer<DataTransferPane> guarded(this);
 
-    auto *thread = QThread::create([this, guarded, memPtr, dir, planPtr, kbCopy, maOpts,
+    auto *thread = QThread::create([guarded, memPtr, dir, planPtr, kbCopy, maOpts,
                                     srcProfile = *srcOpt, dstProfile = *dstOpt, srcVer, dstVer,
                                     remoteReq, outPtr, cancel] {
-        const auto invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
-        const auto toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
-        auto progressCb = [this, guarded](const quesail::MigrationAutoHealEvent &ev) {
-            QMetaObject::invokeMethod(
-                this,
-                [guarded, ev] {
-                    if (guarded && guarded->copilotPanel_) {
+        quesail::ui::safeRunWorker("data-transfer-ai", [&] {
+            const auto invoker = quesail::makeBlockingRemoteAiInvoker(*remoteReq, 45000);
+            const auto toolInvoker = quesail::makeBlockingRemoteToolAiInvoker(*remoteReq, 45000);
+            auto progressCb = [guarded](const quesail::MigrationAutoHealEvent &ev) {
+                quesail::ui::postToGui(guarded, [guarded, ev] {
+                    if (guarded->copilotPanel_) {
                         guarded->copilotPanel_->appendActivityLine(
                             QStringLiteral("[%1] %2: %3").arg(ev.status, ev.objectKey, ev.detail));
                     }
-                },
-                Qt::QueuedConnection);
-        };
-        *outPtr = quesail::preConvertManualObjectsWithAi(
-            *memPtr, dir, *planPtr, srcProfile.driver, srcVer, dstProfile.driver, dstVer,
-            maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
-        quesail::applyIdentifierCaseAndSchemaPolicy(
-            srcProfile, dstProfile, *planPtr, planPtr->identifierCasePolicy, planPtr->caseSensitiveMatching);
+                });
+            };
+            *outPtr = quesail::preConvertManualObjectsWithAi(
+                *memPtr, dir, *planPtr, srcProfile.driver, srcVer, dstProfile.driver, dstVer,
+                maOpts, invoker, toolInvoker, &kbCopy, progressCb, cancel);
+            quesail::applyIdentifierCaseAndSchemaPolicy(
+                srcProfile, dstProfile, *planPtr, planPtr->identifierCasePolicy, planPtr->caseSensitiveMatching);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 

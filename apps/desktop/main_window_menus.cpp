@@ -192,6 +192,8 @@ void MainWindow::openImportWizardFor(const QString &profileId, const quesail::Ca
             def = quesail::readTableDefinition(*db, scoped, node, cancel, false);
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
         }
         if (guarded) {
             QMetaObject::invokeMethod(guarded, [guarded, resolved, node, def = std::move(def), error]() {

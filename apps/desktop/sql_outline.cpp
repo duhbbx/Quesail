@@ -69,6 +69,9 @@ public:
         } catch (const std::exception &) {
             result->outline = {};
             result->outline.partial = true;
+        } catch (...) {
+            result->outline = {};
+            result->outline.partial = true;
         }
         emit finished();
     }

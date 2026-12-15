@@ -502,4 +502,5 @@ private slots:
     void dataGeneratorMultiTableFkOrderingAndBatchGeneration();
     void dataGeneratorPresetsRoundTripAndValidation();
     void dataGeneratorSwitchConnectionsWithoutJdbc();
+    void allSupportedDialectsDataGeneratorSmoke();
 };

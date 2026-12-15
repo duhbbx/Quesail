@@ -1,4 +1,5 @@
 #include "automation_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -872,7 +873,8 @@ void AutomationPane::startRun() {
                                      .arg(pipelineCopy.steps.size()));
     updateActionStates();
 
-    workerThread_ = std::thread([this, pipelineCopy, snapshot, cancel]() {
+    const QPointer<AutomationPane> self(this);
+    workerThread_ = std::thread([self, pipelineCopy, snapshot, cancel]() {
         const quesail::ProfileResolver resolver = [snapshot](const QString &id, quesail::ConnectionProfile &out) -> bool {
             const auto it = snapshot.constFind(id);
             if (it == snapshot.constEnd())
@@ -881,53 +883,59 @@ void AutomationPane::startRun() {
             return true;
         };
 
-        auto report = quesail::runAutomationPipeline(
-            pipelineCopy,
-            resolver,
-            cancel,
-            [this, cancel](int done, int total, const QString &stepName) {
-                if (cancel && cancel->load())
-                    return;
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, done, total, stepName] {
-                        if (!running_)
+        quesail::AutomationRunReport report;
+        quesail::ui::safeRunWorker(
+            "automation",
+            [&]() {
+                report = quesail::runAutomationPipeline(
+                    pipelineCopy,
+                    resolver,
+                    cancel,
+                    [self, cancel](int done, int total, const QString &stepName) {
+                        if (cancel && cancel->load())
                             return;
-                        progressBar_->setRange(0, qMax(1, total));
-                        progressBar_->setValue(qBound(0, done, total));
-                        statusLabel_->setText(quesail::trText(QStringLiteral("正在执行 (%1/%2)：%3")).arg(done).arg(total).arg(stepName));
-                    },
-                    Qt::QueuedConnection);
+                        quesail::ui::postToGui(self, [self, done, total, stepName] {
+                            if (!self->running_)
+                                return;
+                            self->progressBar_->setRange(0, qMax(1, total));
+                            self->progressBar_->setValue(qBound(0, done, total));
+                            self->statusLabel_->setText(
+                                quesail::trText(QStringLiteral("正在执行 (%1/%2)：%3")).arg(done).arg(total).arg(stepName));
+                        });
+                    });
+            },
+            [&](const QString &err) {
+                report.success = false;
+                report.error = err;
             });
 
-        QMetaObject::invokeMethod(
-            this,
-            [this, report = std::move(report)]() mutable {
-                joinWorkerIfNeeded();
-                running_ = false;
-                activeCancel_.reset();
-                lastReport_ = std::move(report);
+        quesail::ui::postToGui(self, [self, report = std::move(report)]() mutable {
+            self->joinWorkerIfNeeded();
+            self->running_ = false;
+            self->activeCancel_.reset();
+            self->lastReport_ = std::move(report);
 
-                progressBar_->setRange(0, qMax(1, lastReport_.stepReports.size()));
-                progressBar_->setValue(lastReport_.stepReports.size());
+            self->progressBar_->setRange(0, qMax(1, self->lastReport_.stepReports.size()));
+            self->progressBar_->setValue(self->lastReport_.stepReports.size());
 
-                if (lastReport_.cancelled) {
-                    statusBadge_->setText(QStringLiteral("已取消"));
-                    statusLabel_->setText(quesail::trText(QStringLiteral("流水线已停止（%1 ms）")).arg(lastReport_.totalElapsedMs));
-                } else if (lastReport_.success) {
-                    statusBadge_->setText(QStringLiteral("成功"));
-                    statusLabel_->setText(quesail::trText(QStringLiteral("全部步骤执行完成（%1 ms）")).arg(lastReport_.totalElapsedMs));
-                } else {
-                    statusBadge_->setText(QStringLiteral("失败"));
-                    statusLabel_->setText(lastReport_.error.isEmpty()
-                                              ? QStringLiteral("流水线执行失败")
-                                              : lastReport_.error);
-                }
+            if (self->lastReport_.cancelled) {
+                self->statusBadge_->setText(QStringLiteral("已取消"));
+                self->statusLabel_->setText(
+                    quesail::trText(QStringLiteral("流水线已停止（%1 ms）")).arg(self->lastReport_.totalElapsedMs));
+            } else if (self->lastReport_.success) {
+                self->statusBadge_->setText(QStringLiteral("成功"));
+                self->statusLabel_->setText(
+                    quesail::trText(QStringLiteral("全部步骤执行完成（%1 ms）")).arg(self->lastReport_.totalElapsedMs));
+            } else {
+                self->statusBadge_->setText(QStringLiteral("失败"));
+                self->statusLabel_->setText(self->lastReport_.error.isEmpty()
+                                                ? QStringLiteral("流水线执行失败")
+                                                : self->lastReport_.error);
+            }
 
-                reportPreview_->setPlainText(quesail::formatAutomationReportMarkdown(lastReport_));
-                updateActionStates();
-            },
-            Qt::QueuedConnection);
+            self->reportPreview_->setPlainText(quesail::formatAutomationReportMarkdown(self->lastReport_));
+            self->updateActionStates();
+        });
     });
 }
 

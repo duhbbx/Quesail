@@ -31,5 +31,13 @@ void logMessage(LogLevel level, const QString &category, const QString &message)
 
 bool installCrashHandler(const QString &logDir, const QString &appVersion);
 QString crashReportDirectory();
+QString formatCrashExceptionReport(const QString &version,
+                                   const QString &source,
+                                   const QString &exceptionType,
+                                   const QString &whatText,
+                                   const QString &threadName = {});
+bool recordUnhandledExceptionReport(const QString &source,
+                                    const QString &exceptionType,
+                                    const QString &whatText);
 
 } // namespace quesail

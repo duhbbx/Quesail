@@ -1,4 +1,5 @@
 #include "memory_monitor_dialog.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -477,27 +478,24 @@ void MemoryMonitorDialog::startBackgroundJdbcInspection(bool triggerGc) {
         statusLabel_->setText(QStringLiteral("正在触发 JRE GC 并刷新内存统计"));
 
     QPointer<MemoryMonitorDialog> self(this);
-    auto *worker = QThread::create([self, triggerGc] {
+    auto *worker = quesail::ui::createGuardedThread("memory-monitor", [self, triggerGc] {
         bool gcOk = false;
         if (triggerGc)
             gcOk = quesail::triggerJdbcBridgeGc();
         auto bridges = quesail::inspectJdbcBridges();
-        QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [self, triggerGc, gcOk, bridges = std::move(bridges)] {
-                if (!self)
-                    return;
-                self->jdbcInspecting_ = false;
-                self->lastBridges_ = bridges;
-                const auto process = quesail::readProcessMemory();
-                const auto workspace = self->collectWorkspace_ ? self->collectWorkspace_() : self->lastWorkspace_;
-                self->lastWorkspace_ = workspace;
-                self->applyOverview(process, workspace, bridges);
-                if (triggerGc) {
-                    self->statusLabel_->setText(gcOk
-                        ? QStringLiteral("已触发 JRE Full GC 并刷新 JVM 内存占用")
-                        : QStringLiteral("当前没有运行中的 JRE / JDBC 桥接进程"));
-                }
-            }, Qt::QueuedConnection);
+        quesail::ui::postToGui(self, [self, triggerGc, gcOk, bridges = std::move(bridges)] {
+            self->jdbcInspecting_ = false;
+            self->lastBridges_ = bridges;
+            const auto process = quesail::readProcessMemory();
+            const auto workspace = self->collectWorkspace_ ? self->collectWorkspace_() : self->lastWorkspace_;
+            self->lastWorkspace_ = workspace;
+            self->applyOverview(process, workspace, bridges);
+            if (triggerGc) {
+                self->statusLabel_->setText(gcOk
+                    ? QStringLiteral("已触发 JRE Full GC 并刷新 JVM 内存占用")
+                    : QStringLiteral("当前没有运行中的 JRE / JDBC 桥接进程"));
+            }
+        });
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start();
@@ -702,15 +700,19 @@ void MemoryMonitorDialog::startCpuProfiling() {
     profileStatus_->setText(quesail::trText(QStringLiteral("正在对 PID %1 采样 %2 秒，请稍候")).arg(pid).arg(duration));
 
     QPointer<MemoryMonitorDialog> self(this);
-    auto *worker = QThread::create([self, pid, duration] {
-        auto result = quesail::captureProcessCpuProfile(pid, duration);
-        QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [self, result = std::move(result)] {
-                if (!self)
-                    return;
+    auto *worker = quesail::ui::createGuardedThread(
+        "memory-monitor",
+        [self, pid, duration] {
+            auto result = quesail::captureProcessCpuProfile(pid, duration);
+            quesail::ui::postToGui(self, [self, result = std::move(result)] {
                 self->applyProfileResult(result);
-            }, Qt::QueuedConnection);
-    });
+            });
+        },
+        [self](const QString &err) {
+            quesail::StackProfileResult failed;
+            failed.error = err;
+            quesail::ui::postToGui(self, [self, failed] { self->applyProfileResult(failed); });
+        });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start();
 }

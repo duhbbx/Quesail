@@ -332,31 +332,29 @@ private:
         refreshTable();
 
         const auto profileCopy = profile_;
-        const QPointer<SshPortForwardPane> guard = owner_;
-        auto *thread = QThread::create([this, guard, profileCopy, rule] {
-            auto outcome = std::make_shared<StartForwardOutcome>();
-            outcome->ruleId = rule.id;
+        auto outcome = std::make_shared<StartForwardOutcome>();
+        outcome->ruleId = rule.id;
+        auto *thread = QThread::create([profileCopy, rule, outcome] {
             try {
                 auto handle = quesail::openSshPortForward(profileCopy, rule);
                 outcome->handle = std::shared_ptr<SshPortForwardHandle>(std::move(handle));
             } catch (const std::exception &e) {
                 outcome->error = QString::fromUtf8(e.what());
             } catch (...) {
-                outcome->error = QStringLiteral("端口转发启动失败");
+                outcome->error = quesail::trText(QStringLiteral("未知内部异常"));
             }
-            if (!guard) return;
-            QMetaObject::invokeMethod(guard, [this, guard, outcome] {
-                if (!guard || !alive_) return;
-                pendingStarts_.remove(outcome->ruleId);
-                if (outcome->handle && outcome->error.isEmpty()) {
-                    active_[outcome->ruleId] = outcome->handle;
-                    lastErrors_.erase(outcome->ruleId);
-                } else {
-                    lastErrors_[outcome->ruleId] = outcome->error;
-                    quesail::ui::MessageDialog::warning(owner_, QStringLiteral("端口转发失败"), outcome->error);
-                }
-                refreshTable();
-            }, Qt::QueuedConnection);
+        });
+        QObject::connect(thread, &QThread::finished, owner_, [this, outcome] {
+            if (!alive_) return;
+            pendingStarts_.remove(outcome->ruleId);
+            if (outcome->handle && outcome->error.isEmpty()) {
+                active_[outcome->ruleId] = outcome->handle;
+                lastErrors_.erase(outcome->ruleId);
+            } else {
+                lastErrors_[outcome->ruleId] = outcome->error;
+                quesail::ui::MessageDialog::warning(owner_, QStringLiteral("端口转发失败"), outcome->error);
+            }
+            refreshTable();
         });
         QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
         thread->start();

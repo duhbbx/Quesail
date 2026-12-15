@@ -1,4 +1,5 @@
 #include "plugin_manager_dialog.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
@@ -36,18 +37,8 @@ namespace {
 constexpr qint64 kMaxUiManifestBytes = 2 * 1024 * 1024;
 
 template <typename Fn>
-class AsyncTask final : public QRunnable {
-public:
-    explicit AsyncTask(Fn fn) : fn_(std::move(fn)) { setAutoDelete(true); }
-    void run() override { fn_(); }
-
-private:
-    Fn fn_;
-};
-
-template <typename Fn>
 void runWorkerTask(Fn &&fn) {
-    QThreadPool::globalInstance()->start(new AsyncTask<std::decay_t<Fn>>(std::forward<Fn>(fn)));
+    quesail::ui::startGuardedRunnable(QThreadPool::globalInstance(), "plugin-manager", std::forward<Fn>(fn));
 }
 
 bool isHex64Bytes(const QString &hex) {

@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include "editor_completion.hpp"
 #include "editor_offsets.hpp"
@@ -108,6 +109,7 @@ public:
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override;
+  void runGuardedInner();
   void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &,
                           int begin, int end) const;
 signals:
@@ -188,11 +190,27 @@ void CompletionTask::appendCatalogItems(EditorCompletionResult &result, const sc
 }
 
 void CompletionTask::run() {
+  const auto releaseGuard = qScopeGuard([&] { completionSlots.release(); });
+  try {
+    runGuardedInner();
+  } catch (const std::exception &e) {
+    EditorCompletionResult result;
+    result.explicitRequest = activation == SqlCompletionController::Activation::Manual;
+    result.status = QString::fromUtf8(e.what());
+    emit completed(result);
+  } catch (...) {
+    EditorCompletionResult result;
+    result.explicitRequest = activation == SqlCompletionController::Activation::Manual;
+    result.status = quesail::trText(QStringLiteral("未知内部异常"));
+    emit completed(result);
+  }
+}
+
+void CompletionTask::runGuardedInner() {
   EditorCompletionResult result;
   result.explicitRequest = activation == SqlCompletionController::Activation::Manual;
   if (cancel->load()) {
     emit completed(result);
-    completionSlots.release();
     return;
   }
   if (quesail::isMongoFamily(kind)) {
@@ -238,7 +256,6 @@ void CompletionTask::run() {
     }
     result.status = "MongoDB 命令与参数补全";
     emit completed(result);
-    completionSlots.release();
     return;
   }
   if (quesail::isRedisFamily(kind)) {
@@ -302,7 +319,6 @@ void CompletionTask::run() {
     if (result.status.isEmpty())
       result.status = "Redis 命令补全";
     emit completed(result);
-    completionSlots.release();
     return;
   }
   if (quesail::supportsSearchIndexManagement(kind)) {
@@ -884,7 +900,6 @@ void CompletionTask::run() {
       result.items.push_back(std::move(ranked[i].item));
     result.status = "Elasticsearch JSON/DSL 补全";
     emit completed(result);
-    completionSlots.release();
     return;
   }
   try {
@@ -892,7 +907,6 @@ void CompletionTask::run() {
     if (!known && kind == quesail::DatabaseKind::Kyuubi) {
       result.status = "Kyuubi 的 SQL 引擎未知";
       emit completed(result);
-      completionSlots.release();
       return;
     }
     const auto profile = known.value_or(sc::DialectProfile{sc::Dialect::SQLite});
@@ -918,7 +932,6 @@ void CompletionTask::run() {
     const auto bytes = text.toUtf8();
     if (bytes.size() > options.language.limits.sourceBytes) {
       emit completed(result);
-      completionSlots.release();
       return;
     }
     const auto byteCursor = text.left(cursor).toUtf8().size();
@@ -938,7 +951,6 @@ void CompletionTask::run() {
     if (!analysis) {
       result.status = "参数名称内不补全 SQL";
       emit completed(result);
-      completionSlots.release();
       return;
     }
     auto completed =
@@ -1096,8 +1108,8 @@ void CompletionTask::run() {
   } catch (const std::exception &e) {
     result.status = QString::fromUtf8(e.what());
   }
-  emit completed(result);
-  completionSlots.release();
+    emit completed(result);
+  return;
 }
 } // namespace
 SqlCompletionController::SqlCompletionController(Read read, QObject *parent)

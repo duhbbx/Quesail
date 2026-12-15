@@ -175,6 +175,19 @@ public:
   quesail::QuerySafetyPolicy safety;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
+    try {
+      runInner();
+    } catch (const std::exception &e) {
+      SqlCheckResult fallback;
+      fallback.status = QString::fromUtf8(e.what());
+      emit checked(revision, fallback);
+    } catch (...) {
+      SqlCheckResult fallback;
+      fallback.status = quesail::trText(QStringLiteral("未知内部异常"));
+      emit checked(revision, fallback);
+    }
+  }
+  void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
                                  versions, related);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
@@ -187,6 +200,7 @@ public:
         if (!marks.isEmpty()) result.status += quesail::trText(QString(" · %1 处写入风险")).arg(marks.size());
       } catch (const std::exception&) {
         // Advisory analysis must not replace syntax diagnostics.
+      } catch (...) {
       }
     }
     emit checked(revision, result);
@@ -462,7 +476,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (entry.second && t.definition && !t.name.empty() && !t.query && !t.workingTableOf &&
             !t.pseudo && !t.sqlServerTableVariable && !t.sqlServerTriggerRowset &&
             !t.oracleDatabaseLink && !t.informixLocation && !t.firebirdProcedure &&
-            !t.sqlServerTableFunction && !t.postgresTableFunction && !t.oracleRowSource &&
+            !t.sqlServerFunction && !t.postgresTableFunction && !t.oracleRowSource &&
             (t.oracleSynonym == OracleSynonymResolution::None ||
              t.oracleSynonym == OracleSynonymResolution::Resolved))
           entry.first->second = catalog.relationRow(*t.definition).value_or(-1);

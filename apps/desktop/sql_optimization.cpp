@@ -207,6 +207,9 @@ public:
     } catch (const std::exception &e) {
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, e.what()});
+    } catch (...) {
+      result.diagnostics.push_back(
+          {sc::DiagnosticCode::InvalidQueryShape, {}, quesail::trText(QStringLiteral("未知内部异常")).toStdString()});
     }
     emit completed(result, stats, planSql, planSqlError);
     optimizationSlots.release();

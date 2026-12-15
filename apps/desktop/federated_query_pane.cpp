@@ -786,6 +786,11 @@ void FederatedQueryPane::runFederatedQuery() {
                 outcome->cancelled = true;
             else
                 outcome->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            if (cancel->load())
+                outcome->cancelled = true;
+            else
+                outcome->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
 

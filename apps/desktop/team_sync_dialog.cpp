@@ -1,5 +1,7 @@
 #include "team_sync_dialog.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
+#include <QScopeGuard>
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -1070,10 +1072,16 @@ void TeamSyncDialog::pushRemoteBundle() {
     auto outcome = std::make_shared<PushOutcome>();
     auto cancel = remoteCancel_;
 
-    auto *thread = QThread::create([outcome, cfg, creds, bundle, cancel]() mutable {
-        outcome->result = quesail::pushTeamBundleRemote(cfg, creds, bundle, cancel);
-        creds.scrub();
-    });
+    auto *thread = quesail::ui::createGuardedThread(
+        "team-sync",
+        [outcome, cfg, creds, bundle, cancel]() mutable {
+            const auto scrubCreds = qScopeGuard([&] { creds.scrub(); });
+            outcome->result = quesail::pushTeamBundleRemote(cfg, creds, bundle, cancel);
+        },
+        [outcome](const QString &err) {
+            outcome->result.ok = false;
+            outcome->result.error = err;
+        });
     creds.scrub();
 
     connect(thread, &QThread::finished, this, [this, outcome, bundle]() {
@@ -1130,10 +1138,16 @@ void TeamSyncDialog::pullRemoteBundle() {
                    ? QStringLiteral("WebDAV: %1").arg(cfg.endpointUrl)
                    : QStringLiteral("WebDAV: %1 (%2)").arg(cfg.endpointUrl, cfg.objectKey));
 
-    auto *thread = QThread::create([outcome, cfg, creds, cancel]() mutable {
-        outcome->result = quesail::pullTeamBundleRemote(cfg, creds, cancel);
-        creds.scrub();
-    });
+    auto *thread = quesail::ui::createGuardedThread(
+        "team-sync",
+        [outcome, cfg, creds, cancel]() mutable {
+            const auto scrubCreds = qScopeGuard([&] { creds.scrub(); });
+            outcome->result = quesail::pullTeamBundleRemote(cfg, creds, cancel);
+        },
+        [outcome](const QString &err) {
+            outcome->result.ok = false;
+            outcome->result.error = err;
+        });
     creds.scrub();
 
     connect(thread, &QThread::finished, this, [this, outcome, sourceLabel]() {

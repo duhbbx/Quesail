@@ -164,6 +164,8 @@ public:
             *result = findFolds(text.toUtf8(), dialect, lexicalDialect, extension, cancel);
         } catch (const std::exception &) {
             result->clear();
+        } catch (...) {
+            result->clear();
         }
         emit finished();
     }

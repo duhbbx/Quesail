@@ -348,6 +348,7 @@ void ErPane::start(const QString& label,Work work,Done done) {
         QString error;
         try { result = work(cancel,progress); }
         catch (const std::exception& e) { error = QString::fromUtf8(e.what()); }
+        catch (...) { error = quesail::trText(QStringLiteral("未知内部异常")); }
         QMetaObject::invokeMethod(qApp,[guard,cancel,done=std::move(done),result=std::move(result),error]() mutable {
             if (!guard) return;
             guard->cancellation_.reset();

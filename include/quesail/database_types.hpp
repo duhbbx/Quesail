@@ -250,6 +250,7 @@ enum class DatabaseVersion {
 };
 enum class CredentialSource { Prompt, LocalDocker, Passwordless, SystemStore, LocalEncrypted };
 struct VersionInfo { DatabaseVersion version; DatabaseKind kind; const char* key; const char* name; };
+const QVector<DatabaseKind> &allDatabaseKinds();
 QString databaseKindKey(DatabaseKind);
 QString databaseKindName(DatabaseKind);
 DatabaseKind databaseKindFromKey(const QString&);

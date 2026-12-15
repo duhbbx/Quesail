@@ -113,6 +113,8 @@ public:
             result->document = std::move(source);
         } catch (const std::exception &error) {
             result->error = QString::fromUtf8(error.what());
+        } catch (...) {
+            result->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
         emit finished();
     }

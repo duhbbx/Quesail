@@ -6635,4 +6635,48 @@ void UiTest::dataGeneratorSwitchConnectionsWithoutJdbc() {
     }
 }
 
+void UiTest::allSupportedDialectsDataGeneratorSmoke() {
+    using namespace quesail;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QVector<ConnectionProfile> profiles;
+    const auto &kinds = allDatabaseKinds();
+    profiles.reserve(kinds.size());
+    for (const DatabaseKind kind : kinds) {
+        ConnectionProfile p;
+        p.id = QStringLiteral("smoke-") + databaseKindKey(kind);
+        p.name = databaseKindName(kind);
+        p.driver = kind;
+        p.credentialSource = CredentialSource::Passwordless;
+        if (isFileDatabase(kind)) {
+            p.database = dir.filePath(databaseKindKey(kind) + QStringLiteral(".db"));
+        } else {
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 5432;
+            p.database = QStringLiteral("demo");
+            p.user = QStringLiteral("tester");
+        }
+        profiles.push_back(std::move(p));
+    }
+
+    QueryService service;
+    DataGeneratorPane pane(&profiles, {}, service, dir.path(), {}, {}, {});
+    pane.resize(1100, 760);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("dgConnectionSelect"));
+    auto *previewEditor = pane.findChild<SqlEditor *>(QStringLiteral("dgPreviewEditor"));
+    QVERIFY(connSelect && previewEditor);
+    QVERIFY2(connSelect->count() > 30, qPrintable(QString::number(connSelect->count())));
+
+    for (int i = 0; i < connSelect->count(); ++i) {
+        connSelect->setCurrentIndex(i);
+        QApplication::processEvents();
+        QVERIFY2(!previewEditor->toPlainText().trimmed().isEmpty(),
+                 qPrintable(connSelect->itemText(i)));
+    }
+}
+
 QTEST_MAIN(UiTest)

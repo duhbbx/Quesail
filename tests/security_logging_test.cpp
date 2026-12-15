@@ -1,8 +1,11 @@
 #include "quesail/app_logger.hpp"
 #include "quesail/auto_updater.hpp"
+#include "quesail/database.hpp"
+#include "quesail/driver_isolation.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/safe_result.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -62,6 +65,9 @@ private slots:
     void sqliteConnectionTransactionCommitAndRollback();
     void releaseManifestParsesExpectedArtifacts();
     void liveDatabaseIntegrationFromEnv();
+    void terminateAndUnhandledExceptionReportRedactsSecrets();
+    void driverIsolationInterfaceRemainsInProcessByDefault();
+    void safeResultCatchesExceptionsWithoutThrowing();
 };
 
 void SecurityLoggingTest::redactsConnectionPasswordsInErrorsAndLogs() {
@@ -411,6 +417,110 @@ void SecurityLoggingTest::liveDatabaseIntegrationFromEnv() {
 
     if (ranCount == 0)
         QSKIP("Set QUESAIL_CI_PG_HOST or QUESAIL_CI_MYSQL_HOST to run live container integration checks.");
+}
+
+void SecurityLoggingTest::terminateAndUnhandledExceptionReportRedactsSecrets() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString logDir = tempDir.filePath(QStringLiteral("crash-logs"));
+    const QString secret = QStringLiteral("CrashSecret#889900");
+
+    const auto cleanup = qScopeGuard([] {
+        clearRedactedSecrets();
+    });
+    registerRedactedSecret(secret);
+
+    QVERIFY(installCrashHandler(logDir, QStringLiteral("0.61.0-test")));
+    QCOMPARE(crashReportDirectory(), QFileInfo(logDir).absoluteFilePath());
+
+    QVERIFY(recordUnhandledExceptionReport(
+        QStringLiteral("UnitTest"),
+        QStringLiteral("std::runtime_error"),
+        QStringLiteral("failed connect postgres://alice:%1@db.internal:5432/prod").arg(secret)));
+
+    const QString crashFile = QDir(crashReportDirectory()).filePath(QStringLiteral("crash-report.log"));
+    QFile f(crashFile);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString contents = QString::fromUtf8(f.readAll());
+    QVERIFY(contents.contains(QLatin1String("=== Quesail Unhandled C++ Exception ===")));
+    QVERIFY(contents.contains(QLatin1String("Source: UnitTest")));
+    QVERIFY(contents.contains(QLatin1String("Exception: std::runtime_error")));
+    QVERIFY(contents.contains(QLatin1String("What: ")));
+    QVERIFY(!contents.contains(secret));
+    QVERIFY(contents.contains(QLatin1String("[redacted]")));
+}
+
+void SecurityLoggingTest::driverIsolationInterfaceRemainsInProcessByDefault() {
+    resetNativeDriverIsolationHost();
+    const auto resetGuard = qScopeGuard([] { resetNativeDriverIsolationHost(); });
+
+    QCOMPARE(classifyNativeDriverRisk(DatabaseKind::SQLServer), DriverCrashRisk::HighNativeLibrary);
+    QCOMPARE(classifyNativeDriverRisk(DatabaseKind::Oracle), DriverCrashRisk::HighNativeLibrary);
+    QCOMPARE(classifyNativeDriverRisk(DatabaseKind::PostgreSQL), DriverCrashRisk::Moderate);
+    QCOMPARE(classifyNativeDriverRisk(DatabaseKind::SQLite), DriverCrashRisk::Low);
+    QCOMPARE(classifyNativeDriverRisk(DatabaseKind::Dameng), DriverCrashRisk::Low);
+
+    for (const DatabaseKind kind : {DatabaseKind::SQLServer, DatabaseKind::Oracle, DatabaseKind::Dameng, DatabaseKind::SQLite}) {
+        ConnectionProfile profile;
+        profile.driver = kind;
+        const DriverIsolationDescriptor desc = describeDriverIsolation(profile);
+        QCOMPARE(desc.effectiveMode, DriverIsolationMode::InProcess);
+        QVERIFY(!desc.outOfProcessImplemented);
+        QCOMPARE(desc.hostId, QStringLiteral("in-process"));
+    }
+
+    ConnectionProfile oracleProfile;
+    oracleProfile.driver = DatabaseKind::Oracle;
+    bool factoryInvoked = false;
+    auto db = openNativeDriverWithIsolationSeam(oracleProfile, [&]() -> std::unique_ptr<Database> {
+        factoryInvoked = true;
+        return nullptr;
+    });
+    QVERIFY(factoryInvoked);
+    QVERIFY(!db);
+
+    class MockHost final : public NativeDriverIsolationHost {
+    public:
+        QString hostId() const override { return QStringLiteral("mock-host"); }
+        bool supports(DatabaseKind kind) const override { return kind == DatabaseKind::Oracle; }
+        bool isOutOfProcess() const override { return false; }
+        std::unique_ptr<Database> openSession(
+            const ConnectionProfile &,
+            const std::function<std::unique_ptr<Database>()> &inProcessFactory) override {
+            ++calls;
+            return inProcessFactory ? inProcessFactory() : nullptr;
+        }
+        int calls = 0;
+    };
+    auto mock = std::make_shared<MockHost>();
+    registerNativeDriverIsolationHost(mock);
+    QCOMPARE(describeDriverIsolation(oracleProfile).hostId, QStringLiteral("mock-host"));
+    factoryInvoked = false;
+    db = openNativeDriverWithIsolationSeam(oracleProfile, [&]() -> std::unique_ptr<Database> {
+        factoryInvoked = true;
+        return nullptr;
+    });
+    QCOMPARE(mock->calls, 1);
+    QVERIFY(factoryInvoked);
+}
+
+void SecurityLoggingTest::safeResultCatchesExceptionsWithoutThrowing() {
+    const auto okRes = catchToSafeResult([]() { return 42; });
+    QVERIFY(okRes.ok);
+    QCOMPARE(okRes.value, 42);
+    QVERIFY(okRes.error.isEmpty());
+
+    const auto stdErr = catchToSafeResult([]() -> QString {
+        throw std::runtime_error("boom");
+    });
+    QVERIFY(!stdErr.ok);
+    QCOMPARE(stdErr.error, QStringLiteral("boom"));
+
+    const auto nonStdErr = catchToSafeResult([]() -> void {
+        throw 123;
+    });
+    QVERIFY(!nonStdErr.ok);
+    QVERIFY(!nonStdErr.error.isEmpty());
 }
 
 QTEST_MAIN(SecurityLoggingTest)

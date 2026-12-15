@@ -4,6 +4,7 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database.hpp"
+#include "quesail/driver_isolation.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/questdb.hpp"
@@ -1423,10 +1424,12 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::ZooKeeper) return connectZooKeeper(p);
 #endif
 #ifdef QUESAIL_HAS_FIREBIRD
-    if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
+    if (p.driver == DatabaseKind::Firebird)
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectFirebird(p); });
 #endif
 #ifdef QUESAIL_HAS_DUCKDB
-    if (p.driver == DatabaseKind::DuckDb) return connectDuckDb(p);
+    if (p.driver == DatabaseKind::DuckDb)
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectDuckDb(p); });
 #endif
 #ifdef QUESAIL_HAS_CLICKHOUSE
     if (p.driver == DatabaseKind::ClickHouse) return connectClickHouse(p);
@@ -1458,7 +1461,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         if (useThin) return connectSqlServerJdbc(p, isolatedProcess);
 #endif
 #ifdef QUESAIL_HAS_SQLSERVER
-        return connectSqlServer(p);
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectSqlServer(p); });
 #else
         fail("此构建未包含 SQL Server ODBC 适配器，请使用免客户端 JDBC Thin 模式");
 #endif
@@ -1468,13 +1471,14 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         if (oracleUsesJdbcThin(p)) return connectOracleJdbc(p, isolatedProcess);
 #endif
 #ifdef QUESAIL_HAS_ORACLE
-        return connectOracle(p);
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectOracle(p); });
 #else
         fail("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式");
 #endif
     }
 #ifdef QUESAIL_HAS_REDIS
-    if (isRedisFamily(p.driver)) return connectRedis(p);
+    if (isRedisFamily(p.driver))
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectRedis(p); });
 #endif
     if (usesJdbcDriver(p.driver)) {
 #ifdef QUESAIL_HAS_JDBC
@@ -1485,7 +1489,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     }
     if (p.driver == DatabaseKind::OceanBaseOracle) {
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
-        return connectOceanBaseOracle(p);
+        return openNativeDriverWithIsolationSeam(p, [&] { return connectOceanBaseOracle(p); });
 #else
         fail("此构建未包含 OceanBase Oracle 模式所需的 Connector/C");
 #endif

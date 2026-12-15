@@ -1,4 +1,5 @@
 #include "ssh_key_dialog.hpp"
+#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_action_form.hpp"
 #include "export_paths.hpp"
@@ -244,6 +245,7 @@ private:
         auto *thread = QThread::create([path, phrase = std::move(phrase), result] () mutable {
             try { quesail::setSshKeychainPassphrase(path, phrase); }
             catch (const std::exception &e) { *result = QString::fromUtf8(e.what()); }
+            catch (...) { *result = quesail::trText(QStringLiteral("未知内部异常")); }
             phrase.fill(QChar(0));
         });
         keychainBusy_ = true;

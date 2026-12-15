@@ -1,5 +1,6 @@
 #pragma once
 #include "background_tasks.hpp"
+#include "quesail/safe_result.hpp"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -13,6 +14,7 @@ struct TableInsertProjection {
     bool identityInsert = false;
 };
 TableInsertProjection projectTableInsert(const QueryResult&, const TableDefinition&, DatabaseKind);
+SafeResult<TableInsertProjection> tryProjectTableInsert(const QueryResult&, const TableDefinition&, DatabaseKind) noexcept;
 enum class ResultExportFormat { Csv, Json, Sql, Xlsx, Markdown, Html, Ndjson };
 enum class XlsxHeaderMode { NameOnly, NameAndComment, TwoRowNameAndComment };
 struct ExportOptions {
@@ -27,9 +29,15 @@ bool isBitColumnType(const QString& columnType);
 QString formatBitCellValue(const QVariant& value, const QString& columnType = {});
 QByteArray exportResult(const QueryResult&, ResultExportFormat, DatabaseKind,
                         const QString& tableName = {}, const ExportOptions& options = {});
+SafeResult<QByteArray> tryExportResult(const QueryResult&, ResultExportFormat, DatabaseKind,
+                                       const QString& tableName = {}, const ExportOptions& options = {}) noexcept;
 QByteArray exportInsertRows(const QueryResult&, DatabaseKind, const QString& schema, const QString& tableName,
                             const Cancellation&, bool postgresIdentity = false, const QString& database = {},
                             const ExportOptions& options = {});
+SafeResult<QByteArray> tryExportInsertRows(const QueryResult&, DatabaseKind, const QString& schema,
+                                           const QString& tableName, const Cancellation&,
+                                           bool postgresIdentity = false, const QString& database = {},
+                                           const ExportOptions& options = {}) noexcept;
 TaskResult exportResultFile(const QString& path, const QueryResult&, ResultExportFormat,
                             DatabaseKind, const QString& tableName, const TaskContext&,
                             const QString& schema = {}, bool identityInsert = false, const QString& database = {},

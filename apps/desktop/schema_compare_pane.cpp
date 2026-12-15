@@ -1,4 +1,5 @@
 #include "schema_compare_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -863,6 +864,8 @@ void SchemaComparePane::startCompare() {
             outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel);
         } catch (const std::exception &e) {
             outcome->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            outcome->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -1099,9 +1102,12 @@ void SchemaComparePane::executeSyncSql() {
     updateActionStates();
 
     auto out = std::make_shared<quesail::SchemaSyncApplyResult>();
-    auto *thread = QThread::create([profile = *destProfile, statements, cancel, continueOnError, out] {
-        *out = quesail::applySchemaSyncSql(profile, statements, cancel, continueOnError);
-    });
+    auto *thread = quesail::ui::createGuardedThread(
+        "schema-compare",
+        [profile = *destProfile, statements, cancel, continueOnError, out] {
+            *out = quesail::applySchemaSyncSql(profile, statements, cancel, continueOnError);
+        },
+        [out](const QString &err) { out->error = err; });
     activeThread_ = thread;
 
     connect(thread, &QThread::finished, this, [this, out, continueOnError] {

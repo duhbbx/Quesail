@@ -111,7 +111,7 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py
+          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py scripts/check-thread-safety.py scripts/archive-debug-symbols.py
           python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
@@ -146,7 +146,7 @@ jobs:
           cppcheck --std=c++20 --inline-suppr --suppress=missingIncludeSystem \
             -I include -I src/core -I apps/desktop \
             --error-exitcode=1 \
-            src/core/app_logger.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
+            src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/profile_store.cpp src/core/query_parameters.cpp \
             src/core/auto_updater.cpp
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -156,7 +156,7 @@ jobs:
 
   asan-ubsan:
     needs: [changes]
-    if: needs.changes.outputs.code_changed == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: needs.changes.outputs.code_changed == 'true' && (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
     name: ASan + UBSan Test Run
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -183,21 +183,21 @@ jobs:
           CCACHE_COMPRESS: '1'
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=None \
-            -DQUESAIL_BUNDLE_HIREDIS=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_SANITIZERS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build-asan --parallel "$(nproc)" \
-            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests
+            --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests quesail-result-export-tests quesail-ui-tests
           ccache -s || true
       - name: Run sanitizer tests with JUnit XML
         env:
           QT_QPA_PLATFORM: offscreen
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           ctest --test-dir build-asan --output-on-failure \
             --output-junit "$PWD/build-asan/asan-junit.xml" \
-            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system)$"
+            -R "^(quesail-security-logging|quesail-core|quesail-i18n-fk|quesail-theme-system|quesail-result-export)$"
+          ./build-asan/quesail-ui-tests dataGeneratorSwitchConnectionsWithoutJdbc allSupportedDialectsDataGeneratorSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

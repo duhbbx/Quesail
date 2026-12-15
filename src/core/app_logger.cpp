@@ -9,10 +9,13 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QTextStream>
+#include <QThread>
 
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <typeinfo>
 
 #if defined(Q_OS_UNIX)
 #include <csignal>
@@ -65,6 +68,15 @@ QString &crashDirectoryStorage() {
     static QString dir;
     return dir;
 }
+
+QString &crashVersionStorage() {
+    static QString ver;
+    return ver;
+}
+
+std::atomic_flag gTerminateInProgress = ATOMIC_FLAG_INIT;
+std::terminate_handler gPrevTerminateHandler = nullptr;
+bool gTerminateInstalled = false;
 
 #if defined(Q_OS_UNIX)
 constexpr int kCrashPathBufSize = 1024;
@@ -167,6 +179,76 @@ void enforceOwnerOnlyDir(const QString &dirPath) {
 
 void enforceOwnerOnlyFile(const QString &filePath) {
     QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+QString currentThreadSummary() {
+    if (QThread *thr = QThread::currentThread()) {
+        const QString name = thr->objectName().trimmed();
+        if (!name.isEmpty())
+            return name;
+        return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(thr), 0, 16);
+    }
+    return QStringLiteral("unknown");
+}
+
+void appendCrashReportText(const QString &block, bool includeBacktrace) {
+    QString crashDir;
+    {
+        QMutexLocker lock(&crashMutex());
+        crashDir = crashDirectoryStorage();
+    }
+    if (crashDir.isEmpty())
+        return;
+    const QString crashFile = QDir(crashDir).filePath(QStringLiteral("crash-report.log"));
+    QFile file(crashFile);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        enforceOwnerOnlyFile(crashFile);
+        const QByteArray bytes = block.toUtf8();
+        file.write(bytes);
+        file.flush();
+#if defined(Q_OS_UNIX) && QUESAIL_HAS_EXECINFO
+        if (includeBacktrace) {
+            void *frames[64];
+            const int count = ::backtrace(frames, 64);
+            if (count > 0) {
+                file.write("Backtrace:\n");
+                file.flush();
+                ::backtrace_symbols_fd(frames, count, file.handle());
+            }
+        }
+#else
+        Q_UNUSED(includeBacktrace);
+#endif
+    }
+}
+
+void quesailTerminateHandler() {
+    if (gTerminateInProgress.test_and_set()) {
+        std::abort();
+    }
+    QString exType = QStringLiteral("none");
+    QString whatText = QStringLiteral("std::terminate called without an active C++ exception");
+    if (const std::exception_ptr ptr = std::current_exception()) {
+        try {
+            std::rethrow_exception(ptr);
+        } catch (const std::exception &e) {
+            exType = QString::fromUtf8(typeid(e).name());
+            whatText = QString::fromUtf8(e.what());
+        } catch (...) {
+            exType = QStringLiteral("unknown_non_std_exception");
+            whatText = QStringLiteral("Unhandled non-std C++ exception");
+        }
+    }
+    recordUnhandledExceptionReport(QStringLiteral("std::terminate"), exType, whatText);
+    const QString sanitized = redactSecrets(whatText);
+    std::fprintf(stderr, "[ERROR] [terminate] %s: %s\n",
+                 qPrintable(exType),
+                 qPrintable(sanitized));
+    std::fflush(stderr);
+    if (gPrevTerminateHandler) {
+        gPrevTerminateHandler();
+    }
+    std::abort();
 }
 
 void rotateLogsLocked(LoggerState &state) {
@@ -405,6 +487,12 @@ bool installCrashHandler(const QString &logDir, const QString &appVersion) {
     const QString crashFile = dir.filePath(QStringLiteral("crash-report.log"));
     QMutexLocker lock(&crashMutex());
     crashDirectoryStorage() = dir.absolutePath();
+    crashVersionStorage() = appVersion.trimmed().isEmpty() ? QStringLiteral("unknown") : appVersion;
+
+    if (!gTerminateInstalled) {
+        gPrevTerminateHandler = std::set_terminate(quesailTerminateHandler);
+        gTerminateInstalled = true;
+    }
 
 #if defined(Q_OS_UNIX)
     const QByteArray pathBytes = QFile::encodeName(crashFile);
@@ -454,6 +542,49 @@ bool installCrashHandler(const QString &logDir, const QString &appVersion) {
 QString crashReportDirectory() {
     QMutexLocker lock(&crashMutex());
     return crashDirectoryStorage();
+}
+
+QString formatCrashExceptionReport(const QString &version,
+                                   const QString &source,
+                                   const QString &exceptionType,
+                                   const QString &whatText,
+                                   const QString &threadName) {
+    const QString safeVer = version.trimmed().isEmpty() ? QStringLiteral("unknown") : version.trimmed();
+    const QString safeSrc = source.trimmed().isEmpty() ? QStringLiteral("unknown") : source.trimmed();
+    const QString safeType = exceptionType.trimmed().isEmpty() ? QStringLiteral("unknown") : exceptionType.trimmed();
+    const QString safeThread = threadName.trimmed().isEmpty() ? currentThreadSummary() : threadName.trimmed();
+    const QString sanitizedWhat = redactSecrets(whatText);
+    return QStringLiteral(
+               "\n=== Quesail Unhandled C++ Exception ===\n"
+               "Version: %1\n"
+               "Timestamp: %2\n"
+               "Source: %3\n"
+               "Thread: %4\n"
+               "Exception: %5\n"
+               "What: %6\n")
+        .arg(safeVer,
+             QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs),
+             safeSrc,
+             safeThread,
+             safeType,
+             sanitizedWhat);
+}
+
+bool recordUnhandledExceptionReport(const QString &source,
+                                    const QString &exceptionType,
+                                    const QString &whatText) {
+    QString crashDir;
+    QString version;
+    {
+        QMutexLocker lock(&crashMutex());
+        crashDir = crashDirectoryStorage();
+        version = crashVersionStorage();
+    }
+    if (crashDir.isEmpty())
+        return false;
+    const QString block = formatCrashExceptionReport(version, source, exceptionType, whatText, currentThreadSummary());
+    appendCrashReportText(block, true);
+    return true;
 }
 
 } // namespace quesail

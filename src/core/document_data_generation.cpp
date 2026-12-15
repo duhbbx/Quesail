@@ -1044,4 +1044,14 @@ DocumentGenerationSpec parseDocumentGenerationSpec(const QJsonObject &json) {
     return spec;
 }
 
+SafeResult<QString> tryFormatRelationalInsertSql(DatabaseKind driver,
+                                                 const CatalogNode &table,
+                                                 const TableDefinition &def,
+                                                 const QueryResult &rows,
+                                                 int maxRows) noexcept {
+    return catchToSafeResult([&] {
+        return formatRelationalInsertSql(driver, table, def, rows, maxRows);
+    });
+}
+
 } // namespace quesail

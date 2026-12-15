@@ -1,4 +1,5 @@
 #include "third_party_import_dialog.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -439,27 +440,30 @@ void ThirdPartyImportDialog::startLoadFile(const QString &filePath, bool useCach
     summaryLabel_->setText(QStringLiteral("正在解析配置文件"));
 
     auto result = std::make_shared<LoadResult>();
-    auto *thread = QThread::create([filePath, hint, bytesCopy, useCachedBytes, existingCopy, forced, result] {
-        QByteArray data = bytesCopy;
-        if (!useCachedBytes) {
-            QFile file(filePath);
-            if (!file.open(QIODevice::ReadOnly)) {
-                result->error = quesail::trText(QStringLiteral("无法打开配置文件：%1")).arg(file.errorString());
-                return;
+    auto *thread = quesail::ui::createGuardedThread(
+        "third-party-import",
+        [filePath, hint, bytesCopy, useCachedBytes, existingCopy, forced, result] {
+            QByteArray data = bytesCopy;
+            if (!useCachedBytes) {
+                QFile file(filePath);
+                if (!file.open(QIODevice::ReadOnly)) {
+                    result->error = quesail::trText(QStringLiteral("无法打开配置文件：%1")).arg(file.errorString());
+                    return;
+                }
+                data = file.read(maxImportConfigBytes + 1);
+                if (file.error() != QFileDevice::NoError) {
+                    result->error = quesail::trText(QStringLiteral("无法读取配置文件：%1")).arg(file.errorString());
+                    return;
+                }
+                if (data.size() > maxImportConfigBytes) {
+                    result->error = QStringLiteral("配置文件超过 16 MiB 限制，无法导入。");
+                    return;
+                }
             }
-            data = file.read(maxImportConfigBytes + 1);
-            if (file.error() != QFileDevice::NoError) {
-                result->error = quesail::trText(QStringLiteral("无法读取配置文件：%1")).arg(file.errorString());
-                return;
-            }
-            if (data.size() > maxImportConfigBytes) {
-                result->error = QStringLiteral("配置文件超过 16 MiB 限制，无法导入。");
-                return;
-            }
-        }
-        result->bytes = data;
-        result->plan = quesail::parseThirdPartyConnections(data, hint, existingCopy, forced);
-    });
+            result->bytes = data;
+            result->plan = quesail::parseThirdPartyConnections(data, hint, existingCopy, forced);
+        },
+        [result](const QString &err) { result->error = err; });
 
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, this, [this, generation, filePath, useCachedBytes, result] {

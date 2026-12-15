@@ -805,7 +805,9 @@ void DataTransferPane::requestAiSuggestion(bool iterativeAutoRetry,
     auto out = std::make_shared<quesail::AiConversionSuggestion>();
     QPointer<DataTransferPane> guarded(this);
     auto *thread = QThread::create([ctx, out] {
-        *out = quesail::runRuleBasedRoutineConversion(ctx);
+        quesail::ui::safeRunWorker("data-transfer-rule", [&] {
+            *out = quesail::runRuleBasedRoutineConversion(ctx);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -1033,6 +1035,9 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
         } catch (const std::exception &e) {
             out->ok = false;
             out->errorMessage = QString::fromUtf8(e.what());
+        } catch (...) {
+            out->ok = false;
+            out->errorMessage = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -1374,7 +1379,9 @@ void DataTransferPane::triggerAiFixForPendingError() {
     auto out = std::make_shared<quesail::AiConversionSuggestion>();
     QPointer<DataTransferPane> guarded(this);
     auto *thread = QThread::create([ctx, out] {
-        *out = quesail::runRuleBasedRoutineConversion(ctx);
+        quesail::ui::safeRunWorker("data-transfer-rule", [&] {
+            *out = quesail::runRuleBasedRoutineConversion(ctx);
+        }, [](const QString &) {});
     });
     activeThread_ = thread;
 
@@ -1422,8 +1429,18 @@ void DataTransferPane::retrySinglePendingError() {
 
     auto *thread = QThread::create([src = *srcProfile, dst = *dstProfile, planPtr, opts,
                                     targetKeys, prevErrors, ckptPtr, retryReport, cancel] {
-        *retryReport = quesail::retryFailedMigrationObjects(
-            src, dst, *planPtr, opts, targetKeys, prevErrors, ckptPtr.get(), cancel);
+        quesail::ui::safeRunWorker(
+            "data-transfer-retry",
+            [&] {
+                *retryReport = quesail::retryFailedMigrationObjects(
+                    src, dst, *planPtr, opts, targetKeys, prevErrors, ckptPtr.get(), cancel);
+            },
+            [retryReport](const QString &err) {
+                quesail::MigrationErrorRecord rec;
+                rec.category = quesail::MigrationErrorCategory::Other;
+                rec.rawMessage = err;
+                retryReport->errors.push_back(std::move(rec));
+            });
     });
     activeThread_ = thread;
 
@@ -1512,8 +1529,18 @@ void DataTransferPane::batchRetryPendingErrors() {
 
     auto *thread = QThread::create([src = *srcProfile, dst = *dstProfile, planPtr, opts,
                                     targetKeys, prevErrors, ckptPtr, retryReport, cancel] {
-        *retryReport = quesail::retryFailedMigrationObjects(
-            src, dst, *planPtr, opts, targetKeys, prevErrors, ckptPtr.get(), cancel);
+        quesail::ui::safeRunWorker(
+            "data-transfer-retry",
+            [&] {
+                *retryReport = quesail::retryFailedMigrationObjects(
+                    src, dst, *planPtr, opts, targetKeys, prevErrors, ckptPtr.get(), cancel);
+            },
+            [retryReport](const QString &err) {
+                quesail::MigrationErrorRecord rec;
+                rec.category = quesail::MigrationErrorCategory::Other;
+                rec.rawMessage = err;
+                retryReport->errors.push_back(std::move(rec));
+            });
     });
     activeThread_ = thread;
 

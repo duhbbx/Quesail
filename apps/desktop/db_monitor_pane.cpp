@@ -1,4 +1,5 @@
 #include "db_monitor_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -868,6 +869,8 @@ void DbMonitorPane::startRefresh(bool fromTimer) {
             result->snapshot = quesail::collectDbMonitorSnapshot(prof, token);
         } catch (const std::exception &ex) {
             result->error = QString::fromUtf8(ex.what());
+        } catch (...) {
+            result->error = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;
@@ -1063,6 +1066,8 @@ void DbMonitorPane::requestTerminateSession(bool queryOnly) {
             res->message = quesail::terminateDbSession(prof, sid, queryOnly, token);
         } catch (const std::exception &ex) {
             res->exceptionError = QString::fromUtf8(ex.what());
+        } catch (...) {
+            res->exceptionError = quesail::trText(QStringLiteral("未知内部异常"));
         }
     });
     activeThread_ = thread;

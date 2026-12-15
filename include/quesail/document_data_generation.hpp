@@ -2,6 +2,7 @@
 
 #include "quesail/data_generation.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/safe_result.hpp"
 #include "quesail/types.hpp"
 
 #include <QJsonObject>
@@ -101,6 +102,11 @@ QString formatRelationalInsertSql(DatabaseKind driver,
                                   const TableDefinition &def,
                                   const QueryResult &rows,
                                   int maxRows = 5000);
+SafeResult<QString> tryFormatRelationalInsertSql(DatabaseKind driver,
+                                                 const CatalogNode &table,
+                                                 const TableDefinition &def,
+                                                 const QueryResult &rows,
+                                                 int maxRows = 5000) noexcept;
 
 DocumentGenerationResult executeDocumentDataGeneration(const ConnectionProfile &profile,
                                                        const DocumentGenerationSpec &spec,

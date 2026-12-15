@@ -1,4 +1,5 @@
 #include "query_history_pane.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
@@ -33,18 +34,8 @@
 namespace {
 
 template <typename Fn>
-class PoolRunnable final : public QRunnable {
-public:
-    explicit PoolRunnable(Fn fn) : fn_(std::move(fn)) { setAutoDelete(true); }
-    void run() override { fn_(); }
-
-private:
-    Fn fn_;
-};
-
-template <typename Fn>
 void runInPool(Fn &&fn) {
-    QThreadPool::globalInstance()->start(new PoolRunnable<std::decay_t<Fn>>(std::forward<Fn>(fn)));
+    quesail::ui::startGuardedRunnable(QThreadPool::globalInstance(), "query-history", std::forward<Fn>(fn));
 }
 
 QString formatTimestamp(qint64 utcMs) {

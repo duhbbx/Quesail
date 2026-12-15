@@ -1,4 +1,5 @@
 #include "cloud_secret_dialog.hpp"
+#include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 
@@ -637,15 +638,21 @@ void CloudSecretDialog::runCloudAuthProbe() {
     auto outcome = std::make_shared<ProbeOutcome>();
     QPointer<CloudSecretDialog> guard(this);
 
-    QThread *worker = QThread::create([spec, cancel, outcome] {
-        CloudAuthToken tok = resolveCloudAuthToken(spec, cancel, 10000);
-        outcome->hasToken = !tok.secretToken.isEmpty() && tok.error.isEmpty();
-        outcome->tokenLen = tok.secretToken.size();
-        outcome->expiresAt = tok.expiresAtEpochSec;
-        outcome->summary = tok.providerSummary;
-        outcome->error = tok.error;
-        tok.scrub();
-    });
+    QThread *worker = quesail::ui::createGuardedThread(
+        "cloud-auth-probe",
+        [spec, cancel, outcome] {
+            CloudAuthToken tok = resolveCloudAuthToken(spec, cancel, 10000);
+            outcome->hasToken = !tok.secretToken.isEmpty() && tok.error.isEmpty();
+            outcome->tokenLen = tok.secretToken.size();
+            outcome->expiresAt = tok.expiresAtEpochSec;
+            outcome->summary = tok.providerSummary;
+            outcome->error = tok.error;
+            tok.scrub();
+        },
+        [outcome](const QString &err) {
+            outcome->hasToken = false;
+            outcome->error = err;
+        });
 
     connect(worker, &QThread::finished, this, [guard, outcome] {
         if (!guard)
@@ -688,14 +695,20 @@ void CloudSecretDialog::runSecretProbe() {
     auto outcome = std::make_shared<SecretOutcome>();
     QPointer<CloudSecretDialog> guard(this);
 
-    QThread *worker = QThread::create([ref, cancel, outcome] {
-        SecretResolutionResult res = resolveExternalSecret(ref, cancel, 10000);
-        outcome->ok = res.ok;
-        outcome->valueLen = res.value.size();
-        outcome->source = res.sourceLabel;
-        outcome->error = res.error;
-        res.scrub();
-    });
+    QThread *worker = quesail::ui::createGuardedThread(
+        "cloud-secret-probe",
+        [ref, cancel, outcome] {
+            SecretResolutionResult res = resolveExternalSecret(ref, cancel, 10000);
+            outcome->ok = res.ok;
+            outcome->valueLen = res.value.size();
+            outcome->source = res.sourceLabel;
+            outcome->error = res.error;
+            res.scrub();
+        },
+        [outcome](const QString &err) {
+            outcome->ok = false;
+            outcome->error = err;
+        });
 
     connect(worker, &QThread::finished, this, [guard, outcome] {
         if (!guard)

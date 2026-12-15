@@ -30,6 +30,8 @@
 #include "quesail/nebula_design.hpp"
 #include "quesail/bigquery.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/driver_isolation.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/cql_indexes.hpp"
 #include "quesail/cql_schema_export.hpp"
 #include "quesail/cql_values.hpp"
@@ -8967,6 +8969,77 @@ private slots:
                 QVERIFY2(sql.contains(QStringLiteral("TIMESTAMP '2026-12-15 13:18:01'")), qPrintable(sql));
                 QVERIFY2(!sql.contains(QStringLiteral("2026-12-15T13:18:01Z")), qPrintable(sql));
             }
+        }
+    }
+
+    void allDatabaseKindsSafeSmoke() {
+        QVector<DatabaseKind> kinds = allDatabaseKinds();
+        QVERIFY(kinds.size() >= int(DatabaseKind::Ldap));
+        kinds.push_back(DatabaseKind::Unknown);
+
+        const QVector<DocumentFieldSpec> starterFields{
+            {QStringLiteral("id"), QStringLiteral("BIGINT"), QStringLiteral("sequence"), QStringLiteral("1"), 0},
+            {QStringLiteral("title"), QStringLiteral("VARCHAR(120)"), QStringLiteral("series"), QStringLiteral("row_"), 0},
+            {QStringLiteral("created_at"), QStringLiteral("TIMESTAMP"), QStringLiteral("temporal"),
+             QStringLiteral("2026-12-01..2026-12-15"), 0}
+        };
+
+        TableDefinition def;
+        def.node.kind = QStringLiteral("table");
+        def.node.object = QStringLiteral("demo_tbl");
+        QueryResult qres;
+        for (const auto &f : starterFields) {
+            TableColumn col;
+            col.name = f.name;
+            col.type = f.fieldType;
+            col.nullable = true;
+            def.columns.push_back(col);
+            qres.columns << f.name;
+            qres.columnTypes << f.fieldType;
+        }
+        qres.rows.push_back({1, QStringLiteral("row_1"), QStringLiteral("2026-12-15T13:18:01Z")});
+        qres.rows.push_back({2, QVariant{}, QVariant{}});
+
+        CatalogNode node;
+        node.kind = QStringLiteral("table");
+        node.object = QStringLiteral("demo_tbl");
+
+        for (const DatabaseKind k : kinds) {
+            QVERIFY(!databaseKindName(k).isEmpty());
+            const QString quoted = quoteIdentifier(QStringLiteral("demo_tbl"), k);
+            QVERIFY(!quoted.isEmpty());
+            QVERIFY(!escapeSqlStringLiteralForDialect(k, QStringLiteral("o'reilly")).isEmpty());
+            (void)supportsUnifiedDataGeneration(k);
+            (void)dataGenerationTargetKind(k);
+            (void)defaultDocumentFieldSpecs(k);
+
+            const QString sql = formatRelationalInsertSql(k, node, def, qres, 5);
+            const bool hasDmlVerb = sql.contains(QLatin1String("INSERT INTO")) ||
+                                    sql.contains(QLatin1String("UPSERT INTO"));
+            QVERIFY2(hasDmlVerb, qPrintable(databaseKindKey(k) + ": " + sql));
+
+            const auto safeSql = tryFormatRelationalInsertSql(k, node, def, qres, 5);
+            const bool safeHasDml = safeSql.value.contains(QLatin1String("INSERT INTO")) ||
+                                    safeSql.value.contains(QLatin1String("UPSERT INTO"));
+            QVERIFY2(safeSql.ok && safeHasDml,
+                     qPrintable(databaseKindKey(k) + ": " + safeSql.error));
+
+            for (const ResultExportFormat fmt : {ResultExportFormat::Csv, ResultExportFormat::Json,
+                                                 ResultExportFormat::Sql, ResultExportFormat::Markdown,
+                                                 ResultExportFormat::Html, ResultExportFormat::Ndjson}) {
+                const auto exported = tryExportResult(qres, fmt, k, QStringLiteral("demo_tbl"));
+                Q_UNUSED(exported);
+            }
+
+            ConnectionProfile profile;
+            profile.driver = k;
+            profile.host = QStringLiteral("127.0.0.1");
+            profile.credentialSource = CredentialSource::Passwordless;
+            (void)checkMissingDriverForConnection(profile);
+            (void)classifyNativeDriverRisk(k);
+            const auto isolation = describeDriverIsolation(profile);
+            QCOMPARE(isolation.effectiveMode, DriverIsolationMode::InProcess);
+            QVERIFY(!isolation.outOfProcessImplemented);
         }
     }
 };
