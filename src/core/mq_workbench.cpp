@@ -1079,7 +1079,7 @@ QVector<MqMessageRecord> filterMqMessages(const QVector<MqMessageRecord> &messag
 
     const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
     QVector<MqMessageRecord> matched;
-    matched.reserve(qMin(messages.size(), qsizetype(kMaxMqMessages)));
+    matched.reserve(qMin(int(messages.size()), int(kMaxMqMessages)));
     for (const auto &msg : messages) {
         bool hit = false;
         if (searchKey && (msg.key.contains(trimmed, cs) ||

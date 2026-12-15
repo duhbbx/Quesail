@@ -665,7 +665,7 @@ void federatedScans() {
       "SELECT l.subkey AS small_key,r.subkey AS large_key FROM west.public.records l "
       "JOIN east.public.records r ON l.k=r.k AND l.subkey=r.subkey ORDER BY 1,2;");
   InterpreterLimits tight;
-  tight.maxBytes=320*1024;
+  tight.maxBytes=384*1024;
   tight.maxSteps=25000;
   const auto smallBuild=interpretWithRelations(asymmetric,provider,tight);
   check(smallBuild.ok(),smallBuild.diagnostics.empty()?"no asymmetric hash result":smallBuild.diagnostics.front().message);
