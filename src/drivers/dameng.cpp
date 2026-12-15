@@ -33,7 +33,11 @@ std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
         spec.properties.insert("sslFilesPath", QFileInfo(profile.ssl.damengKeystoreDirectory).absoluteFilePath());
         spec.properties.insert("sslKeystorePass", profile.ssl.damengKeystorePassword.isEmpty()
             ? QStringLiteral("changeit") : profile.ssl.damengKeystorePassword);
-        spec.verification = JdbcTransportVerification::DamengTls;
+        spec.verification = profile.readOnly
+            ? JdbcTransportVerification::DamengTlsReadOnly
+            : JdbcTransportVerification::DamengTls;
+    } else if (profile.readOnly) {
+        spec.verification = JdbcTransportVerification::DamengReadOnly;
     }
     spec.scriptDialect = sql::Dialect::Oracle;
     spec.connectTimeout = profile.advanced.connectTimeout;
