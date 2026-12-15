@@ -405,14 +405,22 @@ class DriverManagerPane final : public WorkspacePane {
     std::shared_ptr<std::atomic_bool> scanCancelled_ = std::make_shared<std::atomic_bool>(false);
     bool scanning_ = false;
     bool installing_ = false;
+    bool autoReturnAfterInstall_ = false;
     QVector<DriverEntry> entries_;
     std::function<void(QString)> resumeConnection_;
     qint64 downloaded_ = 0;
     DatabaseKind selected_ = DatabaseKind::Unknown;
 
-    QString assetPath() const { return stage_->filePath("download.tar.gz"); }
+    QString assetPath() const {
+        return stage_->filePath(
+            download_.asset.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)
+                ? QStringLiteral("download.zip")
+                : QStringLiteral("download.tar.gz"));
+    }
 
-    void reset(const QString& message) {
+    void reset(const QString& message, bool completedSuccess = false) {
+        const bool shouldAutoReturn = completedSuccess && autoReturnAfterInstall_ && resumeConnection_;
+        autoReturnAfterInstall_ = false;
         stage_.reset();
         downloadFile_.reset();
         jdbcAfterJava_.reset();
@@ -422,6 +430,9 @@ class DriverManagerPane final : public WorkspacePane {
         status_->setText(message);
         refreshCatalog();
         if (navigation_->currentRow() == int(Page::Storage)) scanStorage();
+        if (shouldAutoReturn) {
+            QTimer::singleShot(0, this, [this] { returnToConnection(); });
+        }
     }
 
     QNetworkReply* request(const QUrl& url) {
@@ -511,7 +522,7 @@ class DriverManagerPane final : public WorkspacePane {
             if (!downloadFile_->commit()) { reset("无法保存已校验的组件"); return; }
             downloadFile_.reset();
             if (download_.archive) unpack();
-            else reset("JDBC 驱动已安装，可以返回连接窗口测试。");
+            else reset("JDBC 驱动已安装，可以返回连接窗口测试。", true);
         });
     }
 
@@ -521,7 +532,17 @@ class DriverManagerPane final : public WorkspacePane {
 #ifdef Q_OS_WIN
         const auto system32 = qEnvironmentVariable("SystemRoot") + "/System32";
         const auto tar = QStandardPaths::findExecutable("tar.exe", {system32});
-        if (tar.isEmpty() && download_.asset.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)) {
+        const bool isZip = download_.asset.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive);
+        if (isZip) {
+            if (!tar.isEmpty()) {
+                status_->setText("下载校验通过，正在解压");
+                progress_->setRange(0, 0);
+                if (extract_) {
+                    extract_->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
+                    extract_->start(tar, {"-xf", assetPath(), "-C", payload});
+                }
+                return;
+            }
             auto ps = QStandardPaths::findExecutable("powershell.exe", {system32 + "/WindowsPowerShell/v1.0"});
             if (ps.isEmpty()) ps = QStandardPaths::findExecutable("powershell.exe");
             if (ps.isEmpty()) {
@@ -532,8 +553,8 @@ class DriverManagerPane final : public WorkspacePane {
             progress_->setRange(0, 0);
             if (extract_) {
                 auto env = QProcessEnvironment::systemEnvironment();
-                env.insert("QUESAIL_ZIP", assetPath());
-                env.insert("QUESAIL_DEST", payload);
+                env.insert("QUESAIL_ZIP", QDir::toNativeSeparators(assetPath()));
+                env.insert("QUESAIL_DEST", QDir::toNativeSeparators(payload));
                 extract_->setProcessEnvironment(env);
                 extract_->start(ps, {
                     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
@@ -1194,23 +1215,62 @@ public:
             }
             if (!QDir().rename(root.absolutePath(), target)) { reset("无法安装组件，请检查目录权限。"); return; }
             const auto next = jdbcAfterJava_;
-            reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。");
-            if (java && next) install(*next);
+            const bool keepAutoReturn = java && next && autoReturnAfterInstall_;
+            reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。", !(java && next));
+            if (java && next) {
+                autoReturnAfterInstall_ = keepAutoReturn;
+                install(*next);
+            }
         });
         navigation_->setCurrentRow(int(Page::Catalog));
         refreshCatalog();
     }
 
-    void openForConnection(DatabaseKind driver, std::function<void(QString)> resume) {
+    void openForConnection(DatabaseKind driver, std::function<void(QString)> resume,
+                           bool autoDownload = false) {
         selected_ = driver;
         resumeConnection_ = std::move(resume);
         returnToConnection_->show();
-        const QSignalBlocker searchBlock(search_), familyBlock(family_), filterBlock(filter_);
-        search_->clear();
-        family_->setCurrentIndex(0);
-        filter_->setCurrentIndex(0);
-        navigation_->setCurrentRow(supportsManagedJdbc(driver) ? int(Page::Jdbc) : int(Page::Catalog));
-        filterCatalog(driver);
+        refreshCatalog();
+        QString filterQuery;
+        const DriverEntry* matched = nullptr;
+        for (const auto& entry : entries_) {
+            if (entry.info.id == driver) {
+                matched = &entry;
+                filterQuery = quesail::trText(entry.info.name);
+                break;
+            }
+        }
+        if (filterQuery.isEmpty() && driver != DatabaseKind::Unknown) {
+            filterQuery = quesail::databaseKindName(driver);
+        }
+        {
+            const QSignalBlocker searchBlock(search_), familyBlock(family_), filterBlock(filter_);
+            search_->setText(filterQuery);
+            family_->setCurrentIndex(0);
+            filter_->setCurrentIndex(0);
+            navigation_->setCurrentRow(supportsManagedJdbc(driver) ? int(Page::Jdbc) : int(Page::Catalog));
+            filterCatalog(driver);
+        }
+        if (autoDownload && !installing_) {
+            if (matched && matched->package && !matched->installed) {
+                autoReturnAfterInstall_ = true;
+                install(*matched->package);
+                return;
+            }
+            const auto javaPref = quesail::javaRuntimePreference().value_or(JavaRuntimePreference{});
+            if (supportsManagedJdbc(driver) && quesail::jdbcBridgeSupported() &&
+                javaPref.source == JavaRuntimeSource::Managed &&
+                quesail::javaRuntimeExecutable(javaPref).isEmpty() &&
+                !quesail::driverDownload(DriverPackage::Java).asset.isEmpty()) {
+                autoReturnAfterInstall_ = true;
+                install(DriverPackage::Java);
+                return;
+            }
+        }
+        autoReturnAfterInstall_ = false;
+        status_->setText(quesail::trText(
+            QStringLiteral("已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。")));
     }
 
     bool returnToConnection(QString jar = {}) {
@@ -1253,7 +1313,7 @@ public:
 }
 
 void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function<void(QString)> resume,
-                                   int savedSection) {
+                                   int savedSection, bool autoDownload) {
     DriverManagerPane* pane = nullptr;
     for (int i = 0; i < tabs_->count() && !pane; ++i)
         pane = dynamic_cast<DriverManagerPane*>(tabs_->widget(i));
@@ -1261,7 +1321,7 @@ void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function
         pane = new DriverManagerPane(tabs_);
         addTranslatedWorkspaceTab(pane, QStringLiteral("驱动与运行时"));
     }
-    if (resume) pane->openForConnection(selected, std::move(resume));
+    if (resume) pane->openForConnection(selected, std::move(resume), autoDownload);
     else if (savedSection >= 0) pane->restoreSection(savedSection);
     tabs_->setCurrentWidget(pane);
 }

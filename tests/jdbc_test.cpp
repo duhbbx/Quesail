@@ -2482,6 +2482,45 @@ private slots:
         QCOMPARE(fut1.get(), daemonPid);
         QCOMPARE(fut2.get(), daemonPid);
     }
+
+    void missingDriverDetectionCoversManagedManualAndRuntime() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto wasTestMode = QStandardPaths::isTestModeEnabled();
+        const auto restoreMode = qScopeGuard([&] { QStandardPaths::setTestModeEnabled(wasTestMode); });
+        QStandardPaths::setTestModeEnabled(true);
+
+        ConnectionProfile sqlite;
+        sqlite.driver = DatabaseKind::SQLite;
+        sqlite.database = directory.filePath("sample.sqlite");
+        QCOMPARE(checkMissingDriverForConnection(sqlite).reason, MissingDriverReason::None);
+
+        ConnectionProfile h2Missing;
+        h2Missing.driver = DatabaseKind::H2;
+        h2Missing.jdbcDriverJar = directory.filePath("does-not-exist.jar");
+        const auto h2Check = checkMissingDriverForConnection(h2Missing);
+        QCOMPARE(h2Check.reason, MissingDriverReason::JdbcJar);
+        QVERIFY(h2Check.managedDownloadAvailable);
+
+        ConnectionProfile genericMissing;
+        genericMissing.driver = DatabaseKind::YashanDb;
+        genericMissing.jdbcDriverJar = directory.filePath("missing-vendor.jar");
+        const auto genericCheck = checkMissingDriverForConnection(genericMissing);
+        QCOMPARE(genericCheck.reason, MissingDriverReason::JdbcJar);
+        QVERIFY(!genericCheck.managedDownloadAvailable);
+
+        QFile customJar(directory.filePath("driver.jar"));
+        QVERIFY(customJar.open(QIODevice::WriteOnly));
+        customJar.write("PK");
+        customJar.close();
+
+        ConnectionProfile withBadJava;
+        withBadJava.driver = DatabaseKind::Cache;
+        withBadJava.jdbcDriverJar = customJar.fileName();
+        withBadJava.cacheJava = directory.filePath("missing-java");
+        const auto javaCheck = checkMissingDriverForConnection(withBadJava);
+        QCOMPARE(javaCheck.reason, MissingDriverReason::JavaRuntime);
+    }
 };
 
 QTEST_GUILESS_MAIN(JdbcTest)

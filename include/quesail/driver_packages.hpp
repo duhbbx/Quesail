@@ -8,7 +8,15 @@
 #include <QStringList>
 
 namespace quesail {
+struct ConnectionProfile;
 enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access, Ignite2, Hive, Neo4j, Iris, Spanner, Oracle, SqlServer };
+enum class MissingDriverReason { None, JdbcBridgeUnavailable, JavaRuntime, JdbcJar, RedisLibrary };
+struct MissingDriverCheck {
+    MissingDriverReason reason = MissingDriverReason::None;
+    DatabaseKind driver = DatabaseKind::Unknown;
+    bool managedDownloadAvailable = false;
+    QString message;
+};
 struct DriverDownload {
     QString asset;
     QUrl url;
@@ -56,4 +64,5 @@ bool isLegacyWindowsBuild();
 int managedJavaMajorVersion();
 bool windowsUcrtAvailable();
 QString missingWindowsUcrtMessage();
+MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile&);
 }

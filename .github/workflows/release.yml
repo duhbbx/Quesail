@@ -94,6 +94,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cache verified OSS JDBC drivers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/oss-driver-cache
+          key: oss-drivers-${{ hashFiles('src/core/driver_packages.cpp') }}
       - name: Download artifacts, normalize names, compute SHA-256 & publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -104,6 +109,7 @@ jobs:
           IS_PRERELEASE: ${{ needs.verify-tag.outputs.is_prerelease }}
           NOTES_PATH: ${{ needs.verify-tag.outputs.notes_path }}
           RUN_ID: ${{ github.run_id }}
+          OSS_DRIVER_CACHE: ${{ runner.temp }}/oss-driver-cache
         run: |
           stage="$(mktemp -d)"
           trap 'rm -rf -- "$stage"' EXIT
@@ -146,6 +152,7 @@ jobs:
 
           python3 scripts/bundle-offline-drivers.py fetch \
             --tier oss \
+            --cache-dir "$OSS_DRIVER_CACHE" \
             --out-dir "$stage/oss-drivers" \
             --out-archive "$stage/upload/Quesail-${BASE_VERSION}-Drivers-Offline-OSS.tar.gz"
 

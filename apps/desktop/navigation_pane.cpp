@@ -1,4 +1,5 @@
 #include "navigation_pane.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QDir>
@@ -1980,6 +1981,13 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
             item->setExpanded(true);
             requestLoad(item);
             emit infraNodeRequested(id, node);
+            return;
+        }
+        const auto missing = quesail::checkMissingDriverForConnection(*p);
+        if (missing.reason == quesail::MissingDriverReason::JdbcJar ||
+            missing.reason == quesail::MissingDriverReason::JavaRuntime ||
+            missing.reason == quesail::MissingDriverReason::RedisLibrary) {
+            emit missingDriverDetected(id, p->driver, missing.managedDownloadAvailable, missing.message);
             return;
         }
     }
