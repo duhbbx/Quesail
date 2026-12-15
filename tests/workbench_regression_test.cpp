@@ -1884,12 +1884,16 @@ void WorkbenchRegressionTest::testCommentedQueryResultSelection() {
         outcome.result.columns = QStringList{"qty"};
         outcome.result.title = "amounts";
         outcome.result.rows = {{42}};
+        const auto isPrimaryResultTabActive = [&] {
+            auto *current = pane.resultTabs->currentWidget();
+            return current == pane.table || (current && current->isAncestorOf(pane.table));
+        };
         for (const bool multiple : {true, false}) {
             outcome.results.clear();
             if (multiple) outcome.results.append(outcome.result);
             pane.resultTabs->setCurrentWidget(pane.messages);
             pane.applyOutcome(outcome, {}, &profile);
-            QVERIFY(pane.resultTabs->currentWidget() == pane.table);
+            QVERIFY(isPrimaryResultTabActive());
             QCOMPARE(pane.resultTabs->tabText(pane.resultTabs->currentIndex()), QString("amounts"));
             QCOMPARE(pane.model->rowCount(), 1);
             QCOMPARE(pane.model->displayedResult().rows.front().front().toInt(), 42);
@@ -1898,7 +1902,8 @@ void WorkbenchRegressionTest::testCommentedQueryResultSelection() {
     QueryOutcome empty;
     empty.result.columns = QStringList{"qty"};
     pane.applyOutcome(empty, {}, &profile);
-    QVERIFY(pane.resultTabs->currentWidget() == pane.table);
+    QVERIFY(pane.resultTabs->currentWidget() == pane.table ||
+            (pane.resultTabs->currentWidget() && pane.resultTabs->currentWidget()->isAncestorOf(pane.table)));
     QCOMPARE(pane.model->rowCount(), 0);
     QCOMPARE(pane.model->columnCount(), 1);
     empty.result.error = "synthetic failure";

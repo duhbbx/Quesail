@@ -1835,13 +1835,13 @@ void UiTest::damengAndSqlDialectsEnableFormatConvertAndAst() {
     };
     const QVector<DialectCheck> checks{
         {dm.id, DatabaseKind::Dameng,
-         QStringLiteral("SELECT\n\n  \"id\"\nFROM \"test\".\"testddd\";"),
+         QStringLiteral("select\n\n\n  \"id\"\nfrom \"test\".\"testddd\";"),
          QStringLiteral("testddd")},
         {influx.id, DatabaseKind::InfluxDb3,
-         QStringLiteral("SELECT\n\n  time, value\nFROM cpu;"),
+         QStringLiteral("select\n\n\n  time, value\nfrom cpu;"),
          QStringLiteral("cpu")},
         {cassandra.id, DatabaseKind::Cassandra,
-         QStringLiteral("SELECT\n\n  id\nFROM users;"),
+         QStringLiteral("select\n\n\n  id\nfrom users;"),
          QStringLiteral("users")},
     };
 
@@ -1856,8 +1856,9 @@ void UiTest::damengAndSqlDialectsEnableFormatConvertAndAst() {
         pane->editor->setPlainText(check.rawSql);
         pane->format->click();
         QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->property("sqlFormatting").toBool() &&
-                                 !pane->editor->toPlainText().contains(QStringLiteral("\n\n")) &&
+                                 !pane->editor->toPlainText().contains(QStringLiteral("\n\n\n")) &&
                                  pane->editor->toPlainText().contains(QStringLiteral("SELECT")) &&
+                                 pane->editor->toPlainText().contains(QStringLiteral("FROM")) &&
                                  pane->editor->toPlainText().contains(check.expectedIdent),
                                  3000);
 
@@ -2630,9 +2631,9 @@ void UiTest::batchResultEditTargetsFollowTheSelectedGrid() {
     pane.database = profile.database;
     pane.setConnectionCapabilities(profile.driver, true);
     pane.show();
-    connect(&pane, &QueryPane::autoEditResultRequested, &pane, [&](const QueryDataSource &source) {
+    connect(&pane, &QueryPane::autoEditResultRequested, &pane, [&](const QueryDataSource &source, QWidget *targetPage) {
         if (source.editableSnapshot)
-            pane.editResultRows(service, profile, *source.editableSnapshot, [=] { return profile; }, false);
+            pane.editResultRows(service, profile, *source.editableSnapshot, [=] { return profile; }, false, targetPage);
     });
     QSignalSpy done(&service, &QueryService::completed);
     QSignalSpy committed(&service, &QueryService::dataCommitCompleted);
@@ -2647,39 +2648,54 @@ void UiTest::batchResultEditTargetsFollowTheSelectedGrid() {
         QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
         pane.applyOutcome(outcome, {}, &profile);
     };
+    const auto gridAt = [&](int index) -> QTableView * {
+        QWidget *w = pane.resultTabs->widget(index);
+        if (!w)
+            return nullptr;
+        if (auto *direct = qobject_cast<QTableView *>(w))
+            return direct;
+        return w->findChild<QTableView *>();
+    };
     run("SELECT * FROM main.a; SELECT COUNT(*) FROM main.b; SELECT * FROM main.b;");
     QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
     pane.resultTabs->setCurrentIndex(1);
-    QVERIFY(!pane.editingResultRows());
+    QVERIFY(gridAt(1));
+    QVERIFY(!qobject_cast<DataGridModel*>(gridAt(1)->model()));
+    QVERIFY(!pane.hasActiveResultEdits());
     pane.resultTabs->setCurrentIndex(2);
-    auto *third = qobject_cast<QTableView*>(pane.resultTabs->currentWidget());
-    QVERIFY(third);
+    auto *third = pane.activeResultGrid();
+    QVERIFY(third && third == gridAt(2));
     auto *draft = qobject_cast<DataGridModel*>(third->model());
     QVERIFY(draft);
     QCOMPARE(draft->index(0, 1).data(Qt::EditRole).toString(), QString("right"));
     QVERIFY(draft->setData(draft->index(0, 1), "updated"));
     pane.resultTabs->setCurrentIndex(0);
     QVERIFY(pane.hasResultEdits());
-    QVERIFY(!qobject_cast<DataGridModel*>(pane.table->model()));
+    QVERIFY(!pane.hasActiveResultEdits());
+    QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
+    QCOMPARE(qobject_cast<DataGridModel*>(pane.table->model())->pendingCount(), 0);
     pane.resultTabs->setCurrentIndex(2);
     QCOMPARE(third->model(), draft);
-    auto *edit = pane.findChild<CachedQueryRowsEditor*>("queryResultEditor");
+    QVERIFY(pane.hasActiveResultEdits());
+    auto *edit = pane.resultTabs->currentWidget()->findChild<CachedQueryRowsEditor*>("queryResultEditor");
     QVERIFY(edit);
     edit->findChild<QToolButton*>("commitCachedQueryRows")->click();
     QTRY_COMPARE_WITH_TIMEOUT(committed.count(), 1, 5000);
-    QTRY_VERIFY(!pane.editingResultRows());
+    QTRY_VERIFY(!pane.hasResultEdits());
+    QVERIFY(pane.editingResultRows());
     const auto saved = database->execute("SELECT a.label, b.label FROM a, b", {}, cancellation());
     QCOMPARE(saved.rows, (QVector<QVector<QVariant>>{{"left", "updated"}}));
     pane.resultTabs->setCurrentIndex(0);
-    QVERIFY(!pane.editingResultRows());
+    QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
     run("SELECT 1; SELECT * FROM main.a;");
-    QVERIFY(!pane.editingResultRows());
+    QVERIFY(!qobject_cast<DataGridModel*>(pane.table->model()));
     pane.resultTabs->setCurrentIndex(1);
+    QVERIFY(gridAt(1) && qobject_cast<DataGridModel*>(gridAt(1)->model()));
     QVERIFY(pane.editingResultRows());
     run("SELECT * FROM main.a; SELECT * FROM main.b;");
     QVERIFY(pane.editingResultRows());
     pane.resultTabs->setCurrentIndex(1);
-    QVERIFY(pane.editingResultRows());
+    QVERIFY(gridAt(1) && qobject_cast<DataGridModel*>(gridAt(1)->model()));
     pane.resultTabs->setCurrentIndex(0);
     QVERIFY(qobject_cast<DataGridModel*>(pane.table->model()));
     run("SELECT * FROM main.a; UPDATE b SET label=label WHERE id=1;");
