@@ -24,6 +24,42 @@ SKIP_REL_PATHS = {
 }
 SKIP_REL_PREFIXES: tuple[str, ...] = ()
 
+# Runtime dynamic / i18n-self / test-asserted keys that are not directly
+# discovered by scanning production C++ sources outside src/core/i18n.cpp.
+PINNED_KEYS: set[str] = {
+    # Language display names & test-verified legacy labels
+    "简体中文",
+    "繁體中文",
+    "插件管理",
+    " 副本",
+    " · MCP 权限",
+    "数据文件 ",
+    "无法读取候选项，可以直接输入：",
+    "读取选项失败，可手动填写。",
+    "未完成",
+    "正则表达式无效：",
+    "连接失败",
+    "连接失败：",
+    "连接成功",
+    # Dynamic prefix/suffix/verb tables used by translateRecursive() in src/core/i18n.cpp
+    "批量级联删除",
+    "级联删除",
+    "强制删除",
+    "批量删除",
+    "启用",
+    "禁用",
+    "重命名",
+    "设计",
+    "添加",
+    "删除",
+    "新建",
+    "编辑",
+    " 个分组字段",
+    "估计扫描 ",
+    " 的全部行。应结合选择率、现有索引及原生执行计划判断是否需要索引；小表或低选择率时全表扫描也可能合理。",
+    "。这是本地逻辑模型的候选；没有执行或改写原 SQL。请确认这是否符合预期。",
+}
+
 
 def is_skipped_relpath(rel: str) -> bool:
     return rel in SKIP_REL_PATHS or any(rel.startswith(prefix) for prefix in SKIP_REL_PREFIXES)
@@ -324,10 +360,34 @@ def append_report(report_path: str | None, title: str, lines: list[str]) -> None
             fh.write(line + "\n")
 
 
+def theme_pack_names() -> list[tuple[str, str]]:
+    """Return (rel_path, theme_name) entries with CJK names from resources/themes/*.json."""
+    themes_dir = ROOT / "resources" / "themes"
+    results: list[tuple[str, str]] = []
+    if not themes_dir.is_dir():
+        return results
+    for path in sorted(themes_dir.glob("*.json")):
+        if path.name == "theme-schema.json":
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        name = doc.get("name")
+        if isinstance(name, str) and name and CJK_RE.search(name):
+            results.append((path.relative_to(ROOT).as_posix(), name))
+    return results
+
+
 def run_check(report_path: str | None) -> int:
     existing_key_module, _ = load_existing_data()
     missing: list[tuple[str, int, str, str]] = []
     seen_missing: set[str] = set()
+
+    for rel, text in theme_pack_names():
+        if text not in existing_key_module and text not in seen_missing:
+            seen_missing.add(text)
+            missing.append((rel, 1, "common", text))
 
     for scan_dir in SCAN_DIRS:
         for path in sorted(scan_dir.rglob("*.[ch]pp")):
@@ -371,6 +431,11 @@ def main() -> int:
         help="Check for CJK literals in source files not yet present in resources/i18n/zh_CN/ without modifying files.",
     )
     parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="Remove orphan keys no longer referenced in scanned C++ sources (preserving PINNED_KEYS).",
+    )
+    parser.add_argument(
         "--report",
         metavar="PATH",
         help="Append full audit findings to PATH.",
@@ -384,11 +449,22 @@ def main() -> int:
     module_keys: dict[str, set[str]] = {m: set() for m, _ in MODULES}
     assigned_keys: dict[str, str] = {}
 
-    # 1. Seed existing zh_CN keys in their existing module first (preserves legacy keys & layout)
-    for k, mod in existing_key_module.items():
-        if mod in module_keys:
+    if args.prune:
+        # Preserve only pinned keys that already exist in packs before rescanning source directories.
+        for k in PINNED_KEYS:
+            if k not in existing_key_module:
+                continue
+            mod = existing_key_module[k]
+            if mod not in module_keys:
+                mod = "common"
             module_keys[mod].add(k)
             assigned_keys[k] = mod
+    else:
+        # 1. Seed existing zh_CN keys in their existing module first (preserves legacy keys & layout)
+        for k, mod in existing_key_module.items():
+            if mod in module_keys:
+                module_keys[mod].add(k)
+                assigned_keys[k] = mod
 
     # 2. Extract from apps/desktop/ first (UI priority), then src/core/, then include/quesail/
     for scan_dir in SCAN_DIRS:
@@ -407,8 +483,30 @@ def main() -> int:
                 if not should_include_string(text, src, pos):
                     continue
                 if text not in assigned_keys:
-                    assigned_keys[text] = mod
-                    module_keys[mod].add(text)
+                    assigned_mod = existing_key_module.get(text, mod) if args.prune else mod
+                    if assigned_mod not in module_keys:
+                        assigned_mod = mod
+                    assigned_keys[text] = assigned_mod
+                    module_keys[assigned_mod].add(text)
+
+    for _rel, text in theme_pack_names():
+        if text not in assigned_keys:
+            assigned_mod = existing_key_module.get(text, "common") if args.prune else "common"
+            if assigned_mod not in module_keys:
+                assigned_mod = "common"
+            assigned_keys[text] = assigned_mod
+            module_keys[assigned_mod].add(text)
+
+    if args.prune:
+        # Retain existing un-parameterized "<prefix>："/"<prefix>" keys whose "%1" counterpart
+        # is in source so runtime translateRecursive() Rule C colon-splitting keeps working.
+        for k, mod in existing_key_module.items():
+            if k in assigned_keys:
+                continue
+            if (k + "%1") in assigned_keys or (k + " %1") in assigned_keys:
+                target_mod = mod if mod in module_keys else "common"
+                assigned_keys[k] = target_mod
+                module_keys[target_mod].add(k)
 
     # 3. Write modules.json
     modules_doc = {
@@ -462,13 +560,17 @@ def main() -> int:
             )
             qrc_files.append(f"{loc}/{mid}.json")
 
-    # 5. Regenerate i18n.qrc
+    # 5. Regenerate minimal metadata-only i18n_meta.qrc (runtime packs compile to *.qi18n)
+    meta_qrc_files = ["modules.json", "schema.json"]
     qrc_lines = ['<!DOCTYPE RCC>', '<RCC version="1.0">', '  <qresource prefix="/i18n">']
-    for rel_file in qrc_files:
+    for rel_file in meta_qrc_files:
         qrc_lines.append(f"    <file>{rel_file}</file>")
     qrc_lines.append("  </qresource>")
     qrc_lines.append("</RCC>")
-    (I18N_DIR / "i18n.qrc").write_text("\n".join(qrc_lines) + "\n", encoding="utf-8")
+    (I18N_DIR / "i18n_meta.qrc").write_text("\n".join(qrc_lines) + "\n", encoding="utf-8")
+    legacy_qrc = I18N_DIR / "i18n.qrc"
+    if legacy_qrc.exists():
+        legacy_qrc.unlink()
 
     total = sum(len(v) for v in module_keys.values())
     print(f"Extracted {total} unique keys across {len(MODULES)} modules for {len(LOCALES)} locales:")

@@ -2235,6 +2235,7 @@ void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
     }
 
     retranslateUi();
+    quesail::evictInactiveUiLanguages(lang);
 
     if (persist) {
         try {

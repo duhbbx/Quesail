@@ -42,7 +42,11 @@ int main(int argc, char **argv) {
     // 或者统一拦截/调整某些事件，来应用一致的 popup 样式与行为（例如 macOS 上的阴影、圆角、定位）。
     app.installEventFilter(&menuPopupStyle);
     quesail::ui::installUiAutoTranslator(&app);
-    QTimer::singleShot(400, &app, [] { quesail::warmupUiLanguagesAsync(); });
+    QTimer::singleShot(400, &app, [] {
+        const auto active = quesail::currentUiLanguage();
+        if (active != quesail::UiLanguage::ZhCn)
+            quesail::preloadUiLanguage(active);
+    });
 #ifdef Q_OS_MACOS
     quesail::ui::installNativeMouseSyncFilter(&app);
 #endif

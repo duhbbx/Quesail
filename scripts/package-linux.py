@@ -63,6 +63,10 @@ def portable(build_dir, package_dir, label):
                     libraries.update(linked_libraries(plugin))
         if (qt_translations / "qtbase_zh_CN.qm").exists():
             shutil.copy2(qt_translations / "qtbase_zh_CN.qm", app / "translations")
+        i18n_dir = build_dir / "i18n"
+        if i18n_dir.is_dir():
+            (app / "share/quesail").mkdir(parents=True, exist_ok=True)
+            shutil.copytree(i18n_dir, app / "share/quesail/i18n", dirs_exist_ok=True)
         for library in libraries:
             # The portable archive uses the distribution's system loader and glibc.
             if not re.match(r"^(?:ld-linux|ld64|lib(?:c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[^.]*)\.so)", library.name):

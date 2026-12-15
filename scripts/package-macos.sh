@@ -92,6 +92,9 @@ if grep -q '^QUESAIL_WITH_JDBC:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
 fi
 mkdir -p "$stage_dir/Contents/Resources/translations"
 ditto "$("$qtpaths_executable" --query QT_INSTALL_TRANSLATIONS)/qtbase_zh_CN.qm" "$stage_dir/Contents/Resources/translations/qtbase_zh_CN.qm"
+if [[ -d "$build_dir/i18n" ]]; then
+  ditto "$build_dir/i18n" "$stage_dir/Contents/Resources/i18n"
+fi
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$stage_dir/Contents/Info.plist")"
 version_suffix="$(sed -nE 's/^QUESAIL_VERSION_SUFFIX:STRING=(.*)$/\1/p' "$build_dir/CMakeCache.txt" | head -n 1)"
 full_version="$version${version_suffix:+-$version_suffix}"

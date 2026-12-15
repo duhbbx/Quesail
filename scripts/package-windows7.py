@@ -25,6 +25,9 @@ for name in ['platforms/qwindows.dll','styles/qwindowsvistastyle.dll']:
 translation=qt/'translations'/'qtbase_zh_CN.qm'
 if translation.exists():
     (stage/'translations').mkdir(exist_ok=True);shutil.copy2(translation,stage/'translations'/translation.name)
+i18n_dir=binary.parent/'i18n'
+if i18n_dir.is_dir():
+    shutil.copytree(i18n_dir,stage/'i18n',dirs_exist_ok=True)
 (stage/'qt.conf').write_text('[Paths]\nPlugins=.\n')
 licenses=stage/'licenses';licenses.mkdir()
 shutil.copy2(root/'LICENSE', licenses/'Quesail-LICENSE')

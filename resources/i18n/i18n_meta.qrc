@@ -1,0 +1,7 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/i18n">
+    <file>modules.json</file>
+    <file>schema.json</file>
+  </qresource>
+</RCC>

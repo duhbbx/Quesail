@@ -12,12 +12,13 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSet>
+#include <QtEndian>
 #include <algorithm>
 #include <atomic>
 #include <thread>
 
 static void initQuesailI18nResource() {
-    Q_INIT_RESOURCE(i18n);
+    Q_INIT_RESOURCE(i18n_meta);
 }
 
 namespace quesail {
@@ -144,13 +145,196 @@ bool parseTranslationPayload(const QByteArray &jsonBytes,
     return true;
 }
 
+bool parsePackedQi18n(const QByteArray &rawBytes, QJsonObject &rootOut) {
+    if (rawBytes.size() <= 4)
+        return false;
+    const quint32 uncompressedSize =
+        qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(rawBytes.constData()));
+    if (uncompressedSize == 0 || uncompressedSize > static_cast<quint32>(kMaxTranslationJsonBytes))
+        return false;
+    const QByteArray decompressed = qUncompress(rawBytes);
+    if (decompressed.isEmpty() || decompressed.size() > kMaxTranslationJsonBytes)
+        return false;
+    QJsonParseError parseError{};
+    const QJsonDocument doc = QJsonDocument::fromJson(decompressed, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    rootOut = doc.object();
+    return true;
+}
+
+bool isValidI18nDir(const QDir &dir) {
+    return dir.exists() &&
+           (dir.exists(QStringLiteral("zh_CN.qi18n")) ||
+            QFileInfo::exists(dir.filePath(QStringLiteral("zh_CN/common.json"))));
+}
+
+QString resolveBuiltinI18nDirectory() {
+    const QString envDir = qEnvironmentVariable("QUESAIL_I18N_DIR").trimmed();
+    if (!envDir.isEmpty()) {
+        const QDir candidate(envDir);
+        if (isValidI18nDir(candidate))
+            return candidate.absolutePath();
+    }
+
+    if (QCoreApplication::instance() != nullptr) {
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        const QStringList relCandidates = {
+            QStringLiteral("../Resources/i18n"),
+            QStringLiteral("i18n"),
+            QStringLiteral("../i18n"),
+            QStringLiteral("../share/quesail/i18n"),
+        };
+        for (const QString &rel : relCandidates) {
+            const QDir candidate(QDir::cleanPath(appDir.filePath(rel)));
+            if (isValidI18nDir(candidate))
+                return candidate.absolutePath();
+        }
+    }
+
+#ifdef QUESAIL_BUILD_I18N_DIR
+    {
+        const QDir buildDir(QString::fromUtf8(QUESAIL_BUILD_I18N_DIR));
+        if (isValidI18nDir(buildDir))
+            return buildDir.absolutePath();
+    }
+#endif
+
+#ifdef QUESAIL_SOURCE_I18N_DIR
+    {
+        const QDir srcDir(QString::fromUtf8(QUESAIL_SOURCE_I18N_DIR));
+        if (isValidI18nDir(srcDir))
+            return srcDir.absolutePath();
+    }
+#endif
+
+    return {};
+}
+
+QHash<QString, QStringList> loadOrderedZhModuleKeys(const QString &builtinDir,
+                                                    const QStringList &modules) {
+    QHash<QString, QStringList> result;
+    if (!builtinDir.isEmpty()) {
+        QFile packedFile(QDir(builtinDir).filePath(QStringLiteral("zh_CN.qi18n")));
+        if (packedFile.open(QIODevice::ReadOnly)) {
+            QJsonObject root;
+            if (parsePackedQi18n(packedFile.readAll(), root)) {
+                const QJsonObject modsObj = root.value(QStringLiteral("modules")).toObject();
+                for (const QString &mod : modules) {
+                    const QJsonArray arr = modsObj.value(mod).toArray();
+                    QStringList keys;
+                    keys.reserve(arr.size());
+                    for (const QJsonValue &v : arr)
+                        keys.append(v.toString());
+                    result.insert(mod, std::move(keys));
+                }
+                if (!result.isEmpty())
+                    return result;
+            }
+        }
+    }
+
+    for (const QString &mod : modules) {
+        const QString fsPath = builtinDir.isEmpty()
+                                   ? QString{}
+                                   : QDir(builtinDir).filePath(QStringLiteral("zh_CN/%1.json").arg(mod));
+        QFile f(!fsPath.isEmpty() && QFileInfo::exists(fsPath)
+                    ? fsPath
+                    : QStringLiteral(":/i18n/zh_CN/%1.json").arg(mod));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        QString ignoredLoc, ignoredMod;
+        KeyDict modEntries;
+        if (!parseTranslationPayload(f.readAll(), ignoredLoc, ignoredMod, modEntries, nullptr))
+            continue;
+        QStringList keys = modEntries.keys();
+        std::sort(keys.begin(), keys.end());
+        result.insert(mod, std::move(keys));
+    }
+    return result;
+}
+
+QMutex &zhKeyTableMutex() {
+    static QMutex mutex;
+    return mutex;
+}
+
+QHash<QString, QStringList> &zhKeyTableCache() {
+    static QHash<QString, QStringList> table;
+    return table;
+}
+
+QHash<QString, QStringList> orderedZhModuleKeys(const QString &builtinDir,
+                                                const QStringList &modules) {
+    {
+        QMutexLocker locker(&zhKeyTableMutex());
+        if (!zhKeyTableCache().isEmpty())
+            return zhKeyTableCache();
+    }
+    QHash<QString, QStringList> loaded = loadOrderedZhModuleKeys(builtinDir, modules);
+    QMutexLocker locker(&zhKeyTableMutex());
+    auto &cache = zhKeyTableCache();
+    if (cache.isEmpty() && !loaded.isEmpty())
+        cache = std::move(loaded);
+    return cache;
+}
+
 LocalePackData loadSingleBuiltinLocalePack(UiLanguage lang) {
     ensureResourcesInitialized();
     const QStringList modules = loadBuiltinModuleIds();
     const QString locKey = uiLanguageKey(lang);
+    const QString builtinDir = resolveBuiltinI18nDirectory();
     LocalePackData pack;
+
+    if (!builtinDir.isEmpty()) {
+        const QString packedPath = QDir(builtinDir).filePath(QStringLiteral("%1.qi18n").arg(locKey));
+        QFile packedFile(packedPath);
+        if (packedFile.open(QIODevice::ReadOnly)) {
+            QJsonObject root;
+            if (parsePackedQi18n(packedFile.readAll(), root)) {
+                const QHash<QString, QStringList> zhKeys = orderedZhModuleKeys(builtinDir, modules);
+                if (lang == UiLanguage::ZhCn) {
+                    for (const QString &mod : modules) {
+                        const QStringList &keys = zhKeys.value(mod);
+                        KeyDict modEntries;
+                        modEntries.reserve(keys.size());
+                        for (const QString &k : keys) {
+                            modEntries.insert(k, k);
+                            if (!k.isEmpty())
+                                pack.flat.insert(k, k);
+                        }
+                        pack.modules.insert(mod, std::move(modEntries));
+                    }
+                    return pack;
+                }
+                const QJsonObject valuesObj = root.value(QStringLiteral("values")).toObject();
+                for (const QString &mod : modules) {
+                    const QStringList &keys = zhKeys.value(mod);
+                    const QJsonArray vals = valuesObj.value(mod).toArray();
+                    const int count = qMin(keys.size(), vals.size());
+                    KeyDict modEntries;
+                    modEntries.reserve(keys.size());
+                    for (int i = 0; i < count; ++i) {
+                        const QString &k = keys.at(i);
+                        const QString val = vals.at(i).toString();
+                        modEntries.insert(k, val);
+                        if (!val.isEmpty())
+                            pack.flat.insert(k, val);
+                    }
+                    pack.modules.insert(mod, std::move(modEntries));
+                }
+                return pack;
+            }
+        }
+    }
+
     for (const QString &mod : modules) {
-        QFile f(QStringLiteral(":/i18n/%1/%2.json").arg(locKey, mod));
+        const QString fsPath = builtinDir.isEmpty()
+                                   ? QString{}
+                                   : QDir(builtinDir).filePath(QStringLiteral("%1/%2.json").arg(locKey, mod));
+        QFile f(!fsPath.isEmpty() && QFileInfo::exists(fsPath)
+                    ? fsPath
+                    : QStringLiteral(":/i18n/%1/%2.json").arg(locKey, mod));
         if (!f.open(QIODevice::ReadOnly))
             continue;
         QString ignoredLoc, ignoredMod;
@@ -615,6 +799,22 @@ void warmupUiLanguagesAsync() {
             preloadUiLanguage(lang);
         }
     }).detach();
+}
+
+void evictInactiveUiLanguages(UiLanguage keep) {
+    QMutexLocker locker(&builtinCacheMutex());
+    auto &cache = builtinLocaleCacheStorage();
+    for (auto it = cache.begin(); it != cache.end(); ) {
+        if (it.key() != keep || keep == UiLanguage::ZhCn)
+            it = cache.erase(it);
+        else
+            ++it;
+    }
+}
+
+int loadedBuiltinUiLanguageCount() {
+    QMutexLocker locker(&builtinCacheMutex());
+    return builtinLocaleCacheStorage().size();
 }
 
 QStringList availableTranslationModules() {

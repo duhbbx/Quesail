@@ -146,7 +146,38 @@ if(NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
 endif()
 target_sources(quesail_core PRIVATE src/core/iris_sources.cpp src/core/intersystems_atelier.cpp src/core/dremio.cpp src/core/h2_objects.cpp src/core/hsql_objects.cpp src/core/derby_objects.cpp src/core/ignite3_objects.cpp src/core/ignite3_accounts.cpp src/core/ignite2_objects.cpp)
 find_package(ZLIB QUIET)
-target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp)
+target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n_meta.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT Python3_EXECUTABLE)
+    find_program(Python3_EXECUTABLE NAMES python3 python REQUIRED)
+endif()
+set(quesail_i18n_out_dir "${CMAKE_BINARY_DIR}/i18n")
+set(quesail_i18n_pack_outputs
+    "${quesail_i18n_out_dir}/modules.json"
+    "${quesail_i18n_out_dir}/schema.json"
+    "${quesail_i18n_out_dir}/zh_CN.qi18n"
+    "${quesail_i18n_out_dir}/zh_TW.qi18n"
+    "${quesail_i18n_out_dir}/en_US.qi18n"
+    "${quesail_i18n_out_dir}/fr_FR.qi18n"
+    "${quesail_i18n_out_dir}/de_DE.qi18n"
+    "${quesail_i18n_out_dir}/ja_JP.qi18n"
+    "${quesail_i18n_out_dir}/ko_KR.qi18n"
+    "${quesail_i18n_out_dir}/es_ES.qi18n")
+file(GLOB_RECURSE quesail_i18n_pack_inputs CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/resources/i18n/*.json")
+add_custom_command(
+    OUTPUT ${quesail_i18n_pack_outputs}
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/compile-i18n-packs.py"
+            --input "${CMAKE_SOURCE_DIR}/resources/i18n"
+            --output "${quesail_i18n_out_dir}"
+            --quiet
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/compile-i18n-packs.py" ${quesail_i18n_pack_inputs}
+    COMMENT "Compiling on-demand compressed .qi18n translation packs"
+    VERBATIM)
+add_custom_target(quesail_i18n_packs DEPENDS ${quesail_i18n_pack_outputs})
+add_dependencies(quesail_core quesail_i18n_packs)
+set_source_files_properties(src/core/i18n.cpp PROPERTIES
+    COMPILE_DEFINITIONS "QUESAIL_BUILD_I18N_DIR=\"${quesail_i18n_out_dir}\";QUESAIL_SOURCE_I18N_DIR=\"${CMAKE_SOURCE_DIR}/resources/i18n\"")
 if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     set_property(SOURCE src/core/chart_model.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
 endif()
@@ -158,6 +189,7 @@ endif()
 if(QUESAIL_ENABLE_PCH)
     set_source_files_properties(
         src/core/version.cpp
+        src/core/i18n.cpp
         src/core/chart_model.cpp
         src/core/xlsx_codec.cpp
         src/core/grid_analytics.cpp
@@ -906,8 +938,10 @@ if(NOT QUESAIL_HARMONYOS)
     if(APPLE)
         set_target_properties(quesail-cli PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
         install(TARGETS quesail-cli RUNTIME DESTINATION "quesail.app/Contents/MacOS")
+        install(DIRECTORY "${quesail_i18n_out_dir}" DESTINATION "quesail.app/Contents/Resources")
     else()
         install(TARGETS quesail-cli RUNTIME DESTINATION bin)
+        install(DIRECTORY "${quesail_i18n_out_dir}" DESTINATION "share/quesail")
     endif()
 endif()
 include(cmake/QuesailJdbc.cmake)

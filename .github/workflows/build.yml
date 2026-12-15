@@ -216,6 +216,9 @@ jobs:
             New-Item -ItemType Directory -Path "$package/jdbc" -Force | Out-Null
             Copy-Item build/jdbc/quesail-jdbc-bridge.jar "$package/jdbc"
           }
+          if (Test-Path 'build/i18n') {
+            Copy-Item 'build/i18n' "$package/i18n" -Recurse -Force
+          }
           if ($env:EDITION -eq '10') {
             & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

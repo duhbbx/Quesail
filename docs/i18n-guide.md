@@ -19,7 +19,7 @@ Quesail 采用**全量源码覆盖的三层多语言架构**：运行时零侵�
 
 ## 2. 13 个功能模块与目录结构
 
-全量抽取后共包含约 19,475 条唯一简体中文文案，按所属功能拆分为 13 个模块：
+全量抽取后共包含约 2.1 万条唯一简体中文文案，按所属功能拆分为 13 个模块（源码使用 `resources/i18n/<locale>/<module>.json` 维护，构建时由 `scripts/compile-i18n-packs.py` 编译为按序索引的 `zlib` 压缩包 `resources -> build/i18n/<locale>.qi18n`）。
 
 | 模块 ID | 适用范围 | 说明 |
 |---|---|---|
@@ -37,13 +37,13 @@ Quesail 采用**全量源码覆盖的三层多语言架构**：运行时零侵�
 | `core_query` | 核心查询 | 查询服务、SQL 安全分析、结果编辑与方言脚本辅助 |
 | `core_tools` | 核心工具 | BI、监控、脱敏、同步、自动化、插件与基础设施后端文案 |
 
-目录组织（懒加载，嵌入 Qt 资源 `:/i18n/...`，同时支持外部 `<dataDir>/i18n/` 热覆盖）：
+目录组织（源码维护拆分 JSON，构建产物按语种编译为 `build/i18n/<locale>.qi18n` 并随桌面端分发；`i18n_meta.qrc` 仅内置极小的 `modules.json` / `schema.json` 元数据，同时支持外部 `<dataDir>/i18n/` 热覆盖）：
 
 ```text
 resources/i18n/
 ├── modules.json
 ├── schema.json
-├── i18n.qrc
+├── i18n_meta.qrc
 └── <locale>/
     ├── manifest.json
     ├── common.json
@@ -59,8 +59,8 @@ resources/i18n/
    - 当语言处于默认 `zh_CN` 且控件未经过重译时直接走零开销快速路径。
 2. **动态 `.arg()` 模板封装 (`scripts/wrap-i18n-arg.py`)**：
    - 将源码中带占位符的 `QStringLiteral("... %1").arg(...)` 等动态拼接提前封装为 `quesail::trText(QStringLiteral("... %1")).arg(...)`，保证运行时传入控件前已完成模板本地化。
-3. **懒加载与安全回退 (`src/core/i18n.cpp`)**：
-   - 仅在首次切换到对应语种时按需解析该语种的 JSON 资源包；任何空字符串 `""` 或缺失词条自动安全回退到 `zh_CN` 原文。
+3. **按需加载、切换淘汰与安全回退 (`src/core/i18n.cpp`)**：
+   - 启动阶段仅预热当前激活语种（默认 `zh_CN` 零开销不加载任何压缩包）；仅在切换到目标语种时按需解压对应 `<locale>.qi18n` 包，并在切换语种后调用 `evictInactiveUiLanguages(...)` 释放非激活语种内存；任何空字符串 `""` 或缺失词条自动安全回退到 `zh_CN` 原文。
 
 ## 4. 抽取与校验脚本（全量不中断 CI 门禁）
 
@@ -70,8 +70,9 @@ resources/i18n/
 # 1. 自动给新增的带中文 .arg(...) 模板包裹 trText（覆盖 apps/desktop、src/core、include/quesail、src/drivers）
 python3 scripts/wrap-i18n-arg.py --apply
 
-# 2. 全量抽取更新 13 模块 × 8 语种 JSON（同时覆盖 apps/desktop、src/core、include/quesail、src/drivers 及只读抽取 src/sql、apps/tools；无损保留已有译文）
+# 2. 全量抽取更新 13 模块 × 8 语种 JSON（同时覆盖 apps/desktop、src/core、include/quesail、src/drivers 及只读抽取 src/sql、apps/tools；无损保留已有译文；可加 --prune 清理源码已删除的废弃键）
 python3 scripts/extract-i18n.py
+python3 scripts/extract-i18n.py --prune
 
 # 3. 校验源码是否存在未抽取到 zh_CN 的中文文案（--check 只读校验，列出全部遗漏）
 python3 scripts/extract-i18n.py --check

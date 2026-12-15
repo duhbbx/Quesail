@@ -93,6 +93,16 @@ bool isUiLanguagePreloaded(UiLanguage lang);
 void warmupUiLanguagesAsync();
 
 /**
+ * Evicts cached built-in locale packs other than `keep` to bound runtime memory footprint.
+ */
+void evictInactiveUiLanguages(UiLanguage keep = currentUiLanguage());
+
+/**
+ * Returns the number of built-in locale packs currently resident in memory.
+ */
+int loadedBuiltinUiLanguageCount();
+
+/**
  * Returns the ordered list of modular i18n pack IDs ("common", "menu", "connection", "query", "migration", "tools").
  */
 QStringList availableTranslationModules();
