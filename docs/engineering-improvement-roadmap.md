@@ -21,10 +21,10 @@
 
 **目标**：显著缩短 C++ 增量编译与测试链接耗时，为后续大文件重构解除“改一个头文件全量重编”的阻力。
 
-- [ ] **启用预编译头（PCH）与按域拆库**（[`CMakeLists.txt`](../CMakeLists.txt)）：
+- [x] **启用预编译头（PCH）与按域拆库**（[`CMakeLists.txt`](../CMakeLists.txt)）：
   - 为 `quesail_core`、`quesail_desktop` 开启轻量、只含稳定 STL / Qt 高频头的 `target_precompile_headers`（显式兼容 `QUESAIL_WIN7` / MSVC）。
-  - 将当前 267 个文件的单体 `quesail_desktop` 拆分为 `quesail_desktop_ui`（基础控件、主题、i18n）、`quesail_desktop_query`（编辑器、结果网格、结果集内联编辑）、`quesail_desktop_design`（表/视图/例程/ER 设计器）、`quesail_desktop_infra`（SSH/SFTP/端口转发/ServerOps/对象存储/K8s）、`quesail_desktop_transfer`（导入导出/数据比对/迁移向导）与 `quesail_desktop_shell`（`MainWindow`、导航树与工作区集成）。
-- [ ] **拆分巨型测试套**：将 18,067 行的 [`tests/ui_test.cpp`](../tests/ui_test.cpp) 与 17,479 行的 [`tests/workbench_regression_test.cpp`](../tests/workbench_regression_test.cpp) 按功能域拆分为多个聚焦的 `.cpp` 翻译单元，并行编译且各自可独立 `ctest -R` 秒级回归。
+  - 将当前 267 个文件的单体 `quesail_desktop` 拆分为 `quesail_desktop_ui`（基础控件、主题、i18n）、`quesail_desktop_editor`（编辑器、结果模型、SQL 工具与图表）、`quesail_desktop_infra`（SSH/SFTP/端口转发/ServerOps/对象存储/K8s/Redis）、`quesail_desktop_transfer`（导入/迁移/比对/分析）、`quesail_desktop_design`（表设计/账号/作业/监控/ER 画布）与 `quesail_desktop`（外壳控制器、`MainWindow`、导航树与工作区集成）。
+- [x] **拆分巨型测试套**：将 18,000+ 行的 [`tests/ui_test.cpp`](../tests/ui_test.cpp) 与 [`tests/workbench_regression_test.cpp`](../tests/workbench_regression_test.cpp) 各按 4 个并行 `.cpp` 翻译单元拆开并接入 PCH，并行编译且各自独立回归。
 
 **验证门槛**：全量构建与 macOS/Linux/Win7 构建通过；改动单一 UI 模块后的增量重编时间显著下降且 CTest 数量与覆盖率不降。
 

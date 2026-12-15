@@ -12,6 +12,7 @@ if(QUESAIL_VERSION_SUFFIX)
 else()
     set(QUESAIL_FULL_VERSION "${PROJECT_VERSION}")
 endif()
+option(QUESAIL_ENABLE_PCH "Enable precompiled headers for core, desktop, and large test targets" ON)
 option(QUESAIL_USE_CCACHE "Use ccache or sccache compiler launcher when available" ON)
 if(QUESAIL_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE_C_COMPILER_LAUNCHER)
     find_program(QUESAIL_COMPILER_LAUNCHER NAMES ccache sccache)
@@ -153,6 +154,21 @@ if(TARGET ZLIB::ZLIB)
     set_property(SOURCE src/core/xlsx_codec.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_XLSX_ZLIB)
     set_property(SOURCE src/core/grid_analytics.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_GRID_ZLIB)
     target_link_libraries(quesail_core PRIVATE ZLIB::ZLIB)
+endif()
+if(QUESAIL_ENABLE_PCH)
+    set_source_files_properties(
+        src/core/version.cpp
+        src/core/chart_model.cpp
+        src/core/xlsx_codec.cpp
+        src/core/grid_analytics.cpp
+        src/sql/lexer.cpp
+        src/sql/script.cpp
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_precompile_headers(quesail_core PRIVATE
+        <QByteArray> <QDateTime> <QHash> <QJsonArray> <QJsonDocument> <QJsonObject>
+        <QList> <QMap> <QObject> <QRegularExpression> <QSet> <QString> <QStringList>
+        <QVariant> <QVector> <algorithm> <atomic> <functional> <memory> <optional>
+        <string> <vector>)
 endif()
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)
@@ -420,28 +436,106 @@ target_include_directories(quesail_vterm PUBLIC "${quesail_vterm_SOURCE_DIR}/inc
 set_target_properties(quesail_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
     AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 find_package(ZLIB QUIET)
-set(quesail_er_sources apps/desktop/er_canvas.cpp apps/desktop/er_pane.cpp
-    apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/dictionary_wizard.cpp apps/desktop/er_controller.cpp)
-set(quesail_quick_entry_sources apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/mysql_event_dialog.cpp apps/desktop/scheduled_jobs_dialog.cpp apps/desktop/quick_backup.cpp apps/desktop/object_storage_pane.cpp apps/desktop/comm_pane.cpp apps/desktop/server_ops_pane.cpp apps/desktop/schema_compare_pane.cpp apps/desktop/data_compare_pane.cpp apps/desktop/query_history_pane.cpp apps/desktop/import_wizard_dialog.cpp apps/desktop/third_party_import_dialog.cpp apps/desktop/data_transfer_pane.cpp apps/desktop/migration_copilot_panel.cpp apps/desktop/migration_report_dashboard.cpp apps/desktop/migration_report_pdf.cpp apps/desktop/db_monitor_pane.cpp apps/desktop/file_analytics_pane.cpp apps/desktop/lineage_plan_pane.cpp apps/desktop/chart_view_widget.cpp apps/desktop/federated_query_pane.cpp apps/desktop/pii_masking_dialog.cpp apps/desktop/cell_inspector_drawer.cpp apps/desktop/visual_query_builder_pane.cpp apps/desktop/bi_dashboard_pane.cpp apps/desktop/automation_pane.cpp apps/desktop/team_sync_dialog.cpp apps/desktop/git_workspace_pane.cpp apps/desktop/keymap_dialog.cpp apps/desktop/cloud_secret_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/olap_designer_dialog.cpp apps/desktop/infra_browser_pane.cpp apps/desktop/plugin_manager_dialog.cpp apps/desktop/mq_ssh_tools_dialog.cpp apps/desktop/quick_jump_dialog.cpp)
-set(quesail_desktop_library_sources
-    apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
-    apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/dependency_graph_view.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp
-    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp apps/desktop/memory_monitor_dialog.cpp
-    apps/desktop/select.cpp apps/desktop/hover_details.cpp apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/ssh_pane.cpp apps/desktop/ssh_forward_pane.cpp apps/desktop/ssh_terminal.cpp apps/desktop/ssh_key_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/redis_value_formats.cpp
-    ${quesail_er_sources} ${quesail_quick_entry_sources})
-add_library(quesail_desktop STATIC ${quesail_desktop_library_sources})
-target_include_directories(quesail_desktop PUBLIC apps/desktop)
-target_link_libraries(quesail_desktop PUBLIC quesail_core ${QUESAIL_QT}::Widgets quesail_vterm)
+set(quesail_desktop_ui_sources
+    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
+    apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
+    apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp
+    apps/desktop/task_center.cpp apps/desktop/operation_monitor.cpp apps/desktop/memory_monitor_dialog.cpp
+    apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp)
+add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
+target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
+target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
+if(APPLE)
+    target_sources(quesail_desktop_ui PRIVATE apps/desktop/context_menu_mac.mm)
+    set_source_files_properties(apps/desktop/context_menu_mac.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit")
+endif()
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_ui PRIVATE
+        <QAction> <QByteArray> <QColor> <QDateTime> <QDialog> <QFont> <QHBoxLayout>
+        <QHash> <QIcon> <QJsonArray> <QJsonDocument> <QJsonObject> <QLabel> <QLineEdit>
+        <QList> <QMap> <QMenu> <QObject> <QPainter> <QPlainTextEdit> <QPushButton>
+        <QRegularExpression> <QSet> <QSplitter> <QString> <QStringList> <QTabWidget>
+        <QTableView> <QTimer> <QToolButton> <QVBoxLayout> <QVariant> <QVector> <QWidget>
+        <algorithm> <atomic> <functional> <memory> <optional> <string> <vector>)
+endif()
+
+set(quesail_desktop_editor_sources
+    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
+    apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp
+    apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/cell_inspector_drawer.cpp
+    apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/neo4j_graph_view.cpp
+    apps/desktop/query_messages.cpp apps/desktop/query_history_pane.cpp apps/desktop/query_parameter_dialog.cpp
+    apps/desktop/chart_view_widget.cpp apps/desktop/lineage_plan_pane.cpp apps/desktop/visual_query_builder_pane.cpp
+    apps/desktop/federated_query_pane.cpp apps/desktop/bi_dashboard_pane.cpp apps/desktop/sql_conversion.cpp
+    apps/desktop/sql_optimization.cpp)
+add_library(quesail_desktop_editor STATIC ${quesail_desktop_editor_sources})
+target_link_libraries(quesail_desktop_editor PUBLIC quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_editor REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_desktop_infra_sources
+    apps/desktop/ssh_pane.cpp apps/desktop/ssh_forward_pane.cpp apps/desktop/ssh_terminal.cpp
+    apps/desktop/ssh_key_dialog.cpp apps/desktop/server_ops_pane.cpp apps/desktop/object_storage_pane.cpp
+    apps/desktop/comm_pane.cpp apps/desktop/infra_browser_pane.cpp apps/desktop/mq_ssh_tools_dialog.cpp
+    apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_value_formats.cpp apps/desktop/cloud_secret_dialog.cpp)
+add_library(quesail_desktop_infra STATIC ${quesail_desktop_infra_sources})
+target_link_libraries(quesail_desktop_infra PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_vterm)
 if(TARGET quesail_hiredis)
-    add_dependencies(quesail_desktop quesail_hiredis)
+    add_dependencies(quesail_desktop_infra quesail_hiredis)
 endif()
 if(TARGET ZLIB::ZLIB)
     set_property(SOURCE apps/desktop/redis_value_formats.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_REDIS_ZLIB)
-    target_link_libraries(quesail_desktop PRIVATE ZLIB::ZLIB)
+    target_link_libraries(quesail_desktop_infra PRIVATE ZLIB::ZLIB)
 endif()
-if(APPLE)
-    target_sources(quesail_desktop PRIVATE apps/desktop/context_menu_mac.mm)
-    target_link_libraries(quesail_desktop PUBLIC "-framework AppKit")
+if(QUESAIL_ENABLE_PCH)
+    set_source_files_properties(apps/desktop/redis_value_formats.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_precompile_headers(quesail_desktop_infra PRIVATE
+        <QAction> <QByteArray> <QColor> <QDateTime> <QDialog> <QFont> <QHBoxLayout>
+        <QHash> <QIcon> <QJsonArray> <QJsonDocument> <QJsonObject> <QLabel> <QLineEdit>
+        <QList> <QMap> <QMenu> <QObject> <QPainter> <QPlainTextEdit> <QPushButton>
+        <QRegularExpression> <QSet> <QSplitter> <QString> <QStringList> <QTabWidget>
+        <QTableView> <QTimer> <QToolButton> <QVBoxLayout> <QVariant> <QVector> <QWidget>
+        <algorithm> <atomic> <functional> <memory> <optional> <string> <vector>)
+endif()
+
+set(quesail_desktop_transfer_sources
+    apps/desktop/schema_compare_pane.cpp apps/desktop/third_party_import_dialog.cpp apps/desktop/data_transfer_pane.cpp
+    apps/desktop/migration_copilot_panel.cpp apps/desktop/migration_report_dashboard.cpp apps/desktop/migration_report_pdf.cpp
+    apps/desktop/file_analytics_pane.cpp apps/desktop/pii_masking_dialog.cpp)
+add_library(quesail_desktop_transfer STATIC ${quesail_desktop_transfer_sources})
+target_link_libraries(quesail_desktop_transfer PUBLIC quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_transfer REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_desktop_design_sources
+    apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/object_dialogs.cpp
+    apps/desktop/dependency_graph_view.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp
+    apps/desktop/cql_view_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/table_report_dialog.cpp
+    apps/desktop/olap_designer_dialog.cpp apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp
+    apps/desktop/mysql_event_dialog.cpp apps/desktop/scheduled_jobs_dialog.cpp apps/desktop/db_monitor_pane.cpp
+    apps/desktop/er_canvas.cpp)
+add_library(quesail_desktop_design STATIC ${quesail_desktop_design_sources})
+target_link_libraries(quesail_desktop_design PUBLIC quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop_design REUSE_FROM quesail_desktop_ui)
+endif()
+
+set(quesail_er_sources apps/desktop/er_pane.cpp
+    apps/desktop/report_export.cpp apps/desktop/dictionary_document.cpp apps/desktop/dictionary_wizard.cpp apps/desktop/er_controller.cpp)
+set(quesail_quick_entry_sources apps/desktop/quick_entry_bar.cpp apps/desktop/quick_entries.cpp apps/desktop/quick_backup.cpp apps/desktop/data_compare_pane.cpp apps/desktop/import_wizard_dialog.cpp apps/desktop/automation_pane.cpp apps/desktop/team_sync_dialog.cpp apps/desktop/git_workspace_pane.cpp apps/desktop/quick_jump_dialog.cpp)
+set(quesail_desktop_library_sources
+    apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
+    apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/query_pane.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/data_pane.cpp
+    apps/desktop/result_grid.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_workspace_tools.cpp
+    ${quesail_er_sources} ${quesail_quick_entry_sources})
+add_library(quesail_desktop STATIC ${quesail_desktop_library_sources})
+target_link_libraries(quesail_desktop PUBLIC
+    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui)
+if(QUESAIL_ENABLE_PCH)
+    target_precompile_headers(quesail_desktop REUSE_FROM quesail_desktop_infra)
 endif()
 set(quesail_icon_resources
     resources/connection/connection_icons.qrc
@@ -607,8 +701,18 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_executable(quesail-grid-analytics-tests tests/grid_analytics_test.cpp)
     target_link_libraries(quesail-grid-analytics-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
     add_test(NAME quesail-grid-analytics COMMAND quesail-grid-analytics-tests)
-    add_executable(quesail-workbench-regression-tests tests/workbench_regression_test.cpp resources/branding/quesail.qrc ${quesail_icon_resources})
+    add_executable(quesail-workbench-regression-tests
+        tests/workbench_regression_test.hpp
+        tests/workbench_regression_test.cpp
+        tests/workbench_regression_test_part2.cpp
+        tests/workbench_regression_test_part3.cpp
+        tests/workbench_regression_test_part4.cpp
+        resources/branding/quesail.qrc ${quesail_icon_resources})
     target_link_libraries(quesail-workbench-regression-tests PRIVATE quesail_desktop quesail_sql_frontend ${QUESAIL_QT}::Test)
+    if(QUESAIL_ENABLE_PCH)
+        target_precompile_headers(quesail-workbench-regression-tests PRIVATE
+            <QtTest> <QApplication> <QDialog> <QTableView> <QTabWidget> <QWidget> <QString> <QVariant> <QVector>)
+    endif()
     if(TARGET quesail-jdbc)
         add_dependencies(quesail-workbench-regression-tests quesail-jdbc)
     endif()
@@ -674,8 +778,18 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_dependencies(quesail-tests quesail-jdbc)
     endif()
     add_test(NAME quesail-core COMMAND quesail-tests)
-    add_executable(quesail-ui-tests tests/ui_test.cpp resources/branding/quesail.qrc ${quesail_icon_resources})
+    add_executable(quesail-ui-tests
+        tests/ui_test.hpp
+        tests/ui_test.cpp
+        tests/ui_test_part2.cpp
+        tests/ui_test_part3.cpp
+        tests/ui_test_part4.cpp
+        resources/branding/quesail.qrc ${quesail_icon_resources})
     target_link_libraries(quesail-ui-tests PRIVATE quesail_desktop ${QUESAIL_QT}::Test)
+    if(QUESAIL_ENABLE_PCH)
+        target_precompile_headers(quesail-ui-tests PRIVATE
+            <QtTest> <QApplication> <QDialog> <QTableView> <QTabWidget> <QWidget> <QString> <QVariant> <QVector>)
+    endif()
     if(QUESAIL_WITH_JDBC)
         add_dependencies(quesail-ui-tests quesail-jdbc)
     endif()

@@ -1,0 +1,386 @@
+#pragma once
+
+#include "application_settings.hpp"
+#include "cell_inspector_drawer.hpp"
+#include "connection_categories.hpp"
+#include "connection_controller.hpp"
+#include "connection_dialog.hpp"
+#include "connection_options_editor.hpp"
+#include "data_compare_pane.hpp"
+#include "data_pane.hpp"
+#include "editor.hpp"
+#include <QContextMenuEvent>
+#include <QMenu>
+#include "editor_completion.hpp"
+#include "editor_diagnostics.hpp"
+#include "estimated_plan_view.hpp"
+#include "export_paths.hpp"
+#include "import_wizard_dialog.hpp"
+#include "navigation_pane.hpp"
+#include "quick_jump_dialog.hpp"
+#include "query_pane.hpp"
+#include "redis_browser_pane.hpp"
+#include "result_grid.hpp"
+#include "result_model.hpp"
+#include "schema_compare_pane.hpp"
+#include "source_pane.hpp"
+#include "table_pane.hpp"
+#include "sqlite_fixture.hpp"
+#include "ui_i18n_filter.hpp"
+#include "workspace_tabs.hpp"
+#include "quesail/agent_access.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/agent_management.hpp"
+#include "quesail/ai_profiles.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/auto_updater.hpp"
+#include "quesail/automation_pipeline.hpp"
+#include "quesail/background_tasks.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/chart_model.hpp"
+#include "quesail/clickhouse_database_export.hpp"
+#include "quesail/cloud_auth.hpp"
+#include "quesail/cockroach_schema_export.hpp"
+#include "quesail/connection_archive.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/cql_values.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/data_compare.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/data_generation.hpp"
+#include "quesail/data_transfer.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/db2_schema_export.hpp"
+#include "quesail/db_monitor.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/duckdb_schema_export.hpp"
+#include "quesail/dynamodb.hpp"
+#include "quesail/er_model.hpp"
+#include "quesail/er_svg_export.hpp"
+#include "quesail/estimated_plan.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/fk_navigation.hpp"
+#include "quesail/grid_analytics.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/http_documents.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/http_tunnel.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/k8s_ldap_tools.hpp"
+#include "quesail/kafka_commands.hpp"
+#include "quesail/keymap_presets.hpp"
+#include "quesail/local_file_analytics.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/mqtt_commands.hpp"
+#include "quesail/mysql_accounts.hpp"
+#include "quesail/mysql_trigger_design.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/nats_commands.hpp"
+#include "quesail/navigation_display.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/object_dependencies.hpp"
+#include "quesail/oceanbase_dump.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/pgwire_export.hpp"
+#include "quesail/pii_masking.hpp"
+#include "quesail/postgres_materialized_view.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/query_analysis.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/query_history.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/query_snippets.hpp"
+#include "quesail/rabbitmq_commands.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/redshift_catalog.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/scheduled_jobs.hpp"
+#include "quesail/schema_compare.hpp"
+#include "quesail/script_document.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/server_accounts.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql_editor_helpers.hpp"
+#include "quesail/sql_file_task.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/ssh_session.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include "quesail/table_actions.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/tablespaces.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/third_party_import.hpp"
+#include "quesail/team_sync.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/types.hpp"
+#include "quesail/ui_theme.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/visual_query_builder.hpp"
+#include "quesail/xlsx_codec.hpp"
+#include "quesail/zookeeper_commands.hpp"
+#include "../src/core/ai_protocol.hpp"
+#include "../src/drivers/http_json.hpp"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QColor>
+#include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QHeaderView>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QNetworkRequest>
+#include <QScopeGuard>
+#include <QScopedPointer>
+#include <QSettings>
+#include <QTreeWidget>
+#include <QStandardItemModel>
+#include "editor_completion_popup.hpp"
+#include <QTabBar>
+#include <QTableView>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTime>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QWheelEvent>
+#include <QtEndian>
+#include <QtTest>
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+class WorkbenchRegressionTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void testMetadataSchemaTableSearch();
+    void testSqlServerAuthModes();
+    void testOpenSshIncludeExpansion();
+    void testResultModelTypeColorsAndUnixTimestamp();
+    void testSqlCodeScreenshotRendering();
+    void testCsvCommaQuoting();
+    void testXlsxDecimalAndLeadingZeros();
+    void testPostgresDateCastAndCteCompletion();
+    void testSqlBlockPairs();
+    void testSqlServerTokenSelection();
+    void testDesktopCompletionScope();
+    void testNamedSqlFolds();
+    void testCommentedQueryResultSelection();
+    void testSelectedSqlLineBreaks();
+    void testCurrentStatementTerminator();
+    void testInterSystemsStatementBoundary();
+    void testCurrentStatementClientCommands();
+    void testStatementAtLineEnd();
+    void testDashedRelationCompletion();
+    void testClientParameterCompletion();
+    void testTargetColumnComments();
+    void testSnippetCompletionTabStops();
+    void testScopedCompletionComments();
+    void testSnippetReplacementBoundaries();
+    void testCompletionPopupKeys();
+    void testCompletionOverlayLifetime();
+    void testCompletionKeywordCase();
+    void testCompletionBomOffsets();
+    void testCompletionBeforeClause();
+    void testCompletionPrefixTriggers();
+    void testManualF6Completion();
+    void testAutomaticAliasEnter();
+    void testQualifiedStarCompletion();
+    void testQuotedValueDragSelection();
+    void testPostgresCompletionNavigation();
+    void testViewDefinitionNavigation();
+    void testSqlFileDirectiveLexing();
+    void testLongFailedSqlExport();
+    void testQualifiedCatalogCompletion();
+    void testDesktopCatalogCompletion();
+    void testEditorSyntaxLocations();
+    void testSqlServerRoutineCompletion();
+    void testSqlServerDatabaseDiagnostics();
+    void testDialectQueryCatalogDiagnostics();
+    void testMigrationBigintPreservation();
+    void testSprintACloudAuthSnowflakeAndProxy();
+    void testSprintB1NavigationDisplayAndClone();
+    void testSprintB2SqlEditorHelpers();
+    void testInsertProjectionPairs();
+    void testInsertStatusAfterDiagnostics();
+    void testSprintCDamengVarcharAndOracleRowId();
+    void testSprintDAiTemperatureAndGridEnhancements();
+    void testSprintEGridCommentsDdlGuardAndMinimalQuoting();
+    void testSprintFTransferMappingTriggersAndOutline();
+    void testSprintGKerberosMysqlWslAndTeamSyncRemote();
+    void testSprintHImportPreviewCompileErrorsAndFuzzyJump();
+    void testSprintIMcpMaskingFkJumpCopyPasteJsonTreeAndEmacs();
+    void testSprintIBugRegressions();
+    void testSprintJUuidInvisibleCharsHoverImportIgnoreAndMultiSql();
+    void testSprintJBugRegressions();
+    void testSprintKInListCommentTabsDmyDateAndFailedSqlExport();
+    void testSprintKBugRegressions();
+    void testSprintLSourceSaveAlterCopyTabPrefixPlanColorAndF12();
+    void testSprintLBugRegressions();
+    void testSprintMNavSearchAliasRenameDiffHtmlAndRedisCollapse();
+    void testSprintMBugRegressions();
+    void testSprintNFilterDefaultsInlineCommentsDdlModeHighlightAndDiff();
+    void testSprintNBugRegressions();
+    void testSprintOMultiSqlProgressHighlightFreqFavoritesXlsxAndJdbcProps();
+    void testSprintOBugFixesAndRegressions();
+    void testSprintPFeatures();
+    void testSprintPBugFixesAndRegressions();
+    void testSprintQFeatures();
+    void testSprintQBugFixesAndRegressions();
+    void testSprintRFeatures();
+    void testSprintRBugFixesAndRegressions();
+    void testSprintSFeatures();
+    void testSprintSBugFixesAndRegressions();
+    void testSprintTFeatures();
+    void testSprintTBugFixesAndRegressions();
+    void testSprintUFeatures();
+    void testSprintUBugFixesAndRegressions();
+    void testSprintVFeatures();
+    void testSprintVBugFixesAndRegressions();
+    void testSprintWFeatures();
+    void testSprintWBugFixesAndRegressions();
+    void testSprintXFeatures();
+    void testSprintXBugFixesAndRegressions();
+    void testSprintYFeatures();
+    void testSprintYBugFixesAndRegressions();
+    void testSprintZFeatures();
+    void testSprintZBugFixesAndRegressions();
+    void testSprintAAFeatures();
+    void testSprintAABugFixesAndRegressions();
+    void testSprintABFeatures();
+    void testSprintABBugFixesAndRegressions();
+    void testSprintACFeatures();
+    void testSprintACBugFixesAndRegressions();
+    void testSprintADFeatures();
+    void testSprintADBugFixesAndRegressions();
+    void testSprintAEFeatures();
+    void testSprintAEBugFixesAndRegressions();
+    void testSprintAFFeatures();
+    void testSprintAFBugFixesAndRegressions();
+    void testSprintAGFeatures();
+    void testSprintAGBugFixesAndRegressions();
+    void testSprintAHFeatures();
+    void testSprintAHBugFixesAndRegressions();
+    void testSprintAIFeatures();
+    void testSprintAIBugFixesAndRegressions();
+    void testSprintAJFeatures();
+    void testSprintAJBugFixesAndRegressions();
+    void testSprintAKFeatures();
+    void testSprintAKBugFixesAndRegressions();
+    void testSprintALFeatures();
+    void testSprintALBugFixesAndRegressions();
+    void testSprintAMFeatures();
+    void testSprintAMBugFixesAndRegressions();
+    void testSprintANFeatures();
+    void testSprintANBugFixesAndRegressions();
+    void testSprintAOFeatures();
+    void testSprintAOBugFixesAndRegressions();
+    void testSprintAPFeatures();
+    void testSprintAPBugFixesAndRegressions();
+    void testSprintAQFeatures();
+    void testSprintAQBugFixesAndRegressions();
+    void testSprintARFeatures();
+    void testSprintARBugFixesAndRegressions();
+    void testSprintASFeatures();
+    void testSprintASBugFixesAndRegressions();
+    void testSprintATFeatures();
+    void testSprintATBugFixesAndRegressions();
+    void testSprintAUFeatures();
+    void testSprintAUBugFixesAndRegressions();
+    void testSprintAVFeatures();
+    void testSprintAVBugFixesAndRegressions();
+    void testSprintAWFeatures();
+    void testSprintAWBugFixesAndRegressions();
+    void testSprintAXFeatures();
+    void testSprintAXBugFixesAndRegressions();
+    void testSprintAYFeatures();
+    void testSprintAYBugFixesAndRegressions();
+    void testSprintAZFeatures();
+    void testSprintAZBugFixesAndRegressions();
+    void testSprintBAFeatures();
+    void testSprintBABugFixesAndRegressions();
+    void testSprintBBFeatures();
+    void testSprintBBBugFixesAndRegressions();
+    void testSprintBCFeatures();
+    void testSprintBCBugFixesAndRegressions();
+    void testSprintBDFeatures();
+    void testSprintBDBugFixesAndRegressions();
+    void testSprintBEFeatures();
+    void testSprintBEBugFixesAndRegressions();
+    void testSprintBFFeatures();
+    void testSprintBFBugFixesAndRegressions();
+    void testSprintBGFeatures();
+    void testSprintBGBugFixesAndRegressions();
+    void testSprintBHFeatures();
+    void testSprintBHBugFixesAndRegressions();
+    void testSprintBIFeatures();
+    void testSprintBIBugFixesAndRegressions();
+    void testSprintBJFeatures();
+    void testSprintBJBugFixesAndRegressions();
+    void testSprintBKFeatures();
+    void testSprintBKBugFixesAndRegressions();
+    void testSprintBLFeatures();
+    void testSprintBLBugFixesAndRegressions();
+    void testSprintBMFeatures();
+    void testSprintBMBugFixesAndRegressions();
+    void testSprintBNFeatures();
+    void testSprintBNBugFixesAndRegressions();
+    void testSprintBOFeatures();
+    void testSprintBOBugFixesAndRegressions();
+    void testSprintBPFeatures();
+    void testSprintBPBugFixesAndRegressions();
+    void testSprintBQFeatures();
+    void testSprintBQBugFixesAndRegressions();
+    void testSprintBRFeatures();
+    void testSprintBRBugFixesAndRegressions();
+    void testSprintBSFeatures();
+    void testSprintBSBugFixesAndRegressions();
+    void testSprintBTFeatures();
+    void testSprintBTBugFixesAndRegressions();
+    void testSprintBUFeatures();
+    void testSprintBUBugFixesAndRegressions();
+    void testSprintBVFeatures();
+    void testSprintBVBugFixesAndRegressions();
+    void testSprintBWFeatures();
+    void testSprintBWBugFixesAndRegressions();
+    void testDamengLiveDiagnosticsAndInsertHelperFastPath();
+    void testQueryResultViewingAndEditingParity();
+};

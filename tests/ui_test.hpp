@@ -1,0 +1,496 @@
+#pragma once
+
+#include "popup_surface.hpp"
+#include "sqlite_fixture.hpp"
+#include "editor_completion_popup.hpp"
+#include "task_center.hpp"
+#include "ssh_terminal.hpp"
+#include "ssh_pane.hpp"
+#include "object_storage_pane.hpp"
+#include "comm_pane.hpp"
+#include "server_ops_pane.hpp"
+#include "redis_browser_pane.hpp"
+#include "redis_tools_dialog.hpp"
+#include "redis_workspace_tools.hpp"
+#include "redis_value_formats.hpp"
+#include "quesail/database.hpp"
+#include "agent_mcp_settings.hpp"
+#include "quesail/agent_management.hpp"
+#include "quesail/agent_review.hpp"
+#include "workspace_session_store.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include <QButtonGroup>
+#include <QInputDialog>
+#include "components.hpp"
+#include "connection_search.hpp"
+#include "message_dialog.hpp"
+#include "java_launch_dialog.hpp"
+#include "memory_monitor_dialog.hpp"
+#include <QTableWidget>
+#include <QSettings>
+#include <QStandardItemModel>
+#include "debug_pane.hpp"
+#include "debug_controller.hpp"
+#include "mysql_accounts_pane.hpp"
+#include "server_accounts_pane.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/query_snippets.hpp"
+#include "quesail/node_actions.hpp"
+#include "query_snippet_controller.hpp"
+#include "query_session_controller.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/ui_theme.hpp"
+#include <algorithm>
+#include <QtTest>
+#include <QTemporaryDir>
+#include <QScopeGuard>
+#include <QStyleFactory>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QToolButton>
+#include <QTableView>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QAbstractButton>
+#include <QAbstractTextDocumentLayout>
+#include <QTreeWidget>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QMenu>
+#include <QAction>
+#include <QComboBox>
+#include <QCompleter>
+#include <QInputDialog>
+#include <QInputMethodEvent>
+#include "message_dialog.hpp"
+#include <QLabel>
+#include <QPainter>
+#include <QPixmap>
+#include <QStyleOptionViewItem>
+#include <QClipboard>
+#include <QTextLayout>
+#include <QListView>
+#include "ai_assistant.hpp"
+#include "main_window.hpp"
+#include "export_paths.hpp"
+#include "metadata_controller.hpp"
+#include "application_help.hpp"
+#include "startup_timing.hpp"
+#include "operation_monitor.hpp"
+#include "quesail/operation_timing.hpp"
+#include "navigation_pane.hpp"
+#include "quick_entry_bar.hpp"
+#include "sql_formatting.hpp"
+#include "sql_conversion.hpp"
+#include "sql_optimization.hpp"
+#include "editor_sql_tools.hpp"
+#include "application_settings.hpp"
+#include "mysql_event_dialog.hpp"
+#include "scheduled_jobs_dialog.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/secret_store.hpp"
+#include "dictionary_wizard.hpp"
+#include <QListWidget>
+#include <QLocale>
+#include <QStackedWidget>
+#include "editor.hpp"
+#include "table_pane.hpp"
+#include "data_pane.hpp"
+#include "source_pane.hpp"
+#include "quesail/sequence_design.hpp"
+#include "sequence_dialog.hpp"
+#include "sqlserver_indexed_view_dialog.hpp"
+#include "cql_index_dialog.hpp"
+#include "cql_view_dialog.hpp"
+#include "object_design_pane.hpp"
+#include "quesail/trigger_design.hpp"
+#include "objects_pane.hpp"
+#include "query_pane.hpp"
+#include "er_pane.hpp"
+#include "result_grid.hpp"
+#include "connection_dialog.hpp"
+#include "quesail/driver_packages.hpp"
+#include "connection_controller.hpp"
+#include "namespace_dialog.hpp"
+#include "object_dialogs.hpp"
+#include "table_task_dialog.hpp"
+#include "table_report_dialog.hpp"
+#include <QGraphicsView>
+#include <QTreeView>
+#include <QStandardItemModel>
+#include <QAccessible>
+#include <QGraphicsScene>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QHelpEvent>
+#include <QToolTip>
+#include <QScreen>
+#include <QFontMetrics>
+#include <QRegularExpression>
+#include <QTextBlock>
+#include <QAbstractTextDocumentLayout>
+#include <QTextLayout>
+#include <QTextBrowser>
+#include <QTextEdit>
+
+inline QString withSqliteFixture(const QString& directory) {
+    quesail::ProfileStore store(quesail::localStorePath(directory));
+    auto workspace = store.loadWorkspace();
+    const auto existing = std::find_if(workspace.connections.cbegin(), workspace.connections.cend(),
+        [](const auto& profile) { return profile.id == "sqlite-fixture"; });
+    if (existing == workspace.connections.cend()) {
+        quesail::ConnectionProfile profile;
+        profile.id = "sqlite-fixture";
+        profile.name = "SQLite test fixture";
+        profile.database = quesail::test::sqliteFixture(directory);
+        workspace.connections.prepend(profile);
+        store.saveWorkspace(workspace);
+    }
+    return directory;
+}
+
+class UiTest : public QObject {
+    Q_OBJECT
+    static void checkDialogAfterMouseRelease(QWidget* target,const QPoint& point,const QString& identity);
+
+private slots:
+    void startupDoesNotCreateExampleConnection();
+    void retiredConnectionKeepsSqlDraftAndUnrecognizedDatabaseFile();
+    void aiDraftKeepsTheRequestConnection();
+    void aiScopeMemoryOrganizesThenRequiresSavingAndMatchesExactScope();
+    void aiContextFollowsTabsAndPinsManualDatabase();
+    void aiComposerUsesCodexCliForWriteReview();
+    void apiAgentExecutesOnlyTheStructuredSqlCall();
+    void aiExecutesSqlFromChatOnTheOriginalDatabase();
+    void aiTranscriptFoldsLongSqlAndUsesSavedDensity();
+    void aiTranscriptCopiesOneSelectionAcrossTurns();
+    void aiComposerHidesPlaceholderDuringImeComposition();
+    void aiComposerUsesScopedMentionsAndSavedPreferences();
+    void aiComposerDiscoversAndSwitchesProviderModels();
+    void aiModelsLiveInApplicationPreferences();
+    void mcpConnectionManagementUsesGlobalPermission();
+    void mcpPreferencesShowAndSaveCapabilities();
+    void aiAuthorizationShortcutOpensTheOriginalDatabasePermissions();
+    void settingsReusePagesAndRefreshChangedAuthorization();
+    void aiProfileListCreatesAnOllamaPreset();
+    void aiRedisUsesLogicalDatabasesAndNativeTasks();
+    void mcpServiceSurvivesClosingPreferences();
+    void packageEditorsKeepSeparateIdentityAndRestorableDrafts();
+    void quotedPackageNamesKeepBoundarySpacesAcrossDrafts();
+    void packageObjectListsExposeCreationAndDefinitions();
+    void wrappedPackageDraftsDisableSqlTransformations();
+    void packageEditorCompileAndPropertiesRespectDraftState();
+    void packageSplitRestoresBothDraftsAndCanDetach();
+    void ownedPackageRecoveryUi();
+    void packageEditorOutlineNavigatesCatalogDefinitions();
+    void packageBodyRecoveryRetainsLocalEditsAndCreationContext();
+    void uncertainPackageCreationCanReloadWithoutLosingRetryDraft();
+    void sqliteFunctionBrowserOffersReadOnlyProperties();
+    void existingRoutineEditorPreservesQuotedNameAndIdentity();
+    void packageMemberEditorRestoresOwnerAndCompilesWholeBody();
+    void routineEditorPropertiesAndCompileRespectDraftAndConnectionState();
+    void routineDraftRestoresParametersAndVendorIdentity();
+    void irisMemberEditorRestoresBodyDraftAndHidesSqlOnlyTools();
+    void sequenceParameterFormPreviewsExactSqlAndWaitsForExecution();
+    void sequenceParameterFormEditsOnlyChangedValuesAndHonorsReadonly();
+    void sequenceParameterFormAdaptsTypedSequenceFields();
+    void innoDbTablespaceDialogUsesLiveStateAndRequiresConfirmation();
+    void clickHouseDatabaseExportOffersStructureOnlyForUserDatabases();
+    void tablespaceNavigationFormsPreviewAndConfirm();
+    void mongoDatabaseAndCqlIndexForms();
+    void objectCreationOpensPaneTabsInsteadOfDialogs();
+    void databaseErrorDialogDisplaysStyledHeaderAndCopiesError();
+    void dependencyTabsAndGraphShowDirectedRelations();
+    void mongoObjectPropertiesKeepOrderedJson();
+    void ownedSequenceParameterMenuLifecycle();
+    void sequenceEditorPreservesAlterDraftAndCreateDefinition();
+    void sequenceObjectListSupportsCreateDeleteAndReadOnlyEngines();
+    void redisNavigationOpensIndependentLogicalDatabases();
+    void redisValueFormatsUseOriginalBytes();
+    void redisP0BrowserScansAndPreviewsOwnedKeys();
+    void redisP23ToolsOwnedDiagnosticsAndBackup();
+    void redisRowDeleteTargetsClickedKeyAndPrefix();
+    void sshConnectionUsesDedicatedSettings();
+    void sshTerminalComposesChineseWithoutEditingScrollback();
+    void sshTerminalRendersAnsiAndHandlesBackspace();
+    void sshTerminalReportsOnlyValidDirectoryHints();
+    void sshP1RestoresTwoHostsWithoutAutomaticLogin();
+    void sshWorkspaceOpensFromSavedConnection();
+    void sshTerminalAlternateScreenAndSearch();
+    void sshConfigImportPreviewsAndKeepsJumpReferences();
+    void sshP0RoutedWorkspace();
+    void packagedDatabaseArtwork();
+    void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting();
+    void connectionFormLayoutPreservesFieldsAndMasksPasswords();
+    void driverManagerJavaLaunchSettingsPreviewValidateAndPersist();
+    void driverManagerFiltersAndFocusesConnectionDriver();
+    void serverAccountsWorkspaceScopeAndRestore();
+    void serverAccountsDisplaysRoleMembership();
+    void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants();
+    void debugGutterAndExecutionDoNotChangeSql();
+    void assistedDebuggerIsNonblockingAndRestoresOnlyDrafts();
+    void debuggerPausedPresentationKeepsDefinition();
+    void splTraceControlsKeepTheSavedRoutineSeparateFromTheDraft();
+    void oracleDebugSourceUsesServerLineNumbersBeforeStarting();
+    void debuggerDraftsRetainBreakpointsButNoInvocationOrValues();
+    void compactToolbarFitsTemporaryActionsAndRestoresCommands();
+    void queryToolbarOverflowKeepsHiddenCommandsReachable();
+    void scriptDdlDeclarationsParticipateInEditorChecks();
+    void routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting();
+    void localOptimizationShowsPlansAndPersistsOnlyManualStatistics();
+    void localOptimizationCanEnableCalciteUnpivot();
+    void calciteEditorSyntaxAndCompletionFollowAnalysisContext();
+    void extendedEditorChecksAndCompletesNativeSyntax();
+    void completionUsesExplicitDatabaseScopes();
+    void privilegeColumnsCompleteWhenOpeningTheList();
+    void completionReplacementPreservesUnicodeDocumentOffsets();
+    void mysqlObjectCompletionRefreshesAsMetadataArrives();
+    void sqlServerSetHighlightsInDmlAndSessionCommands();
+    void keywordCaseOnSpaceIsImmediateAndLexicallyScoped();
+    void automaticCompletionAcceptsEnterAndResumesAfterEscape();
+    void projectionCompletionAfterSpaceAndSharedPreviewHighlighting();
+    void erToolbarTogglesCommentsForAllTables();
+    void erDragKeepsPointerPositionWithExpandedComments();
+    void erComparisonUsesOwnedDatabaseWithoutOverwritingModel();
+    void mysqlStringInsertInWhileHasNoEditorError();
+    void erCanvasEditingWaitsForMouseRelease();
+    void erListEditingWaitsForMouseRelease();
+    void erWorkspaceImportsLocatesEditsAndRestores();
+    void tableDoubleClickKeepsWorkspaceTabsAndBranchesInteractive();
+    void navigationRowsFillTheViewportAndKeepLongNamesScrollable();
+    void navigationDoubleClickTogglesWithoutClosingItsSession_data();
+    void navigationDoubleClickTogglesWithoutClosingItsSession();
+    void navigationIconsKeepTheirArtworkAndDimWhenClosed();
+    void navigationObjectFolderOpensListOnDoubleClick();
+    void objectBrowserSortsStatisticsAndIgnoresStaleDefinitions();
+    void connectionGroupRefreshUpdatesLoadedMembersOnly();
+    void navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColumns();
+    void navigationSearchRebuildsCachedDatabaseAndSchemaPathWithoutConnecting();
+    void closingConnectionKeepsOtherNavigationInteractive();
+    void committedEditorDdlReconcilesLoadedTreeWithoutReopeningBranches();
+    void dangerousWritesWarnPreviewAndCancelBeforeExecution();
+    void oracleParseOffsetNavigatesWithinFailedStatement();
+    void sqlMessagesShowSubmittedTextAndLocateSelection();
+    void workspaceTabsFoldByRecencyAndKeepTheirWidgets();
+    void workspaceOverflowListsOnlyFoldedTabsAndHidesWhenAllFit();
+    void workspaceOverflowShowsCountAndUnsavedStatus();
+    void workspaceTabsPersistSettingsAndPinnedTitles();
+    void completionLeavesTreeBranchesAndWorkspaceTabsClickable();
+    void connectionAndWorkspaceHoverCardsShowContextWithoutSelecting();
+    void sharedMessageDialogKeepsSafeKeyboardDefaultsAndReadableDetails();
+    void diagnosticHoverCardIsBoundedEscapedAndNonActivating();
+    void completionSettingsMigrateThePreviousDefault();
+    void sqlEditorContextCommandsPreserveSelectionAndRouteToOwner();
+    void sourceSqlToolsUseTheirOwnSelectionWhileAnotherTabIsActive();
+    void contextualCompletionInsertsColumnsAndTemplates();
+    void completionPopupStylingAndDirectTriggers();
+    void conversionDoesNotRequireTablesInAFreshDirectorySnapshot();
+    void sqlConversionDialogIsAtomicAndInvalidatesEditedResults();
+    void sqlConversionUsesSelectedSqlServerNullMode();
+    void sqlConversionVersionsAreIndependent();
+    void localOptimizationUsesTheQueryServerVersion();
+    void queryToolbarHitTargetsFollowTheVisibleTab();
+    void mysqlAndMariaDbTriggerNavigationMenusCreateDrafts();
+    void crossDatabaseTriggerEditorsRestoreTheirOwnDrafts();
+    void mysqlAndMariaDbTriggerEditorAndObjectBrowser();
+    void sourceDesignerOffersLocalFormatting();
+    void restoredDefinitionKeepsTextClearOfLineNumbers();
+    void mysqlFunctionDesignerCompletesParameterInDelimitedDraft();
+    void sqlEditorCompletesFuzzyNamesWithOriginalSpelling();
+    void sqlServerEditorUsesTheSelectedDatabaseCompatibility();
+    void procedureDesignerCompletesVariablesAndCachedRelations();
+    void sqlPreviewFormatsAndCopiesWithoutLosingNewerSource();
+    void formatterSelectionUndoAndStaleResult();
+    void editorFormatsUnfinishedFinalExpression();
+    void unifiedSettingsCategoriesTabsAndAtomicSave();
+    void sqlFontSettingUpdatesOpenAndNewSqlViews();
+    void pgCronTasksOpenFromTheEventsDesigner();
+    void restoredMysqlEventListShowsCommandIconsWithoutConnecting();
+    void mysqlEventFormValidatesAndPreviewsSql();
+    void queryEditorPaintsContinuousMultilineSelection();
+    void queryFailureDetailsStayInMessagesWithRedMarkers();
+    void queryEditorFoldsSqlWithoutChangingTheDocument();
+    void sqlPreviewsShowLineNumbersAndFoldWithoutLosingSql();
+    void objectNavigationPreferencesUpdateLoadedTree();
+    void navigationPrefetchesCountsWhileChildFoldersRemainCollapsed();
+    void navigationCountsActualObjectsRatherThanFixedSections();
+    void exportPreferencesApplyToOpenQueryAndFileFormat();
+    void mysqlWindowsAndDialectErrorsDoNotSuppressOtherStatementCatalogChecks();
+    void mergeChecksBothRelationsUsingCurrentCatalog();
+    void connectionDialogOffersEncryptedRememberingWithoutKeychain();
+    void renameDialogDoesNotClaimUnreadableSavedPasswordWasLoaded();
+    void sqliteMigrationKeepsLegacyFilesAndWorkspaceDrafts();
+    void queryContextHidesRedundantMySqlSchemaAndDropdownStillOpens();
+    void namespaceDropKeepsConfirmationOpenUntilServerResult();
+    void customJdbcTableDraftRestoresItsDialectAndOriginalColumn();
+    void tableDraftTriggerFollowsTableNameAndShowsPrimaryKey();
+    void namespaceDropDialogRequiresTheExactName();
+    void missingJoinedTablesAreMarkedEvenWithAnInvalidAlias();
+    void trailingInvalidStatementKeepsEarlierTableChecksAndVisibleRedWaves();
+    void fullwidthCommaIsVisibleAndDoesNotHideMissingTablesInTheSameStatement();
+    void silentCatalogSyncChecksTablesEvenWithAFullwidthProjectionComma();
+    void punctuationInsideStringsCommentsAndQuotedNamesIsOpaque();
+    void metadataHintsUseFreshSnapshotsAndWithdrawOnInvalidation();
+    void metadataSyncInQueryWindowIsLocalAndDdlInvalidates();
+    void liveSqlDiagnosticsUnderlineHoverAndClearAfterEdit();
+    void localSqlChecksDistinguishUnsupportedAndBoundWork();
+    void editorDiagnosticContextAndStaleResultsAreSafe();
+    void queryEditorChecksDoNotExecuteOrOpenConnections();
+    void unifiedAstCanBeViewedWithoutExecutingAndKeepsPreviousResults();
+    void astSelectionCanResetAndCloseWithAccessibilityActive();
+    void standardCloseButtonsFollowMovedTabsAndLastTabCanClose();
+    void dirtySqlAndActiveTransactionCanCancelCloseThenRollback();
+    void runningQueryCanStopAndCloseWithoutFreezingOtherTabs();
+    void connectionEditCanCloseRelatedDraftsOrReturnWithoutPartialClosure();
+    void ordinarySelectHighlightsHoverWithoutChangingSelection();
+    void filteredSelectUsesOrdinarySelectRows();
+    void queryContextSelectFitsNamesAndResizesAnOpenList();
+    void typedContextAndItemsWithoutDataKeepTheirDatabaseNames();
+    void executingQueryDisplaysAnalysisAndKeepsUnsupportedSqlUsable();
+    void queryEntrypointsCarryTreeContextAndSelectorsPreserveDrafts();
+    void databaseTreeAndToolbarShareQueriesAndSnippetGroups();
+    void queryLibraryStoresSqlWithoutExecutingIt();
+    void automationWritesAnIndependentSQLiteCopy();
+    void biUsesTheCurrentCachedQueryResult();
+    void quickEntryOpensAnUnloadedFolderUnlessTheUserSwitchesTabs();
+    void restoringObjectTabsDoesNotOverwritePreviousTableDraftTitle();
+    void databaseErrorsRemainVisibleWithoutBlockingNewQuery();
+    void rightClickMenusStartAfterMouseReleaseAndDoNotBlockOtherControls();
+    void objectGridRightClickQueuesOneContextMenu();
+    void sqlLineCommandsRespectSelectionBoundaryUndoAndReadOnly();
+    void sqlGoToLineUsesDocumentBoundsWithoutEditing();
+    void sqlFindReplaceWrapsHonorsIdentifiersAndUndoesAsOneEdit();
+    void sqlReplaceAllRefusesOversizedChangesWithoutPartialEdits();
+    void findMenuTargetsCurrentSqlTabAndHidesOnTabChange();
+    void resultCellInspectionWaitsForMouseRelease();
+    void showCreateTableResultOpensReadOnlyDdl();
+    void resultGridsInspectJsonAndCopyEmptyNullBinaryAndHeaders();
+    void limitedCteSortKeepsTheExecutedSubset();
+    void queryResultFiltersAndSortsLocalRows();
+    void queryResultColumnToolsRespectHiddenFieldsAndResultShape();
+    void oracleUserDialogMasksPasswordAndValidatesConfirmationWithoutConnecting();
+    void sqlFileDocumentsSaveAndRestoreDraftsWithoutOverwritingExternalChanges();
+    void largeSqlFilesLoadHighlightEditAndRestore();
+    void sqlOutlineSelectsAndCopiesOriginalUnicodeSql();
+    void oversizedSqlShowsReadOnlyPrefix();
+    void graphResultsAppearOnlyForGraphColumns_data();
+    void graphResultsAppearOnlyForGraphColumns();
+    void informationalDiagnosticsUseDistinctHighContrastMarking();
+    void estimatedPlanModesShowRealRequestAndFlatNumericRows();
+    void estimatedPlanSearchFindsConditionsPreservesAncestorsAndSortsNumbers();
+    void explainButtonUsesPlanResultsWithoutExecutingSubmittedDelete();
+    void queryTabsExecuteConcurrentlyRouteResultsAndStopOnlyTheirOwnWork();
+    void objectBrowserFiltersOpensDesignsAndRestoresWithoutConnecting();
+    void objectBrowserConnectionSwitchClearsSelectionAndLoadsTarget();
+    void metadataControllerScopesSnapshotsAndClearsRemovedProfiles();
+    void sqlTransactionsRestoreMySqlCommitMode();
+    void queryTabsOwnTransactionsAndShowMultipleResults();
+    void objectListSourceEditorKeepsWorkspaceTabsInteractive();
+    void existingQuotedViewNamesRemainExact();
+    void viewEditorsAndBrowserRespectCapabilities();
+    void viewNavigationCreatesSavesQueriesAndRefreshes();
+    void viewDefinitionEditorSavesAndRestoresItsDraft();
+    void runRealQueryAndOpenTable();
+    void groupsCanBeCreatedRenamedAndMoved();
+    void navigationDragSortsGroupsAndMovesConnections();
+    void tableMenusRenameKeepDataContextAndRequireTypedDropConfirmation();
+    void tableGroupingAndFilteredViewConfigurationsPersistLocally();
+    void navigationMultiSelectStaysInsideOneDirectory();
+    void tableNavigationUsesFocusedPreviewAndStructure();
+    void navigationObjectPropertiesAndConfirmedDropUseTheSelectedView();
+    void queryParameterDialogValidatesExecutesAndCancels();
+    void taskCenterRestoresGenerationAndTracksExportFile();
+    void dataGenerationAndReportsHaveWorkingNativeControls();
+    void dataGenerationConfigurationsRoundTripWithoutWritingRows();
+    void namespaceDialogCreatesFileAndConnectionAndKeepsFailureDraft();
+    void firebirdNamespaceDialogPreviewsTheServerPathAndCharset();
+    void namespaceDialogFiltersMySqlOptionsAndPreviewsSqlBelowForm();
+    void namespaceMenusFollowDriverAndSeparateGroups();
+    void bulkTableMenusRequireExactConfirmation();
+    void databaseSearchControlsFollowConnectionKind();
+    void restoredDatabaseSearchReloadsNamespacesAndLayout();
+    void databaseMenuRunsConsoleWithCompletion();
+    void databaseMenuRunsSearchAndDictionary();
+    void dictionaryCombinesScopesInSelectedOrder();
+    void databaseMenuRunsAndDumpsSqlFiles();
+    void namespacePickersFollowSystemObjectVisibility_data();
+    void namespacePickersFollowSystemObjectVisibility();
+    void connectionManagementRowsStayAtBottomAfterCatalogRefresh();
+    void catalogCompletionWaitsForAnOpenNavigationMenu();
+    void contextMenusAndOpenDatabaseAndCompactTabs();
+    void queryTabsRestoreWithoutExecutingSql();
+    void freshTableAndSourceDraftsHaveNoChanges();
+    void sqlServerPersistedIsADisplayLabelOnly();
+    void chineseInputKeepsSqlLineSpacing();
+    void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder();
+    void damengQueryAndTableDesignerUseSchema();
+    void damengAndSqlDialectsEnableFormatConvertAndAst();
+    void newObjectSubmenuUsesObjectSpecificIcons();
+    void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus();
+    void tableDesignerCreatesChangesAndRestoresDrafts();
+    void tableDesignerProtectsDataDraftsAndInvalidatesLoadedRows();
+    void tableDesignerChildPagesSaveAndRestoreObjectDrafts();
+    void legacyDockerProfilesBecomeManualWithoutDockerCalls();
+    void nativeFileDataPaneOffersTablePropertiesAndCsvTools();
+    void cqlDataPaneShowsWriteControlsOnlyForWritableTables();
+    void cqlGridAllowsOneDraftAndKeepsExistingPrimaryKeysFixed();
+    void cqlGridGroupsOnlyDeletesFromTheSamePartition();
+    void dataGridCommitsPagesFiltersAndKeepsFailedDrafts();
+    void dataPanesIgnoreClosedReadAndRouteNextResultToItsOwner();
+    void dataFieldPickersPreserveColumnIdentity();
+    void dataPaneEditsAndRestoresAdvancedCriteria();
+    void batchResultEditTargetsFollowTheSelectedGrid();
+    void queryResultEditsAndInsertsInTheExistingGrid();
+    void queryResultOpensFreshScopedTableDataWithItsFilter();
+    void dataPaneObjectToolsStayScopedToItsTable();
+    void tableDataBulkDeleteAndAutomaticRefreshKeepDraftsSafe();
+    void initialDatabaseListUsesCurrentDraftAndLeavesItEditable();
+    void connectionDraftCanBeTestedWithoutOpeningOrSavingIt();
+    void connectionSettingsRoundTripAndTunnelExclusion();
+    void oceanBaseTenantModeCanBeSelectedAndEdited();
+    void damengConnectionKeepsSslAndSshOptions();
+    void connectionWizardPreservesDraftsAndFiltersTypes();
+    void connectionPickerDoubleClickKeepsUnsupportedDatabasePageHidden();
+    void selectedConnectionLifecyclePreservesOtherConnectionsAndTabs();
+    void githubReleaseCheckUsesNumericVersionsAndIgnoresInvalidReleases_data();
+    void githubReleaseCheckUsesNumericVersionsAndIgnoresInvalidReleases();
+    void githubReleasePageUsesHeadAndIgnoresOldApiCooldown();
+    void githubReleaseCheckHonorsCooldown_data();
+    void githubReleaseCheckHonorsCooldown();
+    void aboutDialogAndHelpMenuCopyTheSameSystemInfo();
+    void startupLogOpensWithCurrentLaunchTimings();
+    void operationTimingsShowThreadTypeAndPersistOnShutdown();
+    void newConnectionEntriesWorkFromAnyNavigationSelection();
+    void saveConnectionThroughDialog();
+    void connectionArchiveMenuExportsAndImportsEncryptedProfiles();
+    void connectionControllerDuplicatesWithoutReusingRuntimeCredentials();
+    void existingConnectionsCanBeEditedWithoutSavingPassword();
+    void objectRenameDialogShowsOriginalNameAndEditableTarget();
+    void triggerCreationFocusesNameAndSplitPackagesValidateMatchingNames();
+    void redisCliTableTabStaysClickableAndSearchPaneKeepsHeaders();
+    void elasticsearchQueryModeAndConnectionReadOnlyView();
+    void objectStorageServerOpsAndCommToolsTabsOpenAndValidate();
+    void memoryMonitorActionOpensDialogAndShowsBreakdown();
+    void p0P1P2ExtendedObjectMenusAndIcons();
+    void objectTreeAndGridIgnoreOutOfBoundsContextRelease();
+    void nativeContextMenuMouseSyncClearsStaleButtons();
+    void contextMenuUsesCrossPlatformQtMenu();
+    void unifiedNavigationSearchBarAndThinSplitters();
+    void submenuHoverSwitchingIsResponsiveAndPreservesDiagonalEntry();
+    void compactCheckboxesZeroNavMarginAndThinScrollbars();
+    void connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi();
+};
