@@ -224,7 +224,13 @@ struct SqlServerJsonScalar {
   SqlFeature feature;
   std::size_t minimum, maximum;
   bool integer;
-  std::size_t pathIndex = 1; // Zero denotes a function without a path argument.
+  std::size_t pathIndex; // Zero denotes a function without a path argument.
+  constexpr SqlServerJsonScalar(
+      std::string_view name, SqlFeature feature,
+      std::size_t minimum, std::size_t maximum,
+      bool integer, std::size_t pathIndex = 1)
+      : name(name), feature(feature), minimum(minimum), maximum(maximum),
+        integer(integer), pathIndex(pathIndex) {}
 };
 inline constexpr SqlServerJsonScalar sqlServerJsonScalars[] = {
     {"ISJSON", SqlFeature::SqlServerJsonScalar, 1, 1, true, 0},

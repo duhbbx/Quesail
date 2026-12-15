@@ -589,7 +589,7 @@ jobs:
           docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
             -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=2G \
             -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
-            -e CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime \
+            -e CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime \
             -e QUESAIL_JOBS="$(nproc)" \
             --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" \
             --mount "type=bind,src=$PWD,dst=/src" \

@@ -9,8 +9,13 @@ namespace quesail::sql::compiler::detail {
 struct DorisCollectionFunction {
   const char *name;
   std::size_t minimum;
-  std::size_t maximum = std::numeric_limits<std::size_t>::max();
-  bool strict = false;
+  std::size_t maximum;
+  bool strict;
+  constexpr DorisCollectionFunction(
+      const char *name, std::size_t minimum,
+      std::size_t maximum = std::numeric_limits<std::size_t>::max(),
+      bool strict = false)
+      : name(name), minimum(minimum), maximum(maximum), strict(strict) {}
 };
 inline constexpr DorisCollectionFunction dorisCollectionFunctions[] = {
     {"ELEMENT_AT", 2, 2, true}, {"STRUCT_ELEMENT", 2, 2, true},
@@ -84,7 +89,11 @@ inline constexpr std::size_t dorisCollectionLimit = 9;
 enum class DorisSignatureModifier { None, Length, PrecisionScale, Fraction };
 struct DorisSignatureType {
   const char *name;
-  DorisSignatureModifier modifier = DorisSignatureModifier::None;
+  DorisSignatureModifier modifier;
+  constexpr DorisSignatureType(
+      const char *name,
+      DorisSignatureModifier modifier = DorisSignatureModifier::None)
+      : name(name), modifier(modifier) {}
 };
 inline constexpr DorisSignatureType dorisSignatureTypes[] = {
     {"BOOLEAN"}, {"BOOL"}, {"TINYINT"}, {"SMALLINT"}, {"INT"}, {"INTEGER"},
