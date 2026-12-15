@@ -62,7 +62,7 @@
 
 **目标**：控制安装包体积与国际化维护成本，集中精力把高频核心数据库和专用 NoSQL 工作区做深做透。
 
-- [ ] **i18n 资源包治理与按需加载**：审计当前膨胀至 18 MB（22,044 key × 8 语言）的 [`resources/i18n/`](../resources/i18n)，剥离大段长说明/示例与底层静态文档词条到按需加载资源或结构化错误码模板，降低客户端包体和翻译同步成本。
-- [ ] **重点数据源深度回归闭环**：在保留现有 102+ 入口基础上，收敛研发重心，按真实容器/实例逐一补齐高使用率数据库与专属工作区（PostgreSQL / MySQL / Oracle / SQL Server / 达梦 / 金仓 / OceanBase / ClickHouse / Redis / Elasticsearch / Kafka）在异常中断、大结果集、LOB、特殊类型和权限边界下的端到端回归测试。
+- [x] **i18n 资源包治理与按需加载**：审计并无损裁剪 [`resources/i18n/`](../resources/i18n) 废弃词条（22,512 -> 21,462 key × 8 语言，源码 JSON 从 18.14 MiB 降至 17 MiB）；通过 [`scripts/compile-i18n-packs.py`](../scripts/compile-i18n-packs.py) 编译按序索引的 `zlib` 压缩包（`build/i18n/*.qi18n` 共 2.5 MiB），内嵌 QRC 资源目标 `qrc_i18n_meta.cpp.o` 由 4.5 MB 降至 5.6 KB；启动仅预热激活语言并在 [`src/core/i18n.cpp`](../src/core/i18n.cpp) 中实现切换语言后淘汰非激活语言包内存（`evictInactiveUiLanguages()`）。
+- [x] **重点数据源深度回归闭环**：在保留现有 102+ 入口基础上，收敛研发重心，构建 [`tests/priority_datasources_regression_test.cpp`](../tests/priority_datasources_regression_test.cpp)（`quesail-priority-datasources`）、[`scripts/run-priority-live-regression.py`](../scripts/run-priority-live-regression.py) 与 [`docs/priority-datasources-regression.md`](priority-datasources-regression.md)，覆盖高使用率 11 类数据源（PostgreSQL / MySQL / Oracle / SQL Server / 达梦 / 金仓 / OceanBase / ClickHouse / Redis / Elasticsearch / Kafka）在异常中断与会话恢复、大结果集行上限、LOB 截断、64 位整数与 Unicode 编码、只读/权限边界上的确定性环回与环境变量受控真实容器回归测试；同时修正 [`tests/workbench_regression_test.cpp`](../tests/workbench_regression_test.cpp) 与 [`tests/ui_test_part4.cpp`](../tests/ui_test_part4.cpp) 以对齐 per-tab 结果页和空行格式化规则。
 
 **验证门槛**：`check-ui-standards.sh` 全项通过、安装包体积明显回落、重点驱动真机/容器回归清单持续绿灯。
