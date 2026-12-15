@@ -203,7 +203,9 @@ public:
                                 check(status);
                                 const bool cut=indicator==SQL_NO_TOTAL || indicator>=static_cast<SQLLEN>(buffer.size()*sizeof(SQLWCHAR));
                                 collector.result.cellTruncated |= cut;
-                                const auto size=cut?buffer.size()-1:std::max<SQLLEN>(0,indicator)/sizeof(SQLWCHAR);
+                                auto size=cut?buffer.size()-1:std::max<SQLLEN>(0,indicator)/sizeof(SQLWCHAR);
+                                if (cut && size > 0 && QChar(static_cast<ushort>(buffer[size - 1])).isHighSurrogate())
+                                    --size;
                                 row << QString::fromUtf16(reinterpret_cast<char16_t*>(buffer.data()),size);
                             }
                         }

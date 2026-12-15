@@ -206,13 +206,16 @@ struct Collector {
     }
     QVariant text(const char* data, qsizetype size) {
         if (!data) return {};
-        const auto count = std::min<qsizetype>(size, limits.maxCellBytes);
+        auto count = std::min<qsizetype>(size, limits.maxCellBytes);
         if (limits.rejectInvalidTextEncoding && count == size) {
             static const ClientCodec utf8;
             return (codec ? *codec : utf8).decodeStrict(data, count);
         }
-        auto value = codec?codec->decode(data,count):QString::fromUtf8(data,count);
-        if (count < size) { value += QStringLiteral("… [已截断]"); result.cellTruncated = true; }
+        const bool truncated = count < size;
+        if (truncated && (!codec || codec->isUtf8()))
+            count = static_cast<qsizetype>(snapUtf8TruncateLength(data, static_cast<size_t>(size), static_cast<size_t>(count)));
+        auto value = codec ? codec->decode(data, count) : QString::fromUtf8(data, count);
+        if (truncated) { value += QStringLiteral("… [已截断]"); result.cellTruncated = true; }
         return value;
     }
     bool wantsRow() const { return !result.truncated; }
@@ -623,7 +626,26 @@ public:
         if (!PQsetSingleRowMode(db_)) fail("无法启用 PostgreSQL 流式结果模式");
         QElapsedTimer timer; timer.start();
         for (;;) {
-            if (cancel->load()) { requestCancel(); c.result.cancelled = true; c.result.rows.clear(); return c.result; }
+            if (cancel->load()) {
+                requestCancel();
+                QElapsedTimer drainTimer;
+                drainTimer.start();
+                while (drainTimer.elapsed() < 2000) {
+                    if (!PQconsumeInput(db_))
+                        break;
+                    if (PQisBusy(db_)) {
+                        QThread::msleep(5);
+                        continue;
+                    }
+                    auto* leftover = PQgetResult(db_);
+                    if (!leftover)
+                        break;
+                    PQclear(leftover);
+                }
+                c.result.cancelled = true;
+                c.result.rows.clear();
+                return c.result;
+            }
             if (readTimeout_>0 && timer.elapsed()>readTimeout_*1000LL+2000) { requestCancel(); fail("查询超过配置的读取超时"); }
             const int flush = PQflush(db_);
             if(flush==1 && writeTimeout_>0 && timer.elapsed()>writeTimeout_*1000LL){requestCancel();fail("发送查询超过配置的写入超时");}

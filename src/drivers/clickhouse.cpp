@@ -1,5 +1,6 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "../core/client_codec.hpp"
 #include "collector.hpp"
 #include <clickhouse/client.h>
 #include <QDateTime>
@@ -19,8 +20,11 @@ QVariant cellValue(const clickhouse::ColumnRef& column, size_t row, native::Coll
         switch (item.type) {
         case T::Void: return {};
         case T::String: case T::FixedString: {
-            const auto length = qMin(item.data.size(), size_t(output.limits.maxCellBytes));
-            output.result.cellTruncated |= length < item.data.size();
+            auto length = qMin(item.data.size(), size_t(output.limits.maxCellBytes));
+            const bool truncated = length < item.data.size();
+            output.result.cellTruncated |= truncated;
+            if (truncated)
+                length = snapUtf8TruncateLength(item.data.data(), item.data.size(), length);
             const QByteArray raw(item.data.data(), int(length));
             const auto text = QString::fromUtf8(raw);
             return text.toUtf8() == raw ? QVariant(text) : QVariant(raw);

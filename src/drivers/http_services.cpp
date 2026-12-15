@@ -539,8 +539,10 @@ class HttpServiceDatabase final : public Database {
 
     static QString documentText(native::Collector &out, const QJsonObject &value) {
         auto text = QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
-        const auto maxCharacters = out.limits.maxCellBytes / int(sizeof(QChar));
+        auto maxCharacters = out.limits.maxCellBytes / int(sizeof(QChar));
         if (text.size() > maxCharacters) {
+            if (maxCharacters > 0 && text.at(maxCharacters - 1).isHighSurrogate())
+                --maxCharacters;
             text.truncate(maxCharacters);
             out.result.cellTruncated = true;
         }
