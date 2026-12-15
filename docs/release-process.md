@@ -90,3 +90,17 @@ git push origin release/X.Y vX.Y.1
 ```
 
 推送到 `release/X.Y` 会自动触发全平台 CI 校验，推送 `vX.Y.1` Tag 会自动发布到 `Stable` 更新通道。
+
+---
+
+## 四、CI 构建模式（Fast CI vs Full Release）
+
+为兼顾日常 PR / 提交反馈速度与全平台发版覆盖率，`.github/workflows/build.yml` 区分两种构建矩阵：
+
+| 模式 | 触发场景 | 构建目标 |
+|---|---|---|
+| **Fast CI** | 日常 `push` 到 `main`、`pull_request`、`workflow_dispatch (mode=fast)` | `UI/i18n/theme`、`macOS Arm`、`Windows 11 x64`、`Windows 7 x64 (Qt 5.15)`、`Linux ubuntu x64` |
+| **Full Release** | 发版工作流 `release.yml`、`release/*` 分支推送、`workflow_dispatch (mode=full)` | 全量 14 平台目标（其中 `Win10/Win11` 共用一次 MSVC 编译产出双端安装包与驱动组件），均启用 `ccache` / `sccache` 缓存 |
+
+- **仅修改文档时的快速跳过**：当 PR 或提交仅改动 `docs/**`、根目录 `*.md`、`.github/release.yml` 等非代码文件时，`ui-standards` 与 `secret-scan` 仍会正常执行，重型 C++ 编译与数据库集成测试会自动跳过。
+- **手动触发全平台验证**：可在 GitHub Actions `Desktop builds` 手动选择 `mode=full`（默认）进行全平台回归。

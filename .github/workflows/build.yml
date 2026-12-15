@@ -11,6 +11,11 @@ on:
         type: string
         default: all
         required: false
+      mode:
+        description: Build matrix mode (full for releases, fast for routine CI)
+        type: string
+        default: full
+        required: false
   workflow_dispatch:
     inputs:
       platform:
@@ -18,15 +23,200 @@ on:
         type: choice
         default: all
         options: [all, linux, windows, macos]
+      mode:
+        description: Build matrix mode (full for all 14 targets, fast for sentinel CI targets)
+        type: choice
+        default: full
+        options: [full, fast]
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  group: desktop-build-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.mode || ((github.event_name == 'workflow_call' || startsWith(github.ref, 'refs/heads/release/')) && 'full' || 'fast') }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect build scope & matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+      code_changed: ${{ steps.scope.outputs.code_changed }}
+      macos_matrix: ${{ steps.scope.outputs.macos_matrix }}
+      windows_matrix: ${{ steps.scope.outputs.windows_matrix }}
+      linux_matrix: ${{ steps.scope.outputs.linux_matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_MODE: ${{ inputs.mode }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          event = os.environ.get("EVENT_NAME", "")
+          ref = os.environ.get("GITHUB_REF", "")
+          input_mode = os.environ.get("INPUT_MODE", "").strip()
+
+          if event == "workflow_call":
+              mode = "fast" if input_mode == "fast" else "full"
+          elif event == "workflow_dispatch":
+              mode = "fast" if input_mode == "fast" else "full"
+          elif ref.startswith("refs/heads/release/"):
+              mode = "full"
+          else:
+              mode = "fast"
+
+          def is_doc_only_path(path: str) -> bool:
+              if path.startswith("docs/"):
+                  return True
+              if "/" not in path and path.endswith(".md"):
+                  return True
+              if path in {
+                  ".github/release.yml",
+                  ".github/copilot-instructions.md",
+                  ".github/workflows/pr-title.yml",
+                  ".github/PULL_REQUEST_TEMPLATE.md",
+              }:
+                  return True
+              if path.startswith(".github/ISSUE_TEMPLATE/") or path.startswith(".github/PULL_REQUEST_TEMPLATE/"):
+                  return True
+              return False
+
+          code_changed = True
+          if mode == "fast" and event in ("push", "pull_request"):
+              base = ""
+              if event == "pull_request":
+                  base = os.environ.get("PR_BASE_SHA", "").strip()
+              else:
+                  before = os.environ.get("PUSH_BEFORE_SHA", "").strip()
+                  if before and set(before) != {"0"}:
+                      base = before
+              candidates = [base] if base else []
+              candidates.append("HEAD~1")
+              diff_files = []
+              for rev in candidates:
+                  if not rev:
+                      continue
+                  verify = subprocess.run(
+                      ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  if verify.returncode != 0:
+                      continue
+                  res = subprocess.run(
+                      ["git", "diff", "--name-only", rev, "HEAD"],
+                      text=True,
+                      capture_output=True,
+                  )
+                  if res.returncode == 0:
+                      diff_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                      break
+              if diff_files and all(is_doc_only_path(p) for p in diff_files):
+                  code_changed = False
+              print(f"Diff files ({len(diff_files)}): {diff_files[:20]}")
+
+          if mode == "full":
+              macos_matrix = [
+                  {"edition": "Arm", "runner": "macos-15", "architectures": "arm64"},
+                  {"edition": "Intel", "runner": "macos-15-intel", "architectures": "x86_64"},
+                  {"edition": "Universal", "runner": "macos-15", "architectures": "arm64;x86_64"},
+              ]
+              windows_matrix = [
+                  {
+                      "edition": "10-11",
+                      "editions": "10,11",
+                      "cache_key": "modern",
+                      "runner": "windows-2022",
+                      "qt": "6.8.3",
+                      "arch": "win64_msvc2022_64",
+                      "tools": "",
+                      "modules": "qt5compat qtwebsockets",
+                      "legacy": False,
+                  },
+                  {
+                      "edition": "7",
+                      "editions": "7",
+                      "cache_key": "legacy-7",
+                      "runner": "windows-2022",
+                      "qt": "5.15.2",
+                      "arch": "win64_mingw81",
+                      "tools": "tools_mingw,qt.tools.win64_mingw810",
+                      "modules": "",
+                      "legacy": True,
+                  },
+                  {
+                      "edition": "8",
+                      "editions": "8",
+                      "cache_key": "legacy-8",
+                      "runner": "windows-2022",
+                      "qt": "5.15.2",
+                      "arch": "win64_mingw81",
+                      "tools": "tools_mingw,qt.tools.win64_mingw810",
+                      "modules": "",
+                      "legacy": True,
+                  },
+              ]
+              linux_matrix = [
+                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
+                  {"edition": "debian", "image": "debian:13"},
+                  {"edition": "debian12", "image": "debian:12"},
+                  {"edition": "archlinux", "image": "archlinux:base-devel"},
+                  {"edition": "fedora", "image": "fedora:44"},
+                  {"edition": "rocky9", "image": "rockylinux:9"},
+              ]
+          else:
+              macos_matrix = [
+                  {"edition": "Arm", "runner": "macos-15", "architectures": "arm64"},
+              ]
+              windows_matrix = [
+                  {
+                      "edition": "11",
+                      "editions": "11",
+                      "cache_key": "modern",
+                      "runner": "windows-2022",
+                      "qt": "6.8.3",
+                      "arch": "win64_msvc2022_64",
+                      "tools": "",
+                      "modules": "qt5compat qtwebsockets",
+                      "legacy": False,
+                  },
+                  {
+                      "edition": "7",
+                      "editions": "7",
+                      "cache_key": "legacy-7",
+                      "runner": "windows-2022",
+                      "qt": "5.15.2",
+                      "arch": "win64_mingw81",
+                      "tools": "tools_mingw,qt.tools.win64_mingw810",
+                      "modules": "",
+                      "legacy": True,
+                  },
+              ]
+              linux_matrix = [
+                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
+              ]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"mode={mode}\n")
+              out.write(f"code_changed={'true' if code_changed else 'false'}\n")
+              out.write(f"macos_matrix={json.dumps(macos_matrix, separators=(',', ':'))}\n")
+              out.write(f"windows_matrix={json.dumps(windows_matrix, separators=(',', ':'))}\n")
+              out.write(f"linux_matrix={json.dumps(linux_matrix, separators=(',', ':'))}\n")
+          print(f"Selected mode={mode}, code_changed={code_changed}")
+          PY
+
   ui-standards:
     name: UI, i18n & theme standards
     runs-on: ubuntu-latest
@@ -53,25 +243,29 @@ jobs:
           path: i18n-audit-report.txt
 
   macos:
-    if: (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos'
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
     name: macOS ${{ matrix.edition }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.edition == 'Universal' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - edition: Arm
-            runner: macos-15
-            architectures: arm64
-          - edition: Intel
-            runner: macos-15-intel
-            architectures: x86_64
-          - edition: Universal
-            runner: macos-15
-            architectures: 'arm64;x86_64'
+        include: ${{ fromJSON(needs.changes.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-macos-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-macos-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
+            ccache-macos-${{ matrix.edition }}-
+      - name: Ensure ccache is installed
+        run: |
+          if ! command -v ccache >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+          fi
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: zulu
@@ -85,19 +279,36 @@ jobs:
           ARCHITECTURES: ${{ matrix.architectures }}
           EDITION: ${{ matrix.edition }}
           QUESAIL_BUILD_DIR: build-macos
-          QUESAIL_JOBS: '3'
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
+          CCACHE_COMPRESSLEVEL: '6'
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
         run: |
+          export QUESAIL_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           dependency_args=()
           if [[ "$EDITION" == Universal ]]; then
             # The runner's Homebrew libraries only contain its host architecture.
             dependency_args+=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
               -DQUESAIL_WITH_SSH=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
           fi
+          if command -v ccache >/dev/null 2>&1; then
+            ccache -z || true
+            dependency_args+=(
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+              -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+            )
+          fi
           cmake -S . -B "$QUESAIL_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DBUILD_TESTING=OFF \
             -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_WITH_SQLSERVER=OFF "${dependency_args[@]}"
           ./scripts/package-macos.sh
+          if command -v ccache >/dev/null 2>&1; then
+            ccache -s || true
+          fi
           IFS=';' read -r -a architectures <<< "$ARCHITECTURES"
           lipo dist/Quesail.app/Contents/MacOS/quesail -verify_arch "${architectures[@]}"
           for f in dist/*.zip dist/*.pkg; do
@@ -116,36 +327,39 @@ jobs:
           if-no-files-found: error
 
   windows:
-    if: (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows'
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
     name: Windows ${{ matrix.edition }} x64
-    runs-on: ${{ matrix.edition == '11' && 'windows-2025' || 'windows-2022' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - edition: '7'
-            qt: '5.15.2'
-            arch: win64_mingw81
-            tools: tools_mingw,qt.tools.win64_mingw810
-            legacy: true
-          - edition: '8'
-            qt: '5.15.2'
-            arch: win64_mingw81
-            tools: tools_mingw,qt.tools.win64_mingw810
-            legacy: true
-          - edition: '10'
-            qt: '6.8.3'
-            arch: win64_msvc2022_64
-            modules: qt5compat qtwebsockets
-            legacy: false
-          - edition: '11'
-            qt: '6.8.3'
-            arch: win64_msvc2022_64
-            modules: qt5compat qtwebsockets
-            legacy: false
+        include: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.sccache
+          key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
+            sccache-win-${{ matrix.cache_key }}-
+      - name: Ensure Ninja and sccache are installed
+        shell: pwsh
+        run: |
+          $packages = @()
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { $packages += 'ninja' }
+          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) { $packages += 'sccache' }
+          if ($packages.Count -gt 0) {
+            choco install @packages --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($dir in @("$env:ProgramData\chocolatey\bin", "$env:ChocolateyInstall\bin")) {
+            if ((Test-Path $dir) -and ($env:PATH -notlike "*$dir*")) {
+              "$dir" >> $env:GITHUB_PATH
+            }
+          }
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: ${{ !matrix.legacy }}
         with:
@@ -171,57 +385,108 @@ jobs:
         if: matrix.legacy
         shell: pwsh
         env:
-          EDITION: ${{ matrix.edition }}
+          EDITION: ${{ matrix.editions }}
+          SCCACHE_DIR: ${{ github.workspace }}\.sccache
+          SCCACHE_CACHE_SIZE: 2G
         run: |
           $mingw = Join-Path $env:IQTA_TOOLS mingw810_64
-          cmake -S . -B build -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_C_COMPILER=$mingw/bin/gcc.exe" "-DCMAKE_CXX_COMPILER=$mingw/bin/g++.exe" `
-            "-DCMAKE_MAKE_PROGRAM=$mingw/bin/mingw32-make.exe" "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
-            "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
-            "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
-            -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --target quesail quesail-cli --parallel 3
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "$mingw\bin;$env:PATH"
+          $hasSccache = [bool](Get-Command sccache -ErrorAction SilentlyContinue)
+          $hasNinja = [bool](Get-Command ninja -ErrorAction SilentlyContinue)
+          $launcherArgs = @()
+          if ($hasSccache) {
+            sccache --zero-stats | Out-Null
+            $launcherArgs = @('-DCMAKE_C_COMPILER_LAUNCHER=sccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache')
+          }
+          $generatorArgs = if ($hasNinja) { @('-G', 'Ninja') } else { @('-G', 'MinGW Makefiles', "-DCMAKE_MAKE_PROGRAM=$mingw/bin/mingw32-make.exe") }
+          try {
+            cmake -S . -B build @generatorArgs -DCMAKE_BUILD_TYPE=Release `
+              "-DCMAKE_C_COMPILER=$mingw/bin/gcc.exe" "-DCMAKE_CXX_COMPILER=$mingw/bin/g++.exe" `
+              "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+              "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
+              "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
+              -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF `
+              @launcherArgs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build build --target quesail quesail-cli --parallel 4
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            if ($hasSccache) {
+              sccache --show-stats
+              sccache --stop-server | Out-Null
+            }
+          }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
       - name: Build and deploy modern edition
         if: '!matrix.legacy'
         shell: pwsh
         env:
-          EDITION: ${{ matrix.edition }}
+          EDITIONS: ${{ matrix.editions }}
+          SCCACHE_DIR: ${{ github.workspace }}\.sccache
+          SCCACHE_CACHE_SIZE: 2G
         run: |
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json |
             ConvertFrom-Json | Select-Object -First 1
           if (-not $visualStudio) { throw 'Visual Studio with C++ tools unavailable' }
           $vsRoot = $visualStudio.installationPath
-          $generator = switch ($visualStudio.installationVersion.Split('.')[0]) {
-            '17' { 'Visual Studio 17 2022' }
-            '18' { 'Visual Studio 18 2026' }
-            default { throw "Unsupported Visual Studio version $($visualStudio.installationVersion)" }
+          $vsDevCmd = Join-Path $vsRoot 'Common7/Tools/VsDevCmd.bat'
+          if (-not (Test-Path $vsDevCmd)) { throw "VsDevCmd.bat not found at $vsDevCmd" }
+          $envDump = cmd /c "`"$vsDevCmd`" -arch=amd64 -host_arch=amd64 -no_logo && set"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($line in $envDump) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              Set-Item -Path "Env:$($matches[1])" -Value $matches[2]
+            }
           }
-          cmake -S . -B build -G $generator -A x64 "-DCMAKE_CXX_FLAGS=/MP3 /EHsc" `
-            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
-            -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target quesail quesail-cli --parallel 3
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $package = "dist/Quesail-Win$env:EDITION-x64"
-          New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item build/Release/quesail.exe,build/Release/quesail-cli.exe $package
+          $hasSccache = [bool](Get-Command sccache -ErrorAction SilentlyContinue)
+          $launcherArgs = @()
+          if ($hasSccache) {
+            sccache --zero-stats | Out-Null
+            $launcherArgs = @(
+              '-DCMAKE_C_COMPILER_LAUNCHER=sccache',
+              '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache',
+              '-DCMAKE_POLICY_DEFAULT_CMP0141=NEW',
+              '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
+            )
+          }
+          try {
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc" `
+              "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
+              -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON @launcherArgs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build build --target quesail quesail-cli --parallel 4
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            if ($hasSccache) {
+              sccache --show-stats
+              sccache --stop-server | Out-Null
+            }
+          }
+
+          $stage = 'dist/Quesail-Win-Modern-Stage'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          foreach ($bin in @('quesail.exe', 'quesail-cli.exe')) {
+            $ninjaPath = Join-Path 'build' $bin
+            $releasePath = Join-Path 'build/Release' $bin
+            if (Test-Path $ninjaPath) {
+              Copy-Item $ninjaPath $stage
+            } elseif (Test-Path $releasePath) {
+              Copy-Item $releasePath $stage
+            } else {
+              throw "Built binary not found: $bin"
+            }
+          }
           if (Test-Path 'build/quesail-servicebus-worker.exe') {
-            Copy-Item build/quesail-servicebus-worker.exe $package
+            Copy-Item 'build/quesail-servicebus-worker.exe' $stage
           }
           if (Test-Path 'build/jdbc/quesail-jdbc-bridge.jar') {
-            New-Item -ItemType Directory -Path "$package/jdbc" -Force | Out-Null
-            Copy-Item build/jdbc/quesail-jdbc-bridge.jar "$package/jdbc"
+            New-Item -ItemType Directory -Path "$stage/jdbc" -Force | Out-Null
+            Copy-Item 'build/jdbc/quesail-jdbc-bridge.jar' "$stage/jdbc"
           }
           if (Test-Path 'build/i18n') {
-            Copy-Item 'build/i18n' "$package/i18n" -Recurse -Force
-          }
-          if ($env:EDITION -eq '10') {
-            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item 'build/i18n' "$stage/i18n" -Recurse -Force
           }
           $redist = Get-ChildItem "$vsRoot/VC/Redist/MSVC" -Directory |
             Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' } |
@@ -233,35 +498,49 @@ jobs:
             Where-Object { Test-Path "$_/vcruntime140.dll" } |
             Select-Object -First 1
           if (-not $redist) { throw 'Official Visual C++ redistributable DLLs unavailable' }
-          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime "$package/quesail.exe"
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime "$stage/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item "$redist/*.dll" $package
-          Copy-Item LICENSE,NOTICE $package
+          Copy-Item "$redist/*.dll" $stage
+          Copy-Item LICENSE,NOTICE $stage
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
-          Compress-Archive "$package/*" "dist/Quesail-$version-Win$env:EDITION-x64-Portable.zip"
+          $editionList = $env:EDITIONS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+          foreach ($ed in $editionList) {
+            $package = "dist/Quesail-Win$ed-x64"
+            if (Test-Path $package) { Remove-Item $package -Recurse -Force }
+            Copy-Item $stage $package -Recurse -Force
+            Compress-Archive "$package/*" "dist/Quesail-$version-Win$ed-x64-Portable.zip" -Force
+            if ($ed -eq '10') {
+              & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+          }
+          Remove-Item $stage -Recurse -Force
       - name: Build and verify installer
         shell: pwsh
         env:
-          EDITION: ${{ matrix.edition }}
+          EDITIONS: ${{ matrix.editions }}
         run: |
-          if ($env:EDITION -in '10','11') {
-            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$env:EDITION-x64/quesail.exe"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
           choco install nsis --version 3.11 --yes --no-progress
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $compiler = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
-          & "$env:pythonLocation/python.exe" scripts/package-windows-setup.py $env:EDITION $compiler
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
-          $output = Join-Path (Resolve-Path dist).Path "Quesail-$version-Win$env:EDITION-x64-Setup.exe"
-          $testDir = Join-Path $env:RUNNER_TEMP QuesailInstallCheck
-          $setup = Start-Process $output -ArgumentList '/S', "/D=$testDir" -Wait -PassThru
-          if ($setup.ExitCode -or -not (Test-Path "$testDir/application/quesail.exe")) { throw 'Installer smoke test failed' }
-          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $uninstall = Start-Process "$testDir/Uninstall.exe" /S -Wait -PassThru
-          if ($uninstall.ExitCode -or (Test-Path "$testDir/application/quesail.exe")) { throw 'Uninstaller smoke test failed' }
+          $editionList = $env:EDITIONS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+          foreach ($ed in $editionList) {
+            & "$env:pythonLocation/python.exe" scripts/package-windows-setup.py $ed $compiler
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $output = Join-Path (Resolve-Path dist).Path "Quesail-$version-Win$ed-x64-Setup.exe"
+            $testDir = Join-Path $env:RUNNER_TEMP "QuesailInstallCheck-Win$ed"
+            if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
+            $setup = Start-Process $output -ArgumentList '/S', "/D=$testDir" -Wait -PassThru
+            if ($setup.ExitCode -or -not (Test-Path "$testDir/application/quesail.exe")) { throw "Installer smoke test failed for Win$ed" }
+            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $uninstall = Start-Process "$testDir/Uninstall.exe" /S -Wait -PassThru
+            if ($uninstall.ExitCode -or (Test-Path "$testDir/application/quesail.exe")) { throw "Uninstaller smoke test failed for Win$ed" }
+          }
           Get-ChildItem dist -File | Where-Object { $_.Extension -in '.zip', '.exe' } | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             Set-Content -Path "$($_.FullName).sha256" -Value "$hash  $($_.Name)" -NoNewline
@@ -280,28 +559,24 @@ jobs:
           if-no-files-found: error
 
   linux:
-    if: (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux'
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
     name: Linux ${{ matrix.edition }} x64
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.edition == 'rocky9' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - edition: ubuntu
-            image: ubuntu:24.04
-          - edition: debian
-            image: debian:13
-          - edition: debian12
-            image: debian:12
-          - edition: archlinux
-            image: archlinux:base-devel
-          - edition: fedora
-            image: fedora:44
-          - edition: rocky9
-            image: rockylinux:9
+        include: ${{ fromJSON(needs.changes.outputs.linux_matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
+            ccache-linux-${{ matrix.edition }}-
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: zulu
@@ -311,10 +586,20 @@ jobs:
           IMAGE: ${{ matrix.image }}
           EDITION: ${{ matrix.edition }}
         run: |
-          docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
+          mkdir -p "$PWD/.ccache"
+          trap 'sudo chown -R "$(id -u):$(id -g)" "$PWD/.ccache" 2>/dev/null || true' EXIT
+          docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
+            -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=2G \
+            -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
+            -e CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime \
+            -e QUESAIL_JOBS="$(nproc)" \
+            --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" \
+            --mount "type=bind,src=$PWD,dst=/src" \
+            --mount "type=bind,src=$PWD/.ccache,dst=/ccache" \
+            "$IMAGE" bash -ec '
             build_args=(-DQUESAIL_BUNDLE_HIREDIS=ON)
             if [[ "$EDITION" == archlinux ]]; then
-              pacman -Syu --noconfirm --needed cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
+              pacman -Syu --noconfirm --needed ccache cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
             elif [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               repo_args=()
               if [[ "$EDITION" == rocky9 ]]; then
@@ -327,16 +612,23 @@ jobs:
                 unzip -q "$sqlite_dir/sqlite.zip" -d "$sqlite_dir"
                 build_args+=(-DQUESAIL_SQLITE_SOURCE="$sqlite_dir/sqlite-amalgamation-3510000")
               fi
-              dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
+              dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install ccache gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
             else
               export DEBIAN_FRONTEND=noninteractive
               if [[ "$EDITION" == ubuntu ]]; then
                 sed -i "s|http://security.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g" /etc/apt/sources.list.d/ubuntu.sources
               fi
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
+              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
+            fi
+            if command -v ccache >/dev/null 2>&1; then
+              ccache -z || true
+              build_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
             fi
             /src/scripts/build-linux.sh "$EDITION" "${build_args[@]}"
+            if command -v ccache >/dev/null 2>&1; then
+              ccache -s || true
+            fi
             if [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               dnf -y "${repo_args[@]}" install /src/dist/"$EDITION"/*.rpm
               QT_QPA_PLATFORM=offscreen /usr/bin/quesail --version
