@@ -83,6 +83,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       platform: all
+      mode: full
 
   publish-release:
     needs: [verify-tag, build-desktop]
