@@ -48,7 +48,7 @@ jobs:
       windows_matrix: ${{ steps.scope.outputs.windows_matrix }}
       linux_matrix: ${{ steps.scope.outputs.linux_matrix }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: scope
@@ -222,7 +222,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Run UI, i18n, theme, and secret standards checks
@@ -236,7 +236,7 @@ jobs:
           fi
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: i18n-audit-report
@@ -253,8 +253,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.macos_matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-macos-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
@@ -266,7 +266,7 @@ jobs:
           if ! command -v ccache >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
           fi
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: '25'
@@ -314,7 +314,7 @@ jobs:
           for f in dist/*.zip dist/*.pkg; do
             [[ -f "$f" ]] && (cd dist && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quesail-macOS-${{ matrix.edition }}
           path: |
@@ -337,8 +337,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.sccache
           key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
@@ -360,7 +360,7 @@ jobs:
               "$dir" >> $env:GITHUB_PATH
             }
           }
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: ${{ !matrix.legacy }}
         with:
           distribution: zulu
@@ -445,13 +445,11 @@ jobs:
             sccache --zero-stats | Out-Null
             $launcherArgs = @(
               '-DCMAKE_C_COMPILER_LAUNCHER=sccache',
-              '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache',
-              '-DCMAKE_POLICY_DEFAULT_CMP0141=NEW',
-              '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
+              '-DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
             )
           }
           try {
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc" `
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc /bigobj" `
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
               -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -546,7 +544,7 @@ jobs:
             Set-Content -Path "$($_.FullName).sha256" -Value "$hash  $($_.Name)" -NoNewline
             Add-Content -Path "$($_.FullName).sha256" -Value "`n" -NoNewline
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quesail-Win${{ matrix.edition }}-x64
           path: |
@@ -569,15 +567,15 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.linux_matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
             ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
             ccache-linux-${{ matrix.edition }}-
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: '25'
@@ -645,13 +643,13 @@ jobs:
               "$work/Quesail/Quesail" --version
               "$work/Quesail/quesail-cli" --version
             '
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Quesail-${{ matrix.edition }}-test-results
           path: dist/${{ matrix.edition }}/test-results-*.xml
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quesail-${{ matrix.edition }}-x64
           path: |

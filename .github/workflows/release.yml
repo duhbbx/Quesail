@@ -29,7 +29,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       notes_path: ${{ steps.meta.outputs.notes_path }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: meta
@@ -92,7 +92,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download artifacts, normalize names, compute SHA-256 & publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

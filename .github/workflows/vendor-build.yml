@@ -23,7 +23,7 @@ jobs:
     runs-on: [self-hosted, linux, "${{ inputs.target }}"]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Create fresh output directories
         run: |
           output="$(mktemp -d "$RUNNER_TEMP/quesail-vendor.XXXXXX")"
@@ -34,7 +34,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           QUESAIL_RELEASE_BUILD: ${{ inputs.release }}
         run: ./scripts/build-linux.sh "$TARGET"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quesail-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-${{ runner.arch }}
           path: |
@@ -49,7 +49,7 @@ jobs:
     runs-on: [self-hosted, linux, harmonyos]
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Create fresh output directories
         run: |
           output="$(mktemp -d "$RUNNER_TEMP/quesail-vendor.XXXXXX")"
@@ -65,7 +65,7 @@ jobs:
           else
             ./scripts/build-harmonyos.sh arm64-v8a
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quesail-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-arm64-v8a
           path: |
