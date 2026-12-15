@@ -529,6 +529,7 @@ inline QIcon objectIcon(const QString &kind, bool expandable = false) {
                                              {"zooNode", Icon::Network},
                                              {"zooStatus", Icon::Bi},
                                              {"nativeWireInfo", Icon::Plug},
+                                             {"httpServiceInfo", Icon::Info},
                                              {"kafkaBrokers", Icon::Network},
                                              {"kafkaGroup", Icon::Users},
                                              {"kafkaGroups", Icon::Users},

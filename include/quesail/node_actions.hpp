@@ -593,6 +593,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             if (workbench) return {A::OpenSearchWorkbench,A::Preview,A::Refresh};
             return {A::Preview,A::Refresh};
         }
+        if (workbench && kind == "httpServiceInfo") return {A::OpenSearchWorkbench,A::Preview,A::CopyName};
         if (workbench && kind == "searchTemplates") return {A::OpenSearchWorkbench,A::Preview,A::Refresh};
         if (workbench && kind == "searchTemplate") return {A::OpenSearchWorkbench,A::Preview,A::Definition,A::CopyName};
     }

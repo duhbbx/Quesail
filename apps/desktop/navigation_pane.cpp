@@ -1199,7 +1199,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     }
     if (node.kind == "table" || quesail::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "rabbitConsumers", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition", "pulsarPartition", "pulsarSubscription",
-                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias", "searchTemplate",
+                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias", "searchTemplate", "httpServiceInfo", "nativeWireInfo",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer", "natsInfo", "artemisQueue", "artemisAddress", "sqsQueue", "serviceBusQueue", "pubSubTopic", "pubSubSubscription", "mqttTopic", "salesforceField", "salesforceObject",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",

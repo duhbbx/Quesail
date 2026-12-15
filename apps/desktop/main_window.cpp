@@ -1243,6 +1243,20 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else openSequencePane(id,node,true);
                 return;
             }
+            if (!definition && quesail::isSearchService(p.driver)) {
+                if (node.kind == "httpServiceInfo") {
+                    openSearchWorkbench(id, QStringLiteral("overview"));
+                    return;
+                }
+                if (node.kind == "searchIndex" || node.kind == "searchAlias") {
+                    openSearchWorkbench(id, QStringLiteral("documents"), node.object);
+                    return;
+                }
+                if (node.kind == "searchTemplate") {
+                    openSearchWorkbench(id, QStringLiteral("templates"));
+                    return;
+                }
+            }
             const bool sparkObjects = p.driver != quesail::DatabaseKind::Kyuubi ||
                 node.tableProperties.value("kyuubiSparkCatalog").toBool();
             const bool opensData = !definition && sparkObjects &&

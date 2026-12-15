@@ -5800,12 +5800,25 @@ void UiTest::elasticsearchWorkbenchEndToEnd() {
     }
     QVERIFY(esConnItem);
     esConnItem->setExpanded(true);
+    QTreeWidgetItem *infoItem = nullptr;
     QTRY_VERIFY_WITH_TIMEOUT([&] {
+        bool hasTemplates = false;
         for (int i = 0; i < esConnItem->childCount(); ++i) {
-            if (esConnItem->child(i)->data(0, Qt::UserRole + 2).value<CatalogNode>().kind == QLatin1String("searchTemplates"))
-                return true;
+            auto *child = esConnItem->child(i);
+            const auto kind = child->data(0, Qt::UserRole + 2).value<CatalogNode>().kind;
+            if (kind == QLatin1String("searchTemplates")) hasTemplates = true;
+            if (kind == QLatin1String("httpServiceInfo")) infoItem = child;
         }
-        return false;
+        return hasTemplates && infoItem != nullptr;
     }(), 5000);
+
+    // 7. Double-clicking "服务信息" (httpServiceInfo) opens SearchWorkbenchPane on Overview tab
+    tabs->setCurrentWidget(qPane);
+    wbTabs->setCurrentIndex(4);
+    emit tree->itemDoubleClicked(infoItem, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(tabs->currentWidget() == wb &&
+                                 wbTabs->currentIndex() == 0 &&
+                                 clusterBadge->text().contains(QStringLiteral("green")),
+                             5000);
     Q_UNUSED(aliasAdded);
 }
