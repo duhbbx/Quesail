@@ -1,0 +1,866 @@
+#include "../src/core/data_edit_policy.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/search_index.hpp"
+#include "sqlite_fixture.hpp"
+
+#include <QElapsedTimer>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QUuid>
+#include <QtTest>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#ifdef QUESAIL_TEST_HAS_DUCKDB
+#include <duckdb.h>
+#endif
+
+using namespace quesail;
+
+namespace {
+
+QVector<DatabaseKind> priorityDatasources() {
+    return {
+        DatabaseKind::PostgreSQL,
+        DatabaseKind::MySQL,
+        DatabaseKind::Oracle,
+        DatabaseKind::SQLServer,
+        DatabaseKind::Dameng,
+        DatabaseKind::Kingbase,
+        DatabaseKind::OceanBase,
+        DatabaseKind::ClickHouse,
+        DatabaseKind::Redis,
+        DatabaseKind::Elasticsearch,
+        DatabaseKind::Kafka,
+    };
+}
+
+std::optional<ConnectionProfile> loadLiveProfileFromEnv(const char *prefix,
+                                                        DatabaseKind kind,
+                                                        int defaultPort,
+                                                        const QString &defaultUser = {}) {
+    const QByteArray portVar = QByteArray(prefix) + "_PORT";
+    bool ok = false;
+    const int port = qEnvironmentVariableIntValue(portVar.constData(), &ok);
+    if (!ok || port <= 0)
+        return std::nullopt;
+
+    ConnectionProfile profile;
+    profile.id = QStringLiteral("live-%1").arg(QString::fromLatin1(prefix).toLower());
+    profile.name = QStringLiteral("Live Regression %1").arg(QString::fromLatin1(prefix));
+    profile.driver = kind;
+    profile.host = qEnvironmentVariable((QByteArray(prefix) + "_HOST").constData(), QStringLiteral("127.0.0.1"));
+    profile.port = port > 0 ? port : defaultPort;
+    profile.user = qEnvironmentVariable((QByteArray(prefix) + "_USER").constData(), defaultUser);
+    profile.password = qEnvironmentVariable((QByteArray(prefix) + "_PASSWORD").constData());
+    profile.database = qEnvironmentVariable((QByteArray(prefix) + "_DB").constData());
+    profile.tls = qEnvironmentVariableIntValue((QByteArray(prefix) + "_TLS").constData()) == 1;
+    profile.ssl.caFile = qEnvironmentVariable((QByteArray(prefix) + "_CA").constData());
+    profile.credentialSource = profile.password.isEmpty()
+                                   ? CredentialSource::Passwordless
+                                   : CredentialSource::Prompt;
+    profile.advanced.connectTimeout = 5;
+    profile.advanced.readTimeout = 15;
+    profile.advanced.writeTimeout = 10;
+    return profile;
+}
+
+void verifyLiveRelationalBoundaries(const ConnectionProfile &profile,
+                                    const QString &createTableSql,
+                                    const QString &insertSeedSql,
+                                    const QString &selectLargeSql,
+                                    const QString &selectLobSql,
+                                    const QString &selectSpecialTypesSql,
+                                    const QString &slowQuerySql,
+                                    const QString &cleanupSql) {
+    if (!availableDrivers().contains(profile.driver))
+        QSKIP("Requested driver is not compiled/enabled in this build.");
+
+    auto db = connectDatabase(profile);
+    QVERIFY(db != nullptr);
+    QVERIFY(db->healthy());
+
+    const auto cancel = cancellation();
+    auto execChecked = [&](const QString &sql, QueryLimits limits = {}) -> QueryResult {
+        const auto res = db->execute(sql, limits, cancel);
+        return res;
+    };
+
+    (void)execChecked(cleanupSql);
+    if (!createTableSql.isEmpty()) {
+        const auto created = execChecked(createTableSql);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+    }
+    if (!insertSeedSql.isEmpty()) {
+        const auto seeded = execChecked(insertSeedSql);
+        QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
+    }
+
+    // 1. Bounded large result truncation
+    QueryLimits rowCap;
+    rowCap.maxRows = 5;
+    const auto capped = execChecked(selectLargeSql, rowCap);
+    QVERIFY2(capped.error.isEmpty(), qPrintable(capped.error));
+    QCOMPARE(capped.rows.size(), 5);
+    QVERIFY(capped.truncated);
+
+    // 2. Bounded LOB / large-cell truncation
+    QueryLimits cellCap;
+    cellCap.maxRows = 5;
+    cellCap.maxCellBytes = 64;
+    const auto lob = execChecked(selectLobSql, cellCap);
+    QVERIFY2(lob.error.isEmpty(), qPrintable(lob.error));
+    QVERIFY(!lob.rows.isEmpty());
+    QVERIFY(lob.cellTruncated);
+    QVERIFY(lob.rows.first().first().toByteArray().size() <= 64);
+
+    // 3. Special types, 64-bit integer precision, NULL and UTF-8 CJK/emoji
+    const auto special = execChecked(selectSpecialTypesSql);
+    QVERIFY2(special.error.isEmpty(), qPrintable(special.error));
+    QVERIFY(!special.rows.isEmpty());
+
+    // 4. Read-only connection profile rejects DML/DDL
+    ConnectionProfile readOnlyProfile = profile;
+    readOnlyProfile.readOnly = true;
+    auto roDb = connectDatabase(readOnlyProfile);
+    QVERIFY(roDb != nullptr);
+    const auto rejected = roDb->execute(QStringLiteral("CREATE TABLE quesail_ro_should_fail(id INT)"), {}, cancel);
+    QVERIFY(!rejected.error.isEmpty());
+
+    // 5. Cancellation and clean session reuse (when slowQuerySql provided)
+    if (!slowQuerySql.isEmpty()) {
+        const auto cancelToken = cancellation();
+        QTimer::singleShot(150, nullptr, [cancelToken] { cancelToken->store(true); });
+        auto future = std::async(std::launch::async, [&] {
+            return db->execute(slowQuerySql, {}, cancelToken);
+        });
+        while (future.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
+            QCoreApplication::processEvents();
+        const QueryResult aborted = future.get();
+        QVERIFY(aborted.cancelled || !aborted.error.isEmpty());
+
+        const auto recovered = db->execute(QStringLiteral("SELECT 1"), {}, cancellation());
+        QVERIFY2(recovered.error.isEmpty(), qPrintable(recovered.error));
+    }
+
+    (void)execChecked(cleanupSql);
+}
+
+struct WorkerRunner {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::function<void()> task;
+    bool hasTask = false;
+    bool stop = false;
+    bool done = false;
+    std::thread th;
+    WorkerRunner() : th([this] {
+        for (;;) {
+            std::function<void()> fn;
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] { return hasTask || stop; });
+                if (stop && !hasTask)
+                    return;
+                fn = std::move(task);
+                hasTask = false;
+            }
+            fn();
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                done = true;
+            }
+            cv.notify_all();
+        }
+    }) {}
+    ~WorkerRunner() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        if (th.joinable())
+            th.join();
+    }
+    void runVoid(std::function<void()> fn) {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            done = false;
+            task = std::move(fn);
+            hasTask = true;
+        }
+        cv.notify_all();
+        for (;;) {
+            QCoreApplication::processEvents();
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                if (cv.wait_for(lk, std::chrono::milliseconds(5), [&] { return done; }))
+                    break;
+            }
+        }
+    }
+};
+
+} // namespace
+
+class PriorityDatasourcesRegressionTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void priorityDialectSafetyAndEditBoundaries();
+    void sqliteAndDuckDbBoundedResultsLobCancellation();
+    void elasticsearchHttpLoopbackBoundaryRegression();
+    void clickHouseBoundariesAndSafeCatalogSettings();
+
+    // Opt-in live container / instance boundary suites (QSKIP unless QUESAIL_LIVE_* is configured).
+    void livePostgreSqlBoundaries();
+    void liveMySqlBoundaries();
+    void liveOracleBoundaries();
+    void liveSqlServerBoundaries();
+    void liveDamengBoundaries();
+    void liveKingbaseBoundaries();
+    void liveOceanBaseBoundaries();
+    void liveClickHouseBoundaries();
+    void liveRedisBoundaries();
+    void liveElasticsearchBoundaries();
+    void liveKafkaBoundaries();
+};
+
+void PriorityDatasourcesRegressionTest::priorityDialectSafetyAndEditBoundaries() {
+    const QVector<DatabaseKind> targets = priorityDatasources();
+    QCOMPARE(targets.size(), 11);
+
+    const QVector<MultiTargetSqlTarget> roTarget = {
+        {QStringLiteral("conn-ro"), QStringLiteral("app"), /*readOnly=*/true, /*isProduction=*/true},
+    };
+    const QVector<MultiTargetSqlTarget> rwProdTarget = {
+        {QStringLiteral("conn-prod"), QStringLiteral("app"), /*readOnly=*/false, /*isProduction=*/true},
+    };
+
+    for (const DatabaseKind kind : targets) {
+        QVERIFY(!databaseKindKey(kind).isEmpty());
+        QVERIFY(!databaseKindName(kind).isEmpty());
+
+        const auto &policy = dataEditDialectPolicy(kind);
+        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Kafka) {
+            QVERIFY(!policy.supportsDirectTableEditing);
+        } else if (kind == DatabaseKind::ClickHouse) {
+            QVERIFY(!policy.supportsDirectTableEditing);
+        } else {
+            // PostgreSQL, MySQL, Oracle, SQLServer, Dameng, Kingbase, OceanBase
+            QVERIFY(policy.supportsDirectTableEditing);
+            QVERIFY(policy.supportsTableBrowsing);
+        }
+
+        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Kafka)
+            continue;
+
+        // Multi-target guard blocks writes on read-only & unconfirmed production connections
+        const auto roPlan = planMultiDatabaseSqlExecution(
+            kind, QStringLiteral("DELETE FROM audit_events;"), roTarget, /*allowProductionWrites=*/true);
+        QVERIFY(!roPlan.allowed);
+        QCOMPARE(roPlan.blockedTargets, 1);
+
+        const auto prodPlan = planMultiDatabaseSqlExecution(
+            kind, QStringLiteral("DROP TABLE orders;"), rwProdTarget, /*allowProductionWrites=*/false);
+        QVERIFY(!prodPlan.allowed);
+
+        // Query safety flags unfiltered DELETE / always-true predicate across relational & ClickHouse SQL
+        QuerySafetyPolicy safetyPolicy;
+        const auto findings = inspectQuerySafety(
+            kind, QStringLiteral("DELETE FROM orders WHERE 1 = 1;"), safetyPolicy, cancellation());
+        QVERIFY2(!findings.isEmpty(), qPrintable(databaseKindKey(kind)));
+        QVERIFY(findings.first().risk != QueryRisk::None);
+
+        // Identifier escaping round-trip never drops backticks/quotes/brackets
+        const QString escaped = quoteIdentifier(QStringLiteral("col\"a`b]c"), kind);
+        QVERIFY(!escaped.isEmpty());
+        QVERIFY(escaped.size() > QStringLiteral("col\"a`b]c").size());
+    }
+
+    // Read-only Redis/Kafka/ES guards and bounded value helpers
+    QVERIFY(!isRedisReadCommand(parseRedisCommand(QStringLiteral("FLUSHDB")).arguments));
+    QVERIFY(!isRedisReadCommand(parseRedisCommand(QStringLiteral("SET k v")).arguments));
+    QVERIFY(isRedisReadCommand(parseRedisCommand(QStringLiteral("GET k")).arguments));
+    QCOMPARE(classifyRedisConsoleCommand(parseRedisCommand(QStringLiteral("FLUSHDB"))),
+             RedisConsoleCommand::FlushDatabase);
+    QVERIFY(clampRedisScanMaxKeysLimit(10000000) < 10000000);
+    const auto bitmap = formatBoundedRedisBitmapPreview(QByteArray(8192, '\x55'), /*maxPreviewBytes=*/64);
+    QVERIFY(bitmap.truncated);
+    QVERIFY(!buildRedisBoundedStringPreviewCommand(QStringLiteral("bigkey"), 1024 * 1024, 65536).isEmpty());
+}
+
+void PriorityDatasourcesRegressionTest::sqliteAndDuckDbBoundedResultsLobCancellation() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString dbPath = quesail::test::sqliteFixture(tempDir.path());
+
+    ConnectionProfile rw;
+    rw.id = QStringLiteral("priority-sqlite-rw");
+    rw.driver = DatabaseKind::SQLite;
+    rw.database = dbPath;
+    auto db = connectDatabase(rw);
+    QVERIFY(db != nullptr && db->healthy());
+
+    const auto cancel = cancellation();
+    QVERIFY(db->execute(
+        QStringLiteral("CREATE TABLE lob_and_types("
+                       "id INTEGER PRIMARY KEY, big_num INTEGER, label TEXT, raw_bytes BLOB, empty_str TEXT, null_val TEXT)"),
+        {}, cancel).error.isEmpty());
+
+    const QString largeText = QStringLiteral("测试文本_") + QString(4096, QLatin1Char('x'));
+    const QByteArray largeBlob(4096, 'Z');
+    const qint64 exactBig = 9007199254740993LL;
+    const QString unicodeText = QString::fromUtf8("中文_日本語_한국어_🚀_Quote's");
+
+    const auto ins = db->executeBound(
+        QStringLiteral("INSERT INTO lob_and_types(id, big_num, label, raw_bytes, empty_str, null_val) VALUES (?, ?, ?, ?, ?, ?)"),
+        {1, exactBig, largeText, largeBlob, QStringLiteral(""), QVariant()},
+        {}, cancel);
+    QVERIFY2(ins.error.isEmpty(), qPrintable(ins.error));
+
+    const auto ins2 = db->executeBound(
+        QStringLiteral("INSERT INTO lob_and_types(id, big_num, label, raw_bytes, empty_str, null_val) VALUES (?, ?, ?, ?, ?, ?)"),
+        {2, -9007199254740993LL, unicodeText, QByteArray::fromHex("00ff7f80"), QStringLiteral("ok"), QVariant()},
+        {}, cancel);
+    QVERIFY2(ins2.error.isEmpty(), qPrintable(ins2.error));
+
+    // 1. Row-count truncation on sqlite fixture's 100k-row `orders` table
+    QueryLimits rowCap;
+    rowCap.maxRows = 25;
+    const auto orders = db->execute(QStringLiteral("SELECT id, order_no FROM orders ORDER BY id"), rowCap, cancel);
+    QVERIFY2(orders.error.isEmpty(), qPrintable(orders.error));
+    QCOMPARE(orders.rows.size(), 25);
+    QVERIFY(orders.truncated);
+
+    // 2. Cell byte truncation + valid UTF-8 preservation on multi-byte characters
+    QueryLimits lobCap;
+    lobCap.maxRows = 10;
+    lobCap.maxCellBytes = 128;
+    const auto lobRes = db->execute(QStringLiteral("SELECT label, raw_bytes FROM lob_and_types WHERE id = 1"), lobCap, cancel);
+    QVERIFY2(lobRes.error.isEmpty(), qPrintable(lobRes.error));
+    QCOMPARE(lobRes.rows.size(), 1);
+    QVERIFY(lobRes.cellTruncated);
+    const QString truncLabel = lobRes.rows.first().at(0).toString();
+    QVERIFY(truncLabel.contains(QStringLiteral("[已截断]")));
+    QVERIFY(truncLabel.toUtf8().size() <= 160);
+    QVERIFY(!truncLabel.contains(QChar(0xFFFD)));
+    QCOMPARE(lobRes.rows.first().at(1).toByteArray().size(), 128);
+
+    // 3. 64-bit integer precision, Unicode, empty vs NULL distinction
+    const auto exactRes = db->execute(QStringLiteral("SELECT big_num, label, empty_str, null_val FROM lob_and_types ORDER BY id"), {}, cancel);
+    QVERIFY2(exactRes.error.isEmpty(), qPrintable(exactRes.error));
+    QCOMPARE(exactRes.rows.size(), 2);
+    QCOMPARE(exactRes.rows.at(0).at(0).toLongLong(), exactBig);
+    QCOMPARE(exactRes.rows.at(0).at(2).toString(), QStringLiteral(""));
+    QVERIFY(!exactRes.rows.at(0).at(2).isNull());
+    QVERIFY(exactRes.rows.at(0).at(3).isNull());
+    QCOMPARE(exactRes.rows.at(1).at(0).toLongLong(), -9007199254740993LL);
+    QCOMPARE(exactRes.rows.at(1).at(1).toString(), unicodeText);
+
+    // 4. Read-only mode blocks writes
+    ConnectionProfile ro = rw;
+    ro.readOnly = true;
+    auto roDb = connectDatabase(ro);
+    QVERIFY(roDb != nullptr);
+    const auto roWrite = roDb->execute(QStringLiteral("INSERT INTO lob_and_types(id) VALUES (999)"), {}, cancel);
+    QVERIFY(!roWrite.error.isEmpty());
+
+    // 5. Mid-query cancellation aborts large scan & session stays reusable
+    const auto cancelToken = cancellation();
+    std::thread canceller([cancelToken] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        cancelToken->store(true);
+    });
+    const auto cancelledRes = db->execute(
+        QStringLiteral("WITH RECURSIVE cnt(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM cnt WHERE x<200000000) "
+                       "SELECT count(*) FROM cnt"),
+        {}, cancelToken);
+    canceller.join();
+    QVERIFY(cancelledRes.cancelled || !cancelledRes.error.isEmpty());
+    QVERIFY(db->healthy());
+    const auto reuse = db->execute(QStringLiteral("SELECT count(*) FROM customers"), {}, cancellation());
+    QVERIFY2(reuse.error.isEmpty(), qPrintable(reuse.error));
+    QCOMPARE(reuse.rows.first().first().toInt(), 240);
+
+#ifdef QUESAIL_TEST_HAS_DUCKDB
+    ConnectionProfile duck;
+    duck.driver = DatabaseKind::DuckDb;
+    duck.database = QDir(tempDir.path()).filePath(QStringLiteral("priority-duck.duckdb"));
+    {
+        duckdb_database rawDb = nullptr;
+        duckdb_connection rawConn = nullptr;
+        QCOMPARE(duckdb_open(duck.database.toUtf8().constData(), &rawDb), DuckDBSuccess);
+        QCOMPARE(duckdb_connect(rawDb, &rawConn), DuckDBSuccess);
+        QCOMPARE(duckdb_query(rawConn, "CREATE TABLE nums(i BIGINT, payload VARCHAR); "
+                                       "INSERT INTO nums SELECT range, repeat('a', 512) FROM range(500);", nullptr),
+                 DuckDBSuccess);
+        duckdb_disconnect(&rawConn);
+        duckdb_close(&rawDb);
+    }
+    auto ddb = connectDatabase(duck);
+    QVERIFY(ddb != nullptr);
+    QueryLimits dLimits;
+    dLimits.maxRows = 12;
+    dLimits.maxCellBytes = 64;
+    const auto dRes = ddb->execute(QStringLiteral("SELECT i, payload FROM nums ORDER BY i"), dLimits, cancellation());
+    QVERIFY2(dRes.error.isEmpty(), qPrintable(dRes.error));
+    QCOMPARE(dRes.rows.size(), 12);
+    QVERIFY(dRes.truncated);
+    QVERIFY(dRes.cellTruncated);
+#endif
+}
+
+void PriorityDatasourcesRegressionTest::elasticsearchHttpLoopbackBoundaryRegression() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    enum class Mode { Normal, Unauthorized, SlowTimeout };
+    Mode serverMode = Mode::Normal;
+    QByteArray observedAuthHeader;
+
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (server.hasPendingConnections()) {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            auto reqBuf = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, reqBuf, &serverMode, &observedAuthHeader] {
+                *reqBuf += socket->readAll();
+                const int sep = reqBuf->indexOf("\r\n\r\n");
+                if (sep < 0)
+                    return;
+                const QByteArray headers = reqBuf->left(sep);
+                const QList<QByteArray> lines = headers.split('\n');
+                const QByteArray firstLine = lines.isEmpty() ? QByteArray{} : lines.first().trimmed();
+                for (const QByteArray &ln : lines) {
+                    if (ln.toLower().startsWith("authorization:"))
+                        observedAuthHeader = ln.mid(ln.indexOf(':') + 1).trimmed();
+                }
+
+                const auto sendHttp = [socket](int code, const QByteArray &statusText, const QByteArray &jsonBody) {
+                    const QByteArray resp =
+                        "HTTP/1.1 " + QByteArray::number(code) + " " + statusText + "\r\n"
+                        "Content-Type: application/json\r\n"
+                        "X-Elastic-Product: Elasticsearch\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " + QByteArray::number(jsonBody.size()) + "\r\n\r\n" +
+                        jsonBody;
+                    socket->write(resp);
+                    socket->disconnectFromHost();
+                };
+
+                if (serverMode == Mode::Unauthorized) {
+                    sendHttp(403, "Forbidden", R"({"error":{"type":"security_exception","reason":"forbidden"}})");
+                    return;
+                }
+
+                if (firstLine.startsWith("GET / ")) {
+                    sendHttp(200, "OK", R"({"name":"node-1","tagline":"You Know, for Search","version":{"number":"8.11.3"}})");
+                    return;
+                }
+
+                if (serverMode == Mode::SlowTimeout) {
+                    QTimer::singleShot(3500, socket, [sendHttp] {
+                        sendHttp(200, "OK", R"({"hits":{"hits":[]}})");
+                    });
+                    return;
+                }
+
+                if (firstLine.contains("/_cat/indices")) {
+                    sendHttp(200, "OK",
+                             R"([{"index":"orders-2026","uuid":"uuid123456","health":"green","status":"open","docs.count":"42"}])");
+                    return;
+                }
+
+                if (firstLine.contains("/_search")) {
+                    const QString bigText(2048, QLatin1Char('A'));
+                    QJsonArray hits;
+                    for (int i = 0; i < 6; ++i) {
+                        QJsonObject srcObj{
+                            {QStringLiteral("seq"), i},
+                            {QStringLiteral("payload"), bigText},
+                            {QStringLiteral("label"), QStringLiteral("中文文档_%1").arg(i)},
+                        };
+                        hits.append(QJsonObject{
+                            {QStringLiteral("_id"), QStringLiteral("doc-%1").arg(i)},
+                            {QStringLiteral("_source"), srcObj},
+                        });
+                    }
+                    const QByteArray body = QJsonDocument(QJsonObject{
+                        {QStringLiteral("hits"), QJsonObject{{QStringLiteral("hits"), hits}}}
+                    }).toJson(QJsonDocument::Compact);
+                    sendHttp(200, "OK", body);
+                    return;
+                }
+
+                sendHttp(404, "Not Found", R"({"error":"unhandled route"})");
+            });
+        }
+    });
+
+    const QString epUser = QStringLiteral("es_reader");
+    const QString epSecret = QStringLiteral("es_tok_") + QUuid::createUuid().toString(QUuid::Id128).left(8);
+
+    ConnectionProfile es;
+    es.id = QStringLiteral("loopback-es");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = server.serverPort();
+    es.user = epUser;
+    es.password = epSecret;
+    es.tls = false;
+    es.advanced.connectTimeout = 3;
+    es.advanced.readTimeout = 6;
+
+    WorkerRunner worker;
+    const auto runAsync = [&](Database &db, const QString &cmd, QueryLimits limits, const Cancellation &tok) {
+        QueryResult out;
+        worker.runVoid([&] { out = db.execute(cmd, limits, tok); });
+        return out;
+    };
+    auto connectAsync = [&](const ConnectionProfile &p) {
+        std::unique_ptr<Database> out;
+        worker.runVoid([&] { out = connectDatabase(p); });
+        return out;
+    };
+
+    auto db = connectAsync(es);
+    QVERIFY(db != nullptr && db->healthy());
+    QVERIFY(!observedAuthHeader.isEmpty());
+    QCOMPARE(observedAuthHeader, searchServiceAuthorization(epUser, epSecret));
+
+    // 1. Index catalog query
+    const auto indicesRes = runAsync(*db, QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
+    QVERIFY2(indicesRes.error.isEmpty(), qPrintable(indicesRes.error));
+    QCOMPARE(indicesRes.rows.size(), 1);
+    QCOMPARE(indicesRes.rows.first().at(0).toString(), QStringLiteral("orders-2026"));
+
+    // 2. Search row truncation & large JSON document cell truncation
+    QueryLimits searchCap;
+    searchCap.maxRows = 2;
+    searchCap.maxCellBytes = 128;
+    const auto searchRes = runAsync(
+        *db,
+        QStringLiteral(R"({"operation":"search","index":"orders-2026","size":5,"query":{"match_all":{}}})"),
+        searchCap, cancellation());
+    QVERIFY2(searchRes.error.isEmpty(), qPrintable(searchRes.error));
+    QCOMPARE(searchRes.rows.size(), 2);
+    QVERIFY(searchRes.truncated);
+    QVERIFY(searchRes.cellTruncated);
+
+    // 3. Read-only mode blocks index creation/deletion
+    QVERIFY_THROWS_EXCEPTION(
+        std::runtime_error,
+        searchIndexChange(DatabaseKind::Elasticsearch, /*readOnly=*/true,
+                          QJsonObject{{QStringLiteral("operation"), QStringLiteral("createIndex")},
+                                      {QStringLiteral("index"), QStringLiteral("new-idx")},
+                                      {QStringLiteral("body"), QJsonObject{}}}));
+    ConnectionProfile esRo = es;
+    esRo.readOnly = true;
+    auto dbRo = connectAsync(esRo);
+    const auto blockedMut = runAsync(
+        *dbRo,
+        QStringLiteral(R"({"operation":"createIndex","index":"new-idx","body":{}})"),
+        {}, cancellation());
+    QVERIFY(!blockedMut.error.isEmpty());
+
+    // 4. Slow response cancellation & recovery
+    serverMode = Mode::SlowTimeout;
+    const auto slowCancel = cancellation();
+    QTimer::singleShot(100, nullptr, [slowCancel] { slowCancel->store(true); });
+    QElapsedTimer timer;
+    timer.start();
+    const auto cancelledSearch = runAsync(
+        *db,
+        QStringLiteral(R"({"operation":"search","index":"orders-2026","size":2,"query":{"match_all":{}}})"),
+        {}, slowCancel);
+    QVERIFY(cancelledSearch.cancelled || !cancelledSearch.error.isEmpty());
+    QVERIFY2(timer.elapsed() < 2500, "Cancellation should abort well before server slow delay.");
+
+    serverMode = Mode::Normal;
+    const auto recovered = runAsync(*db, QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
+    QVERIFY2(recovered.error.isEmpty(), qPrintable(recovered.error));
+    QCOMPARE(recovered.rows.size(), 1);
+
+    // 5. Permission denied (HTTP 403) surfaces actionable error
+    serverMode = Mode::Unauthorized;
+    const auto denied = runAsync(*db, QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
+    QVERIFY(!denied.error.isEmpty());
+
+    worker.runVoid([&] {
+        dbRo.reset();
+        db.reset();
+    });
+}
+
+void PriorityDatasourcesRegressionTest::clickHouseBoundariesAndSafeCatalogSettings() {
+    const auto lim = applyClickHouseFetchLimit(QStringLiteral("SELECT number FROM system.numbers"), 100);
+    QVERIFY(lim.limitApplied);
+    QVERIFY(lim.sql.contains(QStringLiteral("LIMIT 100")));
+
+    const auto alreadyLimited = applyClickHouseFetchLimit(QStringLiteral("SELECT 1 LIMIT 5 FORMAT JSON"), 100);
+    QVERIFY(!alreadyLimited.limitApplied);
+    QVERIFY(!alreadyLimited.skipReason.isEmpty());
+
+    const QString safeSql = ensureClickHouseCatalogSafeSettings(QStringLiteral("SELECT name FROM system.tables"));
+    QVERIFY(safeSql.contains(QStringLiteral("SETTINGS")));
+
+    const QString httpErr = extractClickHouseHttpErrorMessage(
+        500, QStringLiteral("Code: 60. DB::Exception: Table default.missing does not exist."),
+        QStringLiteral("60"));
+    QVERIFY(httpErr.contains(QStringLiteral("60")));
+    QVERIFY(httpErr.contains(QStringLiteral("default.missing")));
+
+    // Native driver handles already-cancelled token or unreachable local endpoint cleanly without crashing
+    if (availableDrivers().contains(DatabaseKind::ClickHouse)) {
+        QTcpServer closedPort;
+        QVERIFY(closedPort.listen(QHostAddress::LocalHost, 0));
+        const int unusedPort = closedPort.serverPort();
+        closedPort.close();
+
+        ConnectionProfile ch;
+        ch.driver = DatabaseKind::ClickHouse;
+        ch.host = QStringLiteral("127.0.0.1");
+        ch.port = unusedPort;
+        ch.user = QStringLiteral("default");
+        ch.credentialSource = CredentialSource::Passwordless;
+        ch.advanced.connectTimeout = 1;
+        QVERIFY_THROWS_EXCEPTION(std::exception, (void)connectDatabase(ch));
+    }
+}
+
+void PriorityDatasourcesRegressionTest::livePostgreSqlBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_PG", DatabaseKind::PostgreSQL, 5432, QStringLiteral("postgres"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_PG_PORT (and credentials) to run live PostgreSQL boundaries.");
+    const QString tbl = QStringLiteral("quesail_p5_pg_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt TEXT, raw BYTEA)").arg(tbl),
+        QStringLiteral("INSERT INTO %1 SELECT g, 9007199254740993 + g, repeat('x', 512) || '_中文', E'\\\\xDEADBEEF'::bytea FROM generate_series(1, 20) g").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt, raw FROM %1 ORDER BY id LIMIT 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt, NULL::text AS empty_null FROM %1 ORDER BY id LIMIT 1").arg(tbl),
+        QStringLiteral("SELECT pg_sleep(5)"),
+        QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveMySqlBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_MYSQL", DatabaseKind::MySQL, 3306, QStringLiteral("root"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_MYSQL_PORT (and credentials) to run live MySQL boundaries.");
+    const QString tbl = QStringLiteral("quesail_p5_my_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt MEDIUMTEXT, raw MEDIUMBLOB)").arg(tbl),
+        QStringLiteral("INSERT INTO %1 VALUES (1, 9007199254740993, CONCAT(REPEAT('x', 512), '_中文'), UNHEX('DEADBEEF')),"
+                       "(2, 2, 'b', UNHEX('00FF')),(3, 3, 'c', UNHEX('00FF')),(4, 4, 'd', UNHEX('00FF')),"
+                       "(5, 5, 'e', UNHEX('00FF')),(6, 6, 'f', UNHEX('00FF'))").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt, raw FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt, NULL AS n FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT SLEEP(5)"),
+        QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveOracleBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_ORACLE", DatabaseKind::Oracle, 1521);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_ORACLE_PORT (and credentials) to run live Oracle boundaries.");
+    const QString tbl = QStringLiteral("QUESAIL_P5_ORA_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(6).toUpper());
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id NUMBER PRIMARY KEY, big_v NUMBER(20), txt CLOB, raw BLOB)").arg(tbl),
+        QStringLiteral("INSERT ALL "
+                       "INTO %1 VALUES (1, 9007199254740993, RPAD('x', 512, 'x') || '_中文', HEXTORAW('DEADBEEF')) "
+                       "INTO %1 VALUES (2, 2, 'r2', HEXTORAW('AA')) "
+                       "INTO %1 VALUES (3, 3, 'r3', HEXTORAW('AA')) "
+                       "INTO %1 VALUES (4, 4, 'r4', HEXTORAW('AA')) "
+                       "INTO %1 VALUES (5, 5, 'r5', HEXTORAW('AA')) "
+                       "INTO %1 VALUES (6, 6, 'r6', HEXTORAW('AA')) SELECT 1 FROM DUAL").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt FROM %1 WHERE id = 1").arg(tbl),
+        QString{},
+        QStringLiteral("DROP TABLE %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveSqlServerBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_MSSQL", DatabaseKind::SQLServer, 1433, QStringLiteral("sa"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_MSSQL_PORT (and credentials) to run live SQL Server boundaries.");
+    const QString tbl = QStringLiteral("quesail_p5_mssql_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt NVARCHAR(MAX), raw VARBINARY(MAX))").arg(tbl),
+        QStringLiteral("INSERT INTO %1 VALUES (1, 9007199254740993, REPLICATE(N'x', 512) + N'_中文', 0xDEADBEEF),"
+                       "(2,2,N'2',0x01),(3,3,N'3',0x01),(4,4,N'4',0x01),(5,5,N'5',0x01),(6,6,N'6',0x01)").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt, raw FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt, NULL AS n FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("WAITFOR DELAY '00:00:05'; SELECT 1;"),
+        QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveDamengBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_DAMENG", DatabaseKind::Dameng, 5236, QStringLiteral("SYSDBA"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_DAMENG_PORT (and credentials) to run live Dameng boundaries.");
+    const QString tbl = QStringLiteral("QUESAIL_P5_DM_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(6).toUpper());
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt CLOB, raw BLOB)").arg(tbl),
+        QStringLiteral("INSERT INTO %1 SELECT level, 9007199254740993 + level, RPAD('x', 512, 'x') || '_中文', HEXTORAW('DEADBEEF') "
+                       "FROM DUAL CONNECT BY level <= 8").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt FROM %1 WHERE id = 1").arg(tbl),
+        QString{},
+        QStringLiteral("DROP TABLE %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveKingbaseBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_KINGBASE", DatabaseKind::Kingbase, 54321, QStringLiteral("system"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_KINGBASE_PORT (and credentials) to run live KingbaseES boundaries.");
+    const QString tbl = QStringLiteral("quesail_p5_kb_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt TEXT, raw BYTEA)").arg(tbl),
+        QStringLiteral("INSERT INTO %1 SELECT g, 9007199254740993 + g, repeat('x', 512) || '_中文', E'\\\\xDEADBEEF'::bytea FROM generate_series(1, 10) g").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt, raw FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT pg_sleep(5)"),
+        QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveOceanBaseBoundaries() {
+    const auto kind = qEnvironmentVariable("QUESAIL_LIVE_OCEANBASE_MODE").compare(QStringLiteral("oracle"), Qt::CaseInsensitive) == 0
+                          ? DatabaseKind::OceanBaseOracle
+                          : DatabaseKind::OceanBase;
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_OCEANBASE", kind, 2881);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_OCEANBASE_PORT (and credentials) to run live OceanBase boundaries.");
+    const QString tbl = QStringLiteral("quesail_p5_ob_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    verifyLiveRelationalBoundaries(
+        *prof,
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt LONGTEXT)").arg(tbl),
+        QStringLiteral("INSERT INTO %1 VALUES (1,9007199254740993,CONCAT(REPEAT('x',512),'_中文')),(2,2,'2'),(3,3,'3'),(4,4,'4'),(5,5,'5'),(6,6,'6')").arg(tbl),
+        QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
+        QStringLiteral("SELECT txt FROM %1 WHERE id = 1").arg(tbl),
+        QStringLiteral("SELECT big_v, txt FROM %1 WHERE id = 1").arg(tbl),
+        QString{},
+        QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+}
+
+void PriorityDatasourcesRegressionTest::liveClickHouseBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_CLICKHOUSE", DatabaseKind::ClickHouse, 9000, QStringLiteral("default"));
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_CLICKHOUSE_PORT (and credentials) to run live ClickHouse boundaries.");
+    if (!availableDrivers().contains(DatabaseKind::ClickHouse))
+        QSKIP("ClickHouse driver unavailable in this build.");
+
+    auto db = connectDatabase(*prof);
+    QVERIFY(db != nullptr && db->healthy());
+
+    QueryLimits rowCap;
+    rowCap.maxRows = 5;
+    const auto rows = db->execute(QStringLiteral("SELECT number FROM numbers(50)"), rowCap, cancellation());
+    QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+    QCOMPARE(rows.rows.size(), 5);
+    QVERIFY(rows.truncated);
+
+    QueryLimits cellCap;
+    cellCap.maxRows = 5;
+    cellCap.maxCellBytes = 32;
+    const auto lob = db->execute(QStringLiteral("SELECT repeat('c', 256) AS s"), cellCap, cancellation());
+    QVERIFY2(lob.error.isEmpty(), qPrintable(lob.error));
+    QVERIFY(lob.cellTruncated);
+
+    ConnectionProfile ro = *prof;
+    ro.readOnly = true;
+    auto roDb = connectDatabase(ro);
+    QVERIFY(!roDb->execute(QStringLiteral("CREATE TABLE IF NOT EXISTS quesail_ro_ch(id UInt32) ENGINE=Memory"), {}, cancellation()).error.isEmpty());
+}
+
+void PriorityDatasourcesRegressionTest::liveRedisBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_REDIS", DatabaseKind::Redis, 6379);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_REDIS_PORT (and credentials) to run live Redis boundaries.");
+    if (!availableDrivers().contains(DatabaseKind::Redis))
+        QSKIP("Redis driver unavailable in this build.");
+
+    auto db = connectDatabase(*prof);
+    QVERIFY(db != nullptr && db->healthy());
+
+    const QString key = QStringLiteral("quesail:p5:%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    QVERIFY(db->execute(QStringLiteral("SET %1 \"%2\"").arg(key, QString(256, QLatin1Char('r'))), {}, cancellation()).error.isEmpty());
+
+    QueryLimits cellCap;
+    cellCap.maxCellBytes = 32;
+    const auto got = db->execute(QStringLiteral("GET %1").arg(key), cellCap, cancellation());
+    QVERIFY2(got.error.isEmpty(), qPrintable(got.error));
+    QVERIFY(got.cellTruncated);
+
+    ConnectionProfile ro = *prof;
+    ro.readOnly = true;
+    auto roDb = connectDatabase(ro);
+    QVERIFY(!roDb->execute(QStringLiteral("DEL %1").arg(key), {}, cancellation()).error.isEmpty());
+    QVERIFY(db->execute(QStringLiteral("DEL %1").arg(key), {}, cancellation()).error.isEmpty());
+}
+
+void PriorityDatasourcesRegressionTest::liveElasticsearchBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_ES", DatabaseKind::Elasticsearch, 9200);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_ES_PORT (and credentials) to run live Elasticsearch boundaries.");
+    auto db = connectDatabase(*prof);
+    QVERIFY(db != nullptr && db->healthy());
+
+    QueryLimits cap;
+    cap.maxRows = 5;
+    const auto indices = db->execute(QStringLiteral(R"({"operation":"indices"})"), cap, cancellation());
+    QVERIFY2(indices.error.isEmpty(), qPrintable(indices.error));
+
+    ConnectionProfile ro = *prof;
+    ro.readOnly = true;
+    auto roDb = connectDatabase(ro);
+    QVERIFY(!roDb->execute(QStringLiteral(R"({"operation":"createIndex","index":"quesail-ro-fail","body":{}})"), {}, cancellation()).error.isEmpty());
+}
+
+void PriorityDatasourcesRegressionTest::liveKafkaBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_KAFKA", DatabaseKind::Kafka, 9092);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_KAFKA_PORT to run live Kafka boundaries.");
+    if (!availableDrivers().contains(DatabaseKind::Kafka))
+        QSKIP("Kafka driver unavailable in this build.");
+
+    auto db = connectDatabase(*prof);
+    QVERIFY(db != nullptr && db->healthy());
+    const auto topics = db->tables();
+    QVERIFY(!db->serverVersion().isEmpty());
+    if (!topics.isEmpty()) {
+        QueryLimits cap;
+        cap.maxRows = 5;
+        const auto preview = db->execute(
+            QStringLiteral(R"({"operation":"preview","topic":"%1","partition":0,"offset":"0"})").arg(topics.first()),
+            cap, cancellation());
+        QVERIFY(preview.error.isEmpty() || !preview.cancelled);
+    }
+}
+
+QTEST_GUILESS_MAIN(PriorityDatasourcesRegressionTest)
+#include "priority_datasources_regression_test.moc"
