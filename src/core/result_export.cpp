@@ -541,8 +541,6 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
 }
 }
 
-} // namespace
-
 QJsonValue serializeCellToJsonValue(const QVariant& value,
                                     DatabaseKind kind,
                                     const QString& columnType,

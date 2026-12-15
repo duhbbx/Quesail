@@ -34,6 +34,7 @@ void dumpDdl(std::ostream &, const Compilation &, const ModelDdl &);
 void dumpTypeSpec(std::ostream &,const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void dumpTypeSpec(std::ostream &,const Compilation &,const BasicTypeSpec<std::vector<std::string>> &);
 namespace {
+void range(std::ostream &out, SourceRange r);
 std::string json(std::string_view text) {
   std::ostringstream out;
   out << '"';

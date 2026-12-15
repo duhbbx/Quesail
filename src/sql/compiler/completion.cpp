@@ -303,7 +303,7 @@ class Completer {
   bool generationExpressionSlot = false;
   bool indexExpressionList = false;
   bool punctuationCompletion = false;
-  const char *columnListDetail="column of the indexed table";
+  std::string columnListDetail="column of the indexed table";
   bool mysqlWriteSlot = false;
   std::set<std::string> assignedColumns;
   std::set<std::pair<std::size_t, std::string>> assignedJoinColumns;

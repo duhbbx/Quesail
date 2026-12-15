@@ -874,8 +874,8 @@ std::string normalizeFirebirdScript(Compilation &c, const std::string &source,
         continue;
       }
       if (boundary && keyword(token, "SET") && keyword(token + 1, "TERM")) {
-        const auto directive = detail::readFirebirdTerminator(source, c.tokens[token + 1].range.end, delimiter);
-        if (directive.error != detail::FirebirdTerminatorError::None) {
+        const auto directive = ::quesail::sql::detail::readFirebirdTerminator(source, c.tokens[token + 1].range.end, delimiter);
+        if (directive.error != ::quesail::sql::detail::FirebirdTerminatorError::None) {
           issue(errors, {i, directive.end ? directive.end : c.tokens[token + 1].range.end},
                 directive.end ? "invalid Firebird SET TERM delimiter" : "Firebird SET TERM requires the current delimiter");
           return {};

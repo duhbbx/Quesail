@@ -68,7 +68,7 @@ std::optional<Diagnostic> appendMySqlSelectColumns(TableDefinition &result, Tabl
     if (field.sqlType && field.sqlType->nullability != Nullability::Unknown) {
       auto type = *field.sqlType;
       type.nullability = Nullability::Unknown;
-      field.sqlType = std::move(type);
+      field.sqlType = std::make_shared<const SqlType>(std::move(type));
     }
     if (field.name.empty()) continue;
     if (!projected.emplace(asciiUpper(field.name), i).second)
