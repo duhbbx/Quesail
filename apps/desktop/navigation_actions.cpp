@@ -199,7 +199,10 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::SearchDatabase: return Icon::Search;
   case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
   case A::OpenSearchWorkbench:
-  case A::OpenMongoWorkbench: return Icon::Bi;
+  case A::OpenMongoWorkbench:
+  case A::OpenOlapTsWorkbench: return Icon::Bi;
+  case A::OpenMqWorkbench: return Icon::Message;
+  case A::OpenGraphWorkbench: return Icon::Network;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
@@ -1186,6 +1189,58 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         openMongoWorkbench(id, section, db, collectionName);
       });
       added->setObjectName(QStringLiteral("contextOpenMongoWorkbench"));
+      break;
+    }
+    case A::OpenMqWorkbench: {
+      QString section = QStringLiteral("overview");
+      QString target;
+      if (kind == "kafkaTopic" || kind == "kafkaPartition" || kind == "rabbitQueue" ||
+          kind == "rabbitExchange" || kind == "rocketTopic" || kind == "rocketQueue" || kind == "natsStream") {
+        section = QStringLiteral("messages");
+        target = node.object.isEmpty() ? node.name : node.object;
+      } else if (kind == "kafkaGroups" || kind == "kafkaGroup" || kind == "rabbitConsumers" ||
+                 kind == "rocketGroups" || kind == "rocketGroup" || kind == "natsConsumer") {
+        section = QStringLiteral("groups");
+      }
+      added = menu.addAction("打开消息队列工作台", this, [this, id, section, target] {
+        openMqWorkbench(id, section, target);
+      });
+      added->setObjectName(QStringLiteral("contextOpenMqWorkbench"));
+      break;
+    }
+    case A::OpenGraphWorkbench: {
+      const QString db = (kind == "database" || kind == "nebulaSpace") ? (node.database.isEmpty() ? node.name : node.database) : node.database;
+      QString initialQuery;
+      if (driver == quesail::DatabaseKind::Neo4j && kind == "neoLabel" && !node.object.isEmpty()) {
+        QString label = node.object;
+        label.replace(QLatin1Char('`'), QStringLiteral("``"));
+        initialQuery = QStringLiteral("MATCH (n:`%1`) RETURN n LIMIT 50").arg(label);
+      } else if (driver == quesail::DatabaseKind::NebulaGraph && (kind == "nebulaTag" || kind == "nebulaEdge") && !node.object.isEmpty()) {
+        QString tag = node.object;
+        tag.replace(QLatin1Char('`'), QStringLiteral("``"));
+        initialQuery = QStringLiteral("MATCH (v:`%1`)-[e]-(m) RETURN v, e, m LIMIT 50").arg(tag);
+      }
+      added = menu.addAction("打开图谱工作台", this, [this, id, db, initialQuery] {
+        openGraphWorkbench(id, db, initialQuery);
+      });
+      added->setObjectName(QStringLiteral("contextOpenGraphWorkbench"));
+      break;
+    }
+    case A::OpenOlapTsWorkbench: {
+      const bool tsMode = quesail::olapTsWorkbenchMode(driver) == quesail::OlapTsWorkbenchMode::TimeSeries;
+      QString section = tsMode ? QStringLiteral("catalog") : QStringLiteral("partitions");
+      QString tableName;
+      if (kind == "table" || kind == "iotdbDevice" || kind == "cnosStream" || kind == "materializedView") {
+        section = tsMode ? QStringLiteral("timeseries") : QStringLiteral("partitions");
+        tableName = node.object.isEmpty() ? node.name : node.object;
+      } else if (kind == "database" && tsMode) {
+        section = QStringLiteral("storage");
+      }
+      const QString label = tsMode ? QStringLiteral("打开时序工作台") : QStringLiteral("打开 OLAP 工作台");
+      added = menu.addAction(label, this, [this, id, section, db = node.database, tableName] {
+        openOlapTsWorkbench(id, section, db, tableName);
+      });
+      added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench"));
       break;
     }
     case A::OpenDatabase:

@@ -53,6 +53,9 @@ class RedisBrowserPane;
 class RedisConsolePane;
 class SearchWorkbenchPane;
 class MongoWorkbenchPane;
+class MqWorkbenchPane;
+class GraphWorkbenchPane;
+class OlapTsWorkbenchPane;
 class DataGeneratorPane;
 class SourcePane;
 class PackageSplitPane;
@@ -364,6 +367,16 @@ class MainWindow final : public QMainWindow {
                                            const QString &section = {},
                                            const QString &database = {},
                                            const QString &collection = {});
+    MqWorkbenchPane *openMqWorkbench(const QString &id,
+                                     const QString &section = {},
+                                     const QString &target = {});
+    GraphWorkbenchPane *openGraphWorkbench(const QString &id,
+                                           const QString &database = {},
+                                           const QString &initialQuery = {});
+    OlapTsWorkbenchPane *openOlapTsWorkbench(const QString &id,
+                                             const QString &section = {},
+                                             const QString &database = {},
+                                             const QString &table = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true,
                              SshViewMode viewMode = static_cast<SshViewMode>(0));
     QList<SshPane*> sshPanes() const;
