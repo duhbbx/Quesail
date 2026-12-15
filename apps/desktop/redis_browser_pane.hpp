@@ -18,6 +18,7 @@ class QTableView;
 class QTimer;
 class RedisWorkspaceTools;
 enum class RedisToolsPage;
+enum class RedisWorkspaceToolsPage;
 namespace quesail { class QueryService; }
 namespace quesail::ui { class Button; class CheckBox; class Select; class TextInput; }
 
@@ -31,6 +32,7 @@ public:
     void startScan();
     void openKey(const QByteArray&);
     void openTools(RedisToolsPage);
+    void openTools(RedisWorkspaceToolsPage);
     void disconnect();
     void selectAllLoadedKeys();
     static void collapseSingleChildGroups(QTreeWidget *tree, QHash<QByteArray, QTreeWidgetItem *> *groups = nullptr);

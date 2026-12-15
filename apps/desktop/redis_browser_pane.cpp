@@ -235,6 +235,27 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     connect(maintenance_, &Button::clicked, this, &RedisBrowserPane::showMaintenance);
     bar->addWidget(maintenance_);
     auto *tools = new Button("Redis 工具", "redisOpenTools", Icon::Settings);
+    auto *toolsMenu = new QMenu(tools);
+    toolsMenu->setObjectName("redisToolsMenu");
+    toolsMenu->addAction("实例诊断与数据交换", this, [this] { openTools(RedisToolsPage::Diagnostics); })
+        ->setObjectName("redisToolsActionDiagnostics");
+    toolsMenu->addAction("逻辑库属性", this, [this] { openTools(RedisToolsPage::DatabaseProperties); })
+        ->setObjectName("redisToolsActionProperties");
+    toolsMenu->addAction("导出逻辑库", this, [this] { openTools(RedisToolsPage::DatabaseExport); })
+        ->setObjectName("redisToolsActionExport");
+    toolsMenu->addSeparator();
+    toolsMenu->addAction("命令行", this, [this] { openTools(RedisWorkspaceToolsPage::Console); })
+        ->setObjectName("redisToolsActionConsole");
+    toolsMenu->addAction("内存与大 Key", this, [this] { openTools(RedisWorkspaceToolsPage::BigKeys); })
+        ->setObjectName("redisToolsActionBigKeys");
+    toolsMenu->addAction("批量 TTL 治理", this, [this] { openTools(RedisWorkspaceToolsPage::BatchTtl); })
+        ->setObjectName("redisToolsActionBatchTtl");
+    toolsMenu->addAction("Stream 消费组", this, [this] { openTools(RedisWorkspaceToolsPage::Streams); })
+        ->setObjectName("redisToolsActionStreams");
+    toolsMenu->addAction("集群槽位与命令流", this, [this] { openTools(RedisWorkspaceToolsPage::ClusterMonitor); })
+        ->setObjectName("redisToolsActionClusterMonitor");
+    tools->setMenu(toolsMenu);
+    tools->setPopupMode(QToolButton::MenuButtonPopup);
     connect(tools, &Button::clicked, this, [this] {
         openTools(RedisToolsPage::Diagnostics);
     });
@@ -544,6 +565,11 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     detailStatus_->setMinimumHeight(detailStatus_->fontMetrics().height());
     detailLayout->addWidget(detailStatus_);
     workspaceTools_ = new RedisWorkspaceTools(detail, profile, service_, resolveProfile_, std::move(openConsole), splitter);
+    connect(workspaceTools_, &RedisWorkspaceTools::openKeyRequested, this, [this](const QByteArray &key) {
+        openKey(key);
+        if (workspaceTools_)
+            workspaceTools_->openPage(RedisWorkspaceToolsPage::Details);
+    });
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({320, 620});
     layout->addWidget(splitter, 1);
@@ -1036,6 +1062,11 @@ void RedisBrowserPane::openKey(const QByteArray& key) {
 
 void RedisBrowserPane::openTools(RedisToolsPage page) {
     openRedisTools(this,service_,profileId,targetTitle_,database,readOnly_,keys_,resolveProfile_,page);
+}
+
+void RedisBrowserPane::openTools(RedisWorkspaceToolsPage page) {
+    if (workspaceTools_)
+        workspaceTools_->openPage(page);
 }
 
 void RedisBrowserPane::showKeyMetadata(QTreeWidgetItem *item, const QString &type, const QVariant &ttl) {
@@ -1575,7 +1606,8 @@ QJsonObject RedisBrowserPane::sessionState() const {
             {"pattern", patternInput_->text()}, {"prefixTree", treeMode_->isChecked()},
             {"searchScope", scope_->currentIndex()}, {"keyType", keyType_->currentIndex()},
             {"fuzzy", fuzzy_->isChecked()}, {"persistentOnly", persistentOnly_->isChecked()},
-            {"groupSeparator", QString::fromUtf8(groupSeparator_)}};
+            {"groupSeparator", QString::fromUtf8(groupSeparator_)},
+            {"toolsPage", workspaceTools_ ? workspaceTools_->currentPageKey() : QStringLiteral("details")}};
 }
 
 void RedisBrowserPane::restoreView(const QJsonObject &data) {
@@ -1587,6 +1619,11 @@ void RedisBrowserPane::restoreView(const QJsonObject &data) {
     groupSeparator_ = data["groupSeparator"].toString(":").left(8).toUtf8();
     if (groupSeparator_.isEmpty()) groupSeparator_ = ":";
     treeMode_->setChecked(data["prefixTree"].toBool());
+    if (workspaceTools_) {
+        const QString pageKey = data.value("toolsPage").toString();
+        if (!pageKey.isEmpty())
+            workspaceTools_->openPageByKey(pageKey);
+    }
 }
 
 void RedisBrowserPane::updateLiveTtlCountdown() {
