@@ -43,7 +43,7 @@ class OracleTest final:public QObject {
 private slots:
     void initTestCase(){
         using namespace quesail;image_=qEnvironmentVariable("QUESAIL_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set QUESAIL_TEST_ORACLE_IMAGE for a disposable Oracle Database Free image");
-        auto id=QUuid::createUuid().toString(QUuid::Id128);container_="quesail-owned-oracle-"+id.left(12);adminPassword_="QuesailA9_"+id.left(16);p_.password="QuesailU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="QUESAIL_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.clientDirectory=qEnvironmentVariable("QUESAIL_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
+        auto id=QUuid::createUuid().toString(QUuid::Id128);container_="quesail-owned-oracle-"+id.left(12);adminPassword_="QuesailA9_"+id.left(16);p_.password="QuesailU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="QUESAIL_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.driverMode=OracleDriverMode::Oci;p_.oracle.clientDirectory=qEnvironmentVariable("QUESAIL_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
         QTcpServer reserve;QVERIFY(reserve.listen(QHostAddress::LocalHost,0));p_.port=reserve.serverPort();reserve.close();
         QVERIFY(networkConfig_.isValid());
         p_.oracle.configDirectory = networkConfig_.path();

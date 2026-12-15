@@ -5939,7 +5939,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(grid->model()->index(grid->currentIndex().row(), 0).data(Qt::UserRole).toInt(),
                  int(DatabaseKind::H2));
         for (int row = 0; row < grid->model()->rowCount(); ++row)
-            QCOMPARE(grid->model()->index(row, 1).data().toString(), QString("JDBC"));
+            QVERIFY2(grid->model()->index(row, 1).data().toString().startsWith(QString("JDBC")),
+                     qPrintable(grid->model()->index(row, 1).data().toString()));
 
         QString resumedFromMain;
         QTimer::singleShot(20, &window, [&] {

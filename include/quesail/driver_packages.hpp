@@ -8,7 +8,7 @@
 #include <QStringList>
 
 namespace quesail {
-enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access, Ignite2, Hive, Neo4j, Iris, Spanner };
+enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access, Ignite2, Hive, Neo4j, Iris, Spanner, Oracle, SqlServer };
 struct DriverDownload {
     QString asset;
     QUrl url;
@@ -36,6 +36,7 @@ QProcessEnvironment javaLaunchEnvironment(const JavaLaunchSettings&,
     QProcessEnvironment inherited = QProcessEnvironment::systemEnvironment());
 
 QString driverPackagesDirectory();
+QString bundledDriverPackagesDirectory();
 QString driverPackageDirectory(DriverPackage);
 QString packagePlatform();
 QString javaPackageExecutable();

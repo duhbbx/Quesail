@@ -1253,6 +1253,14 @@ private slots:
         const auto jar = driverDownload(DriverPackage::H2);
         QCOMPARE(jar.url.host(), "repo.maven.apache.org");
         QCOMPARE(jar.sha256.size(), 32);
+        const auto oracleJar = driverDownload(DriverPackage::Oracle);
+        QCOMPARE(oracleJar.asset, QString("ojdbc11-23.26.4.0.0.jar"));
+        QCOMPARE(oracleJar.url.host(), "repo.maven.apache.org");
+        QCOMPARE(oracleJar.sha256.size(), 32);
+        const auto sqlServerJar = driverDownload(DriverPackage::SqlServer);
+        QCOMPARE(sqlServerJar.asset, QString("mssql-jdbc-13.6.3.jre11.jar"));
+        QCOMPARE(sqlServerJar.url.host(), "repo.maven.apache.org");
+        QCOMPARE(sqlServerJar.sha256.size(), 32);
         const auto archive = driverDownload(DriverPackage::Java);
         if (archive.asset.isEmpty()) return;
         const auto tag = QStringLiteral("v") + quesail::versionString();
@@ -4351,6 +4359,75 @@ private slots:
     }
     void oracleDescriptorsCoverSidServiceTnsAndTls(){
         using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.host="db.example";p.database="FREEPDB1";p.port=1521;auto text=oracleConnectDescriptor(p);QVERIFY(text.contains("(SERVICE_NAME=FREEPDB1)"));p.oracle.addressKind=OracleAddressKind::SID;QVERIFY(oracleConnectDescriptor(p).contains("(SID=FREEPDB1)"));p.transportHost="127.0.0.1";p.transportPort=41111;QVERIFY(oracleConnectDescriptor(p).contains("(HOST=127.0.0.1)(PORT=41111)"));p.tls=true;p.ssl.verification=SslVerification::Identity;p.ssl.serverDN="CN=db.example";QVERIFY(oracleConnectDescriptor(p).contains("(SSL_SERVER_CERT_DN=\"CN=db.example\")"));p.oracle.addressKind=OracleAddressKind::TNS;p.database="owned_alias";QCOMPARE(oracleConnectDescriptor(p),QString("owned_alias"));p.ssh.enabled=true;QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));p.ssh.enabled=false;p.database="alias)(HOST=evil";QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));
+    }
+    void oracleAndSqlServerThinModesSerializeAndBuildUrls() {
+        using namespace quesail;
+        ConnectionProfile ora;
+        ora.driver = DatabaseKind::Oracle;
+        ora.host = "oracle.internal";
+        ora.port = 1521;
+        ora.database = "FREEPDB1";
+        QCOMPARE(ora.oracle.driverMode, OracleDriverMode::Thin);
+        QCOMPARE(oracleUsesJdbcThin(ora), jdbcBridgeSupported());
+        QVERIFY(buildOracleJdbcUrl(ora).startsWith("jdbc:oracle:thin:@"));
+        QVERIFY(buildOracleJdbcUrl(ora).contains("(SERVICE_NAME=FREEPDB1)"));
+
+        ConnectionProfile oraRoundTrip;
+        oraRoundTrip.driver = DatabaseKind::Oracle;
+        oraRoundTrip.oracle.driverMode = OracleDriverMode::Oci;
+        readConnectionOptions(oraRoundTrip, connectionOptionsJson(oraRoundTrip));
+        QCOMPARE(oraRoundTrip.oracle.driverMode, OracleDriverMode::Oci);
+        QVERIFY(!oracleUsesJdbcThin(oraRoundTrip));
+
+        // Legacy Oracle profiles without an explicit driverMode stay OCI when client/TNS/external auth was configured.
+        QJsonObject legacyOci = connectionOptionsJson(ora);
+        auto oracleObj = legacyOci["oracle"].toObject();
+        oracleObj.remove("driverMode");
+        oracleObj.insert("clientDirectory", "/opt/oracle/instantclient");
+        legacyOci.insert("oracle", oracleObj);
+        ConnectionProfile restoredLegacyOci;
+        restoredLegacyOci.driver = DatabaseKind::Oracle;
+        readConnectionOptions(restoredLegacyOci, legacyOci);
+        QCOMPARE(restoredLegacyOci.oracle.driverMode, OracleDriverMode::Oci);
+
+        QJsonObject legacyPlain = connectionOptionsJson(ora);
+        auto plainObj = legacyPlain["oracle"].toObject();
+        plainObj.remove("driverMode");
+        legacyPlain.insert("oracle", plainObj);
+        ConnectionProfile restoredLegacyPlain;
+        restoredLegacyPlain.driver = DatabaseKind::Oracle;
+        readConnectionOptions(restoredLegacyPlain, legacyPlain);
+        QCOMPARE(restoredLegacyPlain.oracle.driverMode, OracleDriverMode::Thin);
+
+        ConnectionProfile mssql;
+        mssql.driver = DatabaseKind::SQLServer;
+        mssql.host = "db.example.local";
+        mssql.port = 1433;
+        QCOMPARE(buildSqlServerJdbcUrl(mssql), QString("jdbc:sqlserver://db.example.local:1433"));
+        mssql.transportHost = "2001:db8::1";
+        mssql.transportPort = 41433;
+        QCOMPARE(buildSqlServerJdbcUrl(mssql), QString("jdbc:sqlserver://[2001:db8::1]:41433"));
+        mssql.transportHost = "bad;host";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, buildSqlServerJdbcUrl(mssql));
+        mssql.transportHost = "bad{host}";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, buildSqlServerJdbcUrl(mssql));
+
+        mssql.transportHost.clear();
+        mssql.transportPort = 0;
+        mssql.advanced.sqlServerDriverMode = SqlServerDriverMode::JdbcThin;
+        QCOMPARE(sqlServerUsesJdbcThin(mssql), jdbcBridgeSupported());
+        ConnectionProfile mssqlRoundTrip;
+        mssqlRoundTrip.driver = DatabaseKind::SQLServer;
+        readConnectionOptions(mssqlRoundTrip, connectionOptionsJson(mssql));
+        QCOMPARE(mssqlRoundTrip.advanced.sqlServerDriverMode, SqlServerDriverMode::JdbcThin);
+
+        mssql.advanced.sqlServerDriverMode = SqlServerDriverMode::Odbc;
+        QVERIFY(!sqlServerUsesJdbcThin(mssql));
+        mssql.advanced.sqlServerDriverMode = SqlServerDriverMode::Automatic;
+        mssql.jdbcDriverJar = "/opt/drivers/mssql-jdbc.jar";
+        QCOMPARE(sqlServerUsesJdbcThin(mssql), jdbcBridgeSupported());
+        mssql.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Driver18;
+        QVERIFY(!sqlServerUsesJdbcThin(mssql));
     }
     void scriptDelimitersInsideTokens(){
         using namespace quesail::sql;

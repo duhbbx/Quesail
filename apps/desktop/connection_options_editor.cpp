@@ -1,4 +1,5 @@
 #include "quesail/database_sql.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
@@ -19,6 +20,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QSaveFile>
 #include <QTableWidget>
 #include "message_dialog.hpp"
@@ -137,6 +139,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     file(advancedForm, "jdbcDriverJar", "JDBC 驱动 JAR")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm, "oracleClient", "Oracle 客户端", true);
     file(advancedForm, "oracleConfig", "TNS 配置目录", true);
+    auto* sqlServerModePicker = select(advancedForm, "sqlServerDriverMode", "SQL Server 驱动模式",
+        {"自动（优先免客户端 JDBC / 已装 ODBC）", "免客户端模式 (JDBC Thin)", "本地 ODBC 模式 (msodbcsql)"});
+    sqlServerModePicker->setToolTip("自动模式会在安装 mssql-jdbc 或本机未装 ODBC 时自动使用免客户端 JDBC Thin，无需单独安装系统 ODBC 驱动。");
+    connect(sqlServerModePicker, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updateDriverModeRows();
+        notify();
+    });
     select(advancedForm,"sqlServerOdbcDriver","SQL Server ODBC 驱动",{"自动（优先 18）","Microsoft ODBC 18","Microsoft ODBC 17"})
         ->setToolTip("选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。");
     select(advancedForm,"sqlServerAuthMode","SQL Server 认证",{
@@ -408,6 +417,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     connect(notes_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
     savePassword=new quesail::ui::CheckBox("记住密码（本机加密）");savePassword->setObjectName("saveConnectionPassword");savePassword->setEnabled(quesail::localSecretStoreAvailable());watch(savePassword);
 
+    oracleDriverMode=new quesail::ui::Select(parent);oracleDriverMode->setObjectName("oracleDriverMode");oracleDriverMode->addItems({"免客户端模式 (JDBC Thin)","本地客户端模式 (OCI / Instant Client)"});
+    oracleDriverMode->setToolTip("免客户端模式使用 Oracle 官方 ojdbc11 Thin 协议，无需安装 Oracle Instant Client；本地客户端模式使用本机 Instant Client (OCI)。");
+    watch(oracleDriverMode);
+    connect(oracleDriverMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updateDriverModeRows();
+        notify();
+    });
     oracleAddress=new quesail::ui::Select;oracleAddress->setObjectName("oracleAddressKind");oracleAddress->addItems({"基本","TNS"});watch(oracleAddress);
     oracleRole=new quesail::ui::Select;oracleRole->setObjectName("oracleRole");oracleRole->addItems({"默认","SYSDBA","SYSOPER"});watch(oracleRole);
     externalAuthentication=new quesail::ui::CheckBox("操作系统验证");externalAuthentication->setObjectName("oracleExternalAuthentication");watch(externalAuthentication);
@@ -443,6 +459,15 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     text_["hiveKrb5Config"]->setText(p.hiveKrb5Config);
     select_["iotdbModel"]->setCurrentIndex(p.iotdbTable?1:0);
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
+    select_["sqlServerDriverMode"]->setCurrentIndex(int(p.advanced.sqlServerDriverMode));
+    if (!quesail::jdbcBridgeSupported()) {
+        if (auto* model = qobject_cast<QStandardItemModel*>(select_["sqlServerDriverMode"]->model())) {
+            if (auto* thinItem = model->item(int(quesail::SqlServerDriverMode::JdbcThin)))
+                thinItem->setEnabled(false);
+        }
+        if (select_["sqlServerDriverMode"]->currentIndex() == int(quesail::SqlServerDriverMode::JdbcThin))
+            select_["sqlServerDriverMode"]->setCurrentIndex(int(quesail::SqlServerDriverMode::Odbc));
+    }
     select_["sqlServerOdbcDriver"]->setCurrentIndex(int(p.advanced.sqlServerOdbcDriver));
     select_["sqlServerAuthMode"]->setCurrentIndex(int(p.advanced.sqlServerAuthMode));
     select_["snowflakeAuthMode"]->setCurrentIndex(int(p.advanced.snowflakeAuthMode));
@@ -501,10 +526,22 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     check_["saveNetProxyPassword"]->setChecked(p.proxy.savePassword && quesail::hasRememberedSecrets(p));
     text_["serviceBusToken"]->setText(p.driver==K::ServiceBus?h.password:QString{});
     check_["saveServiceBusToken"]->setChecked(p.driver==K::ServiceBus && h.savePassword && quesail::hasRememberedSecrets(p));
-    oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
+    {
+        const QSignalBlocker block(oracleDriverMode);
+        const int targetMode = quesail::jdbcBridgeSupported() ? int(p.oracle.driverMode) : int(quesail::OracleDriverMode::Oci);
+        oracleDriverMode->setCurrentIndex(targetMode);
+        if (auto* model = qobject_cast<QStandardItemModel*>(oracleDriverMode->model())) {
+            if (auto* thinItem = model->item(int(quesail::OracleDriverMode::Thin)))
+                thinItem->setEnabled(quesail::jdbcBridgeSupported());
+        }
+    }
+    oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateDriverModeRows();updateEnabled();
 }
 void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
-    p.jdbcDriverJar=quesail::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
+    const bool supportsJdbc = quesail::usesJdbcDriver(kind_) ||
+        (kind_ == K::Oracle && oracleDriverMode->currentIndex() == int(quesail::OracleDriverMode::Thin)) ||
+        (kind_ == K::SQLServer && select_["sqlServerDriverMode"]->currentIndex() != int(quesail::SqlServerDriverMode::Odbc));
+    p.jdbcDriverJar=supportsJdbc?text_["jdbcDriverJar"]->text().trimmed():QString{};
     p.jdbcDriverClass=quesail::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
     p.jdbcConnectionUrl=quesail::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
     p.cacheJava=kind_==K::Cache?text_["cacheJava"]->text().trimmed():QString{};
@@ -519,6 +556,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     p.iotdbTable=kind_==K::IoTDb && select_["iotdbModel"]->currentIndex()==1;
     p.cassandraConsistency=quesail::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
     auto& a=p.advanced;
+    a.sqlServerDriverMode=kind_==K::SQLServer?quesail::SqlServerDriverMode(qBound(0,select_["sqlServerDriverMode"]->currentIndex(),2)):quesail::SqlServerDriverMode::Automatic;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
     a.sqlServerAuthMode=kind_==K::SQLServer?sqlServerAuthMode():quesail::SqlServerAuthMode::SqlPassword;
     a.snowflakeAuthMode=kind_==K::Snowflake?snowflakeAuthMode():quesail::SnowflakeAuthMode::Password;
@@ -544,7 +582,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         a.catalogObjectLimit = lim <= 0 ? 0 : qBound(100, lim, 50000);
     }
     a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
-    if (quesail::usesJdbcDriver(kind_) && jdbcPropsTable_ && jdbcPropsTable_->rowCount() > 0) {
+    if (supportsJdbc && jdbcPropsTable_ && jdbcPropsTable_->rowCount() > 0) {
         QVector<QPair<QString, QString>> entries;
         entries.reserve(jdbcPropsTable_->rowCount());
         for (int r = 0; r < jdbcPropsTable_->rowCount(); ++r) {
@@ -611,6 +649,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     } else {
         p.proxy = {};
     }
+    p.oracle.driverMode=kind_==K::Oracle?quesail::OracleDriverMode(qBound(0,oracleDriverMode->currentIndex(),1)):quesail::OracleDriverMode::Thin;
     p.oracle.addressKind=oracleAddress->currentIndex()==1?quesail::OracleAddressKind::TNS:sid->isChecked()?quesail::OracleAddressKind::SID:quesail::OracleAddressKind::ServiceName;p.oracle.role=quesail::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
 void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
@@ -630,10 +669,17 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, check_["compression"], mysql);
     showRow(behaviorForm_, check_["useSocket"], mysql);
     showRow(behaviorForm_, rows_["socket"], mysql);
-    showRow(advancedForm, rows_["jdbcDriverJar"], quesail::usesJdbcDriver(kind));
-    showRow(advancedForm, rows_["jdbcProperties"], quesail::usesJdbcDriver(kind));
-    showRow(advancedForm, rows_["oracleClient"], oracle);
     showRow(advancedForm, rows_["oracleConfig"], oracle);
+    showRow(advancedForm, select_["sqlServerDriverMode"], kind == K::SQLServer);
+    if (oracle && !quesail::jdbcBridgeSupported()) {
+        const QSignalBlocker block(oracleDriverMode);
+        oracleDriverMode->setCurrentIndex(int(quesail::OracleDriverMode::Oci));
+        if (auto* model = qobject_cast<QStandardItemModel*>(oracleDriverMode->model())) {
+            if (auto* thinItem = model->item(int(quesail::OracleDriverMode::Thin)))
+                thinItem->setEnabled(false);
+        }
+    }
+    updateDriverModeRows();
     showRow(advancedForm, select_["charset"], mysql || pg || oracle);
     showRow(advancedForm, select_["clientTextEncoding"], mysql);
     showRow(advancedForm, check_["restrictDdl"], kind != K::Ssh);
@@ -661,7 +707,6 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,check_["atelierTls"],quesail::isInterSystems(kind));
     showRow(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
     showRow(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
-    showRow(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
     showRow(advancedForm,select_["sqlServerAuthMode"],kind==K::SQLServer);
     showRow(advancedForm,select_["snowflakeAuthMode"],kind==K::Snowflake);
     showRow(advancedForm,rows_["snowflakePrivateKeyFile"],kind==K::Snowflake);
@@ -694,7 +739,25 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(ssl, text_["sslServerName"],
         showSslTextFields && !oracle && !obOracle && !quesail::isTrinoFamily(kind) && kind != K::NebulaGraph);
     showRow(ssl, text_["oracleServerDN"], showSslTextFields && oracle);
+    updateDriverModeRows();
     updateEnabled();
+}
+
+void ConnectionOptionsEditor::updateDriverModeRows() {
+    const bool oracle = kind_ == K::Oracle;
+    const bool sqlServer = kind_ == K::SQLServer;
+    const bool oracleThin = oracle && oracleDriverMode->currentIndex() == int(quesail::OracleDriverMode::Thin);
+    const bool sqlServerOdbcOnly = sqlServer &&
+        select_["sqlServerDriverMode"]->currentIndex() == int(quesail::SqlServerDriverMode::Odbc);
+    const bool sqlServerThinOnly = sqlServer &&
+        select_["sqlServerDriverMode"]->currentIndex() == int(quesail::SqlServerDriverMode::JdbcThin);
+    const bool showJdbc = quesail::usesJdbcDriver(kind_) ||
+        (oracleThin && quesail::jdbcBridgeSupported()) ||
+        (sqlServer && !sqlServerOdbcOnly && quesail::jdbcBridgeSupported());
+    showRow(advancedForm, rows_["jdbcDriverJar"], showJdbc);
+    showRow(advancedForm, rows_["jdbcProperties"], showJdbc);
+    showRow(advancedForm, rows_["oracleClient"], oracle && !oracleThin);
+    showRow(advancedForm, select_["sqlServerOdbcDriver"], sqlServer && !sqlServerThinOnly);
 }
 void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=kind_==K::Ssh || check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && quesail::sshAvailable() && !http);check_["useHttp"]->setEnabled((quesail::isMySqlFamily(kind_) || quesail::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
     const bool standalone = kind_ == K::Ssh;

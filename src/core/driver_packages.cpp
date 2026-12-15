@@ -1,5 +1,6 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/version.hpp"
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -85,6 +86,8 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Neo4j: return "neo4j";
     case DriverPackage::Iris: return "iris";
     case DriverPackage::Spanner: return "spanner";
+    case DriverPackage::Oracle: return "oracle";
+    case DriverPackage::SqlServer: return "sqlserver";
     }
     return {};
 }
@@ -119,6 +122,27 @@ QString packagePlatform() {
 QString driverPackagesDirectory() {
     const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     return data.isEmpty() ? QString{} : QDir(data).filePath("components");
+}
+
+QString bundledDriverPackagesDirectory() {
+    const auto base = QCoreApplication::applicationDirPath();
+    if (base.isEmpty())
+        return {};
+#if defined(Q_OS_MACOS)
+    const QStringList candidates{base + QStringLiteral("/../Resources/components"),
+                                 base + QStringLiteral("/components")};
+#elif defined(Q_OS_WIN)
+    const QStringList candidates{base + QStringLiteral("/components")};
+#else
+    const QStringList candidates{base + QStringLiteral("/../lib/quesail/components"),
+                                 base + QStringLiteral("/components")};
+#endif
+    for (const auto& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.exists() && info.isDir())
+            return info.absoluteFilePath();
+    }
+    return {};
 }
 
 QString driverPackageDirectory(DriverPackage package) {
@@ -318,10 +342,21 @@ QString managedJdbcJar(DatabaseKind kind) {
     case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
     case DatabaseKind::Hive:
     case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
+    case DatabaseKind::Oracle: package = DriverPackage::Oracle; break;
+    case DatabaseKind::SQLServer: package = DriverPackage::SqlServer; break;
     default: return {};
     }
-    const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(driverDownload(package).asset));
-    return jar.isFile() && jar.isReadable() ? jar.absoluteFilePath() : QString{};
+    const auto asset = driverDownload(package).asset;
+    const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(asset));
+    if (jar.isFile() && jar.isReadable())
+        return jar.absoluteFilePath();
+    const auto bundledRoot = bundledDriverPackagesDirectory();
+    if (!bundledRoot.isEmpty()) {
+        const QFileInfo bundled(QDir(bundledRoot).filePath(packageKey(package) + QLatin1Char('/') + asset));
+        if (bundled.isFile() && bundled.isReadable())
+            return bundled.absoluteFilePath();
+    }
+    return {};
 }
 
 QString jdbcJarPath(DatabaseKind kind, const QString& selected) {
@@ -385,6 +420,12 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::PrestoSql:
         return jar("io/prestosql/presto-jdbc/350/presto-jdbc-350.jar",
                    "664a23e517c120c1d5a9bb88b215612b117415b9f1649bc22c48298eaf3f979b");
+    case DriverPackage::Oracle:
+        return jar("com/oracle/database/jdbc/ojdbc11/23.26.4.0.0/ojdbc11-23.26.4.0.0.jar",
+                   "df977e9291499cd4ceee7d577462c285987dd2ad0216637c0865eb98956a9e6e");
+    case DriverPackage::SqlServer:
+        return jar("com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar",
+                   "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6");
     case DriverPackage::Java:
     case DriverPackage::Redis: {
         const auto platform = packagePlatform();

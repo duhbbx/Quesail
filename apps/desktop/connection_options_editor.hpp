@@ -17,7 +17,7 @@ public:
     QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*proxyPage,*notesPage;
     QFormLayout *advancedForm, *sessionForm, *sshForm;
     quesail::ui::CheckBox *tls,*savePassword,*externalAuthentication;
-    quesail::ui::Select *oracleAddress,*oracleRole;
+    quesail::ui::Select *oracleDriverMode,*oracleAddress,*oracleRole;
     QRadioButton *serviceName,*sid;
     QString hostKey;
     bool sshEnabled() const;
@@ -57,6 +57,7 @@ private:
     void syncJdbcTableFromExtraOptions();
     void syncExtraOptionsFromJdbcTable();
     void updateEnabled();
+    void updateDriverModeRows();
     void notify();
     void showSshSessionOptions(const quesail::SshSessionOptions &);
 };

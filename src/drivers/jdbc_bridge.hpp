@@ -31,5 +31,7 @@ void applyJdbcProxyOptions(JdbcConnectionSpec& spec, const ConnectionProfile& pr
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec&);
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&,bool isolatedProcess=false);
 std::unique_ptr<Database> connectDameng(const ConnectionProfile&);
+std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile&, bool isolatedProcess = false);
+std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile&, bool isolatedProcess = false);
 
 }

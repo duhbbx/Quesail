@@ -876,6 +876,7 @@ void ConnectionDialog::buildSettings() {
     tenantLabelLayout->addStretch();
     general_->addRow(tenantLabel, oceanBaseMode_);
     general_->addRow("连接方式", h2Mode_);
+    general_->addRow("驱动模式", extra_->oracleDriverMode);
     general_->addRow("连接类型", extra_->oracleAddress);
     auto* endpointLabel = new QLabel("主机与端口");
     endpointLabel->setBuddy(host_);
@@ -1611,6 +1612,7 @@ void ConnectionDialog::updateDriver() {
         showRow(general_, redisSentinelAuth_, false);
         showRow(general_, redisSentinelUser_, false);
         showRow(general_, redisSentinelPassword_, false);
+        showRow(general_, extra_->oracleDriverMode, false);
         showRow(general_, extra_->oracleAddress, false);
         showRow(general_, oracleIdentity_, false);
         showRow(general_, path_, false);
@@ -1716,6 +1718,7 @@ void ConnectionDialog::updateDriver() {
     readOnly_->setToolTip(kind_==K::Dameng ? "以只读会话模式连接达梦；建议同时配合数据库只读账号" : QString{});
     readOnly_->setEnabled(kind_==K::Mqtt || kind_==K::PubSub || kind_==K::ServiceBus || kind_==K::Sqs || kind_==K::Artemis || kind_==K::Nats || kind_==K::RabbitMq || kind_==K::RocketMq || kind_==K::Kafka || kind_==K::Pulsar || kind_==K::ZooKeeper || kind_==K::Nacos || kind_==K::Consul || quesail::isEtcd(kind_) || quesail::supportsVectorService(kind_) || kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || kind_==K::InfluxDb3 || kind_==K::Dameng || (kind_ != K::Dolt && !quesail::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (quesail::isRedisFamily(kind_) || quesail::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!quesail::isManualJdbc(kind_) && (!quesail::nativeWireProfile(kind_) || quesail::isMySqlFamily(kind_) || quesail::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !quesail::isTrinoFamily(kind_) && !quesail::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !quesail::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     const bool oracle = kind_ == K::Oracle;
+    showRow(general_, extra_->oracleDriverMode, oracle);
     showRow(general_, extra_->oracleAddress, oracle);
     showRow(general_, oracleIdentity_, oracle);
     showRow(credentials_, extra_->oracleRole, oracle);

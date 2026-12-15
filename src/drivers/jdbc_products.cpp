@@ -298,4 +298,111 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     return connectJdbc(spec);
 }
 
+std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    if (p.readOnly)
+        throw std::runtime_error("Oracle 只读事务不会自动覆盖后续事务，请使用服务器只读账号并取消只读会话选项。");
+    const auto jarPath = jdbcJarPath(DatabaseKind::Oracle, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 Oracle JDBC 驱动（ojdbc11）。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR / 切换本地 OCI 模式。");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("oracle.jdbc.OracleDriver");
+    spec.url = buildOracleJdbcUrl(p);
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    if (!p.oracle.externalAuthentication) {
+        spec.properties.insert(QStringLiteral("user"), p.user);
+        spec.properties.insert(QStringLiteral("password"), p.password);
+    } else {
+        if (!p.user.isEmpty())
+            spec.properties.insert(QStringLiteral("user"), p.user);
+        if (!p.password.isEmpty())
+            spec.properties.insert(QStringLiteral("password"), p.password);
+    }
+    if (p.oracle.role == OracleRole::SysDBA)
+        spec.properties.insert(QStringLiteral("internal_logon"), QStringLiteral("sysdba"));
+    else if (p.oracle.role == OracleRole::SysOPER)
+        spec.properties.insert(QStringLiteral("internal_logon"), QStringLiteral("sysoper"));
+    spec.properties.insert(QStringLiteral("oracle.net.CONNECT_TIMEOUT"), QString::number(p.advanced.connectTimeout * 1000));
+    if (p.advanced.readTimeout > 0)
+        spec.properties.insert(QStringLiteral("oracle.jdbc.ReadTimeout"), QString::number(p.advanced.readTimeout * 1000));
+    if (!p.oracle.configDirectory.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("oracle.net.tns_admin"),
+                               QFileInfo(p.oracle.configDirectory.trimmed()).absoluteFilePath());
+    if (p.tls && !p.ssl.walletDirectory.trimmed().isEmpty())
+        spec.properties.insert(QStringLiteral("oracle.net.wallet_location"),
+                               QFileInfo(p.ssl.walletDirectory.trimmed()).absoluteFilePath());
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    applyCloudKerberosProperties(spec, p);
+    return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::SQLServer, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 SQL Server JDBC 驱动（mssql-jdbc）。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR / 切换本地 ODBC 模式。");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("com.microsoft.sqlserver.jdbc.SQLServerDriver");
+    spec.url = buildSqlServerJdbcUrl(p);
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    if (!p.database.isEmpty())
+        spec.properties.insert(QStringLiteral("databaseName"), p.database);
+    spec.properties.insert(QStringLiteral("applicationName"),
+                           p.advanced.applicationName.isEmpty() ? QStringLiteral("Quesail") : p.advanced.applicationName);
+    spec.properties.insert(QStringLiteral("loginTimeout"), QString::number(p.advanced.connectTimeout));
+    spec.properties.insert(QStringLiteral("encrypt"), p.tls ? QStringLiteral("true") : QStringLiteral("false"));
+    spec.properties.insert(QStringLiteral("trustServerCertificate"),
+                           (p.tls && p.ssl.verification == SslVerification::Encryption)
+                               ? QStringLiteral("true") : QStringLiteral("false"));
+    if (p.tls && !p.ssl.serverName.isEmpty())
+        spec.properties.insert(QStringLiteral("hostNameInCertificate"), p.ssl.serverName);
+    switch (p.advanced.sqlServerAuthMode) {
+    case SqlServerAuthMode::SqlPassword:
+        spec.properties.insert(QStringLiteral("user"), p.user);
+        spec.properties.insert(QStringLiteral("password"), p.password);
+        break;
+    case SqlServerAuthMode::WindowsIntegrated:
+        spec.properties.insert(QStringLiteral("integratedSecurity"), QStringLiteral("true"));
+        break;
+    case SqlServerAuthMode::AzureEntraPassword:
+        spec.properties.insert(QStringLiteral("authentication"), QStringLiteral("ActiveDirectoryPassword"));
+        spec.properties.insert(QStringLiteral("user"), p.user);
+        spec.properties.insert(QStringLiteral("password"), p.password);
+        break;
+    case SqlServerAuthMode::AzureEntraInteractive:
+        spec.properties.insert(QStringLiteral("authentication"), QStringLiteral("ActiveDirectoryInteractive"));
+        if (!p.user.isEmpty())
+            spec.properties.insert(QStringLiteral("user"), p.user);
+        break;
+    case SqlServerAuthMode::AzureEntraDefault:
+        spec.properties.insert(QStringLiteral("authentication"), QStringLiteral("ActiveDirectoryDefault"));
+        if (!p.user.isEmpty())
+            spec.properties.insert(QStringLiteral("user"), p.user);
+        break;
+    }
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    applyCloudKerberosProperties(spec, p);
+    return connectJdbc(spec);
+}
+
 }

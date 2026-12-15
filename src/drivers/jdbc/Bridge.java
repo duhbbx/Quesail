@@ -1443,7 +1443,16 @@ public final class Bridge {
     private static void bind(PreparedStatement statement, DataInputStream in, int index)
         throws SQLException, IOException {
         switch (in.readUnsignedByte()) {
-            case 0 -> statement.setNull(index, Types.NULL);
+            case 0 -> {
+                String name = statement.getClass().getName();
+                if (name.startsWith("com.microsoft.sqlserver.jdbc.")) {
+                    statement.setObject(index, null);
+                } else if (name.startsWith("oracle.jdbc.")) {
+                    statement.setNull(index, Types.VARCHAR);
+                } else {
+                    statement.setNull(index, Types.NULL);
+                }
+            }
             case 1 -> statement.setString(index, readText(in));
             case 2 -> statement.setBytes(index, readBytes(in));
             case 3 -> statement.setBoolean(index, in.readBoolean());

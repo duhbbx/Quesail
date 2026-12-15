@@ -1071,6 +1071,8 @@ QVector<DatabaseKind> availableDrivers() {
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
             << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
+        if (!out.contains(DatabaseKind::Oracle)) out << DatabaseKind::Oracle;
+        if (!out.contains(DatabaseKind::SQLServer)) out << DatabaseKind::SQLServer;
     }
 #endif
 #ifdef QUESAIL_HAS_NATS
@@ -1134,11 +1136,11 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::MySQL, "MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
         {DatabaseKind::MariaDB, "MariaDB", "基于 MySQL 分支的独立内核 · 原生 libmysqlclient（支持序列、Oracle 模式包、RETURNING 与系统版本表，与 MySQL 8.x 系统表及默认认证存在差异）", {}, false, 3306},
         {DatabaseKind::PostgreSQL, "PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432},
-        {DatabaseKind::Oracle, "Oracle", "Oracle ODPI-C / OCI", {}, false, 1521},
+        {DatabaseKind::Oracle, "Oracle", "Oracle JDBC Thin（免客户端） / ODPI-C (OCI)", {}, false, 1521},
         {DatabaseKind::TiDB, "TiDB", "基于 MySQL 协议的分布式 HTAP 数据库 · 原生 libmysqlclient（支持表、视图、序列、外键、放置策略与资源组；标准版不支持触发器、存储过程、事件与表空间）", {}, false, 4000},
         {DatabaseKind::OceanBaseOracle, "OceanBase（Oracle 模式）", "OceanBase 官方 Connector/C", {}, false, 2881},
         {DatabaseKind::OceanBase, "OceanBase（MySQL 模式）", "MySQL 官方 C API · OceanBase 文档认可", {}, false, 2881},
-        {DatabaseKind::SQLServer, "SQL Server", "Microsoft ODBC Driver 18 / 17", {}, false, 1433},
+        {DatabaseKind::SQLServer, "SQL Server", "Microsoft JDBC Thin（免客户端） / ODBC Driver 18 / 17", {}, false, 1433},
         {DatabaseKind::Dameng, "达梦 DM8", "达梦官方 JDBC · 内置 OpenJDK 25", {}, false, 5236},
         {DatabaseKind::Redis, "Redis", "Redis 官方 hiredis C API", {}, false, 6379},
         {DatabaseKind::Valkey, "Valkey", "hiredis · RESP", {}, false, 6379},
@@ -1210,13 +1212,53 @@ QVector<DriverInfo> driverRegistry() {
 #ifdef QUESAIL_HAS_KAFKA
         if (driver.id == DatabaseKind::Kafka) driver.status = "librdkafka " + kafkaClientVersion();
 #endif
-        if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
-#ifdef QUESAIL_HAS_SQLSERVER
-        if (driver.id == DatabaseKind::SQLServer && driver.ready) {
-            auto installed = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic); driver.ready = !installed.isEmpty();
-            driver.status = driver.ready ? installed : "未安装 Microsoft ODBC Driver 18 / 17";
-        }
+        if (driver.id == DatabaseKind::Oracle) {
+#ifdef QUESAIL_HAS_JDBC
+            const bool hasThin = !managedJdbcJar(DatabaseKind::Oracle).isEmpty();
+            const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
+            if (hasThin && jdbcReady) {
+                driver.ready = true;
+                driver.status = "免客户端 JDBC Thin（ojdbc11）已安装，可切换本地 OCI 模式";
+            } else if (jdbcReady) {
+                driver.ready = true;
+                driver.status = "可在驱动与运行时一键下载 ojdbc11（免客户端），或切换本地 OCI 模式";
+            } else if (jdbcBridgeSupported()) {
+                driver.status = "可在驱动与运行时安装 Java 与 ojdbc11（免客户端），或配置本地 Instant Client";
+            } else
 #endif
+            if (driver.ready) {
+                driver.status = "需要 Oracle Instant Client（运行时检查）";
+            }
+        }
+        if (driver.id == DatabaseKind::SQLServer) {
+            QString odbc;
+#ifdef QUESAIL_HAS_SQLSERVER
+            if (driver.ready)
+                odbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic);
+#endif
+#ifdef QUESAIL_HAS_JDBC
+            const bool hasThin = !managedJdbcJar(DatabaseKind::SQLServer).isEmpty();
+            const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
+            driver.ready = !odbc.isEmpty() || jdbcReady;
+            if (hasThin && jdbcReady && !odbc.isEmpty())
+                driver.status = quesail::trText(QStringLiteral("免客户端 JDBC 与 %1 均已就绪")).arg(odbc);
+            else if (hasThin && jdbcReady)
+                driver.status = "免客户端 JDBC Thin（mssql-jdbc）已安装，可切换本地 ODBC 模式";
+            else if (!odbc.isEmpty())
+                driver.status = odbc;
+            else if (jdbcReady)
+                driver.status = "可在驱动与运行时一键下载 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
+            else if (jdbcBridgeSupported())
+                driver.status = "可在驱动与运行时安装 Java 与 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
+            else
+                driver.status = "未安装 Microsoft ODBC Driver 18 / 17";
+#elif defined(QUESAIL_HAS_SQLSERVER)
+            if (driver.ready) {
+                driver.ready = !odbc.isEmpty();
+                driver.status = driver.ready ? odbc : "未安装 Microsoft ODBC Driver 18 / 17";
+            }
+#endif
+        }
     }
     return drivers;
 }
@@ -1280,12 +1322,35 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::MySQL)
         return std::make_unique<MySqlDatabase>(p);
 #endif
+    if (p.driver == quesail::DatabaseKind::SQLServer) {
+#ifdef QUESAIL_HAS_JDBC
+        bool useThin = sqlServerUsesJdbcThin(p);
+        if (!useThin && p.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
+            p.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
 #ifdef QUESAIL_HAS_SQLSERVER
-    if (p.driver == quesail::DatabaseKind::SQLServer) return connectSqlServer(p);
+            useThin = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
+#else
+            useThin = true;
+#endif
+        }
+        if (useThin) return connectSqlServerJdbc(p, isolatedProcess);
+#endif
+#ifdef QUESAIL_HAS_SQLSERVER
+        return connectSqlServer(p);
+#else
+        fail("此构建未包含 SQL Server ODBC 适配器，请使用免客户端 JDBC Thin 模式");
+#endif
+    }
+    if (p.driver == quesail::DatabaseKind::Oracle) {
+#ifdef QUESAIL_HAS_JDBC
+        if (oracleUsesJdbcThin(p)) return connectOracleJdbc(p, isolatedProcess);
 #endif
 #ifdef QUESAIL_HAS_ORACLE
-    if (p.driver == quesail::DatabaseKind::Oracle) return connectOracle(p);
+        return connectOracle(p);
+#else
+        fail("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式");
 #endif
+    }
 #ifdef QUESAIL_HAS_REDIS
     if (isRedisFamily(p.driver)) return connectRedis(p);
 #endif

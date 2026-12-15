@@ -39,7 +39,9 @@ struct RedisConnectionOptions {
     }
 };
 enum class OracleAddressKind { ServiceName, SID, TNS };
+enum class OracleDriverMode { Thin, Oci };
 enum class OracleRole { Normal, SysDBA, SysOPER };
+enum class SqlServerDriverMode { Automatic, JdbcThin, Odbc };
 enum class SqlServerOdbcDriver { Automatic, Driver18, Driver17 };
 enum class SqlServerAuthMode {
     SqlPassword,
@@ -73,6 +75,7 @@ struct AdvancedConnectionOptions {
     int connectTimeout=5,readTimeout=0,writeTimeout=30,keepAliveSeconds=240,maxSessions=0;
     bool keepAlive=false,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Quesail",extraOptions;
+    SqlServerDriverMode sqlServerDriverMode=SqlServerDriverMode::Automatic;
     SqlServerOdbcDriver sqlServerOdbcDriver=SqlServerOdbcDriver::Automatic;
     SqlServerAuthMode sqlServerAuthMode=SqlServerAuthMode::SqlPassword;
     SnowflakeAuthMode snowflakeAuthMode=SnowflakeAuthMode::Password;
@@ -80,7 +83,7 @@ struct AdvancedConnectionOptions {
     QString clientTextEncoding;
     bool restrictDdl = false;
     int catalogObjectLimit = 0;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerDriverMode,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerDriverMode,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;
@@ -139,10 +142,11 @@ struct HttpConnectionOptions {
 };
 struct OracleConnectionOptions {
     OracleAddressKind addressKind=OracleAddressKind::ServiceName;
+    OracleDriverMode driverMode=OracleDriverMode::Thin;
     OracleRole role=OracleRole::Normal;
     QString clientDirectory,configDirectory;
     bool externalAuthentication=false;
-    bool operator==(const OracleConnectionOptions& p)const{return std::tie(addressKind,role,clientDirectory,configDirectory,externalAuthentication)==std::tie(p.addressKind,p.role,p.clientDirectory,p.configDirectory,p.externalAuthentication);}
+    bool operator==(const OracleConnectionOptions& p)const{return std::tie(addressKind,driverMode,role,clientDirectory,configDirectory,externalAuthentication)==std::tie(p.addressKind,p.driverMode,p.role,p.clientDirectory,p.configDirectory,p.externalAuthentication);}
 };
 struct ObjectStorageConnectionOptions {
     QString region;
@@ -194,6 +198,10 @@ void validateConnectionOptions(const ConnectionProfile&);
 QString connectionCharset(const ConnectionProfile&);
 QString effectiveMySqlTextCodecName(const ConnectionProfile&);
 QString oracleConnectDescriptor(const ConnectionProfile&);
+bool oracleUsesJdbcThin(const ConnectionProfile &profile);
+bool sqlServerUsesJdbcThin(const ConnectionProfile &profile);
+QString buildOracleJdbcUrl(const ConnectionProfile &profile);
+QString buildSqlServerJdbcUrl(const ConnectionProfile &profile);
 bool sqlServerUsesExternalAuth(const ConnectionProfile &profile);
 QString buildSqlServerOdbcConnectionString(const ConnectionProfile &profile, const QString &driver);
 bool usesDynamicCredentials(const ConnectionProfile &profile);

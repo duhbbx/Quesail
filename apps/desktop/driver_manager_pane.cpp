@@ -69,7 +69,14 @@ constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
     {DatabaseKind::Kingbase, DriverPackage::Kingbase},
     {DatabaseKind::GaussDb, DriverPackage::GaussDb},
     {DatabaseKind::OpenGauss, DriverPackage::OpenGauss},
+    {DatabaseKind::Oracle, DriverPackage::Oracle},
+    {DatabaseKind::SQLServer, DriverPackage::SqlServer},
 };
+
+bool supportsManagedJdbc(DatabaseKind kind) {
+    return quesail::usesJdbcDriver(kind) ||
+           ((kind == DatabaseKind::Oracle || kind == DatabaseKind::SQLServer) && quesail::jdbcBridgeSupported());
+}
 
 Family driverFamily(DatabaseKind kind) {
     switch (kind) {
@@ -247,14 +254,33 @@ QVector<DriverEntry> driverEntries() {
             entry.vendorUrl = QUrl("https://www.firebirdsql.org/en/server-packages/");
             break;
         case DatabaseKind::Oracle:
-            entry.transport = "OCI";
-            entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/instant-client/downloads.html");
-            if (info.ready) entry.state = State::Setup;
+            if (quesail::jdbcBridgeSupported()) {
+                entry.transport = "JDBC Thin / OCI";
+                entry.package = DriverPackage::Oracle;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::Oracle);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/appdev/jdbc-downloads.html");
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
+            } else {
+                entry.transport = "OCI";
+                entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/instant-client/downloads.html");
+                if (info.ready) entry.state = State::Setup;
+            }
             break;
         case DatabaseKind::SQLServer:
-            entry.transport = "ODBC";
-            entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
-            if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            if (quesail::jdbcBridgeSupported()) {
+                entry.transport = "JDBC Thin / ODBC";
+                entry.package = DriverPackage::SqlServer;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::SQLServer);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/jdbc/download-microsoft-jdbc-driver-for-sql-server");
+                entry.state = info.ready && (entry.installed || info.status.contains("ODBC Driver", Qt::CaseInsensitive))
+                    ? State::Available : State::Setup;
+            } else {
+                entry.transport = "ODBC";
+                entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
+                if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
+            }
             break;
         case DatabaseKind::Rqlite:
         case DatabaseKind::Qdrant:
@@ -305,7 +331,7 @@ QVector<DriverEntry> driverEntries() {
             entry.artifact = spec.asset;
             if (spec.asset.isEmpty()) entry.package.reset();
             // Managed JDBC asset names end in the actual artifact version.
-            if (jdbc) entry.version = spec.url.path().section('/', -2, -2);
+            if (supportsManagedJdbc(entry.info.id)) entry.version = spec.url.path().section('/', -2, -2);
         }
         entries.push_back(std::move(entry));
     }
@@ -557,7 +583,7 @@ class DriverManagerPane final : public WorkspacePane {
         if (installable) action_->setText(quesail::trText(QStringLiteral("下载安装")));
         else if (vendor) action_->setText(quesail::trText(QStringLiteral("打开厂商下载页")));
         action_->setEnabled(!installing_);
-        const bool canChoose = selected_ == entry->info.id && quesail::usesJdbcDriver(selected_) &&
+        const bool canChoose = selected_ == entry->info.id && supportsManagedJdbc(selected_) &&
                                quesail::jdbcBridgeSupported();
         localJar_->setVisible(canChoose);
         localJar_->setEnabled(!installing_);
@@ -571,7 +597,7 @@ class DriverManagerPane final : public WorkspacePane {
         model_->removeRows(0, model_->rowCount());
         int selectedRow = -1;
         for (const auto& entry : entries_) {
-            if (jdbcOnly && !quesail::usesJdbcDriver(entry.info.id)) continue;
+            if (jdbcOnly && !supportsManagedJdbc(entry.info.id)) continue;
             if (!jdbcOnly && family != Family::All && driverFamily(entry.info.id) != family) continue;
             if (filter != State::All && entry.state != filter) continue;
             const auto translatedProvider = quesail::trText(entry.info.provider);
@@ -1132,7 +1158,7 @@ public:
         search_->clear();
         family_->setCurrentIndex(0);
         filter_->setCurrentIndex(0);
-        navigation_->setCurrentRow(quesail::usesJdbcDriver(driver) ? int(Page::Jdbc) : int(Page::Catalog));
+        navigation_->setCurrentRow(supportsManagedJdbc(driver) ? int(Page::Jdbc) : int(Page::Catalog));
         filterCatalog(driver);
     }
 
