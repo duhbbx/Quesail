@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QFrame>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -338,7 +339,7 @@ private slots:
         QCOMPARE(defaultPreview.httpBody.value(QStringLiteral("ackmode")).toString(), QStringLiteral("ack_requeue_true"));
         const auto parsedMsg = parseRabbitMqMessageCommand(false, defaultPreview.command, QueryLimits{});
         QCOMPARE(parsedMsg.operation, RabbitMqMessageCommand::Operation::Preview);
-        QCOMPARE(parsedMsg.count, 15);
+        QCOMPARE(parsedMsg.body.value(QStringLiteral("count")).toInt(), 15);
 
         // Reject ack_requeue_false in readOnly mode; allow in read-write mode.
         previewSpec.ackMode = RabbitMqAckMode::AckRequeueFalse;
@@ -643,7 +644,9 @@ private slots:
 
         wb.openSection(QStringLiteral("overview"));
         auto *topicsTable = wb.findChild<QTableWidget *>(QStringLiteral("mqTopicsTable"));
-        auto *cardTopics = wb.findChild<QLabel *>(QStringLiteral("mqCardTopics"))->findChildren<QLabel *>().last();
+        auto *cardTopicsFrame = wb.findChild<QFrame *>(QStringLiteral("mqCardTopics"));
+        QVERIFY(cardTopicsFrame);
+        auto *cardTopics = cardTopicsFrame->findChildren<QLabel *>().last();
         auto *lagBadge = wb.findChild<QLabel *>(QStringLiteral("mqLagWarningBadge"));
         QVERIFY(topicsTable && cardTopics && lagBadge);
 

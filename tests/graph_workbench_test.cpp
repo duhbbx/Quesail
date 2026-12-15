@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -375,7 +376,7 @@ private slots:
         QCOMPARE(expandSpy.at(0).at(0).toString(), QStringLiteral("4:db:1"));
 
         // Layout switching
-        auto *layoutSelect = pane.findChild<quesail::ui::Select *>(QStringLiteral("graphLayoutSelect"));
+        auto *layoutSelect = pane.findChild<QComboBox *>(QStringLiteral("graphLayoutSelect"));
         QVERIFY(layoutSelect != nullptr);
         layoutSelect->setCurrentIndex(1); // Circular
         QCOMPARE(canvas->layoutMode(), quesail::GraphLayoutMode::Circular);
@@ -385,7 +386,7 @@ private slots:
         QCOMPARE(canvas->layoutMode(), quesail::GraphLayoutMode::ForceDirected);
 
         // Label filter pills
-        const auto pills = pane.findChildren<quesail::ui::Button *>(QStringLiteral("graphLabelFilterPill"));
+        const auto pills = pane.findChildren<QToolButton *>(QStringLiteral("graphLabelFilterPill"));
         QCOMPARE(pills.size(), 2); // Company, Person
         pills.first()->click();
         QVERIFY(!canvas->hiddenLabels().isEmpty());
@@ -408,7 +409,7 @@ private slots:
         QVERIFY(pane.jsonViewEditor()->toPlainText().contains(QStringLiteral("Alice")));
 
         // Open in Query Tab callback
-        auto *openDraftBtn = pane.findChild<quesail::ui::Button *>(QStringLiteral("graphOpenQueryTabBtn"));
+        auto *openDraftBtn = pane.findChild<QToolButton *>(QStringLiteral("graphOpenQueryTabBtn"));
         QVERIFY(openDraftBtn != nullptr);
         openDraftBtn->click();
         QVERIFY(!draftedSql.isEmpty());
@@ -455,12 +456,12 @@ private slots:
         QVERIFY(pane.inspectorTable()->rowCount() >= 4);
 
         // Copy ID & Copy JSON buttons
-        auto *copyIdBtn = pane.findChild<quesail::ui::Button *>(QStringLiteral("graphCopyIdBtn"));
+        auto *copyIdBtn = pane.findChild<QToolButton *>(QStringLiteral("graphCopyIdBtn"));
         QVERIFY(copyIdBtn != nullptr && copyIdBtn->isEnabled());
         copyIdBtn->click();
         QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("5:db:10"));
 
-        auto *copyJsonBtn = pane.findChild<quesail::ui::Button *>(QStringLiteral("graphCopyJsonBtn"));
+        auto *copyJsonBtn = pane.findChild<QToolButton *>(QStringLiteral("graphCopyJsonBtn"));
         QVERIFY(copyJsonBtn != nullptr && copyJsonBtn->isEnabled());
         copyJsonBtn->click();
         QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("KNOWS")));

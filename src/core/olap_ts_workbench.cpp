@@ -24,6 +24,13 @@ QString sqlStringLiteral(const QString &text) {
     return QLatin1Char('\'') + escapeSqlString(text) + QLatin1Char('\'');
 }
 
+QString applyClickHouseSafeSettings(const QString &sql) {
+    QString out = ensureClickHouseCatalogSafeSettings(sql);
+    if (!out.isEmpty() && !out.contains(QLatin1String("join_use_nulls"), Qt::CaseInsensitive))
+        out += QStringLiteral(" SETTINGS join_use_nulls = 0");
+    return out;
+}
+
 int colIndex(const QueryResult &result, const QString &name) {
     for (int i = 0; i < result.columns.size(); ++i) {
         if (result.columns.at(i).compare(name, Qt::CaseInsensitive) == 0)
@@ -402,7 +409,7 @@ QString formatCompressionRatio(double ratio) {
 
 QString buildOlapDatabasesSql(DatabaseKind kind) {
     if (kind == DatabaseKind::ClickHouse)
-        return ensureClickHouseCatalogSafeSettings(QStringLiteral("SELECT name FROM system.databases ORDER BY name"));
+        return applyClickHouseSafeSettings(QStringLiteral("SELECT name FROM system.databases ORDER BY name"));
     return QStringLiteral("SHOW DATABASES");
 }
 
@@ -413,7 +420,7 @@ QString buildOlapTablesSql(DatabaseKind kind, const QString &database) {
         if (!db.isEmpty())
             sql += QStringLiteral(" WHERE database = %1").arg(sqlStringLiteral(db));
         sql += QStringLiteral(" ORDER BY database, name LIMIT 1000");
-        return ensureClickHouseCatalogSafeSettings(sql);
+        return applyClickHouseSafeSettings(sql);
     }
     if (!db.isEmpty()) {
         return QStringLiteral(
@@ -449,7 +456,7 @@ QString buildClickHousePartitionsSql(const QString &database, const QString &tab
     if (!filters.isEmpty())
         sql += QStringLiteral(" WHERE ") + filters.join(QStringLiteral(" AND "));
     sql += QStringLiteral(" GROUP BY database, table, partition ORDER BY compressed_bytes DESC LIMIT 500");
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildClickHouseSlowQueriesSql(int timeWindowMinutes, qint64 minDurationMs, int limit) {
@@ -469,7 +476,7 @@ QString buildClickHouseSlowQueriesSql(int timeWindowMinutes, qint64 minDurationM
                             .arg(boundedWindow)
                             .arg(boundedMinMs)
                             .arg(boundedLimit);
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildClickHouseMergesSql(int limit) {
@@ -482,7 +489,7 @@ QString buildClickHouseMergesSql(int limit) {
                             "ORDER BY elapsed DESC "
                             "LIMIT %1")
                             .arg(boundedLimit);
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildClickHouseMutationsSql(bool onlyUnfinished, int limit) {
@@ -494,7 +501,7 @@ QString buildClickHouseMutationsSql(bool onlyUnfinished, int limit) {
     if (onlyUnfinished)
         sql += QStringLiteral(" WHERE is_done = 0");
     sql += QStringLiteral(" ORDER BY create_time DESC LIMIT %1").arg(boundedLimit);
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildClickHouseReplicasSql(const QString &database, int limit) {
@@ -509,7 +516,7 @@ QString buildClickHouseReplicasSql(const QString &database, int limit) {
     if (!db.isEmpty())
         sql += QStringLiteral(" WHERE database = %1").arg(sqlStringLiteral(db));
     sql += QStringLiteral(" ORDER BY absolute_delay DESC, database, table LIMIT %1").arg(boundedLimit);
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildClickHouseTopologySql(const QString &database, int limit) {
@@ -524,7 +531,7 @@ QString buildClickHouseTopologySql(const QString &database, int limit) {
     if (!db.isEmpty())
         sql += QStringLiteral(" AND database = %1").arg(sqlStringLiteral(db));
     sql += QStringLiteral(" ORDER BY database, name LIMIT %1").arg(boundedLimit);
-    return ensureClickHouseCatalogSafeSettings(sql);
+    return applyClickHouseSafeSettings(sql);
 }
 
 QString buildDorisShowDataSql(DatabaseKind kind, const QString &database) {
