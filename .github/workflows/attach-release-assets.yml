@@ -80,14 +80,17 @@ jobs:
               "quesail_${version}_"*.deb)
                 case "$artifact" in
                   Quesail-ubuntu-x64) filename="Quesail-$version-Ubuntu-24.04-amd64.deb" ;;
+                  Quesail-ubuntu-arm64) filename="Quesail-$version-Ubuntu-24.04-arm64.deb" ;;
                   Quesail-debian-x64) filename="Quesail-$version-Debian-13-amd64.deb" ;;
+                  Quesail-debian-arm64) filename="Quesail-$version-Debian-13-arm64.deb" ;;
                   Quesail-debian12-x64) filename="Quesail-$version-Debian-12-amd64.deb" ;;
+                  Quesail-debian12-arm64) filename="Quesail-$version-Debian-12-arm64.deb" ;;
                   *) exit 1 ;;
                 esac ;;
               "Quesail-$version-Fedora-"*.rpm)
                 [[ "$artifact" == Quesail-fedora-x64 && "$filename" =~ ^Quesail-$vendor_version-Fedora-[0-9]+-x86_64[.]rpm$ ]] || exit 1 ;;
               "Quesail-$version-RockyLinux-"*.rpm)
-                [[ "$artifact" == Quesail-rocky9-x64 && "$filename" =~ ^Quesail-$vendor_version-RockyLinux-9([.][0-9]+)?-x86_64[.]rpm$ ]] || exit 1 ;;
+                [[ ( "$artifact" == Quesail-rocky9-x64 || "$artifact" == Quesail-rocky9-arm64 ) && "$filename" =~ ^Quesail-$vendor_version-RockyLinux-9([.][0-9]+)?-(x86_64|aarch64)[.]rpm$ ]] || exit 1 ;;
               "Quesail-$version-"*.zip|"Quesail-$version-"*.pkg|"Quesail-$version-"*.exe|"Quesail-$version-"*.tar.gz|"Quesail-$version-"*.tar.gz.sha256|"quesail-$version-"*.pkg.tar.zst) ;;
               *) continue ;;
             esac
@@ -103,6 +106,12 @@ jobs:
             if (( ${#rocky_portables[@]} > 0 )) && [[ ! -e "$universal_linux" ]]; then
               install -m 644 "${rocky_portables[0]}" "$universal_linux"
               (cd "$dir/upload" && sha256sum "$(basename "$universal_linux")" > "$(basename "$universal_linux").sha256")
+            fi
+            rocky_arm_portables=("$dir/upload/Quesail-$version-rocky9-"*"-aarch64-Portable.tar.gz")
+            universal_linux_arm="$dir/upload/Quesail-$version-Linux-aarch64-Portable.tar.gz"
+            if (( ${#rocky_arm_portables[@]} > 0 )) && [[ ! -e "$universal_linux_arm" ]]; then
+              install -m 644 "${rocky_arm_portables[0]}" "$universal_linux_arm"
+              (cd "$dir/upload" && sha256sum "$(basename "$universal_linux_arm")" > "$(basename "$universal_linux_arm").sha256")
             fi
           fi
           (cd "$dir/upload" && ls -1 *.sha256 >/dev/null 2>&1 && cat *.sha256 > SHA256SUMS.txt || true)

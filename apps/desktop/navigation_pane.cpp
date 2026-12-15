@@ -77,7 +77,7 @@ bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
-        "searchIndexes", "searchAliases", "placementPolicies", "resourceGroups",
+        "searchIndexes", "searchAliases", "searchTemplates", "placementPolicies", "resourceGroups",
         "tdStables", "tdChildren", "cnosStreams", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaTags", "nebulaEdges",
@@ -93,7 +93,7 @@ bool isCatalogObjectCollection(const QString &kind) {
         "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
         "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "consulKeys", "natsStreams",
         "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
-        "ravenCollections", "couchdbDatabases", "hbaseTables", "searchIndexes", "searchAliases", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
+        "ravenCollections", "couchdbDatabases", "hbaseTables", "searchIndexes", "searchAliases", "searchTemplates", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
         "kylinProjectAccess", "kylinUsers", "kylinGroups"
     };
     return isCountableCatalogFolder(kind) || folders.contains(kind);
@@ -1199,7 +1199,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     }
     if (node.kind == "table" || quesail::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "rabbitConsumers", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition", "pulsarPartition", "pulsarSubscription",
-                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias",
+                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias", "searchTemplate", "httpServiceInfo", "nativeWireInfo",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer", "natsInfo", "artemisQueue", "artemisAddress", "sqsQueue", "serviceBusQueue", "pubSubTopic", "pubSubSubscription", "mqttTopic", "salesforceField", "salesforceObject",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",
@@ -2251,7 +2251,7 @@ void NavigationPane::queueCatalogRefresh(const QString &profileId, bool includeS
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
-        "searchIndexes", "searchIndex", "searchAliases", "searchAlias", "placementPolicies", "resourceGroups",
+        "searchIndexes", "searchIndex", "searchAliases", "searchAlias", "searchTemplates", "searchTemplate", "placementPolicies", "resourceGroups",
         "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions",
         "vectorAliases", "vectorTenants", "vectorPropertyIndexes", "consulKeys", "consulPrefix", "consulAcl", "consulTokens", "consulRoles", "consulPolicies", "nacosNamespaces", "nacosNamespace",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "pulsarTenants", "pulsarTenant", "pulsarNamespace", "pulsarTopics", "pulsarTopic", "pulsarPartitions", "pulsarSubscriptions", "rocketTopics", "rocketTopic", "rocketGroups", "rocketOffsets", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};

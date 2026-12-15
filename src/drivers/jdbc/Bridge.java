@@ -552,7 +552,9 @@ public final class Bridge {
         boolean accessWritable = verification == 6 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
         boolean neo4jReadOnly = verification == 3 && driverClass.equals("org.neo4j.jdbc.Neo4jDriver");
         boolean spanner = (verification == 4 || verification == 5) && driverClass.equals("com.google.cloud.spanner.jdbc.JdbcDriver");
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !accessWritable && !neo4jReadOnly && !spanner)
+        boolean damengTls = (verification == DamengTls.VERIFY_MODE || verification == 8) && driverClass.equals("dm.jdbc.driver.DmDriver");
+        boolean damengReadOnly = (verification == 7 || verification == 8) && driverClass.equals("dm.jdbc.driver.DmDriver");
+        if (verification != 0 && !damengTls && !damengReadOnly && !accessReadOnly && !accessWritable && !neo4jReadOnly && !spanner)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -575,8 +577,12 @@ public final class Bridge {
                 thread.setContextClassLoader(previous);
             }
             if (connection == null) throw new SQLException("JDBC 驱动不支持连接地址");
-            if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
-            if (accessReadOnly || neo4jReadOnly) connection.setReadOnly(true);
+            if (damengTls) DamengTls.verify(connection);
+            if (accessReadOnly || neo4jReadOnly || damengReadOnly) {
+                connection.setReadOnly(true);
+                if (damengReadOnly && !connection.isReadOnly())
+                    throw new SQLException("达梦只读会话未生效，请使用服务器只读账号。");
+            }
             if (accessWritable && connection.isReadOnly())
                 throw new SQLException("当前 Access 文件格式或权限只允许读取。");
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);

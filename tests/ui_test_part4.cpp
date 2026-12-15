@@ -5509,3 +5509,704 @@ void UiTest::searchNoSqlWorkspaceTabsQuickCommandsAndAutoRefresh() {
                                  aliasesFolder->data(0, kNavigationCountRole).toString() == QStringLiteral("1"),
                              5000);
 }
+
+void UiTest::elasticsearchWorkbenchEndToEnd() {
+    using namespace quesail;
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    QStringList indices{QStringLiteral("orders-2026")};
+    QList<QPair<QString, QString>> aliases{{QStringLiteral("orders-current"), QStringLiteral("orders-2026")}};
+    QStringList templates{QStringLiteral("logs_tmpl")};
+    bool docUpdated = false;
+    bool aliasAdded = false;
+
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (server.hasPendingConnections()) {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            auto reqBuf = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, reqBuf, &indices, &aliases, &templates, &docUpdated, &aliasAdded] {
+                *reqBuf += socket->readAll();
+                const int sep = reqBuf->indexOf("\r\n\r\n");
+                if (sep < 0) return;
+                const QByteArray head = reqBuf->left(sep);
+                const QList<QByteArray> headLines = head.split('\n');
+                const QByteArray firstLine = headLines.value(0).trimmed();
+                int contentLength = 0;
+                for (const QByteArray &line : headLines) {
+                    if (line.toLower().startsWith("content-length:"))
+                        contentLength = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+                }
+                if (reqBuf->size() < sep + 4 + contentLength) return;
+                const QByteArray reqBody = reqBuf->mid(sep + 4, contentLength);
+
+                const auto sendHttp = [socket](int code, const QByteArray &statusText, const QByteArray &jsonBody) {
+                    const QByteArray resp =
+                        "HTTP/1.1 " + QByteArray::number(code) + " " + statusText + "\r\n"
+                        "Content-Type: application/json\r\n"
+                        "X-Elastic-Product: Elasticsearch\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " + QByteArray::number(jsonBody.size()) + "\r\n\r\n" +
+                        jsonBody;
+                    socket->write(resp);
+                    socket->disconnectFromHost();
+                };
+
+                const QList<QByteArray> parts = firstLine.split(' ');
+                const QByteArray method = parts.value(0);
+                const QByteArray path = parts.value(1).split('?').value(0);
+
+                if (method == "GET" && path == "/") {
+                    sendHttp(200, "OK", R"({"name":"es-ui-node","tagline":"You Know, for Search","version":{"number":"8.11.3"}})");
+                    return;
+                }
+                if (method == "GET" && path == "/_cluster/health") {
+                    sendHttp(200, "OK", R"({"cluster_name":"ui-cluster","status":"green","number_of_nodes":2,"active_shards":4,"unassigned_shards":0,"active_shards_percent_as_number":100.0})");
+                    return;
+                }
+                if (method == "GET" && path == "/_cat/nodes") {
+                    sendHttp(200, "OK", R"([{"name":"node-a","ip":"127.0.0.1","node.role":"cdfhilmrstw","master":"*","heap.percent":"42","ram.percent":"55","cpu":"7","load_1m":"0.15","disk.used_percent":"30.0","uptime":"2h","version":"8.11.3"}])");
+                    return;
+                }
+                if (method == "GET" && path.startsWith("/_cat/shards")) {
+                    sendHttp(200, "OK", R"([{"index":"orders-2026","shard":"0","prirep":"p","state":"STARTED","docs":"2","store":"8kb","ip":"127.0.0.1","node":"node-a"}])");
+                    return;
+                }
+                if (method == "GET" && path == "/_cat/indices") {
+                    QJsonArray arr;
+                    for (const QString &idx : indices) {
+                        arr.append(QJsonObject{
+                            {QStringLiteral("index"), idx},
+                            {QStringLiteral("uuid"), QStringLiteral("uuid-") + idx},
+                            {QStringLiteral("health"), QStringLiteral("green")},
+                            {QStringLiteral("status"), QStringLiteral("open")},
+                            {QStringLiteral("pri"), QStringLiteral("1")},
+                            {QStringLiteral("rep"), QStringLiteral("0")},
+                            {QStringLiteral("docs.count"), QStringLiteral("2")},
+                            {QStringLiteral("docs.deleted"), QStringLiteral("0")},
+                            {QStringLiteral("store.size"), QStringLiteral("8kb")},
+                            {QStringLiteral("pri.store.size"), QStringLiteral("8kb")}
+                        });
+                    }
+                    sendHttp(200, "OK", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if (method == "GET" && path == "/_cat/aliases") {
+                    QJsonArray arr;
+                    for (const auto &pair : aliases) {
+                        arr.append(QJsonObject{
+                            {QStringLiteral("alias"), pair.first},
+                            {QStringLiteral("index"), pair.second}
+                        });
+                    }
+                    sendHttp(200, "OK", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if (method == "GET" && path == "/_index_template") {
+                    QJsonArray arr;
+                    for (const QString &name : templates) {
+                        arr.append(QJsonObject{
+                            {QStringLiteral("name"), name},
+                            {QStringLiteral("index_template"), QJsonObject{
+                                {QStringLiteral("index_patterns"), QJsonArray{QStringLiteral("logs-*")}},
+                                {QStringLiteral("priority"), 200}
+                            }}
+                        });
+                    }
+                    sendHttp(200, "OK", QJsonDocument(QJsonObject{{QStringLiteral("index_templates"), arr}}).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if (method == "GET" && path.endsWith("/_mapping")) {
+                    const QString idx = QUrl::fromPercentEncoding(path.mid(1, path.size() - 1 - QByteArray("/_mapping").size()));
+                    const QJsonObject payload{{idx, QJsonObject{{QStringLiteral("mappings"), QJsonObject{
+                        {QStringLiteral("properties"), QJsonObject{
+                            {QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}}},
+                            {QStringLiteral("status"), QJsonObject{{QStringLiteral("type"), QStringLiteral("keyword")}}}
+                        }}
+                    }}}}};
+                    sendHttp(200, "OK", QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if (method == "GET" && path.endsWith("/_settings")) {
+                    const QString idx = QUrl::fromPercentEncoding(path.mid(1, path.size() - 1 - QByteArray("/_settings").size()));
+                    const QJsonObject payload{{idx, QJsonObject{{QStringLiteral("settings"), QJsonObject{{QStringLiteral("index.number_of_shards"), QStringLiteral("1")}}}}}};
+                    sendHttp(200, "OK", QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if (method == "GET" && path.endsWith("/_stats")) {
+                    sendHttp(200, "OK", R"({"_shards":{"total":1,"successful":1},"indices":{"orders-2026":{"total":{"docs":{"count":2}}}}})");
+                    return;
+                }
+                if (method == "POST" && path.endsWith("/_search")) {
+                    const QJsonArray hits{
+                        QJsonObject{{QStringLiteral("_index"), QStringLiteral("orders-2026")},
+                                    {QStringLiteral("_id"), QStringLiteral("doc-1")},
+                                    {QStringLiteral("_score"), 1.0},
+                                    {QStringLiteral("_source"), QJsonObject{{QStringLiteral("title"), docUpdated ? QStringLiteral("Updated Title") : QStringLiteral("First Order")},
+                                                                           {QStringLiteral("status"), QStringLiteral("active")}}}}
+                    };
+                    const QJsonObject payload{
+                        {QStringLiteral("hits"), QJsonObject{{QStringLiteral("hits"), hits}}},
+                        {QStringLiteral("aggregations"), QJsonObject{{QStringLiteral("by_status"), QJsonObject{{QStringLiteral("buckets"), QJsonArray{}}}}}}
+                    };
+                    sendHttp(200, "OK", QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                    return;
+                }
+                if ((method == "PUT" || method == "POST") && path.contains("/_doc/")) {
+                    docUpdated = true;
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"doc-1","_version":2,"result":"updated"})");
+                    return;
+                }
+                if (method == "POST" && path == "/_aliases") {
+                    aliasAdded = true;
+                    const QPair<QString, QString> p{QStringLiteral("orders-blue"), QStringLiteral("orders-2026")};
+                    if (!aliases.contains(p)) aliases.append(p);
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (method == "POST" && path.endsWith("/_refresh")) {
+                    Q_UNUSED(reqBody);
+                    sendHttp(200, "OK", R"({"_shards":{"total":1,"successful":1}})");
+                    return;
+                }
+                sendHttp(404, "Not Found", R"({"error":{"reason":"unhandled mock route"}})");
+            });
+        }
+    });
+
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    ProfileStore store(localStorePath(dataDir));
+    auto workspace = store.loadWorkspace();
+    ConnectionProfile es;
+    es.id = QStringLiteral("es-wb-test");
+    es.name = QStringLiteral("ES Workbench");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = server.serverPort();
+    es.tls = false;
+    es.credentialSource = CredentialSource::Passwordless;
+    es.advanced.connectTimeout = 3;
+    workspace.connections.append(es);
+    store.saveWorkspace(workspace);
+
+    MainWindow window(dataDir);
+    window.resize(1220, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+    QVERIFY(tabs && tree);
+
+    // 1. QueryPane shows Search Workbench button & opens SearchWorkbenchPane.
+    window.newQuery({}, es.id, {});
+    auto *qPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(qPane);
+    auto *wbBtn = qPane->findChild<QToolButton *>(QStringLiteral("openSearchWorkbench"));
+    QVERIFY(wbBtn && wbBtn->isVisibleTo(qPane) && wbBtn->isEnabled());
+    wbBtn->click();
+
+    auto *wb = qobject_cast<SearchWorkbenchPane *>(tabs->currentWidget());
+    QVERIFY(wb);
+    auto *wbTabs = wb->findChild<QTabWidget *>(QStringLiteral("searchWorkbenchTabs"));
+    QVERIFY(wbTabs && wbTabs->count() == 6);
+
+    // Wait for cluster overview telemetry to populate
+    auto *nodesTable = wb->findChild<QTableWidget *>(QStringLiteral("esNodesTable"));
+    auto *shardsTable = wb->findChild<QTableWidget *>(QStringLiteral("esShardsTable"));
+    auto *clusterBadge = wb->findChild<QLabel *>(QStringLiteral("esClusterBadge"));
+    QVERIFY(nodesTable && shardsTable && clusterBadge);
+    QTRY_VERIFY_WITH_TIMEOUT(clusterBadge->text().contains(QStringLiteral("green")) &&
+                                 nodesTable->rowCount() == 1 &&
+                                 shardsTable->rowCount() == 1,
+                             5000);
+
+    // 2. Indices tab: load indices, select row, inspect mapping/settings/stats, trigger Refresh lifecycle
+    wbTabs->setCurrentIndex(1);
+    auto *indicesTable = wb->findChild<QTableWidget *>(QStringLiteral("esIndicesTable"));
+    auto *mappingView = wb->findChild<SqlEditor *>(QStringLiteral("esIndexMappingView"));
+    auto *settingsView = wb->findChild<SqlEditor *>(QStringLiteral("esIndexSettingsView"));
+    auto *statsView = wb->findChild<SqlEditor *>(QStringLiteral("esIndexStatsView"));
+    QVERIFY(indicesTable && mappingView && settingsView && statsView);
+    QTRY_COMPARE_WITH_TIMEOUT(indicesTable->rowCount(), 1, 5000);
+    indicesTable->selectRow(0);
+    QTRY_VERIFY_WITH_TIMEOUT(mappingView->toPlainText().contains(QStringLiteral("status")) &&
+                                 settingsView->toPlainText().contains(QStringLiteral("number_of_shards")) &&
+                                 statsView->toPlainText().contains(QStringLiteral("orders-2026")),
+                             5000);
+
+    // 3. Documents tab: switch via "浏览文档" button, inspect hits + aggs + inline save
+    auto *browseDocsBtn = wb->findChild<QToolButton *>(QStringLiteral("esBrowseIndexDocs"));
+    QVERIFY(browseDocsBtn && browseDocsBtn->isEnabled());
+    browseDocsBtn->click();
+    QCOMPARE(wbTabs->currentIndex(), 2);
+    auto *docsTable = wb->findChild<QTableWidget *>(QStringLiteral("esDocsTable"));
+    auto *docEditor = wb->findChild<SqlEditor *>(QStringLiteral("esDocJsonEditor"));
+    auto *aggsBox = wb->findChild<QWidget *>(QStringLiteral("esDocsAggsEditor"));
+    auto *saveDocBtn = wb->findChild<QToolButton *>(QStringLiteral("esDocSaveOverwrite"));
+    QVERIFY(docsTable && docEditor && aggsBox && saveDocBtn);
+    QTRY_VERIFY_WITH_TIMEOUT(docsTable->rowCount() == 1 &&
+                                 docEditor->toPlainText().contains(QStringLiteral("First Order")) &&
+                                 aggsBox->isVisibleTo(wb),
+                             5000);
+    docEditor->setPlainText(QStringLiteral(R"({"title":"Updated Title","status":"active"})"));
+    saveDocBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(docUpdated && docEditor->toPlainText().contains(QStringLiteral("Updated Title")), 5000);
+
+    // 4. Aliases & Templates tabs
+    wbTabs->setCurrentIndex(3);
+    auto *aliasesTable = wb->findChild<QTableWidget *>(QStringLiteral("esAliasesTable"));
+    QVERIFY(aliasesTable);
+    QTRY_COMPARE_WITH_TIMEOUT(aliasesTable->rowCount(), 1, 5000);
+
+    wbTabs->setCurrentIndex(4);
+    auto *templatesTable = wb->findChild<QTableWidget *>(QStringLiteral("esTemplatesTable"));
+    auto *templateEditor = wb->findChild<SqlEditor *>(QStringLiteral("esTemplateDetailEditor"));
+    QVERIFY(templatesTable && templateEditor);
+    QTRY_VERIFY_WITH_TIMEOUT(templatesTable->rowCount() == 1 &&
+                                 templateEditor->toPlainText().contains(QStringLiteral("logs-*")),
+                             5000);
+
+    // 5. REST Console tab
+    wbTabs->setCurrentIndex(5);
+    auto *restPath = wb->findChild<QLineEdit *>(QStringLiteral("esRestPath"));
+    auto *restSend = wb->findChild<QToolButton *>(QStringLiteral("esRestSend"));
+    auto *restBadge = wb->findChild<QLabel *>(QStringLiteral("esRestStatusBadge"));
+    auto *restResp = wb->findChild<SqlEditor *>(QStringLiteral("esRestResponseEditor"));
+    QVERIFY(restPath && restSend && restBadge && restResp);
+    restPath->setText(QStringLiteral("/_cluster/health"));
+    restSend->click();
+    QTRY_VERIFY_WITH_TIMEOUT(restBadge->text().contains(QStringLiteral("200")) &&
+                                 restResp->toPlainText().contains(QStringLiteral("ui-cluster")),
+                             5000);
+
+    // 6. Session state round-trip & navigation searchTemplates folder
+    const QJsonObject saved = wb->sessionState();
+    QCOMPARE(saved.value(QStringLiteral("kind")).toString(), QStringLiteral("searchWorkbench"));
+    QCOMPARE(saved.value(QStringLiteral("activeTab")).toInt(), 5);
+    wb->restoreView(QJsonObject{{QStringLiteral("kind"), QStringLiteral("searchWorkbench")},
+                                {QStringLiteral("activeTab"), 0}});
+    QCOMPARE(wbTabs->currentIndex(), 0);
+
+    QTreeWidgetItem *esConnItem = nullptr;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        auto *top = tree->topLevelItem(i);
+        if (top->data(0, Qt::UserRole).toString() == es.id) {
+            esConnItem = top;
+            break;
+        }
+    }
+    QVERIFY(esConnItem);
+    esConnItem->setExpanded(true);
+    QTreeWidgetItem *infoItem = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        bool hasTemplates = false;
+        for (int i = 0; i < esConnItem->childCount(); ++i) {
+            auto *child = esConnItem->child(i);
+            const auto kind = child->data(0, Qt::UserRole + 2).value<CatalogNode>().kind;
+            if (kind == QLatin1String("searchTemplates")) hasTemplates = true;
+            if (kind == QLatin1String("httpServiceInfo")) infoItem = child;
+        }
+        return hasTemplates && infoItem != nullptr;
+    }(), 5000);
+
+    // 7. Double-clicking "服务信息" (httpServiceInfo) opens SearchWorkbenchPane on Overview tab
+    tabs->setCurrentWidget(qPane);
+    wbTabs->setCurrentIndex(4);
+    emit tree->itemDoubleClicked(infoItem, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(tabs->currentWidget() == wb &&
+                                 wbTabs->currentIndex() == 0 &&
+                                 clusterBadge->text().contains(QStringLiteral("green")),
+                             5000);
+    Q_UNUSED(aliasAdded);
+}
+
+void UiTest::elasticsearchRestConsoleAndDslCompletion() {
+    using namespace quesail;
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (server.hasPendingConnections()) {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            auto reqBuf = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, reqBuf] {
+                *reqBuf += socket->readAll();
+                const int sep = reqBuf->indexOf("\r\n\r\n");
+                if (sep < 0) return;
+                const QByteArray firstLine = reqBuf->left(sep).split('\n').value(0).trimmed();
+                const auto sendHttp = [socket](int code, const QByteArray &statusText, const QByteArray &jsonBody) {
+                    const QByteArray resp =
+                        "HTTP/1.1 " + QByteArray::number(code) + " " + statusText + "\r\n"
+                        "Content-Type: application/json\r\n"
+                        "X-Elastic-Product: Elasticsearch\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " + QByteArray::number(jsonBody.size()) + "\r\n\r\n" +
+                        jsonBody;
+                    socket->write(resp);
+                    socket->disconnectFromHost();
+                };
+                const QByteArray path = firstLine.split(' ').value(1).split('?').value(0);
+                if (path == "/")
+                    sendHttp(200, "OK", R"({"name":"n1","tagline":"You Know, for Search","version":{"number":"8.11.3"}})");
+                else if (path == "/_cluster/health")
+                    sendHttp(200, "OK", R"({"cluster_name":"es","status":"green","number_of_nodes":1,"active_shards":1,"unassigned_shards":0})");
+                else if (path == "/_cat/nodes")
+                    sendHttp(200, "OK", R"([{"name":"n1","ip":"127.0.0.1","node.role":"cdfhilmrstw","master":"*","version":"8.11.3"}])");
+                else if (path.startsWith("/_cat/shards"))
+                    sendHttp(200, "OK", R"([])");
+                else if (path == "/_cat/indices")
+                    sendHttp(200, "OK", R"([{"index":"orders-2026","uuid":"uuid-1","health":"green","status":"open","docs.count":"1"}])");
+                else if (path == "/_cat/aliases")
+                    sendHttp(200, "OK", R"([])");
+                else if (path.endsWith("/_mapping"))
+                    sendHttp(200, "OK", R"({"orders-2026":{"mappings":{"properties":{"title":{"type":"text"},"status":{"type":"keyword"}}}}})");
+                else if (path.endsWith("/_search"))
+                    sendHttp(200, "OK", R"({"hits":{"hits":[]}})");
+                else
+                    sendHttp(404, "Not Found", R"({})");
+            });
+        }
+    });
+
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    ProfileStore store(localStorePath(dataDir));
+    auto workspace = store.loadWorkspace();
+    ConnectionProfile es;
+    es.id = QStringLiteral("es-comp-test");
+    es.name = QStringLiteral("ES Comp");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = server.serverPort();
+    es.tls = false;
+    es.credentialSource = CredentialSource::Passwordless;
+    es.advanced.connectTimeout = 3;
+    workspace.connections.append(es);
+    store.saveWorkspace(workspace);
+
+    MainWindow window(dataDir);
+    window.resize(1200, 780);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *wb = window.openSearchWorkbench(es.id, QStringLiteral("documents"), QStringLiteral("orders-2026"));
+    QVERIFY(wb);
+    auto *wbTabs = wb->findChild<QTabWidget *>(QStringLiteral("searchWorkbenchTabs"));
+    auto *docsField = wb->findChild<QComboBox *>(QStringLiteral("esDocsFieldSelect"));
+    auto *restPath = wb->findChild<QLineEdit *>(QStringLiteral("esRestPath"));
+    auto *restEditor = wb->findChild<SqlEditor *>(QStringLiteral("esRestRequestEditor"));
+    QVERIFY(wbTabs && docsField && restPath && restEditor);
+
+    const auto hasOrderSearchPath = [&] {
+        if (!restPath->completer() || !restPath->completer()->model()) return false;
+        auto *pathModel = restPath->completer()->model();
+        for (int r = 0; r < pathModel->rowCount(); ++r) {
+            if (pathModel->index(r, 0).data().toString() == QLatin1String("/orders-2026/_search"))
+                return true;
+        }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(docsField->findText(QStringLiteral("title")) >= 0 &&
+                                 hasOrderSearchPath(),
+                             5000);
+
+    wbTabs->setCurrentIndex(5);
+    auto *popup = restEditor->findChild<SqlCompletionPopup *>();
+    auto *controller = restEditor->findChild<SqlCompletionController *>();
+    QVERIFY(popup && controller);
+    controller->setAutoTriggerDelayMs(0);
+
+    const auto collectLabels = [&] {
+        QStringList labels;
+        const auto *m = popup->model();
+        for (int r = 0; r < m->rowCount(); ++r)
+            labels << m->index(r, 0).data(Qt::DisplayRole).toString();
+        return labels;
+    };
+
+    // 1. REST Search body suggests ES DSL keys ("query", "aggs") and NEVER SQL keywords ("SELECT")
+    restPath->setText(QStringLiteral("/orders-2026/_search"));
+    window.activateWindow();
+    restEditor->setFocus();
+    QTRY_VERIFY_WITH_TIMEOUT(restEditor->hasFocus(), 5000);
+    restEditor->setPlainText(QStringLiteral("{\"q"));
+    restEditor->moveCursor(QTextCursor::End);
+    restEditor->showCompletion();
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible() && collectLabels().contains(QStringLiteral("query")), 5000);
+    const QStringList rootLabels = collectLabels();
+    QVERIFY(!rootLabels.contains(QStringLiteral("SELECT")));
+    QVERIFY(!rootLabels.contains(QStringLiteral("CREATE")));
+    QCOMPARE(restEditor->property("sqlCompletionStatus").toString(),
+             quesail::trText(QStringLiteral("Elasticsearch JSON/DSL 补全")));
+
+    // 2. Inside {"query": {"m... suggests match / match_all / multi_match
+    restEditor->setPlainText(QStringLiteral("{\"query\": {\"m"));
+    restEditor->moveCursor(QTextCursor::End);
+    restEditor->showCompletion();
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible() &&
+                                 collectLabels().contains(QStringLiteral("match_all")) &&
+                                 collectLabels().contains(QStringLiteral("match")),
+                             5000);
+
+    // 3. Inside {"query": {"term": {" suggests live field names ("title", "status")
+    restEditor->setPlainText(QStringLiteral("{\"query\": {\"term\": {\""));
+    restEditor->moveCursor(QTextCursor::End);
+    restEditor->showCompletion();
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible() &&
+                                 collectLabels().contains(QStringLiteral("title")) &&
+                                 collectLabels().contains(QStringLiteral("status")),
+                             5000);
+
+    // 4. REST path /_aliases suggests actions; /_analyze suggests analyzer/text
+    restPath->setText(QStringLiteral("/_aliases"));
+    restEditor->setPlainText(QStringLiteral("{\""));
+    restEditor->moveCursor(QTextCursor::End);
+    restEditor->showCompletion();
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible() && collectLabels().contains(QStringLiteral("actions")), 5000);
+
+    restPath->setText(QStringLiteral("/_analyze"));
+    restEditor->setPlainText(QStringLiteral("{\""));
+    restEditor->moveCursor(QTextCursor::End);
+    restEditor->showCompletion();
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible() &&
+                                 collectLabels().contains(QStringLiteral("analyzer")) &&
+                                 collectLabels().contains(QStringLiteral("text")),
+                             5000);
+
+    // 5. JSON diagnostics replace SQLite SQL diagnostics
+    restEditor->setPlainText(QStringLiteral("{\"analyzer\":\"standard\",\"text\":\"ok\"}"));
+    QTRY_VERIFY_WITH_TIMEOUT(restEditor->diagnostics().isEmpty() &&
+                                 restEditor->diagnosticStatus() == quesail::trText(QStringLiteral("JSON 语法已检查")),
+                             5000);
+    restEditor->setPlainText(QStringLiteral("{\"analyzer\": "));
+    QTRY_VERIFY_WITH_TIMEOUT(!restEditor->diagnostics().isEmpty() &&
+                                 restEditor->diagnosticStatus() == quesail::trText(QStringLiteral("JSON 语法有错误")),
+                             5000);
+}
+
+void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
+    using namespace quesail;
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    int bulkWrites = 0;
+    QByteArray lastBulkBody;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (server.hasPendingConnections()) {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            auto reqBuf = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, reqBuf, &bulkWrites, &lastBulkBody] {
+                *reqBuf += socket->readAll();
+                const int sep = reqBuf->indexOf("\r\n\r\n");
+                if (sep < 0) return;
+                const QByteArray head = reqBuf->left(sep);
+                int contentLength = 0;
+                for (const auto &hdr : head.split('\n')) {
+                    if (hdr.toLower().startsWith("content-length:"))
+                        contentLength = hdr.mid(15).trimmed().toInt();
+                }
+                if (reqBuf->size() < sep + 4 + contentLength) return;
+                const QByteArray body = reqBuf->mid(sep + 4, contentLength);
+                const QByteArray firstLine = head.split('\n').value(0).trimmed();
+                const QByteArray path = firstLine.split(' ').value(1).split('?').value(0);
+                const auto sendHttp = [socket](int code, const QByteArray &statusText, const QByteArray &jsonBody) {
+                    const QByteArray resp =
+                        "HTTP/1.1 " + QByteArray::number(code) + " " + statusText + "\r\n"
+                        "Content-Type: application/json\r\n"
+                        "X-Elastic-Product: Elasticsearch\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " + QByteArray::number(jsonBody.size()) + "\r\n\r\n" +
+                        jsonBody;
+                    socket->write(resp);
+                    socket->disconnectFromHost();
+                };
+                if (path == "/")
+                    sendHttp(200, "OK", R"({"name":"n1","tagline":"You Know, for Search","version":{"number":"8.11.3"}})");
+                else if (path == "/_cluster/health")
+                    sendHttp(200, "OK", R"({"cluster_name":"es","status":"green","number_of_nodes":1,"active_shards":1,"unassigned_shards":0})");
+                else if (path == "/_cat/nodes")
+                    sendHttp(200, "OK", R"([{"name":"n1","ip":"127.0.0.1","node.role":"cdfhilmrstw","master":"*","version":"8.11.3"}])");
+                else if (path.startsWith("/_cat/shards"))
+                    sendHttp(200, "OK", R"([])");
+                else if (path == "/_cat/indices")
+                    sendHttp(200, "OK", R"([{"index":"orders-gen","uuid":"uuid-gen-1","health":"green","status":"open","pri":"1","rep":"0","docs.count":"1","docs.deleted":"0","store.size":"4kb","pri.store.size":"4kb"}])");
+                else if (path == "/_cat/aliases")
+                    sendHttp(200, "OK", R"([])");
+                else if (path.endsWith("/_mapping"))
+                    sendHttp(200, "OK", R"({"orders-gen":{"mappings":{"properties":{"title":{"type":"text"},"amount":{"type":"double"},"status":{"type":"keyword"}}}}})");
+                else if (path.endsWith("/_settings"))
+                    sendHttp(200, "OK", R"({"orders-gen":{"settings":{"index":{"number_of_shards":"1"}}}})");
+                else if (path.endsWith("/_stats"))
+                    sendHttp(200, "OK", R"({"indices":{"orders-gen":{"total":{"docs":{"count":1}}}}})");
+                else if (path.endsWith("/_search"))
+                    sendHttp(200, "OK", R"({"hits":{"total":{"value":1},"hits":[{"_index":"orders-gen","_id":"doc-1","_score":1.0,"_source":{"title":"hello","amount":42.5,"status":"paid"}}]}})");
+                else if (path.endsWith("/_bulk")) {
+                    ++bulkWrites;
+                    lastBulkBody = body;
+                    const int ops = qMax(1, int(body.split('\n').size() - 1) / 2);
+                    QByteArray items = "[";
+                    for (int i = 0; i < ops; ++i) {
+                        if (i > 0) items += ",";
+                        items += R"({"index":{"_index":"orders-gen","_id":"g)" + QByteArray::number(i) + R"(","status":201}})";
+                    }
+                    items += "]";
+                    sendHttp(200, "OK", R"({"took":4,"errors":false,"items":)" + items + "}");
+                } else
+                    sendHttp(404, "Not Found", R"({})");
+            });
+        }
+    });
+
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    ProfileStore store(localStorePath(dataDir));
+    auto workspace = store.loadWorkspace();
+    const QString sqliteId = workspace.connections.first().id;
+    {
+        auto db = connectDatabase(workspace.connections.first());
+        db->execute(QStringLiteral("CREATE TABLE gen_items(id INTEGER PRIMARY KEY, label TEXT)"), {}, cancellation());
+    }
+
+    ConnectionProfile es;
+    es.id = QStringLiteral("es-gen-test");
+    es.name = QStringLiteral("ES Gen");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = server.serverPort();
+    es.tls = false;
+    es.credentialSource = CredentialSource::Passwordless;
+    es.advanced.connectTimeout = 3;
+    workspace.connections.append(es);
+
+    ConnectionProfile mongo;
+    mongo.id = QStringLiteral("mongo-gen-test");
+    mongo.name = QStringLiteral("Mongo Gen");
+    mongo.driver = DatabaseKind::MongoDb;
+    mongo.host = QStringLiteral("127.0.0.1");
+    mongo.port = 27017;
+    mongo.database = QStringLiteral("app");
+    mongo.credentialSource = CredentialSource::Passwordless;
+    mongo.advanced.connectTimeout = 1;
+    workspace.connections.append(mongo);
+    store.saveWorkspace(workspace);
+
+    MainWindow window(dataDir);
+    window.resize(1260, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    // 1. Click global toolbar "数据生成" with NO object selected in tree -> opens DataGeneratorPane
+    auto *genToolbarBtn = window.findChild<QToolButton *>(QStringLiteral("openDataGenerator"));
+    QVERIFY(genToolbarBtn);
+    genToolbarBtn->click();
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    auto *pane = window.findChild<DataGeneratorPane *>(QStringLiteral("dataGeneratorPane"));
+    QVERIFY(tabs && pane && tabs->currentWidget() == pane);
+
+    auto *connSelect = pane->findChild<QComboBox *>(QStringLiteral("dgConnectionSelect"));
+    auto *configStack = pane->findChild<QStackedWidget *>(QStringLiteral("dgConfigStack"));
+    auto *objectSelect = pane->findChild<QComboBox *>(QStringLiteral("dgObjectSelect"));
+    auto *previewEditor = pane->findChild<SqlEditor *>(QStringLiteral("dgPreviewEditor"));
+    auto *previewBtn = pane->findChild<QToolButton *>(QStringLiteral("dgPreviewBtn"));
+    auto *runBtn = pane->findChild<QToolButton *>(QStringLiteral("dgRunBtn"));
+    QVERIFY(connSelect && configStack && objectSelect && previewEditor && previewBtn && runBtn);
+
+    // Relational config + preview works even before selecting a table
+    connSelect->setCurrentIndex(connSelect->findData(sqliteId));
+    QCOMPARE(configStack->currentIndex(), 0);
+    previewBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("INSERT INTO")), 3000);
+
+    // Switching to Elasticsearch & MongoDB adapts configuration stack & output format
+    connSelect->setCurrentIndex(connSelect->findData(es.id));
+    QCOMPARE(configStack->currentIndex(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("\"_index\"")), 3000);
+
+    connSelect->setCurrentIndex(connSelect->findData(mongo.id));
+    QCOMPARE(configStack->currentIndex(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("\"insert\"")), 3000);
+
+    // Relational direct generation writes rows to live SQLite table
+    connSelect->setCurrentIndex(connSelect->findData(sqliteId));
+    QTRY_VERIFY_WITH_TIMEOUT(objectSelect->findText(QStringLiteral("gen_items")) >= 0, 5000);
+    objectSelect->setCurrentIndex(objectSelect->findText(QStringLiteral("gen_items")));
+    pane->findChild<QToolButton *>(QStringLiteral("dgLoadSchemaBtn"))->click();
+    auto *fieldsTable = pane->findChild<QTableWidget *>(QStringLiteral("dgFieldsTable"));
+    QTRY_VERIFY_WITH_TIMEOUT(fieldsTable && fieldsTable->rowCount() == 2 &&
+                                 fieldsTable->item(0, 0)->text() == QStringLiteral("id"),
+                             5000);
+    pane->findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->setText(QStringLiteral("3"));
+    runBtn->click();
+    {
+        auto db = connectDatabase(workspace.connections.first());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            db->execute(QStringLiteral("SELECT count(*) FROM gen_items"), {}, cancellation()).rows[0][0].toInt() == 3,
+            5000);
+    }
+
+    // 2. Open SearchWorkbenchPane -> verify right-click menus on Indices & Documents tables and launch DataGenerator
+    auto *wb = window.openSearchWorkbench(es.id, QStringLiteral("indices"));
+    QVERIFY(wb);
+    auto *wbTabs = wb->findChild<QTabWidget *>(QStringLiteral("searchWorkbenchTabs"));
+    auto *indicesTable = wb->findChild<QTableWidget *>(QStringLiteral("esIndicesTable"));
+    auto *docsTable = wb->findChild<QTableWidget *>(QStringLiteral("esDocsTable"));
+    QVERIFY(wbTabs && indicesTable && docsTable);
+    QTRY_VERIFY_WITH_TIMEOUT(indicesTable->rowCount() == 1, 5000);
+
+    QStringList indexMenuActions;
+    bool triggeredIndexGen = false;
+    QTimer::singleShot(30, wb, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu || menu->objectName() != QLatin1String("esIndicesContextMenu")) return;
+        for (QAction *act : menu->actions()) {
+            if (!act->text().isEmpty()) indexMenuActions << act->text();
+            if (act->text() == trText(QStringLiteral("数据生成"))) {
+                triggeredIndexGen = true;
+                act->trigger();
+            }
+        }
+        menu->close();
+    });
+    const QRect idxRect = indicesTable->visualItemRect(indicesTable->item(0, 1));
+    emit indicesTable->customContextMenuRequested(idxRect.center());
+    QTRY_VERIFY_WITH_TIMEOUT(triggeredIndexGen && tabs->currentWidget() == pane, 5000);
+    QVERIFY(indexMenuActions.contains(trText(QStringLiteral("浏览文档"))));
+    QVERIFY(indexMenuActions.contains(trText(QStringLiteral("删除索引"))));
+
+    // Verify DataGeneratorPane received ES index + inferred mapping fields and executes real Bulk write
+    QCOMPARE(connSelect->currentData().toString(), es.id);
+    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("orders-gen"));
+    QTRY_VERIFY_WITH_TIMEOUT(fieldsTable->rowCount() == 3, 5000);
+    pane->findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("4"));
+    runBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(bulkWrites == 1 && !lastBulkBody.isEmpty(), 5000);
+    QVERIFY(lastBulkBody.contains("\"orders-gen\""));
+
+    // Verify Documents table right-click context menu on SearchWorkbenchPane
+    window.openSearchWorkbench(es.id, QStringLiteral("documents"), QStringLiteral("orders-gen"));
+    QTRY_VERIFY_WITH_TIMEOUT(docsTable->rowCount() == 1, 5000);
+    QStringList docMenuActions;
+    bool sawDocMenu = false;
+    QTimer::singleShot(30, wb, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu || menu->objectName() != QLatin1String("esDocsContextMenu")) return;
+        sawDocMenu = true;
+        for (QAction *act : menu->actions()) {
+            if (!act->text().isEmpty()) docMenuActions << act->text();
+        }
+        menu->close();
+    });
+    const QRect docRect = docsTable->visualItemRect(docsTable->item(0, 0));
+    emit docsTable->customContextMenuRequested(docRect.center());
+    QTRY_VERIFY_WITH_TIMEOUT(sawDocMenu, 5000);
+    QVERIFY(docMenuActions.contains(trText(QStringLiteral("弹窗编辑"))));
+    QVERIFY(docMenuActions.contains(trText(QStringLiteral("数据生成"))));
+    QVERIFY(docMenuActions.contains(trText(QStringLiteral("复制文档 JSON"))));
+    QVERIFY(docMenuActions.contains(trText(QStringLiteral("删除文档"))));
+}

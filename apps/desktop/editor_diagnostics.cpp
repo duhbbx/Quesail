@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/document_commands.hpp"
+#include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
 #include "quesail/sql.hpp"
@@ -239,6 +240,58 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       const auto start = qBound(0, int(QString::fromUtf8(bytes.left(parseError.offset)).size()), int(text.size()) - 1);
       out.diagnostics << SqlEditorDiagnostic{start, start + 1, "请输入一个 JSON 对象作为向量查询命令。"};
     }
+    return out;
+  }
+  if (quesail::supportsSearchIndexManagement(kind)) {
+    const auto trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+      out.status = quesail::trText(QStringLiteral("等待搜索服务 JSON 请求"));
+      return out;
+    }
+    QJsonParseError err{};
+    const QByteArray utf8 = text.toUtf8();
+    const auto doc = QJsonDocument::fromJson(utf8, &err);
+    if (err.error == QJsonParseError::NoError && !doc.isNull()) {
+      out.status = quesail::trText(QStringLiteral("JSON 语法已检查"));
+      return out;
+    }
+    const auto lines = text.split('\n');
+    int nonEmpty = 0;
+    bool allLinesValid = true;
+    int charPos = 0;
+    int firstBadStart = 0;
+    int firstBadEnd = 1;
+    QString firstBadMessage;
+    for (const auto &line : lines) {
+      const auto t = line.trimmed();
+      if (!t.isEmpty()) {
+        ++nonEmpty;
+        QJsonParseError lineErr{};
+        const auto lineDoc = QJsonDocument::fromJson(t.toUtf8(), &lineErr);
+        if (lineErr.error != QJsonParseError::NoError || !lineDoc.isObject()) {
+          allLinesValid = false;
+          if (firstBadMessage.isEmpty()) {
+            firstBadStart = charPos;
+            firstBadEnd = qMax(charPos + 1, charPos + int(line.size()));
+            firstBadMessage = lineErr.errorString();
+          }
+        }
+      }
+      charPos += int(line.size()) + 1;
+    }
+    if (nonEmpty > 1 && allLinesValid) {
+      out.status = quesail::trText(QStringLiteral("NDJSON 格式已检查"));
+      return out;
+    }
+    const int byteOffset = qBound(0, err.offset, int(utf8.size()));
+    const int offset = qBound(0, int(QString::fromUtf8(utf8.left(byteOffset)).size()),
+                              qMax(0, int(text.size()) - 1));
+    const QString errMsg = nonEmpty > 1 ? firstBadMessage : err.errorString();
+    const int errStart = nonEmpty > 1 ? firstBadStart : offset;
+    const int errEnd = nonEmpty > 1 ? firstBadEnd : errStart + 1;
+    out.diagnostics << SqlEditorDiagnostic{errStart, errEnd,
+                                           quesail::trText(QString("JSON 语法错误：%1")).arg(errMsg)};
+    out.status = quesail::trText(QStringLiteral("JSON 语法有错误"));
     return out;
   }
   if (quesail::isHttpMetadataService(kind) || kind==quesail::DatabaseKind::Mqtt) {

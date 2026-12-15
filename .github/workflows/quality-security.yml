@@ -111,7 +111,8 @@ jobs:
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             export QUESAIL_DIFF_BASE="HEAD~1"
           fi
-          python3 -m py_compile scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py
+          python3 -m py_compile scripts/bundle-offline-drivers.py scripts/check-staged-secrets.py scripts/generate-release-manifest.py scripts/prepare-release.py
+          python3 scripts/bundle-offline-drivers.py list --verify-catalog
           python3 scripts/check-staged-secrets.py --all
           bash scripts/check-ui-standards.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

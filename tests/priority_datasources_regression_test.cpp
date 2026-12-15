@@ -2,10 +2,13 @@
 #include "quesail/catalog.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/document_data_generation.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/search_index.hpp"
+#include "quesail/tablespaces.hpp"
 #include "sqlite_fixture.hpp"
 
 #include <QElapsedTimer>
@@ -45,6 +48,7 @@ QVector<DatabaseKind> priorityDatasources() {
         DatabaseKind::Redis,
         DatabaseKind::Elasticsearch,
         DatabaseKind::Kafka,
+        DatabaseKind::MongoDb,
     };
 }
 
@@ -67,6 +71,8 @@ std::optional<ConnectionProfile> loadLiveProfileFromEnv(const char *prefix,
     profile.user = qEnvironmentVariable((QByteArray(prefix) + "_USER").constData(), defaultUser);
     profile.password = qEnvironmentVariable((QByteArray(prefix) + "_PASSWORD").constData());
     profile.database = qEnvironmentVariable((QByteArray(prefix) + "_DB").constData());
+    profile.mongoAuthDatabase = qEnvironmentVariable((QByteArray(prefix) + "_AUTH_DB").constData());
+    profile.jdbcDriverJar = qEnvironmentVariable((QByteArray(prefix) + "_JAR").constData());
     profile.tls = qEnvironmentVariableIntValue((QByteArray(prefix) + "_TLS").constData()) == 1;
     profile.ssl.caFile = qEnvironmentVariable((QByteArray(prefix) + "_CA").constData());
     profile.credentialSource = profile.password.isEmpty()
@@ -276,10 +282,12 @@ class PriorityDatasourcesRegressionTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void priorityDialectSafetyAndEditBoundaries();
     void sqliteAndDuckDbBoundedResultsLobCancellation();
     void elasticsearchHttpLoopbackBoundaryRegression();
     void clickHouseBoundariesAndSafeCatalogSettings();
+    void mongoDbDocumentCommandAndFormattingBoundaries();
 
     // Opt-in live container / instance boundary suites (QSKIP unless QUESAIL_LIVE_* is configured).
     void livePostgreSqlBoundaries();
@@ -293,11 +301,18 @@ private slots:
     void liveRedisBoundaries();
     void liveElasticsearchBoundaries();
     void liveKafkaBoundaries();
+    void liveMongoDbBoundaries();
 };
+
+void PriorityDatasourcesRegressionTest::initTestCase() {
+    // Align AppLocalDataLocation so downloaded JDBC drivers/Java runtimes under Quesail/Quesail are discoverable.
+    QCoreApplication::setOrganizationName(QStringLiteral("Quesail"));
+    QCoreApplication::setApplicationName(QStringLiteral("Quesail"));
+}
 
 void PriorityDatasourcesRegressionTest::priorityDialectSafetyAndEditBoundaries() {
     const QVector<DatabaseKind> targets = priorityDatasources();
-    QCOMPARE(targets.size(), 11);
+    QCOMPARE(targets.size(), 12);
 
     const QVector<MultiTargetSqlTarget> roTarget = {
         {QStringLiteral("conn-ro"), QStringLiteral("app"), /*readOnly=*/true, /*isProduction=*/true},
@@ -311,7 +326,8 @@ void PriorityDatasourcesRegressionTest::priorityDialectSafetyAndEditBoundaries()
         QVERIFY(!databaseKindName(kind).isEmpty());
 
         const auto &policy = dataEditDialectPolicy(kind);
-        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Kafka) {
+        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch ||
+            kind == DatabaseKind::Kafka || kind == DatabaseKind::MongoDb) {
             QVERIFY(!policy.supportsDirectTableEditing);
         } else if (kind == DatabaseKind::ClickHouse) {
             QVERIFY(!policy.supportsDirectTableEditing);
@@ -321,7 +337,8 @@ void PriorityDatasourcesRegressionTest::priorityDialectSafetyAndEditBoundaries()
             QVERIFY(policy.supportsTableBrowsing);
         }
 
-        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Kafka)
+        if (kind == DatabaseKind::Redis || kind == DatabaseKind::Elasticsearch ||
+            kind == DatabaseKind::Kafka || kind == DatabaseKind::MongoDb)
             continue;
 
         // Multi-target guard blocks writes on read-only & unconfirmed production connections
@@ -357,6 +374,21 @@ void PriorityDatasourcesRegressionTest::priorityDialectSafetyAndEditBoundaries()
     const auto bitmap = formatBoundedRedisBitmapPreview(QByteArray(8192, '\x55'), /*maxPreviewBytes=*/64);
     QVERIFY(bitmap.truncated);
     QVERIFY(!buildRedisBoundedStringPreviewCommand(QStringLiteral("bigkey"), 1024 * 1024, 65536).isEmpty());
+
+    // MongoDB command safety flags unfiltered multi-deletes and collection drops
+    const auto mongoNoFilter = inspectQuerySafety(
+        DatabaseKind::MongoDb,
+        QStringLiteral(R"({"delete":"orders","deletes":[{"q":{},"limit":0}]})"),
+        QuerySafetyPolicy{}, cancellation());
+    QVERIFY(!mongoNoFilter.isEmpty());
+    QCOMPARE(mongoNoFilter.first().risk, QueryRisk::NoFilter);
+
+    const auto mongoDrop = inspectQuerySafety(
+        DatabaseKind::MongoDb,
+        QStringLiteral(R"({"drop":"orders"})"),
+        QuerySafetyPolicy{}, cancellation());
+    QVERIFY(!mongoDrop.isEmpty());
+    QCOMPARE(mongoDrop.first().risk, QueryRisk::Destructive);
 }
 
 void PriorityDatasourcesRegressionTest::sqliteAndDuckDbBoundedResultsLobCancellation() {
@@ -549,7 +581,62 @@ void PriorityDatasourcesRegressionTest::elasticsearchHttpLoopbackBoundaryRegress
 
                 if (firstLine.contains("/_cat/indices")) {
                     sendHttp(200, "OK",
-                             R"([{"index":"orders-2026","uuid":"uuid123456","health":"green","status":"open","docs.count":"42"}])");
+                             R"([{"index":"orders-2026","uuid":"uuid123456","health":"green","status":"open","pri":"1","rep":"0","docs.count":"42","docs.deleted":"0","store.size":"4kb","pri.store.size":"4kb"}])");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cluster/health")) {
+                    sendHttp(200, "OK",
+                             R"({"cluster_name":"es-loopback","status":"green","number_of_nodes":1,"active_shards":2,"unassigned_shards":0,"active_shards_percent_as_number":100.0})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cat/nodes")) {
+                    sendHttp(200, "OK",
+                             R"([{"name":"node-1","ip":"127.0.0.1","node.role":"cdfhilmrstw","master":"*","heap.percent":"35","ram.percent":"48","cpu":"4","load_1m":"0.20","disk.used_percent":"40.0","uptime":"1h","version":"8.11.3"}])");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_cat/shards")) {
+                    sendHttp(200, "OK",
+                             R"([{"index":"orders-2026","shard":"0","prirep":"p","state":"STARTED","docs":"42","store":"4kb","ip":"127.0.0.1","node":"node-1"}])");
+                    return;
+                }
+                if (firstLine.startsWith("PUT /orders-2026/_doc/d1")) {
+                    sendHttp(201, "Created", R"({"_index":"orders-2026","_id":"d1","_version":1,"result":"created"})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /orders-2026/_doc/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":1,"found":true,"_source":{"title":"Loopback Doc"}})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_update/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":2,"result":"updated"})");
+                    return;
+                }
+                if (firstLine.startsWith("DELETE /orders-2026/_doc/d1")) {
+                    sendHttp(200, "OK", R"({"_index":"orders-2026","_id":"d1","_version":3,"result":"deleted"})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_bulk")) {
+                    sendHttp(200, "OK", R"({"took":4,"errors":false,"items":[{"index":{"_index":"orders-2026","_id":"b1","_version":1,"status":201}}]})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /_aliases")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("PUT /_index_template/logs_tmpl")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("GET /_index_template")) {
+                    sendHttp(200, "OK", R"({"index_templates":[{"name":"logs_tmpl","index_template":{"index_patterns":["logs-*"],"priority":100}}]})");
+                    return;
+                }
+                if (firstLine.startsWith("DELETE /_index_template/logs_tmpl")) {
+                    sendHttp(200, "OK", R"({"acknowledged":true})");
+                    return;
+                }
+                if (firstLine.startsWith("POST /orders-2026/_refresh")) {
+                    sendHttp(200, "OK", R"({"_shards":{"total":1,"successful":1,"failed":0}})");
                     return;
                 }
 
@@ -663,6 +750,60 @@ void PriorityDatasourcesRegressionTest::elasticsearchHttpLoopbackBoundaryRegress
     QVERIFY2(recovered.error.isEmpty(), qPrintable(recovered.error));
     QCOMPARE(recovered.rows.size(), 1);
 
+    // 4b. Cluster telemetry, document CRUD, bulk, aliases, templates, refresh, and raw REST
+    const auto healthRes = runAsync(*db, QStringLiteral(R"({"operation":"clusterHealth"})"), {}, cancellation());
+    QVERIFY2(healthRes.error.isEmpty(), qPrintable(healthRes.error));
+    QCOMPARE(healthRes.rows.first().at(1).toString(), QStringLiteral("green"));
+
+    const auto nodesRes = runAsync(*db, QStringLiteral(R"({"operation":"nodes"})"), {}, cancellation());
+    QVERIFY2(nodesRes.error.isEmpty(), qPrintable(nodesRes.error));
+    QCOMPARE(nodesRes.rows.first().at(0).toString(), QStringLiteral("node-1"));
+
+    const auto shardsRes = runAsync(*db, QStringLiteral(R"({"operation":"shards"})"), {}, cancellation());
+    QVERIFY2(shardsRes.error.isEmpty(), qPrintable(shardsRes.error));
+    QCOMPARE(shardsRes.rows.first().at(3).toString(), QStringLiteral("STARTED"));
+
+    const auto putDoc = runAsync(*db, QStringLiteral(R"({"operation":"indexDocument","index":"orders-2026","id":"d1","body":{"title":"Loopback Doc"}})"), {}, cancellation());
+    QVERIFY2(putDoc.error.isEmpty(), qPrintable(putDoc.error));
+    QCOMPARE(putDoc.rows.first().at(3).toString(), QStringLiteral("created"));
+
+    const auto getDoc = runAsync(*db, QStringLiteral(R"({"operation":"getDocument","index":"orders-2026","id":"d1"})"), {}, cancellation());
+    QVERIFY2(getDoc.error.isEmpty(), qPrintable(getDoc.error));
+    QCOMPARE(getDoc.rows.first().at(3).toString(), QStringLiteral("true"));
+
+    const auto updDoc = runAsync(*db, QStringLiteral(R"({"operation":"updateDocument","index":"orders-2026","id":"d1","body":{"doc":{"title":"Updated"}}})"), {}, cancellation());
+    QVERIFY2(updDoc.error.isEmpty(), qPrintable(updDoc.error));
+    QCOMPARE(updDoc.rows.first().at(3).toString(), QStringLiteral("updated"));
+
+    const auto delDoc = runAsync(*db, QStringLiteral(R"({"operation":"deleteDocument","index":"orders-2026","id":"d1"})"), {}, cancellation());
+    QVERIFY2(delDoc.error.isEmpty(), qPrintable(delDoc.error));
+    QCOMPARE(delDoc.rows.first().at(3).toString(), QStringLiteral("deleted"));
+
+    const auto bulkRes = runAsync(*db, QStringLiteral(R"({"operation":"bulk","index":"orders-2026","actions":[{"action":"index","id":"b1","doc":{"title":"B1"}}]})"), {}, cancellation());
+    QVERIFY2(bulkRes.error.isEmpty(), qPrintable(bulkRes.error));
+    QCOMPARE(bulkRes.rows.first().at(2).toInt(), 1);
+    QCOMPARE(bulkRes.rows.first().at(3).toInt(), 0);
+
+    const auto aliasRes = runAsync(*db, QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"add":{"index":"orders-2026","alias":"orders-live"}}]}})"), {}, cancellation());
+    QVERIFY2(aliasRes.error.isEmpty(), qPrintable(aliasRes.error));
+
+    const auto putTmpl = runAsync(*db, QStringLiteral(R"({"operation":"putIndexTemplate","name":"logs_tmpl","body":{"index_patterns":["logs-*"],"priority":100,"template":{}}})"), {}, cancellation());
+    QVERIFY2(putTmpl.error.isEmpty(), qPrintable(putTmpl.error));
+    const auto listTmpl = runAsync(*db, QStringLiteral(R"({"operation":"indexTemplates"})"), {}, cancellation());
+    QVERIFY2(listTmpl.error.isEmpty(), qPrintable(listTmpl.error));
+    QCOMPARE(listTmpl.rows.first().at(0).toString(), QStringLiteral("logs_tmpl"));
+    const auto delTmpl = runAsync(*db, QStringLiteral(R"({"operation":"deleteIndexTemplate","name":"logs_tmpl","confirm":"logs_tmpl"})"), {}, cancellation());
+    QVERIFY2(delTmpl.error.isEmpty(), qPrintable(delTmpl.error));
+
+    const auto refRes = runAsync(*db, QStringLiteral(R"({"operation":"refreshIndex","index":"orders-2026"})"), {}, cancellation());
+    QVERIFY2(refRes.error.isEmpty(), qPrintable(refRes.error));
+
+    const auto restRes = runAsync(*db, QStringLiteral(R"({"operation":"rest","method":"GET","path":"/_cluster/health"})"), {}, cancellation());
+    QVERIFY2(restRes.error.isEmpty(), qPrintable(restRes.error));
+    QCOMPARE(restRes.rows.first().at(0).toInt(), 200);
+    QVERIFY(restRes.rows.first().at(2).toString().contains(QStringLiteral("es-loopback")));
+    QVERIFY(!runAsync(*dbRo, QStringLiteral(R"({"operation":"rest","method":"DELETE","path":"/orders-2026"})"), {}, cancellation()).error.isEmpty());
+
     // 5. Permission denied (HTTP 403) surfaces actionable error
     serverMode = Mode::Unauthorized;
     const auto denied = runAsync(*db, QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
@@ -708,6 +849,178 @@ void PriorityDatasourcesRegressionTest::clickHouseBoundariesAndSafeCatalogSettin
         ch.advanced.connectTimeout = 1;
         QVERIFY_THROWS_EXCEPTION(std::exception, (void)connectDatabase(ch));
     }
+}
+
+void PriorityDatasourcesRegressionTest::mongoDbDocumentCommandAndFormattingBoundaries() {
+    // 1. parseDocumentCommand validation boundaries
+    const auto emptyCmd = parseDocumentCommand(QStringLiteral("   \n\t "));
+    QVERIFY(emptyCmd.error.isEmpty());
+    QVERIFY(emptyCmd.name.isEmpty());
+
+    const auto badJson = parseDocumentCommand(QStringLiteral("{bad"));
+    QVERIFY(!badJson.error.isEmpty());
+
+    const auto emptyObj = parseDocumentCommand(QStringLiteral("{}"));
+    QVERIFY(!emptyObj.error.isEmpty());
+
+    const auto missingCollection = parseDocumentCommand(QStringLiteral(R"({"find": ""})"));
+    QVERIFY(!missingCollection.error.isEmpty());
+
+    const auto badPipeline = parseDocumentCommand(QStringLiteral(R"({"aggregate":"orders","pipeline":{}})"));
+    QVERIFY(!badPipeline.error.isEmpty());
+
+    const auto badFilter = parseDocumentCommand(QStringLiteral(R"({"find":"orders","filter":[]})"));
+    QVERIFY(!badFilter.error.isEmpty());
+
+    const auto badUpdates = parseDocumentCommand(QStringLiteral(R"({"update":"orders","updates":{}})"));
+    QVERIFY(!badUpdates.error.isEmpty());
+
+    const auto badDeletes = parseDocumentCommand(QStringLiteral(R"({"delete":"orders","deletes":{}})"));
+    QVERIFY(!badDeletes.error.isEmpty());
+
+    const auto validFind = parseDocumentCommand(mongoCatalogCommand(QStringLiteral("find"), QStringLiteral("orders\"2026")));
+    QVERIFY2(validFind.error.isEmpty(), qPrintable(validFind.error));
+    QCOMPARE(validFind.name, QStringLiteral("find"));
+    QCOMPARE(validFind.options.value(QStringLiteral("find")).toString(), QStringLiteral("orders\"2026"));
+
+    const auto validDraft = parseDocumentCommand(mongoCommandDraft(QStringLiteral("createIndexes"), QStringLiteral("orders")));
+    QVERIFY2(validDraft.error.isEmpty(), qPrintable(validDraft.error));
+    QCOMPARE(validDraft.name, QStringLiteral("createIndexes"));
+
+    QVERIFY(isSystemMongoDatabase(QStringLiteral("admin")));
+    QVERIFY(isSystemMongoDatabase(QStringLiteral("Local")));
+    QVERIFY(!isSystemMongoDatabase(QStringLiteral("quesail_app")));
+    QVERIFY(isValidMongoCollectionName(QStringLiteral("orders_2026")));
+    QVERIFY(!isValidMongoCollectionName(QStringLiteral("system.users")));
+    QVERIFY(!isValidMongoCollectionName(QStringLiteral("bad$name")));
+    QVERIFY(!isValidMongoCollectionName(QStringLiteral(" padded ")));
+
+    // 2. formatMongoResultJson across all 5 formats + UTF-8 bounded truncation
+    QueryResult mongoRaw;
+    mongoRaw.columns = QStringList{QStringLiteral("文档")};
+    mongoRaw.columnTypes = QStringList{QStringLiteral("Extended JSON")};
+    mongoRaw.rows = {
+        {QStringLiteral(R"({"_id":{"$oid":"507f1f77bcf86cd799439011"},"seq":9007199254740993,"created":{"$date":"2026-01-02T03:04:05Z"},"label":"中文订单","meta":{"region":"华东"},"tags":["vip","fast"]})")},
+        {QStringLiteral(R"({"_id":{"$oid":"507f1f77bcf86cd799439012"},"seq":42,"extra":"第二条记录"})")},
+    };
+
+    QCOMPARE(formatMongoResultJson(QueryResult{}), QStringLiteral("[]"));
+
+    const QString relaxedCompact = formatMongoResultJson(mongoRaw, MongoJsonFormat::RelaxedCompact);
+    QVERIFY(relaxedCompact.contains(QStringLiteral(R"("$oid":"507f1f77bcf86cd799439011")")));
+    QVERIFY(!relaxedCompact.contains(QLatin1Char('\n')));
+
+    const QString canonical = formatMongoResultJson(mongoRaw, MongoJsonFormat::CanonicalIndented);
+    QVERIFY(canonical.contains(QStringLiteral("$numberLong")));
+    QVERIFY(canonical.contains(QStringLiteral("$numberInt")));
+
+    const QString shellStyle = formatMongoResultJson(mongoRaw, MongoJsonFormat::ShellStyle);
+    QVERIFY(shellStyle.contains(QStringLiteral("ObjectId(\"507f1f77bcf86cd799439011\")")));
+    QVERIFY(shellStyle.contains(QStringLiteral("ISODate(\"2026-01-02T03:04:05Z\")")));
+
+    const QString ndjson = formatMongoResultJson(mongoRaw, MongoJsonFormat::Ndjson);
+    QCOMPARE(ndjson.split(QLatin1Char('\n')).size(), 2);
+
+    QueryResult bigUtf8Mongo;
+    bigUtf8Mongo.columns = QStringList{QStringLiteral("文档")};
+    bigUtf8Mongo.columnTypes = QStringList{QStringLiteral("Extended JSON")};
+    bigUtf8Mongo.rows = {{QStringLiteral(R"({"_id":"1","text":"%1"})").arg(QString(200, QChar(0x4E2D)))}};
+    bool jsonTruncated = false;
+    const QString clipped = formatMongoResultJson(bigUtf8Mongo, MongoJsonFormat::RelaxedCompact, 256, &jsonTruncated);
+    QVERIFY(jsonTruncated);
+    QVERIFY(!clipped.contains(QChar(0xFFFD)));
+
+    // 3. flattenMongoResultTable preserves _id first, flattens heterogeneous fields, and respects column cap
+    const QueryResult flat = flattenMongoResultTable(mongoRaw);
+    QCOMPARE(flat.columns.first(), QStringLiteral("_id"));
+    QVERIFY(flat.columns.contains(QStringLiteral("seq")));
+    QVERIFY(flat.columns.contains(QStringLiteral("extra")));
+    QCOMPARE(flat.rows.size(), 2);
+    QVERIFY(flat.rows.at(0).at(flat.columns.indexOf(QStringLiteral("extra"))).isNull());
+    QVERIFY(flat.rows.at(0).at(flat.columns.indexOf(QStringLiteral("meta"))).toString().contains(QStringLiteral("华东")));
+
+    const QueryResult cappedCols = flattenMongoResultTable(mongoRaw, /*maxColumns=*/3);
+    QCOMPARE(cappedCols.columns.size(), 3);
+
+    // 4. URI, auth option, SSH tunnel rewrite, IAM & cell edit validation
+    const auto parsedUri = parseMongoConnectionUri(
+        QStringLiteral("mongodb+srv://alice:ephemeral@cluster0.example.com/analytics?authSource=admin&replicaSet=atlas-1"));
+    QVERIFY(parsedUri.error.isEmpty());
+    QVERIFY(parsedUri.srv);
+    QVERIFY(parsedUri.tls);
+    QVERIFY(parsedUri.hadEmbeddedPassword);
+    QCOMPARE(parsedUri.username, QStringLiteral("alice"));
+    QCOMPARE(parsedUri.database, QStringLiteral("analytics"));
+    QCOMPARE(parsedUri.authSource, QStringLiteral("admin"));
+    QCOMPARE(parsedUri.replicaSet, QStringLiteral("atlas-1"));
+
+    const auto badUri = parseMongoConnectionUri(QStringLiteral("postgres://localhost/db"));
+    QVERIFY(!badUri.error.isEmpty());
+
+    const auto detailed = parseDetailedMongoConnectionUri(
+        QStringLiteral("mongodb://h1:27017,h2:27017/orders?replicaSet=rs0&authSource=admin&tls=true"));
+    QVERIFY(detailed.valid);
+    QCOMPARE(detailed.hosts.size(), 2);
+    QCOMPARE(detailed.database, QStringLiteral("orders"));
+    QVERIFY(detailed.tls);
+
+    MongoFormAuthOptions authOpts;
+    authOpts.authSource = QStringLiteral("admin");
+    authOpts.authMechanism = QStringLiteral("SCRAM-SHA-256");
+    authOpts.replicaSet = QStringLiteral("rs0");
+    authOpts.directConnection = true;
+    authOpts.tls = true;
+    const QString qs = buildMongoAuthQueryString(authOpts);
+    QVERIFY(qs.contains(QStringLiteral("authSource=admin")));
+    QVERIFY(qs.contains(QStringLiteral("authMechanism=SCRAM-SHA-256")));
+    QVERIFY(qs.contains(QStringLiteral("directConnection=true")));
+    QVERIFY(qs.contains(QStringLiteral("tls=true")));
+
+    MongoFormAuthOptions badMechOpts;
+    badMechOpts.authMechanism = QStringLiteral("UNSUPPORTED-MECH");
+    QVERIFY(!buildMongoAuthQueryString(badMechOpts).contains(QStringLiteral("authMechanism")));
+
+    const auto tunnel = rewriteMongoUriForSshTunnel(
+        QStringLiteral("mongodb+srv://alice:ephemeral@rs.internal/app?replicaSet=rs0&tls=true"),
+        QStringLiteral("127.0.0.1"), 37017, true);
+    QVERIFY(tunnel.valid);
+    QVERIFY(tunnel.forcedDirectConnection);
+    QVERIFY(tunnel.rewrittenUri.startsWith(QStringLiteral("mongodb://alice@127.0.0.1:37017/app")));
+    QVERIFY(!tunnel.rewrittenUri.contains(QStringLiteral("ephemeral")));
+    QVERIFY(!tunnel.rewrittenUri.contains(QStringLiteral("replicaSet=")));
+    QVERIFY(tunnel.rewrittenUri.contains(QStringLiteral("directConnection=true")));
+
+    DocumentDbIamOptions iamBad;
+    iamBad.tlsEnabled = false;
+    QVERIFY(!buildDocumentDbIamQuery(iamBad).valid);
+
+    DocumentDbIamOptions iamTraversal;
+    iamTraversal.tlsEnabled = true;
+    iamTraversal.tlsCaFile = QStringLiteral("/etc/../ca.pem");
+    QVERIFY(!buildDocumentDbIamQuery(iamTraversal).valid);
+
+    DocumentDbIamOptions iamGood;
+    iamGood.tlsEnabled = true;
+    iamGood.retryWrites = false;
+    const auto iamOk = buildDocumentDbIamQuery(iamGood);
+    QVERIFY(iamOk.valid);
+    QVERIFY(iamOk.queryString.contains(QStringLiteral("authMechanism=MONGODB-AWS")));
+    QVERIFY(iamOk.queryString.contains(QStringLiteral("authSource=%24external")));
+
+    const auto badOid = parseMongoEditedCellValue(QStringLiteral(R"({"$oid":"not-hex"})"), true);
+    QVERIFY(!badOid.valid);
+    const auto goodOid = parseMongoEditedCellValue(QStringLiteral(R"({"$oid":"507f1f77bcf86cd799439011"})"), true);
+    QVERIFY(goodOid.valid);
+    QVERIFY(goodOid.isStructuredJson);
+
+    const auto shellInfo = analyzeMongoShellStatement(QStringLiteral("db.getCollection('orders').count({})"), 3, 6);
+    QVERIFY(shellInfo.recognized);
+    QVERIFY(shellInfo.usesLegacyCount);
+    QCOMPARE(shellInfo.normalizedCommand, QStringLiteral("count"));
+    QCOMPARE(chooseMongoCollectionCountStrategy(QStringLiteral("{}"), 250000, false),
+             QStringLiteral("estimatedDocumentCount"));
+    QVERIFY(!mongoCompatibilityProfileForVersion(3, 6).supportsTransactions);
+    QVERIFY(mongoCompatibilityProfileForVersion(7, 0).supportsTransactions);
 }
 
 void PriorityDatasourcesRegressionTest::livePostgreSqlBoundaries() {
@@ -757,6 +1070,7 @@ void PriorityDatasourcesRegressionTest::liveMySqlBoundaries() {
 
     // Mid-codepoint UTF-8 cell truncation preserves valid UTF-8 without U+FFFD
     auto db = connectDatabase(*prof);
+    QVERIFY(!db->serverVersion().isEmpty());
     QueryLimits utf8Cap;
     utf8Cap.maxRows = 5;
     utf8Cap.maxCellBytes = 64;
@@ -766,6 +1080,13 @@ void PriorityDatasourcesRegressionTest::liveMySqlBoundaries() {
     const QString utf8Text = utf8Res.rows.first().first().toString();
     QVERIFY(utf8Text.contains(QStringLiteral("[已截断]")));
     QVERIFY(!utf8Text.contains(QChar(0xFFFD)));
+
+    // Verify catalog metadata discovery on live MySQL instance
+    CatalogNode root;
+    root.kind = QStringLiteral("connection");
+    const auto dbs = loadCatalog(*db, *prof, root, cancellation());
+    QVERIFY2(dbs.error.isEmpty(), qPrintable(dbs.error));
+    QVERIFY(!dbs.nodes.isEmpty());
 }
 
 void PriorityDatasourcesRegressionTest::liveOracleBoundaries() {
@@ -794,7 +1115,7 @@ void PriorityDatasourcesRegressionTest::liveSqlServerBoundaries() {
     const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_MSSQL", DatabaseKind::SQLServer, 1433, QStringLiteral("sa"));
     if (!prof)
         QSKIP("Set QUESAIL_LIVE_MSSQL_PORT (and credentials) to run live SQL Server boundaries.");
-    const QString tbl = QStringLiteral("quesail_p5_mssql_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+    const QString tbl = QStringLiteral("quesail_live_reg_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
     verifyLiveRelationalBoundaries(
         *prof,
         QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt NVARCHAR(MAX), raw VARBINARY(MAX))").arg(tbl),
@@ -805,13 +1126,31 @@ void PriorityDatasourcesRegressionTest::liveSqlServerBoundaries() {
         QStringLiteral("SELECT big_v, txt, NULL AS n FROM %1 WHERE id = 1").arg(tbl),
         QStringLiteral("WAITFOR DELAY '00:00:05'"),
         QStringLiteral("DROP TABLE IF EXISTS %1").arg(tbl));
+
+    // Verify SQL Server version query, UTF-8 multi-byte truncation, and catalog metadata
+    auto db = connectDatabase(*prof);
+    QVERIFY(!db->serverVersion().isEmpty());
+    QueryLimits utf8Cap;
+    utf8Cap.maxRows = 5;
+    utf8Cap.maxCellBytes = 32;
+    const auto utf8Res = db->execute(QStringLiteral("SELECT REPLICATE(N'中', 30) AS u"), utf8Cap, cancellation());
+    QVERIFY2(utf8Res.error.isEmpty(), qPrintable(utf8Res.error));
+    QVERIFY(utf8Res.cellTruncated);
+    QVERIFY(!utf8Res.rows.first().first().toString().contains(QChar(0xFFFD)));
+
+    CatalogNode root;
+    root.kind = QStringLiteral("connection");
+    const auto dbs = loadCatalog(*db, *prof, root, cancellation());
+    QVERIFY2(dbs.error.isEmpty(), qPrintable(dbs.error));
+    QVERIFY(!dbs.nodes.isEmpty());
 }
 
 void PriorityDatasourcesRegressionTest::liveDamengBoundaries() {
     const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_DAMENG", DatabaseKind::Dameng, 5236, QStringLiteral("SYSDBA"));
     if (!prof)
         QSKIP("Set QUESAIL_LIVE_DAMENG_PORT (and credentials) to run live Dameng boundaries.");
-    const QString tbl = QStringLiteral("QUESAIL_P5_DM_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(6).toUpper());
+    const QString suffix = QUuid::createUuid().toString(QUuid::Id128).left(6).toUpper();
+    const QString tbl = QStringLiteral("QUESAIL_LIVE_REG_%1").arg(suffix);
     verifyLiveRelationalBoundaries(
         *prof,
         QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, big_v BIGINT, txt CLOB, raw BLOB)").arg(tbl),
@@ -820,8 +1159,95 @@ void PriorityDatasourcesRegressionTest::liveDamengBoundaries() {
         QStringLiteral("SELECT id FROM %1 ORDER BY id").arg(tbl),
         QStringLiteral("SELECT txt FROM %1 WHERE id = 1").arg(tbl),
         QStringLiteral("SELECT big_v, txt FROM %1 WHERE id = 1").arg(tbl),
-        QString{},
+        QStringLiteral("CALL DBMS_LOCK.SLEEP(5)"),
         QStringLiteral("DROP TABLE %1").arg(tbl));
+
+    // Probe DM8 version, UTF-8 truncation, schema/catalog metadata, materialized view, and tablespaces
+    auto db = connectDatabase(*prof);
+    QVERIFY(db != nullptr && db->healthy());
+    QVERIFY(!db->serverVersion().isEmpty());
+
+    const QString catTbl = QStringLiteral("QUESAIL_LIVE_REG_CAT_%1").arg(suffix);
+    const QString catMv = QStringLiteral("QUESAIL_LIVE_REG_MV_%1").arg(suffix);
+    const auto cleanupDmObjects = qScopeGuard([&] {
+        (void)db->execute(QStringLiteral("DROP MATERIALIZED VIEW %1").arg(catMv), {}, cancellation());
+        (void)db->execute(QStringLiteral("DROP TABLE %1").arg(catTbl), {}, cancellation());
+    });
+    const auto createCat = db->execute(
+        QStringLiteral("CREATE TABLE %1(id INT PRIMARY KEY, title VARCHAR(128))").arg(catTbl), {}, cancellation());
+    QVERIFY2(createCat.error.isEmpty(), qPrintable(createCat.error));
+    (void)db->execute(QStringLiteral("INSERT INTO %1 VALUES (1, 'DM8_中文')").arg(catTbl), {}, cancellation());
+
+    QueryLimits utf8Cap;
+    utf8Cap.maxRows = 5;
+    utf8Cap.maxCellBytes = 64;
+    const auto utf8Res = db->execute(QStringLiteral("SELECT RPAD('中', 80, '中') FROM DUAL"), utf8Cap, cancellation());
+    QVERIFY2(utf8Res.error.isEmpty(), qPrintable(utf8Res.error));
+    QVERIFY(utf8Res.cellTruncated);
+    QVERIFY(!utf8Res.rows.first().first().toString().contains(QChar(0xFFFD)));
+
+    CatalogNode root;
+    root.kind = QStringLiteral("connection");
+    const auto schemas = loadCatalog(*db, *prof, root, cancellation());
+    QVERIFY2(schemas.error.isEmpty(), qPrintable(schemas.error));
+    QVERIFY(!schemas.nodes.isEmpty());
+
+    const QString owner = prof->user.isEmpty() ? QStringLiteral("SYSDBA") : prof->user.toUpper();
+    CatalogNode schemaNode;
+    schemaNode.kind = QStringLiteral("schema");
+    schemaNode.schema = owner;
+    schemaNode.name = owner;
+    const auto folders = loadCatalog(*db, *prof, schemaNode, cancellation());
+    QVERIFY2(folders.error.isEmpty(), qPrintable(folders.error));
+    bool hasMvFolder = false;
+    bool hasSeqFolder = false;
+    for (const auto &f : folders.nodes) {
+        if (f.kind == QLatin1String("materializedViews")) hasMvFolder = true;
+        if (f.kind == QLatin1String("sequences")) hasSeqFolder = true;
+    }
+    QVERIFY(hasMvFolder);
+    QVERIFY(hasSeqFolder);
+
+    CatalogNode tablesNode = schemaNode;
+    tablesNode.kind = QStringLiteral("tables");
+    const auto tablesCat = loadCatalog(*db, *prof, tablesNode, cancellation());
+    QVERIFY2(tablesCat.error.isEmpty(), qPrintable(tablesCat.error));
+    bool foundCatTable = false;
+    for (const auto &t : tablesCat.nodes) {
+        if (t.object == catTbl) {
+            foundCatTable = true;
+            break;
+        }
+    }
+    QVERIFY2(foundCatTable, "Newly created DM8 temporary table should appear in schema catalog.");
+
+    CatalogNode colsNode = schemaNode;
+    colsNode.kind = QStringLiteral("columns");
+    colsNode.object = catTbl;
+    const auto colsCat = loadCatalog(*db, *prof, colsNode, cancellation());
+    QVERIFY2(colsCat.error.isEmpty(), qPrintable(colsCat.error));
+    QCOMPARE(colsCat.nodes.size(), 2);
+
+    const auto mvCreate = db->execute(
+        QStringLiteral("CREATE MATERIALIZED VIEW %1 AS SELECT id, title FROM %2").arg(catMv, catTbl), {}, cancellation());
+    if (mvCreate.error.isEmpty()) {
+        CatalogNode mvFolder = schemaNode;
+        mvFolder.kind = QStringLiteral("materializedViews");
+        const auto mvs = loadCatalog(*db, *prof, mvFolder, cancellation());
+        QVERIFY2(mvs.error.isEmpty(), qPrintable(mvs.error));
+        bool foundMv = false;
+        for (const auto &m : mvs.nodes) {
+            if (m.object == catMv) {
+                foundMv = true;
+                break;
+            }
+        }
+        QVERIFY2(foundMv, "DM8 materialized view should be discovered via sys.vsysobjects BITAND(info1,512).");
+    }
+
+    const auto ts = loadTablespaces(*db, *prof, cancellation());
+    QVERIFY2(ts.error.isEmpty(), qPrintable(ts.error));
+    QVERIFY(!ts.nodes.isEmpty());
 }
 
 void PriorityDatasourcesRegressionTest::liveKingbaseBoundaries() {
@@ -948,12 +1374,18 @@ void PriorityDatasourcesRegressionTest::liveRedisBoundaries() {
 
     auto db = connectDatabase(*prof);
     QVERIFY(db != nullptr && db->healthy());
+    QVERIFY(!db->serverVersion().isEmpty());
 
     const QString suffix = QUuid::createUuid().toString(QUuid::Id128).left(8);
-    const QString key = QStringLiteral("quesail:p5:%1").arg(suffix);
-    const QString utf8Key = QStringLiteral("quesail:p5:utf8:%1").arg(suffix);
+    const QString key = QStringLiteral("quesail:live_reg:%1").arg(suffix);
+    const QString utf8Key = QStringLiteral("quesail:live_reg:utf8:%1").arg(suffix);
+    const QString hashKey = QStringLiteral("quesail:live_reg:hash:%1").arg(suffix);
+    const auto cleanupKeys = qScopeGuard([&] {
+        (void)db->execute(QStringLiteral("DEL %1 %2 %3").arg(key, utf8Key, hashKey), {}, cancellation());
+    });
     QVERIFY(db->execute(QStringLiteral("SET %1 \"%2\"").arg(key, QString(256, QLatin1Char('r'))), {}, cancellation()).error.isEmpty());
     QVERIFY(db->execute(QStringLiteral("SET %1 \"%2\"").arg(utf8Key, QString(40, QChar(0x4E2D))), {}, cancellation()).error.isEmpty());
+    QVERIFY(db->execute(QStringLiteral("HSET %1 f1 \"中文值\"").arg(hashKey), {}, cancellation()).error.isEmpty());
 
     QueryLimits cellCap;
     cellCap.maxCellBytes = 32;
@@ -969,11 +1401,17 @@ void PriorityDatasourcesRegressionTest::liveRedisBoundaries() {
     QVERIFY(!utf8Val.contains(QChar(0xFFFD)));
     QVERIFY(utf8Val.toUtf8().size() <= 32);
 
+    const auto hget = db->execute(QStringLiteral("HGET %1 f1").arg(hashKey), {}, cancellation());
+    QVERIFY2(hget.error.isEmpty(), qPrintable(hget.error));
+    QCOMPARE(hget.rows.first().at(1).toString(), QStringLiteral("中文值"));
+
+    const auto scan = db->execute(QStringLiteral("SCAN 0 MATCH quesail:live_reg:* COUNT 50"), {}, cancellation());
+    QVERIFY2(scan.error.isEmpty(), qPrintable(scan.error));
+
     ConnectionProfile ro = *prof;
     ro.readOnly = true;
     auto roDb = connectDatabase(ro);
     QVERIFY(!roDb->execute(QStringLiteral("DEL %1").arg(key), {}, cancellation()).error.isEmpty());
-    QVERIFY(db->execute(QStringLiteral("DEL %1 %2").arg(key, utf8Key), {}, cancellation()).error.isEmpty());
 
     if (!prof->password.isEmpty()) {
         ConnectionProfile badAuth = *prof;
@@ -992,21 +1430,31 @@ void PriorityDatasourcesRegressionTest::liveElasticsearchBoundaries() {
     const auto info = db->execute(QStringLiteral(R"({"operation":"info"})"), {}, cancellation());
     QVERIFY2(info.error.isEmpty(), qPrintable(info.error));
 
-    const QString idx = QStringLiteral("quesail_p5_es_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8).toLower());
-    const auto created = db->execute(
-        QStringLiteral(R"({"operation":"createIndex","index":"%1","body":{"settings":{"number_of_shards":1,"number_of_replicas":0}}})").arg(idx),
-        {}, cancellation());
-    QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+    const QString runId = QUuid::createUuid().toString(QUuid::Id128).left(8).toLower();
+    const QString idx = QStringLiteral("quesail_live_reg_%1").arg(runId);
+    const QString idxV2 = QStringLiteral("quesail_live_reg_%1_v2").arg(runId);
+    const auto createWithSettings = [&](const QString &name) {
+        return db->execute(
+            QStringLiteral(R"({"operation":"createIndex","index":"%1","body":{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"title":{"type":"text"},"status":{"type":"keyword"},"amount":{"type":"long"}}}}})").arg(name),
+            {}, cancellation());
+    };
+    const auto c1 = createWithSettings(idx);
+    QVERIFY2(c1.error.isEmpty(), qPrintable(c1.error));
+    const auto c2 = createWithSettings(idxV2);
+    QVERIFY2(c2.error.isEmpty(), qPrintable(c2.error));
 
     QString createdUuid;
+    QString createdV2Uuid;
     const auto indices = db->execute(QStringLiteral(R"({"operation":"indices"})"), {}, cancellation());
     QVERIFY2(indices.error.isEmpty(), qPrintable(indices.error));
     for (const auto &row : indices.rows) {
-        if (row.first().toString() == idx && row.size() >= 2) {
-            const auto doc = QJsonDocument::fromJson(row.at(1).toString().toUtf8()).object();
+        if (row.size() < 2) continue;
+        const QString name = row.first().toString();
+        const auto doc = QJsonDocument::fromJson(row.at(1).toString().toUtf8()).object();
+        if (name == idx)
             createdUuid = doc.value(QStringLiteral("uuid")).toString();
-            break;
-        }
+        else if (name == idxV2)
+            createdV2Uuid = doc.value(QStringLiteral("uuid")).toString();
     }
     const auto cleanupIndex = qScopeGuard([&] {
         if (!createdUuid.isEmpty()) {
@@ -1014,20 +1462,159 @@ void PriorityDatasourcesRegressionTest::liveElasticsearchBoundaries() {
                 QStringLiteral(R"({"operation":"deleteIndex","index":"%1","uuid":"%2","confirm":"%1"})").arg(idx, createdUuid),
                 {}, cancellation());
         }
+        if (!createdV2Uuid.isEmpty()) {
+            (void)db->execute(
+                QStringLiteral(R"({"operation":"deleteIndex","index":"%1","uuid":"%2","confirm":"%1"})").arg(idxV2, createdV2Uuid),
+                {}, cancellation());
+        }
     });
     QVERIFY(!createdUuid.isEmpty());
+    QVERIFY(!createdV2Uuid.isEmpty());
 
     QueryLimits cap;
-    cap.maxRows = 5;
+    cap.maxRows = 3;
     cap.maxCellBytes = 64;
     const auto mapping = db->execute(
-        QStringLiteral(R"({"operation":"mapping","index":"%1"})").arg(idx), cap, cancellation());
+        QStringLiteral(R"({"operation":"mapping","index":"%1"})").arg(idx), {}, cancellation());
     QVERIFY2(mapping.error.isEmpty(), qPrintable(mapping.error));
+    QCOMPARE(mapping.rows.size(), 1);
+    const QJsonObject mappingDoc = QJsonDocument::fromJson(mapping.rows.first().at(1).toString().toUtf8()).object();
+    const auto inferredFields = inferElasticsearchFieldsFromMapping(mappingDoc, idx);
+    QVERIFY(inferredFields.size() >= 3);
+
+    // Verify ES Bulk data generation + direct write against live ES
+    DocumentGenerationSpec genSpec;
+    genSpec.targetKind = DataGenerationTargetKind::Elasticsearch;
+    genSpec.targetObject = idx;
+    genSpec.count = 6;
+    genSpec.batchSize = 4;
+    genSpec.seed = 42;
+    genSpec.idStrategy = DocumentIdStrategy::SequentialPrefix;
+    genSpec.idPrefix = QStringLiteral("gen_");
+    genSpec.esRefreshPolicy = QStringLiteral("wait_for");
+    genSpec.outputMode = DocumentOutputMode::DirectWrite;
+    genSpec.fields = inferredFields;
+
+    const auto sampleBatch = generateDocumentBatch(genSpec, 0, 2);
+    QCOMPARE(sampleBatch.size(), 2);
+    const QString generatedNdjson = formatElasticsearchBulkNdjson(idx, sampleBatch, genSpec, 0);
+    QVERIFY(generatedNdjson.contains(QStringLiteral("\"_id\":\"gen_1\"")));
+
+    const auto genResult = executeDocumentDataGeneration(*prof, genSpec, cancellation());
+    QVERIFY2(genResult.error.isEmpty(), qPrintable(genResult.error));
+    QVERIFY(genResult.applied);
+    QCOMPARE(genResult.writtenCount, qint64(6));
 
     const auto searched = db->execute(
-        QStringLiteral(R"({"operation":"search","index":"%1","size":5,"query":{"match_all":{}}})").arg(idx),
+        QStringLiteral(R"({"operation":"search","index":"%1","body":{"size":5,"query":{"match_all":{}}}})").arg(idx),
         cap, cancellation());
     QVERIFY2(searched.error.isEmpty(), qPrintable(searched.error));
+    QCOMPARE(searched.rows.size(), 3);
+    QVERIFY(searched.truncated);
+
+    // Cluster telemetry, document CRUD, bulk, alias creation & switch, templates, refresh, close/open, and REST
+    const auto health = db->execute(QStringLiteral(R"({"operation":"clusterHealth"})"), {}, cancellation());
+    QVERIFY2(health.error.isEmpty(), qPrintable(health.error));
+    QVERIFY(!health.rows.isEmpty());
+
+    const auto nodes = db->execute(QStringLiteral(R"({"operation":"nodes"})"), {}, cancellation());
+    QVERIFY2(nodes.error.isEmpty(), qPrintable(nodes.error));
+    QVERIFY(!nodes.rows.isEmpty());
+
+    const auto shards = db->execute(
+        QStringLiteral(R"({"operation":"shards","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(shards.error.isEmpty(), qPrintable(shards.error));
+    QVERIFY(!shards.rows.isEmpty());
+
+    const auto putDoc = db->execute(
+        QStringLiteral(R"({"operation":"indexDocument","index":"%1","id":"d1","body":{"title":"Live Doc 中文","status":"active","amount":100}})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(putDoc.error.isEmpty(), qPrintable(putDoc.error));
+    QCOMPARE(putDoc.rows.first().at(3).toString(), QStringLiteral("created"));
+
+    const auto getDoc = db->execute(
+        QStringLiteral(R"({"operation":"getDocument","index":"%1","id":"d1"})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(getDoc.error.isEmpty(), qPrintable(getDoc.error));
+    QCOMPARE(getDoc.rows.first().at(3).toString(), QStringLiteral("true"));
+
+    const auto updDoc = db->execute(
+        QStringLiteral(R"({"operation":"updateDocument","index":"%1","id":"d1","body":{"doc":{"status":"updated"}}})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(updDoc.error.isEmpty(), qPrintable(updDoc.error));
+    QCOMPARE(updDoc.rows.first().at(3).toString(), QStringLiteral("updated"));
+
+    const auto bulkRes = db->execute(
+        QStringLiteral(R"({"operation":"bulk","index":"%1","actions":[{"action":"index","id":"b1","doc":{"title":"Bulk 1","status":"ok","amount":1}},{"action":"index","id":"b2","doc":{"title":"Bulk 2","status":"ok","amount":2}}]})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(bulkRes.error.isEmpty(), qPrintable(bulkRes.error));
+    QCOMPARE(bulkRes.rows.first().at(2).toInt(), 2);
+    QCOMPARE(bulkRes.rows.first().at(3).toInt(), 0);
+
+    // Alias creation -> verification -> atomic alias switch to idxV2 -> verification -> cleanup
+    const auto aliasName = idx + QStringLiteral("_alias");
+    const auto addAlias = db->execute(
+        QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"add":{"index":"%1","alias":"%2"}}]}})").arg(idx, aliasName),
+        {}, cancellation());
+    QVERIFY2(addAlias.error.isEmpty(), qPrintable(addAlias.error));
+
+    const auto switchAlias = db->execute(
+        QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"remove":{"index":"%1","alias":"%3"}},{"add":{"index":"%2","alias":"%3"}}]}})").arg(idx, idxV2, aliasName),
+        {}, cancellation());
+    QVERIFY2(switchAlias.error.isEmpty(), qPrintable(switchAlias.error));
+
+    const auto aliasList = db->execute(QStringLiteral(R"({"operation":"aliases"})"), {}, cancellation());
+    QVERIFY2(aliasList.error.isEmpty(), qPrintable(aliasList.error));
+    bool aliasPointedToV2 = false;
+    for (const auto &row : aliasList.rows) {
+        if (row.size() >= 2 && row.first().toString() == aliasName) {
+            const auto obj = QJsonDocument::fromJson(row.at(1).toString().toUtf8()).object();
+            if (obj.value(QStringLiteral("index")).toString() == idxV2)
+                aliasPointedToV2 = true;
+        }
+    }
+    QVERIFY2(aliasPointedToV2, "Atomic alias switch should point alias to secondary temp index.");
+
+    const auto delAlias = db->execute(
+        QStringLiteral(R"({"operation":"updateAliases","body":{"actions":[{"remove":{"index":"%1","alias":"%2"}}]}})").arg(idxV2, aliasName),
+        {}, cancellation());
+    QVERIFY2(delAlias.error.isEmpty(), qPrintable(delAlias.error));
+
+    const auto tmplName = idx + QStringLiteral("_tmpl");
+    const auto putTmpl = db->execute(
+        QStringLiteral(R"({"operation":"putIndexTemplate","name":"%1","body":{"index_patterns":["%2-*"],"priority":150,"template":{"settings":{"number_of_shards":1,"number_of_replicas":0}}}})").arg(tmplName, idx),
+        {}, cancellation());
+    QVERIFY2(putTmpl.error.isEmpty(), qPrintable(putTmpl.error));
+    const auto cleanupTmpl = qScopeGuard([&] {
+        (void)db->execute(
+            QStringLiteral(R"({"operation":"deleteIndexTemplate","name":"%1","confirm":"%1"})").arg(tmplName),
+            {}, cancellation());
+    });
+    const auto tmpls = db->execute(QStringLiteral(R"({"operation":"indexTemplates"})"), {}, cancellation());
+    QVERIFY2(tmpls.error.isEmpty(), qPrintable(tmpls.error));
+
+    const auto closed = db->execute(QStringLiteral(R"({"operation":"closeIndex","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(closed.error.isEmpty(), qPrintable(closed.error));
+    const auto opened = db->execute(QStringLiteral(R"({"operation":"openIndex","index":"%1"})").arg(idx), {}, cancellation());
+    QVERIFY2(opened.error.isEmpty(), qPrintable(opened.error));
+
+    const auto delDoc = db->execute(
+        QStringLiteral(R"({"operation":"deleteDocument","index":"%1","id":"d1"})").arg(idx), {}, cancellation());
+    QVERIFY2(delDoc.error.isEmpty(), qPrintable(delDoc.error));
+
+    const auto restSearch = db->execute(
+        QStringLiteral(R"({"operation":"rest","method":"POST","path":"/%1/_search","body":{"size":2,"query":{"match_all":{}}}})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(restSearch.error.isEmpty(), qPrintable(restSearch.error));
+    QCOMPARE(restSearch.rows.first().at(0).toInt(), 200);
+    QVERIFY(restSearch.rows.first().at(2).toString().contains(QStringLiteral("hits")));
+
+    const auto restCat = db->execute(
+        QStringLiteral(R"({"operation":"rest","method":"GET","path":"/_cat/indices/%1?format=json"})").arg(idx),
+        {}, cancellation());
+    QVERIFY2(restCat.error.isEmpty(), qPrintable(restCat.error));
+    QCOMPARE(restCat.rows.first().at(0).toInt(), 200);
+    QVERIFY(restCat.rows.first().at(2).toString().contains(idx));
 
     ConnectionProfile ro = *prof;
     ro.readOnly = true;
@@ -1059,6 +1646,57 @@ void PriorityDatasourcesRegressionTest::liveKafkaBoundaries() {
             QStringLiteral(R"({"operation":"preview","topic":"%1","partition":0,"offset":"0"})").arg(topics.first()),
             cap, cancellation());
         QVERIFY(preview.error.isEmpty() || !preview.cancelled);
+    }
+}
+
+void PriorityDatasourcesRegressionTest::liveMongoDbBoundaries() {
+    const auto prof = loadLiveProfileFromEnv("QUESAIL_LIVE_MONGO", DatabaseKind::MongoDb, 27017);
+    if (!prof)
+        QSKIP("Set QUESAIL_LIVE_MONGO_PORT (and credentials) to run live MongoDB boundaries.");
+    if (!availableDrivers().contains(DatabaseKind::MongoDb))
+        QSKIP("MongoDB driver is not compiled/enabled in this build.");
+
+    ConnectionProfile effective = *prof;
+    if (effective.database.isEmpty())
+        effective.database = QStringLiteral("admin");
+
+    auto db = connectDatabase(effective);
+    QVERIFY(db != nullptr && db->healthy());
+    QVERIFY(!db->serverVersion().isEmpty());
+
+    const auto ping = db->execute(QStringLiteral(R"({"ping":1})"), {}, cancellation());
+    QVERIFY2(ping.error.isEmpty(), qPrintable(ping.error));
+
+    const auto dbs = db->execute(QStringLiteral(R"({"listDatabases":1,"nameOnly":true})"), {}, cancellation());
+    QVERIFY2(dbs.error.isEmpty(), qPrintable(dbs.error));
+    QVERIFY(!dbs.rows.isEmpty());
+
+    const QString coll = QStringLiteral("quesail_live_reg_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8).toLower());
+    const auto cleanupColl = qScopeGuard([&] {
+        (void)db->execute(QStringLiteral(R"({"drop":"%1"})").arg(coll), {}, cancellation());
+    });
+
+    const QString bigStr(512, QLatin1Char('m'));
+    const auto inserted = db->execute(
+        QStringLiteral(R"({"insert":"%1","documents":[{"seq":1,"big":9007199254740993,"txt":"%2_中文"},{"seq":2,"txt":"row2"},{"seq":3,"txt":"row3"},{"seq":4,"txt":"row4"}]})").arg(coll, bigStr),
+        {}, cancellation());
+    QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+
+    QueryLimits cap;
+    cap.maxRows = 2;
+    cap.maxCellBytes = 64;
+    const auto found = db->execute(
+        QStringLiteral(R"({"find":"%1","sort":{"seq":1}})").arg(coll),
+        cap, cancellation());
+    QVERIFY2(found.error.isEmpty(), qPrintable(found.error));
+    QCOMPARE(found.rows.size(), 2);
+    QVERIFY(found.truncated);
+    QVERIFY(found.cellTruncated);
+
+    if (!effective.password.isEmpty()) {
+        ConnectionProfile badAuth = effective;
+        badAuth.password = QStringLiteral("invalid_") + QUuid::createUuid().toString(QUuid::Id128).left(8);
+        QVERIFY_THROWS_EXCEPTION(std::exception, (void)connectDatabase(badAuth));
     }
 }
 

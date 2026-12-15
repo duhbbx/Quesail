@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "mongo_workbench_pane.hpp"
 
 using quesail::desktop::main_window_detail::button;
 using quesail::desktop::main_window_detail::connectionsDigest;
@@ -520,6 +521,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
             &MainWindow::showQuickAutomation);
+    connect(quickEntries_, &QuickEntryBar::dataGeneratorRequested, this,
+            [this] { openDataGenerator(); });
     connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::toggleAiAssistant);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
@@ -906,6 +909,17 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
+    connect(pane, &QueryPane::searchWorkbenchRequested, this, [this](const QString &targetId) {
+        if (!targetId.isEmpty()) openSearchWorkbench(targetId);
+    });
+    connect(pane, &QueryPane::mongoWorkbenchRequested, this, [this](const QString &targetId, const QString &db) {
+        if (!targetId.isEmpty()) openMongoWorkbench(targetId, {}, db);
+    });
+    {
+        const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                            [&](const auto &cand) { return cand.id == pane->profileId; });
+        pane->updateMongoWorkbenchAction(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver);
+    }
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
             [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
                          const QString &kind) {
@@ -1240,6 +1254,20 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else openSequencePane(id,node,true);
                 return;
             }
+            if (!definition && quesail::isSearchService(p.driver)) {
+                if (node.kind == "httpServiceInfo") {
+                    openSearchWorkbench(id, QStringLiteral("overview"));
+                    return;
+                }
+                if (node.kind == "searchIndex" || node.kind == "searchAlias") {
+                    openSearchWorkbench(id, QStringLiteral("documents"), node.object);
+                    return;
+                }
+                if (node.kind == "searchTemplate") {
+                    openSearchWorkbench(id, QStringLiteral("templates"));
+                    return;
+                }
+            }
             const bool sparkObjects = p.driver != quesail::DatabaseKind::Kyuubi ||
                 node.tableProperties.value("kyuubiSparkCatalog").toBool();
             const bool opensData = !definition && sparkObjects &&
@@ -1573,6 +1601,99 @@ RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString 
     pane->setDraft(draft);
     tabs_->setCurrentIndex(addWorkspaceTab(pane, quesail::trText(QString("db%1 · 命令行")).arg(pane->database)));
     pane->focusCommand();
+    return pane;
+}
+
+SearchWorkbenchPane *MainWindow::openSearchWorkbench(const QString &id, const QString &section,
+                                                     const QString &selectedIndex) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && quesail::isSearchService(profile.driver);
+    });
+    if (entry == profiles_.cend()) return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = dynamic_cast<SearchWorkbenchPane *>(tabs_->widget(i))) {
+            if (existing->profileId == id) {
+                tabs_->setCurrentIndex(i);
+                if (!section.isEmpty() || !selectedIndex.isEmpty())
+                    existing->openSection(section, selectedIndex);
+                return existing;
+            }
+        }
+    }
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == quesail::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new SearchWorkbenchPane(
+        profile,
+        service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id](const QString &draft) { newQuery(draft, id, {}, quesail::WorkspaceTabKind::Query, {}, true, false); },
+        [this, id] {
+            if (navigation_) navigation_->queueRefresh(id);
+        },
+        tabs_);
+    connect(pane, &SearchWorkbenchPane::generateDataRequested, this,
+            [this, id](const QString &indexName) {
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("searchIndex");
+                node.object = indexName;
+                openDataGenerator(id, node);
+            });
+    const int tabIndex = addWorkspaceTab(pane, quesail::trText(QString("%1 · 搜索工作台")).arg(entry->name),
+                                         quesail::ui::databaseIcon(entry->driver));
+    tabs_->setCurrentIndex(tabIndex);
+    pane->openSection(section.isEmpty() ? QStringLiteral("overview") : section, selectedIndex);
+    return pane;
+}
+
+MongoWorkbenchPane *MainWindow::openMongoWorkbench(const QString &id,
+                                                   const QString &section,
+                                                   const QString &database,
+                                                   const QString &collection) {
+    const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+        return profile.id == id && quesail::isMongoFamily(profile.driver);
+    });
+    if (entry == profiles_.cend())
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = dynamic_cast<MongoWorkbenchPane *>(tabs_->widget(i))) {
+            if (existing->profileId == id) {
+                tabs_->setCurrentIndex(i);
+                if (!section.isEmpty() || !database.isEmpty() || !collection.isEmpty())
+                    existing->openSection(section, database, collection);
+                return existing;
+            }
+        }
+    }
+    auto profile = *entry;
+    profile.ssh.environment = connectionController_->sshEnvironment(profile);
+    if (profile.ssh.environment == quesail::SshEnvironment::Production)
+        profile.readOnly = true;
+    auto *pane = new MongoWorkbenchPane(
+        profile,
+        service_,
+        [this, id] { return connectionController_->authenticatedProfile(id); },
+        [this, id](const QString &draft, const QString &db) {
+            newQuery(draft, id, db, quesail::WorkspaceTabKind::Query, {}, true, false);
+        },
+        [this, id] {
+            if (navigation_) navigation_->queueRefresh(id);
+        },
+        tabs_);
+    connect(pane, &MongoWorkbenchPane::generateDataRequested, this,
+            [this, id](const QString &db, const QString &coll) {
+                quesail::CatalogNode node;
+                node.kind = QStringLiteral("mongoCollection");
+                node.database = db;
+                node.object = coll;
+                node.name = coll;
+                openDataGenerator(id, node);
+            });
+    const int tabIndex = addWorkspaceTab(pane, quesail::trText(QStringLiteral("%1 · MongoDB 工作台")).arg(entry->name),
+                                         quesail::ui::databaseIcon(entry->driver));
+    tabs_->setCurrentIndex(tabIndex);
+    pane->openSection(section.isEmpty() ? QStringLiteral("collections") : section, database, collection);
     return pane;
 }
 

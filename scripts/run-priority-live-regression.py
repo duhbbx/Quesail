@@ -100,11 +100,19 @@ MATRIX = [
         "env_prefix": "QUESAIL_LIVE_KAFKA",
         "default_port": 9092,
     },
+    {
+        "driver": "MongoDB",
+        "kind": "mongodb",
+        "existing_suite": "quesail-priority-datasources",
+        "priority_slot": "liveMongoDbBoundaries",
+        "env_prefix": "QUESAIL_LIVE_MONGO",
+        "default_port": 27017,
+    },
 ]
 
 
 def print_inventory() -> int:
-    print("Priority Datasources Regression Matrix (11 High-Frequency Engines)")
+    print("Priority Datasources Regression Matrix (12 High-Frequency Engines)")
     print(f"{'Datasource':<22} {'Env Gate':<26} {'Configured':<12} {'Boundary Slot'}")
     print("-" * 92)
     for row in MATRIX:
@@ -130,6 +138,7 @@ def run_suite(build_dir: pathlib.Path, live: bool) -> int:
             "sqliteAndDuckDbBoundedResultsLobCancellation",
             "elasticsearchHttpLoopbackBoundaryRegression",
             "clickHouseBoundariesAndSafeCatalogSettings",
+            "mongoDbDocumentCommandAndFormattingBoundaries",
         ])
 
     env = dict(os.environ)
@@ -141,7 +150,7 @@ def run_suite(build_dir: pathlib.Path, live: bool) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inventory", action="store_true", help="Display the 11-datasource matrix and opt-in env status.")
+    parser.add_argument("--inventory", action="store_true", help="Display the 12-datasource matrix and opt-in env status.")
     parser.add_argument("--run", action="store_true", help="Execute deterministic offline/loopback boundary tests (add --live for env-gated containers).")
     parser.add_argument("--live", action="store_true", help="Include opt-in live container slots gated by QUESAIL_LIVE_*.")
     parser.add_argument("--build-dir", type=pathlib.Path, default=ROOT / "build", help="CMake build directory (default: ./build).")

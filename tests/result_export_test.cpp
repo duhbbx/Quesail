@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/document_data_generation.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
@@ -4398,6 +4399,52 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"_id":"1"})",cancellation(),1),std::runtime_error);
     }
 
+    void elasticsearchManagementRequestValidatesExtendedOperations() {
+        constexpr auto driver = DatabaseKind::Elasticsearch;
+        QVERIFY(isSearchCatalogChange("createIndex"));
+        QVERIFY(isSearchCatalogChange("updateAliases"));
+        QVERIFY(isSearchCatalogChange("putIndexTemplate"));
+        QVERIFY(isSearchCatalogChange("closeIndex"));
+        QVERIFY(!isSearchCatalogChange("clusterHealth"));
+
+        const auto health = searchManagementRequest(driver, true, {{"operation", "clusterHealth"}});
+        QCOMPARE(health.method, QByteArray("GET"));
+        QCOMPARE(health.path, QByteArray("/_cluster/health"));
+        QVERIFY(!health.writes);
+
+        const auto shards = searchManagementRequest(driver, true, {{"operation", "shards"}, {"index", "orders-2026"}});
+        QVERIFY(shards.path.startsWith("/_cat/shards/orders-2026?"));
+
+        const auto roRestSearch = searchManagementRequest(driver, true, {
+            {"operation", "rest"}, {"method", "POST"}, {"path", "/orders-2026/_search"}, {"body", QJsonObject{}}
+        });
+        QCOMPARE(roRestSearch.method, QByteArray("POST"));
+        QVERIFY(!roRestSearch.writes);
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, true, {
+            {"operation", "rest"}, {"method", "DELETE"}, {"path", "/orders-2026"}
+        }), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, false, {
+            {"operation", "rest"}, {"method", "GET"}, {"path", "/../etc/passwd"}
+        }), std::runtime_error);
+
+        QVERIFY_EXCEPTION_THROWN(searchManagementRequest(driver, false, {
+            {"operation", "indexDocument"}, {"index", "orders-2026"}, {"id", "doc/bad"}, {"body", QJsonObject{}}
+        }), std::runtime_error);
+
+        const auto bulkActions = searchManagementRequest(driver, false, {
+            {"operation", "bulk"},
+            {"index", "orders-2026"},
+            {"actions", QJsonArray{
+                QJsonObject{{"action", "index"}, {"id", "1"}, {"doc", QJsonObject{{"title", "a"}}}},
+                QJsonObject{{"action", "delete"}, {"id", "2"}}
+            }}
+        });
+        QCOMPARE(bulkActions.method, QByteArray("POST"));
+        QCOMPARE(bulkActions.contentType, QByteArray("application/x-ndjson"));
+        QCOMPARE(bulkActions.path, QByteArray("/orders-2026/_bulk?refresh=wait_for"));
+        QVERIFY(bulkActions.body.endsWith('\n'));
+    }
+
     void cloudflareD1BindsDocumentedRestParameters() {
         const QString target = "aabbccddeeff00112233445566778899/3c2e49f0-a385-4c5a-a6a1-fad08527b2a0";
         const auto request = cloudflareD1SqlRequest(target, "SELECT '?1', ?2, ?1, ?3, ?4, ?5 -- ?9",
@@ -8783,6 +8830,144 @@ private slots:
         mssql.database = "app";
         CatalogNode dt{"ddlTrigger", "trg_audit", "app", "", "trg_audit"};
         QVERIFY(extendedObjectToggleSql(mssql, dt, true).contains("ENABLE TRIGGER [trg_audit] ON DATABASE"));
+    }
+
+    void documentDataGenerationAndSearchNodeActions() {
+        using namespace quesail;
+        const QJsonObject esMapping{
+            {"orders", QJsonObject{{"mappings", QJsonObject{{"properties", QJsonObject{
+                {"title", QJsonObject{{"type", "text"}, {"fields", QJsonObject{{"keyword", QJsonObject{{"type", "keyword"}}}}}}},
+                {"amount", QJsonObject{{"type", "double"}}},
+                {"active", QJsonObject{{"type", "boolean"}}},
+                {"created_at", QJsonObject{{"type", "date"}}},
+                {"customer", QJsonObject{{"properties", QJsonObject{
+                    {"email", QJsonObject{{"type", "keyword"}}},
+                    {"geo", QJsonObject{{"type", "geo_point"}}}
+                }}}}
+            }}}}}}
+        };
+        const auto esFields = inferElasticsearchFieldsFromMapping(esMapping, QStringLiteral("orders"));
+        QVERIFY(esFields.size() >= 6);
+        bool hasGeo = false, hasEmail = false;
+        for (const auto &f : esFields) {
+            if (f.name == QLatin1String("customer.geo") && f.ruleKind == QLatin1String("geo_point")) hasGeo = true;
+            if (f.name == QLatin1String("customer.email") && f.ruleKind == QLatin1String("email")) hasEmail = true;
+        }
+        QVERIFY(hasGeo && hasEmail);
+
+        const QVector<QJsonObject> mongoSample{
+            QJsonObject{
+                {"_id", "650001"},
+                {"sku", "SKU-001"},
+                {"qty", 4},
+                {"meta", QJsonObject{{"status", "paid"}}},
+                {"tags", QJsonArray{"vip", "fast"}}
+            }
+        };
+        const auto mongoFields = inferMongoFieldsFromSample(mongoSample);
+        QVERIFY(mongoFields.size() >= 4);
+        QVERIFY(std::none_of(mongoFields.cbegin(), mongoFields.cend(), [](const DocumentFieldSpec &f) {
+            return f.name == QLatin1String("_id");
+        }));
+
+        DocumentGenerationSpec spec;
+        spec.targetKind = DataGenerationTargetKind::Elasticsearch;
+        spec.targetObject = QStringLiteral("orders");
+        spec.count = 4;
+        spec.seed = 42;
+        spec.idStrategy = DocumentIdStrategy::SequentialPrefix;
+        spec.idPrefix = QStringLiteral("ord_");
+        spec.fields = esFields;
+        const auto docsA = generateDocumentBatch(spec, 0, 4);
+        const auto docsB = generateDocumentBatch(spec, 0, 4);
+        QCOMPARE(docsA.size(), 4);
+        QCOMPARE(docsA, docsB);
+        QVERIFY(docsA.first().value(QLatin1String("customer")).toObject().contains(QLatin1String("geo")));
+
+        const QString ndjson = formatElasticsearchBulkNdjson(QStringLiteral("orders"), docsA, spec, 0);
+        const QStringList lines = ndjson.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), 8);
+        QVERIFY(lines.first().contains(QStringLiteral("\"ord_1\"")));
+
+        const QString mongoCmd = formatMongoInsertScript(QStringLiteral("orders"), docsA, true, false);
+        QVERIFY(mongoCmd.contains(QStringLiteral("\"insert\": \"orders\"")));
+        const QString mongosh = formatMongoInsertScript(QStringLiteral("orders"), docsA, false, true);
+        QVERIFY(mongosh.contains(QStringLiteral("db.getCollection(\"orders\").insertMany")));
+
+        const auto roundTrip = parseDocumentGenerationSpec(serializeDocumentGenerationSpec(spec));
+        QCOMPARE(roundTrip.targetObject, spec.targetObject);
+        QCOMPARE(roundTrip.fields.size(), spec.fields.size());
+
+        QVERIFY(nodeActions("searchIndex", true, DatabaseKind::Elasticsearch).contains(NodeAction::GenerateTableData));
+        QVERIFY(nodeActions("mongoCollection", true, DatabaseKind::MongoDb).contains(NodeAction::GenerateTableData));
+        CatalogNode sysColl{"mongoCollection", "system.indexes", "local", "", "system.indexes"};
+        QVERIFY(!nodeActions(sysColl, true, DatabaseKind::MongoDb).contains(NodeAction::GenerateTableData));
+    }
+
+    void relationalDataGeneratorPreviewSupportsAllEngines() {
+        const QList<DatabaseKind> engines{
+            DatabaseKind::Dameng,       DatabaseKind::Oracle,        DatabaseKind::YashanDb,
+            DatabaseKind::OceanBaseOracle, DatabaseKind::SQLServer,  DatabaseKind::DuckDb,
+            DatabaseKind::PostgreSQL,   DatabaseKind::MySQL,         DatabaseKind::SQLite,
+            DatabaseKind::Kingbase,     DatabaseKind::GaussDb,       DatabaseKind::OpenGauss,
+            DatabaseKind::Db2,          DatabaseKind::Trino,         DatabaseKind::ClickHouse,
+            DatabaseKind::Snowflake,    DatabaseKind::DatabricksSql, DatabaseKind::CustomJdbc,
+            DatabaseKind::JdbcX
+        };
+        const QVector<DocumentFieldSpec> starterFields{
+            {QStringLiteral("id"), QStringLiteral("BIGINT"), QStringLiteral("sequence"), QStringLiteral("1"), 0},
+            {QStringLiteral("title"), QStringLiteral("VARCHAR(120)"), QStringLiteral("series"), QStringLiteral("row_"), 0},
+            {QStringLiteral("status"), QStringLiteral("VARCHAR(32)"), QStringLiteral("choice"), QStringLiteral("active@60;pending@25;closed@15"), 0},
+            {QStringLiteral("amount"), QStringLiteral("DECIMAL(12,2)"), QStringLiteral("number"), QStringLiteral("10..999.99"), 0},
+            {QStringLiteral("created_at"), QStringLiteral("TIMESTAMP"), QStringLiteral("temporal"),
+             QStringLiteral("2026-12-01..2026-12-15"), 0}
+        };
+
+        for (const DatabaseKind kind : engines) {
+            DocumentGenerationSpec spec;
+            spec.targetKind = DataGenerationTargetKind::Relational;
+            spec.targetObject = QStringLiteral("sample_table");
+            spec.count = 3;
+            spec.seed = 42;
+            spec.fields = starterFields;
+            const auto docs = generateDocumentBatch(spec, 0, 3);
+            QCOMPARE(docs.size(), 3);
+
+            TableDefinition def;
+            def.node.kind = QStringLiteral("table");
+            def.node.object = QStringLiteral("sample_table");
+            QueryResult qres;
+            for (const auto &f : starterFields) {
+                TableColumn col;
+                col.name = f.name;
+                col.type = f.fieldType;
+                col.nullable = true;
+                def.columns.push_back(col);
+                qres.columns << f.name;
+                qres.columnTypes << f.fieldType;
+            }
+            for (const auto &doc : docs) {
+                QVector<QVariant> row;
+                for (const auto &f : starterFields) {
+                    const auto v = doc.value(f.name);
+                    row << (v.isDouble() ? v.toVariant() : QVariant(v.toString()));
+                }
+                qres.rows.push_back(std::move(row));
+            }
+            // Inject an explicit ISO-8601 Z timestamp to ensure normalization never throws.
+            qres.rows[0][4] = QStringLiteral("2026-12-15T13:18:01Z");
+
+            CatalogNode tableNode;
+            tableNode.kind = QStringLiteral("table");
+            tableNode.object = QStringLiteral("sample_table");
+            const QString sql = formatRelationalInsertSql(kind, tableNode, def, qres, 3);
+            QVERIFY2(!sql.trimmed().isEmpty(), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(sql.contains(QLatin1String("INSERT INTO")), qPrintable(databaseKindKey(kind) + ": " + sql));
+            if (kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle) {
+                QVERIFY2(sql.contains(QStringLiteral("TIMESTAMP '2026-12-15 13:18:01'")), qPrintable(sql));
+                QVERIFY2(!sql.contains(QStringLiteral("2026-12-15T13:18:01Z")), qPrintable(sql));
+            }
+        }
     }
 };
 

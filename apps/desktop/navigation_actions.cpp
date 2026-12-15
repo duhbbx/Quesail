@@ -198,6 +198,8 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
   case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
+  case A::OpenSearchWorkbench:
+  case A::OpenMongoWorkbench: return Icon::Bi;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
@@ -1158,6 +1160,34 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::BrowseRedisKeys:
       added = menu.addAction("浏览 Redis 键", this, [this, id, node] { openRedisBrowser(id, node.database); });
       break;
+    case A::OpenSearchWorkbench: {
+      QString section = QStringLiteral("overview");
+      QString indexName;
+      if (kind == "searchIndexes") section = QStringLiteral("indices");
+      else if (kind == "searchIndex") { section = QStringLiteral("documents"); indexName = node.object; }
+      else if (kind == "searchAliases" || kind == "searchAlias") section = QStringLiteral("aliases");
+      else if (kind == "searchTemplates" || kind == "searchTemplate") section = QStringLiteral("templates");
+      added = menu.addAction("打开搜索工作台", this, [this, id, section, indexName] {
+        openSearchWorkbench(id, section, indexName);
+      });
+      break;
+    }
+    case A::OpenMongoWorkbench: {
+      QString section = QStringLiteral("collections");
+      QString collectionName;
+      if (kind == "mongoCollection") {
+        section = QStringLiteral("documents");
+        collectionName = node.object;
+      } else if (kind == "index") {
+        section = QStringLiteral("indexes");
+        collectionName = node.object;
+      }
+      added = menu.addAction("打开 MongoDB 工作台", this, [this, id, section, db = node.database, collectionName] {
+        openMongoWorkbench(id, section, db, collectionName);
+      });
+      added->setObjectName(QStringLiteral("contextOpenMongoWorkbench"));
+      break;
+    }
     case A::OpenDatabase:
     case A::CloseDatabase: {
       const bool close = action == A::CloseDatabase;
@@ -2556,7 +2586,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::GenerateTableData:
-      if (quesail::supportsTableAction(driver, quesail::TableAction::GenerateData)) {
+      if (quesail::supportsSearchIndexManagement(driver) || quesail::isMongoFamily(driver)) {
+        added = menu.addAction("数据生成", this, [this, id, node] {
+          openDataGenerator(id, node);
+        });
+        added->setEnabled(idle);
+        added = nullptr;
+      } else if (quesail::supportsTableAction(driver,
+                                       quesail::TableAction::GenerateData)) {
         added = menu.addAction("数据生成", this, [this, item] {
           tableTaskDialog(item, quesail::TableAction::GenerateData);
         });

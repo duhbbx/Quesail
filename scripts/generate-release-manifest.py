@@ -31,6 +31,9 @@ def detect_metadata(filename: str) -> tuple[str, str, str]:
             fmt = suffix.lstrip(".")
             break
 
+    if "drivers-offline" in low:
+        return "all", "noarch", fmt
+
     if "macos" in low or ".pkg" == f".{fmt}" and "pkg.tar.zst" not in low:
         platform = "macos"
     elif "-win" in low or low.endswith(".exe"):
@@ -117,8 +120,8 @@ def build_download_matrix_markdown(
     windows_rows = [
         ("**Windows 11 (x64)**", "Setup.exe", r"Quesail-{VER}-Win11-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win11-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
         ("**Windows 10 (x64)**", "Setup.exe", r"Quesail-{VER}-Win10-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win10-x64-Portable\.zip", "Modern Qt 6.8 MSVC edition"),
-        ("**Windows 8 / 8.1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win8-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win8-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
-        ("**Windows 7 SP1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win7-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win7-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite)"),
+        ("**Windows 8 / 8.1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win8-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win8-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite + JDBC bridge with on-demand JRE 17)"),
+        ("**Windows 7 SP1 (x64)**", "Setup.exe", r"Quesail-{VER}-Win7-x64-Setup\.exe", "Portable.zip", r"Quesail-{VER}-Win7-x64-Portable\.zip", "Legacy Qt 5.15 MinGW (no UCRT needed for app; built-in SQLite + JDBC bridge with on-demand JRE 17; Java 17 needs KB2999226 on bare Win7)"),
     ]
     macos_rows = [
         ("**Apple Silicon (M1–M4, arm64)** *(Recommended)*", "Setup.pkg", r"Quesail-{VER}-macOS-Arm-Setup\.pkg", "Portable.zip", r"Quesail-{VER}-macOS-Arm-Portable\.zip", "Native arm64 build"),
@@ -127,12 +130,18 @@ def build_download_matrix_markdown(
     ]
     linux_rows = [
         ("**Universal Linux** *(Recommended, glibc >= 2.34)*", None, None, "Linux-x86_64-Portable.tar.gz", r"Quesail-{VER}-Linux-x86_64-Portable\.tar\.gz", "Built on Rocky 9 (`glibc 2.34`); works across Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc."),
-        ("**Ubuntu 24.04 LTS**", ".deb", r"Quesail-{VER}-Ubuntu-24\.04-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-ubuntu-[^/]*-Portable\.tar\.gz", "Native `.deb` (`sudo apt install ./Quesail-*.deb`)"),
-        ("**Debian 12 (Bookworm)**", ".deb", r"Quesail-{VER}-Debian-12-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-Portable\.tar\.gz", "Native `.deb`"),
-        ("**Debian 13 (Trixie)**", ".deb", r"Quesail-{VER}-Debian-13-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-13-[^/]*-Portable\.tar\.gz", "Native `.deb`"),
-        ("**RHEL / Rocky / AlmaLinux 9**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-Portable\.tar\.gz", "Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`)"),
-        ("**Fedora**", ".rpm", r"Quesail-{VER}-Fedora-[^/]*\.rpm", "Portable.tar.gz", r"Quesail-{VER}-fedora-[^/]*-Portable\.tar\.gz", "Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
-        ("**Arch Linux / Manjaro**", ".pkg.tar.zst", r"quesail-{VER}-[^/]*\.pkg\.tar\.zst", "Portable.tar.gz", r"Quesail-{VER}-archlinux-[^/]*-Portable\.tar\.gz", "Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`)"),
+        ("**Ubuntu 24.04 LTS**", ".deb", r"Quesail-{VER}-Ubuntu-24\.04-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-ubuntu-[^/]*-x86_64-Portable\.tar\.gz", "Native `.deb` (`sudo apt install ./Quesail-*.deb`)"),
+        ("**Debian 12 (Bookworm)**", ".deb", r"Quesail-{VER}-Debian-12-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-x86_64-Portable\.tar\.gz", "Native `.deb`"),
+        ("**Debian 13 (Trixie)**", ".deb", r"Quesail-{VER}-Debian-13-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-13-[^/]*-x86_64-Portable\.tar\.gz", "Native `.deb`"),
+        ("**RHEL / Rocky / AlmaLinux 9**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*-x86_64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-x86_64-Portable\.tar\.gz", "Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Fedora**", ".rpm", r"Quesail-{VER}-Fedora-[^/]*-x86_64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-fedora-[^/]*-x86_64-Portable\.tar\.gz", "Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Arch Linux / Manjaro**", ".pkg.tar.zst", r"quesail-{VER}-[^/]*-x86_64\.pkg\.tar\.zst", "Portable.tar.gz", r"Quesail-{VER}-archlinux-[^/]*-x86_64-Portable\.tar\.gz", "Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`)"),
+    ]
+    linux_arm64_rows = [
+        ("**Universal Linux (ARM64)** *(Recommended, glibc >= 2.34)*", None, None, "Linux-aarch64-Portable.tar.gz", r"Quesail-{VER}-Linux-aarch64-Portable\.tar\.gz", "Built on Rocky 9 (`glibc 2.34`); works across Ubuntu ARM64, Debian ARM64, openKylin/Kylin ARM64, Rocky/Alma 9 ARM64, etc."),
+        ("**Ubuntu 24.04 LTS (ARM64)**", ".deb", r"Quesail-{VER}-Ubuntu-24\.04-arm64\.deb", "Portable.tar.gz", r"Quesail-{VER}-ubuntu-[^/]*-aarch64-Portable\.tar\.gz", "Native `arm64` `.deb` (`sudo apt install ./Quesail-*.deb`)"),
+        ("**Debian 12 (Bookworm ARM64)**", ".deb", r"Quesail-{VER}-Debian-12-arm64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-aarch64-Portable\.tar\.gz", "Native `arm64` `.deb`"),
+        ("**RHEL / Rocky / AlmaLinux 9 (ARM64)**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*-aarch64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-aarch64-Portable\.tar\.gz", "Native `aarch64` `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
     ]
 
     lines = [
@@ -165,6 +174,40 @@ def build_download_matrix_markdown(
         lines.append(row(name, left_cell, link(r_lbl, r_pat), notes))
 
     lines.extend([
+        "",
+        "### Linux (ARM64 / aarch64)",
+        "| Distribution | Native Package | Portable (`.tar.gz`, unpack & run `./Quesail`) | Notes |",
+        "|---|---|---|---|",
+    ])
+    for name, l_lbl, l_pat, r_lbl, r_pat, notes in linux_arm64_rows:
+        left_cell = link(l_lbl, l_pat) if l_lbl and l_pat else "—"
+        lines.append(row(name, left_cell, link(r_lbl, r_pat), notes))
+
+    oss_drivers_link = link("Drivers-Offline-OSS.tar.gz", r"Quesail-{VER}-Drivers-Offline-OSS\.tar\.gz")
+    win_full_link = link("Win11-x64-Full-OSS-Portable.zip", r"Quesail-{VER}-Win11-x64-Full-OSS-Portable\.zip")
+    linux_full_link = link("Linux-x86_64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-x86_64-Full-OSS-Portable\.tar\.gz")
+    linux_arm64_full_link = link("Linux-aarch64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-aarch64-Full-OSS-Portable\.tar\.gz")
+    jre_links = " · ".join([
+        link("macOS arm64", r"Quesail-{VER}-JRE-macos-arm64\.tar\.gz"),
+        link("macOS x86_64", r"Quesail-{VER}-JRE-macos-x86_64\.tar\.gz"),
+        link("Windows x64", r"Quesail-{VER}-JRE-windows-x86_64\.tar\.gz"),
+        link("Windows 7/8 x64 (JRE 17)", r"Quesail-{VER}-JRE-windows7-x86_64\.zip"),
+        link("Linux x86_64", r"Quesail-{VER}-JRE-linux-x86_64\.tar\.gz"),
+        link("Linux arm64", r"Quesail-{VER}-JRE-linux-arm64\.tar\.gz"),
+    ])
+
+    lines.extend([
+        "",
+        "### Offline Driver Packs & Full-OSS Editions",
+        "| Package | Download | Contents & Notes |",
+        "|---|---|---|",
+        f"| **Cross-platform OSS Offline Driver Pack** *(macOS / Windows / Linux)* | {oss_drivers_link} | All 10 verified OSS JDBC drivers (`H2`, `openGauss`, `Trino`, `PrestoSQL`, `Access`, `Ignite 2`, `Hive`, `Neo4j`, `Spanner`, `SQL Server`). Extract or run `python3 scripts/bundle-offline-drivers.py install --from ...` |",
+        f"| **Windows 10/11 (x64) Full-OSS Portable** | {win_full_link} | Bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
+        f"| **Universal Linux (x86_64) Full-OSS Portable** | {linux_full_link} | Rocky 9 (`glibc >= 2.34`) Portable with bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
+        f"| **Universal Linux (aarch64) Full-OSS Portable** | {linux_arm64_full_link} | Rocky 9 ARM64 (`glibc >= 2.34`) Portable with bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
+        f"| **Standalone On-Demand JRE Runtimes** | {jre_links} | Optional Java runtime archives downloaded automatically by *Tools → Drivers & Runtime* (or downloaded manually for offline machines) |",
+        "",
+        f"> Need vendor-licensed drivers (**Oracle**, **IBM DB2**, **Dameng**, **Kingbase**, **GaussDB**, **IRIS**) in air-gapped intranets? Run `python3 scripts/bundle-offline-drivers.py fetch --include-proprietary` on a networked machine (see [docs/offline-drivers.md](https://github.com/{repo}/blob/{tag}/docs/offline-drivers.md)).",
         "",
         "### Checksums & Manifest",
         f"- [SHA256SUMS.txt](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt) — verify downloads with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c` on macOS)",

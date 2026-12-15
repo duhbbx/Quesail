@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.mode || ((github.event_name == 'workflow_call' || startsWith(github.ref, 'refs/heads/release/')) && 'full' || 'fast') }}
+  group: desktop-build-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.mode || ((startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && 'full' || 'fast') }}
   cancel-in-progress: true
 
 jobs:
@@ -68,11 +68,11 @@ jobs:
           ref = os.environ.get("GITHUB_REF", "")
           input_mode = os.environ.get("INPUT_MODE", "").strip()
 
-          if event == "workflow_call":
-              mode = "fast" if input_mode == "fast" else "full"
-          elif event == "workflow_dispatch":
-              mode = "fast" if input_mode == "fast" else "full"
-          elif ref.startswith("refs/heads/release/"):
+          if input_mode in ("full", "fast"):
+              mode = input_mode
+          elif event in ("workflow_call", "workflow_dispatch"):
+              mode = "full"
+          elif ref.startswith("refs/heads/release/") or ref.startswith("refs/tags/"):
               mode = "full"
           else:
               mode = "fast"
@@ -169,12 +169,15 @@ jobs:
                   },
               ]
               linux_matrix = [
-                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
-                  {"edition": "debian", "image": "debian:13"},
-                  {"edition": "debian12", "image": "debian:12"},
-                  {"edition": "archlinux", "image": "archlinux:base-devel"},
-                  {"edition": "fedora", "image": "fedora:44"},
-                  {"edition": "rocky9", "image": "rockylinux:9"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "debian", "image": "debian:13", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "debian12", "image": "debian:12", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "archlinux", "image": "archlinux:base-devel", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "fedora", "image": "fedora:44", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "rocky9", "image": "rockylinux:9", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
+                  {"edition": "debian12", "image": "debian:12", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
+                  {"edition": "rocky9", "image": "rockylinux:9", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
               ]
           else:
               macos_matrix = [
@@ -205,7 +208,8 @@ jobs:
                   },
               ]
               linux_matrix = [
-                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
               ]
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -244,7 +248,7 @@ jobs:
 
   macos:
     needs: [changes]
-    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
+    if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
     name: macOS ${{ matrix.edition }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.edition == 'Universal' && 120 || 90 }}
@@ -264,7 +268,17 @@ jobs:
       - name: Ensure ccache is installed
         run: |
           if ! command -v ccache >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+            ccache_ver="4.14.4"
+            ccache_sha="de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
+            archive="$RUNNER_TEMP/ccache-${ccache_ver}-darwin.tar.gz"
+            curl -fsSL --retry 3 \
+              "https://github.com/ccache/ccache/releases/download/v${ccache_ver}/ccache-${ccache_ver}-darwin.tar.gz" \
+              -o "$archive"
+            echo "${ccache_sha}  ${archive}" | shasum -a 256 -c -
+            tar -xzf "$archive" -C "$RUNNER_TEMP"
+            mkdir -p "$RUNNER_TEMP/ccache-bin"
+            install -m 755 "$RUNNER_TEMP/ccache-${ccache_ver}-darwin/ccache" "$RUNNER_TEMP/ccache-bin/ccache"
+            echo "$RUNNER_TEMP/ccache-bin" >> "$GITHUB_PATH"
           fi
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -328,7 +342,7 @@ jobs:
 
   windows:
     needs: [changes]
-    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
+    if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
     name: Windows ${{ matrix.edition }} x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -365,6 +379,11 @@ jobs:
         with:
           distribution: zulu
           java-version: '25'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: ${{ matrix.legacy }}
+        with:
+          distribution: zulu
+          java-version: '17'
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: ${{ matrix.qt }}
@@ -417,6 +436,11 @@ jobs:
             }
           }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:EDITION -eq '7') {
+            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows7-x86_64
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Build and deploy modern edition
         if: '!matrix.legacy'
         shell: pwsh
@@ -558,9 +582,9 @@ jobs:
 
   linux:
     needs: [changes]
-    if: needs.changes.outputs.code_changed == 'true' && ((github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
-    name: Linux ${{ matrix.edition }} x64
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
+    name: Linux ${{ matrix.edition }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.edition == 'rocky9' && 120 || 90 }}
     strategy:
       fail-fast: false
@@ -571,10 +595,10 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          key: ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
-            ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
-            ccache-linux-${{ matrix.edition }}-
+            ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
+            ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -646,12 +670,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: Quesail-${{ matrix.edition }}-test-results
+          name: Quesail-${{ matrix.edition }}-${{ matrix.arch }}-test-results
           path: dist/${{ matrix.edition }}/test-results-*.xml
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Quesail-${{ matrix.edition }}-x64
+          name: Quesail-${{ matrix.edition }}-${{ matrix.arch }}
           path: |
             dist/${{ matrix.edition }}/*.deb
             dist/${{ matrix.edition }}/*.rpm

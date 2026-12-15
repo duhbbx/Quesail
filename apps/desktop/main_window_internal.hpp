@@ -52,6 +52,8 @@
 #include "update_dialog.hpp"
 #include "olap_designer_dialog.hpp"
 #include "infra_browser_pane.hpp"
+#include "search_workbench_pane.hpp"
+#include "data_generator_pane.hpp"
 #include "plugin_manager_dialog.hpp"
 #include "mq_ssh_tools_dialog.hpp"
 #include "quesail/i18n.hpp"

@@ -1,22 +1,30 @@
 # A runtime image is specific to its platform and CPU architecture.
 set(quesail_jdbc_native ON)
-if(CMAKE_CROSSCOMPILING OR QUESAIL_WIN7 OR QUESAIL_HARMONYOS)
+if(CMAKE_CROSSCOMPILING OR QUESAIL_HARMONYOS)
     set(quesail_jdbc_native OFF)
 endif()
 
+if(QUESAIL_WIN7)
+    set(quesail_jdbc_jdk_major 17)
+    set(quesail_jlink_compress "--compress=2")
+else()
+    set(quesail_jdbc_jdk_major 25)
+    set(quesail_jlink_compress "--compress=zip-6")
+endif()
+
 if(quesail_jdbc_native)
-    find_package(Java 25 QUIET COMPONENTS Development)
+    find_package(Java ${quesail_jdbc_jdk_major} QUIET COMPONENTS Development)
 endif()
 set(quesail_jdbc_default OFF)
-if(quesail_jdbc_native AND Java_FOUND AND Java_VERSION_MAJOR EQUAL 25)
+if(quesail_jdbc_native AND Java_FOUND AND Java_VERSION_MAJOR EQUAL ${quesail_jdbc_jdk_major})
     set(quesail_jdbc_default ON)
 endif()
-option(QUESAIL_WITH_JDBC "Build the JDBC bridge using JDK 25" ${quesail_jdbc_default})
+option(QUESAIL_WITH_JDBC "Build the JDBC bridge using JDK ${quesail_jdbc_jdk_major}" ${quesail_jdbc_default})
 if(NOT QUESAIL_WITH_JDBC)
     return()
 endif()
-if(NOT quesail_jdbc_native OR NOT Java_FOUND OR NOT Java_VERSION_MAJOR EQUAL 25)
-    message(FATAL_ERROR "QUESAIL_WITH_JDBC requires a supported native build and JDK 25 (set JAVA_HOME).")
+if(NOT quesail_jdbc_native OR NOT Java_FOUND OR NOT Java_VERSION_MAJOR EQUAL ${quesail_jdbc_jdk_major})
+    message(FATAL_ERROR "QUESAIL_WITH_JDBC requires a supported native build and JDK ${quesail_jdbc_jdk_major} (set JAVA_HOME).")
 endif()
 
 get_filename_component(quesail_javac "${Java_JAVAC_EXECUTABLE}" REALPATH)
@@ -46,7 +54,7 @@ if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL 
     add_custom_command(OUTPUT "${quesail_jdbc_stamp}"
         COMMAND "${CMAKE_COMMAND}" -E rm -rf "${quesail_jdbc_dir}/runtime"
         COMMAND "${QUESAIL_JLINK}" --add-modules java.sql.rowset,java.naming,java.management,jdk.management,java.desktop,java.compiler,jdk.compiler,java.security.jgss,java.rmi,jdk.net,jdk.crypto.ec,jdk.charsets,jdk.unsupported
-            --strip-debug --no-header-files --no-man-pages --compress=zip-6 --output "${quesail_jdbc_dir}/runtime"
+            --strip-debug --no-header-files --no-man-pages "${quesail_jlink_compress}" --output "${quesail_jdbc_dir}/runtime"
         DEPENDS "${QUESAIL_JLINK}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/QuesailJdbc.cmake"
         VERBATIM)
     add_custom_target(quesail-jre DEPENDS "${quesail_jdbc_stamp}")

@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "mongo_workbench_pane.hpp"
 
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -527,6 +528,12 @@ void MainWindow::restoreSession() {
             if (auto *pane = openRedisBrowser(id, q["database"].toString(), false)) pane->restoreView(q);
         } else if (kind == "redisConsole") {
             if (!openRedisConsole(id, q["database"].toString(), q["commandDraft"].toString())) continue;
+        } else if (kind == "searchWorkbench") {
+            if (auto *pane = openSearchWorkbench(id)) pane->restoreView(q);
+            else continue;
+        } else if (kind == "mongoWorkbench") {
+            if (auto *pane = openMongoWorkbench(id)) pane->restoreView(q);
+            else continue;
         } else if (kind == "ssh") {
             const auto parseViewMode = [](const QJsonObject &obj) {
                 const QString mode = obj["viewMode"].toString();

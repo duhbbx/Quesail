@@ -7,7 +7,17 @@
 
 namespace quesail {
 
-enum class JdbcTransportVerification : quint8 { None, DamengTls, AccessReadOnly, Neo4jReadOnly, SpannerGoogleSql, SpannerPostgres, AccessWritable };
+enum class JdbcTransportVerification : quint8 {
+    None,
+    DamengTls,
+    AccessReadOnly,
+    Neo4jReadOnly,
+    SpannerGoogleSql,
+    SpannerPostgres,
+    AccessWritable,
+    DamengReadOnly,
+    DamengTlsReadOnly
+};
 
 struct JdbcConnectionSpec {
     QString driverJar;

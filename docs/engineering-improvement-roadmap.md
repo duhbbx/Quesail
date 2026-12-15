@@ -11,7 +11,7 @@
 - [x] 将本地未提交功能（结果集底部工具栏与内联连续编辑、macOS SSH 私钥发现与多语言修正、SSH 运维 13 个功能彻底拆分、深色主题标签栏底条修复）变基同步到 `origin/main`（`0.61.0-dev`），清理冗余的碎片 `release-*.md` 与版本碰撞。
 - [x] 新增 [`scripts/check-qt5-compat.py`](../scripts/check-qt5-compat.py) 静态检查并接入 [`scripts/check-ui-standards.sh`](../scripts/check-ui-standards.sh) `[7/7]`，在本地拦截 `QByteArrayView`、`QAnyStringView`、`QVariant::typeId()`、`std::erase_if`、`QRegularExpression::AnchoredMatchOption`、`QTimeZone::utc()/UTC` 等未受 `#if QT_VERSION >= QT_VERSION_CHECK(6, ...)` 保护的回归写法，避免推上 CI 才在 `QUESAIL_WIN7`（Qt 5.15 / C++17 MinGW）报错。
 - [x] 建立版本受控的本地提交门禁 [`.githooks/pre-commit`](../.githooks/pre-commit) 与安装脚本 [`scripts/install-git-hooks.sh`](../scripts/install-git-hooks.sh)：提交前自动拦截 `local-vms.md`、`*.pem`/`*.key`/`secrets.json`/`.env*`，运行 `check-staged-secrets.py` 与 `check-qt5-compat.py --staged`。
-- [ ] **仓库枝叶盘点与清理**：梳理历史遗留的 247 个本地分支与 9 个旧 worktree（由用户确认合并/归档后清理）。
+- [x] **仓库枝叶盘点与清理**：已完成两轮安全盘点与清理（累计归档备份后清理 `188` 个冗余/等价历史本地分支，剩余 `63` 个分支中 `54` 个未合并历史分支及 `8` 个含未提交改动的 worktree 均保留原文并记录在案），并已于 `/Users/a9/Library/Caches/quesail-builds/branch-archive-20261215.bundle` 保存离线分支镜像备份。
 
 **验证门槛**：`bash scripts/check-ui-standards.sh`（7/7 通过）、`python3 scripts/check-staged-secrets.py --all` 通过、`quesail-infra-connections-tests` / `quesail-theme-system-tests` / `quesail-ui-tests` / `quesail-workbench-regression-tests` 目标用例全绿。
 

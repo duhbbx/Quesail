@@ -25,6 +25,7 @@
 #include <QHostAddress>
 #include <QDateTime>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QLocale>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -101,8 +102,9 @@ class HttpServiceDatabase final : public Database {
     QDeadlineTimer nacosTokenExpiry_{0};
     SolrMode solrMode_ = SolrMode::Unknown;
 
-    QByteArray get(const QByteArray &target,const Cancellation &cancel) {
-        const auto response = transport_.request("GET",target,{},headers_,cancel,timeout_);
+    QByteArray get(const QByteArray &target, const Cancellation &cancel, int timeoutMs = -1) {
+        const auto response = transport_.request("GET", target, {}, headers_, cancel,
+                                                 timeoutMs > 0 ? timeoutMs : timeout_);
         if (response.cancelled) throw Interrupted{};
         if (response.status == 401 || response.status == 403)
             fail(quesail::trText(QStringLiteral("%1 拒绝凭据或此账号无权访问探测接口")).arg(QString(info_.name)));
@@ -118,18 +120,19 @@ class HttpServiceDatabase final : public Database {
     }
 
     QJsonDocument readJson(const QByteArray &path, const Cancellation &cancel,
-                             const std::optional<QJsonObject> &body = {}) {
+                             const std::optional<QJsonObject> &body = {},
+                             int timeoutMs = -1) {
         QByteArray bytes;
         if (body) {
             auto headers = headers_;
             headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
             const auto response = transport_.request("POST", path, QJsonDocument(*body).toJson(QJsonDocument::Compact),
-                                                     headers, cancel, timeout_);
+                                                     headers, cancel, timeoutMs > 0 ? timeoutMs : timeout_);
             if (response.cancelled) throw Interrupted{};
             if (response.status != 200) fail(quesail::trText(QString("请求失败，服务返回 HTTP %1")).arg(response.status));
             bytes = response.body;
         } else {
-            bytes = get(path, cancel);
+            bytes = get(path, cancel, timeoutMs);
         }
         const auto doc = QJsonDocument::fromJson(bytes);
         if (doc.isNull()) fail("服务返回了无效的 JSON");
@@ -1948,30 +1951,267 @@ class HttpServiceDatabase final : public Database {
         }
     }
 
+    static QString extractSearchError(const QByteArray &rawBody, const QString &serviceName, int status) {
+        const auto doc = QJsonDocument::fromJson(rawBody);
+        if (doc.isObject()) {
+            const auto payload = doc.object();
+            const auto error = payload.value("error");
+            if (error.isObject()) {
+                const auto errObj = error.toObject();
+                const auto rootCause = errObj.value("root_cause").toArray();
+                if (!rootCause.isEmpty() && rootCause.at(0).isObject()) {
+                    const auto reason = rootCause.at(0).toObject().value("reason").toString();
+                    if (!reason.isEmpty()) return reason;
+                }
+                const auto reason = errObj.value("reason").toString();
+                if (!reason.isEmpty()) return reason;
+                const auto type = errObj.value("type").toString();
+                if (!type.isEmpty()) return type;
+            } else if (error.isString() && !error.toString().isEmpty()) {
+                return error.toString();
+            }
+            const auto message = payload.value("message").toString();
+            if (!message.isEmpty()) return message;
+        }
+        return quesail::trText(QString("%1 返回 HTTP %2。")).arg(serviceName).arg(status);
+    }
+
+    int searchRequestTimeoutMs() const {
+        const int seconds = qBound(1, profile_.advanced.readTimeout > 0
+            ? profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
+        return seconds * 1000;
+    }
+
+    native::HttpResponse sendSearchRequest(const SearchHttpRequest &request, const Cancellation &cancel) {
+        auto headers = headers_;
+        if (!request.contentType.isEmpty() && !request.body.isEmpty())
+            headers << qMakePair(QByteArray("Content-Type"), request.contentType);
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, searchRequestTimeoutMs());
+        if (response.cancelled || cancel->load()) throw Interrupted{};
+        return response;
+    }
+
     void changeSearchIndex(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
         const auto request = searchIndexChange(info_.kind, profile_.readOnly, command);
+        const int requestTimeout = searchRequestTimeoutMs();
         if (!request.expectedUuid.isEmpty()) {
             const auto settings = readJson('/' + QUrl::toPercentEncoding(request.name) +
-                "/_settings/index.uuid?flat_settings=true", cancel);
+                "/_settings/index.uuid?flat_settings=true", cancel, {}, requestTimeout);
             if (searchIndexUuid(request.name, settings.object()) != request.expectedUuid)
                 fail("索引身份已变化，请刷新目录后重新选择。");
         }
         auto headers = headers_;
         if (!request.body.isEmpty()) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
-        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, timeout_);
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, requestTimeout);
         if (response.cancelled || cancel->load()) throw Interrupted{};
         const auto payload = QJsonDocument::fromJson(response.body).object();
         if (response.status < 200 || response.status >= 300) {
-            const auto error = payload.value("error");
-            auto reason = error.isObject() ? error.toObject().value("reason").toString() : error.toString();
-            if (reason.isEmpty()) reason = quesail::trText(QString("%1 返回 HTTP %2。")).arg(info_.name).arg(response.status);
-            fail(reason);
+            fail(extractSearchError(response.body, info_.name, response.status));
         }
         if (!payload.value("acknowledged").toBool())
             fail("服务端尚未确认索引变更，请刷新目录核对。");
         out.result.columns = QStringList{"索引","结果"};
         out.result.columnTypes = QStringList{"TEXT","TEXT"};
         out.add({request.name,"已确认"});
+    }
+
+    void searchManagementOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
+        const auto operation = command.value("operation").toString();
+        const auto request = searchManagementRequest(info_.kind, profile_.readOnly, command);
+        if (request.writes) out.result.executionUnknown = true;
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const auto response = sendSearchRequest(request, cancel);
+        const qint64 elapsedMs = elapsed.elapsed();
+
+        if (operation == "rest") {
+            out.result.executionUnknown = request.writes && response.status >= 500;
+            out.result.columns = QStringList{"HTTP 状态", "耗时(ms)", "响应"};
+            out.result.columnTypes = QStringList{"INT", "INT", "JSON"};
+            const auto parsed = QJsonDocument::fromJson(response.body);
+            QByteArray utf8 = !parsed.isNull()
+                ? parsed.toJson(QJsonDocument::Compact)
+                : response.body;
+            const int limit = qMax(0, out.limits.maxCellBytes);
+            QString formatted;
+            if (utf8.size() > limit) {
+                int cut = limit;
+                while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut)) & 0xC0) == 0x80)
+                    --cut;
+                formatted = QString::fromUtf8(utf8.constData(), cut);
+                out.result.cellTruncated = true;
+            } else {
+                formatted = QString::fromUtf8(utf8);
+            }
+            out.add({response.status, int(elapsedMs), formatted});
+            return;
+        }
+
+        if (operation == "getDocument" && response.status == 404) {
+            const auto parsed = QJsonDocument::fromJson(response.body).object();
+            if (parsed.contains("_index") || parsed.value("found").isBool()) {
+                out.result.columns = QStringList{"索引", "文档 ID", "版本", "存在", "内容"};
+                out.result.columnTypes = QStringList{"TEXT", "TEXT", "INT", "TEXT", "JSON"};
+                out.add({command.value("index").toString(), command.value("id").toString(),
+                         0, QStringLiteral("false"), documentText(out, parsed)});
+                return;
+            }
+        }
+
+        if (response.status < 200 || response.status >= 300) {
+            fail(extractSearchError(response.body, info_.name, response.status));
+        }
+
+        out.result.executionUnknown = false;
+        const auto doc = QJsonDocument::fromJson(response.body);
+        if (doc.isNull()) fail("服务返回了无效的 JSON");
+
+        if (operation == "clusterHealth") {
+            const auto obj = doc.object();
+            out.result.columns = QStringList{"集群", "状态", "节点数", "活跃分片", "未分配分片", "活跃占比", "详情"};
+            out.result.columnTypes = QStringList{"TEXT", "TEXT", "INT", "INT", "INT", "TEXT", "JSON"};
+            out.add({obj.value("cluster_name").toString(),
+                     obj.value("status").toString(),
+                     obj.value("number_of_nodes").toInt(),
+                     obj.value("active_shards").toInt(),
+                     obj.value("unassigned_shards").toInt(),
+                     QString::number(obj.value("active_shards_percent_as_number").toDouble(), 'f', 1) + QLatin1Char('%'),
+                     documentText(out, obj)});
+            return;
+        }
+        if (operation == "clusterStats" || operation == "indexSettings" || operation == "indexStats") {
+            const auto obj = doc.object();
+            out.result.columns = QStringList{"目标", "内容"};
+            out.result.columnTypes = QStringList{"TEXT", "JSON"};
+            out.add({request.target, documentText(out, obj)});
+            return;
+        }
+        if (operation == "nodes") {
+            if (!doc.isArray()) fail("节点列表响应格式无效");
+            out.result.columns = QStringList{"节点", "IP", "角色", "主节点", "堆内存%", "内存%", "CPU%", "1m负载", "磁盘%", "运行时间", "版本", "属性"};
+            for (const auto &value : doc.array()) {
+                const auto obj = value.toObject();
+                if (!out.add({obj.value("name").toString(),
+                              obj.value("ip").toString(),
+                              obj.value("node.role").toString(),
+                              obj.value("master").toString(),
+                              obj.value("heap.percent").toString(),
+                              obj.value("ram.percent").toString(),
+                              obj.value("cpu").toString(),
+                              obj.value("load_1m").toString(),
+                              obj.value("disk.used_percent").toString(),
+                              obj.value("uptime").toString(),
+                              obj.value("version").toString(),
+                              documentText(out, obj)}))
+                    break;
+            }
+            return;
+        }
+        if (operation == "shards") {
+            if (!doc.isArray()) fail("分片列表响应格式无效");
+            out.result.columns = QStringList{"索引", "分片", "主/副", "状态", "文档数", "存储大小", "IP", "节点", "未分配原因"};
+            for (const auto &value : doc.array()) {
+                const auto obj = value.toObject();
+                if (!out.add({obj.value("index").toString(),
+                              obj.value("shard").toString(),
+                              obj.value("prirep").toString(),
+                              obj.value("state").toString(),
+                              obj.value("docs").toString(),
+                              obj.value("store").toString(),
+                              obj.value("ip").toString(),
+                              obj.value("node").toString(),
+                              obj.value("unassigned.reason").toString()}))
+                    break;
+            }
+            return;
+        }
+        if (operation == "indexTemplates") {
+            const auto items = doc.object().value("index_templates").toArray();
+            out.result.columns = QStringList{"模板", "索引模式", "优先级", "定义"};
+            out.result.columnTypes = QStringList{"TEXT", "TEXT", "INT", "JSON"};
+            for (const auto &value : items) {
+                const auto wrapper = value.toObject();
+                const auto tmpl = wrapper.value("index_template").toObject();
+                QStringList patterns;
+                for (const auto &pat : tmpl.value("index_patterns").toArray())
+                    patterns << pat.toString();
+                if (!out.add({wrapper.value("name").toString(),
+                              patterns.join(QStringLiteral(", ")),
+                              tmpl.value("priority").toInt(),
+                              documentText(out, tmpl)}))
+                    break;
+            }
+            return;
+        }
+        if (operation == "getDocument") {
+            const auto obj = doc.object();
+            out.result.columns = QStringList{"索引", "文档 ID", "版本", "存在", "内容"};
+            out.result.columnTypes = QStringList{"TEXT", "TEXT", "INT", "TEXT", "JSON"};
+            out.add({obj.value("_index").toString(),
+                     obj.value("_id").toString(),
+                     obj.value("_version").toInt(),
+                     obj.value("found").toBool() ? QStringLiteral("true") : QStringLiteral("false"),
+                     documentText(out, obj)});
+            return;
+        }
+        if (operation == "indexDocument" || operation == "updateDocument" || operation == "deleteDocument") {
+            const auto obj = doc.object();
+            out.result.columns = QStringList{"索引", "文档 ID", "版本", "结果", "详情"};
+            out.result.columnTypes = QStringList{"TEXT", "TEXT", "INT", "TEXT", "JSON"};
+            out.add({obj.value("_index").toString(),
+                     obj.value("_id").toString(),
+                     obj.value("_version").toInt(),
+                     obj.value("result").toString(),
+                     documentText(out, obj)});
+            return;
+        }
+        if (operation == "bulk") {
+            const auto obj = doc.object();
+            const auto items = obj.value("items").toArray();
+            int succeeded = 0;
+            int failedCount = 0;
+            QJsonArray failures;
+            for (const auto &itemVal : items) {
+                const auto itemObj = itemVal.toObject();
+                for (auto it = itemObj.constBegin(); it != itemObj.constEnd(); ++it) {
+                    const auto res = it.value().toObject();
+                    const int st = res.value("status").toInt();
+                    if (st >= 200 && st < 300) ++succeeded;
+                    else {
+                        ++failedCount;
+                        failures.append(itemObj);
+                    }
+                }
+            }
+            out.result.columns = QStringList{"耗时(ms)", "总操作", "成功", "失败", "明细"};
+            out.result.columnTypes = QStringList{"INT", "INT", "INT", "INT", "JSON"};
+            out.add({obj.value("took").toInt(), int(items.size()), succeeded, failedCount, documentText(out, obj)});
+            if (!failures.isEmpty()) {
+                native::Collector failedTable(out.limits);
+                failedTable.result.columns = QStringList{"动作", "索引", "文档 ID", "状态", "错误"};
+                failedTable.result.columnTypes = QStringList{"TEXT", "TEXT", "TEXT", "INT", "JSON"};
+                for (const auto &entryVal : failures) {
+                    const auto itemObj = entryVal.toObject();
+                    for (auto it = itemObj.constBegin(); it != itemObj.constEnd(); ++it) {
+                        const auto res = it.value().toObject();
+                        if (!failedTable.add({it.key(), res.value("_index").toString(),
+                                              res.value("_id").toString(), res.value("status").toInt(),
+                                              documentText(failedTable, res.value("error").toObject())}))
+                            break;
+                    }
+                }
+                out.result.moreResults << std::move(failedTable.result);
+            }
+            return;
+        }
+
+        const auto obj = doc.object();
+        out.result.columns = QStringList{"目标", "结果", "详情"};
+        out.result.columnTypes = QStringList{"TEXT", "TEXT", "JSON"};
+        const QString statusText = obj.contains("acknowledged")
+            ? (obj.value("acknowledged").toBool() ? QStringLiteral("已确认") : QStringLiteral("未确认"))
+            : QStringLiteral("已完成");
+        out.add({request.target, statusText, documentText(out, obj)});
     }
 
     void searchOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
@@ -1982,15 +2222,26 @@ class HttpServiceDatabase final : public Database {
         }
         if (operation == "indices" || operation == "aliases") {
             const bool aliases = operation == "aliases";
-            const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index"
-                                                    : "/_cat/indices?format=json&h=index,uuid,health,status,docs.count",
-                                           cancel);
+            const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index,filter,routing.index,routing.search,is_write_index"
+                                                    : "/_cat/indices?format=json&h=index,uuid,health,status,pri,rep,docs.count,docs.deleted,store.size,pri.store.size",
+                                           cancel, {}, searchRequestTimeoutMs());
             if (!result.isArray()) fail("目录响应格式无效");
             out.result.columns = QStringList{aliases ? "别名" : "索引", "属性"};
             for (const auto &value : result.array()) {
                 const auto object = value.toObject();
                 if (!addDocument(out, object.value(aliases ? "alias" : "index").toString(), object)) break;
             }
+            return;
+        }
+        if (operation == "clusterHealth" || operation == "clusterStats" || operation == "nodes" ||
+            operation == "shards" || operation == "indexSettings" || operation == "indexStats" ||
+            operation == "indexTemplates" || operation == "openIndex" || operation == "closeIndex" ||
+            operation == "refreshIndex" || operation == "flushIndex" || operation == "forcemergeIndex" ||
+            operation == "reindex" || operation == "updateAliases" || operation == "putIndexTemplate" ||
+            operation == "deleteIndexTemplate" || operation == "getDocument" || operation == "indexDocument" ||
+            operation == "updateDocument" || operation == "deleteDocument" || operation == "bulk" ||
+            operation == "rest") {
+            searchManagementOperation(command, out, cancel);
             return;
         }
 
@@ -2000,7 +2251,7 @@ class HttpServiceDatabase final : public Database {
             fail("请选择一个具体的索引或别名");
         const auto path = "/" + QUrl::toPercentEncoding(name);
         if (operation == "mapping") {
-            const auto doc = readJson(path + "/_mapping", cancel);
+            const auto doc = readJson(path + "/_mapping", cancel, {}, searchRequestTimeoutMs());
             if (!doc.isObject()) fail("字段映射响应格式无效");
             out.result.columns = QStringList{"索引", "字段映射"};
             const auto object = doc.object();
@@ -2008,7 +2259,7 @@ class HttpServiceDatabase final : public Database {
                 if (!addDocument(out, it.key(), it.value().toObject())) break;
             return;
         }
-        if (operation != "search") fail("支持 info、indices、aliases、mapping 和 search");
+        if (operation != "search") fail("不支持的搜索服务命令操作。");
         const auto requested = command.value("body");
         if (!requested.isUndefined() && !requested.isObject()) fail("搜索 body 必须为 JSON 对象");
         const auto input = requested.toObject();
@@ -2032,7 +2283,7 @@ class HttpServiceDatabase final : public Database {
         for (const auto& key : {"fields","highlight","aggs","aggregations","track_total_hits"})
             if (input.contains(key)) query.insert(key,input.value(key));
         if (!query.contains("track_total_hits")) query["track_total_hits"] = false;
-        const auto result = readJson(path + "/_search", cancel, query);
+        const auto result = readJson(path + "/_search", cancel, query, searchRequestTimeoutMs());
         const auto payload = result.object();
         if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
         out.result.columns = QStringList{"文档 ID", "结果"};
@@ -2353,7 +2604,8 @@ public:
             if (info_.kind == K::VictoriaMetrics && operation != "info")
                 return timeSeriesQuery(native::victoriaMetricsQuery(script, profile_.database), limits,
                                        cancel, native::decodeVictoriaMetrics);
-            if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
+            if (!isSearchService(info_.kind) && isHttpDocumentOperation(operation))
+                return documentOperation(command,limits,cancel);
             if (info_.kind==K::CouchDb && operation!="info") {
                 couchDbOperation(command,out,cancel);
                 return std::move(out.result);
@@ -2570,6 +2822,11 @@ public:
                     node.name="别名";
                     out.nodes<<node;
                 }
+                if (isSearchService(info_.kind)) {
+                    node.kind="searchTemplates";
+                    node.name="索引模板";
+                    out.nodes<<node;
+                }
             }
         }
         if (info_.kind==K::Pulsar && !out.cancelled && parent.kind!="connection")
@@ -2677,9 +2934,12 @@ public:
             }
         }
         if (supportsSearchIndexManagement(info_.kind) && !out.cancelled &&
-            (parent.kind == "searchIndexes" || parent.kind == "searchAliases")) {
+            (parent.kind == "searchIndexes" || parent.kind == "searchAliases" || parent.kind == "searchTemplates")) {
             const bool aliases = parent.kind == "searchAliases";
-            const auto command = aliases ? R"({"operation":"aliases"})" : R"({"operation":"indices"})";
+            const bool templates = parent.kind == "searchTemplates";
+            const auto command = aliases ? R"({"operation":"aliases"})"
+                                         : templates ? R"({"operation":"indexTemplates"})"
+                                                     : R"({"operation":"indices"})";
             const auto entries = execute(QString::fromLatin1(command), {}, cancel);
             out.cancelled = entries.cancelled;
             out.error = entries.error;
@@ -2690,10 +2950,12 @@ public:
                 if (name.isEmpty() || seen.contains(name)) continue;
                 seen.insert(name);
                 auto node = parent;
-                node.kind = aliases ? "searchAlias" : "searchIndex";
+                node.kind = aliases ? "searchAlias" : templates ? "searchTemplate" : "searchIndex";
                 node.name = node.object = name;
                 node.expandable = false;
-                if (!aliases) {
+                if (templates) {
+                    node.detail = row.value(1).toString();
+                } else if (!aliases) {
                     const auto definition=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object();
                     node.key=definition.value("uuid").toString();
                     if (info_.kind==K::Meilisearch) node.tableProperties["primaryKey"]=definition.value("primaryKey").toString();

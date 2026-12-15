@@ -51,6 +51,9 @@ class DataPane;
 class WorkspacePane;
 class RedisBrowserPane;
 class RedisConsolePane;
+class SearchWorkbenchPane;
+class MongoWorkbenchPane;
+class DataGeneratorPane;
 class SourcePane;
 class PackageSplitPane;
 class SqlEditor;
@@ -331,6 +334,7 @@ class MainWindow final : public QMainWindow {
     void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();
     void openDataCompare();
+    DataGeneratorPane *openDataGenerator(const QString &profileId = {}, const quesail::CatalogNode &node = {});
     void openQueryHistory();
     void openImportWizard();
     void openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node);
@@ -354,6 +358,11 @@ class MainWindow final : public QMainWindow {
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
+    SearchWorkbenchPane *openSearchWorkbench(const QString &id, const QString &section = {}, const QString &selectedIndex = {});
+    MongoWorkbenchPane *openMongoWorkbench(const QString &id,
+                                           const QString &section = {},
+                                           const QString &database = {},
+                                           const QString &collection = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true,
                              SshViewMode viewMode = static_cast<SshViewMode>(0));
     QList<SshPane*> sshPanes() const;

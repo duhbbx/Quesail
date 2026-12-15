@@ -28,6 +28,10 @@ if translation.exists():
 i18n_dir=binary.parent/'i18n'
 if i18n_dir.is_dir():
     shutil.copytree(i18n_dir,stage/'i18n',dirs_exist_ok=True)
+jdbc_bridge=binary.parent/'jdbc'/'quesail-jdbc-bridge.jar'
+if jdbc_bridge.is_file():
+    (stage/'jdbc').mkdir(exist_ok=True)
+    shutil.copy2(jdbc_bridge,stage/'jdbc'/'quesail-jdbc-bridge.jar')
 (stage/'qt.conf').write_text('[Paths]\nPlugins=.\n')
 licenses=stage/'licenses';licenses.mkdir()
 shutil.copy2(root/'LICENSE', licenses/'Quesail-LICENSE')
@@ -55,7 +59,7 @@ for path in stage.rglob('*'):
         if d.startswith('api-ms-win-crt-') or d=='ucrtbase.dll':raise SystemExit('Unexpected UCRT dependency: '+dep)
         if d not in available and d not in system:raise SystemExit('Unpackaged dependency: '+dep)
 (stage/'dependency-audit.json').write_text(json.dumps(audit,indent=2))
-(stage/'README.txt').write_text(f'Quesail {version} - Windows {windows} x64 compatibility build\n\nExtract the entire ZIP to a folder, then run quesail.exe. Do not copy only the EXE.\nThis initial legacy edition includes SQLite only. It does not include the Mac edition remote drivers.\nBuilt with Qt 5.15.2 and the legacy MSVCRT runtime; no UCRT package is required by its imports.\nRun this build on the target Windows version before deploying it. Windows 7 requires SP1.\nUse the included sample database first. Query and table/data editing use the same native UI.\nSource/build instructions: BUILDING.md in the project.\n')
+(stage/'README.txt').write_text(f'Quesail {version} - Windows {windows} x64 compatibility build\n\nExtract the entire ZIP to a folder, then run quesail.exe. Do not copy only the EXE.\nBuilt with Qt 5.15.2 and the legacy MSVCRT runtime; no UCRT package is required by its imports.\nJDBC database drivers use the bundled quesail-jdbc-bridge.jar together with on-demand JRE 17 or a local Java 17+ runtime.\nNote: Running Java 17 on bare Windows 7 SP1 requires Microsoft Update KB2999226 (Universal C Runtime).\nRun this build on the target Windows version before deploying it. Windows 7 requires SP1.\nUse the included sample database first. Query and table/data editing use the same native UI.\nSource/build instructions: BUILDING.md in the project.\n')
 output=root/'dist'/f'Quesail-{version}-{platform}-Portable.zip'
 with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
     for path in stage.rglob('*'):

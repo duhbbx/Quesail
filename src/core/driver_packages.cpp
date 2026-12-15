@@ -1,5 +1,12 @@
 #include "quesail/driver_packages.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/version.hpp"
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -104,7 +111,11 @@ QString packagePlatform() {
 # endif
     const QString os = "macos";
 #elif defined(Q_OS_WIN)
+# if defined(QUESAIL_WIN7)
+    const QString os = "windows7";
+# else
     const QString os = "windows";
+# endif
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     const QString os = "linux";
 #else
@@ -113,8 +124,8 @@ QString packagePlatform() {
 #endif
     if (arch == "aarch64") arch = "arm64";
     if (arch != "arm64" && arch != "x86_64") return {};
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    if (arch != "x86_64") return {}; // Hosted release builds currently produce x64 packages.
+#if defined(Q_OS_WIN)
+    if (arch != "x86_64") return {}; // Hosted Windows release builds currently produce x64 packages.
 #endif
     return os + '-' + arch;
 }
@@ -430,8 +441,12 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Redis: {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
+        if (package == DriverPackage::Redis && platform == QStringLiteral("windows7-x86_64"))
+            return {};
         const auto prefix = package == DriverPackage::Java ? "JRE" : "Driver-Redis";
-        return {QString("Quesail-%1-%2-%3.tar.gz").arg(quesail::coreVersionString(), prefix, platform), {},
+        const auto ext = (package == DriverPackage::Java && platform == QStringLiteral("windows7-x86_64"))
+            ? QStringLiteral(".zip") : QStringLiteral(".tar.gz");
+        return {QString("Quesail-%1-%2-%3%4").arg(quesail::coreVersionString(), prefix, platform, ext), {},
                 {}, package == DriverPackage::Java ? 180 * mib : 8 * mib, true};
     }
     }
@@ -473,5 +488,41 @@ bool managedRedisSupported() {
 #else
     return false;
 #endif
+}
+
+bool isLegacyWindowsBuild() {
+#ifdef QUESAIL_WIN7
+    return true;
+#else
+    return false;
+#endif
+}
+
+int managedJavaMajorVersion() {
+#ifdef QUESAIL_WIN7
+    return 17;
+#else
+    return 25;
+#endif
+}
+
+bool windowsUcrtAvailable() {
+#ifdef Q_OS_WIN
+    if (HMODULE loaded = GetModuleHandleW(L"ucrtbase.dll"))
+        return loaded != nullptr;
+    if (HMODULE ucrt = LoadLibraryW(L"ucrtbase.dll")) {
+        FreeLibrary(ucrt);
+        return true;
+    }
+    return false;
+#else
+    return true;
+#endif
+}
+
+QString missingWindowsUcrtMessage() {
+    return quesail::trText(QStringLiteral(
+        "无法启动 Java 辅助进程：检测到当前 Windows 7/8 系统缺少通用 C 运行库（UCRT / ucrtbase.dll）。"
+        "请先安装微软系统更新补丁 KB2999226（Windows 7 需 SP1）或 Visual C++ 2015–2022 Redistributable 运行库后重试。"));
 }
 }

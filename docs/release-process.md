@@ -104,3 +104,9 @@ git push origin release/X.Y vX.Y.1
 
 - **仅修改文档时的快速跳过**：当 PR 或提交仅改动 `docs/**`、根目录 `*.md`、`.github/release.yml` 等非代码文件时，`ui-standards` 与 `secret-scan` 仍会正常执行，重型 C++ 编译与数据库集成测试会自动跳过。
 - **手动触发全平台验证**：可在 GitHub Actions `Desktop builds` 手动选择 `mode=full`（默认）进行全平台回归。
+
+---
+
+## 五、离线驱动与 Full-OSS 免安装包
+
+`Tagged Release` 会在 `publish-release` 阶段自动从 Maven Central 拉取并校验 10 个开源协议 JDBC 驱动，附带输出 `Quesail-<ver>-Drivers-Offline-OSS.tar.gz`、`Win11-x64-Full-OSS-Portable.zip` 与 `Linux-x86_64-Full-OSS-Portable.tar.gz`（**JRE 不随包内置**，保持作为独立 `Quesail-<ver>-JRE-<platform>.tar.gz` 在客户端按需下载或使用系统 Java 17+）。需要内网全量 16 驱动（含 Oracle / DB2 / 达梦 / 金仓 / GaussDB / IRIS）的离线包或自制 Portable 时，请使用 `scripts/bundle-offline-drivers.py`，详见 [docs/offline-drivers.md](offline-drivers.md)。

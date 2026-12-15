@@ -18,6 +18,28 @@ struct EditorCompletionResult {
   QString status;
   bool canUseMetadataRefresh = false;
 };
+
+enum class SearchCompletionScope {
+  Auto,
+  CommandJson,
+  RestBody,
+  QueryDsl,
+  Mapping,
+  Settings,
+  Document
+};
+
+struct SearchCompletionContext {
+  SearchCompletionScope scope = SearchCompletionScope::Auto;
+  QString restPath;
+  QStringList indices;
+  QStringList fields;
+  bool operator==(const SearchCompletionContext &other) const {
+    return scope == other.scope && restPath == other.restPath &&
+           indices == other.indices && fields == other.fields;
+  }
+  bool operator!=(const SearchCompletionContext &other) const { return !(*this == other); }
+};
 Q_DECLARE_METATYPE(EditorCompletionResult)
 // One active task per editor, two worker threads globally; context/revision
 // changes cancel old work. No drivers or live catalog calls are used here.
@@ -34,6 +56,16 @@ public:
   void invalidate();
   void noteEdit(int position, int removed, int added);
   void setRedisKeys(QVector<QByteArray> keys) { redisKeys_ = std::move(keys); invalidate(); }
+  void setSearchCompletionContext(SearchCompletionContext context) {
+    if (searchContext_ == context)
+      return;
+    const bool refresh = activeRequest_;
+    const auto activation = activation_;
+    searchContext_ = std::move(context);
+    invalidate();
+    if (refresh)
+      request(activation);
+  }
   void setSnippets(QVector<QPair<QString,QString>> items, QHash<QString, QString> abbreviations = {}) {
     snippets_ = std::move(items);
     abbreviations_ = std::move(abbreviations);
@@ -63,6 +95,7 @@ private:
   quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
   QString database_, schema_;
   QVector<QByteArray> redisKeys_;
+  SearchCompletionContext searchContext_;
   quesail::MetadataSnapshotPtr metadata_;
   QVector<quesail::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
