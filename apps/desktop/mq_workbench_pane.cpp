@@ -287,17 +287,17 @@ QWidget *MqWorkbenchPane::buildOverviewTab() {
     auto *splitter = new QSplitter(Qt::Vertical);
     QStringList topicHeaders;
     if (driverKind_ == quesail::DatabaseKind::RabbitMq) {
-        topicHeaders = {
+        topicHeaders = QStringList{
             QStringLiteral("队列名称"), QStringLiteral("类型"), QStringLiteral("节点"),
             QStringLiteral("就绪消息"), QStringLiteral("未确认"), QStringLiteral("消费者"), QStringLiteral("状态")
         };
     } else if (driverKind_ == quesail::DatabaseKind::Nats) {
-        topicHeaders = {
+        topicHeaders = QStringList{
             QStringLiteral("Stream 名称"), QStringLiteral("类型"), QStringLiteral("消息数"),
             QStringLiteral("详情"), QStringLiteral("状态")
         };
     } else {
-        topicHeaders = {
+        topicHeaders = QStringList{
             QStringLiteral("Topic 名称"), QStringLiteral("类型"), QStringLiteral("分区 / 队列数"),
             QStringLiteral("状态"), QStringLiteral("详情")
         };
