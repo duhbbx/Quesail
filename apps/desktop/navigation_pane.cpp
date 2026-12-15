@@ -2273,6 +2273,7 @@ void NavigationPane::queueCatalogRefresh(const QString &profileId, bool includeS
         if (!refreshItems_.contains(index))
             refreshItems_ << index;
     }
+    invalidatePrefetchedCounts(profileId);
     scheduleRefresh();
 }
 
@@ -2737,6 +2738,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
     emit catalogActivityChanged();
     if (catalogRequest_ == request)
         catalogRequest_.clear();
+    const auto next = qScopeGuard([this] { scheduleRefresh(); });
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, RequestRole).toString() != request)

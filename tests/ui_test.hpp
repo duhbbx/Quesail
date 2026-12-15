@@ -493,4 +493,5 @@ private slots:
     void submenuHoverSwitchingIsResponsiveAndPreservesDiagonalEntry();
     void compactCheckboxesZeroNavMarginAndThinScrollbars();
     void connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi();
+    void searchNoSqlWorkspaceTabsQuickCommandsAndAutoRefresh();
 };

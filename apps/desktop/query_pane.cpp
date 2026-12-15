@@ -237,6 +237,10 @@ void QueryPane::connectControls() {
             }
         });
     }
+    if (searchCommandMenu_) {
+        connect(searchCommandMenu_, &QMenu::aboutToShow, this, &QueryPane::rebuildSearchCommandMenu);
+        rebuildSearchCommandMenu();
+    }
     updateMongoViewControls();
     updateResultColumnActions();
 
@@ -353,6 +357,7 @@ void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
     if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
+    rebuildSearchCommandMenu();
     updateMongoViewControls();
     updateSqlActions();
 }
@@ -995,6 +1000,13 @@ void QueryPane::updateSqlActions() {
         format->setProperty("_qI18nTouched", true);
         format->setText(formatLabel);
     }
+    if (searchCommands_) {
+        const bool visible = kind == quesail::WorkspaceTabKind::Query && searchNoSql;
+        searchCommands_->setProperty("overflowExcluded", !visible);
+        searchCommands_->setVisible(visible);
+        searchCommands_->setEnabled(visible && scriptReady() && !editor->largeDocument() && !editor->isReadOnly());
+    }
+    updateResultTabVisibility();
     const bool command = quesail::isCommandDatabase(statementDriver_);
     const bool cql = quesail::isCqlFamily(statementDriver_);
     const bool influxSql = statementDriver_ == quesail::DatabaseKind::InfluxDb3;
@@ -1022,6 +1034,150 @@ bool QueryPane::allowSqlAction() {
         return false;
     }
     return true;
+}
+
+void QueryPane::updateResultTabVisibility() {
+    if (kind != quesail::WorkspaceTabKind::Query || !resultTabs)
+        return;
+    const bool showSqlTabs = !quesail::supportsSearchIndexManagement(statementDriver_);
+    QWidget *current = resultTabs->currentWidget();
+    bool currentHidden = false;
+    for (QWidget *sqlTab : {static_cast<QWidget *>(analysis),
+                            static_cast<QWidget *>(astView),
+                            generatedSqlPage_,
+                            static_cast<QWidget *>(planView)}) {
+        if (!sqlTab)
+            continue;
+        const int idx = resultTabs->indexOf(sqlTab);
+        if (idx < 0)
+            continue;
+        resultTabs->setTabVisible(idx, showSqlTabs);
+        if (!showSqlTabs && current == sqlTab)
+            currentHidden = true;
+    }
+    if (currentHidden) {
+        const int primaryIdx = primaryPage_ ? resultTabs->indexOf(primaryPage_) : -1;
+        QWidget *fallback = (primaryIdx >= 0 && resultTabs->isTabVisible(primaryIdx))
+            ? static_cast<QWidget *>(primaryPage_)
+            : static_cast<QWidget *>(messages);
+        if (fallback && resultTabs->indexOf(fallback) >= 0)
+            resultTabs->setCurrentWidget(fallback);
+    }
+}
+
+void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
+    if (!editor || editor->isReadOnly() || !scriptReady() || editor->largeDocument())
+        return;
+    const QString text = QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented));
+    QTextCursor cursor(editor->document());
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(text);
+    cursor.endEditBlock();
+    editor->setTextCursor(cursor);
+    editor->setFocus();
+}
+
+void QueryPane::rebuildSearchCommandMenu() {
+    if (!searchCommandMenu_)
+        return;
+    searchCommandMenu_->clear();
+    if (!quesail::supportsSearchIndexManagement(statementDriver_))
+        return;
+
+    using Icon = quesail::ui::QuickActionIcon;
+    const bool isSolr = statementDriver_ == quesail::DatabaseKind::Solr;
+    const bool isMeili = statementDriver_ == quesail::DatabaseKind::Meilisearch;
+    const bool isSearch = quesail::isSearchService(statementDriver_);
+
+    const auto addTemplate = [&](Icon icon, const QString &label, const QJsonObject &command) {
+        quesail::ui::addIconAction(*searchCommandMenu_, icon, label, this, [this, command] {
+            insertSearchCommandTemplate(command);
+        });
+    };
+
+    addTemplate(Icon::Info, QStringLiteral("查看服务信息"), QJsonObject{{"operation", "info"}});
+    addTemplate(Icon::Tables, QStringLiteral("列出索引"), QJsonObject{{"operation", "indices"}});
+    if (!isMeili)
+        addTemplate(Icon::Link, QStringLiteral("列出别名"), QJsonObject{{"operation", "aliases"}});
+    addTemplate(Icon::Columns, QStringLiteral("查看字段映射"),
+                QJsonObject{{"operation", "mapping"}, {"index", "my_index"}});
+
+    QJsonObject searchBody;
+    if (isSolr) {
+        searchBody = QJsonObject{{"query", "*:*"}, {"limit", 20}};
+    } else if (isMeili) {
+        searchBody = QJsonObject{{"q", ""}, {"limit", 20}};
+    } else {
+        searchBody = QJsonObject{{"query", QJsonObject{{"match_all", QJsonObject{}}}}, {"size", 20}};
+    }
+    addTemplate(Icon::Search, QStringLiteral("搜索文档"),
+                QJsonObject{{"operation", "search"}, {"index", "my_index"}, {"body", searchBody}});
+
+    if (isSearch) {
+        addTemplate(Icon::Filter, QStringLiteral("条件过滤搜索"),
+                    QJsonObject{{"operation", "search"},
+                                {"index", "my_index"},
+                                {"body", QJsonObject{{"query", QJsonObject{{"bool", QJsonObject{
+                                    {"filter", QJsonArray{QJsonObject{{"term", QJsonObject{{"status", "active"}}}}}}}}}},
+                                    {"size", 20}}}});
+        addTemplate(Icon::Bi, QStringLiteral("聚合统计搜索"),
+                    QJsonObject{{"operation", "search"},
+                                {"index", "my_index"},
+                                {"body", QJsonObject{{"size", 0},
+                                    {"aggs", QJsonObject{{"by_status", QJsonObject{
+                                        {"terms", QJsonObject{{"field", "status"}, {"size", 10}}}}}}}}}});
+    }
+
+    searchCommandMenu_->addSeparator();
+
+    QJsonObject createBody;
+    if (isSolr) {
+        createBody = QJsonObject{{"configSet", "_default"}, {"numShards", 1}, {"replicationFactor", 1}};
+    } else if (isMeili) {
+        createBody = QJsonObject{{"primaryKey", "id"}};
+    } else {
+        createBody = QJsonObject{
+            {"settings", QJsonObject{{"number_of_shards", 1}}},
+            {"mappings", QJsonObject{{"properties", QJsonObject{{"title", QJsonObject{{"type", "text"}}}}}}}};
+    }
+    addTemplate(Icon::Add, QStringLiteral("新建索引"),
+                QJsonObject{{"operation", "createIndex"}, {"index", "my_index"}, {"body", createBody}});
+
+    QJsonObject settingsBody;
+    if (isSolr)
+        settingsBody = QJsonObject{{"readOnly", false}};
+    else if (isMeili)
+        settingsBody = QJsonObject{{"searchableAttributes", QJsonArray{"title"}}};
+    else
+        settingsBody = QJsonObject{{"index", QJsonObject{{"refresh_interval", "1s"}}}};
+    addTemplate(Icon::Settings, QStringLiteral("更新索引设置"),
+                QJsonObject{{"operation", "updateIndexSettings"},
+                            {"index", "my_index"},
+                            {"uuid", ""},
+                            {"body", settingsBody}});
+
+    if (!isSolr) {
+        const QJsonObject mappingBody = isMeili
+            ? QJsonObject{{"primaryKey", "id"}}
+            : QJsonObject{{"properties", QJsonObject{{"title", QJsonObject{{"type", "text"}}}}}};
+        addTemplate(Icon::Edit, QStringLiteral("更新字段映射"),
+                    QJsonObject{{"operation", "updateIndexMapping"},
+                                {"index", "my_index"},
+                                {"uuid", ""},
+                                {"body", mappingBody}});
+    }
+
+    addTemplate(Icon::Remove, QStringLiteral("删除索引"),
+                QJsonObject{{"operation", "deleteIndex"},
+                            {"index", "my_index"},
+                            {"uuid", ""},
+                            {"confirm", "my_index"}});
+
+    if (isMeili) {
+        addTemplate(Icon::Refresh, QStringLiteral("查看异步任务"),
+                    QJsonObject{{"operation", "task"}, {"taskUid", 0}});
+    }
 }
 
 void QueryPane::updateScriptPolicy(const QString &progress) {
@@ -3480,6 +3636,8 @@ void QueryPane::changeEvent(QEvent *event) {
             astView->setReport(analysisOutcome_.analysis);
         if (generatedSql && !generatedPending_ && !analysisOutcome_.analysis.statements.isEmpty())
             renderGeneratedSql();
+        if (searchCommandMenu_)
+            rebuildSearchCommandMenu();
     }
 }
 
