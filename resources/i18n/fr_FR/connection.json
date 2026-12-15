@@ -657,6 +657,7 @@
     "正在处理其他数据库操作，请稍后刷新。": "Une autre opération de base de données est en cours. Veuillez actualiser plus tard.",
     "正在处理其他数据库操作，请稍后重新加载。": "Une autre opération de base de données est en cours. Veuillez recharger plus tard.",
     "正在处理其他数据库操作，请稍后重试。": "Une autre opération de base de données est en cours. Veuillez réessayer plus tard.",
+    "正在处理连接备份，请稍候": "Traitement de l'archive de connexions en cours, veuillez patienter",
     "正在导出连接…": "Exportation des connexions…",
     "正在执行表空间操作…": "Exécution de l'opération sur le tablespace…",
     "正在测试连接…": "Test de la connexion…",

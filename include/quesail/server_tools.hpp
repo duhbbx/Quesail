@@ -61,6 +61,70 @@ struct DockerContainerInfo {
     QString ports;
 };
 
+struct DnsEntryInfo {
+    QString source;
+    QString directive;
+    QString value;
+    QString detail;
+};
+
+struct FirewallRuleInfo {
+    QString backend;
+    QString scope;
+    QString target;
+    QString action;
+    QString source;
+    QString detail;
+};
+
+struct FirewallInspectResult {
+    QString backend;
+    QString status;
+    bool requiresPrivilege = false;
+    QString privilegeHint;
+    QVector<FirewallRuleInfo> rules;
+};
+
+struct PythonEnvInfo {
+    QString name;
+    QString kind;
+    QString version;
+    QString path;
+    bool active = false;
+};
+
+struct PythonPackageInfo {
+    QString name;
+    QString version;
+};
+
+struct PythonInspectResult {
+    QVector<PythonEnvInfo> environments;
+    QVector<PythonPackageInfo> packages;
+};
+
+struct SystemUpdateInfo {
+    QString package;
+    QString currentVersion;
+    QString candidateVersion;
+    QString source;
+    QString manager;
+};
+
+struct SystemUpdatesInspectResult {
+    QString distro;
+    QString manager;
+    bool requiresPrivilege = false;
+    QString privilegeHint;
+    QVector<SystemUpdateInfo> updates;
+};
+
+struct ServerFileSearchEntry {
+    QString path;
+    QString directory;
+    QString fileName;
+};
+
 NginxConfigSummary parseNginxConfig(const QString &text);
 SystemdUnitSummary parseSystemdUnit(const QString &text);
 FrpConfigSummary parseFrpConfig(const QString &text);
@@ -69,6 +133,20 @@ QVector<ServerProcessInfo> parsePsAuxOutput(const QString &text);
 QVector<SystemdUnitInfo> parseSystemdUnitsOutput(const QString &text);
 QVector<DockerContainerInfo> parseDockerPsOutput(const QString &text);
 QVector<QPair<QString, QString>> parseResolvConf(const QString &text);
+
+QString serverDnsInspectCommand();
+QVector<DnsEntryInfo> parseDnsInspectOutput(const QString &text);
+
+QString serverFirewallInspectCommand();
+FirewallInspectResult parseFirewallInspectOutput(const QString &text);
+
+QString serverPythonInspectCommand();
+PythonInspectResult parsePythonInspectOutput(const QString &text);
+
+QString serverUpdatesInspectCommand();
+SystemUpdatesInspectResult parseSystemUpdatesOutput(const QString &text);
+
+QVector<ServerFileSearchEntry> parseServerFileSearchOutput(const QString &text);
 
 QString posixShellQuote(const QString &arg);
 QString serverFileSearchCommand(const QString &rootPath, const QString &nameGlob, const QString &contentPattern = {});

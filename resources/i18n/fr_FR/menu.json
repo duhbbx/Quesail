@@ -153,6 +153,7 @@
     "保存 SQL 草稿": "Enregistrer le brouillon SQL",
     "保存到查询库失败": "Échec de l'enregistrement dans la bibliothèque de requêtes",
     "保存同步连接失败": "Échec de l'enregistrement de la connexion de synchronisation",
+    "保存工作区会话失败": "Échec de l'enregistrement de la session d'espace de travail",
     "保存当前筛选为配置": "Enregistrer le filtre actuel comme profil",
     "保存脱敏规则失败": "Échec de l'enregistrement des règles de masquage des données",
     "保存表视图配置": "Enregistrer la configuration de la vue de table",

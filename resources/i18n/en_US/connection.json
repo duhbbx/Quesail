@@ -657,6 +657,7 @@
     "正在处理其他数据库操作，请稍后刷新。": "Another database operation is in progress. Please refresh later.",
     "正在处理其他数据库操作，请稍后重新加载。": "Another database operation is in progress. Please reload later.",
     "正在处理其他数据库操作，请稍后重试。": "Another database operation is in progress. Please try again later.",
+    "正在处理连接备份，请稍候": "Processing connection archive, please wait",
     "正在导出连接…": "Exporting connections…",
     "正在执行表空间操作…": "Running tablespace operation…",
     "正在测试连接…": "Testing connection…",

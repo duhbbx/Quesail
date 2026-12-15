@@ -34,11 +34,11 @@
 
 **目标**：消除 GUI 线程残留阻塞调用，把已拆分独立的 SSH 功能从“每次建连执行单条脚本”升级为低延迟、可操作的运维工作台。
 
-- [ ] **SSH 会话池化与持久化复用**：新增线程安全的 `SshSessionPool`（按主机配置键维护带心跳保活、空闲超时回收和取消隔离的工作线程 SSH 会话），避免 `ServerOpsPane`（[`apps/desktop/server_ops_pane.cpp`](../apps/desktop/server_ops_pane.cpp)）每次刷新或切换动作都重新握手连接。
-- [ ] **彻底清理 GUI 线程同步等待与嵌套事件循环**：
+- [x] **SSH 会话池化与持久化复用**：新增线程安全的 `SshSessionPool`（按主机配置键维护带心跳保活、空闲超时回收和取消隔离的工作线程 SSH 会话），避免 `ServerOpsPane`（[`apps/desktop/server_ops_pane.cpp`](../apps/desktop/server_ops_pane.cpp)）每次刷新或切换动作都重新握手连接。
+- [x] **彻底清理 GUI 线程同步等待与嵌套事件循环**：
   - 消除 [`apps/desktop/infra_browser_pane.cpp`](../apps/desktop/infra_browser_pane.cpp)、[`apps/desktop/quick_backup.cpp`](../apps/desktop/quick_backup.cpp)、[`apps/desktop/driver_manager_pane.cpp`](../apps/desktop/driver_manager_pane.cpp)、[`apps/desktop/agent_mcp_settings.cpp`](../apps/desktop/agent_mcp_settings.cpp) 中在主线程调用 `QProcess::waitForFinished(...)` 的路径，改为信号异步驱动。
   - 将 [`apps/desktop/workspace_session_store.cpp`](../apps/desktop/workspace_session_store.cpp) 和 [`apps/desktop/connection_transfer.cpp`](../apps/desktop/connection_transfer.cpp) 中的阻塞式 `QEventLoop` 替换为显式异步状态或关窗收尾队列，消除重入风险。
-- [ ] **深化独立 SSH 子视图功能**：为「DNS 配置」「防火墙管理」「Python 环境」「系统更新」「进程监控」「文件搜索」补充结构化解析表格/筛选栏、常见发行版（Debian/Ubuntu、RHEL/Rocky/Fedora、Arch、macOS）自适应探测以及安全的显式权限/确认操作提示（不自动保存任何 sudo 密码）。
+- [x] **深化独立 SSH 子视图功能**：为「DNS 配置」「防火墙管理」「Python 环境」「系统更新」「进程监控」「文件搜索」补充结构化解析表格/筛选栏、常见发行版（Debian/Ubuntu、RHEL/Rocky/Fedora、Arch、macOS）自适应探测以及安全的显式权限/确认操作提示（不自动保存任何 sudo 密码）。
 
 **验证门槛**：无新增或残留 `waitForFinished` 阻塞主线程；SSH 复用会话断线重连与取消测试通过；`UiTest`、`InfraConnectionsTest` 与主题测试全绿。
 

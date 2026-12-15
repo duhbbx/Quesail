@@ -657,6 +657,7 @@
     "正在处理其他数据库操作，请稍后刷新。": "Ein anderer Datenbankvorgang wird ausgeführt. Bitte aktualisieren Sie später.",
     "正在处理其他数据库操作，请稍后重新加载。": "Ein anderer Datenbankvorgang wird ausgeführt. Bitte laden Sie später neu.",
     "正在处理其他数据库操作，请稍后重试。": "Ein anderer Datenbankvorgang wird ausgeführt. Bitte versuchen Sie es später erneut.",
+    "正在处理连接备份，请稍候": "Verbindungsarchiv wird verarbeitet, bitte warten",
     "正在导出连接…": "Verbindungen werden exportiert…",
     "正在执行表空间操作…": "Tablespace-Vorgang wird ausgeführt…",
     "正在测试连接…": "Verbindung wird getestet…",

@@ -153,6 +153,7 @@
     "保存 SQL 草稿": "Save SQL Draft",
     "保存到查询库失败": "Failed to save to query library",
     "保存同步连接失败": "Failed to save sync connection",
+    "保存工作区会话失败": "Failed to save workspace session",
     "保存当前筛选为配置": "Save Current Filter as Profile",
     "保存脱敏规则失败": "Failed to save data masking rules",
     "保存表视图配置": "Save Table View Configuration",

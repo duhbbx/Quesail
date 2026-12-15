@@ -84,7 +84,10 @@ private:
     QWidget *buildClusterTab();
 
     void refreshProcesses();
+    void filterProcessesModel();
+    void killSelectedProcess(int signal);
     void refreshSystemdUnits();
+    void filterSystemdUnitsModel();
     void runSystemdAction(const QString &action);
     void loadSelectedSystemdUnitFile();
 
@@ -95,10 +98,15 @@ private:
     void runDockerAction(const QString &action);
 
     void refreshDns();
+    void filterDnsModel();
     void refreshFirewall();
+    void filterFirewallModel();
     void refreshPython();
+    void filterPythonModels();
     void refreshUpdates();
+    void filterUpdatesModel();
     void runFileSearch();
+    void filterFileSearchResults();
     void runClusterCommand();
 
     QVector<quesail::ConnectionProfile> sshProfiles_;
@@ -142,17 +150,44 @@ private:
     QPlainTextEdit *dockerLogView_ = nullptr;
 
     // Network / Firewall / DNS / Python / Updates
+    QLineEdit *dnsFilterEdit_ = nullptr;
+    QTableView *dnsGrid_ = nullptr;
+    QStandardItemModel *dnsModel_ = nullptr;
+    QVector<quesail::DnsEntryInfo> dnsEntries_;
     QPlainTextEdit *dnsView_ = nullptr;
-    QPlainTextEdit *firewallView_ = nullptr;
-    QPlainTextEdit *pythonView_ = nullptr;
-    QPlainTextEdit *updatesView_ = nullptr;
     QLineEdit *dnsLookupEdit_ = nullptr;
+
+    QLineEdit *firewallFilterEdit_ = nullptr;
+    QLabel *firewallStatusLabel_ = nullptr;
+    QLabel *firewallPrivilegeLabel_ = nullptr;
+    QTableView *firewallGrid_ = nullptr;
+    QStandardItemModel *firewallModel_ = nullptr;
+    quesail::FirewallInspectResult firewallInspect_;
+    QPlainTextEdit *firewallView_ = nullptr;
+
+    QLineEdit *pythonFilterEdit_ = nullptr;
+    QTableView *pythonEnvGrid_ = nullptr;
+    QStandardItemModel *pythonEnvModel_ = nullptr;
+    QTableView *pythonPkgGrid_ = nullptr;
+    QStandardItemModel *pythonPkgModel_ = nullptr;
+    quesail::PythonInspectResult pythonInspect_;
+    QPlainTextEdit *pythonView_ = nullptr;
+
+    QLineEdit *updatesFilterEdit_ = nullptr;
+    QLabel *updatesDistroLabel_ = nullptr;
+    QLabel *updatesPrivilegeLabel_ = nullptr;
+    QTableView *updatesGrid_ = nullptr;
+    QStandardItemModel *updatesModel_ = nullptr;
+    quesail::SystemUpdatesInspectResult updatesInspect_;
+    QPlainTextEdit *updatesView_ = nullptr;
 
     // File Search
     QLineEdit *searchRootEdit_ = nullptr;
     QLineEdit *searchGlobEdit_ = nullptr;
     QLineEdit *searchTextEdit_ = nullptr;
+    QLineEdit *searchResultFilterEdit_ = nullptr;
     QListWidget *searchResultsList_ = nullptr;
+    QVector<quesail::ServerFileSearchEntry> searchEntries_;
     QPlainTextEdit *searchPreviewEdit_ = nullptr;
 
     // Cluster

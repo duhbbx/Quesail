@@ -153,6 +153,7 @@
     "保存 SQL 草稿": "SQL-Entwurf speichern",
     "保存到查询库失败": "Speichern in der Abfragebibliothek fehlgeschlagen",
     "保存同步连接失败": "Speichern der Synchronisierungsverbindung fehlgeschlagen",
+    "保存工作区会话失败": "Arbeitsbereichssitzung konnte nicht gespeichert werden",
     "保存当前筛选为配置": "Aktuellen Filter als Profil speichern",
     "保存脱敏规则失败": "Datenmaskierungsregeln konnten nicht gespeichert werden",
     "保存表视图配置": "Tabellenansichtskonfiguration speichern",

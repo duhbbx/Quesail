@@ -3,6 +3,8 @@
 #include "components.hpp"
 #include "database_job.hpp"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QHBoxLayout>
@@ -34,16 +36,17 @@ public:
 
 protected:
     void highlightBlock(const QString &text) override {
+        const auto &ed = quesail::activeThemeSpec().editor;
         static const QRegularExpression commentRe(QStringLiteral("#.*$"));
         if (mode_ == IniMode) {
             static const QRegularExpression sectionRe(QStringLiteral("^\\s*\\[[^\\]]+\\]"));
             static const QRegularExpression keyRe(QStringLiteral("^\\s*([A-Za-z0-9_.-]+)\\s*="));
             if (const auto m = sectionRe.match(text); m.hasMatch())
-                setFormat(m.capturedStart(), m.capturedLength(), QColor("#7c3aed"));
+                setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.identifierSchema));
             if (const auto m = keyRe.match(text); m.hasMatch())
-                setFormat(m.capturedStart(1), m.capturedLength(1), QColor("#1e5ea8"));
+                setFormat(m.capturedStart(1), m.capturedLength(1), QColor(ed.keyword));
             if (const auto m = commentRe.match(text); m.hasMatch())
-                setFormat(m.capturedStart(), m.capturedLength(), QColor("#7a8694"));
+                setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.comment));
             return;
         }
         static const QRegularExpression stringRe(QStringLiteral("'[^']*'|\"[^\"]*\""));
@@ -51,18 +54,18 @@ protected:
         static const QRegularExpression varRe(QStringLiteral("\\$[A-Za-z0-9_]+"));
         for (auto it = keywordRe.globalMatch(text); it.hasNext();) {
             const auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), QColor("#1e5ea8"));
+            setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.keyword));
         }
         for (auto it = varRe.globalMatch(text); it.hasNext();) {
             const auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), QColor("#9c4a1a"));
+            setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.variableName));
         }
         for (auto it = stringRe.globalMatch(text); it.hasNext();) {
             const auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), QColor("#247867"));
+            setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.stringLiteral));
         }
         if (const auto m = commentRe.match(text); m.hasMatch())
-            setFormat(m.capturedStart(), m.capturedLength(), QColor("#7a8694"));
+            setFormat(m.capturedStart(), m.capturedLength(), QColor(ed.comment));
     }
 
 private:
@@ -76,6 +79,7 @@ QTableView *createOpsTable(QStandardItemModel *model, const char *name) {
     grid->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid->setSelectionMode(QAbstractItemView::SingleSelection);
     grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    grid->setSortingEnabled(true);
     grid->verticalHeader()->hide();
     grid->horizontalHeader()->setStretchLastSection(true);
     return grid;
@@ -85,8 +89,22 @@ QPlainTextEdit *createCodeEditor(const char *name, ConfSyntaxHighlighter::Mode m
     auto *edit = new quesail::ui::MultiLineInput;
     edit->setObjectName(QString::fromLatin1(name));
     edit->setReadOnly(readOnly);
-    new ConfSyntaxHighlighter(mode, edit->document());
+    auto *highlighter = new ConfSyntaxHighlighter(mode, edit->document());
+    quesail::ui::bindThemeRefresh(edit, [highlighter] { highlighter->rehighlight(); });
     return edit;
+}
+
+QLabel *createPrivilegeHintLabel(const char *name, const QString &text) {
+    auto *label = new QLabel(text);
+    label->setObjectName(QString::fromLatin1(name));
+    label->setWordWrap(true);
+    quesail::ui::bindThemeRefresh(label, [label] {
+        const auto &c = quesail::activeThemeSpec().colors;
+        label->setStyleSheet(
+            QStringLiteral("QLabel { color: %1; background: %2; border: 1px solid %3; border-radius: 4px; padding: 4px 8px; }")
+                .arg(c.textSecondary, c.bgSubtle, c.borderSubtle));
+    });
+    return label;
 }
 
 } // namespace
@@ -365,8 +383,7 @@ void ServerOpsPane::runRemoteCommand(const QString &profileId, const QString &co
     statusLabel_->setText("正在执行远程命令…");
     auto token = cancel_;
     runDatabaseJob(this, [profile = *profile, command, token] {
-        auto session = quesail::openSshSession(profile, token);
-        return session->execCommand(command, token);
+        return quesail::sharedSshSessionPool().execCommand(profile, command, token);
     }, [this, done = std::move(done)](std::optional<quesail::SshExecResult> result, const QString &error) {
         stopBtn_->setEnabled(false);
         if (!result)
@@ -391,8 +408,7 @@ void ServerOpsPane::readRemoteFile(const QString &profileId, const QString &path
     statusLabel_->setText(quesail::trText(QStringLiteral("正在读取远程文件 %1")).arg(path));
     auto token = cancel_;
     runDatabaseJob(this, [profile = *profile, path, token] {
-        auto session = quesail::openSshSession(profile, token);
-        return session->readFile(path);
+        return quesail::sharedSshSessionPool().readFile(profile, path, token);
     }, [this, path, done = std::move(done)](std::optional<quesail::SftpFileSnapshot> snap, const QString &error) {
         stopBtn_->setEnabled(false);
         statusLabel_->setText(snap ? quesail::trText(QStringLiteral("已读取 %1")).arg(path) : error);
@@ -414,8 +430,7 @@ void ServerOpsPane::writeRemoteFile(const QString &profileId, const QString &pat
     statusLabel_->setText(quesail::trText(QStringLiteral("正在写入远程文件 %1")).arg(path));
     auto token = cancel_;
     runDatabaseJob(this, [profile = *profile, path, content, token] {
-        auto session = quesail::openSshSession(profile, token);
-        session->saveFile(path, content, std::nullopt, nullptr);
+        quesail::sharedSshSessionPool().saveFile(profile, path, content, std::nullopt, nullptr, token);
         return true;
     }, [this, path, done = std::move(done)](std::optional<bool> ok, const QString &error) {
         stopBtn_->setEnabled(false);
@@ -433,36 +448,56 @@ QWidget *ServerOpsPane::buildProcessesTab() {
     compactToolbarRow(procBar, 0, 0, 0);
     procFilterEdit_ = new TextInput;
     procFilterEdit_->setObjectName("serverOpsProcFilter");
-    procFilterEdit_->setPlaceholderText("筛选进程（PID / 命令）");
+    procFilterEdit_->setPlaceholderText("筛选进程（用户 / PID / 状态 / 命令）");
     auto *procRefresh = new Button("读取进程", "serverOpsReadProcs", Icon::Refresh);
     procRefresh->setProperty("primary", true);
     auto *procKill = new Button("终止进程", "serverOpsKillProc", Icon::Stop);
+    auto *procForceKill = new Button("强制终止", "serverOpsForceKillProc", Icon::Erase);
     procBar->addWidget(procFilterEdit_, 1);
     procBar->addWidget(procRefresh);
     procBar->addWidget(procKill);
+    procBar->addWidget(procForceKill);
     procLayout->addLayout(procBar);
+
+    procLayout->addWidget(createPrivilegeHintLabel(
+        "serverOpsProcPrivilegeHint",
+        "仅能向当前 SSH 登录用户拥有权限的进程发送信号；结束系统进程需高权限（Quesail 不保存 sudo 密码）。"));
 
     procModel_ = new QStandardItemModel(this);
     procModel_->setHorizontalHeaderLabels({"用户", "PID", "CPU%", "内存%", "状态", "命令"});
     procGrid_ = createOpsTable(procModel_, "serverOpsProcGrid");
     procLayout->addWidget(procGrid_, 1);
 
+    connect(procFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterProcessesModel);
     connect(procRefresh, &QToolButton::clicked, this, &ServerOpsPane::refreshProcesses);
-    connect(procKill, &QToolButton::clicked, this, [this] {
-        if (!procGrid_ || !procModel_) return;
-        const auto idx = procGrid_->currentIndex();
-        if (!idx.isValid()) return;
-        const QString pid = procModel_->index(idx.row(), 1).data().toString();
-        bool ok = false;
-        const qint64 num = pid.toLongLong(&ok);
-        if (!ok || num <= 1) return;
-        if (QMessageBox::question(this, "终止进程", quesail::trText(QString("确定发送 SIGTERM 给 PID %1 ？")).arg(num)) != QMessageBox::Yes)
-            return;
-        runRemoteCommand(selectedServerId(), QString("kill -15 %1").arg(num), [this](auto, const QString &) {
-            refreshProcesses();
-        });
-    });
+    connect(procKill, &QToolButton::clicked, this, [this] { killSelectedProcess(15); });
+    connect(procForceKill, &QToolButton::clicked, this, [this] { killSelectedProcess(9); });
     return procPanel;
+}
+
+void ServerOpsPane::killSelectedProcess(int signal) {
+    if (!procGrid_ || !procModel_) return;
+    const auto idx = procGrid_->currentIndex();
+    if (!idx.isValid()) return;
+    const QString owner = procModel_->index(idx.row(), 0).data().toString();
+    const QString pid = procModel_->index(idx.row(), 1).data().toString();
+    const QString command = procModel_->index(idx.row(), 5).data().toString();
+    bool ok = false;
+    const qint64 num = pid.toLongLong(&ok);
+    if (!ok || num <= 1) return;
+    const QString sigName = signal == 9 ? QStringLiteral("SIGKILL (-9)") : QStringLiteral("SIGTERM (-15)");
+    const QString ownerWarn = owner == QStringLiteral("root")
+        ? QStringLiteral("\n") + quesail::trText(QStringLiteral("该进程属于 root，非 root SSH 用户可能因权限不足而失败。"))
+        : QString{};
+    const QString prompt = quesail::trText(QString("确定发送 %1 给 PID %2（%3 · %4）？%5"))
+                               .arg(sigName)
+                               .arg(num)
+                               .arg(owner, command.left(80), ownerWarn);
+    if (QMessageBox::question(this, signal == 9 ? "强制终止进程" : "终止进程", prompt) != QMessageBox::Yes)
+        return;
+    runRemoteCommand(selectedServerId(), QString("kill -%1 %2").arg(signal).arg(num), [this](auto, const QString &) {
+        refreshProcesses();
+    });
 }
 
 QWidget *ServerOpsPane::buildSystemdTab() {
@@ -504,6 +539,7 @@ QWidget *ServerOpsPane::buildSystemdTab() {
     systemdDiagLabel_->setWordWrap(true);
     sysLayout->addWidget(systemdDiagLabel_);
 
+    connect(unitFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterSystemdUnitsModel);
     connect(unitRead, &QToolButton::clicked, this, &ServerOpsPane::refreshSystemdUnits);
     connect(unitStart, &QToolButton::clicked, this, [this] { runSystemdAction("start"); });
     connect(unitStop, &QToolButton::clicked, this, [this] { runSystemdAction("stop"); });
@@ -528,16 +564,26 @@ void ServerOpsPane::refreshProcesses() {
     runRemoteCommand(selectedServerId(), "ps aux", [this](std::optional<quesail::SshExecResult> res, const QString &) {
         if (!res) return;
         processes_ = quesail::parsePsAuxOutput(res->stdoutText);
-        procModel_->removeRows(0, procModel_->rowCount());
-        const QString filter = procFilterEdit_->text().trimmed();
-        for (const auto &p : processes_) {
-            if (!filter.isEmpty() && !p.command.contains(filter, Qt::CaseInsensitive) && !p.pid.contains(filter))
-                continue;
-            procModel_->appendRow({new QStandardItem(p.user), new QStandardItem(p.pid),
-                                   new QStandardItem(p.cpu), new QStandardItem(p.mem),
-                                   new QStandardItem(p.stat), new QStandardItem(p.command)});
-        }
+        filterProcessesModel();
     });
+}
+
+void ServerOpsPane::filterProcessesModel() {
+    if (!procModel_ || !procFilterEdit_) return;
+    procModel_->removeRows(0, procModel_->rowCount());
+    const QString filter = procFilterEdit_->text().trimmed();
+    for (const auto &p : processes_) {
+        if (!filter.isEmpty() &&
+            !p.user.contains(filter, Qt::CaseInsensitive) &&
+            !p.pid.contains(filter, Qt::CaseInsensitive) &&
+            !p.stat.contains(filter, Qt::CaseInsensitive) &&
+            !p.command.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        procModel_->appendRow({new QStandardItem(p.user), new QStandardItem(p.pid),
+                               new QStandardItem(p.cpu), new QStandardItem(p.mem),
+                               new QStandardItem(p.stat), new QStandardItem(p.command)});
+    }
 }
 
 void ServerOpsPane::refreshSystemdUnits() {
@@ -546,17 +592,23 @@ void ServerOpsPane::refreshSystemdUnits() {
                      [this](std::optional<quesail::SshExecResult> res, const QString &) {
         if (!res) return;
         units_ = quesail::parseSystemdUnitsOutput(res->stdoutText);
-        unitModel_->removeRows(0, unitModel_->rowCount());
-        const QString filter = unitFilterEdit_->text().trimmed();
-        for (const auto &u : units_) {
-            if (!filter.isEmpty() && !u.unit.contains(filter, Qt::CaseInsensitive) &&
-                !u.description.contains(filter, Qt::CaseInsensitive))
-                continue;
-            unitModel_->appendRow({new QStandardItem(u.unit), new QStandardItem(u.load),
-                                   new QStandardItem(u.active), new QStandardItem(u.sub),
-                                   new QStandardItem(u.description)});
-        }
+        filterSystemdUnitsModel();
     });
+}
+
+void ServerOpsPane::filterSystemdUnitsModel() {
+    if (!unitModel_ || !unitFilterEdit_) return;
+    unitModel_->removeRows(0, unitModel_->rowCount());
+    const QString filter = unitFilterEdit_->text().trimmed();
+    for (const auto &u : units_) {
+        if (!filter.isEmpty() && !u.unit.contains(filter, Qt::CaseInsensitive) &&
+            !u.description.contains(filter, Qt::CaseInsensitive) &&
+            !u.active.contains(filter, Qt::CaseInsensitive))
+            continue;
+        unitModel_->appendRow({new QStandardItem(u.unit), new QStandardItem(u.load),
+                               new QStandardItem(u.active), new QStandardItem(u.sub),
+                               new QStandardItem(u.description)});
+    }
 }
 
 void ServerOpsPane::runSystemdAction(const QString &action) {
@@ -806,124 +858,322 @@ QWidget *ServerOpsPane::buildDnsTab() {
     compactToolbarRow(bar, 0, 0, 0);
     auto *refreshBtn = new Button("读取 DNS 配置", "serverOpsDnsRefresh", Icon::Refresh);
     refreshBtn->setProperty("primary", true);
+    dnsFilterEdit_ = new TextInput;
+    dnsFilterEdit_->setObjectName("serverOpsDnsFilter");
+    dnsFilterEdit_->setPlaceholderText("筛选 DNS 记录（来源 / 指令 / 值）");
     dnsLookupEdit_ = new TextInput;
     dnsLookupEdit_->setObjectName("serverOpsDnsDomain");
     dnsLookupEdit_->setPlaceholderText("域名解析测试，例如 example.com");
     auto *dnsTestBtn = new Button("测试 DNS 解析", "serverOpsDnsLookup", Icon::Search);
     bar->addWidget(refreshBtn);
-    bar->addSpacing(8);
+    bar->addWidget(dnsFilterEdit_, 1);
     bar->addWidget(dnsLookupEdit_, 1);
     bar->addWidget(dnsTestBtn);
     layout->addLayout(bar);
 
+    auto *split = new QSplitter(Qt::Vertical);
+    dnsModel_ = new QStandardItemModel(this);
+    dnsModel_->setHorizontalHeaderLabels({"来源", "指令", "值", "作用域/备注"});
+    dnsGrid_ = createOpsTable(dnsModel_, "serverOpsDnsGrid");
     dnsView_ = new MultiLineInput;
     dnsView_->setObjectName("serverOpsDnsView");
     dnsView_->setReadOnly(true);
-    layout->addWidget(dnsView_, 1);
+    split->addWidget(dnsGrid_);
+    split->addWidget(dnsView_);
+    split->setSizes({240, 180});
+    layout->addWidget(split, 1);
 
     auto runLookup = [this] {
         if (!dnsLookupEdit_) return;
         const QString host = dnsLookupEdit_->text().trimmed();
         if (host.isEmpty()) return;
-        const QString cmd = QString("getent ahosts %1 || nslookup %1").arg(quesail::posixShellQuote(host));
+        const QString cmd = QString("getent ahosts %1 || nslookup %1 || dig +short %1").arg(quesail::posixShellQuote(host));
         runRemoteCommand(selectedServerId(), cmd, [this](std::optional<quesail::SshExecResult> res, const QString &) {
             if (!res || !dnsView_) return;
             dnsView_->appendPlainText(quesail::trText(QStringLiteral("\n--- DNS 查询 ---\n%1%2")).arg(res->stdoutText, res->stderrText));
         });
     };
+    connect(dnsFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterDnsModel);
     connect(refreshBtn, &QToolButton::clicked, this, &ServerOpsPane::refreshDns);
     connect(dnsTestBtn, &QToolButton::clicked, this, runLookup);
     connect(dnsLookupEdit_, &QLineEdit::returnPressed, this, runLookup);
     return page;
 }
 
-namespace {
-QWidget *buildSimpleInspectTab(const QString &buttonLabel,
-                               const char *buttonName,
-                               QPlainTextEdit *&viewOut,
-                               const char *viewName,
-                               ServerOpsPane *owner,
-                               void (ServerOpsPane::*slot)()) {
+QWidget *ServerOpsPane::buildFirewallTab() {
     using namespace quesail::ui;
+    using Icon = QuickActionIcon;
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
+
     auto *bar = new QHBoxLayout;
     compactToolbarRow(bar, 0, 0, 0);
-    auto *refreshBtn = new Button(buttonLabel, buttonName, QuickActionIcon::Refresh);
+    auto *refreshBtn = new Button("读取防火墙规则", "serverOpsFirewallRefresh", Icon::Refresh);
     refreshBtn->setProperty("primary", true);
+    firewallFilterEdit_ = new TextInput;
+    firewallFilterEdit_->setObjectName("serverOpsFirewallFilter");
+    firewallFilterEdit_->setPlaceholderText("筛选防火墙规则（区域/链 / 端口 / 动作 / 来源）");
+    firewallStatusLabel_ = new QLabel("尚未读取");
+    firewallStatusLabel_->setObjectName("serverOpsFirewallStatus");
     bar->addWidget(refreshBtn);
-    bar->addStretch();
+    bar->addWidget(firewallFilterEdit_, 1);
+    bar->addWidget(firewallStatusLabel_);
     layout->addLayout(bar);
 
-    viewOut = new MultiLineInput;
-    viewOut->setObjectName(QString::fromLatin1(viewName));
-    viewOut->setReadOnly(true);
-    layout->addWidget(viewOut, 1);
+    firewallPrivilegeLabel_ = createPrivilegeHintLabel(
+        "serverOpsFirewallPrivilegeHint",
+        "只读探测 ufw / firewalld / nftables / iptables / macOS 防火墙；修改规则需确认并在终端使用高权限账号（Quesail 不保存 sudo 密码）。");
+    layout->addWidget(firewallPrivilegeLabel_);
 
-    QObject::connect(refreshBtn, &QToolButton::clicked, owner, slot);
+    auto *split = new QSplitter(Qt::Vertical);
+    firewallModel_ = new QStandardItemModel(this);
+    firewallModel_->setHorizontalHeaderLabels({"引擎", "区域/链", "目标/规则", "动作", "来源", "详情"});
+    firewallGrid_ = createOpsTable(firewallModel_, "serverOpsFirewallGrid");
+    firewallView_ = new MultiLineInput;
+    firewallView_->setObjectName("serverOpsFirewallView");
+    firewallView_->setReadOnly(true);
+    split->addWidget(firewallGrid_);
+    split->addWidget(firewallView_);
+    split->setSizes({260, 170});
+    layout->addWidget(split, 1);
+
+    connect(firewallFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterFirewallModel);
+    connect(refreshBtn, &QToolButton::clicked, this, &ServerOpsPane::refreshFirewall);
     return page;
-}
-} // namespace
-
-QWidget *ServerOpsPane::buildFirewallTab() {
-    return buildSimpleInspectTab("读取防火墙规则", "serverOpsFirewallRefresh",
-                                 firewallView_, "serverOpsFirewallView",
-                                 this, &ServerOpsPane::refreshFirewall);
 }
 
 QWidget *ServerOpsPane::buildPythonTab() {
-    return buildSimpleInspectTab("读取 Python 环境", "serverOpsPythonRefresh",
-                                 pythonView_, "serverOpsPythonView",
-                                 this, &ServerOpsPane::refreshPython);
+    using namespace quesail::ui;
+    using Icon = QuickActionIcon;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *bar = new QHBoxLayout;
+    compactToolbarRow(bar, 0, 0, 0);
+    auto *refreshBtn = new Button("读取 Python 环境", "serverOpsPythonRefresh", Icon::Refresh);
+    refreshBtn->setProperty("primary", true);
+    pythonFilterEdit_ = new TextInput;
+    pythonFilterEdit_->setObjectName("serverOpsPythonFilter");
+    pythonFilterEdit_->setPlaceholderText("筛选解释器、虚拟环境或已安装包");
+    bar->addWidget(refreshBtn);
+    bar->addWidget(pythonFilterEdit_, 1);
+    layout->addLayout(bar);
+
+    auto *split = new QSplitter(Qt::Vertical);
+    pythonEnvModel_ = new QStandardItemModel(this);
+    pythonEnvModel_->setHorizontalHeaderLabels({"环境", "类型", "版本", "路径", "状态"});
+    pythonEnvGrid_ = createOpsTable(pythonEnvModel_, "serverOpsPythonEnvGrid");
+
+    pythonPkgModel_ = new QStandardItemModel(this);
+    pythonPkgModel_->setHorizontalHeaderLabels({"已安装包", "版本"});
+    pythonPkgGrid_ = createOpsTable(pythonPkgModel_, "serverOpsPythonPkgGrid");
+
+    pythonView_ = new MultiLineInput;
+    pythonView_->setObjectName("serverOpsPythonView");
+    pythonView_->setReadOnly(true);
+
+    split->addWidget(pythonEnvGrid_);
+    split->addWidget(pythonPkgGrid_);
+    split->addWidget(pythonView_);
+    split->setSizes({170, 210, 130});
+    layout->addWidget(split, 1);
+
+    connect(pythonFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterPythonModels);
+    connect(refreshBtn, &QToolButton::clicked, this, &ServerOpsPane::refreshPython);
+    return page;
 }
 
 QWidget *ServerOpsPane::buildUpdatesTab() {
-    return buildSimpleInspectTab("检查系统更新", "serverOpsUpdatesRefresh",
-                                 updatesView_, "serverOpsUpdatesView",
-                                 this, &ServerOpsPane::refreshUpdates);
+    using namespace quesail::ui;
+    using Icon = QuickActionIcon;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+
+    auto *bar = new QHBoxLayout;
+    compactToolbarRow(bar, 0, 0, 0);
+    auto *refreshBtn = new Button("检查系统更新", "serverOpsUpdatesRefresh", Icon::Refresh);
+    refreshBtn->setProperty("primary", true);
+    updatesFilterEdit_ = new TextInput;
+    updatesFilterEdit_->setObjectName("serverOpsUpdatesFilter");
+    updatesFilterEdit_->setPlaceholderText("筛选可更新软件包或仓库来源");
+    updatesDistroLabel_ = new QLabel("支持 Debian/Ubuntu、RHEL/Rocky/Fedora、Arch、macOS");
+    updatesDistroLabel_->setObjectName("serverOpsUpdatesDistro");
+    bar->addWidget(refreshBtn);
+    bar->addWidget(updatesFilterEdit_, 1);
+    bar->addWidget(updatesDistroLabel_);
+    layout->addLayout(bar);
+
+    updatesPrivilegeLabel_ = createPrivilegeHintLabel(
+        "serverOpsUpdatesPrivilegeHint",
+        "仅执行只读更新检查；实际升级系统组件需由管理员在 SSH 终端手动确认并提权执行（Quesail 不保存 sudo 密码）。");
+    layout->addWidget(updatesPrivilegeLabel_);
+
+    auto *split = new QSplitter(Qt::Vertical);
+    updatesModel_ = new QStandardItemModel(this);
+    updatesModel_->setHorizontalHeaderLabels({"软件包", "当前版本", "可更新版本", "来源", "包管理器"});
+    updatesGrid_ = createOpsTable(updatesModel_, "serverOpsUpdatesGrid");
+    updatesView_ = new MultiLineInput;
+    updatesView_->setObjectName("serverOpsUpdatesView");
+    updatesView_->setReadOnly(true);
+    split->addWidget(updatesGrid_);
+    split->addWidget(updatesView_);
+    split->setSizes({260, 170});
+    layout->addWidget(split, 1);
+
+    connect(updatesFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterUpdatesModel);
+    connect(refreshBtn, &QToolButton::clicked, this, &ServerOpsPane::refreshUpdates);
+    return page;
 }
 
 void ServerOpsPane::refreshDns() {
-    runRemoteCommand(selectedServerId(), QStringLiteral("cat /etc/resolv.conf 2>&1"),
+    runRemoteCommand(selectedServerId(), quesail::serverDnsInspectCommand(),
                      [this](std::optional<quesail::SshExecResult> res, const QString &) {
-        if (!res || !dnsView_) return;
-        const auto entries = quesail::parseResolvConf(res->stdoutText);
-        QString summary = res->stdoutText;
-        if (!entries.isEmpty()) {
-            QStringList lines{quesail::trText(QString("解析到 %1 条指令：")).arg(entries.size())};
-            for (const auto &pair : entries)
-                lines << pair.first + QStringLiteral(" = ") + pair.second;
-            summary = quesail::trText(QStringLiteral("%1\n\n--- 原始内容 ---\n%2")).arg(lines.join('\n'), res->stdoutText);
-        }
-        dnsView_->setPlainText(summary);
+        if (!res) return;
+        dnsEntries_ = quesail::parseDnsInspectOutput(res->stdoutText + res->stderrText);
+        filterDnsModel();
+        if (dnsView_) dnsView_->setPlainText(res->stdoutText + res->stderrText);
     });
+}
+
+void ServerOpsPane::filterDnsModel() {
+    if (!dnsModel_ || !dnsFilterEdit_) return;
+    dnsModel_->removeRows(0, dnsModel_->rowCount());
+    const QString filter = dnsFilterEdit_->text().trimmed();
+    for (const auto &entry : dnsEntries_) {
+        if (!filter.isEmpty() &&
+            !entry.source.contains(filter, Qt::CaseInsensitive) &&
+            !entry.directive.contains(filter, Qt::CaseInsensitive) &&
+            !entry.value.contains(filter, Qt::CaseInsensitive) &&
+            !entry.detail.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        dnsModel_->appendRow({new QStandardItem(entry.source), new QStandardItem(entry.directive),
+                              new QStandardItem(entry.value), new QStandardItem(entry.detail)});
+    }
 }
 
 void ServerOpsPane::refreshFirewall() {
-    runRemoteCommand(selectedServerId(),
-                     QStringLiteral("ufw status verbose 2>/dev/null || firewall-cmd --list-all 2>/dev/null || iptables -L -n 2>&1"),
+    runRemoteCommand(selectedServerId(), quesail::serverFirewallInspectCommand(),
                      [this](std::optional<quesail::SshExecResult> fw, const QString &) {
-        if (fw && firewallView_)
-            firewallView_->setPlainText(fw->stdoutText + fw->stderrText);
+        if (!fw) return;
+        const QString combined = fw->stdoutText + fw->stderrText;
+        firewallInspect_ = quesail::parseFirewallInspectOutput(combined);
+        if (firewallStatusLabel_) {
+            firewallStatusLabel_->setText(quesail::trText(QString("引擎：%1 · 状态：%2"))
+                                              .arg(firewallInspect_.backend, firewallInspect_.status));
+        }
+        if (firewallPrivilegeLabel_ && firewallInspect_.requiresPrivilege && !firewallInspect_.privilegeHint.isEmpty())
+            firewallPrivilegeLabel_->setText(firewallInspect_.privilegeHint);
+        filterFirewallModel();
+        if (firewallView_) firewallView_->setPlainText(combined);
     });
+}
+
+void ServerOpsPane::filterFirewallModel() {
+    if (!firewallModel_ || !firewallFilterEdit_) return;
+    firewallModel_->removeRows(0, firewallModel_->rowCount());
+    const QString filter = firewallFilterEdit_->text().trimmed();
+    for (const auto &rule : firewallInspect_.rules) {
+        if (!filter.isEmpty() &&
+            !rule.backend.contains(filter, Qt::CaseInsensitive) &&
+            !rule.scope.contains(filter, Qt::CaseInsensitive) &&
+            !rule.target.contains(filter, Qt::CaseInsensitive) &&
+            !rule.action.contains(filter, Qt::CaseInsensitive) &&
+            !rule.source.contains(filter, Qt::CaseInsensitive) &&
+            !rule.detail.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        firewallModel_->appendRow({new QStandardItem(rule.backend), new QStandardItem(rule.scope),
+                                   new QStandardItem(rule.target), new QStandardItem(rule.action),
+                                   new QStandardItem(rule.source), new QStandardItem(rule.detail)});
+    }
 }
 
 void ServerOpsPane::refreshPython() {
-    runRemoteCommand(selectedServerId(),
-                     QStringLiteral("which python3 python pip3 pyenv conda 2>/dev/null; python3 --version 2>&1; pyenv versions 2>/dev/null; conda info --envs 2>/dev/null; pip3 list 2>/dev/null | head -n 50"),
+    runRemoteCommand(selectedServerId(), quesail::serverPythonInspectCommand(),
                      [this](std::optional<quesail::SshExecResult> py, const QString &) {
-        if (py && pythonView_)
-            pythonView_->setPlainText(py->stdoutText + py->stderrText);
+        if (!py) return;
+        const QString combined = py->stdoutText + py->stderrText;
+        pythonInspect_ = quesail::parsePythonInspectOutput(combined);
+        filterPythonModels();
+        if (pythonView_) pythonView_->setPlainText(combined);
     });
 }
 
+void ServerOpsPane::filterPythonModels() {
+    if (!pythonFilterEdit_) return;
+    const QString filter = pythonFilterEdit_->text().trimmed();
+    if (pythonEnvModel_) {
+        pythonEnvModel_->removeRows(0, pythonEnvModel_->rowCount());
+        for (const auto &env : pythonInspect_.environments) {
+            if (!filter.isEmpty() &&
+                !env.name.contains(filter, Qt::CaseInsensitive) &&
+                !env.kind.contains(filter, Qt::CaseInsensitive) &&
+                !env.version.contains(filter, Qt::CaseInsensitive) &&
+                !env.path.contains(filter, Qt::CaseInsensitive)) {
+                continue;
+            }
+            pythonEnvModel_->appendRow({
+                new QStandardItem(env.name),
+                new QStandardItem(env.kind),
+                new QStandardItem(env.version),
+                new QStandardItem(env.path),
+                new QStandardItem(env.active ? quesail::trText(QStringLiteral("当前激活"))
+                                             : quesail::trText(QStringLiteral("可用")))
+            });
+        }
+    }
+    if (pythonPkgModel_) {
+        pythonPkgModel_->removeRows(0, pythonPkgModel_->rowCount());
+        for (const auto &pkg : pythonInspect_.packages) {
+            if (!filter.isEmpty() &&
+                !pkg.name.contains(filter, Qt::CaseInsensitive) &&
+                !pkg.version.contains(filter, Qt::CaseInsensitive)) {
+                continue;
+            }
+            pythonPkgModel_->appendRow({new QStandardItem(pkg.name), new QStandardItem(pkg.version)});
+        }
+    }
+}
+
 void ServerOpsPane::refreshUpdates() {
-    runRemoteCommand(selectedServerId(),
-                     QStringLiteral("apt list --upgradable 2>/dev/null | head -n 80 || dnf check-update -q 2>/dev/null || checkupdates 2>/dev/null || echo '未检测到可查询的包管理器'"),
+    runRemoteCommand(selectedServerId(), quesail::serverUpdatesInspectCommand(),
                      [this](std::optional<quesail::SshExecResult> up, const QString &) {
-        if (up && updatesView_)
-            updatesView_->setPlainText(up->stdoutText + up->stderrText);
+        if (!up) return;
+        const QString combined = up->stdoutText + up->stderrText;
+        updatesInspect_ = quesail::parseSystemUpdatesOutput(combined);
+        if (updatesDistroLabel_) {
+            const QString distroText = updatesInspect_.distro.isEmpty() ? QStringLiteral("未知发行版") : updatesInspect_.distro;
+            const QString mgrText = updatesInspect_.manager.isEmpty() ? QStringLiteral("-") : updatesInspect_.manager;
+            updatesDistroLabel_->setText(quesail::trText(QString("系统：%1 · 包管理器：%2")).arg(distroText, mgrText));
+        }
+        if (updatesPrivilegeLabel_ && updatesInspect_.requiresPrivilege && !updatesInspect_.privilegeHint.isEmpty())
+            updatesPrivilegeLabel_->setText(updatesInspect_.privilegeHint);
+        filterUpdatesModel();
+        if (updatesView_) updatesView_->setPlainText(combined);
     });
+}
+
+void ServerOpsPane::filterUpdatesModel() {
+    if (!updatesModel_ || !updatesFilterEdit_) return;
+    updatesModel_->removeRows(0, updatesModel_->rowCount());
+    const QString filter = updatesFilterEdit_->text().trimmed();
+    for (const auto &u : updatesInspect_.updates) {
+        if (!filter.isEmpty() &&
+            !u.package.contains(filter, Qt::CaseInsensitive) &&
+            !u.currentVersion.contains(filter, Qt::CaseInsensitive) &&
+            !u.candidateVersion.contains(filter, Qt::CaseInsensitive) &&
+            !u.source.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        updatesModel_->appendRow({
+            new QStandardItem(u.package),
+            new QStandardItem(u.currentVersion),
+            new QStandardItem(u.candidateVersion),
+            new QStandardItem(u.source),
+            new QStandardItem(u.manager)
+        });
+    }
 }
 
 QWidget *ServerOpsPane::buildFileSearchTab() {
@@ -954,6 +1204,19 @@ QWidget *ServerOpsPane::buildFileSearchTab() {
     bar->addWidget(searchBtn);
     layout->addLayout(bar);
 
+    auto *filterBar = new QHBoxLayout;
+    compactToolbarRow(filterBar, 0, 0, 0);
+    searchResultFilterEdit_ = new TextInput;
+    searchResultFilterEdit_->setObjectName("serverOpsSearchResultFilter");
+    searchResultFilterEdit_->setPlaceholderText("按路径或文件名快速筛选结果");
+    auto *copyPathBtn = new Button("复制路径", "serverOpsSearchCopyPath", Icon::Copy);
+    auto *searchHint = new QLabel("最多显示 200 条匹配路径；无权访问目录会自动跳过");
+    searchHint->setObjectName("serverOpsSearchHint");
+    filterBar->addWidget(searchResultFilterEdit_, 1);
+    filterBar->addWidget(copyPathBtn);
+    filterBar->addWidget(searchHint);
+    layout->addLayout(filterBar);
+
     auto *split = new QSplitter(Qt::Horizontal);
     searchResultsList_ = new QListWidget;
     searchResultsList_->setObjectName("serverOpsSearchResults");
@@ -965,6 +1228,12 @@ QWidget *ServerOpsPane::buildFileSearchTab() {
     split->setSizes({320, 620});
     layout->addWidget(split, 1);
 
+    connect(searchResultFilterEdit_, &QLineEdit::textChanged, this, &ServerOpsPane::filterFileSearchResults);
+    connect(copyPathBtn, &QToolButton::clicked, this, [this] {
+        if (!searchResultsList_ || !searchResultsList_->currentItem()) return;
+        QApplication::clipboard()->setText(searchResultsList_->currentItem()->text());
+        statusLabel_->setText(QStringLiteral("已复制文件路径"));
+    });
     connect(searchBtn, &QToolButton::clicked, this, &ServerOpsPane::runFileSearch);
     connect(searchResultsList_, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         if (!item) return;
@@ -983,13 +1252,25 @@ void ServerOpsPane::runFileSearch() {
             searchRootEdit_->text(), searchGlobEdit_->text(), searchTextEdit_->text());
         runRemoteCommand(selectedServerId(), cmd, [this](std::optional<quesail::SshExecResult> res, const QString &) {
             if (!res) return;
-            searchResultsList_->clear();
-            for (const QString &path : res->stdoutText.split('\n', Qt::SkipEmptyParts))
-                searchResultsList_->addItem(path.trimmed());
-            statusLabel_->setText(quesail::trText(QString("找到 %1 个匹配文件")).arg(searchResultsList_->count()));
+            searchEntries_ = quesail::parseServerFileSearchOutput(res->stdoutText);
+            filterFileSearchResults();
+            statusLabel_->setText(quesail::trText(QString("找到 %1 个匹配文件")).arg(searchEntries_.size()));
         });
     } catch (const std::exception &e) {
         statusLabel_->setText(QString::fromUtf8(e.what()));
+    }
+}
+
+void ServerOpsPane::filterFileSearchResults() {
+    if (!searchResultsList_) return;
+    searchResultsList_->clear();
+    const QString filter = searchResultFilterEdit_ ? searchResultFilterEdit_->text().trimmed() : QString{};
+    for (const auto &entry : searchEntries_) {
+        if (!filter.isEmpty() && !entry.path.contains(filter, Qt::CaseInsensitive))
+            continue;
+        auto *item = new QListWidgetItem(entry.path);
+        item->setToolTip(entry.directory);
+        searchResultsList_->addItem(item);
     }
 }
 
@@ -1072,8 +1353,7 @@ void ServerOpsPane::runClusterCommand() {
         runDatabaseJob(this, [profile, cmd, token]() -> QPair<quesail::SshExecResult, qint64> {
             QElapsedTimer timer;
             timer.start();
-            auto session = quesail::openSshSession(profile, token);
-            auto res = session->execCommand(cmd, token);
+            auto res = quesail::sharedSshSessionPool().execCommand(profile, cmd, token);
             return {res, timer.elapsed()};
         }, [self, remaining, name = profile.name](std::optional<QPair<quesail::SshExecResult, qint64>> out, const QString &error) {
             if (!self) return;

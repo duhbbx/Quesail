@@ -3982,16 +3982,20 @@ void UiTest::connectionArchiveMenuExportsAndImportsEncryptedProfiles() {
         command->trigger();
     };
     driveTransfer(source, "menuExportConnections");
-    QVERIFY(includeWasOptional);
-    QVERIFY(QFileInfo::exists(file));
+    QTRY_VERIFY_WITH_TIMEOUT(includeWasOptional, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(file), 5000);
 
     MainWindow destination(withSqliteFixture(destinationDirectory.path()));
     destination.show();
     driveTransfer(destination, "menuImportConnections");
-    auto workspace = ProfileStore(localStorePath(destinationDirectory.path())).loadWorkspace();
-    const auto restored = std::find_if(workspace.connections.begin(), workspace.connections.end(),
-        [&](const auto& profile) { return profile.name == original.name; });
-    QVERIFY(restored != workspace.connections.end());
+    WorkspaceProfiles workspace;
+    decltype(workspace.connections)::iterator restored = workspace.connections.end();
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+        workspace = ProfileStore(localStorePath(destinationDirectory.path())).loadWorkspace();
+        restored = std::find_if(workspace.connections.begin(), workspace.connections.end(),
+            [&](const auto& profile) { return profile.name == original.name; });
+        return restored != workspace.connections.end();
+    }()), 5000);
     QVERIFY(restored->id != original.id);
     loadConnectionSecrets(*restored);
     QCOMPARE(restored->password, original.password);
@@ -4465,6 +4469,8 @@ void UiTest::objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
 
     ServerOpsPane dnsPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Dns);
     QVERIFY(!dnsPane.findChild<QTabWidget*>("serverOpsTabs"));
+    QVERIFY(dnsPane.findChild<QTableView*>("serverOpsDnsGrid"));
+    QVERIFY(dnsPane.findChild<QLineEdit*>("serverOpsDnsFilter"));
     QVERIFY(dnsPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
     QVERIFY(dnsPane.findChild<QLineEdit*>("serverOpsDnsDomain"));
     QVERIFY(!dnsPane.findChild<QTableView*>("serverOpsProcGrid"));
@@ -4475,6 +4481,9 @@ void UiTest::objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
 
     ServerOpsPane firewallPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Firewall);
     QVERIFY(!firewallPane.findChild<QTabWidget*>("serverOpsTabs"));
+    QVERIFY(firewallPane.findChild<QTableView*>("serverOpsFirewallGrid"));
+    QVERIFY(firewallPane.findChild<QLineEdit*>("serverOpsFirewallFilter"));
+    QVERIFY(firewallPane.findChild<QLabel*>("serverOpsFirewallPrivilegeHint"));
     QVERIFY(firewallPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
     QVERIFY(!firewallPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
     QVERIFY(!firewallPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
@@ -4482,6 +4491,9 @@ void UiTest::objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
 
     ServerOpsPane pythonPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Python);
     QVERIFY(!pythonPane.findChild<QTabWidget*>("serverOpsTabs"));
+    QVERIFY(pythonPane.findChild<QTableView*>("serverOpsPythonEnvGrid"));
+    QVERIFY(pythonPane.findChild<QTableView*>("serverOpsPythonPkgGrid"));
+    QVERIFY(pythonPane.findChild<QLineEdit*>("serverOpsPythonFilter"));
     QVERIFY(pythonPane.findChild<QPlainTextEdit*>("serverOpsPythonView"));
     QVERIFY(!pythonPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
     QVERIFY(!pythonPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
@@ -4489,6 +4501,9 @@ void UiTest::objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
 
     ServerOpsPane updatesPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::Updates);
     QVERIFY(!updatesPane.findChild<QTabWidget*>("serverOpsTabs"));
+    QVERIFY(updatesPane.findChild<QTableView*>("serverOpsUpdatesGrid"));
+    QVERIFY(updatesPane.findChild<QLineEdit*>("serverOpsUpdatesFilter"));
+    QVERIFY(updatesPane.findChild<QLabel*>("serverOpsUpdatesPrivilegeHint"));
     QVERIFY(updatesPane.findChild<QPlainTextEdit*>("serverOpsUpdatesView"));
     QVERIFY(!updatesPane.findChild<QPlainTextEdit*>("serverOpsDnsView"));
     QVERIFY(!updatesPane.findChild<QPlainTextEdit*>("serverOpsFirewallView"));
@@ -4496,6 +4511,8 @@ void UiTest::objectStorageServerOpsAndCommToolsTabsOpenAndValidate() {
 
     ServerOpsPane fileSearchPane(sshProfile, {}, {}, ServerOpsPane::FocusSection::FileSearch);
     QVERIFY(!fileSearchPane.findChild<QTabWidget*>("serverOpsTabs"));
+    QVERIFY(fileSearchPane.findChild<QLineEdit*>("serverOpsSearchResultFilter"));
+    QVERIFY(fileSearchPane.findChild<QToolButton*>("serverOpsSearchCopyPath"));
     QVERIFY(fileSearchPane.findChild<QListWidget*>("serverOpsSearchResults"));
     QVERIFY(fileSearchPane.findChild<QPlainTextEdit*>("serverOpsSearchPreview"));
     QVERIFY(!fileSearchPane.findChild<QTableView*>("serverOpsProcGrid"));

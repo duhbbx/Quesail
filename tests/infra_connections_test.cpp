@@ -20,6 +20,10 @@
 #include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/server_tools.hpp"
+#include "quesail/ssh_session.hpp"
+#include <atomic>
+#include <stdexcept>
 
 using namespace quesail;
 
@@ -473,6 +477,215 @@ private slots:
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("menuServerOps")));
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("menuCommTools")));
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("menuInfraBrowser")));
+    }
+
+    void sshSessionPoolReuseReconnectCancellationAndEviction() {
+        struct MockState {
+            std::atomic_int created{0};
+            std::atomic_int destroyed{0};
+            std::atomic_int keepAlives{0};
+            std::atomic_bool failKeepAliveOnFirst{false};
+            std::atomic_bool throwExecOnceOnReused{false};
+        };
+
+        class MockSshSession final : public SshSession {
+        public:
+            MockSshSession(int id, std::shared_ptr<MockState> st) : id_(id), state_(std::move(st)) {}
+            ~MockSshSession() override { ++state_->destroyed; }
+
+            QString serverBanner() const override { return QStringLiteral("SSH-2.0-Mock"); }
+            void openShell(int, int, const QString &) override {}
+            void keepAlive() override {
+                ++state_->keepAlives;
+                if (state_->failKeepAliveOnFirst.exchange(false))
+                    throw std::runtime_error("keepalive lost");
+            }
+            void resizeShell(int, int) override {}
+            void sendShell(QByteArray) override {}
+            SshShellOutput pollShell() override { return {}; }
+            SftpDirectory list(const QString &path) override { return {path, {}, false}; }
+            void mkdir(const QString &) override {}
+            void rename(const QString &, const QString &) override {}
+            void remove(const QString &, bool) override {}
+            void download(const QString &, const QString &, const Cancellation &, const SftpProgress &, bool) override {}
+            void upload(const QString &, const QString &, const Cancellation &, const SftpProgress &) override {}
+            void setPermissions(const QString &, int, int) override {}
+            SftpFileSnapshot readFile(const QString &remote) override {
+                if (id_ == 1 && state_->throwExecOnceOnReused.exchange(false))
+                    throw std::runtime_error("stale socket");
+                return {remote.toUtf8(), 100, 0644};
+            }
+            std::optional<SftpFileSnapshot> saveFile(const QString &, const QByteArray &,
+                                                     const std::optional<SftpFileSnapshot> &,
+                                                     SftpFileSnapshot *) override {
+                return std::nullopt;
+            }
+            bool authorizePublicKey(const QByteArray &) override { return true; }
+            void transferFile(bool, const QString &, const QString &, bool, const QString &, bool,
+                              const Cancellation &, const SftpProgress &) override {}
+            SshExecResult execCommand(const QString &command, const Cancellation &cancel, qint64) override {
+                if (cancel && cancel->load())
+                    return {QString{}, QString{}, -1, false, true};
+                if (state_->throwExecOnceOnReused.exchange(false))
+                    throw std::runtime_error("broken pipe");
+                if (command == QStringLiteral("cancel_mid_run"))
+                    return {QStringLiteral("partial"), {}, -1, false, true};
+                return {QStringLiteral("sess=%1:%2").arg(id_).arg(command), {}, 0, false, false};
+            }
+
+        private:
+            int id_;
+            std::shared_ptr<MockState> state_;
+        };
+
+        auto state = std::make_shared<MockState>();
+        SshSessionPoolOptions opts;
+        opts.maxIdlePerHost = 1;
+        opts.maxTotalIdle = 4;
+        opts.idleTimeoutMs = 60000;
+        opts.keepAliveIntervalMs = 0; // Always run keepAlive probe on acquire.
+        opts.factory = [state](const ConnectionProfile &, const Cancellation &cancel) -> std::unique_ptr<SshSession> {
+            if (cancel && cancel->load())
+                throw std::runtime_error("cancelled");
+            const int id = ++state->created;
+            return std::make_unique<MockSshSession>(id, state);
+        };
+
+        SshSessionPool pool(opts);
+        ConnectionProfile p;
+        p.id = QStringLiteral("ssh-pool-1");
+        p.driver = DatabaseKind::Ssh;
+        p.ssh.enabled = true;
+        p.ssh.host = QStringLiteral("10.0.0.5");
+        p.ssh.port = 22;
+        p.ssh.user = QStringLiteral("ops");
+
+        // 1) First command creates session #1; second reuses session #1 via keepAlive.
+        const auto r1 = pool.execCommand(p, QStringLiteral("uname"));
+        QCOMPARE(r1.stdoutText, QStringLiteral("sess=1:uname"));
+        const auto r2 = pool.execCommand(p, QStringLiteral("uptime"));
+        QCOMPARE(r2.stdoutText, QStringLiteral("sess=1:uptime"));
+        QVERIFY(state->keepAlives.load() >= 1);
+        auto st = pool.stats();
+        QCOMPARE(st.misses, 1);
+        QCOMPARE(st.hits, 1);
+        QCOMPARE(st.idleSessions, 1);
+
+        // 2) Stale session throwing on exec triggers transparent one-shot reconnect -> session #2.
+        state->throwExecOnceOnReused.store(true);
+        const auto r3 = pool.execCommand(p, QStringLiteral("id"));
+        QCOMPARE(r3.stdoutText, QStringLiteral("sess=2:id"));
+        st = pool.stats();
+        QCOMPARE(st.reconnects, 1);
+
+        // 3) keepAlive failure evicts stale session #2 -> creates session #3 cleanly.
+        state->failKeepAliveOnFirst.store(true);
+        const auto r4 = pool.execCommand(p, QStringLiteral("whoami"));
+        QCOMPARE(r4.stdoutText, QStringLiteral("sess=3:whoami"));
+        QVERIFY(pool.stats().evictions >= 1);
+
+        // 4) Cancelled command discards the lease so next call gets fresh session #4.
+        const auto rCancelled = pool.execCommand(p, QStringLiteral("cancel_mid_run"));
+        QVERIFY(rCancelled.cancelled);
+        const auto r5 = pool.execCommand(p, QStringLiteral("pwd"));
+        QCOMPARE(r5.stdoutText, QStringLiteral("sess=4:pwd"));
+
+        // 5) invalidateProfile while a lease is checked out prevents re-pooling on lease release.
+        {
+            auto heldLease = pool.acquire(p);
+            QVERIFY(heldLease);
+            pool.invalidateProfile(p.id);
+        }
+        QCOMPARE(pool.stats().idleSessions, 0);
+
+        // 6) Host key / credential change produces distinct pool key and never exposes raw secret.
+        auto changed = p;
+        changed.ssh.password = QStringLiteral("super-secret-value");
+        const QString k1 = sshSessionPoolKey(p);
+        const QString k2 = sshSessionPoolKey(changed);
+        QVERIFY(k1 != k2);
+        QVERIFY(!k2.contains(QStringLiteral("super-secret-value")));
+
+        pool.clear();
+        QCOMPARE(pool.stats().idleSessions, 0);
+        QCOMPARE(state->destroyed.load(), state->created.load());
+    }
+
+    void serverToolsStructuredParsersAndDistroProbes() {
+        QVERIFY(serverDnsInspectCommand().contains(QStringLiteral("resolv.conf")));
+        QVERIFY(serverFirewallInspectCommand().contains(QStringLiteral("ufw")));
+        QVERIFY(serverPythonInspectCommand().contains(QStringLiteral("pyenv")));
+        QVERIFY(serverUpdatesInspectCommand().contains(QStringLiteral("apt list --upgradable")));
+
+        const QString dnsOut = QStringLiteral(
+            "===QUESAIL_DNS_RESOLV===\n"
+            "nameserver 1.1.1.1\n"
+            "search corp.local\n"
+            "===QUESAIL_DNS_RESOLVECTL===\n"
+            "Global\n"
+            "       DNS Servers: 8.8.8.8\n"
+            "Link 2 (eth0)\n"
+            "Current DNS Server: 10.0.0.2\n"
+            "===QUESAIL_DNS_SCUTIL===\n"
+            "resolver #1\n"
+            "  nameserver[0] : 192.168.1.1\n");
+        const auto dnsEntries = parseDnsInspectOutput(dnsOut);
+        QVERIFY(dnsEntries.size() >= 4);
+        QCOMPARE(dnsEntries.first().value, QStringLiteral("1.1.1.1"));
+
+        const QString ufwOut = QStringLiteral(
+            "===QUESAIL_FW_UFW===\n"
+            "Status: active\n"
+            "To                         Action      From\n"
+            "--                         ------      ----\n"
+            "22/tcp                     ALLOW IN    10.0.0.0/8\n");
+        const auto fwUfw = parseFirewallInspectOutput(ufwOut);
+        QCOMPARE(fwUfw.backend, QStringLiteral("ufw"));
+        QCOMPARE(fwUfw.status, QStringLiteral("active"));
+        QVERIFY(!fwUfw.requiresPrivilege);
+        QCOMPARE(fwUfw.rules.size(), 1);
+        QCOMPARE(fwUfw.rules.first().target, QStringLiteral("22/tcp"));
+
+        const auto fwPerm = parseFirewallInspectOutput(QStringLiteral(
+            "===QUESAIL_FW_IPTABLES===\n"
+            "iptables: Permission denied (you must be root).\n"));
+        QCOMPARE(fwPerm.backend, QStringLiteral("iptables"));
+        QVERIFY(fwPerm.requiresPrivilege);
+        QVERIFY(!fwPerm.privilegeHint.isEmpty());
+
+        const QString pyOut = QStringLiteral(
+            "===QUESAIL_PY_BINS===\n"
+            "python3\t/usr/bin/python3\tPython 3.12.2\n"
+            "===QUESAIL_PY_PYENV===\n"
+            "* 3.11.9 (set by /root/.pyenv/version)\n"
+            "===QUESAIL_PY_CONDA===\n"
+            "base                  *  /opt/conda\n"
+            "===QUESAIL_PY_PIP===\n"
+            "Package    Version\n"
+            "---------- -------\n"
+            "fastapi    0.115.0\n");
+        const auto py = parsePythonInspectOutput(pyOut);
+        QCOMPARE(py.environments.size(), 3);
+        QCOMPARE(py.packages.size(), 1);
+        QCOMPARE(py.packages.first().name, QStringLiteral("fastapi"));
+
+        const QString aptOut = QStringLiteral(
+            "===QUESAIL_DISTRO===\n"
+            "PRETTY_NAME=\"Ubuntu 24.04 LTS\"\n"
+            "===QUESAIL_UPDATES_MGR:apt===\n"
+            "Listing...\n"
+            "openssl/noble-updates 3.0.13-0ubuntu3.4 amd64 [upgradable from: 3.0.13-0ubuntu3.1]\n");
+        const auto up = parseSystemUpdatesOutput(aptOut);
+        QCOMPARE(up.distro, QStringLiteral("Ubuntu 24.04 LTS"));
+        QCOMPARE(up.manager, QStringLiteral("apt"));
+        QCOMPARE(up.updates.size(), 1);
+        QCOMPARE(up.updates.first().package, QStringLiteral("openssl"));
+        QCOMPARE(up.updates.first().currentVersion, QStringLiteral("3.0.13-0ubuntu3.1"));
+
+        const auto files = parseServerFileSearchOutput(QStringLiteral("/etc/nginx/nginx.conf\n/etc/hosts\n"));
+        QCOMPARE(files.size(), 2);
+        QCOMPARE(files.first().directory, QStringLiteral("/etc/nginx"));
+        QCOMPARE(files.first().fileName, QStringLiteral("nginx.conf"));
     }
 };
 

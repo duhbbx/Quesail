@@ -799,6 +799,7 @@
     "数据同步-%1": "Data-Sync-%1",
     "数据导入向导": "Data Import Wizard",
     "数据库备份": "Database Backup",
+    "数据库备份客户端必须在后台线程运行": "Database backup client must run on a background thread",
     "数据库定时备份": "Scheduled Database Backup",
     "数据库恢复": "Database Restore",
     "数据库迁移任务列表": "Database Migration Task List",

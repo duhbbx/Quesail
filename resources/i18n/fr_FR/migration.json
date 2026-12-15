@@ -799,6 +799,7 @@
     "数据同步-%1": "Synchronisation des données-%1",
     "数据导入向导": "Assistant d'importation de données",
     "数据库备份": "Sauvegarde de base de données",
+    "数据库备份客户端必须在后台线程运行": "Le client de sauvegarde de base de données doit s'exécuter dans un thread d'arrière-plan",
     "数据库定时备份": "Sauvegarde planifiée de base de données",
     "数据库恢复": "Restauration de base de données",
     "数据库迁移任务列表": "Liste des tâches de migration de base de données",
