@@ -1,0 +1,632 @@
+#include "main_window_internal.hpp"
+
+QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
+    using namespace quesail;
+    const auto fail = [](const QString &code, const QString &message) -> QJsonObject {
+        return AgentToolResult{{}, code, message}.json();
+    };
+    const auto workspace = localStorePath(dataDirectory_);
+    const auto minimum = agentConnectionToolPermission(name);
+    if (!validAgentConnectionArguments(name, arguments))
+        return fail("INVALID_ARGUMENTS", "Supply valid connection action fields.");
+    try {
+        const auto prefs = loadAgentPreferences(workspace);
+        if (!prefs.desktopControls || prefs.disabledTools.contains(name) ||
+            agentDefaultPermission(loadAgentPolicy(workspace)) < minimum)
+            return fail("ACCESS_DENIED", "This action is disabled or exceeds the global MCP permission.");
+        if (QApplication::activeModalWidget() || workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty())
+            return fail("DESKTOP_BUSY", "Finish editing or closing the current workspace view first.");
+
+        const auto sourceId = arguments.value("connection").toString();
+        const auto source = std::find_if(profiles_.cbegin(), profiles_.cend(),
+            [&](const auto &entry) { return entry.id == sourceId; });
+        if (name != "quesail_add_connection" && source == profiles_.cend())
+            return fail("CONNECTION_NOT_FOUND", "Use a saved connection ID.");
+        if (name == "quesail_delete_connection") {
+            if (service_.busy() || hasConnectionDrafts(sourceId))
+                return fail("CONNECTION_BUSY", "The connection has active requests, transactions or unsaved work.");
+            for (int i = 0; i < tabs_->count(); ++i)
+                if (auto *query = qobject_cast<QueryPane *>(tabs_->widget(i));
+                    query && query->profileId == sourceId && (query->dirty() || query->savingScript()))
+                    return fail("CONNECTION_BUSY", "Save the connection's open query drafts before deleting it.");
+            eraseConnection(sourceId);
+            return {{"state", "deleted"}, {"connection", sourceId}};
+        }
+
+        ConnectionProfile profile;
+        const bool duplicate = name == "quesail_duplicate_connection";
+        const auto suppliedName = arguments.value("name").toString().trimmed();
+        if (duplicate) {
+            profile = *source;
+            connectionController_->prepareDuplicate(profile);
+            profile.advanced.initialSql.clear();
+        } else {
+            profile.driver = databaseKindFromKey(arguments.value("driver").toString());
+            const auto registry = driverRegistry();
+            const auto entry = std::find_if(registry.cbegin(), registry.cend(), [&](const auto &driver) {
+                return driver.id == profile.driver;
+            });
+            if (entry == registry.cend())
+                return fail("DRIVER_UNSUPPORTED", "Choose a registered database driver.");
+            profile.port = arguments.value("port").toInt(entry->defaultPort);
+            profile.host = arguments.value("host").toString().trimmed();
+            profile.user = arguments.value("user").toString();
+            profile.database = arguments.value("database").toString();
+            profile.tls = arguments.value("tls").toBool(profile.tls);
+            profile.credentialSource = arguments.value("passwordless").toBool() ?
+                CredentialSource::Passwordless : CredentialSource::Prompt;
+            if (profile.driver == DatabaseKind::Ssh) {
+                profile.ssh.enabled = true;
+                profile.ssh.host = profile.host;
+                profile.ssh.port = profile.port ? profile.port : 22;
+                profile.ssh.user = profile.user;
+                profile.ssh.authentication = arguments.value("passwordless").toBool() ?
+                    SshAuthentication::Agent : SshAuthentication::Password;
+                if (profile.ssh.host.isEmpty() || profile.ssh.user.isEmpty())
+                    return fail("INVALID_HOST", "Provide the SSH host and user.");
+            } else if (isFileDatabase(profile.driver)) {
+                const QFileInfo target(profile.database);
+                if (!target.isAbsolute() || !target.isFile())
+                    return fail("INVALID_DATABASE", "Provide an absolute path to an existing database file.");
+                profile.database = target.canonicalFilePath();
+            } else if (profile.host.isEmpty()) {
+                return fail("INVALID_HOST", "Provide the server's host name.");
+            }
+            validateConnectionOptions(profile);
+        }
+        if (!suppliedName.isEmpty())
+            profile.name = suppliedName;
+        if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
+                return entry.name.compare(profile.name, Qt::CaseInsensitive) == 0;
+            }))
+            return fail("NAME_EXISTS", "A connection already uses this name.");
+        profile.id = QUuid::createUuid().toString(QUuid::Id128);
+        auto updated = profiles_;
+        updated.append(profile);
+        store_.save(updated);
+        profiles_ = std::move(updated);
+        handleConnectionSaved(profile.id, false, false);
+        return {{"state", duplicate ? "duplicated" : "created"}, {"connection", profile.id}, {"name", profile.name}};
+    } catch (const std::exception &) {
+        return fail("CONNECTION_ACTION_FAILED", "Quesail could not save the requested connection change.");
+    }
+}
+
+bool MainWindow::openAgentTarget(const QJsonObject &request) {
+    const auto action = request.value("action").toString();
+    if (action != "quesail_open_object" && action != "quesail_open_sql_draft")
+        return false;
+    const auto workspace = quesail::localStorePath(dataDirectory_);
+    const auto id = request.value("connection").toString();
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&id](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend() || quesail::agentProfileIdentity(*profile) != request.value("identity").toString())
+        return false;
+    const auto database = request.value("database").toString();
+    const auto schema = request.value("schema").toString();
+    try {
+        const auto prefs = quesail::loadAgentPreferences(workspace);
+        const auto policy = quesail::loadAgentPolicy(workspace);
+        if (!prefs.desktopControls || prefs.disabledTools.contains(action) ||
+            quesail::agentDatabasePermission(policy, *profile, database) == quesail::AgentPermission::Disabled)
+            return false;
+    } catch (const std::exception &) {
+        return false;
+    }
+    if (action == "quesail_open_sql_draft") {
+        const auto sql = request.value("sql").toString();
+        if (sql.trimmed().isEmpty() || sql.size() > 16000)
+            return false;
+        newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+        raise();
+        return true;
+    }
+    quesail::CatalogNode node;
+    const auto kind = request.value("objectKind").toString();
+    const auto object = request.value("object").toString();
+    if ((kind != "table" && kind != "view" && kind != "materializedView" && kind != "materialized_view") ||
+        object.isEmpty() || object.size() > 256)
+        return false;
+    node.kind = kind == "materialized_view" ? QString("materializedView") : kind;
+    node.name = node.object = object;
+    node.database = database;
+    node.schema = schema;
+    if (kind == "table")
+        createTablePane(*profile, node, true);
+    else
+        createSourcePane(*profile, node, true);
+    raise();
+    return true;
+}
+
+void MainWindow::openAiAssistant() {
+    if (!aiAssistant_) {
+        auto boundContext = [this](const QString &id, const QString &database, const QString &schema) {
+            AiQueryContext result;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto &p) { return p.id == id; });
+            if (profile == profiles_.cend() || profile->driver == quesail::DatabaseKind::Ssh)
+                return result;
+            result.profileId = profile->id;
+            result.profileName = profile->name;
+            result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
+            result.driver = profile->driver;
+            result.executionIdentity = quesail::agentProfileIdentity(*profile);
+            result.database = quesail::metadataDatabase(*profile, database);
+            result.schema = schema;
+            if (!quesail::isCommandDatabase(profile->driver))
+                result.metadata = metadata_->assistantSnapshot(*profile, result.database, result.schema);
+            return result;
+        };
+        auto context = [this, boundContext](bool includeCurrentSql) {
+            const auto *pane = currentPane();
+            const auto *tab = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+            if (!tab)
+                return AiQueryContext{};
+            const auto *source = activeSourceEditor(tabs_->currentWidget());
+            const quesail::CatalogNode *object = nullptr;
+            QString tabKind;
+            if (auto *data = dynamic_cast<const DataPane *>(tab)) {
+                object = &data->tableNode();
+                tabKind = "表数据";
+            } else if (auto *table = dynamic_cast<const TablePane *>(tab)) {
+                object = &table->tableNode();
+                tabKind = "表设计";
+            } else if (source) {
+                object = &source->node;
+                tabKind = "对象定义";
+            } else if (auto *objects = dynamic_cast<const ObjectsPane *>(tab)) {
+                object = &objects->folder;
+                tabKind = "对象浏览";
+            } else if (pane) {
+                tabKind = pane->kind == quesail::WorkspaceTabKind::Query ? "SQL 编辑器" : "查询预览";
+            }
+            const auto db = pane && !pane->sessionDatabase.isEmpty() ? pane->sessionDatabase : tab->database;
+            const auto schema = pane ? pane->schema : object ? object->schema : tab->metadataEditor().schema;
+            auto result = boundContext(tab->profileId, db, schema);
+            if (result.profileId.isEmpty())
+                return result;
+            result.tabKind = tabKind;
+            if (object && (!object->object.isEmpty() || tabKind != QStringLiteral("对象浏览"))) {
+                result.objectName = object->object.isEmpty() ? object->name : object->object;
+                result.objectKind = object->kind;
+            }
+            const auto *editor = pane ? pane->editor : source ? source->editor : nullptr;
+            if (editor && !quesail::isCommandDatabase(result.driver)) {
+                result.hasCurrentSql = !editor->largeDocument() && !editor->document()->isEmpty() &&
+                    editor->document()->characterCount() <= 256000;
+                if (includeCurrentSql && result.hasCurrentSql) {
+                    try {
+                        if (pane)
+                            result.currentSql = pane->statementAtCursor().left(12001);
+                        else {
+                            QTextCursor range(editor->document());
+                            range.setPosition(qMin(12001, editor->document()->characterCount() - 1), QTextCursor::KeepAnchor);
+                            result.currentSql = range.selectedText().replace(QChar::ParagraphSeparator, '\n');
+                        }
+                    } catch (const std::exception &) {}
+                }
+                const auto cursor = editor->textCursor();
+                if (cursor.hasSelection()) {
+                    QTextCursor slice(editor->document());
+                    slice.setPosition(cursor.selectionStart());
+                    slice.setPosition(cursor.selectionStart() + qMin(16001, cursor.selectionEnd() - cursor.selectionStart()), QTextCursor::KeepAnchor);
+                    result.selection = slice.selectedText().replace(QChar::ParagraphSeparator, '\n');
+                }
+            }
+            if (!pane)
+                return result;
+            const auto &evidence = pane->aiEvidence();
+            if (evidence.profile == pane->profileId && evidence.database == pane->database &&
+                evidence.schema == pane->schema && evidence.revision == pane->editor->document()->revision()) {
+                result.error = evidence.error;
+                result.failedSql = evidence.failedSql;
+                const auto &cached = pane->primaryCachedResult();
+                if (evidence.hasRows && !cached.columns.isEmpty()) {
+                    QJsonArray columns, rows;
+                    const int width = std::min<int>(cached.columns.size(), 12);
+                    for (int index = 0; index < width; ++index)
+                        columns.append(cached.columns.at(index).left(120));
+                    for (int index = 0; index < cached.rows.size() && index < 5; ++index) {
+                        QJsonArray row;
+                        for (int column = 0; column < width; ++column) {
+                            const auto cell = cached.rows.at(index).value(column);
+                            row.append(!cell.isValid() || cell.isNull() ? QJsonValue(QJsonValue::Null) :
+                                QJsonValue(cell.userType() == QMetaType::QByteArray ? QString("[binary]") :
+                                                                                     cell.toString().left(140)));
+                        }
+                        rows.append(row);
+                    }
+                    result.result = {{"columns", columns}, {"rows", rows}, {"truncated",
+                        cached.truncated || cached.cellTruncated || cached.rows.size() > 5 || cached.columns.size() > width}};
+                }
+            }
+            return result;
+        };
+        auto openDraft = [this](const AiQueryContext &context, const QString &sql, quesail::AiDraftTarget target) {
+            if (!context.profileId.isEmpty()) {
+                const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                    [&context](const auto &p) { return p.id == context.profileId; });
+                if (profile == profiles_.cend() ||
+                    (quesail::metadataIdentity(*profile) + QChar::Null + profile->database) != context.identity)
+                    return false;
+
+                if (target == quesail::AiDraftTarget::MatchingEditor) {
+                    const auto matches = [&context, &profile](const QueryPane *pane) {
+                        return pane && pane->kind == quesail::WorkspaceTabKind::Query && !pane->editor->isReadOnly() &&
+                            pane->profileId == context.profileId && pane->schema == context.schema &&
+                            quesail::metadataDatabase(*profile, pane->database) == context.database;
+                    };
+                    auto *destination = currentPane();
+                    if (!matches(destination)) {
+                        destination = nullptr;
+                        for (int i = 0; i < tabs_->count(); ++i) {
+                            auto *candidate = dynamic_cast<QueryPane *>(tabs_->widget(i));
+                            if (matches(candidate)) {
+                                destination = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (destination) {
+                        auto cursor = destination->editor->textCursor();
+                        cursor.movePosition(QTextCursor::End);
+                        cursor.insertText((destination->editor->document()->isEmpty() ? QString{} : QStringLiteral("\n\n")) + sql);
+                        destination->editor->setTextCursor(cursor);
+                        tabs_->setCurrentWidget(destination);
+                        destination->editor->setFocus();
+                        return true;
+                    }
+                }
+            }
+            newQuery(sql, context.profileId, context.database, quesail::WorkspaceTabKind::Query,
+                     context.schema, true, false);
+            return true;
+        };
+        auto runChatSql = [this](const QString &id, const QString &database, const QString &schema,
+                                 const QString &sql, QuerySessionController::SqlPermission allowed,
+                                 QuerySessionController::SqlFinished finished,
+                                 const AiAssistant::RegisterSqlCancel &registerCancel = {}) {
+            newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+            auto *pane = currentPane();
+            if (!pane || pane->profileId != id || pane->editor->toPlainText() != sql)
+                return false;
+            if (registerCancel) {
+                const auto cancelled = quesail::cancellation();
+                const QPointer<MainWindow> self(this);
+                const QPointer<QueryPane> query(pane);
+                registerCancel([self, query, cancelled] {
+                    cancelled->store(true);
+                    if (self && query)
+                        self->querySessions_->cancel(*query);
+                });
+                allowed = [cancelled, guard = std::move(allowed)](const auto &profile, const auto &database,
+                                                                 const auto &schema) {
+                    return !cancelled->load() && guard(profile, database, schema);
+                };
+            }
+            querySessions_->runAuthorizedSql(*pane, sql, std::move(allowed), std::move(finished), bool(registerCancel));
+            return true;
+        };
+        auto executeReview = [this, runChatSql](const QJsonObject &draft) {
+            const auto id = draft.value("connection").toString();
+            const auto selected = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto &profile) { return profile.id == id; });
+            if (selected == profiles_.cend() || selected->readOnly ||
+                connectionController_->sshEnvironment(*selected) == quesail::SshEnvironment::Production)
+                return false;
+            const auto sql = draft.value("sql").toString();
+            const auto reviewId = draft.value("id").toString();
+            const auto workspace = quesail::localStorePath(dataDirectory_);
+            try {
+                const auto authorized = quesail::authorizeAgentReview(workspace, reviewId, sql, true);
+                if (authorized.isEmpty())
+                    return false;
+                const auto finished = [workspace, reviewId](const QString &state, const QString &, const QJsonObject &) {
+                    try {
+                        quesail::updateAgentReviewResult(workspace, reviewId, state == "blocked" ? "cancelled" : state);
+                    } catch (const std::exception &) {}
+                };
+                if (runChatSql(id, authorized.value("database").toString(), authorized.value("schema").toString(), sql,
+                    [workspace, reviewId, sql](const auto &profile, const auto &database, const auto &schema) {
+                        return quesail::canExecuteAgentReview(workspace, reviewId, sql, profile, database, schema);
+                    }, finished))
+                    return true;
+                finished("cancelled", {}, {});
+            } catch (const std::exception &) {}
+            return false;
+        };
+        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
+            [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+            aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
+            [this] { showSettings(mcpSettingsCategory); }, this);
+        aiAssistant_->setSystemObjectVisibility([this] { return preferences_.objectNavigation.showSystemObjects; });
+        aiAssistant_->setReplySqlExecutor([this, context, boundContext](const AiQueryContext &original, const QString &sql) {
+            const auto target = original.profileId.isEmpty() ? context(false) :
+                boundContext(original.profileId, original.database, original.schema);
+            if (target.profileId.isEmpty() || quesail::isCommandDatabase(target.driver) ||
+                (!original.identity.isEmpty() && original.identity != target.identity) ||
+                (!original.executionIdentity.isEmpty() && original.executionIdentity != target.executionIdentity) ||
+                service_.operationBusy())
+                return false;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &candidate) {
+                return candidate.id == target.profileId;
+            });
+            if (profile == profiles_.cend()) return false;
+            const auto savedProfile = *profile;
+            const auto matches = [&](const QueryPane *pane) {
+                return pane && pane->kind == quesail::WorkspaceTabKind::Query &&
+                    pane->profileId == target.profileId && quesail::metadataDatabase(savedProfile, pane->database) == target.database &&
+                    quesail::agentSqlSchemaMatches(target.driver, pane->schema, target.schema);
+            };
+            auto *pane = currentPane();
+            if (!matches(pane) || !pane->canRun(false) || pane->hasActiveTransaction() ||
+                pane->sessionContextChanged || pane->property("bindingQueryParameters").toBool()) {
+                auto *previous = tabs_->currentWidget();
+                newQuery(sql, target.profileId, target.database, quesail::WorkspaceTabKind::Query,
+                         target.schema, true, false);
+                pane = currentPane();
+                if (!matches(pane) || pane == previous || pane->editor->toPlainText() != sql)
+                    return false;
+                querySessions_->run(*pane, sql, 0);
+                return true;
+            }
+            auto cursor = pane->editor->textCursor();
+            cursor.movePosition(QTextCursor::End);
+            if (!cursor.atStart()) cursor.insertText("\n\n");
+            const auto start = cursor.position();
+            cursor.insertText(sql);
+            pane->editor->setTextCursor(cursor);
+            querySessions_->run(*pane, sql, start);
+            return true;
+        });
+        aiAssistant_->setAuthorizationPreferences([this](const AiQueryContext &context) {
+            showSettings(mcpSettingsCategory, context.profileId, context.database);
+        });
+        aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
+                                                           QuerySessionController::SqlFinished finished,
+                                                           AiAssistant::RegisterSqlCancel registerCancel) -> QString {
+            const auto workspace = quesail::localStorePath(dataDirectory_);
+            const auto sameTarget = [context](const auto &profile, const auto &database, const auto &schema) {
+                return profile.id == context.profileId && database == context.database &&
+                    quesail::agentSqlSchemaMatches(profile.driver, context.schema, schema) &&
+                    quesail::agentProfileIdentity(profile) == context.executionIdentity;
+            };
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&context](const auto &p) { return p.id == context.profileId; });
+            try {
+                if (profile == profiles_.cend() || !sameTarget(*profile, context.database, context.schema))
+                    return "原连接或数据库范围已变化。";
+                if (profile->readOnly)
+                    return "目标连接处于只读模式。";
+                if (connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
+                    quesail::agentIsProtectedConnection(*profile, workspace))
+                    return "目标连接受保护。";
+                const auto error = quesail::agentDirectSqlError(workspace, sql, *profile, context.database, context.schema);
+                if (!error.isEmpty())
+                    return error;
+                const auto allowed = [workspace, sameTarget, sql](const auto &live, const auto &database, const auto &schema) {
+                    return sameTarget(live, database, schema) &&
+                        quesail::canExecuteAgentDirectSql(workspace, sql, live, database, schema);
+                };
+                if (runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished),
+                               registerCancel))
+                    return {};
+                return "查询页未能接收完整的 SQL。";
+            } catch (const std::exception &) {
+                return "无法读取原连接的授权。";
+            }
+        });
+        aiAssistant_->setContextSources(boundContext, [this](const QString &id) {
+            auto scopes = navigation_->namespaces(id);
+            for (const auto &database : queryDatabases_.value(id))
+                scopes.append({"database", database, database});
+            const auto prefix = id + QChar(0x1f);
+            for (auto it = querySchemas_.cbegin(); it != querySchemas_.cend(); ++it)
+                if (it.key().startsWith(prefix))
+                    for (const auto &schema : it.value())
+                        scopes.append({"schema", schema, it.key().mid(prefix.size()), schema});
+            for (int i = 0; i < tabs_->count(); ++i) {
+                const auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i));
+                if (pane && pane->profileId == id) {
+                    const auto database = pane->sessionDatabase.isEmpty() ? pane->database : pane->sessionDatabase;
+                    if (!database.isEmpty())
+                        scopes.append({"database", database, database});
+                    if (!pane->schema.isEmpty())
+                        scopes.append({"schema", pane->schema, database, pane->schema});
+                }
+            }
+            return scopes;
+        }, [this](const AiQueryContext &context) {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&context](const auto &p) {
+                return p.id == context.profileId;
+            });
+            return profile != profiles_.cend() && !quesail::isCommandDatabase(profile->driver) &&
+                quesail::metadataIdentity(*profile) + QChar::Null + profile->database == context.identity &&
+                metadata_->requestAssistantObjects(*profile, context.database, context.schema);
+        });
+        aiWorkspaceSplitter_->addWidget(aiAssistant_);
+        aiWorkspaceSplitter_->setStretchFactor(0, 1);
+        aiWorkspaceSplitter_->setStretchFactor(1, 0);
+        aiWorkspaceSplitter_->setSizes({qMax(300, aiWorkspaceSplitter_->width() - 405), 405});
+        connect(aiAssistant_, &AiAssistant::expansionChanged, this, [this](bool expanded) {
+            auto *workbench = aiWorkspaceSplitter_->widget(0);
+            if (expanded)
+                aiWorkspaceSizes_ = aiWorkspaceSplitter_->sizes();
+            workbench->setVisible(!expanded);
+            if (!expanded && aiWorkspaceSizes_.size() == 2)
+                aiWorkspaceSplitter_->setSizes(aiWorkspaceSizes_);
+        });
+        connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
+    }
+    aiAssistant_->show();
+    quickEntries_->setAiAssistantVisible(true);
+    if (auto *entry = findChild<QAction *>("menuAiAssistant"))
+        entry->setChecked(true);
+    aiAssistant_->refreshContext();
+}
+
+void MainWindow::toggleAiAssistant() {
+    if (aiAssistant_ && !aiAssistant_->isHidden()) {
+        aiAssistant_->setExpanded(false);
+        aiAssistant_->hide();
+        quickEntries_->setAiAssistantVisible(false);
+        if (auto *entry = findChild<QAction *>("menuAiAssistant"))
+            entry->setChecked(false);
+    } else {
+        openAiAssistant();
+    }
+}
+
+
+void MainWindow::openQuickJump() {
+    QList<quesail::QuickJumpEntry> entries;
+    QHash<QString, QPair<QString, quesail::CatalogNode>> jumpTargets;
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        quesail::QuickJumpEntry entry;
+        entry.kind = quesail::QuickJumpKind::Tab;
+        entry.id = QStringLiteral("tab:%1").arg(i);
+        entry.title = tabs_->tabText(i);
+        entry.subtitle = tabs_->tabToolTip(i);
+        entry.tabIndex = i;
+        if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i)))
+            entry.connectionId = pane->profileId;
+        entries.push_back(std::move(entry));
+    }
+
+    QHash<QString, const quesail::ConnectionProfile *> profileById;
+    profileById.reserve(profiles_.size());
+    for (const auto &profile : profiles_) {
+        profileById.insert(profile.id, &profile);
+        quesail::QuickJumpEntry entry;
+        entry.kind = quesail::QuickJumpKind::Connection;
+        entry.id = QStringLiteral("conn:%1").arg(profile.id);
+        entry.title = profile.name;
+        entry.subtitle = quesail::databaseKindName(profile.driver);
+        if (!profile.database.isEmpty())
+            entry.subtitle += QStringLiteral(" · ") + profile.database;
+        entry.connectionId = profile.id;
+        entries.push_back(std::move(entry));
+    }
+
+    if (metadata_) {
+        constexpr int maxCachedJumpObjects = 5000;
+        int cachedCount = 0;
+        QSet<QString> seenObjects;
+        const auto snapshots = metadata_->cachedSnapshots();
+        for (const auto &snapshot : snapshots) {
+            if (!snapshot)
+                continue;
+            const auto *profile = profileById.value(snapshot->profileId, nullptr);
+            const QString connName = profile ? profile->name : snapshot->profileId;
+            for (const auto &obj : snapshot->objects) {
+                std::optional<quesail::QuickJumpKind> kind;
+                if (obj.kind == QLatin1String("table") || obj.kind == QLatin1String("materializedView"))
+                    kind = quesail::QuickJumpKind::Table;
+                else if (obj.kind == QLatin1String("view"))
+                    kind = quesail::QuickJumpKind::View;
+                else if (obj.kind == QLatin1String("procedure") || obj.kind == QLatin1String("function") ||
+                         obj.kind == QLatin1String("package") || obj.kind == QLatin1String("packageBody") ||
+                         obj.kind == QLatin1String("trigger"))
+                    kind = quesail::QuickJumpKind::Routine;
+                if (!kind)
+                    continue;
+
+                const QString objDatabase = obj.database.isEmpty() ? snapshot->database : obj.database;
+                const QString objSchema = obj.schema.isEmpty() ? snapshot->schema : obj.schema;
+                const QString dedup = snapshot->profileId + QChar('\x1f') + obj.kind + QChar('\x1f') +
+                                      objDatabase + QChar('\x1f') + objSchema + QChar('\x1f') + obj.name;
+                if (seenObjects.contains(dedup))
+                    continue;
+                seenObjects.insert(dedup);
+
+                quesail::CatalogNode node;
+                node.kind = obj.kind;
+                node.name = obj.name;
+                node.object = obj.name;
+                node.database = objDatabase;
+                node.schema = objSchema;
+                node.key = obj.key;
+
+                const QString targetId = QStringLiteral("obj:%1").arg(cachedCount);
+                jumpTargets.insert(targetId, {snapshot->profileId, std::move(node)});
+
+                quesail::QuickJumpEntry entry;
+                entry.kind = *kind;
+                entry.id = targetId;
+                entry.title = obj.name;
+                QStringList parts;
+                if (!connName.isEmpty())
+                    parts << connName;
+                if (!objDatabase.isEmpty())
+                    parts << objDatabase;
+                if (!objSchema.isEmpty())
+                    parts << objSchema;
+                entry.subtitle = parts.join(QStringLiteral(" · "));
+                entry.connectionId = snapshot->profileId;
+                entry.schema = objSchema;
+                entry.objectName = obj.name;
+                entries.push_back(std::move(entry));
+
+                if (++cachedCount >= maxCachedJumpObjects)
+                    break;
+            }
+            if (cachedCount >= maxCachedJumpObjects)
+                break;
+        }
+    }
+
+    quesail::QuickJumpDialog dialog(entries, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto chosen = dialog.selectedEntry();
+    if (!chosen)
+        return;
+
+    switch (chosen->kind) {
+    case quesail::QuickJumpKind::Tab:
+        if (chosen->tabIndex >= 0 && chosen->tabIndex < tabs_->count())
+            tabs_->setCurrentIndex(chosen->tabIndex);
+        break;
+    case quesail::QuickJumpKind::Connection:
+        if (auto *item = navigation_->connectionItem(chosen->connectionId)) {
+            navigation_->selectItem(item, true);
+            if (!service_.isConnected(chosen->connectionId))
+                navigation_->openConnection(item);
+        }
+        break;
+    case quesail::QuickJumpKind::Table:
+    case quesail::QuickJumpKind::View:
+    case quesail::QuickJumpKind::Routine: {
+        const auto targetIt = jumpTargets.constFind(chosen->id);
+        if (targetIt == jumpTargets.cend())
+            break;
+        const QString &profileId = targetIt->first;
+        const quesail::CatalogNode &node = targetIt->second;
+        const auto *profile = profileById.value(profileId, nullptr);
+        if (!profile)
+            break;
+        if (chosen->kind == quesail::QuickJumpKind::Routine) {
+            if (quesail::supportsSourceDesign(profile->driver, node))
+                openSource(profileId, node, true);
+            else
+                showObjectProperties(profileId, node);
+            break;
+        }
+        if (quesail::supportsDataBrowsing(profile->driver)) {
+            if (service_.operationBusy()) {
+                status_->setText(QStringLiteral("请等待当前操作完成"));
+                break;
+            }
+            createDataPane(*profile, node)->requestRefresh();
+        } else if (chosen->kind == quesail::QuickJumpKind::View &&
+                   quesail::supportsSourceDesign(profile->driver, node)) {
+            openSource(profileId, node, true);
+        } else {
+            openTableDesigner(profileId, node, true);
+        }
+        break;
+    }
+    }
+}
+
