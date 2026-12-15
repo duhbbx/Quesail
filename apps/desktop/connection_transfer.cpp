@@ -1,13 +1,13 @@
 #include "connection_controller.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "database_job.hpp"
 #include "export_paths.hpp"
 #include "third_party_import_dialog.hpp"
 #include "quesail/connection_archive.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/third_party_import.hpp"
 
-#include <QEventLoop>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QFile>
@@ -15,15 +15,14 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QListWidget>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QUuid>
 #include "message_dialog.hpp"
 #include <QProgressDialog>
 #include <QSet>
-#include <QThread>
 #include <algorithm>
-#include <exception>
 #include <utility>
 
 namespace {
@@ -115,28 +114,23 @@ private:
     bool includePasswords_ = false;
 };
 
-void archiveOperation(QWidget* owner, const QString& label, const std::function<void()>& work) {
-    QProgressDialog progress(label, QString{}, 0, 0, owner);
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setCancelButton(nullptr);
-    progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
-    progress.setMinimumDuration(0);
-    std::exception_ptr failure;
-    QEventLoop done;
-    std::unique_ptr<QThread> thread(QThread::create([&] {
-        try { work(); }
-        catch (...) { failure = std::current_exception(); }
-    }));
-    QObject::connect(thread.get(), &QThread::finished, &done, &QEventLoop::quit, Qt::QueuedConnection);
-    progress.show();
-    thread->start();
-    done.exec();
-    thread->wait();
-    if (failure) std::rethrow_exception(failure);
+QPointer<QProgressDialog> showArchiveProgress(QWidget* owner, const QString& label) {
+    auto* progress = new QProgressDialog(label, QString{}, 0, 0, owner);
+    progress->setAttribute(Qt::WA_DeleteOnClose);
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setCancelButton(nullptr);
+    progress->setWindowFlag(Qt::WindowCloseButtonHint, false);
+    progress->setMinimumDuration(0);
+    progress->show();
+    return progress;
 }
 }
 
 void ConnectionController::exportConnections(const QString& preferredId) {
+    if (archiveBusy_) {
+        emit statusChanged(QStringLiteral("正在处理连接备份，请稍候"));
+        return;
+    }
     if (profiles_.isEmpty()) {
         emit statusChanged("没有可以导出的连接");
         return;
@@ -187,12 +181,24 @@ void ConnectionController::exportConnections(const QString& preferredId) {
                                        password.isEmpty() ? "Quesail 连接 (*.json)"
                                                           : "Quesail 加密连接 (*.ndconn)");
     if (path.isEmpty()) return;
-    try {
-        archiveOperation(owner_, "正在导出连接…", [&] { exportConnectionArchive(path, backup, password); });
-        emit statusChanged(quesail::trText(QString("已导出 %1 个连接")).arg(backup.connections.size()));
-    } catch (const std::exception& error) {
-        quesail::ui::MessageDialog::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
-    }
+    archiveBusy_ = true;
+    const auto exportedCount = backup.connections.size();
+    const auto progress = showArchiveProgress(owner_, QStringLiteral("正在导出连接…"));
+    runDatabaseJob(
+        this,
+        [path, backup = std::move(backup), password]() {
+            exportConnectionArchive(path, backup, password);
+            return true;
+        },
+        [this, progress, exportedCount](std::optional<bool> ok, const QString& error) {
+            archiveBusy_ = false;
+            if (progress) progress->close();
+            if (ok.value_or(false)) {
+                emit statusChanged(quesail::trText(QString("已导出 %1 个连接")).arg(exportedCount));
+            } else {
+                quesail::ui::MessageDialog::warning(owner_, "导出连接失败", error);
+            }
+        });
 }
 
 namespace {
@@ -486,6 +492,10 @@ void ConnectionController::importOpenSshConfig() {
 }
 
 void ConnectionController::importConnections() {
+    if (archiveBusy_) {
+        emit statusChanged(QStringLiteral("正在处理连接备份，请稍候"));
+        return;
+    }
     const auto path = QFileDialog::getOpenFileName(owner_, "导入连接", quesail::ui::defaultOpenDirectory(owner_),
                                                    "Quesail 连接 (*.json *.ndconn)");
     if (path.isEmpty()) return;
@@ -498,19 +508,38 @@ void ConnectionController::importConnections() {
                                              {}, &accepted);
             if (!accepted) return;
         }
-        WorkspaceProfiles imported;
-        archiveOperation(owner_, "正在读取连接备份…", [&] { imported = decodeConnectionArchive(bytes, password); });
-        const auto count = imported.connections.size();
-        if (!count && imported.groups.isEmpty()) {
-            emit statusChanged("备份中没有连接或分组");
-            return;
-        }
-        auto updated = mergeConnectionArchive({profiles_, workspace_.groups()}, std::move(imported), storePath_);
-        store_.saveWorkspace(updated);
-        profiles_ = std::move(updated.connections);
-        emit connectionsImported(std::move(updated.groups));
-        emit statusChanged(quesail::trText(QString("已导入 %1 个连接")).arg(count));
+        archiveBusy_ = true;
+        const auto progress = showArchiveProgress(owner_, QStringLiteral("正在读取连接备份…"));
+        runDatabaseJob(
+            this,
+            [bytes, password]() {
+                return decodeConnectionArchive(bytes, password);
+            },
+            [this, progress](std::optional<WorkspaceProfiles> imported, const QString& error) {
+                archiveBusy_ = false;
+                if (progress) progress->close();
+                if (!imported) {
+                    quesail::ui::MessageDialog::warning(owner_, "导入连接失败", error);
+                    return;
+                }
+                const auto count = imported->connections.size();
+                if (!count && imported->groups.isEmpty()) {
+                    emit statusChanged("备份中没有连接或分组");
+                    return;
+                }
+                try {
+                    auto updated = mergeConnectionArchive({profiles_, workspace_.groups()},
+                                                          std::move(*imported), storePath_);
+                    store_.saveWorkspace(updated);
+                    profiles_ = std::move(updated.connections);
+                    emit connectionsImported(std::move(updated.groups));
+                    emit statusChanged(quesail::trText(QString("已导入 %1 个连接")).arg(count));
+                } catch (const std::exception& saveError) {
+                    quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(saveError.what()));
+                }
+            });
     } catch (const std::exception& error) {
+        archiveBusy_ = false;
         quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
     }
 }

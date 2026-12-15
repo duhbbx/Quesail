@@ -1,6 +1,7 @@
 #include "infra_browser_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "database_job.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 
@@ -288,7 +289,7 @@ InfraBrowserPane::InfraBrowserPane(const quesail::ConnectionProfile &profile,
 }
 
 InfraBrowserPane::~InfraBrowserPane() {
-    stopAllWorkers();
+    stopAllProcesses();
 }
 
 QWidget *InfraBrowserPane::buildKubeTab() {
@@ -682,80 +683,84 @@ void InfraBrowserPane::loadKubeContexts() {
     updateKubeActionStates();
     kubeStatusLabel_->setText(QStringLiteral("正在读取 kubeconfig 上下文…"));
 
-    QPointer<InfraBrowserPane> guard(this);
-    QObject *dispatchTarget = QCoreApplication::instance();
-    const auto cancel = kubeCancel_;
-
-    launchWorker(cancel, [guard, dispatchTarget, gen, path, cancel]() mutable {
+    struct KubeContextsLoadResult {
         QVector<quesail::KubeContextInfo> parsed;
         QString currentCtx;
         QString errorText;
+        bool wasCancelled = false;
+    };
 
-        QFile file(path);
-        if (!file.exists()) {
-            errorText = quesail::trText(QStringLiteral("找不到 kubeconfig 文件：%1")).arg(path);
-        } else if (!file.open(QIODevice::ReadOnly)) {
-            errorText = quesail::trText(QStringLiteral("无法读取 kubeconfig：%1")).arg(file.errorString());
-        } else if (!cancel->load()) {
-            const QByteArray bytes = file.read(kMaxKubeconfigBytes);
-            if (bytes.size() >= kMaxKubeconfigBytes && !file.atEnd()) {
-                errorText = QStringLiteral("kubeconfig 文件超过 2 MiB 上限");
-            } else {
-                parsed = quesail::parseKubeconfigYaml(QString::fromUtf8(bytes), &currentCtx);
+    QPointer<InfraBrowserPane> guard(this);
+    const auto cancel = kubeCancel_;
+
+    runDatabaseJob(
+        this,
+        [path, cancel]() -> KubeContextsLoadResult {
+            KubeContextsLoadResult out;
+            QFile file(path);
+            if (!file.exists()) {
+                out.errorText = quesail::trText(QStringLiteral("找不到 kubeconfig 文件：%1")).arg(path);
+            } else if (!file.open(QIODevice::ReadOnly)) {
+                out.errorText = quesail::trText(QStringLiteral("无法读取 kubeconfig：%1")).arg(file.errorString());
+            } else if (!cancel->load()) {
+                const QByteArray bytes = file.read(kMaxKubeconfigBytes);
+                if (bytes.size() >= kMaxKubeconfigBytes && !file.atEnd()) {
+                    out.errorText = QStringLiteral("kubeconfig 文件超过 2 MiB 上限");
+                } else {
+                    out.parsed = quesail::parseKubeconfigYaml(QString::fromUtf8(bytes), &out.currentCtx);
+                }
             }
-        }
+            out.wasCancelled = cancel->load();
+            return out;
+        },
+        [guard, gen](std::optional<KubeContextsLoadResult> jobOut, const QString &jobError) {
+            if (!guard || gen != guard->kubeGeneration_)
+                return;
+            guard->kubeBusy_ = false;
+            guard->updateKubeActionStates();
+            if (!jobOut) {
+                guard->kubeStatusLabel_->setText(jobError);
+                quesail::ui::MessageDialog::warning(guard, QStringLiteral("加载上下文失败"), jobError);
+                return;
+            }
+            if (jobOut->wasCancelled) {
+                guard->kubeStatusLabel_->setText(QStringLiteral("已停止加载 kubeconfig"));
+                return;
+            }
+            if (!jobOut->errorText.isEmpty()) {
+                guard->kubeStatusLabel_->setText(jobOut->errorText);
+                quesail::ui::MessageDialog::warning(guard, QStringLiteral("加载上下文失败"), jobOut->errorText);
+                return;
+            }
 
-        const bool wasCancelled = cancel->load();
-        if (dispatchTarget) {
-            QMetaObject::invokeMethod(
-                dispatchTarget,
-                [guard, gen, parsed = std::move(parsed), currentCtx, errorText, wasCancelled]() mutable {
-                    if (!guard || gen != guard->kubeGeneration_)
-                        return;
-                    guard->kubeBusy_ = false;
-                    guard->reapFinishedWorkers();
-                    guard->updateKubeActionStates();
-                    if (wasCancelled) {
-                        guard->kubeStatusLabel_->setText(QStringLiteral("已停止加载 kubeconfig"));
-                        return;
-                    }
-                    if (!errorText.isEmpty()) {
-                        guard->kubeStatusLabel_->setText(errorText);
-                        quesail::ui::MessageDialog::warning(guard, QStringLiteral("加载上下文失败"), errorText);
-                        return;
-                    }
+            guard->kubeContexts_ = std::move(jobOut->parsed);
+            guard->kubeContextSelect_->clear();
+            if (guard->kubeContexts_.isEmpty()) {
+                guard->kubeContextSelect_->addItem(QStringLiteral("（未解析到上下文）"), QString());
+                guard->kubeStatusLabel_->setText(QStringLiteral("未在 kubeconfig 中找到上下文"));
+                return;
+            }
 
-                    guard->kubeContexts_ = std::move(parsed);
-                    guard->kubeContextSelect_->clear();
-                    if (guard->kubeContexts_.isEmpty()) {
-                        guard->kubeContextSelect_->addItem(QStringLiteral("（未解析到上下文）"), QString());
-                        guard->kubeStatusLabel_->setText(QStringLiteral("未在 kubeconfig 中找到上下文"));
-                        return;
-                    }
+            int currentIdx = 0;
+            for (int i = 0; i < guard->kubeContexts_.size(); ++i) {
+                const auto &ctx = guard->kubeContexts_.at(i);
+                const QString label = ctx.isCurrent
+                                          ? quesail::trText(QStringLiteral("%1（当前）")).arg(ctx.name)
+                                          : ctx.name;
+                guard->kubeContextSelect_->addItem(label, ctx.name);
+                if (ctx.isCurrent)
+                    currentIdx = i;
+            }
+            guard->kubeContextSelect_->setCurrentIndex(currentIdx);
+            const QString defaultNs = guard->kubeContexts_.at(currentIdx).defaultNamespace;
+            if (!defaultNs.isEmpty())
+                guard->kubeNamespaceInput_->setText(defaultNs);
 
-                    int currentIdx = 0;
-                    for (int i = 0; i < guard->kubeContexts_.size(); ++i) {
-                        const auto &ctx = guard->kubeContexts_.at(i);
-                        const QString label = ctx.isCurrent
-                                                  ? quesail::trText(QStringLiteral("%1（当前）")).arg(ctx.name)
-                                                  : ctx.name;
-                        guard->kubeContextSelect_->addItem(label, ctx.name);
-                        if (ctx.isCurrent)
-                            currentIdx = i;
-                    }
-                    guard->kubeContextSelect_->setCurrentIndex(currentIdx);
-                    const QString defaultNs = guard->kubeContexts_.at(currentIdx).defaultNamespace;
-                    if (!defaultNs.isEmpty())
-                        guard->kubeNamespaceInput_->setText(defaultNs);
-
-                    guard->kubeStatusLabel_->setText(
-                        quesail::trText(QStringLiteral("已加载 %1 个上下文（当前：%2）"))
-                            .arg(guard->kubeContexts_.size())
-                            .arg(currentCtx.isEmpty() ? QStringLiteral("未指定") : currentCtx));
-                },
-                Qt::QueuedConnection);
-        }
-    });
+            guard->kubeStatusLabel_->setText(
+                quesail::trText(QStringLiteral("已加载 %1 个上下文（当前：%2）"))
+                    .arg(guard->kubeContexts_.size())
+                    .arg(jobOut->currentCtx.isEmpty() ? QStringLiteral("未指定") : jobOut->currentCtx));
+        });
 }
 
 void InfraBrowserPane::queryKubeResources() {
@@ -804,7 +809,6 @@ void InfraBrowserPane::queryKubeResources() {
             if (!guard || gen != guard->kubeGeneration_)
                 return;
             guard->kubeBusy_ = false;
-            guard->reapFinishedWorkers();
             guard->updateKubeActionStates();
 
             if (output.cancelled) {
@@ -903,7 +907,6 @@ void InfraBrowserPane::viewSelectedPodLogs() {
             if (!guard || gen != guard->kubeGeneration_)
                 return;
             guard->kubeBusy_ = false;
-            guard->reapFinishedWorkers();
             guard->updateKubeActionStates();
 
             if (output.cancelled) {
@@ -932,8 +935,7 @@ void InfraBrowserPane::viewSelectedPodLogs() {
 }
 
 void InfraBrowserPane::stopKubeOperation() {
-    if (kubeCancel_)
-        kubeCancel_->store(true);
+    cancelTrackedProcesses(kubeCancel_);
     ++kubeGeneration_;
     kubeBusy_ = false;
     updateKubeActionStates();
@@ -1034,7 +1036,6 @@ void InfraBrowserPane::executeLdapSearch() {
             if (!guard || gen != guard->ldapGeneration_)
                 return;
             guard->ldapBusy_ = false;
-            guard->reapFinishedWorkers();
             guard->updateLdapActionStates();
 
             if (output.cancelled) {
@@ -1064,8 +1065,7 @@ void InfraBrowserPane::executeLdapSearch() {
 }
 
 void InfraBrowserPane::stopLdapOperation() {
-    if (ldapCancel_)
-        ldapCancel_->store(true);
+    cancelTrackedProcesses(ldapCancel_);
     ++ldapGeneration_;
     ldapBusy_ = false;
     updateLdapActionStates();
@@ -1172,113 +1172,146 @@ void InfraBrowserPane::launchProcessTask(const QString &program,
                                          const QProcessEnvironment &env,
                                          std::shared_ptr<std::atomic_bool> cancel,
                                          std::function<void(CommandOutput)> onFinished) {
-    QPointer<InfraBrowserPane> guard(this);
-    QObject *dispatchTarget = QCoreApplication::instance();
-
-    launchWorker(cancel, [guard, dispatchTarget, program, args, env, cancel, onFinished = std::move(onFinished)]() mutable {
+    struct ProcessState {
         CommandOutput out;
-        QProcess process;
-        process.setProcessEnvironment(env);
-        process.setStandardInputFile(QProcess::nullDevice());
-        process.start(program, args);
+        QByteArray stderrBytes;
+        bool stdoutTruncated = false;
+        bool stderrTruncated = false;
+        bool completed = false;
+        std::function<void(CommandOutput)> callback;
+    };
 
-        if (!process.waitForStarted(5000)) {
-            out.started = false;
-            out.errorText = quesail::trText(QStringLiteral("无法启动 %1，请确认已安装并位于 PATH 中（%2）"))
-                                .arg(program, process.errorString());
-        } else {
-            out.started = true;
-            QByteArray stderrBytes;
-            bool stdoutTruncated = false;
-            bool stderrTruncated = false;
-            QElapsedTimer timer;
-            timer.start();
+    auto state = std::make_shared<ProcessState>();
+    state->out.started = true;
+    state->callback = std::move(onFinished);
 
-            auto drainPipes = [&]() {
-                appendBoundedBytes(out.stdoutBytes, process.readAllStandardOutput(),
-                                   quesail::kMaxInfraCommandOutputBytes, &stdoutTruncated);
-                appendBoundedBytes(stderrBytes, process.readAllStandardError(),
-                                   quesail::kMaxInfraCommandErrorBytes, &stderrTruncated);
-            };
+    auto *process = new QProcess(this);
+    process->setProcessEnvironment(env);
+    process->setStandardInputFile(QProcess::nullDevice());
 
-            while (process.state() != QProcess::NotRunning) {
-                if (cancel && cancel->load()) {
-                    out.cancelled = true;
-                    process.kill();
-                    process.waitForFinished(1500);
-                    break;
-                }
-                if (timer.elapsed() > kCommandTimeoutMs) {
-                    out.timedOut = true;
-                    out.errorText = quesail::trText(QStringLiteral("%1 执行超时（超过 30 秒）")).arg(program);
-                    process.kill();
-                    process.waitForFinished(1500);
-                    break;
-                }
-                process.waitForReadyRead(80);
-                drainPipes();
-                if (stdoutTruncated) {
-                    out.outputTruncated = true;
-                    process.kill();
-                    process.waitForFinished(1500);
-                    break;
-                }
-            }
-            drainPipes();
-            out.outputTruncated = out.outputTruncated || stdoutTruncated;
-            out.stderrText = QString::fromUtf8(stderrBytes);
-            if (!out.cancelled && !out.timedOut) {
-                out.exitCode = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    auto *timeoutTimer = new QTimer(process);
+    timeoutTimer->setSingleShot(true);
+    timeoutTimer->setInterval(kCommandTimeoutMs);
+
+    QPointer<InfraBrowserPane> guard(this);
+    QPointer<QProcess> procGuard(process);
+    activeProcesses_.push_back(ProcessHandle{cancel, procGuard});
+
+    const auto detachHandle = [guard, procGuard]() {
+        if (!guard)
+            return;
+        for (auto it = guard->activeProcesses_.begin(); it != guard->activeProcesses_.end();) {
+            if (!it->process || it->process == procGuard) {
+                it = guard->activeProcesses_.erase(it);
+            } else {
+                ++it;
             }
         }
+    };
 
-        if (dispatchTarget) {
-            QMetaObject::invokeMethod(
-                dispatchTarget,
-                [guard, out = std::move(out), onFinished = std::move(onFinished)]() mutable {
-                    if (!guard)
-                        return;
-                    onFinished(std::move(out));
-                },
-                Qt::QueuedConnection);
+    const auto drainPipes = [process, state]() {
+        if (!process)
+            return;
+        appendBoundedBytes(state->out.stdoutBytes, process->readAllStandardOutput(),
+                           quesail::kMaxInfraCommandOutputBytes, &state->stdoutTruncated);
+        appendBoundedBytes(state->stderrBytes, process->readAllStandardError(),
+                           quesail::kMaxInfraCommandErrorBytes, &state->stderrTruncated);
+        if (state->stdoutTruncated && !state->out.outputTruncated) {
+            state->out.outputTruncated = true;
+            if (process->state() != QProcess::NotRunning)
+                process->kill();
         }
-    });
-}
+    };
 
-void InfraBrowserPane::launchWorker(std::shared_ptr<std::atomic_bool> cancel, std::function<void()> task) {
-    reapFinishedWorkers();
-    auto finished = std::make_shared<std::atomic_bool>(false);
-    std::thread worker([finished, task = std::move(task)]() mutable {
-        try {
-            task();
-        } catch (...) {
-        }
-        finished->store(true);
-    });
-    workers_.push_back(WorkerHandle{std::move(cancel), std::move(finished), std::move(worker)});
-}
+    const auto completeOnce = [guard, process, timeoutTimer, state, cancel, detachHandle](
+                                  bool finishedSignal, int exitCode, QProcess::ExitStatus exitStatus,
+                                  QProcess::ProcessError procError) {
+        if (state->completed)
+            return;
+        if (!finishedSignal && procError != QProcess::FailedToStart)
+            return;
+        state->completed = true;
+        timeoutTimer->stop();
+        detachHandle();
 
-void InfraBrowserPane::reapFinishedWorkers() {
-    auto it = workers_.begin();
-    while (it != workers_.end()) {
-        if (it->finished && it->finished->load()) {
-            if (it->thread.joinable())
-                it->thread.join();
-            it = workers_.erase(it);
+        if (!finishedSignal) {
+            state->out.started = false;
+            state->out.errorText = quesail::trText(QStringLiteral("无法启动 %1，请确认已安装并位于 PATH 中（%2）"))
+                                       .arg(process->program(), process->errorString());
         } else {
-            ++it;
+            appendBoundedBytes(state->out.stdoutBytes, process->readAllStandardOutput(),
+                               quesail::kMaxInfraCommandOutputBytes, &state->stdoutTruncated);
+            appendBoundedBytes(state->stderrBytes, process->readAllStandardError(),
+                               quesail::kMaxInfraCommandErrorBytes, &state->stderrTruncated);
+            if (cancel && cancel->load())
+                state->out.cancelled = true;
+            state->out.outputTruncated = state->out.outputTruncated || state->stdoutTruncated;
+            state->out.stderrText = QString::fromUtf8(state->stderrBytes);
+            if (!state->out.cancelled && !state->out.timedOut)
+                state->out.exitCode = exitStatus == QProcess::NormalExit ? exitCode : -1;
         }
+
+        process->deleteLater();
+        if (guard && state->callback) {
+            auto cb = std::move(state->callback);
+            cb(std::move(state->out));
+        }
+    };
+
+    connect(process, &QProcess::readyReadStandardOutput, process, drainPipes);
+    connect(process, &QProcess::readyReadStandardError, process, drainPipes);
+    connect(timeoutTimer, &QTimer::timeout, process, [process, state, program]() {
+        if (state->completed)
+            return;
+        state->out.timedOut = true;
+        state->out.errorText = quesail::trText(QStringLiteral("%1 执行超时（超过 30 秒）")).arg(program);
+        if (process->state() != QProcess::NotRunning)
+            process->kill();
+    });
+    connect(process, &QProcess::errorOccurred, process, [completeOnce](QProcess::ProcessError error) {
+        completeOnce(false, -1, QProcess::CrashExit, error);
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process,
+            [completeOnce](int code, QProcess::ExitStatus status) {
+                completeOnce(true, code, status, QProcess::UnknownError);
+            });
+
+    timeoutTimer->start();
+    process->start(program, args);
+}
+
+void InfraBrowserPane::cancelTrackedProcesses(const std::shared_ptr<std::atomic_bool> &cancel) {
+    if (cancel)
+        cancel->store(true);
+    for (auto it = activeProcesses_.begin(); it != activeProcesses_.end();) {
+        if (!it->process) {
+            it = activeProcesses_.erase(it);
+            continue;
+        }
+        if (it->cancel == cancel && it->process->state() != QProcess::NotRunning) {
+            it->process->kill();
+        }
+        ++it;
     }
 }
 
-void InfraBrowserPane::stopAllWorkers() {
-    for (auto &w : workers_) {
-        if (w.cancel)
-            w.cancel->store(true);
+void InfraBrowserPane::stopAllProcesses() {
+    for (auto &handle : activeProcesses_) {
+        if (handle.cancel)
+            handle.cancel->store(true);
+        QProcess *proc = handle.process;
+        if (!proc)
+            continue;
+        proc->disconnect();
+        proc->setParent(nullptr);
+        if (proc->state() == QProcess::NotRunning) {
+            proc->deleteLater();
+        } else {
+            QObject::connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                             proc, &QObject::deleteLater);
+            proc->kill();
+            QTimer::singleShot(2000, proc, &QObject::deleteLater);
+        }
     }
-    for (auto &w : workers_) {
-        if (w.thread.joinable())
-            w.thread.join();
-    }
-    workers_.clear();
+    activeProcesses_.clear();
 }

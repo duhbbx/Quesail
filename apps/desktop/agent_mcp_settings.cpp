@@ -1655,12 +1655,23 @@ AgentMcpRuntime::AgentMcpRuntime(QString directory, QObject *parent)
 }
 
 AgentMcpRuntime::~AgentMcpRuntime() {
+    if (!process_)
+        return;
     process_->disconnect(this);
     if (active()) {
-        process_->terminate();
-        if (!process_->waitForFinished(400)) {
-            process_->kill();
-            process_->waitForFinished(800);
+        QProcess *proc = process_;
+        proc->setParent(nullptr);
+        QObject::connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                         proc, &QObject::deleteLater);
+        if (QCoreApplication::closingDown()) {
+            proc->kill();
+        } else {
+            proc->terminate();
+            QTimer::singleShot(600, proc, [proc] {
+                if (proc->state() != QProcess::NotRunning)
+                    proc->kill();
+                proc->deleteLater();
+            });
         }
     }
 }

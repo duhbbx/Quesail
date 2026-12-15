@@ -67,4 +67,5 @@ private:
     QWidget *owner_;
     QPointer<ConnectionDialog> dialog_;
     quesail::SshSessionOptions sshDefaults_;
+    bool archiveBusy_ = false;
 };

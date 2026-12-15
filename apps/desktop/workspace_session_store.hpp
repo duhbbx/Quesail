@@ -1,12 +1,16 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QSet>
 #include <QString>
 #include <optional>
 #include <functional>
 
 class QMainWindow;
+class QObject;
 class QTabWidget;
 
 struct WorkspaceSession {
@@ -16,17 +20,32 @@ struct WorkspaceSession {
     bool sidebarVisible = true;
 };
 
+struct PreparedWorkspaceSession {
+    QString storePath;
+    QString legacyPath;
+    QString draftDirectory;
+    QJsonObject document;
+    QHash<QString, QString> newDrafts;
+    QSet<QString> retainedDrafts;
+    bool pruneOrphanDrafts = true;
+};
+
 class WorkspaceSessionStore final {
 public:
     explicit WorkspaceSessionStore(const QString &dataDirectory);
     std::optional<WorkspaceSession> load() const;
     QString sqlDraftPath(const QString &id) const;
+    PreparedWorkspaceSession prepareSave(const QMainWindow &, const QTabWidget &,
+                                         bool sidebarVisible, bool pruneOrphanDrafts = true) const;
+    static void commitPreparedSave(const PreparedWorkspaceSession &prepared);
     void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible,
               bool pruneOrphanDrafts = true) const;
+    void saveAsync(PreparedWorkspaceSession prepared, QObject *receiver = nullptr,
+                   std::function<void(QString)> done = {}) const;
 
 private:
     QString path_, legacyPath_;
 };
 
-// Runs disk work off the widget thread while still letting the window repaint.
+// Runs disk work on a dedicated worker thread without spinning a nested QEventLoop.
 void runWorkspaceDiskWrite(const std::function<void()> &write);

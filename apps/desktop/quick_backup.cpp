@@ -120,6 +120,8 @@ QString backupClient(const QString& tool) {
 
 QString runBackupClient(const QString& executable, const QStringList& arguments,
                          const QProcessEnvironment& environment, QTemporaryFile* output, const quesail::TaskContext& task) {
+    if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread())
+        return QStringLiteral("数据库备份客户端必须在后台线程运行");
     if (executable.isEmpty()) return "找不到数据库官方客户端工具";
     QProcess process;
     process.setProcessEnvironment(environment);

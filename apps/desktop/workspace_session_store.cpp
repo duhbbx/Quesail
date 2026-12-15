@@ -4,8 +4,12 @@
 #include "query_pane.hpp"
 #include "quesail/local_store.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QMetaObject>
+#include <QPointer>
+#include <QRunnable>
 #include <QSet>
 #include <QUuid>
 #include <QJsonDocument>
@@ -13,7 +17,7 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QThread>
-#include <QEventLoop>
+#include <QThreadPool>
 #include <memory>
 
 namespace {
@@ -22,6 +26,12 @@ constexpr auto sessionKey = "workspace-session";
 QByteArray decodeState(const QJsonObject &data, const char *key, int limit) {
     const auto encoded = data[key].toString();
     return encoded.size() <= limit ? QByteArray::fromBase64(encoded.toLatin1()) : QByteArray{};
+}
+
+QThreadPool &workspaceSessionWritePool() {
+    static QThreadPool pool;
+    pool.setMaxThreadCount(1);
+    return pool;
 }
 } // namespace
 
@@ -51,13 +61,19 @@ QString WorkspaceSessionStore::sqlDraftPath(const QString &id) const {
     return QDir(QFileInfo(path_).absolutePath()).filePath("workspace-sql-drafts/" + id + ".sql");
 }
 
-void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
-                                  bool sidebarVisible, bool pruneOrphanDrafts) const {
+PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &window,
+                                                              const QTabWidget &tabs,
+                                                              bool sidebarVisible,
+                                                              bool pruneOrphanDrafts) const {
+    PreparedWorkspaceSession prepared;
+    prepared.storePath = path_;
+    prepared.legacyPath = legacyPath_;
+    prepared.draftDirectory = QDir(QFileInfo(path_).absolutePath()).filePath(QStringLiteral("workspace-sql-drafts"));
+    prepared.pruneOrphanDrafts = pruneOrphanDrafts;
+
     QJsonArray saved;
-    QHash<QString, QString> newDrafts;
-    QSet<QString> retained;
     int active = 0;
-    const auto* workspaceTabs = qobject_cast<const quesail::ui::WorkspaceTabs*>(&tabs);
+    const auto *workspaceTabs = qobject_cast<const quesail::ui::WorkspaceTabs *>(&tabs);
     for (int i = 0; i < tabs.count(); ++i) {
         const auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
         if (!pane)
@@ -68,12 +84,12 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
             query && query->needsExternalDraft() &&
             (savedDraft.isEmpty() || !QFileInfo(sqlDraftPath(savedDraft)).isFile())) {
             const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            newDrafts.insert(sqlDraftPath(id), query->editor->toPlainText());
+            prepared.newDrafts.insert(sqlDraftPath(id), query->editor->toPlainText());
             state["draft"] = id;
         }
         const auto draft = state["draft"].toString();
         if (!draft.isEmpty())
-            retained.insert(draft);
+            prepared.retainedDrafts.insert(draft);
         state["title"] = workspaceTabs ? workspaceTabs->tabText(i) : tabs.tabText(i);
         if (workspaceTabs) {
             state["tabPinned"] = workspaceTabs->isPinned(i);
@@ -83,40 +99,94 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
             active = saved.size();
         saved.append(state);
     }
-    QJsonObject document{
+    prepared.document = QJsonObject{
         {"version", 4},
         {"queries", saved},
         {"active", active},
         {"windowGeometry", QString::fromLatin1(window.saveGeometry().toBase64())},
         {"sidebarVisible", sidebarVisible}};
     if (auto *splitter = window.findChild<QSplitter *>("workspaceSplitter"))
-        document["workspaceSplitter"] = QString::fromLatin1(splitter->saveState().toBase64());
+        prepared.document["workspaceSplitter"] = QString::fromLatin1(splitter->saveState().toBase64());
+    return prepared;
+}
 
-    runWorkspaceDiskWrite([&, document = std::move(document)] {
-        QStringList created;
-        try {
-            const auto previous = load();
-            for (auto draft = newDrafts.cbegin(); draft != newDrafts.cend(); ++draft) {
-                if (!QDir().mkpath(QFileInfo(draft.key()).absolutePath()))
-                    throw std::runtime_error("无法创建 SQL 草稿目录");
-                quesail::writeScriptDocument({}, draft.key(), draft.value(), false,
-                                             quesail::editableScriptBytes * 2);
-                created.append(draft.key());
+void WorkspaceSessionStore::commitPreparedSave(const PreparedWorkspaceSession &prepared) {
+    const auto draftPathForId = [&prepared](const QString &id) -> QString {
+        const QUuid uuid(id);
+        if (uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != id)
+            return {};
+        return QDir(prepared.draftDirectory).filePath(id + QStringLiteral(".sql"));
+    };
+
+    QStringList created;
+    try {
+        std::optional<QJsonArray> previousTabs;
+        if (prepared.pruneOrphanDrafts) {
+            if (const auto bytes = quesail::localDocument(prepared.storePath, sessionKey, prepared.legacyPath)) {
+                const auto prevObj = QJsonDocument::fromJson(*bytes).object();
+                if (prevObj["queries"].isArray())
+                    previousTabs = prevObj["queries"].toArray();
             }
-            quesail::LocalStore store(path_);
-            store.putDocument(sessionKey, QJsonDocument(document).toJson(QJsonDocument::Compact));
-            if (pruneOrphanDrafts && previous && previous->tabs)
-                for (const auto &tab : *previous->tabs) {
-                    const auto id = tab.toObject()["draft"].toString();
-                    if (!id.isEmpty() && !retained.contains(id))
-                        QFile::remove(sqlDraftPath(id));
-                }
-        } catch (...) {
-            for (const auto &path : created)
-                QFile::remove(path);
-            throw;
         }
-    });
+        for (auto draft = prepared.newDrafts.cbegin(); draft != prepared.newDrafts.cend(); ++draft) {
+            if (!QDir().mkpath(QFileInfo(draft.key()).absolutePath()))
+                throw std::runtime_error("无法创建 SQL 草稿目录");
+            quesail::writeScriptDocument({}, draft.key(), draft.value(), false,
+                                         quesail::editableScriptBytes * 2);
+            created.append(draft.key());
+        }
+        quesail::LocalStore store(prepared.storePath);
+        store.putDocument(sessionKey, QJsonDocument(prepared.document).toJson(QJsonDocument::Compact));
+        if (prepared.pruneOrphanDrafts && previousTabs) {
+            for (const auto &tab : *previousTabs) {
+                const auto id = tab.toObject()["draft"].toString();
+                if (!id.isEmpty() && !prepared.retainedDrafts.contains(id)) {
+                    const QString target = draftPathForId(id);
+                    if (!target.isEmpty())
+                        QFile::remove(target);
+                }
+            }
+        }
+    } catch (...) {
+        for (const auto &path : created)
+            QFile::remove(path);
+        throw;
+    }
+}
+
+void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
+                                  bool sidebarVisible, bool pruneOrphanDrafts) const {
+    const auto prepared = prepareSave(window, tabs, sidebarVisible, pruneOrphanDrafts);
+    runWorkspaceDiskWrite([&prepared] { commitPreparedSave(prepared); });
+}
+
+void WorkspaceSessionStore::saveAsync(PreparedWorkspaceSession prepared, QObject *receiver,
+                                      std::function<void(QString)> done) const {
+    QPointer<QObject> guard(receiver);
+    workspaceSessionWritePool().start(QRunnable::create(
+        [prepared = std::move(prepared), guard, done = std::move(done)]() mutable {
+            QString errorText;
+            try {
+                commitPreparedSave(prepared);
+            } catch (const std::exception &e) {
+                errorText = QString::fromUtf8(e.what());
+            } catch (...) {
+                errorText = QStringLiteral("保存工作区会话失败");
+            }
+            if (!done)
+                return;
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [guard, receiverPresent = (guard != nullptr), errorText = std::move(errorText),
+                     done = std::move(done)]() mutable {
+                        if (receiverPresent && !guard)
+                            return;
+                        done(std::move(errorText));
+                    },
+                    Qt::QueuedConnection);
+            }
+        }));
 }
 
 void runWorkspaceDiskWrite(const std::function<void()> &write) {
@@ -128,11 +198,7 @@ void runWorkspaceDiskWrite(const std::function<void()> &write) {
             failure = std::current_exception();
         }
     }));
-    QEventLoop saving;
-    QObject::connect(writer.get(), &QThread::finished, &saving, &QEventLoop::quit, Qt::QueuedConnection);
     writer->start();
-    if (!writer->isFinished())
-        saving.exec(QEventLoop::ExcludeUserInputEvents);
     writer->wait();
     if (failure)
         std::rethrow_exception(failure);

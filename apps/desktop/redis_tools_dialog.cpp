@@ -28,6 +28,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QUuid>
+#include <memory>
 
 namespace {
 using namespace quesail;
@@ -158,10 +159,8 @@ public:
     ~RedisToolsDialog() override {
         if (service_) service_->disconnectSession(profileId_, database_, session_);
         disposeScratch();
-        if (checker_.state() != QProcess::NotRunning) {
-            checker_.kill();
-            checker_.waitForFinished(100);
-        }
+        detachProcessAsync(checker_);
+        checker_.clear();
     }
 
     void openPage(RedisToolsPage page) {
@@ -280,7 +279,7 @@ private:
     }
 
     void stop() {
-        if (checker_.state() != QProcess::NotRunning) checker_.kill();
+        if (checker_ && checker_->state() != QProcess::NotRunning) checker_->kill();
         else if (scratchDir_) {
             disposeScratch();
             setBusy(false, "RDB 恢复预检已停止");
@@ -457,18 +456,20 @@ private:
             status_->setText(quesail::trText(QString("请选择不超过 %1 MiB 的 RDB 文件")).arg(fileLimit / 1024 / 1024));
             return;
         }
-        checker_.setProcessChannelMode(QProcess::MergedChannels);
+        if (!checker_) checker_ = new QProcess(this);
+        checker_->setProcessChannelMode(QProcess::MergedChannels);
         checkOutput_.clear();
         const int sequence = ++checkSequence_;
-        disconnect(&checker_, nullptr, this, nullptr);
-        connect(&checker_, &QProcess::readyRead, this, [this] {
-            const auto output = checker_.readAll();
+        disconnect(checker_, nullptr, this, nullptr);
+        connect(checker_, &QProcess::readyRead, this, [this] {
+            if (!checker_) return;
+            const auto output = checker_->readAll();
             checkOutput_.append(output.left(qMax<qsizetype>(0, 65536 - checkOutput_.size())));
         });
-        connect(&checker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        connect(checker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) setBusy(false, "无法启动 redis-check-rdb");
         });
-        connect(&checker_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, restore, path = info.absoluteFilePath()](int code, QProcess::ExitStatus state) {
+        connect(checker_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, restore, path = info.absoluteFilePath()](int code, QProcess::ExitStatus state) {
             QueryResult result;
             result.columns = QStringList{"RDB 检查输出"};
             for (const auto &line : QString::fromUtf8(checkOutput_).split('\n', Qt::SkipEmptyParts))
@@ -487,9 +488,9 @@ private:
                 setBusy(false, valid ? "RDB 完整性检查通过" : "RDB 检查失败或已停止");
         });
         setBusy(true, "正在离线分析…");
-        checker_.start(executable, {info.absoluteFilePath()});
+        checker_->start(executable, {info.absoluteFilePath()});
         QTimer::singleShot(15000, this, [this, sequence] {
-            if (checkSequence_ == sequence && checker_.state() != QProcess::NotRunning) checker_.kill();
+            if (checkSequence_ == sequence && checker_ && checker_->state() != QProcess::NotRunning) checker_->kill();
         });
     }
 
@@ -529,10 +530,11 @@ private:
         }
         config.close();
         reservation.close();
-        scratchDir_ = std::move(directory);
+        scratchDir_ = std::shared_ptr<QTemporaryDir>(std::move(directory));
         scratchSession_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        scratch_.setWorkingDirectory(scratchDir_->path());
-        scratch_.setProcessChannelMode(QProcess::MergedChannels);
+        scratch_ = new QProcess(this);
+        scratch_->setWorkingDirectory(scratchDir_->path());
+        scratch_->setProcessChannelMode(QProcess::MergedChannels);
         scratchOutput_.clear();
         scratchSubmitted_ = false;
         ConnectionProfile scratchProfile;
@@ -547,8 +549,9 @@ private:
         scratchProfile.readOnly = true;
         scratchProfile.advanced.connectTimeout = 2;
         scratchProfile.advanced.readTimeout = 2;
-        connect(&scratch_, &QProcess::readyRead, this, [this, scratchProfile] {
-            const auto bytes = scratch_.readAll();
+        connect(scratch_, &QProcess::readyRead, this, [this, scratchProfile] {
+            if (!scratch_) return;
+            const auto bytes = scratch_->readAll();
             if (scratchSubmitted_ || !scratchDir_) return;
             scratchOutput_ += bytes;
             if (scratchOutput_.size() > 65536) {
@@ -569,18 +572,18 @@ private:
                 setBusy(false, "无法启动 RDB 中键的预检");
             }
         });
-        connect(&scratch_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        connect(scratch_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart || !scratchDir_) return;
             disposeScratch();
             setBusy(false, "无法启动本地 Redis 临时实例");
         });
-        connect(&scratch_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+        connect(scratch_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
             if (!scratchDir_) return;
             disposeScratch();
             setBusy(false, "本地 Redis 无法装载 RDB。请确认文件只包含 db0 且格式受本机 Redis 支持。");
         });
         setBusy(true, "正在隔离的本地 Redis 中读取 RDB…");
-        scratch_.start(redisServer, {config.fileName()});
+        scratch_->start(redisServer, {config.fileName()});
         const auto id = scratchSession_;
         QTimer::singleShot(15000, this, [this, id] {
             if (scratchSession_ != id) return;
@@ -599,16 +602,34 @@ private:
         confirmRestore(result.redisSnapshots);
     }
 
+    static void detachProcessAsync(QProcess *proc, std::shared_ptr<QTemporaryDir> keepDir = {}) {
+        if (!proc)
+            return;
+        proc->disconnect();
+        proc->setParent(nullptr);
+        if (proc->state() == QProcess::NotRunning) {
+            proc->deleteLater();
+            return;
+        }
+        QObject::connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                         proc, [proc, keepDir]() mutable {
+                             keepDir.reset();
+                             proc->deleteLater();
+                         });
+        proc->kill();
+        QTimer::singleShot(2000, proc, [proc, keepDir]() mutable {
+            keepDir.reset();
+            proc->deleteLater();
+        });
+    }
+
     void disposeScratch() {
         if (!scratchDir_) return;
         const auto id = std::exchange(scratchSession_, {});
         if (service_) service_->disconnectSession(id, "0", id);
-        disconnect(&scratch_, nullptr, this, nullptr);
-        if (scratch_.state() != QProcess::NotRunning) {
-            scratch_.kill();
-            scratch_.waitForFinished(100);
-        }
-        scratchDir_.reset();
+        auto dir = std::exchange(scratchDir_, {});
+        detachProcessAsync(scratch_, std::move(dir));
+        scratch_.clear();
     }
 
     QPointer<QueryService> service_;
@@ -625,8 +646,8 @@ private:
     ui::CheckBox *live_;
     ui::TextInput *pattern_;
     QTimer refresh_;
-    QProcess checker_, scratch_;
-    std::unique_ptr<QTemporaryDir> scratchDir_;
+    QPointer<QProcess> checker_, scratch_;
+    std::shared_ptr<QTemporaryDir> scratchDir_;
     QString scratchSession_;
     QByteArray scratchOutput_;
     bool scratchSubmitted_ = false;

@@ -4,6 +4,7 @@
 #include "quesail/types.hpp"
 #include "workspace_pane.hpp"
 
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QStringList>
 #include <QVector>
@@ -12,10 +13,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 #include <vector>
 
 class QLabel;
+class QProcess;
 class QTabWidget;
 
 namespace quesail::ui {
@@ -58,10 +59,9 @@ private:
         QString errorText;
     };
 
-    struct WorkerHandle {
+    struct ProcessHandle {
         std::shared_ptr<std::atomic_bool> cancel;
-        std::shared_ptr<std::atomic_bool> finished;
-        std::thread thread;
+        QPointer<QProcess> process;
     };
 
     QWidget *buildKubeTab();
@@ -88,10 +88,8 @@ private:
                            const QProcessEnvironment &env,
                            std::shared_ptr<std::atomic_bool> cancel,
                            std::function<void(CommandOutput)> onFinished);
-    void launchWorker(std::shared_ptr<std::atomic_bool> cancel,
-                      std::function<void()> task);
-    void reapFinishedWorkers();
-    void stopAllWorkers();
+    void cancelTrackedProcesses(const std::shared_ptr<std::atomic_bool> &cancel);
+    void stopAllProcesses();
 
     QString resolvedKubeconfigPath() const;
     QProcessEnvironment kubeProcessEnvironment() const;
@@ -146,5 +144,5 @@ private:
     quint64 ldapGeneration_ = 0;
     std::shared_ptr<std::atomic_bool> ldapCancel_;
 
-    std::vector<WorkerHandle> workers_;
+    std::vector<ProcessHandle> activeProcesses_;
 };

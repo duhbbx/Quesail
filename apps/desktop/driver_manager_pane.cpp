@@ -10,6 +10,7 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/version.hpp"
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -19,6 +20,7 @@
 #include <QLocale>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QProcess>
 #include <QProgressBar>
 #include <QSaveFile>
@@ -31,8 +33,11 @@
 #include <QTemporaryDir>
 #include <QTabWidget>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <array>
 #include <atomic>
 #include <optional>
@@ -358,7 +363,7 @@ private:
 class DriverManagerPane final : public WorkspacePane {
     QNetworkAccessManager network_;
     QNetworkReply* reply_ = nullptr;
-    QProcess extract_;
+    QPointer<QProcess> extract_;
     std::unique_ptr<QTemporaryDir> stage_;
     std::unique_ptr<QSaveFile> downloadFile_;
     QCryptographicHash hash_{QCryptographicHash::Sha256};
@@ -397,7 +402,7 @@ class DriverManagerPane final : public WorkspacePane {
     QProgressBar* progress_ = nullptr;
     std::array<QLabel*, 5> usage_{};
     QThreadPool storageScan_;
-    std::atomic_bool closing_{false};
+    std::shared_ptr<std::atomic_bool> scanCancelled_ = std::make_shared<std::atomic_bool>(false);
     bool scanning_ = false;
     bool installing_ = false;
     QVector<DriverEntry> entries_;
@@ -521,7 +526,7 @@ class DriverManagerPane final : public WorkspacePane {
         if (tar.isEmpty()) { reset("系统缺少 tar，无法解压组件"); return; }
         status_->setText("下载校验通过，正在解压");
         progress_->setRange(0, 0);
-        extract_.start(tar, {"-xzf", assetPath(), "--no-same-owner", "-C", payload});
+        if (extract_) extract_->start(tar, {"-xzf", assetPath(), "--no-same-owner", "-C", payload});
     }
 
     void install(DriverPackage package) {
@@ -695,11 +700,13 @@ class DriverManagerPane final : public WorkspacePane {
         scanning_ = true;
         refresh_->setEnabled(false);
         for (auto* value : usage_) value->setText("计算中…");
-        storageScan_.start(QRunnable::create([this, root] {
+        const auto cancel = scanCancelled_;
+        QPointer<DriverManagerPane> guard(this);
+        storageScan_.start(QRunnable::create([guard, cancel, root] {
             std::array<qint64, 5> sizes{};
             const QDir base(root);
             QDirIterator files(root, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-            while (!closing_ && files.hasNext()) {
+            while ((!cancel || !cancel->load()) && files.hasNext()) {
                 const auto path = base.relativeFilePath(files.next());
                 const auto kind = path.section('/', 0, 0);
                 const auto bytes = files.fileInfo().size();
@@ -709,13 +716,16 @@ class DriverManagerPane final : public WorkspacePane {
                 else if (path.endsWith(".jar", Qt::CaseInsensitive)) sizes[3] += bytes;
                 else sizes[4] += bytes;
             }
-            if (closing_) return;
-            QMetaObject::invokeMethod(this, [this, sizes] {
-                for (size_t i = 0; i < usage_.size(); ++i)
-                    usage_[i]->setText(QLocale().formattedDataSize(sizes[i]));
-                scanning_ = false;
-                refresh_->setEnabled(true);
-            }, Qt::QueuedConnection);
+            if (cancel && cancel->load()) return;
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [guard, cancel, sizes] {
+                    if (!guard || (cancel && cancel->load())) return;
+                    for (size_t i = 0; i < guard->usage_.size(); ++i)
+                        guard->usage_[i]->setText(QLocale().formattedDataSize(sizes[i]));
+                    guard->scanning_ = false;
+                    guard->refresh_->setEnabled(true);
+                }, Qt::QueuedConnection);
+            }
         }));
     }
 
@@ -1123,10 +1133,11 @@ public:
                     .arg(c.bgSubtle, c.borderSubtle, c.textPrimary, c.bgHover, c.accentSoft, c.accentText));
         });
         storageScan_.setMaxThreadCount(1);
-        connect(&extract_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        extract_ = new QProcess(this);
+        connect(extract_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) reset("无法运行系统 tar");
         });
-        connect(&extract_, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
+        connect(extract_, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int code, QProcess::ExitStatus exit) {
             if (!stage_) return;
             const QDir root(stage_->filePath("payload"));
@@ -1181,13 +1192,21 @@ public:
     }
 
     ~DriverManagerPane() override {
-        closing_ = true;
-        storageScan_.waitForDone();
+        if (scanCancelled_) scanCancelled_->store(true);
         if (reply_) { reply_->disconnect(this); reply_->abort(); }
-        if (extract_.state() != QProcess::NotRunning) {
-            extract_.disconnect(this);
-            extract_.kill();
-            extract_.waitForFinished(1000);
+        if (extract_) {
+            QProcess *proc = extract_;
+            extract_.clear();
+            proc->disconnect(this);
+            proc->setParent(nullptr);
+            if (proc->state() == QProcess::NotRunning) {
+                proc->deleteLater();
+            } else {
+                QObject::connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                                 proc, &QObject::deleteLater);
+                proc->kill();
+                QTimer::singleShot(2000, proc, &QObject::deleteLater);
+            }
         }
     }
 };
