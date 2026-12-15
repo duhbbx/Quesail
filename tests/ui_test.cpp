@@ -5207,7 +5207,7 @@ void UiTest::sshP0RoutedWorkspace() {
 
 void UiTest::packagedDatabaseArtwork() {
     using K = quesail::DatabaseKind;
-    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),117);
+    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),129);
     QVERIFY(QFile::exists(":/database-icons/LICENSE"));
     const auto verify = [](K kind,const QString &resource) {
         const auto expected = QIcon(resource).pixmap(48,48).toImage();
@@ -5223,7 +5223,10 @@ void UiTest::packagedDatabaseArtwork() {
     verify(K::YugabyteDb,":/database-icons/yugabytedb.png");
     for (const auto kind : {K::Valkey,K::OpenSearch,K::Nats,K::Couchbase,K::Firestore,K::DocumentDb,
                             K::CosmosDb,K::RavenDb,K::ScyllaDb,K::TimescaleDb,K::RisingWave,K::Materialize,
-                            K::Artemis,K::Sqs,K::ServiceBus,K::PubSub})
+                            K::Artemis,K::Sqs,K::ServiceBus,K::PubSub,
+                            K::MogDb,K::SingleStore,K::Hologres,K::AliyunOss,K::TencentCos,
+                            K::AmazonS3,K::QiniuKodo,K::Kubernetes,K::Telnet,K::SerialPort,
+                            K::TcpSocket,K::Ldap})
         verify(kind, ":/database-icons/" + quesail::databaseKindKey(kind) + ".png");
     const auto opaqueArea = [](const QIcon& icon) {
         const auto image = icon.pixmap(16, 16).toImage();

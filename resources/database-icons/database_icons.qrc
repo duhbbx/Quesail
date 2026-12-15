@@ -18,6 +18,8 @@
         <file alias="opensearch.png">png/opensearch.png</file>
         <file alias="valkey.png">png/valkey.png</file>
         <file alias="access.png">png/access.png</file>
+        <file alias="aliyun_oss.png">png/aliyun_oss.png</file>
+        <file alias="amazon_s3.png">png/amazon_s3.png</file>
         <file alias="apache-ignite.png">png/apache-ignite.png</file>
         <file alias="apache-kylin.png">png/apache-kylin.png</file>
         <file alias="bigquery.png">png/bigquery.png</file>
@@ -52,6 +54,7 @@
         <file alias="hbase.png">png/hbase.png</file>
         <file alias="highgo.png">png/highgo.png</file>
         <file alias="hive.png">png/hive.png</file>
+        <file alias="hologres.png">png/hologres.png</file>
         <file alias="impala.png">png/impala.png</file>
         <file alias="influxdb.png">png/influxdb.png</file>
         <file alias="informix.png">png/informix.png</file>
@@ -60,12 +63,15 @@
         <file alias="jdbcx.png">png/jdbcx.png</file>
         <file alias="kafka.png">png/kafka.png</file>
         <file alias="kingbase.png">png/kingbase.png</file>
+        <file alias="kubernetes.png">png/kubernetes.png</file>
         <file alias="kwdb.png">png/kwdb.png</file>
         <file alias="kyuubi.png">png/kyuubi.png</file>
+        <file alias="ldap.png">png/ldap.png</file>
         <file alias="manticoresearch.png">png/manticoresearch.png</file>
         <file alias="mariadb.png">png/mariadb.png</file>
         <file alias="meilisearch.png">png/meilisearch.png</file>
         <file alias="milvus.png">png/milvus.png</file>
+        <file alias="mogdb.png">png/mogdb.png</file>
         <file alias="mongodb.png">png/mongodb.png</file>
         <file alias="mqtt.png">png/mqtt.png</file>
         <file alias="mysql.png">png/mysql.png</file>
@@ -83,6 +89,7 @@
         <file alias="presto.png">png/presto.png</file>
         <file alias="pulsar.png">png/pulsar.png</file>
         <file alias="qdrant.png">png/qdrant.png</file>
+        <file alias="qiniu_kodo.png">png/qiniu_kodo.png</file>
         <file alias="questdb.png">png/questdb.png</file>
         <file alias="rabbitmq.png">png/rabbitmq.png</file>
         <file alias="redis.png">png/redis.png</file>
@@ -92,6 +99,8 @@
         <file alias="salesforce.png">png/salesforce.png</file>
         <file alias="saphana.png">png/saphana.png</file>
         <file alias="selectdb.png">png/selectdb.png</file>
+        <file alias="serial_port.png">png/serial_port.png</file>
+        <file alias="singlestore.png">png/singlestore.png</file>
         <file alias="snowflake.png">png/snowflake.png</file>
         <file alias="solr.png">png/solr.png</file>
         <file alias="spanner.png">png/spanner.png</file>
@@ -102,6 +111,9 @@
         <file alias="sundb.png">png/sundb.png</file>
         <file alias="tdengine.png">png/tdengine.png</file>
         <file alias="tdsql.png">png/tdsql.png</file>
+        <file alias="tcp_socket.png">png/tcp_socket.png</file>
+        <file alias="telnet.png">png/telnet.png</file>
+        <file alias="tencent_cos.png">png/tencent_cos.png</file>
         <file alias="teradata.png">png/teradata.png</file>
         <file alias="tidb.png">png/tidb.png</file>
         <file alias="transwarp-inceptor.png">png/transwarp-inceptor.png</file>
