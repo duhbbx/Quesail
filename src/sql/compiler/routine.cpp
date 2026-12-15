@@ -1,4 +1,7 @@
 #include "routine_internal.hpp"
+#include "../oracle_script.hpp"
+#include "postgres_block.hpp"
+#include "quesail/sql/client_line.hpp"
 
 namespace quesail::sql::compiler {
 void applyMySqlRoutineScope(const RoutineAst &ast, NameResolutionContext &names) {
@@ -30,22 +33,6 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 } // namespace quesail::sql::compiler
 
 namespace quesail::sql::compiler::routine_detail {
-
-bool edbSplBlockStart(const std::vector<Token> &tokens, std::size_t at) {
-  const auto word = [&](std::size_t offset, std::string_view value) {
-    return at + offset < tokens.size() && tokens[at + offset].kind == TokenKind::Word &&
-           asciiUpper(tokens[at + offset].value) == value;
-  };
-  if (word(0, "DECLARE")) {
-    if (at + 1 >= tokens.size() || tokens[at + 1].kind == TokenKind::End) return false;
-    if (word(1, "CURSOR") || word(1, "BEGIN")) return true;
-    return !word(2, "BINARY") && !word(2, "SCROLL") && !word(2, "NO") && !word(2, "CURSOR");
-  }
-  if (!word(0, "BEGIN") || at + 1 >= tokens.size() || tokens[at + 1].kind == TokenKind::End ||
-      tokens[at + 1].value == ";") return false;
-  return !word(1, "WORK") && !word(1, "TRANSACTION") && !word(1, "ISOLATION") && !word(1, "READ") &&
-         !word(1, "DEFERRABLE") && !word(1, "NOT");
-}
 
 bool oracleIterationNumeric(ValueType type) {
   return type == ValueType::Integer || type == ValueType::Decimal;
@@ -226,7 +213,10 @@ auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool sto
              previous != "IN" && previous != "THEN" && previous != "ELSE"))
           completionKeywords(tailKeywords);
       }
-      if (!parens && !cases && !brackets &&
+      // IF UPDATE(col) UPDATE dbo.t ... has two unrelated UPDATE tokens.
+      // Keep the second one as the beginning of the statement body.
+      const bool triggerPredicate = out.ast.sqlServerTrigger && word == "UPDATE" && is("(", 1);
+      if (!parens && !cases && !brackets && !triggerPredicate &&
           (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1)) ||
            (!stopPhrase.first.empty() && word == stopPhrase.first &&
             (is(stopPhrase.second, 1) || (completionSite && token(1).range.begin == completionSite->offset)))))
@@ -249,8 +239,8 @@ auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool sto
     }
     if (end == begin)
       fail("expected expression in routine");
-    if (completionSite && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && parens > 0 &&
-        token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
+    if (completionSite && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger || out.ast.sqlServerTrigger) &&
+        parens > 0 && token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
       completionSite->openExpression = {begin, end};
       completionSite->missingParentheses = static_cast<std::size_t>(parens);
     }
@@ -1242,6 +1232,10 @@ auto RoutineParser::list(const std::set<std::string> &ends,
       if (completionSite && token().range.begin == completionSite->offset) {
         completionSite->statement = true;
         completionSite->closingKeyword = closingKeyword;
+        if (out.ast.gaussProcedure) {
+          completionSite->gaussExceptionSection = ends.count("EXCEPTION") != 0;
+          completionSite->gaussRethrow = handlerDepth != 0;
+        }
       }
       if (ends.count(structuralSpelling(token())))
         break;
@@ -1369,6 +1363,7 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
     const bool mariaPl = mariaOracle();
     if (!pg && !oracle && !mariaPl)
       fail("EXCEPTION blocks require a procedural language with exception sections", DiagnosticCode::UnsupportedSyntax);
+    if (out.ast.gaussProcedure) completionKeywords({"WHEN", "WHEN OTHERS THEN"});
     if (!is("WHEN")) fail("EXCEPTION requires a WHEN handler");
     bool othersSeen = false;
     std::set<HandlerKey> mariaConditions;
@@ -1378,6 +1373,7 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
       handler.kind = ProceduralKind::ExceptionHandler;
       handler.origin.begin = take().range.begin;
       do {
+        if (out.ast.gaussProcedure) completionKeywords({"OTHERS", "SQLSTATE"});
         ExceptionCondition condition;
         condition.origin.begin = token().range.begin;
         if (mariaPl) {
@@ -1401,6 +1397,7 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
       } while (!mariaPl && eat("OR"));
       if (oracle && othersSeen && handler.conditions.size() != 1)
         fail("Oracle WHEN OTHERS must be a separate exception handler");
+      if (out.ast.gaussProcedure) completionKeywords({"THEN"});
       need("THEN");
       handler.scope = enter();
       out.ast.scopes[scope].origin.begin = tokens[at - 1].range.end;
@@ -1572,6 +1569,11 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
       }
       bool localSubprogramsStarted = false;
       while (!is("BEGIN") && token().kind != TokenKind::End) {
+        // AS/IS already offers DECLARE and BEGIN. After DECLARE or each
+        // completed local definition only BEGIN starts the executable part.
+        if (out.ast.gaussProcedure && at && atCompletionSite() &&
+            (structuralSpelling(tokens[at - 1]) == "DECLARE" || structuralSpelling(tokens[at - 1]) == ";"))
+          completionKeywords({"BEGIN"});
         if (out.ast.edbSpl && is("PRAGMA"))
           fail("EDB AUTONOMOUS_TRANSACTION must appear once at the start of the declaration section",
                DiagnosticCode::InvalidQueryShape);
@@ -2161,6 +2163,16 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         out.diagnostics = lexed.diagnostics;
         return out;
       }
+      const auto recordGaussSeparator = [&] {
+        if (!out.ast.gaussProcedure || !is("/")) return;
+        const std::string_view text = lexed.source.text();
+        const auto slash = token().range.begin;
+        const auto line = text.find_last_of("\r\n", slash - 1);
+        const auto tail = ::quesail::sql::detail::clientLineEnd(text, slash);
+        if (line != std::string_view::npos && text.find_first_not_of(" \t", line + 1) == slash &&
+            ::quesail::sql::detail::oracleSlashLine(text.substr(slash, tail - slash), true))
+          out.ast.gaussProcedure->separator = token().range;
+      };
       if (sqlServerBatch) {
         out.ast.anonymousBlock = true;
         ProceduralAstNode root;
@@ -2183,13 +2195,25 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         postgresDo();
         return out;
       }
-      if (edbProfile() && edbSplBlockStart(tokens, at)) {
+      if ((edbProfile() || gaussProcedureProfile()) && postgresAnonymousStart(tokens, at)) {
         out.ast.anonymousBlock = true;
-        out.ast.edbSpl = true;
+        out.ast.edbSpl = edbProfile();
         const auto begin = token().range.begin;
+        if (!out.ast.edbSpl) {
+          auto &body = out.ast.gaussProcedure.emplace();
+          body.introducer = token().range;
+          body.explicitDeclare = is("DECLARE");
+          // Keep FOUND outside the user's DECLARE scope, as in a DO block.
+          enter();
+          declareImplicit("found", "boolean");
+        }
         out.ast.body = block();
         need(";");
         out.ast.origin = {begin, tokens[at - 1].range.end};
+        if (out.ast.gaussProcedure) {
+          leave();
+          recordGaussSeparator();
+        }
         out.model.syntax = out.ast;
         return out;
       }
@@ -2209,6 +2233,9 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         need("CREATE");
         if (eat("OR")) {
           if (lexed.dialect == Dialect::SQLServer) {
+            if (is("ALTER") && featureStatus(lexed.dialect, lexed.options, SqlFeature::SqlServerCreateOrAlter) ==
+                                   FeatureStatus::RequiresNewerVersion)
+              fail("CREATE OR ALTER requires SQL Server 2016 SP1 or later", DiagnosticCode::UnsupportedVersion);
             need("ALTER");
             out.ast.action = RoutineDefinitionAction::CreateOrAlter;
           } else {
@@ -2354,7 +2381,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
                  "a PostgreSQL trigger function takes no formal arguments; use TG_ARGV"});
         }
       }
-      if (!out.ast.sqlServerInlineTable) attributes(offerEncryption);
+      if (lexed.dialect != Dialect::SQLServer) attributes(offerEncryption);
       if (out.ast.sqlServerInlineTable) {
         sqlServerInlineBody();
       } else if (lexed.dialect == Dialect::PostgreSQL) {
@@ -2365,8 +2392,16 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
           if (!eat("AS") && !eat("IS"))
             fail("expected AS or IS before SQL procedural declarations");
           oracleHeader = !is("BEGIN") && (!is("<") || mariaOracle());
-        } else if (lexed.dialect == Dialect::SQLServer)
-          need("AS");
+        } else if (lexed.dialect == Dialect::SQLServer) {
+          const bool withOptions = sqlServerModuleOptions();
+          if (withOptions) completionKeywords({"AS"});
+          else if (atCompletionSite() && !completionSite->sqlServerNeedsReadOnly) {
+            auto &words = completionSite->keywords;
+            words.emplace_back("WITH");
+            words.emplace_back("AS");
+          }
+          if (!out.ast.function || !is("BEGIN")) need("AS");
+        }
         // A T-SQL procedure may use an unwrapped statement list. Its
         // scope extends to the client batch boundary supplied by the caller.
         const bool bareProcedure = lexed.dialect == Dialect::SQLServer && !out.ast.function && !is("BEGIN");
@@ -2390,8 +2425,9 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
           out.ast.body = block(oracleHeader,
               lexed.dialect == Dialect::Oracle || mariaOracle() ? std::string_view(out.ast.name.back()) : std::string_view{});
       }
-      eat(";");
+      const bool terminated = eat(";");
       out.ast.origin = {0, at ? tokens[at - 1].range.end : 0};
+      if (terminated) recordGaussSeparator();
       leave();
       out.model.syntax = out.ast;
     } catch (const Failure &) {
@@ -2412,6 +2448,13 @@ using namespace routine_detail;
 bool isRoutineStart(Dialect dialect, const std::vector<Token> &tokens, std::size_t index) {
   return isRoutineStart(DialectProfile{dialect}, tokens, index);
 }
+bool isRoutineStart(Dialect dialect, const std::vector<Token> &tokens, std::size_t index,
+                    const LanguageOptions &options) {
+  // GaussDB can use the base PostgreSQL extension with a connection capability.
+  if (options.extension == SqlExtension::None && options.supportsGaussProcedures(dialect) &&
+      postgresAnonymousStart(tokens, index)) return true;
+  return isRoutineStart({dialect, options.extension}, tokens, index, options.postgresPackages);
+}
 bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, std::size_t index,
                     bool postgresPackages) {
   if (hasFeatureGrammar(profile, SqlFeature::DuckDbMacros)) return false;
@@ -2421,7 +2464,9 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
            asciiUpper(tokens[i].value) == word;
   };
   if (dialect == Dialect::PostgreSQL && keyword(index, "DO")) return true;
-  if (profile.extension == SqlExtension::EdbAdvancedServer && edbSplBlockStart(tokens, index)) return true;
+  if (dialect == Dialect::PostgreSQL &&
+      (profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::OpenGauss) &&
+      postgresAnonymousStart(tokens, index)) return true;
   if (dialect == Dialect::Firebird && keyword(index, "EXECUTE")) return keyword(index + 1, "BLOCK");
   if (profile.extension == SqlExtension::MariaDbOracle) {
     if (keyword(index, "DECLARE")) return true;

@@ -1,29 +1,46 @@
 #include "model_internal.hpp"
+#include "postgres_routine_inputs.hpp"
 
 namespace quesail::sql::compiler {
-std::vector<std::string> MemoryCatalog::listTableIndexes(const NameResolutionContext &ctx,
-    const std::vector<std::string> &name, std::size_t limit) const {
+std::vector<std::string> CatalogSnapshot::matchingTableObjects(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, CatalogObjectKind kind, std::size_t limit,
+    const TableObjectNameFilter &accept) const {
+  if (!limit || (kind != CatalogObjectKind::Index && kind != CatalogObjectKind::Statistic)) return {};
+  // Legacy providers expose only a bounded prefix. Keep some lookahead for
+  // script tombstones without requesting an unbounded catalog dump.
+  const auto count = accept ? std::max<std::size_t>(limit, 4096) : limit;
+  auto candidates = kind == CatalogObjectKind::Index ? listTableIndexes(ctx, name, count)
+                                                     : listTableStatistics(ctx, name, count);
+  if (!accept) return candidates;
   std::vector<std::string> out;
-  const auto table = findTable(ctx, name);
-  if (!table || (table->kind != ObjectKind::Table && ctx.dialect != Dialect::SQLServer)) return out;
-  for (const auto &object : objects) {
-    if (out.size() >= limit) break;
-    if (object.kind == CatalogObjectKind::Index && object.database == table->database &&
-        object.schema == table->schema && object.parent == table->name)
-      out.push_back(object.name);
+  for (auto &candidate : candidates) {
+    if (!accept(candidate)) continue;
+    out.push_back(std::move(candidate));
+    if (out.size() == limit) break;
   }
   return out;
 }
+std::vector<std::string> MemoryCatalog::listTableIndexes(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, std::size_t limit) const {
+  return matchingTableObjects(ctx, name, CatalogObjectKind::Index, limit, {});
+}
 std::vector<std::string> MemoryCatalog::listTableStatistics(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
-  std::vector<std::string> out;
+  return matchingTableObjects(ctx, name, CatalogObjectKind::Statistic, limit, {});
+}
+std::vector<std::string> MemoryCatalog::matchingTableObjects(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, CatalogObjectKind kind, std::size_t limit,
+    const TableObjectNameFilter &accept) const {
+  if (!limit || (kind != CatalogObjectKind::Index && kind != CatalogObjectKind::Statistic)) return {};
   const auto table = findTable(ctx, name);
-  if (!table) return out;
+  if (!table || (kind == CatalogObjectKind::Index && table->kind != ObjectKind::Table &&
+                 ctx.dialect != Dialect::SQLServer)) return {};
+  std::vector<std::string> out;
   for (const auto &object : objects) {
-    if (out.size() >= limit) break;
-    if (object.kind == CatalogObjectKind::Statistic && object.database == table->database &&
-        object.schema == table->schema && object.parent == table->name)
-      out.push_back(object.name);
+    if (object.kind != kind || object.database != table->database || object.schema != table->schema ||
+        object.parent != table->name || (accept && !accept(object.name))) continue;
+    out.push_back(object.name);
+    if (out.size() == limit) break;
   }
   return out;
 }
@@ -37,6 +54,17 @@ std::vector<std::string> MemoryCatalog::tableIndexKeys(const NameResolutionConte
       return object.indexKeys;
   return {};
 }
+std::vector<CatalogObjectDefinition> CatalogSnapshot::matchingObjects(
+    const NameResolutionContext &context, CatalogObjectKind kind, std::size_t limit,
+    const CatalogObjectNameFilter &accept) const {
+  // Compatibility with providers implementing only the bounded list API.
+  auto out = listObjects(context, kind, limit);
+  if (accept)
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &object) {
+      return !accept(object.database, object.schema, object.name, object.parent);
+    }), out.end());
+  return out;
+}
 std::vector<std::string> CatalogSnapshot::matchingNamespaces(
     const NameResolutionContext &context, CatalogObjectKind kind, std::size_t limit,
     const NamespaceNameFilter &accept) const {
@@ -46,10 +74,9 @@ std::vector<std::string> CatalogSnapshot::matchingNamespaces(
   const auto eligible = [&](const auto &name) {
     return !name.empty() && !seen.count(name) && (!accept || accept(name)) && seen.insert(name).second;
   };
-  for (const auto &object : listObjects(context, kind, limit)) {
-    if (names.size() == limit) break;
-    if (eligible(object.name)) names.push_back(object.name);
-  }
+  auto matches = matchingObjects(context, kind, limit,
+      [&](const auto &, const auto &, const auto &name, const auto &) { return eligible(name); });
+  for (auto &object : matches) names.push_back(std::move(object.name));
   if (context.dialect == Dialect::SQLServer && kind == CatalogObjectKind::Schema && names.size() < limit) {
     // Some providers expose owner names only on their relation entries.
     const auto owners = matchingRelations(context, limit - names.size(),
@@ -100,11 +127,17 @@ std::vector<std::string> MemoryCatalog::matchingNamespaces(
 }
 std::vector<CatalogObjectDefinition>
 MemoryCatalog::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
+  return matchingObjects(ctx, kind, limit, {});
+}
+std::vector<CatalogObjectDefinition> MemoryCatalog::matchingObjects(
+    const NameResolutionContext &ctx, CatalogObjectKind kind, std::size_t limit,
+    const CatalogObjectNameFilter &accept) const {
   std::vector<CatalogObjectDefinition> out;
   for(const auto &o:objects) {
     if(out.size()>=limit)break;
     if (o.kind == kind && (kind == CatalogObjectKind::Database || kind == CatalogObjectKind::Role ||
-                           ctx.database.empty() || o.database == ctx.database)) out.push_back(o);
+                           ctx.database.empty() || o.database == ctx.database) &&
+        (!accept || accept(o.database, o.schema, o.name, o.parent))) out.push_back(o);
   }
   return out;
 }
@@ -220,10 +253,55 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
       return t;
   return {};
 }
+std::vector<std::string> NameResolutionContext::postgresRoutinePath() const {
+  if (dialect != Dialect::PostgreSQL || postgresSearchPathUnknown ||
+      !postgresSearchPath || postgresSearchPath->size() > 64) return {};
+  std::vector<std::string> owners;
+  owners.reserve(postgresSearchPath->size() + 1);
+  if (std::none_of(postgresSearchPath->begin(), postgresSearchPath->end(),
+                   [](const auto &entry) { return entry.name == "pg_catalog"; }))
+    owners.emplace_back("pg_catalog");
+  for (const auto &entry : *postgresSearchPath) {
+    if (entry.name == "$user") return {}; // No verified effective role.
+    // Temporary relations are visible on the path, temporary routines are not.
+    if (entry.name.empty() || entry.name == "pg_temp") continue;
+    if (std::find(owners.begin(), owners.end(), entry.name) == owners.end())
+      owners.push_back(entry.name);
+  }
+  return owners;
+}
+
+std::vector<RoutineDefinition> CatalogSnapshot::postgresPathRoutines(
+    const NameResolutionContext &ctx, const std::string &name, bool procedure) const {
+  std::vector<RoutineDefinition> result;
+  std::set<PostgresRoutineInputs> earlier;
+  for (const auto &owner : ctx.postgresRoutinePath()) {
+    auto candidates = findRoutines(ctx, {owner, name}, procedure);
+    std::set<PostgresRoutineInputs> current;
+    for (auto &routine : candidates) {
+      // In EDB compatibility mode owner.name can also denote a package
+      // member. That interpretation requires a written qualifier.
+      if (!routine.packageName.empty()) continue;
+      // A preceding schema hides only the identical input signature.
+      // Keep same-owner duplicates and incomplete descriptors ambiguous.
+      if (auto inputs = postgresRoutineInputs(routine)) {
+        if (earlier.count(*inputs)) continue;
+        current.insert(std::move(*inputs));
+      }
+      result.push_back(std::move(routine));
+    }
+    earlier.merge(current);
+  }
+  return result;
+}
+
 std::vector<RoutineDefinition>
 MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
+  if (ctx.dialect == Dialect::PostgreSQL && name.size() == 1 &&
+      (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+    return postgresPathRoutines(ctx, name.front(), procedure);
   std::vector<RoutineDefinition> found;
   if (name.empty() || name.size() > 3)
     return found;

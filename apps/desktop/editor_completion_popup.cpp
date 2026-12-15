@@ -93,8 +93,10 @@ QVector<bool> computeMatchedChars(const QString &label, const QString &prefix) {
     if (needle.size() > 1) {
         namespace sc = quesail::sql::compiler;
         std::vector<std::size_t> positions;
-        if (sc::matchIdentifierInitials(label.mid(partStart).toStdString(), needle.toStdString(), &positions)
-                != sc::InitialsMatch::None) {
+        const auto spelling = label.mid(partStart).toStdString();
+        const auto key = needle.toStdString();
+        if (sc::matchIdentifierWordPrefixes(spelling, key, &positions) ||
+            sc::matchIdentifierInitials(spelling, key, &positions) != sc::InitialsMatch::None) {
             for (const auto pos : positions)
                 matched[partStart + int(pos)] = true;
             return matched;
@@ -131,6 +133,10 @@ QVector<bool> computeMatchedChars(const QString &label, const QString &prefix) {
             return matched;
     }
     return {};
+}
+
+int completionNameWidth(const QString &label, const QFontMetrics &normal, const QFontMetrics &bold) {
+    return qMax(normal.horizontalAdvance(label), bold.horizontalAdvance(label)) + 4;
 }
 
 class CompletionRowDelegate final : public QStyledItemDelegate {
@@ -190,37 +196,41 @@ public:
         const int contentLeft = badgeRect.right() + 9;
         int contentRight = row.right() - 8;
 
-        // Right-side kind tag pill.
-        const QString kindLabel = index.data(CompletionKindLabelRole).toString();
-        if (!kindLabel.isEmpty() && contentRight - contentLeft > 100) {
-            QFont tagFont = popup_->font();
-            tagFont.setPixelSize(10);
-            tagFont.setWeight(QFont::Medium);
-            const QFontMetrics tagMetrics(tagFont);
-            const int tagWidth = tagMetrics.horizontalAdvance(kindLabel) + 12;
-            const int tagHeight = 18;
-            const QRect tagRect(contentRight - tagWidth, centerY - tagHeight / 2, tagWidth, tagHeight);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(selected ? c.accentSoft : c.bgSubtle));
-            painter->drawRoundedRect(tagRect, 4, 4);
-            painter->setFont(tagFont);
-            painter->setPen(QColor(selected ? c.accentText : c.textMuted));
-            painter->drawText(tagRect, Qt::AlignCenter, kindLabel);
-            contentRight = tagRect.left() - 8;
-        }
-
         const QString label = index.data(Qt::DisplayRole).toString();
-        const QString detailRaw = index.data(CompletionDetailRole).toString().simplified();
-        const QString commentRaw = index.data(CompletionCommentRole).toString().simplified();
-        const QString secondary = !commentRaw.isEmpty() && !detailRaw.isEmpty()
-            ? commentRaw + QStringLiteral(" · ") + detailRaw
-            : (!commentRaw.isEmpty() ? commentRaw : detailRaw);
-
         const QFont baseSqlFont = popup_->sqlFont();
         QFont boldSqlFont = baseSqlFont;
         boldSqlFont.setWeight(QFont::Bold);
         const QFontMetrics sqlMetrics(baseSqlFont);
         const QFontMetrics boldMetrics(boldSqlFont);
+
+        // The name identifies the candidate. Both the tag and the description
+        // are optional and may only occupy space left after the full name.
+        const int nameWidth = completionNameWidth(label, sqlMetrics, boldMetrics);
+        const QString kindLabel = index.data(CompletionKindLabelRole).toString();
+        if (!kindLabel.isEmpty() && contentRight - contentLeft > nameWidth + 8) {
+            QFont tagFont = popup_->font();
+            tagFont.setPixelSize(10);
+            tagFont.setWeight(QFont::Medium);
+            const QFontMetrics tagMetrics(tagFont);
+            const int tagWidth = tagMetrics.horizontalAdvance(kindLabel) + 12;
+            if (tagWidth + 8 + nameWidth <= contentRight - contentLeft) {
+                const int tagHeight = 18;
+                const QRect tagRect(contentRight - tagWidth, centerY - tagHeight / 2, tagWidth, tagHeight);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(selected ? c.accentSoft : c.bgSubtle));
+                painter->drawRoundedRect(tagRect, 4, 4);
+                painter->setFont(tagFont);
+                painter->setPen(QColor(selected ? c.accentText : c.textMuted));
+                painter->drawText(tagRect, Qt::AlignCenter, kindLabel);
+                contentRight = tagRect.left() - 8;
+            }
+        }
+
+        const QString detailRaw = index.data(CompletionDetailRole).toString().simplified();
+        const QString commentRaw = index.data(CompletionCommentRole).toString().simplified();
+        const QString secondary = !commentRaw.isEmpty() && !detailRaw.isEmpty()
+            ? commentRaw + QStringLiteral(" · ") + detailRaw
+            : (!commentRaw.isEmpty() ? commentRaw : detailRaw);
 
         const int availableWidth = qMax(0, contentRight - contentLeft);
         int labelWidth = availableWidth;
@@ -230,8 +240,7 @@ public:
             QFont detailFont = popup_->font();
             detailFont.setPixelSize(11);
             const QFontMetrics detailMetrics(detailFont);
-            const int idealLabelWidth = qMin(availableWidth - 64, boldMetrics.horizontalAdvance(label) + 4);
-            const int maxDetailWidth = availableWidth - qMax(80, idealLabelWidth) - 10;
+            const int maxDetailWidth = availableWidth - qMax(80, nameWidth) - 10;
             if (maxDetailWidth >= 48) {
                 const int detailWidth = qMin(maxDetailWidth, detailMetrics.horizontalAdvance(secondary));
                 const QRect detailRect(contentRight - detailWidth, row.top(), detailWidth, row.height());
@@ -246,7 +255,9 @@ public:
         if (labelWidth > 0 && !label.isEmpty()) {
             const QString prefix = index.data(CompletionMatchPrefixRole).toString();
             const QVector<bool> matched = computeMatchedChars(label, prefix);
-            const QString drawn = sqlMetrics.elidedText(label, Qt::ElideRight, labelWidth);
+            const auto &metrics = matched.isEmpty() ? sqlMetrics : boldMetrics;
+            const QString drawn = metrics.elidedText(label, Qt::ElideRight, labelWidth);
+            painter->setClipRect(QRect(contentLeft, row.top(), labelWidth, row.height()), Qt::IntersectClip);
             const bool elided = drawn != label;
             const int matchLimit = elided ? qMax(0, int(drawn.size()) - 1) : int(drawn.size());
 
@@ -373,6 +384,12 @@ void SqlCompletionPopup::setStatusText(const QString &status) {
         update();
 }
 
+void SqlCompletionPopup::setLoadingText(const QString &text) {
+    if (loadingText_ == text) return;
+    loadingText_ = text;
+    if (isVisible()) update();
+}
+
 void SqlCompletionPopup::setShowFooter(bool show) {
     if (showFooter_ == show)
         return;
@@ -403,14 +420,19 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
     const auto *m = model();
     const int rows = m ? qMin(40, m->rowCount()) : 0;
     const QFontMetrics sqlMetrics(sqlFont_);
+    QFont boldSql = sqlFont_;
+    boldSql.setWeight(QFont::Bold);
+    const QFontMetrics boldMetrics(boldSql);
     QFont uiFont = font();
     uiFont.setPixelSize(11);
     const QFontMetrics uiMetrics(uiFont);
     QFont tagFont = font();
     tagFont.setPixelSize(10);
+    tagFont.setWeight(QFont::Medium);
     const QFontMetrics tagMetrics(tagFont);
 
     int needed = 380;
+    int nameBound = 680;
     for (int row = 0; row < rows; ++row) {
         const auto idx = m->index(row, 0);
         const QString label = idx.data(Qt::DisplayRole).toString();
@@ -422,7 +444,10 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
             : (!comment.isEmpty() ? comment : detail);
 
         // Left margins + badge(18) + gap(9) + label + right padding + scroll margin.
-        int rowWidth = 4 + 4 + 9 + 18 + 9 + sqlMetrics.horizontalAdvance(label) + 22 + 14;
+        int rowWidth = 4 + 4 + 9 + 18 + 9 + completionNameWidth(label, sqlMetrics, boldMetrics) + 22 + 14;
+        // Allow a long column to widen the popup, but never a long comment.
+        if (idx.data(CompletionKindRole).toString() == QLatin1String("column"))
+            nameBound = qMax(nameBound, qMin(960, rowWidth));
         if (!kindLabel.isEmpty())
             rowWidth += tagMetrics.horizontalAdvance(kindLabel) + 12 + 10;
         if (!secondary.isEmpty())
@@ -430,7 +455,7 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
         needed = qMax(needed, rowWidth);
     }
     const int minBound = qMin(420, maxWidth);
-    const int maxBound = qMin(680, maxWidth);
+    const int maxBound = qMin(nameBound, maxWidth);
     return qBound(minBound, needed, maxBound);
 }
 
@@ -509,8 +534,8 @@ void SqlCompletionPopup::paintCard() {
         }
 
         const QModelIndex current = currentIndex();
-        QString info;
-        if (current.isValid()) {
+        QString info = loadingText_;
+        if (info.isEmpty() && current.isValid()) {
             info = current.data(CompletionCommentRole).toString().simplified();
             if (info.isEmpty())
                 info = current.data(CompletionDetailRole).toString().simplified();

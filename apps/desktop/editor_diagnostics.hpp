@@ -23,10 +23,23 @@ struct SqlEditorDiagnostic {
 struct SqlUnreferencedOutput {
   int begin = 0, end = 0;
 };
+// Negative rows suppress lexical guesses for known non-catalog sources.
+struct SqlNavigationReference {
+  int begin = 0, end = 0, row = -1;
+  bool indirect = false;
+};
+// Each reference points to the specific written declaration, not a name.
+// Source expressions are highlighted but never trigger a group on click.
+struct SqlAliasReference {
+  int declaration = 0, declarationEnd = 0, begin = 0, end = 0;
+  bool activate = false;
+};
 struct SqlCheckResult {
   QVector<SqlEditorDiagnostic> diagnostics;
   QString status;
   QVector<SqlUnreferencedOutput> unreferencedOutputs = {};
+  QVector<SqlNavigationReference> navigation = {};
+  QVector<SqlAliasReference> aliases = {};
 };
 Q_DECLARE_METATYPE(SqlCheckResult)
 QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>&,

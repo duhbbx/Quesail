@@ -1,4 +1,4 @@
-#include "quesail/sql_editor_helpers.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
@@ -20,6 +20,7 @@
 #include <QHelpEvent>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -907,6 +908,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
           [this](const SqlCheckResult &result) {
             unreferencedOutputs_ = result.unreferencedOutputs;
+            navigation_ = result.navigation;
+            aliasReferences_ = result.aliases;
             localDiagnostics_ = result.diagnostics;
             diagnosticStatus_ = result.status;
             const auto sync = property("metadataSyncState").toString();
@@ -929,9 +932,12 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.
   connect(this, &QPlainTextEdit::selectionChanged, this, [this] {
+    if (!aliasReferences_.isEmpty()) scheduleEditorSelections();
     if (textCursor().hasSelection())
       dismissCompletion();
   });
+  connect(completionController_, &SqlCompletionController::metadataWaitingChanged,
+          this, &SqlEditor::setCompletionWaiting);
   connect(completionController_, &SqlCompletionController::cleared, this, [this] {
     completionRevision_ = -1;
     if (completionList_) completionList_->hide();
@@ -964,6 +970,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         for (const auto &item : result.items) {
           auto *name = new QStandardItem(item.label);
           name->setData(item.insertText, CompletionInsertRole);
+          name->setData(item.expandSnippet, CompletionExpandSnippetRole);
           name->setData(item.begin, CompletionBeginRole);
           name->setData(item.end, CompletionEndRole);
           name->setData(item.cursor, CompletionCursorRole);
@@ -984,7 +991,9 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           if (!item.comment.isEmpty()) summary += " · " + item.comment.simplified();
           if (!detailText.isEmpty()) summary += " · " + detailText;
           if (!detailText.isEmpty()) description += " · " + detailText;
-          const auto tooltip = item.comment.isEmpty() ? description : description + "\n" + item.comment;
+          QString tooltip = item.label;
+          if (!description.isEmpty()) tooltip += "\n" + description;
+          if (!item.comment.isEmpty()) tooltip += "\n" + item.comment;
           auto *detail = new QStandardItem(summary);
           const auto tooltipHtml = "<p style=\"white-space:pre-wrap\">" + tooltip.toHtmlEscaped() + "</p>";
           name->setToolTip(tooltipHtml);
@@ -1030,6 +1039,23 @@ bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
       offset > insert.size() || selection < 0 || selection > insert.size() - offset)
     return false;
   auto cursor = textCursor();
+  if (index.data(CompletionExpandSnippetRole).toBool()) {
+    const int caret = cursor.position();
+    const bool includeTerminator = end == caret + 1 && document()->characterAt(caret) == QLatin1Char(';');
+    if (begin >= caret || (end != caret && !includeTerminator)) return false;
+    cursor.setPosition(begin, QTextCursor::KeepAnchor);
+    if (cursor.selectedText() != index.data(Qt::DisplayRole).toString()) return false;
+    if (includeTerminator) {
+      cursor.setPosition(begin);
+      cursor.setPosition(end, QTextCursor::KeepAnchor);
+    }
+    dismissCompletion();
+    setTextCursor(cursor);
+    // The return value indicates whether tab stops were installed. A plain
+    // snippet has still replaced the selection successfully.
+    insertSnippetWithPlaceholders(insert);
+    return true;
+  }
   cursor.beginEditBlock();
   cursor.setPosition(begin);
   cursor.setPosition(end, QTextCursor::KeepAnchor);
@@ -1045,6 +1071,47 @@ bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
 void SqlEditor::dismissCompletion() {
   completionController_->invalidate();
   if (completionList_) completionList_->hide();
+}
+
+void SqlEditor::setCompletionWaiting(bool waiting) {
+  if (completionLoading_) completionLoading_->hide();
+  auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data());
+  if (!popup) return;
+  const auto message = waiting ? quesail::trText(QStringLiteral("正在加载当前库的对象")) : QString{};
+  popup->setLoadingText(message);
+  if (!waiting || popup->isVisible() || largeDocument_ || isReadOnly() ||
+      !hasFocus() || !isVisible() || textCursor().hasSelection()) return;
+
+  // No candidates yet: never put a fake row in the selectable list. This
+  // viewport child cannot steal focus, consume clicks or intercept Tab.
+  const auto caret = cursorRect();
+  const auto bounds = viewport()->rect().adjusted(2, 2, -2, -2);
+  if (!viewport()->rect().intersects(caret) || bounds.width() < 48) return;
+  if (!completionLoading_) {
+    completionLoading_ = new QLabel(viewport());
+    completionLoading_->setObjectName(QStringLiteral("sqlCompletionLoading"));
+    completionLoading_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    completionLoading_->setFocusPolicy(Qt::NoFocus);
+    completionLoading_->setTextFormat(Qt::PlainText);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, completionLoading_, &QWidget::hide);
+    connect(horizontalScrollBar(), &QScrollBar::valueChanged, completionLoading_, &QWidget::hide);
+  }
+  const auto &colors = quesail::activeThemeSpec().colors;
+  completionLoading_->setStyleSheet(QStringLiteral(
+      "QLabel#sqlCompletionLoading { padding: 4px 8px; border: 1px solid %1; border-radius: 5px;"
+      " background: %2; color: %3; font-size: 12px; }")
+      .arg(colors.borderSubtle, colors.bgPanelHeader, colors.textSecondary));
+  completionLoading_->setText(completionLoading_->fontMetrics().elidedText(message, Qt::ElideRight,
+                                                                          bounds.width() - 20));
+  const auto size = completionLoading_->sizeHint();
+  const int width = qMin(size.width(), bounds.width());
+  const int x = qBound(bounds.left(), caret.left(), bounds.right() - width + 1);
+  int y = caret.bottom() + 9;
+  if (y + size.height() > bounds.bottom() + 1) y = caret.top() - size.height() - 8;
+  if (y < bounds.top()) return;
+  completionLoading_->setGeometry(x, y, width, size.height());
+  completionLoading_->show();
+  completionLoading_->raise();
 }
 
 void SqlEditor::showCompletionList() {
@@ -1091,6 +1158,7 @@ void SqlEditor::showCompletionList() {
 void SqlEditor::resizeEvent(QResizeEvent *event) {
   SqlTextView::resizeEvent(event);
   if (completionList_ && completionList_->isVisible()) showCompletionList();
+  if (completionLoading_ && completionLoading_->isVisible()) setCompletionWaiting(true);
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
@@ -1625,7 +1693,10 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
     inspectStructure->setObjectName("editorInspectTableStructure");
     inspectStructure->setShortcut(QKeySequence(Qt::Key_F12));
     inspectStructure->setShortcutVisibleInContextMenu(true);
-    if (!view && !navObject.isEmpty()) {
+    // A jump through a column, alias or synonym is read-only. Import
+    // should require the user to name the destination table directly.
+    const auto *reference = navigationReference(navPosition);
+    if (!view && !navObject.isEmpty() && (!reference || !reference->indirect)) {
       auto *importData = quesail::ui::addIconAction(
           menu, quesail::ui::QuickActionIcon::Import, "导入数据", this,
           [this, navSchema, navObject] {
@@ -1760,6 +1831,7 @@ void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
                                      const QString &schema,
                                      bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
   const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database ||
+                              diagnosticSchema_ != schema ||
                               serverVersions_.iotdbTable != versions.iotdbTable ||
                               serverVersions_.queryEngine != versions.queryEngine;
   diagnosticKind_ = kind;
@@ -1767,7 +1839,11 @@ void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
   extension_ = profile ? profile->extension : quesail::sql::compiler::SqlExtension::None;
   setHighlightDialect(profile ? profile->dialect : displayDialect(kind));
   highlighter_->setCommandMode(quesail::isCommandDatabase(kind) ? kind : quesail::DatabaseKind::Unknown);
-  if (contextChanged) compilerMetadata_.reset();
+  if (contextChanged) {
+    compilerMetadata_.reset();
+    navigation_.clear();
+    aliasReferences_.clear();
+  }
   diagnosticDatabase_ = database;
   diagnosticSchema_ = schema;
   serverVersions_ = versions;
@@ -1786,7 +1862,8 @@ void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
 void SqlEditor::refreshDiagnostics() {
   bool templates = false;
   if (quesail::isMySqlFamily(diagnosticKind_) && !largeDocument_ &&
-      (!localDiagnostics_.isEmpty() || !liveSafetyMarks_.isEmpty() || !unreferencedOutputs_.isEmpty())) {
+      (!localDiagnostics_.isEmpty() || !liveSafetyMarks_.isEmpty() || !unreferencedOutputs_.isEmpty() ||
+       !navigation_.isEmpty() || !aliasReferences_.isEmpty())) {
     for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
       if (b.text().contains(QLatin1String("{{"))) {
         templates = true;
@@ -1794,7 +1871,11 @@ void SqlEditor::refreshDiagnostics() {
       }
     }
   }
-  if (templates || largeDocument_) unreferencedOutputs_.clear();
+  if (templates || largeDocument_) {
+    unreferencedOutputs_.clear();
+    navigation_.clear();
+    aliasReferences_.clear();
+  }
   diagnostics_ = templates ? QVector<SqlEditorDiagnostic>{} : localDiagnostics_;
   for (const auto& mark : liveSafetyMarks_) {
     auto duplicate = std::find_if(diagnostics_.begin(), diagnostics_.end(), [&](const auto& old) {
@@ -1874,6 +1955,39 @@ static void highlightSqlBlockPair(const QString &source, QTextCursor caret, ques
   }
 }
 
+static void highlightAliasReferences(const QVector<SqlAliasReference> &references, QTextCursor caret,
+                                     int maximum, const QColor &color,
+                                     QList<QTextEdit::ExtraSelection> &selections) {
+  if (references.isEmpty()) return;
+  const auto start = caret.selectionStart(), end = caret.selectionEnd();
+  const auto covers = [=](int left, int right) { return left <= start && end <= right; };
+  int declaration = -1, declarationEnd = -1;
+  for (const auto &ref : references) {
+    if (!covers(ref.declaration, ref.declarationEnd) &&
+        !(ref.activate && covers(ref.begin, ref.end))) continue;
+    if (declaration >= 0 && declaration != ref.declaration) return;
+    declaration = ref.declaration;
+    declarationEnd = ref.declarationEnd;
+  }
+  if (declaration < 0) return;
+  const auto mark = [&](int first, int last) {
+    if (first < 0 || first >= last || last > maximum) return;
+    QTextEdit::ExtraSelection highlight;
+    highlight.cursor = caret;
+    highlight.cursor.setPosition(first);
+    highlight.cursor.setPosition(last, QTextCursor::KeepAnchor);
+    highlight.format.setBackground(color);
+    selections << highlight;
+  };
+  mark(declaration, declarationEnd);
+  int remaining = 128;
+  for (const auto &ref : references) {
+    if (ref.declaration != declaration) continue;
+    mark(ref.begin, ref.end);
+    if (--remaining == 0) break;
+  }
+}
+
 void SqlEditor::updateEditorSelections() {
   const auto ed = quesail::activeThemeSpec().editor;
   QList<QTextEdit::ExtraSelection> selections;
@@ -1907,8 +2021,10 @@ void SqlEditor::updateEditorSelections() {
       selections << unused;
     }
   }
-  if (!largeDocument_ && document()->characterCount() <= 65536)
+  if (!largeDocument_ && document()->characterCount() <= 65536) {
     highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_, extension_), selections);
+    highlightAliasReferences(aliasReferences_, textCursor(), maxDocPos, QColor(ed.diffHighlightBg), selections);
+  }
   for (const auto &diagnostic : diagnostics_) {
     const int b = qBound(0, diagnostic.begin, maxDocPos);
     const int e = qBound(0, diagnostic.end, maxDocPos);
@@ -1971,14 +2087,64 @@ void SqlEditor::updateEditorSelections() {
   }
 }
 
-std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(int position) const {
-  if (largeDocument_ || !compilerMetadata_ || document()->characterCount() > 65536)
-    return std::nullopt;
-  const auto ident = quesail::findObjectIdentifierAtCursor(
+const SqlNavigationReference *SqlEditor::navigationReference(int position) const {
+  if (navigation_.isEmpty() || largeDocument_ || !compilerMetadata_ ||
+      compilerMetadata_->database != diagnosticDatabase_ || compilerMetadata_->schema != diagnosticSchema_ ||
+      !compilerMetadata_->usable()) return nullptr;
+  auto it = std::upper_bound(navigation_.cbegin(), navigation_.cend(), position,
+                             [](int pos, const auto &link) { return pos < link.begin; });
+  if (it == navigation_.cbegin()) return nullptr;
+  --it;
+  // F12 also works with the insertion point just after the identifier.
+  return position <= it->end ? &*it : nullptr;
+}
+
+std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
+    int position, quesail::ObjectIdentifierAtCursor *unbound) const {
+  if (unbound) *unbound = {};
+  if (const auto *ref = navigationReference(position)) {
+    if (ref->row < 0 || ref->row >= compilerMetadata_->objects.size()) return std::nullopt;
+    return compilerMetadata_->objects.at(ref->row);
+  }
+  // Only the lexical fallback needs the full text and its size limit.
+  if (largeDocument_ || document()->characterCount() > 65536) return std::nullopt;
+  const bool hana = diagnosticKind_ == quesail::DatabaseKind::SapHana;
+  const bool oracle = quesail::usesOracleSql(diagnosticKind_) &&
+      highlightDialect_ == quesail::sql::compiler::Dialect::Oracle;
+  const bool postgres = quesail::usesPostgresCompatibleSql(diagnosticKind_);
+  const bool haveCatalog = compilerMetadata_ && !compilerMetadata_->invalidated;
+  if (!haveCatalog && (!unbound || hana)) return std::nullopt;
+  auto ident = quesail::findObjectIdentifierAtCursor(
       textSnapshot(), position, displayDialect(highlightDialect_, extension_));
-  if (!ident.valid || ident.object.isEmpty())
-    return std::nullopt;
+  if (!ident.valid || ident.object.isEmpty()) return std::nullopt;
+  // The cursor helper strips delimiters. Fold each component independently
+  // just as the binder does, including during the debounce before links arrive.
+  const bool exact = hana || oracle || (postgres && highlightDialect_ == quesail::sql::compiler::Dialect::PostgreSQL &&
+                              (!haveCatalog || compilerMetadata_->caseSensitive));
+  if (exact) {
+    const auto canonical = [this](const QString &name, bool quoted) {
+      return QString::fromStdString(quesail::sql::compiler::canonicalIdentifier(
+          highlightDialect_, name.toStdString(), quoted));
+    };
+    ident.schema = canonical(ident.schema, ident.schemaQuoted);
+    ident.object = canonical(ident.object, ident.objectQuoted);
+  }
+  // Unknown HANA objects must not be routed to the table designer. Only a
+  // unique catalog hit or a bound reference can distinguish a view from a table.
+  if (unbound && !hana) *unbound = ident;
+  if (!haveCatalog) return std::nullopt;
+  if (exact) {
+    QStringList owners = compilerMetadata_->searchPath;
+    if (!ident.schema.isEmpty()) owners = QStringList{ident.schema};
+    else if (hana || oracle) {
+      const auto current = diagnosticSchema_.isEmpty() ? owners.value(0) : diagnosticSchema_;
+      if (current.isEmpty()) return std::nullopt;
+      owners = QStringList{current};
+    }
+    return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, owners, ident.object);
+  }
   std::optional<quesail::MetadataObject> fallback;
+  auto bestOwner = compilerMetadata_->searchPath.size();
   for (const auto &obj : compilerMetadata_->objects) {
     if (obj.kind != QLatin1String("table") && obj.kind != QLatin1String("view") &&
         obj.kind != QLatin1String("materializedView"))
@@ -1988,6 +2154,17 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(int position)
     if (!ident.schema.isEmpty()) {
       if (obj.schema.compare(ident.schema, Qt::CaseInsensitive) == 0)
         return obj;
+      continue;
+    }
+    if (postgres) {
+      // Before the binder publishes links, do not jump to the first
+      // homonym in an unrelated namespace just because it was cached.
+      const auto owner = compilerMetadata_->searchPath.indexOf(obj.schema);
+      if (owner < 0 || owner > bestOwner) continue;
+      if (owner == bestOwner && fallback && (fallback->name == ident.object || obj.name != ident.object))
+        continue;
+      bestOwner = owner;
+      fallback = obj;
       continue;
     }
     if (!diagnosticSchema_.isEmpty() &&
@@ -2050,16 +2227,13 @@ bool SqlEditor::advanceSnippetTabStop() {
 bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut,
                                         QString *kindOut) const {
   if (kindOut) *kindOut = QStringLiteral("table");
-  if (const auto obj = metadataObjectAt(position)) {
+  quesail::ObjectIdentifierAtCursor ident;
+  if (const auto obj = metadataObjectAt(position, &ident)) {
     schemaOut = obj->schema.isEmpty() ? diagnosticSchema_ : obj->schema;
     objectOut = obj->name;
     if (kindOut) *kindOut = obj->kind;
     return !objectOut.isEmpty();
   }
-  if (largeDocument_ || document()->characterCount() > 65536)
-    return false;
-  const auto ident = quesail::findObjectIdentifierAtCursor(
-      textSnapshot(), position, displayDialect(highlightDialect_, extension_));
   if (!ident.valid || ident.object.isEmpty())
     return false;
   if (ident.schema.isEmpty() && diagnosticSchema_.isEmpty())
@@ -2075,7 +2249,14 @@ bool SqlEditor::triggerDefinitionJump() {
   QString navSchema, navObject, navKind;
   const auto cursor = textCursor();
   if (cursor.hasSelection()) {
-    if (!resolveNavigationTarget(cursor.selectionStart(), navSchema, navObject, &navKind)) {
+    int start = cursor.selectionStart();
+    while (start < cursor.selectionEnd() && document()->characterAt(start).isSpace()) ++start;
+    if (start == cursor.selectionEnd()) return false;
+    if (!resolveNavigationTarget(start, navSchema, navObject, &navKind)) {
+      // A selection can end just before @link. Never retry a rejected
+      // Oracle path by treating the selected slice as a local table.
+      if (diagnosticKind_ == quesail::DatabaseKind::SapHana || quesail::usesOracleSql(diagnosticKind_) ||
+          navigationReference(start)) return false;
       QString raw = cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed();
       if (!raw.isEmpty() && raw.size() <= 256) {
         const auto stripQuotes = [](QString part) {
@@ -2204,8 +2385,13 @@ bool SqlEditor::viewportEvent(QEvent *event) {
           lines << quesail::trText(QString("… 另有 %1 个字段")).arg(obj->columns.size() - previewLimit);
         if (!obj->comments.trimmed().isEmpty())
           lines << obj->comments.trimmed().left(120);
-        if (lines.isEmpty() && !obj->definition.trimmed().isEmpty())
-          lines << obj->definition.trimmed().left(240);
+        if (lines.isEmpty() || obj->kind == "view" || obj->kind == "materializedView") {
+          QString snippet = obj->definition.left(240).section(QLatin1Char('\n'), 0, 3);
+          if (!snippet.isEmpty() && snippet.at(snippet.size() - 1).isHighSurrogate()) snippet.chop(1);
+          const bool truncated = snippet.size() < obj->definition.size();
+          snippet = snippet.trimmed();
+          if (!snippet.isEmpty()) lines << (truncated ? snippet + QChar(0x2026) : snippet);
+        }
         const QString heading = (obj->schema.isEmpty() ? obj->name : obj->schema + QLatin1Char('.') + obj->name) +
             QString(" (%1)").arg(obj->kind == QLatin1String("view") ? quesail::trText(QStringLiteral("视图"))
                 : obj->kind == QLatin1String("materializedView") ? quesail::trText(QStringLiteral("物化视图"))
@@ -2365,6 +2551,16 @@ void SqlEditor::setRedisKeys(QVector<QByteArray> keys) {
 
 void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
                                     QVector<quesail::MetadataSnapshotPtr> related) {
+  // A late result from another schema must not supply completion, hover
+  // and navigation while diagnostics are waiting for the selected scope.
+  if (snapshot && (quesail::usesPostgresCompatibleSql(diagnosticKind_) ||
+                   diagnosticKind_ == quesail::DatabaseKind::SapHana) &&
+      (snapshot->database != diagnosticDatabase_ || snapshot->schema != diagnosticSchema_))
+    return;
+  if (compilerMetadata_ != snapshot) {
+    navigation_.clear();
+    aliasReferences_.clear();
+  }
   compilerMetadata_ = snapshot;
   diagnosticController_->setMetadataSnapshot(snapshot, related);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));

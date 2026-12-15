@@ -678,7 +678,7 @@ std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
   std::size_t object = word(1, "OR") && word(2, "REPLACE") ? 3 : 1;
   if (word(object, "EDITIONABLE") || word(object, "NONEDITIONABLE")) ++object;
   if (!word(object, "PACKAGE")) return {};
-  if (isRoutineStart({Dialect::PostgreSQL, options.extension}, tokens, 0, options.postgresPackages)) {
+  if (isRoutineStart(Dialect::PostgreSQL, tokens, 0, options)) {
     const auto parsed = parseRoutineForCompletion(Dialect::PostgreSQL, std::string(source), options,
                                                   nullptr, false, nullptr, nullptr);
     if (parsed.ast.oraclePackageBody && parsed.ast.origin.end) return parsed.ast.origin.end;
@@ -1031,7 +1031,7 @@ std::string normalizeConversionScript(Dialect dialect,
 ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                  LanguageOptions options,
                                  const CatalogSnapshot *catalog,
-                                 NameResolutionContext names) {
+                                 NameResolutionContext names, const ScriptModelVisitor &visitModel) {
   ScriptCheckResult result;
   std::vector<std::size_t> separators;
   auto normalized =
@@ -1058,6 +1058,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     if (t.kind != TokenKind::Comment)
       tokens.push_back(t);
   if (dialect == Dialect::Ydb) options.ydbAnsiLexer = lexed.options.ydbAnsiLexer;
+  names.configureSqlServerQueryNames(dialect, options);
   setFabricWarehouseNamePolicy(names, options, catalog);
   if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
     names.edbCompatibility.emplace();
@@ -1102,7 +1103,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             result.oracleReturningModifiers.push_back({begin + expression.origin.begin,
                                                         begin + expression.origin.begin + expression.value.size()});
     };
-    const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i, options.postgresPackages);
+    const bool routineStart = isRoutineStart(dialect, tokens, i, options);
     bool highGoPackage = false;
     bool controlBatch = false;
     const auto useEnd = dialect == Dialect::SQLServer && begin >= scannedBatch
@@ -1127,6 +1128,11 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                           options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
+      if (const auto &gauss = routine.ast.gaussProcedure; gauss && routine.ast.origin.end) {
+        result.gaussProcedureBoundaries.push_back({begin + gauss->introducer.begin, begin + gauss->introducer.end});
+        if (gauss->separator)
+          result.gaussProcedureBoundaries.push_back({begin + gauss->separator->begin, begin + gauss->separator->end});
+      }
       recordMacro(routine.ast.oracleSqlMacro);
       if (const auto &package = routine.ast.oraclePackageBody)
         for (const auto &declaration : package->declarations)
@@ -1155,7 +1161,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       end = controlBatch ? scannedBatch
                          : (dialect == Dialect::SQLServer
                                 ? std::min(scannedBatch, begin + routine.ast.origin.end)
-                                : begin + routine.ast.origin.end);
+                                : begin + routine.ast.scriptEnd());
       if (!routine.ok() && end <= begin) {
         shift(errors, begin);
         result.diagnostics.insert(result.diagnostics.end(), errors.begin(),
@@ -1196,6 +1202,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         for (auto root : c->model.roots)
           if (auto error = context.observe(c->model, root))
             errors.push_back(*error);
+        if (visitModel && errors.empty()) visitModel(c->model, begin);
       } else {
         const auto word = asciiUpper(tokens[i].value);
         if (dialect == Dialect::Pinot) context.endPinotRequest();
@@ -3861,6 +3868,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
       }
+      if (e.sqlServerTriggerTest) {
+        if (source != Dialect::SQLServer || source != target || model.sourceExtension != targetLanguage.extension ||
+            !options.qualifiers.empty())
+          issue(errors, e.origin, "trigger column tests require the original SQL Server trigger subject");
+        continue;
+      }
       if ((nativeTsql || nativeMySql) && e.kind == ExprKind::Call && !e.routineResolved && e.name.size() == 1 &&
           (e.nameQuoted.empty() || !e.nameQuoted.front())) {
         const auto name = asciiUpper(e.name.front());
@@ -5338,6 +5351,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                 FeatureStatus::RequiresNewerVersion)
           errors.push_back({DiagnosticCode::UnsupportedVersion, option.origin,
                             "the target needs OceanBase 4.2 or later for TABLEGROUP SHARDING"});
+      if (d.sqlServerCreateOrAlter && target == Dialect::SQLServer &&
+          featureStatus(target, targetLanguage, SqlFeature::SqlServerCreateOrAlter) == FeatureStatus::RequiresNewerVersion)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                          "CREATE OR ALTER requires SQL Server 2016 SP1 or later"});
       if (source != target) {
         if ((q.kind == StatementKind::Alter && d.object == ObjectKind::View && q.source) ||
             d.sqlServerCreateOrAlter || !d.sqlServerViewAttributes.empty())
@@ -5653,8 +5670,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         return true;
       };
-      const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor,
-                                               options.language.postgresPackages);
+      const bool routineStart = isRoutineStart(source, stream, cursor, options.language);
       bool controlBatch = false;
       const auto useEnd = source == Dialect::SQLServer && begin >= scannedBatch
           ? sqlServerUsePrefixEnd(stream, cursor, options.language) : 0;
@@ -5686,7 +5702,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         end = controlBatch ? scannedBatch
                            : (source == Dialect::SQLServer
                                   ? std::min(scannedBatch, begin + routine.ast.origin.end)
-                                  : begin + routine.ast.origin.end);
+                                  : begin + routine.ast.scriptEnd());
         if (!checkLexicalMode(true)) break;
         if (!controlBatch)
           if (auto error = context.observe(routine)) {
@@ -5708,7 +5724,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
             std::any_of(routine.ast.symbols.begin(), routine.ast.symbols.end(),
                         [](const auto &symbol) { return symbol.sqlServerTableVariable; });
         const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes ||
-            sameSqlServerTableTypes) && source == target && options.qualifiers.empty() ? &context : nullptr;
+            sameSqlServerTableTypes || (sameProduct && routine.ast.sqlServerTrigger)) &&
+            source == target && options.qualifiers.empty() ? &context : nullptr;
         auto targetNames = options.names;
         if (sameProduct && source == Dialect::PostgreSQL)
           targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;

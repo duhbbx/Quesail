@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/metadata_cache.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <atomic>
@@ -9,11 +10,13 @@ struct EditorCompletionItem {
   QString label, insertText, detail, kind;
   int begin = 0, end = 0, cursor = 0, selection = 0;
   QString comment;
+  bool expandSnippet = false;
 };
 struct EditorCompletionResult {
   QVector<EditorCompletionItem> items;
   bool explicitRequest = false;
   QString status;
+  bool canUseMetadataRefresh = false;
 };
 Q_DECLARE_METATYPE(EditorCompletionResult)
 // One active task per editor, two worker threads globally; context/revision
@@ -27,10 +30,15 @@ public:
   ~SqlCompletionController() override;
   void setContext(quesail::DatabaseKind, const QString &, const QString &, bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions = {});
   void setMetadataSnapshot(quesail::MetadataSnapshotPtr, QVector<quesail::MetadataSnapshotPtr> related);
+  void setMetadataPending(bool pending);
   void invalidate();
   void noteEdit(int position, int removed, int added);
   void setRedisKeys(QVector<QByteArray> keys) { redisKeys_ = std::move(keys); invalidate(); }
-  void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
+  void setSnippets(QVector<QPair<QString,QString>> items, QHash<QString, QString> abbreviations = {}) {
+    snippets_ = std::move(items);
+    abbreviations_ = std::move(abbreviations);
+    invalidate();
+  }
   void setAutoTriggerDelayMs(int ms);
   void setQualifyColumnsWithAlias(bool enabled);
   void setSuggestSequenceNames(bool enabled);
@@ -42,12 +50,16 @@ public:
   void request(Activation = Activation::Automatic);
 signals:
   void ready(const EditorCompletionResult &);
+  void metadataWaitingChanged(bool waiting);
   void cleared();
 
 private:
   Read read_;
   QVector<QPair<QString,QString>> snippets_;
-  QTimer timer_;
+  QHash<QString, QString> abbreviations_;
+  QTimer timer_, metadataDelay_;
+  bool metadataPending_ = false, canRefresh_ = false, waitingVisible_ = false;
+  void updateMetadataWait();
   quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
   QString database_, schema_;
   QVector<QByteArray> redisKeys_;

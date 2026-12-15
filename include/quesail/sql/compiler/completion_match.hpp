@@ -4,6 +4,40 @@
 #include <vector>
 
 namespace quesail::sql::compiler {
+// Match consecutive ASCII word prefixes (ZDE + MESS in ZDEMO_MESSAGE).
+// The key is folded with underscores removed, as for initials below. Never
+// backtrack over possible word breaks. Position offsets are valid in both
+// UTF-8 and UTF-16 because we reject non-ASCII before a matched position.
+inline bool matchIdentifierWordPrefixes(std::string_view name, std::string_view key,
+                                        std::vector<std::size_t> *positions = nullptr) {
+  if (positions) positions->clear();
+  if (key.size() < 4 || key.size() > name.size() || name.find('_') == std::string_view::npos)
+    return false;
+  std::size_t words = 0, n = 0;
+  bool start = true, skipped = false;
+  for (std::size_t i = 0; i < name.size(); ++i) {
+    const auto ch = name[i];
+    if (ch == '_') {
+      start = true;
+      skipped = false;
+      continue;
+    }
+    if (static_cast<unsigned char>(ch) >= 128) return false;
+    if (skipped) continue;
+    const auto folded = ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch;
+    if (folded != key[n]) {
+      if (start) return false;
+      skipped = true;
+      continue;
+    }
+    if (start) ++words;
+    start = false;
+    if (positions) positions->push_back(i);
+    if (++n == key.size()) return words > 1;
+  }
+  return false;
+}
+
 // Match ASCII initials in snake_case and camelCase, retaining byte positions
 // for the popup. The caller strips underscores from the uppercase search key.
 // A final segment can supply more than one letter, e.g. uid -> user_id.

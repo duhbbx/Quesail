@@ -1,4 +1,5 @@
 #include "routine_internal.hpp"
+#include "postgres_routine_inputs.hpp"
 
 namespace quesail::sql::compiler {
 using namespace routine_detail;
@@ -68,6 +69,11 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
 RoutineDefinition routineSignature(const RoutineAst &ast) {
   RoutineDefinition result;
   result.postgresStrict = ast.postgresStrict;
+  if (ast.function && postgresRoutineIdentities(ast.dialect, ast.extension)) {
+    if (ast.volatility == "IMMUTABLE") result.volatility = FunctionVolatility::Immutable;
+    else if (ast.volatility == "STABLE") result.volatility = FunctionVolatility::Stable;
+    else if (ast.volatility == "VOLATILE") result.volatility = FunctionVolatility::Volatile;
+  }
   result.name = ast.name.empty() ? std::string{} : ast.name.back();
   result.procedure = !ast.function;
   result.kind = ast.function ? RoutineKind::Scalar : RoutineKind::Procedure;
@@ -133,6 +139,10 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, parameter.postgresVariadic});
+    if (postgresRoutineIdentities(ast.dialect, ast.extension)) {
+      formal.outputOnly = parameter.mode == ParameterMode::Out;
+      formal.typeName = postgresRoutineInputName(parameter.type);
+    }
     if (ast.extension == SqlExtension::Dameng) {
       formal.damengMode = parameter.mode;
       if (!parameter.type.name.empty()) formal.typeName = parameter.type.name.back();
@@ -212,14 +222,14 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
   }
   auto out = compileRoutinePrefix(d, source, opts, catalog, names);
   if (out.ok()) {
-    Compilation tail(d, source.substr(out.ast.origin.end), opts, "<trailing>");
+    const auto end = out.ast.scriptEnd();
+    Compilation tail(d, source.substr(end), opts, "<trailing>");
     lex(tail, true, true);
     for (auto &t : tail.tokens)
       if (t.kind != TokenKind::End && t.kind != TokenKind::Comment &&
           t.value != ";") {
         out.diagnostics.push_back({DiagnosticCode::ExpectedToken,
-                                   {out.ast.origin.end + t.range.begin,
-                                    out.ast.origin.end + t.range.end},
+                                   {end + t.range.begin, end + t.range.end},
                                    "unexpected statement after routine"});
         break;
       }
@@ -259,7 +269,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.ast.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
       << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.mySqlTrigger || c.ast.damengTrigger ||
+          c.ast.mysqlEvent ? "event" : c.ast.mySqlTrigger || c.ast.damengTrigger || c.ast.sqlServerTrigger ||
               (c.ast.firebirdModule && c.ast.firebirdModule->trigger) ? "trigger" :
           c.ast.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
@@ -312,6 +322,15 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   if (c.ast.edbSpl) out << ",\"edbSpl\":true";
+  if (const auto &gauss = c.ast.gaussProcedure) {
+    out << ",\"gaussProcedure\":{\"clause\":\"" << (c.ast.anonymousBlock
+        ? (gauss->explicitDeclare ? "DECLARE" : "BEGIN") : (gauss->isClause ? "IS" : "AS"))
+        << "\",\"introducer\":[" << gauss->introducer.begin << ',' << gauss->introducer.end
+        << "],\"explicitDeclare\":" << (gauss->explicitDeclare ? "true" : "false");
+    if (gauss->separator)
+      out << ",\"clientSeparator\":[" << gauss->separator->begin << ',' << gauss->separator->end << ']';
+    out << '}';
+  }
   if (c.ast.postgresBody != PostgresRoutineBody::PlPgSql) {
     out << ",\"postgresBody\":";
     quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
@@ -333,6 +352,20 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ",\"sqlServerSchemaBinding\":[" << range->begin << ',' << range->end << ']';
   if (const auto &range = c.ast.sqlServerEncryption)
     out << ",\"sqlServerEncryption\":[" << range->begin << ',' << range->end << ']';
+  if (const auto &range = c.ast.sqlServerRecompile)
+    out << ",\"sqlServerRecompile\":[" << range->begin << ',' << range->end << ']';
+  if (const auto &execution = c.ast.sqlServerExecuteAs) {
+    out << ",\"sqlServerExecuteAs\":{\"mode\":";
+    quoted(execution->modeName());
+    if (execution->mode == SqlServerModuleExecution::Mode::Principal) {
+      out << ",\"principal\":";
+      quoted(execution->principal);
+      if (execution->unicode) out << ",\"unicode\":true";
+    }
+    out << ",\"range\":[" << execution->origin.begin << ',' << execution->origin.end << "]}";
+  }
+  if (const auto &strict = c.ast.sqlServerReturnsNullOnNullInput)
+    out << ",\"sqlServerReturnsNullOnNullInput\":" << (*strict ? "true" : "false");
   if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
   if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
   if (!c.ast.postgresOutputColumns.empty()) {
@@ -483,6 +516,35 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ",\"damengEncryption\":[" << c.ast.damengEncryption->begin << ',' << c.ast.damengEncryption->end << ']';
   if (c.ast.damengCalculate)
     out << ",\"damengCalculate\":[" << c.ast.damengCalculate->begin << ',' << c.ast.damengCalculate->end << ']';
+  if (const auto &trigger = c.ast.sqlServerTrigger) {
+    out << ",\"sqlServerTrigger\":{\"scope\":";
+    quoted(trigger->scope == SqlServerTriggerScope::Database ? "DATABASE" :
+           trigger->scope == SqlServerTriggerScope::Server ? "ALL SERVER" : "RELATION");
+    out << ",\"timing\":";
+    quoted(trigger->forKeyword ? "FOR" : triggerTimingName(trigger->timing));
+    out << ",\"relationOrigin\":[" << trigger->relationOrigin.begin << ',' << trigger->relationOrigin.end << ']';
+    out << ",\"relation\":[";
+    for (std::size_t i = 0; i < trigger->relation.size(); ++i) {
+      if (i) out << ',';
+      quoted(trigger->relation[i]);
+    }
+    out << "],\"events\":[";
+    for (std::size_t i = 0; i < trigger->events.size(); ++i) {
+      if (i) out << ',';
+      quoted(triggerEventName(trigger->events[i]));
+    }
+    for (std::size_t i = 0; i < trigger->namedEvents.size(); ++i) {
+      if (i || !trigger->events.empty()) out << ',';
+      quoted(trigger->namedEvents[i].name);
+    }
+    out << "],\"notForReplication\":" << (trigger->notForReplication ? "true" : "false");
+    if (c.ast.sqlServerEncryption) out << ",\"encryption\":true";
+    if (c.ast.sqlServerSchemaBinding) out << ",\"schemaBinding\":true";
+    if (trigger->nativeCompilation) out << ",\"nativeCompilation\":true";
+    if (const auto &execution = c.ast.sqlServerExecuteAs)
+      out << ",\"executeAsRange\":[" << execution->origin.begin << ',' << execution->origin.end << ']';
+    out << '}';
+  }
   if (const auto &trigger = c.ast.damengTrigger) {
     out << ",\"damengTrigger\":{\"timing\":";
     quoted(triggerTimingName(trigger->timing));

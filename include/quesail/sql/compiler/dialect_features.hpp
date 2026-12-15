@@ -139,6 +139,10 @@ enum class SqlFeature {
   OceanBaseBeforeColumn,
   MySqlGuardedColumnReplacement,
   MySqlMultiValuedIndex,
+  SqlServerCreateOrAlter,
+  OracleSynonym,
+  PostgresPaginationScope,
+  PostgresFetchWithTies,
   Count
 };
 

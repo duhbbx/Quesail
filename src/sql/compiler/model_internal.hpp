@@ -308,6 +308,8 @@ private:
   std::vector<std::string> fabricCteDefinitions;
   const bool foldCteCase;
   std::vector<QueryId> &bindingOrder;
+  // A LIMIT can include nested scalar queries with their own pagination.
+  std::unordered_set<QueryId> postgresPaginationScopes;
   std::unordered_set<std::string> scalarDeclarationNames;
   std::unordered_set<std::string> mysqlWrittenNames;
   std::vector<MySqlExpressionWrite> mysqlExpressionWrites;
@@ -511,6 +513,7 @@ private:
   struct Lookup {
     std::vector<ColumnBinding> bindings;
     bool qualifier = false, complete = true, ambiguousQualifier = false;
+    SourceRange qualifierDeclaration = {};
   };
   Lookup lookup(const Frame &frame, const ModelExpression &e) const;
   void bindCouchbaseInsertSource(ModelSelect &m, const Ctes &ctes, const Frames &outer,

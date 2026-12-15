@@ -11,6 +11,7 @@
 #include "editor_completion.hpp"
 #include <functional>
 #include <optional>
+namespace quesail { struct ObjectIdentifierAtCursor; }
 struct ApplicationSettings;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
@@ -121,7 +122,9 @@ public:
     void setLineSpacingFactor(double factor);
     double lineSpacingFactor() const { return lineSpacingFactor_; }
     quesail::DatabaseKind databaseKind() const { return diagnosticKind_; }
-    void setSnippetCompletions(QVector<QPair<QString,QString>> items) { completionController_->setSnippets(std::move(items)); }
+    void setSnippetCompletions(QVector<QPair<QString,QString>> items, QHash<QString, QString> abbreviations = {}) {
+        completionController_->setSnippets(std::move(items), std::move(abbreviations));
+    }
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
     void setDebugGutterEnabled(bool);
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
@@ -167,6 +170,7 @@ public:
     void setDiagnosticContext(quesail::DatabaseKind, const QString& database={}, const QString& schema={},
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
+    void setCompletionMetadataPending(bool pending) { completionController_->setMetadataPending(pending); }
     void setRedisKeys(QVector<QByteArray>);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
@@ -258,6 +262,9 @@ private:
     bool conversionEnabled_=false,optimizationEnabled_=false;
     SqlDiagnosticController* diagnosticController_;
     QVector<SqlUnreferencedOutput> unreferencedOutputs_;
+    QVector<SqlNavigationReference> navigation_;
+    QVector<SqlAliasReference> aliasReferences_;
+    const SqlNavigationReference *navigationReference(int position) const;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
@@ -276,7 +283,8 @@ private:
     QString lastInsertPairHint_;
     mutable bool insertKeywordScanDirty_ = true;
     mutable bool docHasInsertKeyword_ = false;
-    std::optional<quesail::MetadataObject> metadataObjectAt(int position) const;
+    std::optional<quesail::MetadataObject> metadataObjectAt(
+        int position, quesail::ObjectIdentifierAtCursor *unbound = nullptr) const;
     QVector<QTextCursor> snippetTabStops_;
     QTextCursor snippetExtent_;
     void clearSnippetStops();
@@ -290,6 +298,8 @@ private:
     int completionRevision_=0;
     bool acceptCompletion(const QModelIndex&);
     void showCompletionList();
+    QLabel *completionLoading_ = nullptr;
+    void setCompletionWaiting(bool);
     void dismissCompletion();
     QDialog* findDialog_=nullptr;
     QLineEdit *findText_=nullptr,*replaceText_=nullptr;

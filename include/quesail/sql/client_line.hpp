@@ -13,6 +13,18 @@ inline std::size_t clientLineEnd(std::string_view source, std::size_t begin) {
     return end;
 }
 
+// MySQL accepts whitespace and ASCII control characters after the two
+// dashes. Keep this independent of the host locale and accept UTF-16 code
+// units too, so the editor cannot mistake a non-ASCII byte for whitespace.
+inline constexpr bool mySqlCommentSeparator(unsigned int ch) {
+    return ch <= 0x20 || ch == 0x7f;
+}
+
+inline bool mySqlDashComment(std::string_view source, std::size_t pos) {
+    return pos < source.size() && source.substr(pos, 2) == "--" &&
+           (pos + 2 == source.size() || mySqlCommentSeparator(static_cast<unsigned char>(source[pos + 2])));
+}
+
 // Called only in unquoted text with the default delimiter. Limit short
 // client commands to a line suffix, never a prefix of an arbitrary word.
 // Keep the byte width for cursor mapping and for preserving \G versus \g.
@@ -24,9 +36,7 @@ inline std::size_t mySqlGoWidth(std::string_view source, std::size_t pos) {
     const auto tail = source.find_first_not_of(" \t", pos + width);
     if (tail == std::string_view::npos || source[tail] == '\r' || source[tail] == '\n' ||
         source[tail] == '#') return width;
-    if (source.substr(tail, 2) == "--" &&
-        (tail + 2 == source.size() || std::string_view(" \t\r\n").find(source[tail + 2]) != std::string_view::npos))
-        return width;
+    if (mySqlDashComment(source, tail)) return width;
     return 0;
 }
 
@@ -42,7 +52,7 @@ inline bool compactMySqlReset(std::string_view line, std::string_view current) {
 // would hide its terminator from one or more of those passes.
 inline bool supportedMySqlDelimiter(std::string_view value) {
     return !value.empty() && value.size() <= 16 && value.front() != '#' &&
-           value != "--" && value.substr(0, 2) != "/*" &&
+           !mySqlDashComment(value, 0) && value.substr(0, 2) != "/*" &&
            value.find_first_of(" \t\r\n'\"`\\") == std::string_view::npos;
 }
 } // namespace quesail::sql::detail

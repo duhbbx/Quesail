@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "mysql_array_index.hpp"
 #include "mysql_json_functions.hpp"
 #include "mysql_generated.hpp"
@@ -37,7 +38,9 @@ bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
 ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
   if (name.size() != 1)
     return ValueType::Unknown;
-  const auto n = asciiUpper(name[0]);
+  const auto spelling = asciiUpper(name[0]);
+  const auto n = isMySqlDialect(dialect) ? mysqlNumericBase(spelling) : std::string_view(spelling);
+  if (isMySqlDialect(dialect) && n == "DEC") return ValueType::Decimal;
   for (auto word :
        {"INT", "INTEGER", "SMALLINT", "BIGINT", "TINYINT", "MEDIUMINT",
         "PLS_INTEGER", "BINARY_INTEGER", "INT2", "INT4", "INT8"})
@@ -778,18 +781,20 @@ class Semantics {
       work.insert(work.end(), part.operands.begin(), part.operands.end());
     }
   }
-  void sqlServerFullTextOperands(const ModelSelect &q, const ModelExpression &parent) {
+  void sqlServerPredicateOperands(const ModelSelect &q, const ModelExpression &parent) {
     if ((parent.kind == ExprKind::Unary && parent.value == "NOT") ||
         (parent.kind == ExprKind::Binary && (parent.value == "AND" || parent.value == "OR"))) return;
     for (std::size_t i = 0; i < parent.operands.size(); ++i) {
       const auto id = parent.operands[i];
       if (!id) continue;
       const auto &operand = expr(q, id);
-      if (!operand.sqlServerFullText) continue;
+      const bool updateTest = operand.sqlServerTriggerTest && operand.sqlServerTriggerTest->column;
+      if (!operand.sqlServerFullText && !updateTest) continue;
       if (parent.kind == ExprKind::Case && parent.value == "searched" &&
           i % 2 == 0 && i + 1 < parent.operands.size())
         continue;
-      report(operand, "SQL Server full-text search is a predicate and requires a condition");
+      report(operand, updateTest ? "UPDATE(column) requires a SQL Server search condition" :
+                                  "SQL Server full-text search is a predicate and requires a condition");
     }
   }
   void sqlBooleanValues(const ModelSelect &q) {
@@ -1449,7 +1454,10 @@ class Semantics {
       checkExpressionBudget();
       const auto &e = expr(q, w.id);
       if (rowLimit && e.kind==ExprKind::Name && !e.localSymbol &&
-          ((e.binding && e.binding->scope==q.id) || (!e.binding && !q.scope.parent)))
+          ((e.binding && e.binding->scope == q.id) || (e.rowBinding && e.rowBinding->scope == q.id) ||
+           std::any_of(e.coalescedBindings.begin(), e.coalescedBindings.end(),
+                       [&](const auto &ref) { return ref.scope == q.id; }) ||
+           (!e.binding && !e.rowBinding && e.coalescedBindings.empty() && !q.scope.parent)))
         report(e,"PostgreSQL pagination cannot reference a column of the current query");
       if (e.query && !schemaClause.empty())
         report(e, "subqueries are not allowed in " + std::string(schemaClause));
@@ -2481,6 +2489,9 @@ public:
       if (c.dialect==Dialect::PostgreSQL) {
         for (const auto id:{q.limit,q.offset}) if (id) {
           const auto &bound=expr(q,id);
+          if (id == q.limit && q.limitWithTies && bound.kind == ExprKind::Null &&
+              hasFeatureGrammar({c.dialect, c.options.extension}, SqlFeature::PostgresFetchWithTies))
+            report(bound, "PostgreSQL FETCH WITH TIES does not accept a NULL row count");
           const auto *literal=&bound;
           bool negative=false;
           while (literal->kind==ExprKind::Unary && literal->operands.size()==1 &&
@@ -2576,7 +2587,7 @@ public:
       for (const auto &e : q.expressions) {
         if (c.dialect == Dialect::SQLServer) {
           if (e.sqlServerFullText) sqlServerFullTextColumns(q, e);
-          sqlServerFullTextOperands(q, e);
+          sqlServerPredicateOperands(q, e);
         }
         if (e.kind == ExprKind::Call && callKind(e, c.dialect) == RoutineKind::TriggerFunction)
           report(e, "PostgreSQL trigger functions must be attached with CREATE TRIGGER");

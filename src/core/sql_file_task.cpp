@@ -6,6 +6,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/query_context.hpp"
 #include "../sql/script_lines.hpp"
+#include "quesail/sql/client_line.hpp"
 
 #include <QDateTime>
 #include <QStringView>
@@ -1573,6 +1574,15 @@ QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
     bool inBacktick = false;
     bool inBlockComment = false;
     bool inLineComment = false;
+    bool hasSql = false;
+    const auto flush = [&] {
+        // Keep leading comments on the next statement, but never dispatch
+        // a standalone dump banner or the trailing comment after a delimiter.
+        // An unterminated block must still reach the caller for diagnostics.
+        if (hasSql || inBlockComment) out << current.trimmed();
+        current.clear();
+        hasSql = false;
+    };
     const int n = text.size();
     for (int i = 0; i < n; ++i) {
         const QChar ch = text.at(i);
@@ -1582,10 +1592,7 @@ QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
             const int nl = text.indexOf(QLatin1Char('\n'), i);
             const QString line = (nl < 0 ? text.mid(i) : text.mid(i, nl - i)).trimmed();
             if (line.startsWith(QLatin1String("DELIMITER "), Qt::CaseInsensitive)) {
-                const QString tail = current.trimmed();
-                if (!tail.isEmpty())
-                    out << tail;
-                current.clear();
+                flush();
                 const QString nextDelim = line.mid(10).trimmed();
                 if (!nextDelim.isEmpty())
                     delimiter = nextDelim;
@@ -1626,7 +1633,9 @@ QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
         }
         if (inDouble) {
             current.append(ch);
-            if (ch == QLatin1Char('"')) {
+            if (ch == QLatin1Char('\\') && i + 1 < n) {
+                current.append(text.at(++i));
+            } else if (ch == QLatin1Char('"')) {
                 if (next == QLatin1Char('"')) {
                     current.append(next);
                     ++i;
@@ -1642,7 +1651,8 @@ QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
                 inBacktick = false;
             continue;
         }
-        if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+        if (ch == QLatin1Char('-') && next == QLatin1Char('-') &&
+            (i + 2 == n || sql::detail::mySqlCommentSeparator(text.at(i + 2).unicode()))) {
             inLineComment = true;
             current.append(ch);
             continue;
@@ -1653,40 +1663,42 @@ QStringList splitResilientDumpSqlStatements(const QString& rawScript) {
             continue;
         }
         if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
-            // Keep MySQL conditional executable comments /*!40101 ... */ intact as statements.
+            // Preserve vendor conditional SQL for the caller's validation.
+            if (i + 2 < n && (text.at(i + 2) == '!' ||
+                ((text.at(i + 2) == 'M' || text.at(i + 2) == 'T') &&
+                 i + 3 < n && text.at(i + 3) == '!'))) hasSql = true;
             inBlockComment = true;
             current.append(ch);
             continue;
         }
         if (ch == QLatin1Char('\'')) {
+            hasSql = true;
             inSingle = true;
             current.append(ch);
             continue;
         }
         if (ch == QLatin1Char('"')) {
+            hasSql = true;
             inDouble = true;
             current.append(ch);
             continue;
         }
         if (ch == QLatin1Char('`')) {
+            hasSql = true;
             inBacktick = true;
             current.append(ch);
             continue;
         }
         if (delimiter.size() >= 1 && i + delimiter.size() <= n &&
             QStringView(text).mid(i, delimiter.size()) == delimiter) {
-            const QString stmt = current.trimmed();
-            if (!stmt.isEmpty())
-                out << stmt;
-            current.clear();
+            flush();
             i += delimiter.size() - 1;
             continue;
         }
+        if (!ch.isSpace()) hasSql = true;
         current.append(ch);
     }
-    const QString rem = current.trimmed();
-    if (!rem.isEmpty())
-        out << rem;
+    flush();
     return out;
 }
 

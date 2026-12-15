@@ -1516,6 +1516,9 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
     const bool tsqlTransaction = lexed.dialect == Dialect::SQLServer &&
         (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
+    // Keep the bare procedure commands as SQL nodes so transaction
+    // lowering owns their semantics and original source positions.
+    const bool gaussTransaction = out.ast.gaussProcedure && (is("COMMIT") || is("ROLLBACK")) && is(";", 1);
     const bool splTransaction = out.ast.edbSpl && (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT"));
     // Keep Oracle control statements as nested SQL nodes. The transaction
     // parser validates the control form and owns the savepoint identifier.
@@ -1524,7 +1527,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       completionSite->keywords = {"TRANSACTION"};
     const bool oracleTransaction = lexed.dialect == Dialect::Oracle &&
         (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT") || (is("SET") && is("TRANSACTION", 1)));
-    const bool transaction = tsqlTransaction || splTransaction || oracleTransaction ||
+    const bool transaction = tsqlTransaction || splTransaction || gaussTransaction || oracleTransaction ||
         (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
     if (transaction && restrictedMySql)
       fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
@@ -1580,7 +1583,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (lexed.dialect == Dialect::SQLServer && token().kind == TokenKind::Word &&
         token(1).kind == TokenKind::Word && is("SET") && is("NOCOUNT", 1)) {
       if (out.ast.function)
-        fail("SET NOCOUNT is only supported in T-SQL procedures");
+        fail("SET NOCOUNT is unavailable in T-SQL functions");
       take();
       take();
       if (token().kind != TokenKind::Word || (!is("ON") && !is("OFF")))
@@ -1593,7 +1596,8 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.kind = ProceduralKind::If;
       const bool tsql = lexed.dialect == Dialect::SQLServer;
       n.expression = tsql ? sqlServerControlPredicate() : expressionUntil({"THEN"});
-      if (completionRecovery && (lexed.dialect == Dialect::Oracle || mariaPl || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
+      if (completionRecovery && (lexed.dialect == Dialect::Oracle || mariaPl || out.ast.mySqlTrigger ||
+                                 out.ast.sqlServerTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
       }
@@ -1700,6 +1704,11 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.expression = tsql ? sqlServerControlPredicate() :
           expressionUntil({mysqlPsm ? "DO" : "LOOP"});
       if (tsql) {
+        if (completionRecovery && out.ast.sqlServerTrigger && token().kind == TokenKind::End) {
+          jumpTargets.pop_back();
+          n.origin.end = n.expression.end;
+          return node(std::move(n));
+        }
         n.children.push_back(statement());
         eat(";");
         jumpTargets.pop_back();
@@ -1993,8 +2002,11 @@ auto RoutineParser::damengParameterMode(bool inputOnly) -> ParameterMode {
   }
 
 void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool oracleLocal) {
-    bool parens = eat("(");
-    if (!parens && (lexed.dialect != Dialect::SQLServer || is("AS")))
+    const bool tsql = lexed.dialect == Dialect::SQLServer;
+    const bool parens = eat("(");
+    if (tsql && !parens && !out.ast.function && atCompletionSite() && token().kind != TokenKind::Parameter)
+      return; // WITH / AS are legal here on a parameterless procedure.
+    if (!parens && (!tsql || is("AS") || is("WITH")))
       return;
     if (parens && eat(")")) {
       if (lexed.dialect == Dialect::Oracle)
@@ -2025,7 +2037,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
             failAt(p.type.origin, "VARIADIC requires an array type", DiagnosticCode::InvalidQueryShape);
         }
       } else {
-        if (lexed.dialect != Dialect::Oracle && !mariaOracle()) {
+        if (!tsql && lexed.dialect != Dialect::Oracle && !mariaOracle()) {
           if (eat("INOUT"))
             p.mode = ParameterMode::InOut;
           else if (eat("OUT"))
@@ -2038,6 +2050,16 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
         if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
           fail("expected a Transact-SQL parameter beginning with @");
         p.name = name();
+        if (tsql) {
+          eat("AS");
+          // The type parser consumes both parts in one operation. Remember
+          // the parameter slot even when the caret follows the owner dot.
+          if (completionSite && (atCompletionSite() ||
+              (is(".", 1) && token(2).range.begin == completionSite->offset))) {
+            completionSite->sqlServerParameterType = true;
+            completionSite->declarationType = true;
+          }
+        }
         if (dameng()) {
           p.mode = damengParameterMode();
           if (atCompletionSite()) completionSite->declarationType = true;
@@ -2053,7 +2075,18 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
           const auto declared = resolveDeclaredType(p.type, Dialect::SQLServer, TypeUse::Signature);
           const bool tableTypeCandidate = declared.type.family == TypeFamily::Unknown &&
               p.type.name.size() <= 2 && p.type.arguments.empty() && p.type.modifiers.empty();
-          if (tableTypeCandidate && atCompletionSite()) completionKeywords({"READONLY", "OUTPUT"});
+          if (atCompletionSite()) {
+            // Only narrow the alternatives with positive catalog evidence.
+            // Unknown user types still need useful offline completions.
+            const auto known = tableTypeCandidate && catalog && resolution
+                ? catalog->findSqlServerType(*resolution, p.type.name) : std::nullopt;
+            const bool table = known && known->sqlServerTableType;
+            const bool allowReadOnly = tableTypeCandidate && lexed.options.sqlServerAtLeast(10) &&
+                                       (!known || table);
+            if (allowReadOnly) completionKeywords({"READONLY"});
+            completionSite->sqlServerNeedsReadOnly = table && allowReadOnly;
+            if (!table && !out.ast.function) completionSite->keywords.emplace_back("OUTPUT");
+          }
           if (eat("READONLY")) {
             if (!lexed.options.sqlServerAtLeast(10))
               failAt(tokens[at - 1].range, "table-valued parameters require SQL Server 2008 or later",
@@ -2066,23 +2099,28 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
               fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
           }
         }
-        if (eat("OUTPUT") || eat("OUT")) {
-          p.mode = ParameterMode::InOut;
-          if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
-            fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
-        }
+        if (!tsql && (eat("OUTPUT") || eat("OUT"))) p.mode = ParameterMode::InOut;
       }
       p.record = p.mariaDbRowType || (p.typeSourceFields.empty() && recordType(p.type, p.typeSource));
       resolveOracleVariableType(p);
-      if (eat("DEFAULT") || eat(":=") || (!mariaOracle() && eat("="))) {
+      if ((!tsql && (eat("DEFAULT") || eat(":="))) || (!mariaOracle() && eat("="))) {
         if (mariaOracle() && !lexed.options.mariaDbAtLeast(11, 8))
           failAt(tokens[at - 1].range, "MariaDB routine parameter defaults require 11.8", DiagnosticCode::UnsupportedVersion);
         if (p.sqlServerReadOnly)
           fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
         p.initializer = expressionUntil(lexed.dialect == Dialect::SQLServer ?
-            std::set<std::string>{",", ")", "AS", "READONLY"} : std::set<std::string>{",", ")"});
+            std::set<std::string>{",", ")", "AS", "WITH", "READONLY", "OUT", "OUTPUT"} : std::set<std::string>{",", ")"});
         if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
           fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
+      }
+      // In @p INT = 0 OUTPUT, OUTPUT qualifies the formal, not the
+      // default expression. WITH starts a separate module option list.
+      if (tsql && (is("OUTPUT") || is("OUT"))) {
+        if (out.ast.function)
+          fail("T-SQL function parameters cannot be OUTPUT", DiagnosticCode::InvalidQueryShape);
+        take();
+        p.mode = ParameterMode::InOut;
+        if (is("READONLY")) fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
       }
       p.origin.end = token().range.begin;
       parameters.push_back(declare(p));
@@ -2339,7 +2377,15 @@ void RoutineParser::oracleDynamicCommand(ProceduralAstNode &n, bool openCursor, 
   }
 
 void RoutineParser::postgresDynamicCommand(ProceduralAstNode &n, bool intoAllowed, const char *terminator) {
-    n.expression = dynamicCommandExpression({"INTO", "USING", terminator});
+    // FOR ... IN EXECUTE and RETURN QUERY EXECUTE cannot take INTO.
+    const bool loop = std::string_view(terminator) == "LOOP";
+    const std::set<std::string> commandStops{"INTO", "USING", terminator};
+    if (intoAllowed)
+      n.expression = dynamicCommandExpression(commandStops, {"INTO", "USING"});
+    else if (loop)
+      n.expression = dynamicCommandExpression(commandStops, {"USING", "LOOP"});
+    else
+      n.expression = dynamicCommandExpression(commandStops, {"USING"});
     auto &arguments = n.dynamicSqlArguments.emplace();
     bool hasUsing = false;
     while (is("INTO") || is("USING")) {
@@ -2355,19 +2401,27 @@ void RoutineParser::postgresDynamicCommand(ProceduralAstNode &n, bool intoAllowe
         destination.strict = eat("STRICT");
         dynamicDestinationList(destination.targets, "EXECUTE INTO");
         destination.origin.end = tokens[at - 1].range.end;
+        if (!hasUsing) completionKeywords({"USING"});
         continue;
       }
       if (hasUsing)
         fail("EXECUTE can specify USING only once", DiagnosticCode::InvalidQueryShape);
       need("USING");
       hasUsing = true;
+      const std::set<std::string> stops{",", "INTO", "USING", terminator};
       do {
         if (arguments.size() >= lexed.options.limits.columnsPerQuery)
           fail("EXECUTE USING argument budget exceeded", DiagnosticCode::ResourceLimit);
         ProceduralAstNode value;
         value.kind = ProceduralKind::DynamicSqlArgument;
         value.scope = scope;
-        value.origin = value.expression = expressionUntil({",", "INTO", "USING", terminator});
+        if (intoAllowed && !n.postgresDynamicInto)
+          value.expression = expressionUntil(stops, false, {"INTO"});
+        else if (loop)
+          value.expression = expressionUntil(stops, false, {"LOOP"});
+        else
+          value.expression = expressionUntil(stops);
+        value.origin = value.expression;
         if (value.expression.begin == value.expression.end)
           fail("EXECUTE USING requires an argument expression");
         arguments.push_back(node(std::move(value)));
@@ -2413,6 +2467,18 @@ auto RoutineParser::sqlRoutineBlock(bool atomic) -> std::uint32_t {
 
 void RoutineParser::postgresRoutine() {
     if (edbProfile()) completionKeywords({"AS", "IS", "LANGUAGE"});
+    if (gaussProcedureProfile() && (is("AS") || is("IS")) && token(1).kind != TokenKind::String) {
+      auto &body = out.ast.gaussProcedure.emplace();
+      body.isClause = is("IS");
+      body.introducer = take().range;
+      body.explicitDeclare = is("DECLARE");
+      completionKeywords({"DECLARE", "BEGIN"});
+      declareImplicit("found", "boolean");
+      // Reuse the PL/pgSQL scope, handler and expression binder. No
+      // dollar decoding, synthetic language clause or SPL defaults.
+      out.ast.body = block(!is("BEGIN") && !hasLabel(), out.ast.name.back());
+      return;
+    }
     std::optional<bool> sqlLanguage;
     if (eat("LANGUAGE")) {
       sqlLanguage = sqlRoutineLanguage();
@@ -2624,6 +2690,87 @@ auto RoutineParser::oracleSqlMacro(const Token &attribute) -> OracleSqlMacro {
     return macro;
   }
 
+// Inline table-valued functions have a narrower option set and no execution context.
+bool RoutineParser::sqlServerModuleOptions() {
+    if (!eat("WITH")) return false;
+    auto &ast = out.ast;
+    auto *trigger = ast.sqlServerTrigger ? &*ast.sqlServerTrigger : nullptr;
+    const bool dml = trigger && trigger->scope == SqlServerTriggerScope::Relation;
+    const bool procedure = !trigger && !ast.function;
+    const bool ownerAllowed = !trigger || dml;
+    do {
+      if (atCompletionSite()) {
+        auto &words = completionSite->keywords;
+        words.clear();
+        if (!ast.sqlServerEncryption && !(dml && (trigger->nativeCompilation || ast.sqlServerSchemaBinding)))
+          words.emplace_back("ENCRYPTION");
+        if (procedure && !ast.sqlServerRecompile) words.emplace_back("RECOMPILE");
+        if (!ast.sqlServerExecuteAs) words.emplace_back("EXECUTE AS");
+        if ((ast.function || (dml && !ast.sqlServerEncryption)) && !ast.sqlServerSchemaBinding)
+          words.emplace_back("SCHEMABINDING");
+        if (dml && !trigger->nativeCompilation && !ast.sqlServerEncryption)
+          words.emplace_back("NATIVE_COMPILATION");
+        if (ast.function && !ast.sqlServerReturnsNullOnNullInput)
+          words.insert(words.end(), {"RETURNS NULL ON NULL INPUT", "CALLED ON NULL INPUT"});
+      }
+      const auto start = token().range;
+      const auto duplicate = [&] {
+        failAt(start, "duplicate or conflicting SQL Server module option", DiagnosticCode::InvalidQueryShape);
+      };
+      if (eat("ENCRYPTION")) {
+        if (ast.sqlServerEncryption || (dml && (trigger->nativeCompilation || ast.sqlServerSchemaBinding))) duplicate();
+        ast.sqlServerEncryption = start;
+      } else if (procedure && eat("RECOMPILE")) {
+        if (ast.sqlServerRecompile) duplicate();
+        ast.sqlServerRecompile = start;
+      } else if ((ast.function || dml) && eat("SCHEMABINDING")) {
+        if (ast.sqlServerSchemaBinding || (dml && ast.sqlServerEncryption)) duplicate();
+        ast.sqlServerSchemaBinding = start;
+      } else if (dml && eat("NATIVE_COMPILATION")) {
+        if (trigger->nativeCompilation || ast.sqlServerEncryption) duplicate();
+        trigger->nativeCompilation = true;
+      } else if (ast.function && (is("RETURNS") || is("CALLED"))) {
+        if (ast.sqlServerReturnsNullOnNullInput) duplicate();
+        ast.sqlServerReturnsNullOnNullInput = eat("RETURNS");
+        if (*ast.sqlServerReturnsNullOnNullInput) {
+          completionKeywords({"NULL ON NULL INPUT"});
+          need("NULL");
+        } else need("CALLED");
+        completionKeywords({"ON NULL INPUT"});
+        need("ON");
+        completionKeywords({"NULL INPUT"});
+        need("NULL");
+        completionKeywords({"INPUT"});
+        need("INPUT");
+      } else if (eat("EXECUTE") || eat("EXEC")) {
+        if (ast.sqlServerExecuteAs) duplicate();
+        completionKeywords({"AS"});
+        need("AS");
+        if (ownerAllowed) completionKeywords({"CALLER", "SELF", "OWNER"});
+        else completionKeywords({"CALLER", "SELF"});
+        SqlServerModuleExecution execution;
+        using Mode = SqlServerModuleExecution::Mode;
+        if (eat("CALLER")) execution.mode = Mode::Caller;
+        else if (eat("SELF")) execution.mode = Mode::Self;
+        else if (ownerAllowed && eat("OWNER")) execution.mode = Mode::Owner;
+        else if (token().kind == TokenKind::String) {
+          const auto principal = take();
+          if (principal.value.empty() || principal.value.find('\0') != std::string::npos)
+            failAt(principal.range, "expected a non-empty SQL Server principal", DiagnosticCode::InvalidQueryShape);
+          execution.mode = Mode::Principal;
+          const char prefix = lexed.source.text()[principal.range.begin];
+          execution.unicode = prefix == 'N' || prefix == 'n';
+          execution.principal = principal.value;
+        } else if (!ownerAllowed && is("OWNER")) {
+          fail("EXECUTE AS OWNER is unavailable for database and server triggers", DiagnosticCode::InvalidQueryShape);
+        } else fail("expected an execution context or a quoted SQL Server principal");
+        execution.origin = {start.begin, tokens[at - 1].range.end};
+        ast.sqlServerExecuteAs = std::move(execution);
+      } else fail("expected a SQL Server module option");
+    } while (eat(","));
+    return true;
+  }
+
 void RoutineParser::sqlServerInlineBody() {
     completionKeywords({"WITH", "AS", "RETURN"});
     if (eat("WITH")) {
@@ -2686,7 +2833,10 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       if (lexed.dialect == Dialect::PostgreSQL && atCompletionSite()) {
         auto &choices = completionSite->keywords;
         choices.clear();
-        if (!postgresBodyWritten) choices.emplace_back("AS");
+        if (!postgresBodyWritten) {
+          choices.emplace_back("AS");
+          if (gaussProcedureProfile() && !postgresLanguageWritten) choices.emplace_back("IS");
+        }
         if (!postgresLanguageWritten) choices.emplace_back("LANGUAGE");
         if (!securityModeWritten) choices.emplace_back("SECURITY");
         if (out.ast.function && !postgresVolatilityWritten)
@@ -3179,10 +3329,20 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
       trigger.relationOrigin = token().range;
       trigger.relation = name(false);
     };
-    completionKeywords({"FOR", "ACTIVE", "INACTIVE", "BEFORE", "AFTER", "ON"});
-    if (!altering && eat("FOR")) relation();
+    const bool legacy = !altering && eat("FOR");
+    if (legacy) relation();
     if (eat("ACTIVE")) trigger.active = true;
     else if (eat("INACTIVE")) trigger.active = false;
+    if (atCompletionSite() && !altering) {
+      auto &words = completionSite->keywords;
+      words = {"BEFORE", "AFTER"};
+      if (!legacy) words.emplace_back("ON");
+      if (!trigger.active.has_value()) {
+        if (!legacy) words.emplace_back("FOR");
+        words.emplace_back("ACTIVE");
+        words.emplace_back("INACTIVE");
+      }
+    }
     if (!altering && trigger.relation.empty() && eat("ON")) {
       using Event = FirebirdDatabaseEvent;
       completionKeywords({"CONNECT", "DISCONNECT", "TRANSACTION START", "TRANSACTION COMMIT", "TRANSACTION ROLLBACK"});
@@ -3205,7 +3365,17 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
         trigger.timing = TriggerTiming::After;
       }
       do {
-        completionKeywords({"INSERT", "UPDATE", "DELETE"});
+        if (atCompletionSite()) {
+          auto &words = completionSite->keywords;
+          words.clear();
+          const auto offer = [&](TriggerEvent event, const char *word) {
+            if (std::find(trigger.events.begin(), trigger.events.end(), event) == trigger.events.end())
+              words.emplace_back(word);
+          };
+          offer(TriggerEvent::Insert, "INSERT");
+          offer(TriggerEvent::Update, "UPDATE");
+          offer(TriggerEvent::Delete, "DELETE");
+        }
         const auto origin = token().range;
         TriggerEvent event;
         if (eat("INSERT")) event = TriggerEvent::Insert;
@@ -3218,11 +3388,11 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
       } while (eat("OR"));
       if (!altering && trigger.relation.empty()) {
         completionKeywords({"ON"});
+        if (atCompletionSite() && trigger.events.size() < 3) completionSite->keywords.emplace_back("OR");
         need("ON");
         relation();
       }
     }
-    completionKeywords({"POSITION", "SQL SECURITY", "AS"});
     if (eat("POSITION")) {
       const auto &number = token();
       unsigned position = 0;
@@ -3234,8 +3404,28 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
       take();
       trigger.position = position;
     }
+    if (atCompletionSite()) {
+      auto &words = completionSite->keywords;
+      words = {"SQL SECURITY", "AS"};
+      if (altering) words.emplace_back("DROP SQL SECURITY");
+      if (!trigger.position) {
+        words.emplace_back("POSITION");
+        if ((legacy || altering) && !trigger.events.empty() && trigger.events.size() < 3)
+          words.emplace_back("OR");
+        if (altering && !trigger.timing) {
+          words.emplace_back("BEFORE");
+          words.emplace_back("AFTER");
+          if (!trigger.active.has_value()) {
+            words.emplace_back("ACTIVE");
+            words.emplace_back("INACTIVE");
+          }
+        }
+      }
+    }
     if (altering && eat("DROP")) {
+      completionKeywords({"SQL SECURITY"});
       need("SQL");
+      completionKeywords({"SECURITY"});
       need("SECURITY");
       trigger.dropSecurity = true;
     }
@@ -3456,54 +3646,79 @@ void RoutineParser::sqlServerTriggerDefinition() {
     auto &trigger = out.ast.sqlServerTrigger.emplace();
     const auto relationName = [&] {
       const auto start = token().range.begin;
-      auto parts = qualified();
-      if (parts.size() > 2)
-        failAt({start, tokens[at - 1].range.end},
-               "SQL Server trigger names accept only a schema qualifier", DiagnosticCode::InvalidQueryShape);
+      std::vector<std::string> parts;
+      do {
+        if (parts.size() == 2)
+          failAt({start, token().range.end}, "SQL Server trigger names accept only a schema qualifier",
+                 DiagnosticCode::InvalidQueryShape);
+        if (token().kind == TokenKind::Parameter)
+          fail("a SQL Server trigger or its target cannot be a variable", DiagnosticCode::InvalidQueryShape);
+        parts.push_back(name(false));
+      } while (eat("."));
       return parts;
     };
+    const auto nameBegin = token().range.begin;
     out.ast.name = relationName();
+    const SourceRange nameOrigin{nameBegin, tokens[at - 1].range.end};
+    completionKeywords({"ON"});
     need("ON");
     completionKeywords({"DATABASE", "ALL SERVER"});
     if (atCompletionSite()) completionSite->triggerRelation = true;
     trigger.relationOrigin.begin = token().range.begin;
     if (eat("DATABASE")) {
-      trigger.relationOrigin.end = tokens[at - 1].range.end;
-    } else if (is("ALL") && is("SERVER", 1)) {
-      take();
+      trigger.scope = SqlServerTriggerScope::Database;
+    } else if (eat("ALL")) {
+      completionKeywords({"SERVER"});
       need("SERVER");
-      trigger.relationOrigin.end = tokens[at - 1].range.end;
+      trigger.scope = SqlServerTriggerScope::Server;
     } else {
       trigger.relation = relationName();
-      trigger.relationOrigin.end = tokens[at - 1].range.end;
     }
-    if (eat("WITH")) {
-      do {
-        if (eat("ENCRYPTION") || eat("SCHEMABINDING") || eat("NATIVE_COMPILATION")) continue;
-        if (eat("EXECUTE")) {
-          need("AS");
-          if (eat("CALLER") || eat("SELF") || eat("OWNER")) continue;
-          if (token().kind == TokenKind::String) {
-            take();
-            continue;
-          }
-          name(false);
-          continue;
-        }
-        fail("expected SQL Server trigger WITH option");
-      } while (eat(","));
-    }
-    completionKeywords({"FOR", "AFTER", "INSTEAD OF"});
-    if (eat("FOR") || eat("AFTER")) trigger.timing = TriggerTiming::After;
-    else if (eat("INSTEAD")) {
+    trigger.relationOrigin.end = tokens[at - 1].range.end;
+    const bool dml = trigger.scope == SqlServerTriggerScope::Relation;
+    if (!dml && out.ast.name.size() != 1)
+      failAt(nameOrigin, "database and server triggers cannot have a schema qualifier", DiagnosticCode::InvalidQueryShape);
+    const bool withOptions = sqlServerModuleOptions();
+    const bool native = trigger.nativeCompilation || out.ast.sqlServerSchemaBinding.has_value();
+    if (native && (!trigger.nativeCompilation || !out.ast.sqlServerSchemaBinding || !out.ast.sqlServerExecuteAs))
+      fail("native SQL Server triggers require NATIVE_COMPILATION, SCHEMABINDING and EXECUTE AS",
+           DiagnosticCode::InvalidQueryShape);
+    if (dml && !native) completionKeywords({"FOR", "AFTER", "INSTEAD OF"});
+    else completionKeywords({"FOR", "AFTER"});
+    if (!withOptions && atCompletionSite()) completionSite->keywords.emplace_back("WITH");
+    trigger.forKeyword = eat("FOR");
+    if (trigger.forKeyword || eat("AFTER")) trigger.timing = TriggerTiming::After;
+    else if (dml && !native && eat("INSTEAD")) {
+      completionKeywords({"OF"});
       need("OF");
       trigger.timing = TriggerTiming::InsteadOf;
-    } else fail("expected FOR, AFTER, or INSTEAD OF in a SQL Server trigger");
-    if (trigger.relation.empty()) {
-      while (token().kind != TokenKind::End && !is("AS") && !(is("NOT") && is("FOR", 1))) {
-        take();
-        eat(",");
-      }
+    } else fail(dml && !native ? "expected FOR, AFTER, or INSTEAD OF in a SQL Server trigger" :
+                                "expected FOR or AFTER in this SQL Server trigger");
+    if (!dml) {
+      std::set<std::string> seen;
+      const bool server = trigger.scope == SqlServerTriggerScope::Server;
+      do {
+        if (server && seen.empty())
+          completionKeywords({"LOGON", "DDL_SERVER_LEVEL_EVENTS", "CREATE_DATABASE", "ALTER_DATABASE",
+                              "DROP_DATABASE", "CREATE_LOGIN", "ALTER_LOGIN", "DROP_LOGIN"});
+        else if (server)
+          completionKeywords({"DDL_SERVER_LEVEL_EVENTS", "CREATE_DATABASE", "ALTER_DATABASE", "DROP_DATABASE",
+                              "CREATE_LOGIN", "ALTER_LOGIN", "DROP_LOGIN"});
+        else
+          completionKeywords({"DDL_DATABASE_LEVEL_EVENTS", "DDL_TABLE_EVENTS", "CREATE_TABLE", "ALTER_TABLE",
+                              "DROP_TABLE", "CREATE_VIEW", "ALTER_VIEW", "DROP_VIEW"});
+        if (token().kind != TokenKind::Word || is("AS") || is("NOT"))
+          fail("expected a SQL Server trigger event or event group");
+        const auto event = take();
+        const auto name = asciiUpper(event.value);
+        if (name == "LOGON" && (!server || !seen.empty() || is(",")))
+          failAt(event.range, "LOGON must be the only event of an ALL SERVER trigger", DiagnosticCode::InvalidQueryShape);
+        if (name == "INSERT" || name == "UPDATE" || name == "DELETE")
+          failAt(event.range, "row events require a table or view trigger", DiagnosticCode::InvalidQueryShape);
+        if (!seen.insert(name).second)
+          failAt(event.range, "duplicate SQL Server trigger event", DiagnosticCode::InvalidQueryShape);
+        trigger.namedEvents.push_back({name, event.range});
+      } while (eat(","));
     } else {
       do {
         completionKeywords({"INSERT", "UPDATE", "DELETE"});
@@ -3518,11 +3733,15 @@ void RoutineParser::sqlServerTriggerDefinition() {
         trigger.events.push_back(event);
       } while (eat(","));
     }
-    if (eat("NOT")) {
+    if (dml && !native) completionKeywords({"NOT FOR REPLICATION", "AS"});
+    if (dml && !native && eat("NOT")) {
+      completionKeywords({"FOR REPLICATION"});
       need("FOR");
+      completionKeywords({"REPLICATION"});
       need("REPLICATION");
       trigger.notForReplication = true;
     }
+    if (!dml || native || trigger.notForReplication) completionKeywords({"AS"});
     need("AS");
     enter();
     ProceduralAstNode root;
@@ -3530,6 +3749,7 @@ void RoutineParser::sqlServerTriggerDefinition() {
     root.scope = scope;
     root.origin.begin = token().range.begin;
     root.children = list({});
+    if (root.children.empty() && !completionSite) fail("expected a SQL Server trigger body");
     root.origin.end = at ? tokens[at - 1].range.end : token().range.end;
     out.ast.body = node(std::move(root));
     eat(";");
@@ -3577,6 +3797,7 @@ void RoutineParser::firebirdRoutine() {
       firebirdParameters(module.outputs, true);
     }
     if (!out.ast.anonymousBlock && !(module.trigger && module.trigger->dropSecurity) && eat("SQL")) {
+      completionKeywords({"SECURITY"});
       need("SECURITY");
       completionKeywords({"DEFINER", "INVOKER"});
       if (eat("DEFINER")) module.securityDefiner = true;
@@ -3585,7 +3806,10 @@ void RoutineParser::firebirdRoutine() {
         module.securityDefiner = false;
       }
     }
-    completionKeywords({"AS"});
+    // Preserve the alternatives recorded at the end of the trigger
+    // header unless the optional security clause has been consumed.
+    if (!module.trigger || module.securityDefiner.has_value() || module.trigger->dropSecurity)
+      completionKeywords({"AS"});
     if (module.trigger && out.ast.action == RoutineDefinitionAction::Alter && !is("AS")) {
       const auto &trigger = *module.trigger;
       if (!trigger.active && !trigger.timing && !trigger.position && !trigger.dropSecurity && !module.securityDefiner)

@@ -1,5 +1,6 @@
 #include "quesail/sql.hpp"
 #include "script_lines.hpp"
+#include "quesail/sql/client_line.hpp"
 #include "source_prefix.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
@@ -122,9 +123,8 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
                 continue;
             }
         }
-        if ((s[i] == '-' && i + 1 < s.size() && s[i + 1] == '-' &&
-             (dialect != Dialect::MySQL || i + 2 == s.size() ||
-              std::isspace(static_cast<unsigned char>(s[i + 2])))) ||
+        if ((s[i] == '-' && (dialect == Dialect::MySQL ? detail::mySqlDashComment(s, i)
+                                                        : s.substr(i, 2) == "--")) ||
             ((dialect == Dialect::MySQL || google) && s[i] == '#') || (h2 && s.substr(i, 2) == "//")) {
             const bool crEndsComment = google || h2 || dialect == Dialect::SQLServer || isPostgresLexicalDialect(dialect);
             while (i < s.size() && s[i] != '\n' && (!crEndsComment || s[i] != '\r')) ++i;
@@ -217,7 +217,7 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
                                       i + 1 < s.size() && wordStart(s[i + 1]))) {
             // Native identifiers and operators such as %STARTSWITH form one word.
             ++i;
-            while (i < s.size() && wordPart(s[i]) &&
+            while (i < s.size() && (wordPart(s[i]) || (dialect == Dialect::Oracle && s[i] == '#')) &&
                    (dialect != Dialect::ClickHouse || static_cast<unsigned char>(s[i]) < 128)) ++i;
             emit(TokenKind::Word, start);
         } else if (dialect == Dialect::CockroachDb && s.substr(i, 3) == ":::") {

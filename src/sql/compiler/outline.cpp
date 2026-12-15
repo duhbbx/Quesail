@@ -836,6 +836,7 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
   const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
+      ast.gaussProcedure ? (ast.gaussProcedure->explicitDeclare ? "DECLARE" : "BEGIN") :
       ast.dialect == Dialect::PostgreSQL ? "DO" :
       ast.dialect == Dialect::SQLServer ? "T-SQL batch" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
@@ -1326,7 +1327,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const auto begin = tokens[i].range.begin;
       const auto type = definitionType(tokens, i);
       const auto verb = asciiUpper(tokens[i].value);
-      const bool routine = isRoutineStart({dialect, options.extension}, tokens, i, options.postgresPackages);
+      const bool routine = isRoutineStart(dialect, tokens, i, options);
       const bool routineDefinition = verb != "DROP" &&
           !hasFeatureGrammar({dialect, options.extension}, SqlFeature::DuckDbMacros) &&
           (routine || keyword(tokens, type, "FUNCTION") ||
@@ -1357,7 +1358,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
             std::all_of(remaining, tokens.begin() + batch, separator);
         if (wholeBatch && parsed.diagnostics.empty() &&
             addRoutine(builder, parsed.ast, begin, normalized, tokens, i)) {
-          advance(begin + parsed.ast.origin.end);
+          advance(begin + parsed.ast.scriptEnd());
           continue;
         }
       }

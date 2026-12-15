@@ -25,6 +25,7 @@
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/timescale_design.hpp"
 #include "quesail/table_design.hpp"
+#include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "quesail/manticore.hpp"
 #include "quesail/access.hpp"
 #include "quesail/view_design.hpp"
@@ -56,6 +57,21 @@
 namespace quesail {
 using design::tableDdlIdentifier;
 using design::tableDdlName;
+
+QString normalizeMySqlColumnDimensions(const QString& type) {
+    // A saved draft or an edit in the separate length cell may have appended
+    // (M[,D]) to UNSIGNED or ZEROFILL. Preserve the original spelling and
+    // spacing of modifiers. Never touch strings, user types or nested syntax.
+    static const QRegularExpression misplaced(
+        R"(^([a-z][a-z0-9]*(?:\s+precision)?)(\s+(?:unsigned(?:\s+zerofill)?|zerofill))\s*(\(\s*[0-9]+(?:\s*,\s*[0-9]+)?\s*\))$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = misplaced.match(type);
+    if (!match.hasMatch()) return type;
+    const auto spelling = match.captured(1).simplified().toUpper().toStdString();
+    if (!sql::compiler::mysqlNumericColumn(spelling)) return type;
+    return match.captured(1) + match.captured(3) + match.captured(2);
+}
+
 namespace {
 using K=DatabaseKind;
 QString genericJdbcPostgresTableId(Database&,const CatalogNode&,const Cancellation&);
@@ -117,7 +133,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
         fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
     const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
         ? applyDamengVarcharUnitPreference(c.type.trimmed(), damengVarcharUnit)
-        : c.type.trimmed();
+        : mysql(k) ? normalizeMySqlColumnDimensions(c.type.trimmed()) : c.type.trimmed();
     auto out=tableDdlIdentifier(c.name,k)+" "+effectiveType;
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
@@ -189,13 +205,14 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,Q
 }
 
 int mySqlIntegerWidth(const QString& type) {
-    const auto base = type.toLower().section(QRegularExpression("[(\\s]"), 0, 0);
-    if (base == "tinyint") return 8;
-    if (base == "smallint") return 16;
-    if (base == "mediumint") return 24;
-    if (base == "int" || base == "integer") return 32;
-    if (base == "bigint") return 64;
-    return 0;
+    static const QRegularExpression separator(R"([(\s])");
+    return sql::compiler::mysqlIntegerBits(type.trimmed().section(separator, 0, 0).toUpper().toStdString());
+}
+
+bool mySqlUnsignedColumn(const QString& type) {
+    // ZEROFILL implies UNSIGNED even if only ZEROFILL was written.
+    static const QRegularExpression modifier(R"(\b(?:unsigned|zerofill)\b)", QRegularExpression::CaseInsensitiveOption);
+    return modifier.match(type).hasMatch();
 }
 
 void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, const TableDefinition& before,
@@ -274,7 +291,7 @@ void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, co
             const int parentWidth = mySqlIntegerWidth(to->first);
             static const QRegularExpression character(R"(^(?:var)?char\b)", QRegularExpression::CaseInsensitiveOption);
             const bool incompatible = (localWidth && parentWidth && (localWidth != parentWidth ||
-                from->type.contains("unsigned", Qt::CaseInsensitive) != to->first.contains("unsigned", Qt::CaseInsensitive))) ||
+                mySqlUnsignedColumn(from->type) != mySqlUnsignedColumn(to->first))) ||
                 (localWidth && character.match(to->first).hasMatch()) ||
                 (parentWidth && character.match(from->type).hasMatch());
             if (incompatible)

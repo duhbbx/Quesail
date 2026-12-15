@@ -709,7 +709,8 @@ public:
           psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
                spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
-          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs), genericJdbc_(spec.genericJdbc) {
+          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs), genericJdbc_(spec.genericJdbc),
+          oracleJdbc_(spec.genericJdbc && spec.url.startsWith("jdbc:oracle:", Qt::CaseInsensitive)) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -933,6 +934,10 @@ private:
         // Db2/JCC 4.33 can treat a leading newline in a PL/SQL body as an
         // empty statement (SQL0198N). Preserve all content inside the definition.
         auto submitted=db2_ && definitionMode_?query.trimmed():query;
+        // Db2 and several other JDBC products also use Oracle-style block
+        // splitting. Only apply Oracle wire delimiters to Oracle connections.
+        if (oracleJdbc_ && dialect_ == sql::Dialect::Oracle && source.find(';') != std::string_view::npos)
+            submitted = QString::fromStdString(sql::oracleRpcStatement(source));
         if (dialect_==sql::Dialect::Trino) {
             const auto lexed=sql::lex(source,dialect_);
             const auto last=std::find_if(lexed.tokens.rbegin(),lexed.tokens.rend(),
@@ -1197,7 +1202,7 @@ private:
     bool supportsTransactions_;
     const bool cypher_, dameng_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
-    const bool genericJdbc_;
+    const bool genericJdbc_, oracleJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 

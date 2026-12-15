@@ -875,6 +875,7 @@
     "查询上下文已变化，请重新运行": "Le contexte de requête a changé. Veuillez réexécuter",
     "查询上下文已变化，请重新运行查询。": "Le contexte de requête a changé. Réexécutez la requête.",
     "查询与结果": "Requêtes et résultats",
+    "查询中可在语句开头输入完整短名展开片段。短名由 2 至 32 个英文字母、数字或下划线组成，以字母开头。": "Pour développer l’extrait, saisissez son nom court complet au début d’une instruction SQL. Utilisez 2 à 32 caractères (lettres de A à Z, chiffres ou traits de soulignement) en commençant par une lettre.",
     "查询参数未声明：": "Paramètre de requête non déclaré :",
     "查询参数未声明：%1": "Paramètre de requête non déclaré : %1",
     "查询失败": "Échec de la requête",

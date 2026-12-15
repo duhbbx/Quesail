@@ -875,6 +875,7 @@
     "查询上下文已变化，请重新运行": "The query context has changed. Run it again",
     "查询上下文已变化，请重新运行查询。": "The query context has changed. Run the query again.",
     "查询与结果": "Query & Results",
+    "查询中可在语句开头输入完整短名展开片段。短名由 2 至 32 个英文字母、数字或下划线组成，以字母开头。": "Type the full short name at the start of a SQL statement to expand the snippet. Use 2 to 32 English letters, digits or underscores, starting with a letter.",
     "查询参数未声明：": "Undeclared query parameter:",
     "查询参数未声明：%1": "Undeclared query parameter: %1",
     "查询失败": "Query Failed",

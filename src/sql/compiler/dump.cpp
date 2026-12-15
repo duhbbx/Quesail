@@ -145,6 +145,16 @@ void postgresJsonPredicateJson(std::ostream &out, const std::optional<PostgresJs
       << ",\"keys\":" << json(keys.at(std::size_t(predicate->keys)))
       << ",\"negated\":" << (predicate->negated ? "true" : "false") << '}';
 }
+void sqlServerTriggerTestJson(std::ostream &out, const SqlServerTriggerTest *test) {
+  if (!test) return;
+  out << ",\"sqlServerTriggerTest\":{\"kind\":" << (test->column ? "\"UPDATE\"" : "\"COLUMNS_UPDATED\"");
+  if (test->column) {
+    out << ",\"column\":" << json(*test->column) << ",\"range\":[" << test->columnOrigin.begin
+        << ',' << test->columnOrigin.end << ']';
+    if (test->subjectColumn) out << ",\"subjectColumn\":" << *test->subjectColumn;
+  }
+  out << '}';
+}
 void sqlServerFullTextJson(std::ostream &out, const SqlServerFullTextPredicate *predicate) {
   if (!predicate) return;
   using Target = SqlServerFullTextTarget;
@@ -5966,6 +5976,7 @@ std::string dumpAST(const Compilation &c) {
     groupConcatJson(out, e.mysqlGroupConcat);
     aggregateInputOrderJson(out, e.aggregateInputOrder);
     sqlServerFullTextJson(out, e.sqlServerFullText.get());
+    sqlServerTriggerTestJson(out, e.sqlServerTriggerTest.get());
     mySqlFullTextJson(out, e.mySqlFullText);
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
     postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
@@ -6277,6 +6288,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       groupConcatJson(out, e.mysqlGroupConcat);
       aggregateInputOrderJson(out, e.aggregateInputOrder);
       sqlServerFullTextJson(out, e.sqlServerFullText.get());
+      sqlServerTriggerTestJson(out, e.sqlServerTriggerTest.get());
       mySqlFullTextJson(out, e.mySqlFullText);
       postgresJsonPredicateJson(out, e.postgresJsonPredicate);
       postgresJsonCall(out, e.postgresJson, [](const std::string &name) { return name; });
@@ -6439,8 +6451,17 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       informixLocationJson(out, t.informixLocation, [&](const auto &n) { out << json(n); });
       if (t.mysqlDual) out << ",\"mysqlDual\":true";
       if (t.sqlServerTableVariable) out << ",\"tableVariable\":true";
+      if (t.sqlServerTriggerRowset) out << ",\"triggerRowset\":true";
       if (t.oracleSynonym != OracleSynonymResolution::None)
         out << ",\"oracleSynonymResolution\":" << int(t.oracleSynonym);
+      if (t.definition && (t.oracleSynonym == OracleSynonymResolution::Resolved ||
+                           t.oracleSynonym == OracleSynonymResolution::Provisional)) {
+        out << ",\"synonymTarget\":{\"database\":" << json(t.definition->database)
+            << ",\"schema\":" << json(t.definition->schema)
+            << ",\"name\":" << json(t.definition->name)
+            << ",\"provisional\":" << (t.oracleSynonym == OracleSynonymResolution::Provisional ? "true" : "false")
+            << "}";
+      }
       if (t.rowVersion) out << ",\"rowVersion\":" << json(*t.rowVersion == DmlRowVersion::Old ? "old" : "new");
       samplingJson(out,t.sampling);
       if (!t.partitionSelection.empty()) {

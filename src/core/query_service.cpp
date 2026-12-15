@@ -50,6 +50,15 @@ public:
         std::unique_ptr<Database> db;
         QString schema;
         bool catalogChangesPending=false;
+        // Only for catalog invalidation. Never redirect the driver or re-key
+        // a live session based on a parsed USE statement.
+        QString catalogDatabase;
+        CatalogDatabaseSet pendingCatalogDatabases;
+        void resetCatalogContext() {
+            catalogChangesPending = false;
+            catalogDatabase.clear();
+            pendingCatalogDatabases = {};
+        }
         bool autoCommit=true,protectedSessionContext=false;
     };
     std::map<QString, Session> sessions;
@@ -65,7 +74,7 @@ public:
         auto& session = it->second;
         auto comparable=profile; comparable.notes=session.profile.notes; comparable.name=session.profile.name; comparable.groupId=session.profile.groupId; comparable.version=session.profile.version; comparable.detectedVersion=session.profile.detectedVersion; comparable.serverVersion=session.profile.serverVersion;
         if (!session.db || session.profile != comparable) {
-            session.db.reset(); session.catalogChangesPending=false;session.autoCommit=true;session.protectedSessionContext=false;
+            session.db.reset(); session.resetCatalogContext();session.autoCommit=true;session.protectedSessionContext=false;
             session.db = connectDatabase(profile); session.profile = profile;session.schema.clear();
         }
         return session;
@@ -339,14 +348,23 @@ public:
             if(active.schema!=options.schema){
                 const auto transactionState=active.db->transactionState();
                 if(transactionState!=TransactionState::Idle && transactionState!=TransactionState::Unavailable)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
-                if(options.schema.isEmpty()){active.db.reset();active.db=connectDatabase(profile);active.schema.clear();}
+                if (options.schema.isEmpty()) {
+                    active.db.reset();
+                    active.resetCatalogContext();
+                    active.db = connectDatabase(profile);
+                    active.schema.clear();
+                }
                 else{try{applyQuerySchema(*active.db,profile,options.schema,cancel);active.schema=options.schema;}catch(...){active.db.reset();throw;}}
             }
             if(connected)connected();outcome.serverVersion=active.db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);active.db->setAutoCommit(options.autoCommit);active.autoCommit=options.autoCommit;
             auto publishCatalogChange=[&](bool rolledBack) {
                 const auto state = active.db->transactionState();
                 if(active.catalogChangesPending && (state==TransactionState::Idle || state==TransactionState::Unavailable)) {
-                    outcome.catalogChanged|=!rolledBack;
+                    if (!rolledBack) {
+                        outcome.catalogChanged = true;
+                        outcome.committedCatalogDatabases.merge(active.pendingCatalogDatabases);
+                    }
+                    active.pendingCatalogDatabases = {};
                     active.catalogChangesPending=false;
                 }
             };
@@ -406,6 +424,8 @@ public:
                     if(!options.autoCommit && !control && active.db->transactionState()==TransactionState::Idle){auto began=active.db->transaction(TransactionAction::Begin,cancel);if(!began.error.isEmpty())throw std::runtime_error(began.error.toStdString());}
                     const auto* analysis = i < std::size_t(outcome.analysis.statements.size()) ?
                         &outcome.analysis.statements[int(i)] : nullptr;
+                    const bool analyzed = analysis && analysis->index == int(i) &&
+                        analysis->state == SqlAnalysisState::Parsed;
                     const bool explainedDdl = first == "EXPLAIN" && analysis &&
                         analysis->index == int(i) && analysis->explainCreatesObject;
                     const bool recoveredCatalog = profile.driver == DatabaseKind::TiDB &&
@@ -481,6 +501,18 @@ public:
                     if(result.error.isEmpty() && !result.cancelled) {
                         if(profile.driver==DatabaseKind::Firebird && first=="SET")active.protectedSessionContext=true;
                         usedDatabase |= trackedUse;
+                        if (first == "USE" && !profile.http.enabled)
+                            active.catalogDatabase = analyzed && !result.executionUnknown
+                                ? analysis->useDatabase : QString{};
+                        if (catalogShape && !result.executionUnknown) {
+                            if (analyzed) active.pendingCatalogDatabases.merge(analysis->ddlDatabases);
+                            // A USE may have run in a previous submission on this
+                            // very session. Do not infer it from the editor's scope.
+                            if ((analyzed && analysis->ddlUsesSessionDatabase) ||
+                                (!analyzed && !active.catalogDatabase.isEmpty()))
+                                active.pendingCatalogDatabases.add(active.catalogDatabase.isEmpty()
+                                    ? profile.database : active.catalogDatabase);
+                        }
                         active.catalogChangesPending|=catalogShape;
                         publishCatalogChange(first=="ROLLBACK");
                     }
@@ -539,8 +571,11 @@ public:
                         try {
                             const auto context = active.db->execute(databaseLookup, QueryLimits{1, 4096, 1024}, cancel);
                             if (context.error.isEmpty() && !context.cancelled && !context.rows.isEmpty() &&
-                                !context.rows.first().isEmpty())
+                                !context.rows.first().isEmpty()) {
                                 outcome.sessionDatabase = context.rows.first().first().toString();
+                                if (profile.driver == DatabaseKind::SQLServer || isMySqlFamily(profile.driver))
+                                    active.catalogDatabase = outcome.sessionDatabase;
+                            }
                         } catch (const std::exception&) {
                             // Keep the user's result if the separate lookup fails.
                         }
@@ -747,8 +782,7 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
         const int count = lane->worker->sessions.size();
         QMetaObject::invokeMethod(this,[this,lane,key,count,outcome=std::move(outcome)]()mutable{
             lane->count=count;lane->busy=false;if(!count && !lane->closing)queryLanes_.erase(key);
-            if (outcome.catalogChanged)
-                invalidateDataReaders(outcome.profileId, outcome.database, false);
+            publishCatalogChanges(outcome);
             publishSessions();emit completed(std::move(outcome));
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
@@ -817,8 +851,7 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
             }, {}, onProgress);
         const int count = worker_->sessions.size(); const auto ids=worker_->connectedProfiles();
         QMetaObject::invokeMethod(this, [this, count, ids, outcome = std::move(outcome)]() mutable {
-            if (outcome.catalogChanged)
-                invalidateDataReaders(outcome.profileId, outcome.database, false);
+            publishCatalogChanges(outcome);
             busy_ = false; updateSessions(count,ids); emit completed(std::move(outcome));
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -827,10 +860,13 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
 void QueryService::setMetadataCachePath(QString path) {
     if (metadataPath_ == path) return;
     metadataPath_ = std::move(path);
+    for (auto &read : metadataReads_) read.superseded = true;
     pendingMetadataInvalidations_.clear();
 }
-bool QueryService::metadata(const ConnectionProfile& original,const QString& database,const QString& schema,QString requestId,bool refresh) {
-    if(metadataPath_.isEmpty() || metadataLoads_>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
+bool QueryService::metadata(const ConnectionProfile& original, const QString& database,
+                            const QString& schema, QString requestId, bool refresh,
+                            MetadataRefreshPolicy policy) {
+    if(metadataPath_.isEmpty() || metadataReads_.size()>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
     if(refresh){metadataRefreshing_=true;metadataCancellation_=cancellation();}
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
     if (profile.driver==DatabaseKind::SparkSql || (canUseSparkObjectDialect(profile) && !database.isEmpty()))
@@ -844,29 +880,62 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     } else if (profile.driver!=DatabaseKind::Kyuubi) profile.database=metadataDatabase(profile,database);
     const auto scope=profile.driver==DatabaseKind::Kyuubi ? database : profile.database;
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=scope;}
-    if(refresh)invalidateMetadata(profile.id,scope,false);
-    const auto epoch = metadataEpochs_.value(profile.id);
+    // TTL revalidation is not a schema change. Keep the last directory for
+    // suggestions while collecting a replacement. A real invalidation still
+    // supersedes this read and all disk reads in the same scope.
+    const bool revalidate = refresh && policy == MetadataRefreshPolicy::Revalidate;
+    if (refresh && !revalidate) invalidateMetadata(profile.id, scope, false);
+    const auto epoch = ++metadataSequence_;
     const auto path = metadataPath_;
     const auto pending = pendingMetadataInvalidations_.constFind(profile.id);
     const bool invalidationPending = !refresh && pending != pendingMetadataInvalidations_.cend() &&
         (pending->contains(QString{}) || pending->contains(scope));
-    ++metadataLoads_;
+    metadataReads_.insert(epoch, MetadataReadScope{profile.id, scope});
     // Catalog navigation must never queue behind a slow automatic metadata scan.
     // Each refresh owns a short-lived driver connection on this dedicated thread.
-    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,scope,schema=profile.driver==DatabaseKind::BigQuery && schema.isEmpty() ? original.database.section('.',1,1) : schema,requestId,refresh,token,epoch,path,invalidationPending]{
+    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,scope,schema=profile.driver==DatabaseKind::BigQuery && schema.isEmpty() ? original.database.section('.',1,1) : schema,requestId,refresh,token,epoch,path,invalidationPending,revalidate]{
         const OperationTimer timing(refresh ? TimedOperation::RefreshMetadata : TimedOperation::LoadMetadataCache);
         MetadataResult result;result.fromDisk=!refresh;
-        try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,scope,schema), invalidationPending);}
-        catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,scope);}catch(...){}}
+        try {
+            MetadataStore store(path);
+            if (refresh) {
+                if (token->load()) throw std::runtime_error("metadata refresh cancelled");
+                auto db = connectDatabase(profile);
+                auto collected = collectMetadata(*db, profile, schema, token);
+                if (token->load()) throw std::runtime_error("metadata refresh cancelled");
+                store.replace(collected);
+                result.snapshot = std::make_shared<const MetadataSnapshot>(std::move(collected));
+            } else {
+                result.snapshot = store.load(metadataKey(profile, scope, schema), invalidationPending);
+            }
+            // Publish a warm Oracle snapshot. Otherwise completion and
+            // diagnostics can race to build the same index, consuming the
+            // first keystroke's time budget before parsing even begins.
+            if (result.snapshot && !result.snapshot->invalidated && !token->load() &&
+                result.snapshot->driver == DatabaseKind::Oracle)
+                (void)MetadataCatalog{result.snapshot};
+        } catch (const std::exception& e) {
+            result.error = QString::fromUtf8(e.what());
+        }
+        result.cancelled = token->load();
+        if (result.cancelled) {
+            // A cancelled background scan that never replaced the previous
+            // snapshot must not poison that snapshot on disk either.
+            if (refresh && (!revalidate || result.snapshot)) {
+                try { MetadataStore(path).invalidate(profile.id, scope); } catch (...) {}
+            }
+            result.snapshot.reset();
+        }
         QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,path,result]()mutable{
-            --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
-            if (metadataPath_ != path || metadataEpochs_.value(profile.id) != epoch) {
+            const auto read = metadataReads_.take(epoch);
+            if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
+            if (metadataPath_ != path || read.superseded) {
                 result.snapshot.reset();
                 result.superseded = !result.cancelled;
                 result.error = "元数据刷新期间已失效，等待后台重试";
                 if (refresh) {
-                    QMetaObject::invokeMethod(metadataWorker_, [path, profile] {
-                        try { MetadataStore(path).invalidate(profile.id); } catch (...) {}
+                    QMetaObject::invokeMethod(metadataWorker_, [path, profile, database = read.database] {
+                        try { MetadataStore(path).invalidate(profile.id, database); } catch (...) {}
                     }, Qt::QueuedConnection);
                 }
             }
@@ -874,10 +943,33 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
         },Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
+void QueryService::publishCatalogChanges(const QueryOutcome &outcome) {
+    if (!outcome.catalogChanged) return;
+    invalidateDataReaders(outcome.profileId, outcome.database, false);
+    // Skip the pre-execution invalidation only within the same submission.
+    // A later COMMIT can make DDL visible after another reader refreshed.
+    // Never cancel independent readers as a side effect of a cache hint.
+    if (outcome.metadataChanged && outcome.database.isEmpty()) return;
+    const auto &changed = outcome.committedCatalogDatabases;
+    if (changed.overflow) {
+        invalidateMetadata(outcome.profileId, {}, false);
+        return;
+    }
+    for (const auto &database : changed.names)
+        if (!database.isEmpty() && (!outcome.metadataChanged || database != outcome.database))
+            invalidateMetadata(outcome.profileId, database, false);
+}
+
 void QueryService::invalidateMetadata(const QString& id,const QString& database,bool dataChanged) {
     if (dataChanged)
         invalidateDataReaders(id, database, false);
-    const auto epoch = ++metadataEpochs_[id];
+    // Compare only against the bounded set of in-flight reads. An ALTER in
+    // one database must not discard a sibling's refresh or invalidate the
+    // entire profile on disk when that unrelated refresh completes.
+    for (auto &read : metadataReads_)
+        if (read.profileId == id && (database.isEmpty() || read.database == database))
+            read.superseded = true;
+    const auto epoch = ++metadataSequence_;
     const auto path = metadataPath_;
     if (!path.isEmpty()) {
         // Disk reads run on a separate lane and may finish before this write.

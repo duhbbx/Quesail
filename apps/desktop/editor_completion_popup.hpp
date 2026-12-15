@@ -14,7 +14,8 @@ enum CompletionItemRole {
     CompletionKindLabelRole = Qt::UserRole + 6,
     CompletionDetailRole = Qt::UserRole + 7,
     CompletionCommentRole = Qt::UserRole + 8,
-    CompletionMatchPrefixRole = Qt::UserRole + 9
+    CompletionMatchPrefixRole = Qt::UserRole + 9,
+    CompletionExpandSnippetRole = Qt::UserRole + 10
 };
 
 QString completionKindDisplayName(const QString &kind);
@@ -28,6 +29,7 @@ public:
     const QFont &sqlFont() const { return sqlFont_; }
 
     void setStatusText(const QString &status);
+    void setLoadingText(const QString &text);
     const QString &statusText() const { return status_; }
 
     void setShowFooter(bool show);
@@ -45,7 +47,7 @@ private:
     void applyPopupStyle();
 
     QFont sqlFont_;
-    QString status_;
+    QString status_, loadingText_;
     bool showFooter_ = true;
     static constexpr int footerHeight_ = 26;
 };

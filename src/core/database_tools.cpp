@@ -2579,23 +2579,7 @@ QString buildViewColumnsCatalogSql(DatabaseKind kind,
 }
 
 QString stripTrailingSemicolonsForOracleRpc(const QString& sql) {
-    QString out = sql.trimmed();
-    if (out.isEmpty())
-        return out;
-
-    static const QRegularExpression kPlSqlHeadRe(
-        QStringLiteral("^\\s*(?:DECLARE|BEGIN|CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE))\\b"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression kEndSemiRe(
-        QStringLiteral("\\bEND(?:\\s+[A-Za-z_][A-Za-z0-9_$#]*)?\\s*;\\s*$"),
-        QRegularExpression::CaseInsensitiveOption);
-
-    if (kPlSqlHeadRe.match(out).hasMatch() || kEndSemiRe.match(out).hasMatch())
-        return out;
-
-    while (out.endsWith(QLatin1Char(';')) || out.endsWith(QLatin1Char(' ')) || out.endsWith(QLatin1Char('\t')))
-        out.chop(1);
-    return out;
+    return QString::fromStdString(sql::oracleRpcStatement(sql.toStdString())).trimmed();
 }
 
 QString escapeLikePatternForDialect(DatabaseKind kind, const QString& rawLiteral) {

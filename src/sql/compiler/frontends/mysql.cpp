@@ -1,11 +1,45 @@
 #include "../mysql_array_index.hpp"
 #include "../doris_signature.hpp"
 #include "frontends.hpp"
+#include "quesail/sql/compiler/mysql_numeric.hpp"
+#include <algorithm>
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <limits>
 #include <unordered_set>
 #include "../mysql_variables.hpp"
 namespace quesail::sql::compiler {
+void MySQLParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
+  // Several analytical dialects inherit this parser for unrelated productions.
+  // Only offer these attributes in a native column definition, never a CAST,
+  // a routine signature, or an arbitrary expression ending in a type name.
+  if (context_.dialect != Dialect::MariaDB &&
+      !(context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None)) return;
+  const auto &type = column.type;
+  if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions) return;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto has = [&](const char *modifier) {
+    return std::find(type.modifiers.begin(), type.modifiers.end(), modifier) != type.modifiers.end();
+  };
+  const bool unsignedType = has("UNSIGNED"), zerofill = has("ZEROFILL");
+  if (!mysqlNumericColumn(name)) {
+    if ((unsignedType || zerofill) &&
+        (name == "ENUM" || name == "SET" || name == "CHAR" || name == "VARCHAR" ||
+         name == "BINARY" || name == "VARBINARY" || name == "TEXT" || name == "BLOB" ||
+         name == "DATE" || name == "DATETIME" || name == "TIMESTAMP" || name == "TIME" || name == "JSON")) {
+      context_.report(DiagnosticCode::InvalidQueryShape, type.origin,
+                      "UNSIGNED and ZEROFILL require a numeric column type");
+      throw ParseFailure{};
+    }
+    return;
+  }
+  if ((unsignedType || zerofill) && at("("))
+    fail("place the width or precision before UNSIGNED and ZEROFILL, for example INT(11) UNSIGNED",
+         DiagnosticCode::InvalidQueryShape);
+  if (!completionNameAhead() || zerofill || at("(", 1) || at("UNSIGNED", 1)) return;
+  nameCompletionProbe_->mysqlUnsignedOption = !unsignedType;
+  nameCompletionProbe_->mysqlZerofillOption = !at("ZEROFILL", 1);
+}
+
 void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedName> &type,
                              std::string_view charset, bool explicitInteger) {
   if (!mysqlIndexCast_ || mysqlIndexCast_->begin != begin) {

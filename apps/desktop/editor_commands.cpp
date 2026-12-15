@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql_editor_helpers.hpp"
+#include "quesail/sql/client_line.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
@@ -122,9 +123,29 @@ void SqlEditor::transformLines(int operation){
     range.setPosition(end, QTextCursor::KeepAnchor);
     const auto original = range.selectedText().replace(QChar::ParagraphSeparator, '\n');
     auto lines = original.split('\n', Qt::KeepEmptyParts);
-    bool uncomment=operation==2,hasText=false;
-    if(operation==2)for(const auto& line:lines){int first=0;while(first<line.size() && line.at(first).isSpace())++first;if(first==line.size())continue;hasText=true;if(line.mid(first,2)!="--")uncomment=false;}
-    if(operation==2 && !hasText)return;
+    const bool mysql = operation == 2 &&
+        quesail::scriptDialect(diagnosticKind_, serverVersions_) == quesail::sql::Dialect::MySQL;
+    const auto markerWidth = [mysql](const QString &line, int pos) {
+        if (mysql && line.at(pos) == '#') return 1;
+        if (line.at(pos) != '-' || pos + 1 >= line.size() || line.at(pos + 1) != '-') return 0;
+        if (mysql && pos + 2 < line.size() &&
+            !quesail::sql::detail::mySqlCommentSeparator(line.at(pos + 2).unicode())) return 0;
+        return 2;
+    };
+    bool uncomment = operation == 2, hasText = false;
+    if (operation == 2) {
+        for (const auto &line : lines) {
+            int pos = 0;
+            while (pos < line.size() && line.at(pos).isSpace()) ++pos;
+            if (pos == line.size()) continue;
+            hasText = true;
+            if (!markerWidth(line, pos)) {
+                uncomment = false;
+                break;
+            }
+        }
+        if (!hasText) return;
+    }
     int mappedPosition=cursor.position(),offset=start;
     for(auto& line:lines){
         const int oldLength=line.size();int at=0,removed=0;QString added;
@@ -133,8 +154,10 @@ void SqlEditor::transformLines(int operation){
         else {
             while(at<line.size() && line.at(at).isSpace())++at;
             if(at<line.size()){
-                if(uncomment){removed=2;if(at+2<line.size() && line.at(at+2)==' ')++removed;}
-                else added="-- ";
+                if (uncomment) {
+                    removed = markerWidth(line, at);
+                    if (at + removed < line.size() && line.at(at + removed) == ' ') ++removed;
+                } else added = "-- ";
             }
         }
         if(cursor.position()>=offset+at){

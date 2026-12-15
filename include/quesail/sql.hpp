@@ -22,6 +22,9 @@ bool isCreateTrigger(std::string_view,Dialect);
 bool isPackageDefinition(std::string_view,Dialect);
 bool isPackageSpecification(std::string_view,Dialect);
 bool isCompoundDefinition(std::string_view,Dialect);
+// For one already validated statement. Remove Oracle client delimiters,
+// preserving the final semicolon belonging to a PL/SQL unit.
+std::string oracleRpcStatement(std::string_view);
 struct StatementSpan { std::size_t begin,end; bool compound; bool h2BracketIdentifiers = false; };
 constexpr Dialect statementLexicalDialect(Dialect dialect, StatementSpan statement) {
     if (!isH2LexicalDialect(dialect)) return dialect;

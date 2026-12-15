@@ -48,7 +48,10 @@ public:
     ~QueryService() override;
     bool run(const ConnectionProfile&, const QString&, QueryLimits = {},QueryExecutionOptions = {});
     void setMetadataCachePath(QString path);
-    bool metadata(const ConnectionProfile&,const QString& database,const QString& schema,QString requestId,bool refresh);
+    enum class MetadataRefreshPolicy { Invalidate, Revalidate };
+    bool metadata(const ConnectionProfile&, const QString& database, const QString& schema,
+                  QString requestId, bool refresh,
+                  MetadataRefreshPolicy policy = MetadataRefreshPolicy::Invalidate);
     void invalidateMetadata(const QString& profileId,const QString& database={}, bool dataChanged=true);
     void removeMetadata(const QString& profileId);
     bool catalog(const ConnectionProfile&, const CatalogNode&, QString requestId,bool isolated=false);
@@ -129,9 +132,13 @@ signals:
     void dataCommitCompleted(QString requestId,quesail::DataCommitResult result);
 private:
     QString metadataPath_;
-    QHash<QString,quint64> metadataEpochs_;
+    struct MetadataReadScope {
+        QString profileId, database;
+        bool superseded = false;
+    };
+    quint64 metadataSequence_ = 0;
+    QHash<quint64, MetadataReadScope> metadataReads_;
     QHash<QString, QHash<QString, quint64>> pendingMetadataInvalidations_;
-    int metadataLoads_=0;
     QThread thread_;
     QueryWorker* worker_;
     QThread metadataThread_;
@@ -146,6 +153,7 @@ private:
     QHash<QString, DataRead> dataReads_;
     DataReadLane *beginRead(const ConnectionProfile &, const QString &id, Cancellation &);
     void invalidateDataReaders(const QString &profileId, const QString &database, bool disconnect);
+    void publishCatalogChanges(const QueryOutcome &);
     Cancellation cancellation_;
     Cancellation catalogCountCancellation_;
     bool busy_ = false;

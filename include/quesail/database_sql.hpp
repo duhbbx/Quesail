@@ -247,6 +247,7 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
     if (kind == DatabaseKind::Kingbase) result.postgresPackages = true;
+    if (kind == DatabaseKind::GaussDb) result.gaussProcedures = true;
     if (kind == DatabaseKind::HighGo) {
         // The wire version is independent of the HighGo product version.
         // 9.5 is the legacy compatibility line without typed sequences or identities.

@@ -5,6 +5,7 @@
 #include "oracle_view.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_extension.hpp"
+#include "postgres_routine_inputs.hpp"
 #include "postgres_view.hpp"
 #include "postgres_subscription.hpp"
 #include "postgres_temporal_constraints.hpp"
@@ -43,6 +44,19 @@ std::string fold(std::string s) {
       c += 32;
   return s;
 }
+// Schema moves apply only to the inherited snapshot. Script declarations
+// already use their visible names, including schemas recreated after a drop.
+template<class Definition>
+void appendInherited(std::vector<Definition> &out, std::vector<Definition> cached,
+                     const std::map<std::string, std::string> &moves, std::size_t limit) {
+  if (cached.size() > limit - out.size()) cached.resize(limit - out.size());
+  if (!moves.empty())
+    for (auto &item : cached)
+      if (const auto moved = moves.find(item.schema); moved != moves.end()) item.schema = moved->second;
+  if (out.empty()) out = std::move(cached);
+  else out.insert(out.end(), std::make_move_iterator(cached.begin()), std::make_move_iterator(cached.end()));
+}
+
 struct Key {
   std::string database, schema, name;
   bool localTemporary = false;
@@ -268,8 +282,19 @@ struct ScriptContext::Impl {
   std::uint32_t sqlAnywhereVariableId = 0;
   std::optional<SqlExtension> h2Mode;
   std::optional<bool> sqlAnywhereQuotedIdentifier, sqlAnywhereLimitKeyword, sqlAnywhereLimitNonKeyword;
+  // Only native MySQL scripts declaring or dropping TEMPORARY TABLE
+  // need two namespaces. A USE changes the database, not the session.
+  bool mysqlTemporaryLayers = false;
   bool layeredRelation(const Key &key) const {
-    return dialect == Dialect::SqlAnywhere || (dialect == Dialect::Derby && key.schema == "SESSION");
+    return mysqlTemporaryLayers || dialect == Dialect::SqlAnywhere ||
+           (dialect == Dialect::Derby && key.schema == "SESSION");
+  }
+  Key visibleOwner(Key identity) const {
+    if (mysqlTemporaryLayers) {
+      const auto *local = scopedRelation(identity, true);
+      identity.localTemporary = local && local->state == State::Present;
+    }
+    return identity;
   }
   const DeclaredRelation *scopedRelation(Key identity, bool local) const;
   const CatalogSnapshot *unscopedBaseCatalog() const;
@@ -288,17 +313,22 @@ struct ScriptContext::Impl {
   // through the immutable catalog. An unmodeled rollback clears the overlay.
   struct RoutineEntry : RoutineDefinition {
     bool dropped = false;
+    bool replaceFunction = false;
   };
   std::vector<RoutineEntry> routines;
-  std::optional<Diagnostic> recordRoutine(RoutineDefinition definition, bool dropped, SourceRange origin) {
+  std::optional<Diagnostic> recordRoutine(RoutineDefinition definition, bool dropped, SourceRange origin,
+                                          bool replaceFunction = false) {
     auto charge = sizeof(RoutineEntry) + definition.database.size() + definition.schema.size() + definition.name.size();
+    if (definition.parameters)
+      for (const auto &formal : *definition.parameters)
+        charge += sizeof(formal) + formal.name.size() + formal.typeName.size();
     if (definition.tableResult)
       for (const auto &column : definition.tableResult->columns)
         charge += sizeof(column) + column.name.size();
     if (routines.size() >= 1024 || charge > 8 * 1024 * 1024 - bytes)
       return Diagnostic{DiagnosticCode::ResourceLimit, origin, "script routine declaration budget exceeded"};
     bytes += charge;
-    routines.push_back({std::move(definition), dropped});
+    routines.push_back({std::move(definition), dropped, replaceFunction});
     return {};
   }
   struct Package {
@@ -539,13 +569,24 @@ struct ScriptContext::Impl {
     packageUndo.clear();
     startsWithSavepoint = false;
   }
-  void clearDeclarations(bool keepMySqlAccounts = false) {
+  void clearDeclarations(bool keepMySqlSession = false) {
     db2iSystemRelations.clear();
     db2zStorage.reset();
     mysqlNdbDisk.reset();
     finish();
     inherited = false;
-    relations.clear();
+    // MySQL ROLLBACK does not undo CREATE/DROP TEMPORARY TABLE. Discard
+    // ordinary facts conservatively, but keep the session's live shapes.
+    if (keepMySqlSession && mysqlTemporaryLayers) {
+      for (auto it = relations.begin(); it != relations.end();) {
+        if (it->first.localTemporary && it->second.state == State::Present) ++it;
+        else it = relations.erase(it);
+      }
+      mysqlTemporaryLayers = !relations.empty();
+    } else {
+      mysqlTemporaryLayers = false;
+      relations.clear();
+    }
     cqlKeyspaces.clear();
     couchbaseScopes.clear();
     routines.clear();
@@ -555,16 +596,26 @@ struct ScriptContext::Impl {
     pgRoutineSchemas.clear();
     pgForeignImports.clear();
     duckDbMacros.clear();
-    if (keepMySqlAccounts) {
+    if (keepMySqlSession) {
+      const auto priorBytes = bytes;
       bytes = 0;
+      for (const auto &[identity, relation] : relations) bytes += relationCharge(identity, relation);
       for (auto it = objects.begin(); it != objects.end();) {
-        if (std::get<0>(it->first) != CatalogObjectKind::MySqlAccount) it = objects.erase(it);
-        else {
-          const auto &name = std::get<1>(it->first);
+        const auto &[kind, name, parent] = it->first;
+        if (kind == CatalogObjectKind::MySqlAccount) {
           bytes += sizeof(it->first) + sizeof(it->second) + 2 * (name.name.size() + name.schema.size());
-          ++it;
+        } else if (kind == CatalogObjectKind::Index && name.localTemporary && it->second &&
+                   relations.count({name.database, name.schema, parent, true})) {
+          bytes += indexCharge(it->first, it->second);
+        } else {
+          it = objects.erase(it);
+          continue;
         }
+        ++it;
       }
+      // Recount retained entries without increasing the previous budget
+      // (standalone CREATE INDEX uses a different charging policy).
+      bytes = std::min(bytes, priorBytes);
     } else {
       objects.clear();
       inheritedMySqlAccounts = false;
@@ -658,6 +709,11 @@ struct ScriptContext::Impl {
         procedure ? OracleRoutineObject::Procedure : OracleRoutineObject::Function;
     return staleOracleSignatures.count({packageKey(database, schema, package.empty() ? name : package), object});
   }
+  bool objectNameScopedToTable(CatalogObjectKind kind) const {
+    return kind == CatalogObjectKind::Statistic ||
+        (kind == CatalogObjectKind::Index &&
+         (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql || cockroachIndexes));
+  }
   ObjectKey objectKey(CatalogObjectKind kind, const NameResolutionContext &ctx,
                       const std::vector<std::string> &name, const std::string &parent) const {
     // PostgreSQL roles and databases are cluster-wide and quoted names retain case.
@@ -674,11 +730,12 @@ struct ScriptContext::Impl {
         kind == CatalogObjectKind::Subscription || kind == CatalogObjectKind::ForeignDataWrapper ||
         kind == CatalogObjectKind::ForeignServer || kind == CatalogObjectKind::EventTrigger ||
         kind == CatalogObjectKind::PartitionFunction || kind == CatalogObjectKind::PartitionScheme) object.schema.clear();
-    const bool tableOwned = kind == CatalogObjectKind::Statistic ||
-        (kind == CatalogObjectKind::Index &&
-         (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql || cockroachIndexes));
-    if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
-    return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
+    if (kind == CatalogObjectKind::Index && mysql(dialect)) {
+      object.name = fold(std::move(object.name));
+      if (mysqlTemporaryLayers && !parent.empty())
+        object.localTemporary = visibleOwner(key(ctx, {parent})).localTemporary;
+    }
+    return {kind, std::move(object), objectNameScopedToTable(kind) ? canonical(parent) : std::string{}};
   }
   State h2SchemaState(const Key &object) const {
     if (dialect != Dialect::H2) return State::Unknown;
@@ -687,6 +744,14 @@ struct ScriptContext::Impl {
     return state->second ? State::Present : State::Absent;
   }
   bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
+  bool inheritsRelationObjects(const Key &owner) const {
+    const auto declaration = relations.find(owner);
+    if (declaration != relations.end() &&
+        (declaration->second.state != State::Present || !declaration->second.retainsCatalogObjects))
+      return false;
+    return h2SchemaState(owner) == State::Unknown && !cqlShadowsBase(owner.schema) &&
+           !couchbaseShadowsBase(owner);
+  }
   bool baseMySqlAccountsCurrent() const { return inheritedMySqlAccounts && base && base->current(); }
   void forgetMySqlAccounts() {
     for (auto it = objects.begin(); it != objects.end();) {
@@ -850,6 +915,45 @@ struct ScriptContext::Impl {
     if (moved->second) return *moved->second;
     return {};
   }
+  // Keep replacement history in the append-only declaration log. Rollback
+  // truncates that log, and schema moves change the effective owner. Derive
+  // this short-lived index from the current state so neither needs a second
+  // undo log. Its views point into script entries and pgRoutineSchemas.
+  struct PgReplacements {
+    using OwnerName = std::tuple<std::string_view, std::string_view, std::string_view>;
+    std::map<OwnerName, std::map<PostgresRoutineInputs, std::size_t>> entries;
+    std::size_t count = 0;
+
+    bool hides(const RoutineDefinition &candidate, std::string_view schema,
+               std::size_t declaration = 0) const {
+      if (entries.empty() || candidate.procedure || !candidate.packageName.empty() ||
+          candidate.kind == RoutineKind::Aggregate || candidate.kind == RoutineKind::Window) return false;
+      const auto owner = entries.find({candidate.database, schema, candidate.name});
+      if (owner == entries.end()) return false;
+      const auto inputs = postgresRoutineInputs(candidate);
+      if (!inputs) return false;
+      const auto replacement = owner->second.find(*inputs);
+      return replacement != owner->second.end() && declaration < replacement->second;
+    }
+  };
+
+  PgReplacements postgresReplacements(bool procedure, const Key *target = nullptr) const {
+    PgReplacements result;
+    if (dialect != Dialect::PostgreSQL || procedure) return result;
+    for (std::size_t i = 0; i < routines.size(); ++i) {
+      const auto &entry = routines[i];
+      if (!entry.replaceFunction || (target && (entry.name != target->name ||
+          entry.database != target->database))) continue;
+      const auto schema = postgresRoutineSchema(i);
+      if (!schema || (target && *schema != target->schema)) continue;
+      if (auto inputs = postgresRoutineInputs(entry)) {
+        auto &overloads = result.entries[{entry.database, *schema, entry.name}];
+        // Zero denotes an inherited row. Local declarations are one-based.
+        if (overloads.insert_or_assign(std::move(*inputs), i + 1).second) ++result.count;
+      }
+    }
+    return result;
+  }
   std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
   ObjectKey spannerStreamKey(const NameResolutionContext &, const std::vector<std::string> &) const;
   const std::optional<CatalogObjectDefinition> *spannerStreamEntry(const ObjectKey &) const;
@@ -923,7 +1027,7 @@ struct ScriptContext::Impl {
       for (const auto &[id, object] : layer->objects) {
         const auto &[kind, identity, parent] = id;
         if (kind != CatalogObjectKind::Index || parent != owner.name ||
-            identity.database != owner.database || identity.schema != owner.schema) continue;
+            identity.localTemporary != owner.localTemporary || identity.database != owner.database || identity.schema != owner.schema) continue;
         result.emplace(identity.name, object ? object->mysqlFunctionalColumns : FunctionalColumns{});
       }
       if (relation != layer->relations.end() && !relation->second.retainsCatalogObjects) break;
@@ -964,9 +1068,13 @@ struct ScriptContext::Impl {
     constexpr auto kind = CatalogObjectKind::Index;
     const auto &ddl = *q.ddl;
     const auto relation = relationNamespace(q.context, dialect, table.database, table.schema);
-    const auto owner = key(relation, {table.name});
+    auto owner = key(relation, {table.name});
+    // CREATE stages its indexes before the relation becomes visible.
+    owner.localTemporary = mysqlTemporaryLayers && table.sessionTemporary;
     const auto indexId = [&](const std::string &index) {
-      return objectKey(kind, relation, {index}, table.name);
+      auto id = objectKey(kind, relation, {index}, table.name);
+      std::get<1>(id).localTemporary = owner.localTemporary;
+      return id;
     };
     const auto makeIndex = [&](const std::string &index, std::vector<std::string> fields) {
       return CatalogObjectDefinition{kind, table.database, table.schema, index, table.name,
@@ -994,7 +1102,7 @@ struct ScriptContext::Impl {
       for (const auto &[object, value] : objects) {
         const auto &[objectKind, index, parent] = object;
         if (value && objectKind == kind && parent == owner.name &&
-            index.database == owner.database && index.schema == owner.schema)
+            index.localTemporary == owner.localTemporary && index.database == owner.database && index.schema == owner.schema)
           edits.changes.emplace(object, std::nullopt);
       }
     }
@@ -1011,15 +1119,16 @@ struct ScriptContext::Impl {
         if (action.newName) ++uses[fold(*action.newName)];
         if (action.index && action.index->name) ++uses[fold(*action.index->name)];
       }
-      std::vector<std::string> names;
-      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &a) {
+      // A late referenced index must not disappear behind unrelated names.
+      // Preserve the original spelling for key and functional-column lookup.
+      std::map<std::string, std::string> names;
+      if (!uses.empty() && std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &a) {
             return a.kind == AlterKind::RenameIndex || (a.index && a.ifNotExists);
-          }))
-        names = catalog.listTableIndexes(q.context, ddl.name, 1024);
-      const auto findIndex = [&](const std::string &name) {
-        const auto wanted = fold(name);
-        return std::find_if(names.begin(), names.end(), [&](const auto &candidate) { return fold(candidate) == wanted; });
-      };
+          })) {
+        const auto referenced = [&](const std::string &index) { return uses.count(fold(index)) != 0; };
+        for (const auto &index : catalog.matchingTableObjects(q.context, ddl.name, kind, uses.size(), referenced))
+          names.emplace(fold(index), index);
+      }
       const auto dependencies = !names.empty() && dialect == Dialect::MySQL
           ? functionalIndexes(owner) : std::map<std::string, FunctionalColumns>{};
       const auto ambiguous = [&](const std::string &name) { return uses.at(fold(name)) > 1; };
@@ -1029,20 +1138,20 @@ struct ScriptContext::Impl {
           if (ambiguous(name)) {
             // Some engines validate conflicting clauses in separate phases.
             edits.changes.insert_or_assign(indexId(name), std::nullopt);
-          } else if (!action.ifNotExists || findIndex(name) == names.end()) {
+          } else if (!action.ifNotExists || !names.count(fold(name))) {
             stageDefinition(*action.index, action.ifNotExists);
           }
         } else if (action.kind == AlterKind::DropIndex && action.name) {
           edits.changes.insert_or_assign(indexId(*action.name), std::nullopt);
         } else if (action.kind == AlterKind::RenameIndex && action.name && action.newName) {
-          const auto existing = findIndex(*action.name);
+          const auto existing = names.find(fold(*action.name));
           const bool known = existing != names.end();
           const bool exact = !ambiguous(*action.name) && !ambiguous(*action.newName);
           if (known || !action.ifExists)
             edits.changes.insert_or_assign(indexId(*action.name), std::nullopt);
           if (exact && known && keepCurrentNames) {
-            auto renamed = makeIndex(*action.newName, catalog.tableIndexKeys(q.context, ddl.name, *existing));
-            const auto prior = dependencies.find(fold(*existing));
+            auto renamed = makeIndex(*action.newName, catalog.tableIndexKeys(q.context, ddl.name, existing->second));
+            const auto prior = dependencies.find(existing->first);
             if (prior != dependencies.end()) renamed.mysqlFunctionalColumns = prior->second;
             edits.changes.insert_or_assign(indexId(*action.newName), std::move(renamed));
           } else if (!exact)
@@ -1080,20 +1189,24 @@ struct ScriptContext::Impl {
     }
     return budgetIndexEdits(q, edits);
   }
+  static std::size_t indexCharge(const ObjectKey &object, const std::optional<CatalogObjectDefinition> &value) {
+    const auto &[kind, index, parent] = object;
+    (void)kind;
+    auto charge = sizeof(Objects::value_type) + 4 * sizeof(void *) +
+        index.database.size() + index.schema.size() + index.name.size() + parent.size();
+    if (value) {
+      charge += value->database.size() + value->schema.size() + value->name.size() +
+                value->parent.size() + value->detail.size();
+      charge += functionalColumnBytes(value->mysqlFunctionalColumns);
+      for (const auto &field : value->indexKeys) charge += sizeof(field) + field.size();
+    }
+    return charge;
+  }
   std::optional<Diagnostic> budgetIndexEdits(const ModelStatement &q, IndexEdits &edits) const {
     std::size_t newEntries = 0;
     for (const auto &[object, value] : edits.changes) {
       newEntries += !objects.count(object);
-      const auto &[objectKind, index, parent] = object;
-      (void)objectKind;
-      edits.bytes += sizeof(Objects::value_type) + 4 * sizeof(void *) +
-                     index.database.size() + index.schema.size() + index.name.size() + parent.size();
-      if (value) {
-        edits.bytes += value->database.size() + value->schema.size() + value->name.size() +
-                       value->parent.size() + value->detail.size();
-        edits.bytes += functionalColumnBytes(value->mysqlFunctionalColumns);
-        for (const auto &field : value->indexKeys) edits.bytes += sizeof(field) + field.size();
-      }
+      edits.bytes += indexCharge(object, value);
     }
     if (objects.size() + newEntries > 1024 || edits.bytes > 8 * 1024 * 1024 - bytes)
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script index context exceeds object or byte budget"};
@@ -1500,6 +1613,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
+  if (dialect == Dialect::MySQL)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->mysqlTemporaryLayers = parent->d->mysqlTemporaryLayers;
   if (dialect == Dialect::SqlAnywhere) {
     for (const auto &symbol : d->names.localSymbols())
       d->sqlAnywhereVariableId = std::max(d->sqlAnywhereVariableId, symbol.symbol);
@@ -1566,6 +1682,8 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
       (dialect == Dialect::SQLite || caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : dialect == Dialect::SQLServer));
+  if (!base && dialect == Dialect::SQLServer && d->names.sqlServerQueryCaseSensitive)
+    d->insensitive = !*d->names.sqlServerQueryCaseSensitive;
   if (d->names.fabricWarehouseCaseSensitive) d->insensitive = !*d->names.fabricWarehouseCaseSensitive;
   if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
 }
@@ -1629,19 +1747,21 @@ void ScriptContext::invalidate() {
     d->names.db2RoutinePath.reset();
   }
 }
-std::vector<std::string> ScriptContext::mysqlUserVariables(std::size_t limit) const {
+std::vector<std::string> ScriptContext::mysqlUserVariables(std::size_t limit, const NameFilter &accept) const {
   std::vector<std::string> variables;
   for (const auto &entry : d->mysqlUserVariables) {
     if (variables.size() >= limit) break;
-    variables.push_back(entry.second);
+    if (!accept || accept(entry.second)) variables.push_back(entry.second);
   }
   return variables;
 }
-std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit) const {
+std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, std::size_t limit, const NameFilter &accept) const {
   std::vector<std::string> names;
   for (const auto &[key, cursor] : d->sqlServerCursors) {
     if (names.size() >= limit) break;
-    if (!globalOnly || key.first) names.push_back(cursor);
+    if (globalOnly && !key.first) continue;
+    if (!globalOnly && key.first && d->sqlServerCursors.count({false, key.second})) continue;
+    if (!accept || accept(cursor)) names.push_back(cursor);
   }
   return names;
 }
@@ -1695,16 +1815,21 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
     if (result.postgresSearchPath || result.postgresSearchPathUnknown) {
       result.schema.clear();
-      if (result.postgresSearchPath) {
-        const auto known = listObjects(result, CatalogObjectKind::Schema, 512);
+      if (result.postgresSearchPath && !result.postgresSearchPathUnknown) {
         for (const auto &entry : *result.postgresSearchPath) {
           const auto &schema = entry.name;
           if (schema.empty()) continue;
           if (schema == "$user" || schema == "pg_temp") break;
           const auto declaration = d->objects.find(d->objectKey(CatalogObjectKind::Schema, result, {schema}, {}));
           if (declaration != d->objects.end() && !declaration->second) continue;
-          if (schema == "pg_catalog" || schema == d->names.schema ||
-              std::any_of(known.begin(), known.end(), [&](const auto &item) { return item.name == schema; }))
+          // A creation target may be outside the completion list's first
+          // page. Probe the exact spelling after checking script tombstones.
+          // Keep the original lookahead for list-only catalog providers.
+          if (declaration != d->objects.end() || schema == "pg_catalog" || schema == d->names.schema ||
+              (d->baseCurrent() && !d->base->matchingObjects(result, CatalogObjectKind::Schema, 512,
+                  [&](const auto &, const auto &, const auto &candidate, const auto &) {
+                    return candidate == schema;
+                  }).empty()))
             result.schema = schema;
           // An unverified first entry might exist and be the creation target.
           break;
@@ -1771,27 +1896,27 @@ void ScriptContext::sqlServerBatchBoundary() {
     if (!it->first.first) it = d->sqlServerCursors.erase(it);
     else ++it;
 }
-std::vector<std::string> ScriptContext::cursorNames(std::size_t limit) const {
+std::vector<std::string> ScriptContext::cursorNames(std::size_t limit, const NameFilter &accept) const {
   std::vector<std::string> names;
   for (const auto &[name, handle] : d->cursors) {
     if (names.size() >= limit) break;
-    if (handle.open) names.push_back(name);
+    if (handle.open && (!accept || accept(name))) names.push_back(name);
   }
   return names;
 }
-std::vector<std::string> ScriptContext::postgresNotificationChannels(std::size_t limit) const {
+std::vector<std::string> ScriptContext::postgresNotificationChannels(std::size_t limit, const NameFilter &accept) const {
   std::vector<std::string> names;
   for (const auto &name : d->postgresNotificationChannels) {
     if (names.size() >= limit) break;
-    names.push_back(name);
+    if (!accept || accept(name)) names.push_back(name);
   }
   return names;
 }
-std::vector<std::string> ScriptContext::preparedNames(std::size_t limit) const {
+std::vector<std::string> ScriptContext::preparedNames(std::size_t limit, const NameFilter &accept) const {
   std::vector<std::string> names;
   for (const auto &[name, handle] : d->prepared) {
     if (names.size() >= limit) break;
-    if (handle.allocated) names.push_back(name);
+    if (handle.allocated && (!accept || accept(name))) names.push_back(name);
   }
   return names;
 }
@@ -1804,11 +1929,21 @@ std::optional<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandler(st
       return prior->mysqlHandler(alias);
   return {};
 }
-std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std::size_t limit) const {
+std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std::size_t limit, const NameFilter &accept) const {
   std::vector<MySqlHandlerBinding> active;
   for (const auto &[key, binding] : d->mysqlHandlers) {
     if (active.size() >= limit) break;
-    if (binding.open) active.push_back(binding);
+    if (binding.open && (!accept || accept(binding.alias))) active.push_back(binding);
+  }
+  // Match mysqlHandler(alias): a local CLOSE also shadows an outer OPEN.
+  if (d->inherited && active.size() < limit) {
+    if (const auto *prior = dynamic_cast<const ScriptContext *>(d->base)) {
+      const auto visible = [&](const std::string &alias) {
+        return !d->mysqlHandlers.count(d->canonical(alias)) && (!accept || accept(alias));
+      };
+      auto inherited = prior->mysqlHandlers(limit - active.size(), visible);
+      active.insert(active.end(), std::make_move_iterator(inherited.begin()), std::make_move_iterator(inherited.end()));
+    }
   }
   return active;
 }
@@ -1816,6 +1951,38 @@ bool ScriptContext::current() const {
   return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty() ||
       !d->cqlKeyspaces.empty() || !d->couchbaseScopes.empty() || !d->dorisPolicies.empty();
 }
+std::vector<std::string> ScriptContext::sqlServerRelationPath(const NameResolutionContext &ctx) const {
+  if (d->dialect != Dialect::SQLServer || !d->baseCurrent()) return {};
+  return d->base->sqlServerRelationPath(ctx);
+}
+
+std::vector<std::string> ScriptContext::sqlServerOwners(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name, bool overlayOnly) const {
+  if (d->dialect != Dialect::SQLServer || name.size() != 1 || name.front().empty() ||
+      name.front().front() == '#' || name.front().front() == '@' ||
+      (overlayOnly && d->relations.empty())) return {};
+  auto owners = sqlServerRelationPath(ctx);
+  // Leave unrelated names to the provider. This also preserves positive
+  // hits from a partial snapshot when no declaration could shadow them.
+  if (overlayOnly && std::none_of(owners.begin(), owners.end(), [&](const auto &owner) {
+        return d->relations.count(d->relationKey(ctx, {owner, name.front()})) != 0;
+      })) return {};
+  return owners;
+}
+
+std::pair<std::optional<TableDefinition>, bool> ScriptContext::sqlServerPathRelation(
+    const NameResolutionContext &ctx, const std::string &name, const std::vector<std::string> &owners) const {
+  // Resolve each owner against the overlay before the underlying snapshot.
+  // In particular, a dropped default-schema table can expose dbo's table,
+  // while a partial first owner cannot prove that the fallback is visible.
+  for (const auto &owner : owners) {
+    const std::vector<std::string> qualified{owner, name};
+    if (auto table = findTable(ctx, qualified)) return {std::move(table), true};
+    if (!tableLookupComplete(ctx, qualified)) return {{}, false};
+  }
+  return {{}, true};
+}
+
 bool ScriptContext::relationNameEquals(std::string_view a,
                                        std::string_view b) const {
   return d->insensitive ? fold(std::string(a)) == fold(std::string(b)) : a == b;
@@ -1825,7 +1992,8 @@ bool ScriptContext::columnNameEquals(std::string_view a,
   if (d->names.fabricWarehouseCaseSensitive) return relationNameEquals(a, b);
   if (d->base && d->dialect != Dialect::SQLite)
     return d->base->columnNameEquals(a, b);
-  return mysql(d->dialect) || d->dialect == Dialect::SQLServer || d->dialect == Dialect::SQLite
+  if (d->dialect == Dialect::SQLServer) return relationNameEquals(a, b);
+  return mysql(d->dialect) || d->dialect == Dialect::SQLite
              ? fold(std::string(a)) == fold(std::string(b))
              : a == b;
 }
@@ -1876,6 +2044,8 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   if (name.empty() || name.size() > 3)
     return {};
   if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).first;
+  if (const auto owners = sqlServerOwners(ctx, name); !owners.empty())
+    return sqlServerPathRelation(ctx, name.front(), owners).first;
   if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return {};
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).first;
@@ -1927,6 +2097,27 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
   if (table && *physical != name) table->schema = key.schema;
   return table;
+}
+bool ScriptContext::mayListOracleMembers(std::string_view qualifier) const {
+  // Script-local packages, routines and sequences are not in the inherited
+  // index. Keep the full lookup whenever the script could add candidates.
+  if (d->dialect != Dialect::Oracle || !d->objects.empty() || !d->routines.empty() ||
+      !d->packages.empty() || !d->baseCurrent()) return true;
+  return d->base->mayListOracleMembers(qualifier);
+}
+
+void ScriptContext::visitCachedColumnNames(const NameResolutionContext &ctx,
+                                           const std::vector<std::string> &name,
+                                           const std::function<bool(std::string)> &visit) const {
+  // A DROP, unresolved ALTER or local declaration is a shadow even when
+  // findTable returned no definition. Do not resurrect old column names.
+  const bool oracle = d->dialect == Dialect::Oracle;
+  if ((!mysql(d->dialect) && !oracle) || !d->inherited || !d->base || name.empty() || name.size() > 2 ||
+      d->relations.count(d->relationKey(ctx, name))) return;
+  // A script-local synonym or owner change can redirect a seemingly
+  // simple reference even when no table declaration was recorded.
+  if (oracle && (d->oracleSessionSchema || !d->objects.empty() || !d->relations.empty())) return;
+  d->base->visitCachedColumnNames(ctx, name, visit);
 }
 std::optional<CatalogObjectDefinition> ScriptContext::findOracleSynonym(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
@@ -2009,17 +2200,17 @@ ScriptContext::OracleRelation ScriptContext::resolveEdbRelation(
   return {{}, Status::DepthLimit};
 }
 
-ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
-    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+ScriptContext::OracleRelation ScriptContext::resolveOracleRelationIn(
+    const CatalogSnapshot &catalog, const NameResolutionContext &ctx, const std::vector<std::string> &name) {
   using Status = OracleSynonymResolution;
-  if (name.empty() || name.size() > 2) return {findTable(ctx, name), Status::None};
+  if (name.empty() || name.size() > 2) return {catalog.findTable(ctx, name), Status::None};
   std::vector<std::pair<std::string, std::string>> visited;
   std::shared_ptr<const OracleSynonymReference> reference;
   const auto *target = &name;
   bool allowPublic = name.size() == 1;
   bool provisional = false;
   while (visited.size() < 64) {
-    if (auto table = findTable(ctx, *target)) {
+    if (auto table = catalog.findTable(ctx, *target)) {
       if (provisional) {
         table->complete = false;
         table->arityKnown = false;
@@ -2027,15 +2218,15 @@ ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
       return {std::move(table), visited.empty() ? Status::None : provisional ? Status::Provisional : Status::Resolved};
     }
     const auto &owner = target->size() == 2 ? target->front() : ctx.schema;
-    auto alias = owner == "PUBLIC" ? std::optional<CatalogObjectDefinition>{} : findOracleSynonym(ctx, *target);
+    auto alias = owner == "PUBLIC" ? std::optional<CatalogObjectDefinition>{} : catalog.findOracleSynonym(ctx, *target);
     if (!alias && allowPublic) {
-      alias = findOracleSynonym(ctx, {"PUBLIC", target->back()});
+      alias = catalog.findOracleSynonym(ctx, {"PUBLIC", target->back()});
       // Incomplete schema metadata cannot rule out a real object shadowing a public synonym.
-      if (alias && !tableLookupComplete(ctx, *target)) provisional = true;
+      if (alias && !catalog.tableLookupComplete(ctx, *target)) provisional = true;
     }
     if (!alias) {
       if (visited.empty()) return {};
-      return {{}, !provisional && tableLookupComplete(ctx, *target) ? Status::Broken : Status::Unresolved};
+      return {{}, !provisional && catalog.tableLookupComplete(ctx, *target) ? Status::Broken : Status::Unresolved};
     }
     const auto identity = std::make_pair(alias->schema, alias->name);
     if (std::find(visited.begin(), visited.end(), identity) != visited.end())
@@ -2059,6 +2250,8 @@ bool ScriptContext::tableLookupComplete(
   if (name.empty() || name.size() > 3)
     return false;
   if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).second;
+  if (const auto owners = sqlServerOwners(ctx, name); !owners.empty())
+    return sqlServerPathRelation(ctx, name.front(), owners).second;
   if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
@@ -2066,7 +2259,7 @@ bool ScriptContext::tableLookupComplete(
   if (d->layeredRelation(key)) {
     if (const auto *local = d->scopedRelation(key, true)) {
       if (local->state != State::Absent) return local->state == State::Present;
-      if (!name.back().empty() && name.back().front() == '#') return true;
+      if (d->dialect == Dialect::SqlAnywhere && !name.back().empty() && name.back().front() == '#') return true;
     }
     if (const auto *permanent = d->scopedRelation(key, false))
       return permanent->state != State::Unknown;
@@ -2992,70 +3185,77 @@ std::vector<std::string> ScriptContext::matchingNamespaces(
 }
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
-  if (kind != CatalogObjectKind::Database && !informixCatalogVisible(ctx)) return {};
+  return matchingObjects(ctx, kind, limit, {});
+}
+std::vector<CatalogObjectDefinition> ScriptContext::matchingObjects(
+    const NameResolutionContext &ctx, CatalogObjectKind kind, std::size_t limit,
+    const CatalogObjectNameFilter &accept) const {
+  if (!limit || (kind != CatalogObjectKind::Database && !informixCatalogVisible(ctx))) return {};
   const bool account = kind == CatalogObjectKind::MySqlAccount;
   const bool postgresDatabase = d->dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database;
-  auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
-      ? d->base->listObjects(ctx, kind, limit) : std::vector<CatalogObjectDefinition>{};
-  const auto ownerDeclaration = [&](const CatalogObjectDefinition &object) {
-    return d->relations.find(d->key(relationNamespace(ctx, d->dialect, object.database, object.schema), {object.parent}));
+  const bool global = kind == CatalogObjectKind::Role || kind == CatalogObjectKind::TableGroup ||
+                      kind == CatalogObjectKind::Tablespace || account || postgresDatabase;
+  // CQL index names are unique in the keyspace but disappear with their table.
+  const bool tableScoped = d->objectNameScopedToTable(kind) ||
+      (kind == CatalogObjectKind::Index && d->dialect == Dialect::Cassandra);
+  const auto ownerKey = [&](const std::string &database, const std::string &schema, const std::string &parent) {
+    if (d->dialect == Dialect::SQLServer && !parent.empty() && parent.front() == '#')
+      return d->relationKey(ctx, {database, schema, parent});
+    return d->visibleOwner(d->key(relationNamespace(ctx, d->dialect, database, schema), {parent}));
   };
-  const bool tableScopedIndex = kind == CatalogObjectKind::Index && (mysql(d->dialect) || d->cockroachIndexes);
-  const auto moves = d->postgresSchemaMoves(ctx.database);
-  out.erase(std::remove_if(out.begin(), out.end(), [&](auto &object) {
-    if (!d->pgSchemaOrigins.empty() && !object.schema.empty() &&
-        kind != CatalogObjectKind::Schema && !postgresDatabase) {
-      const auto visible = d->postgresVisibleSchema(moves, object.database, object.schema);
-      if (!visible) return true;
-      object.schema = *visible;
-    }
-    if (d->dialect == Dialect::Cassandra) {
-      if (kind == CatalogObjectKind::Schema)
-        return d->cqlKeyspaces.count(object.name) != 0;
-      if (d->cqlShadowsBase(object.schema)) return true;
-      if (kind == CatalogObjectKind::Index) {
-        const auto owner = ownerDeclaration(object);
-        if (owner != d->relations.end() &&
-            (owner->second.state != State::Present || !owner->second.retainsCatalogObjects))
-          return true;
-      }
-    }
-    if (kind == CatalogObjectKind::Projection)
-      return d->relations.count(d->key(relationNamespace(ctx, d->dialect, object.database, object.schema), {object.name})) != 0;
-    if (tableScopedIndex) {
-      const auto owner = ownerDeclaration(object);
-      if (owner != d->relations.end() &&
-          (owner->second.state != State::Present || !owner->second.retainsCatalogObjects))
-        return true;
-    }
-    return d->objects.count(d->objectKey(kind, relationNamespace(ctx, d->dialect, object.database, object.schema),
-                                         {object.name}, object.parent)) != 0;
-  }), out.end());
+  const auto active = d->canonical(ctx.database);
+  std::vector<CatalogObjectDefinition> out;
   for (const auto &[key, object] : d->objects) {
-    if (out.size() >= limit) break;
-    if (std::get<0>(key) != kind || !object ||
-        (kind != CatalogObjectKind::Role && kind != CatalogObjectKind::TableGroup &&
-         kind != CatalogObjectKind::Tablespace && !account && !postgresDatabase && std::get<1>(key).database != d->canonical(ctx.database))) continue;
-    if (tableScopedIndex || (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Index)) {
-      const auto owner = ownerDeclaration(*object);
+    if (out.size() == limit) return out;
+    if (std::get<0>(key) != kind || !object || (!global && std::get<1>(key).database != active)) continue;
+    if (tableScoped) {
+      const auto identity = ownerKey(object->database, object->schema, object->parent);
+      if (identity.localTemporary != std::get<1>(key).localTemporary) continue;
+      const auto owner = d->relations.find(identity);
       if (owner != d->relations.end() && owner->second.state != State::Present) continue;
     }
-    out.push_back(*object);
+    if (!accept || accept(object->database, object->schema, object->name, object->parent))
+      out.push_back(*object);
   }
   if (d->dialect == Dialect::Cassandra && kind == CatalogObjectKind::Schema)
     for (const auto &[name, state] : d->cqlKeyspaces) {
-      if (out.size() >= limit) break;
-      if (state != State::Absent)
+      if (out.size() == limit) return out;
+      if (state != State::Absent && (!accept || accept(ctx.database, {}, name, {})))
         out.push_back({kind, ctx.database, {}, name, {}, "CQL keyspace"});
     }
   if (kind == CatalogObjectKind::Projection)
     for (const auto &[key, relation] : d->relations) {
-      if (out.size() >= limit) break;
-      if (key.database == d->canonical(ctx.database) && relation.state == State::Present &&
-          relation.table.kind == ObjectKind::Projection)
+      if (out.size() == limit) return out;
+      if (key.database == active && relation.state == State::Present &&
+          relation.table.kind == ObjectKind::Projection &&
+          (!accept || accept(key.database, key.schema, relation.table.name, {})))
         out.push_back({kind, key.database, key.schema, relation.table.name, {}, "Vertica projection"});
     }
-  if(out.size()>limit)out.resize(limit);
+  if (out.size() == limit || !(account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())) return out;
+  const bool schemaBound = kind != CatalogObjectKind::Schema && !postgresDatabase && !d->pgSchemaOrigins.empty();
+  const auto moves = schemaBound ? d->postgresSchemaMoves(ctx.database) : std::map<std::string, std::string>{};
+  // Resolve inherited names in the script's namespace before running the
+  // caller's predicate. A hidden object must not consume an exact-match slot.
+  const auto visible = [&](const std::string &database, const std::string &schema,
+                           const std::string &name, const std::string &parent) {
+    const auto exposed = schemaBound && !schema.empty() ? d->postgresVisibleSchema(moves, database, schema) : &schema;
+    if (!exposed) return false;
+    if (d->dialect == Dialect::Cassandra) {
+      if (kind == CatalogObjectKind::Schema ? d->cqlKeyspaces.count(name) != 0 : d->cqlShadowsBase(*exposed))
+        return false;
+    }
+    if (tableScoped && !d->inheritsRelationObjects(ownerKey(database, *exposed, parent))) return false;
+    if (kind == CatalogObjectKind::Projection) {
+      if (d->relations.count(d->key(relationNamespace(ctx, d->dialect, database, *exposed), {name}))) return false;
+    } else if (!d->objects.empty()) {
+      const auto scope = relationNamespace(ctx, d->dialect, database, *exposed);
+      const auto identity = d->objectKey(kind, scope, {name}, parent);
+      if (d->objects.count(identity) ||
+          (!exposed->empty() && d->h2SchemaState(std::get<1>(identity)) != State::Unknown)) return false;
+    }
+    return !accept || accept(database, *exposed, name, parent);
+  };
+  appendInherited(out, d->base->matchingObjects(ctx, kind, limit - out.size(), visible), moves, limit);
   return out;
 }
 bool ScriptContext::cockroachIndexRemoved(const NameResolutionContext &ctx,
@@ -3168,63 +3368,87 @@ std::optional<Diagnostic> ScriptContext::observeDorisPolicy(const ModelStatement
 
 std::vector<std::string> ScriptContext::listTableIndexes(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
-  return listRelationObjects(ctx, name, limit, CatalogObjectKind::Index);
+  return matchingTableObjects(ctx, name, CatalogObjectKind::Index, limit, {});
 }
 std::vector<std::string> ScriptContext::listTableStatistics(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
-  return listRelationObjects(ctx, name, limit, CatalogObjectKind::Statistic);
+  return matchingTableObjects(ctx, name, CatalogObjectKind::Statistic, limit, {});
 }
-std::vector<std::string> ScriptContext::listRelationObjects(const NameResolutionContext &ctx,
-    const std::vector<std::string> &name, std::size_t limit, CatalogObjectKind type) const {
-  if (ctx.db2SchemaUnknown && name.size() == 1) return {};
-  const auto key = d->key(ctx, name);
+std::vector<std::string> ScriptContext::matchingTableObjects(const NameResolutionContext &ctx,
+    const std::vector<std::string> &name, CatalogObjectKind type, std::size_t limit,
+    const TableObjectNameFilter &accept) const {
+  if (type != CatalogObjectKind::Index && type != CatalogObjectKind::Statistic) return {};
+  if (!limit || name.empty() || (ctx.db2SchemaUnknown && name.size() == 1)) return {};
+  if (!sqlServerOwners(ctx, name).empty()) {
+    const auto table = findTable(ctx, name);
+    if (!table || table->schema.empty()) return {};
+    return matchingTableObjects(ctx, {table->schema, name.front()}, type, limit, accept);
+  }
+  const auto key = d->visibleOwner(d->relationKey(ctx, name));
   const auto declared = d->relations.find(key);
   if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   std::vector<std::string> out;
-  if ((declared == d->relations.end() || declared->second.retainsCatalogObjects) && d->baseCurrent()) {
-    const auto from = d->pgSchemaOrigins.empty() ? std::optional<std::vector<std::string>>{name}
-                                                : d->postgresPhysicalName(key, name);
-    if (from)
-      out = type == CatalogObjectKind::Index ? d->base->listTableIndexes(ctx, *from, limit)
-                                            : d->base->listTableStatistics(ctx, *from, limit);
-  }
   const auto table = findTable(ctx, name);
-  if (!table && ((!d->cockroachIndexes && !d->olapIndexes) || type != CatalogObjectKind::Index || name.empty())) return out;
-  if (table && table->kind != ObjectKind::Table && d->dialect != Dialect::SQLServer &&
-      !((d->cockroachIndexes || (d->olapIndexes && type == CatalogObjectKind::Index)) &&
-        table->kind == ObjectKind::MaterializedView)) return out;
+  const bool index = type == CatalogObjectKind::Index;
+  const bool eligible = table
+      ? table->kind == ObjectKind::Table || d->dialect == Dialect::SQLServer ||
+        (table->kind == ObjectKind::MaterializedView && (d->cockroachIndexes || (d->olapIndexes && index)))
+      : index && (d->cockroachIndexes || d->olapIndexes);
   const auto owner = relationNamespace(ctx, d->dialect, table ? table->database : key.database,
                                        table ? table->schema : key.schema);
   const auto &ownerName = table ? table->name : key.name;
   const auto canonicalOwner = d->canonical(ownerName);
   const auto ownerKey = d->key(owner, {ownerName});
-  const auto dropKey = [&](const std::string &object) {
-    return d->objectKey(type, owner, {object}, ownerName);
-  };
-  out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &index) {
-    return d->objects.count(dropKey(index)) != 0;
-  }), out.end());
+  bool shadows = false;
   for (const auto &[entry, object] : d->objects) {
-    if (out.size() >= limit) break;
-    const auto &[kind, key, parent] = entry;
-    if (kind == type && object && key.database == ownerKey.database &&
-        key.schema == ownerKey.schema && d->canonical(object->parent) == canonicalOwner)
+    const auto &[kind, objectKey, parent] = entry;
+    if (kind != type || objectKey.database != ownerKey.database || objectKey.schema != ownerKey.schema ||
+        objectKey.localTemporary != key.localTemporary || (!parent.empty() && parent != canonicalOwner)) continue;
+    shadows = true;
+    if (eligible && object && d->canonical(object->parent) == canonicalOwner && (!accept || accept(object->name))) {
       out.push_back(object->name);
+      if (out.size() == limit) return out;
+    }
   }
+  if (!d->inheritsRelationObjects(key) || !d->baseCurrent()) return out;
+  const auto from = d->pgSchemaOrigins.empty() ? std::optional<std::vector<std::string>>{name}
+                                              : d->postgresPhysicalName(key, name);
+  if (!from) return out;
+  // Do not spend the caller's exact/prefix budget on a dropped or replaced
+  // name. A replacement has already been offered from the script overlay.
+  TableObjectNameFilter visible;
+  if (shadows)
+    visible = [&](const std::string &candidate) {
+      return !d->objects.count(d->objectKey(type, owner, {candidate}, ownerName)) &&
+             (!accept || accept(candidate));
+    };
+  auto cached = d->base->matchingTableObjects(ctx, *from, type, limit - out.size(), shadows ? visible : accept);
+  if (out.empty()) return cached;
+  out.insert(out.end(), std::make_move_iterator(cached.begin()), std::make_move_iterator(cached.end()));
   return out;
 }
 std::vector<std::string> ScriptContext::tableIndexKeys(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::string_view index) const {
+  if (name.empty() || index.empty() || (ctx.db2SchemaUnknown && name.size() == 1)) return {};
+  if (!sqlServerOwners(ctx, name).empty()) {
+    const auto table = findTable(ctx, name);
+    if (!table || table->schema.empty()) return {};
+    return tableIndexKeys(ctx, {table->schema, name.front()}, index);
+  }
+  const auto key = d->visibleOwner(d->relationKey(ctx, name));
+  const auto declared = d->relations.find(key);
+  if (declared != d->relations.end() && declared->second.state != State::Present) return {};
   const auto table = findTable(ctx, name);
-  if (!table && ((!d->cockroachIndexes && !d->olapIndexes) || name.empty())) return {};
-  const auto key = d->key(ctx, name);
+  if (!table && !d->cockroachIndexes && !d->olapIndexes) return {};
   const auto owner = relationNamespace(ctx, d->dialect, table ? table->database : key.database,
                                        table ? table->schema : key.schema);
   const auto &ownerName = table ? table->name : key.name;
   const auto found = d->objects.find(d->objectKey(CatalogObjectKind::Index, owner, {std::string(index)}, ownerName));
-  if (found != d->objects.end()) return found->second ? found->second->indexKeys : std::vector<std::string>{};
-  const auto declared = d->relations.find(key);
-  if ((declared != d->relations.end() && !declared->second.retainsCatalogObjects) || !d->baseCurrent()) return {};
+  if (found != d->objects.end()) {
+    if (!found->second || d->canonical(found->second->parent) != d->canonical(ownerName)) return {};
+    return found->second->indexKeys;
+  }
+  if (!d->inheritsRelationObjects(key) || !d->baseCurrent()) return {};
   if (d->pgSchemaOrigins.empty()) return d->base->tableIndexKeys(ctx, name, index);
   if (const auto from = d->postgresPhysicalName(key, name)) return d->base->tableIndexKeys(ctx, *from, index);
   return {};
@@ -3235,6 +3459,26 @@ ScriptContext::listRelations(const NameResolutionContext &ctx,
   return matchingRelations(ctx,limit,{});
 }
 std::vector<TableDefinition>
+ScriptContext::completionRelations(const NameResolutionContext &ctx, std::size_t limit,
+                                   const RelationNameFilter &accept) const {
+  // current() is true even for a DROP tombstone. Never bypass the normal
+  // shadowing rules if there is any local catalog state. A non-inherited
+  // scope represents an unknown namespace or transaction boundary.
+  if (!mysql(d->dialect) || !d->inherited || !d->base || current() || ctx.database.empty())
+    return matchingRelations(ctx, limit, accept);
+  // A SELECT before FROM should not make a warm Doris name cache disappear.
+  // Catalog switches can leave the active database unknown and a REFRESH
+  // may invalidate cached names even without creating a local declaration.
+  if (ctx.olapCatalogs) {
+    if ((ctx.separateMySqlSchema && ctx.schema.empty()) ||
+        d->olapRefreshOverflow || !d->olapRefreshes.empty())
+      return matchingRelations(ctx, limit, accept);
+  } else if (ctx.separateMySqlSchema) {
+    return matchingRelations(ctx, limit, accept);
+  }
+  return d->base->matchingRelations(ctx, limit, accept);
+}
+std::vector<TableDefinition>
 ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t limit,
                                  const RelationNameFilter &accept) const {
   if (!informixCatalogVisible(ctx)) return {};
@@ -3243,25 +3487,55 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
                          const std::string &name, ObjectKind kind) {
     const auto exposed = d->pgSchemaOrigins.empty() ? &schema
         : d->postgresVisibleSchema(moves, database, schema);
-    if (!exposed || d->cqlShadowsBase(*exposed) || (accept && !accept(database,*exposed,name,kind))) return false;
+    if (!exposed || d->cqlShadowsBase(*exposed)) return false;
+    if (d->relations.empty() && d->dialect != Dialect::CouchbaseSql && d->dialect != Dialect::H2)
+      return !accept || accept(database, *exposed, name, kind);
     const auto key = d->dialect == Dialect::SQLServer && !name.empty() && name.front() == '#'
         ? d->relationKey(ctx, {database, *exposed, name})
         : d->key(relationNamespace(ctx, d->dialect, database, *exposed), {name});
-    if (d->relations.count(key) || d->couchbaseShadowsBase(key)) return false;
+    if (d->relations.count(key) || d->couchbaseShadowsBase(key) ||
+        d->h2SchemaState(key) != State::Unknown) return false;
     if (d->layeredRelation(key)) {
       auto local = key;
       local.localTemporary = true;
       const auto own = d->relations.find(local);
       if (own != d->relations.end() && own->second.state == State::Present) return false;
     }
-    return true;
+    return !accept || accept(database, *exposed, name, kind);
   };
-  auto out = d->baseCurrent() ? d->base->matchingRelations(ctx,limit,visible)
-                              : std::vector<TableDefinition>{};
-  if (!moves.empty())
-    for (auto &relation : out)
-      if (const auto moved = moves.find(relation.schema); moved != moves.end()) relation.schema = moved->second;
+  // A capped catalog scan must not hide declarations made by the script
+  // itself. Run local filters first: completion filters can have their own
+  // exact/prefix quotas, so reserving space after scanning is too late.
+  std::vector<TableDefinition> out;
   const auto database = d->canonical(ctx.database);
+  if (d->mysqlTemporaryLayers && d->baseCurrent() && dynamic_cast<const ScriptContext *>(d->base)) {
+    // A nested script can drop a temporary table declared by its parent.
+    // Asking the parent for its visible rows would return the now-hidden
+    // temporary shape and omit the permanent one. Resolve both layers from
+    // the child's viewpoint before consuming any completion quota.
+    for (const auto *layer = d.get(); layer;) {
+      for (const auto &[identity, declaration] : layer->relations) {
+        if (out.size() >= limit) return out;
+        if (identity.database != database || declaration.state != State::Present) continue;
+        const auto active = d->visibleOwner(identity);
+        if (identity.localTemporary != active.localTemporary ||
+            d->scopedRelation(identity, active.localTemporary) != &declaration) continue;
+        const auto &table = declaration.table;
+        if (!accept || accept(table.database, table.schema, table.name, table.kind)) out.push_back(table);
+      }
+      const auto *parent = layer->baseCurrent() ? dynamic_cast<const ScriptContext *>(layer->base) : nullptr;
+      layer = parent && parent->d->dialect == d->dialect ? parent->d.get() : nullptr;
+    }
+    if (const auto *base = d->unscopedBaseCatalog(); base && out.size() < limit) {
+      const auto inherited = [&](const auto &db, const auto &schema, const auto &name, ObjectKind kind) {
+        const auto identity = d->key(relationNamespace(ctx, d->dialect, db, schema), {name});
+        return !d->scopedRelation(identity, false) && !d->visibleOwner(identity).localTemporary &&
+               (!accept || accept(db, schema, name, kind));
+      };
+      appendInherited(out, base->matchingRelations(ctx, limit - out.size(), inherited), moves, limit);
+    }
+    return out;
+  }
   const bool tempdb = d->dialect == Dialect::SQLServer && fold(database) == "tempdb";
   const bool currentSqlServer = d->dialect == Dialect::SQLServer &&
       (database == d->canonical(d->currentSqlServerDatabase()) || (tempdb && fold(d->currentSqlServerDatabase()) == "tempdb"));
@@ -3280,15 +3554,15 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
       }
       continue;
     }
-    if (entry.first.database != database ||
-        (accept && !accept(table.database, table.schema, table.name, table.kind))) continue;
+    if (entry.first.database != database) continue;
     if (d->layeredRelation(entry.first) && !entry.first.localTemporary)
       if (const auto *local = d->scopedRelation(entry.first, true);
           local && local->state == State::Present) continue;
-    out.push_back(table);
+    if (!accept || accept(table.database, table.schema, table.name, table.kind)) out.push_back(table);
   }
-  if (out.size() > limit)
-    out.resize(limit);
+  if (out.size() < limit && d->baseCurrent()) {
+    appendInherited(out, d->base->matchingRelations(ctx, limit - out.size(), visible), moves, limit);
+  }
   return out;
 }
 Key ScriptContext::Impl::duckDbMacroKey(const NameResolutionContext &context,
@@ -3419,6 +3693,9 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
   if (!informixCatalogVisible(ctx)) return {};
+  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+      (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
+    return postgresPathRoutines(ctx, name.front(), procedure);
   if (d->dialect == Dialect::Db2 && name.size() == 1) {
     std::vector<RoutineDefinition> routines;
     if (!routineLookupComplete(ctx, name, procedure)) return routines;
@@ -3434,7 +3711,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
   }
   const auto key = d->key(ctx, name);
   auto out = std::vector<RoutineDefinition>{};
-  if (d->baseCurrent()) {
+  if (d->h2SchemaState(key) == State::Unknown && d->baseCurrent()) {
     if (d->pgSchemaOrigins.empty()) out = d->base->findRoutines(ctx, name, procedure);
     else if (const auto physical = d->postgresPhysicalName(key, name)) {
       out = d->base->findRoutines(ctx, *physical, procedure);
@@ -3442,8 +3719,10 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
         for (auto &routine : out) routine.schema = key.schema;
     }
   }
+  const auto replacements = d->postgresReplacements(procedure, &key);
   out.erase(std::remove_if(out.begin(), out.end(), [&](const auto &item) {
-    return d->oracleSignatureStale(item.database, item.schema, item.packageName, item.name, item.procedure);
+    return replacements.hides(item, item.schema) ||
+           d->oracleSignatureStale(item.database, item.schema, item.packageName, item.name, item.procedure);
   }), out.end());
   for (std::size_t index = 0; index < d->routines.size(); ++index) {
     const auto &routine = d->routines[index];
@@ -3455,7 +3734,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
             (mysql(d->dialect) ? fold(routine.name) == fold(key.name) : relationNameEquals(routine.name, key.name))
           : oraclePackagedRoutineMatches(ctx, routine, name))) {
       if (d->dialect == Dialect::SQLServer) out.clear();
-      if (routine.dropped) continue;
+      if (routine.dropped || replacements.hides(routine, *schema, index + 1)) continue;
       out.push_back(routine);
       if (out.back().schema != *schema) out.back().schema = *schema;
     }
@@ -3478,6 +3757,19 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
   if (!informixCatalogVisible(ctx)) return false;
+  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+      (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown)) {
+    const auto owners = ctx.postgresRoutinePath();
+    if (owners.empty()) return false;
+    for (const auto &owner : owners) {
+      const std::vector<std::string> qualified{owner, name.front()};
+      const auto physical = d->postgresPhysicalName(d->key(ctx, qualified), qualified);
+      if (physical && (!d->baseCurrent() || !d->base->routineLookupComplete(ctx, *physical, procedure)))
+        return false;
+    }
+    // A missing unqualified function can still be a built-in.
+    return procedure || !findRoutines(ctx, name, false).empty();
+  }
   if (d->dialect == Dialect::Db2 && name.size() == 1) {
     if (!ctx.db2RoutinePath || !d->baseCurrent() ||
         (!procedure && builtinOperator(Dialect::Db2, name, {}, 0))) return false;
@@ -3491,6 +3783,8 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
   }
   if (ctx.olapCatalogs && ((ctx.separateMySqlSchema && ctx.schema.empty() && name.size() == 1) ||
       d->olapRefreshed(ctx, name, Impl::OlapEvidence::Routines))) return false;
+  if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(ctx, name)) != State::Unknown)
+    return true;
   if (!findRoutines(ctx, name, procedure).empty())
     return true;
   if (d->dialect == Dialect::SQLServer) {
@@ -3527,24 +3821,15 @@ std::vector<RoutineDefinition>
 ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,std::size_t limit,
                                 const RoutineNameFilter &accept) const {
   if (!informixCatalogVisible(ctx)) return {};
+  if (!limit) return {};
+  const auto replacements = d->postgresReplacements(procedure);
   const auto moves = d->postgresSchemaMoves(ctx.database);
   std::map<Key, const RoutineDefinition *> latest;
   if (d->dialect == Dialect::SQLServer)
     for (const auto &routine : d->routines)
       if (routine.procedure == procedure)
         latest[d->key(ctx, {routine.database, routine.schema, routine.name})] = &routine;
-  auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
-      [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
-        const auto exposed = d->pgSchemaOrigins.empty() ? &schema
-            : d->postgresVisibleSchema(moves, database, schema);
-        if (!latest.empty() && latest.count(d->key(ctx, {database, schema, name}))) return false;
-        return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
-               !d->oracleSignatureStale(database, schema, package, name, procedure) &&
-               (!accept || accept(database, *exposed, package, name));
-      }) : std::vector<RoutineDefinition>{};
-  if (!moves.empty())
-    for (auto &routine : out)
-      if (const auto moved = moves.find(routine.schema); moved != moves.end()) routine.schema = moved->second;
+  std::vector<RoutineDefinition> out;
   if (!procedure) {
     const auto database = fold(ctx.database.empty() ? "memory" : ctx.database);
     for (const auto &[identity, macro] : d->duckDbMacros) {
@@ -3570,6 +3855,7 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
     if (routine.dropped || (!latest.empty() && routine.procedure == procedure &&
         latest.at(d->key(ctx, {routine.database, routine.schema, routine.name})) != &routine)) continue;
     if (schema && routine.procedure == procedure && relationNameEquals(routine.database, ctx.database) &&
+        !replacements.hides(routine, *schema, index + 1) &&
         (!accept || accept(routine.database, std::string(*schema), routine.packageName, routine.name))) {
       out.push_back(routine);
       if (out.back().schema != *schema) out.back().schema = *schema;
@@ -3580,31 +3866,68 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
     if (!d->staleOracleSignatures.count({package.first, OracleRoutineObject::Package}))
       append(package.second.routines);
   }
-  if (out.size() > limit)
-    out.resize(limit);
+  if (out.size() < limit && d->baseCurrent()) {
+    const auto visible = [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
+      const auto exposed = d->pgSchemaOrigins.empty() ? &schema
+          : d->postgresVisibleSchema(moves, database, schema);
+      if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(ctx, {database, schema, name})) != State::Unknown)
+        return false;
+      if (!latest.empty() && latest.count(d->key(ctx, {database, schema, name}))) return false;
+      return exposed && (package.empty() || !d->packages.count(d->packageKey(database, *exposed, package))) &&
+             !d->oracleSignatureStale(database, schema, package, name, procedure) &&
+             (!accept || accept(database, *exposed, package, name));
+    };
+    // A name-only filter cannot distinguish overloads. Allow one extra
+    // inherited descriptor per replaced signature, then filter by identity
+    // before charging the visible completion budget.
+    const auto remaining = limit - out.size();
+    const auto extra = std::min(replacements.count, std::numeric_limits<std::size_t>::max() - remaining);
+    auto cached = d->base->matchingRoutines(ctx, procedure, remaining + extra, visible);
+    if (extra) {
+      cached.erase(std::remove_if(cached.begin(), cached.end(), [&](const auto &item) {
+        const auto schema = d->postgresVisibleSchema(moves, item.database, item.schema);
+        return !schema || replacements.hides(item, *schema);
+      }), cached.end());
+    }
+    appendInherited(out, std::move(cached), moves, limit);
+  }
   return out;
 }
 std::optional<Diagnostic>
 ScriptContext::declareRoutine(const std::vector<std::string> &name,
                               RoutineDefinition definition,
                               SourceRange origin, bool ifNotExists) {
+  return declareRoutineImpl(name, std::move(definition), origin, ifNotExists, false);
+}
+std::optional<Diagnostic>
+ScriptContext::declareRoutineImpl(const std::vector<std::string> &name, RoutineDefinition definition,
+                                  SourceRange origin, bool ifNotExists, bool replaceFunction) {
   if(definition.kind==RoutineKind::Unknown)
     definition.kind=definition.procedure?RoutineKind::Procedure:RoutineKind::Scalar;
   if (name.empty() || name.size() > 3) {
     invalidate();
     return {};
   }
+  auto target = name;
+  if (d->dialect == Dialect::PostgreSQL && name.size() == 1 &&
+      (d->pgEffectivePath.entries || d->pgEffectivePath.unknown || d->pgEffectivePrincipalUnknown)) {
+    // CREATE uses the current creation namespace, not the editor's original
+    // owner or the first implicit lookup namespace (pg_catalog).
+    const auto current = namesAtStatement(d->names);
+    if (current.schema.empty()) return {};
+    target.insert(target.begin(), current.schema);
+  }
   if (ifNotExists) {
     // A guarded declaration may leave an existing signature unchanged.
-    if (!findRoutines(d->names, name, definition.procedure).empty() ||
-        !routineLookupComplete(d->names, name, definition.procedure))
+    if (!findRoutines(d->names, target, definition.procedure).empty() ||
+        !routineLookupComplete(d->names, target, definition.procedure))
       return {};
   }
-  auto key = d->key(d->names, name);
+  auto key = d->key(d->names, target);
   definition.database = key.database;
   definition.schema = key.schema;
   definition.name = name.back();
-  return d->recordRoutine(std::move(definition), false, origin);
+  return d->recordRoutine(std::move(definition), false, origin, replaceFunction);
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   if (d->babelfishEstimatedPlan) return {};
@@ -3618,8 +3941,10 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   if (!ast.anonymousBlock) {
     auto signature = routineSignature(ast);
     if (ast.sqlServerInlineTable) signature.tableResult = routine.model.sqlServerInlineResult;
-    auto result = declareRoutine(ast.name, std::move(signature), ast.origin,
-                                 ast.ifNotExists && ast.action != RoutineDefinitionAction::CreateOrReplace);
+    const bool replace = ast.action == RoutineDefinitionAction::CreateOrReplace;
+    const bool replaceFunction = replace && ast.function && postgresRoutineIdentities(ast.dialect, ast.extension);
+    auto result = declareRoutineImpl(ast.name, std::move(signature), ast.origin,
+                                     ast.ifNotExists && !replace, replaceFunction);
     if (!result && d->dialect == Dialect::Oracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return result;
@@ -4239,18 +4564,18 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return {};
   }
   const auto rememberUserVariable = [&](const std::string &spelling) {
-    if (d->mysqlUserVariables.size() >= 2048 || spelling.size() > 4 * 64 + 3) return;
+    if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables || spelling.size() > mySqlTrackedVariableBytes) return;
     const auto name = mySqlUserVariableName(spelling);
     if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), spelling);
   };
   if (q.mysqlExpressionWrites && (!q.mysqlExplain || q.mysqlExplain->analyze))
     for (const auto &write : *q.mysqlExpressionWrites) {
-      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       rememberUserVariable(write.userVariable);
     }
   if (const auto &targets = q.mysqlSetTargets) {
     for (const auto &target : *targets) {
-      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       if (target.kind == MySqlSetTargetKind::UserVariable && target.name.size() == 1)
         rememberUserVariable(target.name.front());
     }
@@ -4259,14 +4584,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (const auto &load = q.mysqlLoadData) {
     if (load->inputFields)
       for (const auto &field : *load->inputFields) {
-        if (d->mysqlUserVariables.size() >= 2048) break;
+        if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
         rememberUserVariable(field.userVariable);
       }
     return {};
   }
   if (const auto &into = q.mysqlSelectInto) {
     for (const auto &target : into->targets) {
-      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       if (target.userVariable) rememberUserVariable(target.name);
     }
     return {};
@@ -5929,10 +6254,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           if (!present && !prior->second && !ddl.ifExists)
             return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "当前表的索引已删除 " + key.name};
         } else if (present && ddl.ifNotExists && !name.empty() && !host.empty() && d->baseCurrent()) {
-          const auto names = listTableIndexes(q.context, host, 1024);
           const auto wanted = fold(name.back());
-          if (std::any_of(names.begin(), names.end(), [&](const auto &entry) { return fold(entry) == wanted; }))
-            return {};
+          const auto matches = [&](const auto &entry) { return fold(entry) == wanted; };
+          if (!matchingTableObjects(q.context, host, kind, 1, matches).empty()) return {};
         }
       }
       if (d->dialect == Dialect::MonetDb && kind == CatalogObjectKind::Index) {
@@ -6030,8 +6354,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (q.kind == StatementKind::Create) {
         if (ddl.name.empty()) return {}; // Name chosen by the server.
         if (ddl.ifNotExists && !ddl.indexedTable.empty()) {
-          const auto visible = listTableIndexes(q.context, ddl.indexedTable, 1024);
-          if (std::find(visible.begin(), visible.end(), ddl.name.back()) != visible.end()) return {};
+          const auto matches = [&](const auto &entry) { return entry == ddl.name.back(); };
+          if (!matchingTableObjects(q.context, ddl.indexedTable, kind, 1, matches).empty()) return {};
         }
       }
       if (ddl.cockroachIndex && !ddl.cockroachIndex->targets.empty()) {
@@ -6073,8 +6397,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           std::vector<std::string> previousKeys;
           if (index.renameTo) {
             if (ddl.ifExists) {
-              const auto visible = listTableIndexes(q.context, owner, 1024);
-              if (std::find(visible.begin(), visible.end(), name.back()) == visible.end()) continue;
+              const auto matches = [&](const auto &entry) { return entry == name.back(); };
+              if (matchingTableObjects(q.context, owner, kind, 1, matches).empty()) continue;
             }
             previousKeys = tableIndexKeys(q.context, owner, name.back());
           }
@@ -6134,6 +6458,15 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   }
   const auto &ddlNames = db2iCreateNamespace ? *db2iCreateNamespace : q.context;
   const auto targetKey = [&](const std::vector<std::string> &name) {
+    if (const auto owners = sqlServerOwners(ddlNames, name, false); !owners.empty()) {
+      // CREATE declares in the first owner. ALTER and DROP may instead
+      // resolve to dbo. Store a single physical key for both spellings.
+      if (q.kind != StatementKind::Create) {
+        if (const auto target = findTable(ddlNames, name); target && !target->schema.empty())
+          return d->relationKey(ddlNames, {target->schema, name.front()});
+      }
+      return d->relationKey(ddlNames, {owners.front(), name.front()});
+    }
     if (ddlNames.db2iLibraryLookup && name.size() == 1)
       if (const auto target = findTable(ddlNames, name))
         return d->relationKey(ddlNames, {target->schema, name.front()});
@@ -6141,6 +6474,27 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   };
   auto key = q.kind == StatementKind::Create && d->dialect != Dialect::SQLServer
       ? d->key(ddlNames, ddl.name) : targetKey(ddl.name);
+  const bool mysqlTable = d->dialect == Dialect::MySQL && program.sourceExtension == SqlExtension::None &&
+                          ddl.object == ObjectKind::Table;
+  if (mysqlTable && ddl.temporary) d->mysqlTemporaryLayers = true;
+  if (mysqlTable && d->mysqlTemporaryLayers) {
+    if (q.kind == StatementKind::Create && ddl.temporary) {
+      key.localTemporary = true;
+      const auto *local = d->scopedRelation(key, true);
+      if (local && local->state == State::Present) {
+        if (ddl.ifNotExists) return {};
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "temporary table already declared in this session"};
+      }
+    } else if (q.kind == StatementKind::Alter) {
+      key = d->visibleOwner(key);
+    } else if (q.kind == StatementKind::Rename) {
+      for (const auto &rename : ddl.renames)
+        if (d->visibleOwner(targetKey(rename.first)).localTemporary)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "RENAME TABLE cannot move a temporary table"};
+    }
+  }
   if (d->dialect == Dialect::SqlAnywhere && !ddl.name.empty() && ddl.object == ObjectKind::Table) {
     const auto *local = d->scopedRelation(key, true);
     const bool localExists = local && local->state == State::Present;
@@ -6435,9 +6789,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     for (const auto &name : names) {
       if (ddlNames.db2iLibraryLookup && name.size() == 1 && !tableLookupComplete(ddlNames, name)) continue;
       auto target = targetKey(name);
-      if (d->layeredRelation(target) && ddl.object == ObjectKind::Table)
+      // DROP TEMPORARY never eliminates a permanent declaration, even
+      // when IF EXISTS finds no temporary table in this script.
+      if (mysqlTable && ddl.temporary) {
+        target.localTemporary = true;
+      } else if (d->layeredRelation(target) && ddl.object == ObjectKind::Table) {
         if (const auto *local = d->scopedRelation(target, true); local && local->state == State::Present)
           target.localTemporary = true;
+      }
       if (explicitPostgresPath && name.size() == 1) {
         if (!tableLookupComplete(q.context, name)) continue;
         const auto table = findTable(q.context, name);
@@ -6521,7 +6880,18 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         !(onPrebuilt && prior->second.table.kind == ObjectKind::Table))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "relation is already declared in this script context"};
-    if (ddl.ifNotExists && !key.localTemporary) {
+    if (ddl.ifNotExists && mysqlTable && !key.localTemporary && d->visibleOwner(key).localTemporary) {
+      // A permanent CREATE is guarded by the permanent namespace, even
+      // though subsequent reads still resolve to the temporary table.
+      if (const auto *permanent = d->scopedRelation(key, false)) {
+        if (permanent->state != State::Absent) return {};
+      } else {
+        const auto *base = d->unscopedBaseCatalog();
+        if (base && base->findTable(q.context, ddl.name)) return {};
+        if (!base || !base->tableLookupComplete(q.context, ddl.name))
+          return d->put(std::move(key), {State::Unknown, {}}, q.origin);
+      }
+    } else if (ddl.ifNotExists && !key.localTemporary) {
       const auto existing = findTable(q.context, ddl.name);
       if (existing && (!onPrebuilt || existing->kind != ObjectKind::Table))
         return {};
@@ -7424,7 +7794,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (newKey.name != key.name)
       if (auto error = d->put(key, {State::Absent, {}}, q.origin))
         return error;
-    const bool keepIndexes = tracksIndexes && newKey.name == key.name &&
+    // Adding columns does not remove the existing T-SQL indexes or
+    // statistics. Do not resurrect inherited objects after DROP / CREATE.
+    const bool sqlServerAdd = d->dialect == Dialect::SQLServer && ddl.object == ObjectKind::Table &&
+        !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+          return action.kind == AlterKind::AddColumn;
+        });
+    const bool keepIndexes = (tracksIndexes || sqlServerAdd) && newKey.name == key.name &&
         !ddl.partition && !ddl.partitionOperation &&
         std::all_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
           return mysqlIndexAlteration(action.kind) || action.kind == AlterKind::AddColumn ||

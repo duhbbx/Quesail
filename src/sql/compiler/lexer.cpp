@@ -6,6 +6,7 @@
 #include "quesail/sql/alternative_quote.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
+#include "quesail/sql/client_line.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
@@ -121,6 +122,7 @@ public:
         sqlite(c.dialect == Dialect::SQLite), opaqueComments(opaqueComments),
         recoverSymbols(recoverSymbols) {}
   void run() {
+    const bool nativeMySql = c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None;
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
     const bool flink = c.dialect == Dialect::Flink;
@@ -155,6 +157,9 @@ public:
     const bool firebolt = isFireboltFamily(c.options.extension);
     const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
     const bool dameng = c.options.extension == SqlExtension::Dameng;
+    // Oracle permits # inside an ordinary name, including a database
+    // link component. Keep @ separate and do not allow a leading #.
+    const bool oracleHash = oracle && c.options.extension == SqlExtension::None;
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     const bool drill = c.dialect == Dialect::Drill;
     auto drillQuoting = c.options.drillQuotingState;
@@ -260,11 +265,19 @@ public:
           continue;
         }
       }
-      if ((s.compare(i, 2, "--") == 0 &&
-           (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google || monetDb) && s[i] == '#') || ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
-        while (i < s.size() && s[i] != '\r' && s[i] != '\n')
+      const bool dashComment = s[i] == '-' && (nativeMySql
+          ? ::quesail::sql::detail::mySqlDashComment(s, i)
+          : s.compare(i, 2, "--") == 0 && (!mysql || i + 2 == s.size() || space(s[i + 2])));
+      if (dashComment || ((mysql || google || monetDb) && s[i] == '#') ||
+          ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
+        // Native MySQL consumes through LF. A lone CR inside the comment
+        // must not expose hidden SQL or parameters to the compiler. Leave
+        // the CR in a CRLF pair to the formatter's newline handling.
+        while (i < s.size() && s[i] != '\n') {
+          if (s[i] == '\r' && (!nativeMySql || (i + 1 < s.size() && s[i + 1] == '\n'))) break;
+          if ((i & 4095u) == 0) checkStop(c);
           ++i;
+        }
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
           c.options.ydbAnsiLexer = true;
         emit(TokenKind::Comment, start);
@@ -892,7 +905,7 @@ public:
           (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
         while (i < s.size() && (ksql ? ksqlWord(s[i]) :
-               word(s[i]) || ((cubrid || edb || dameng) && s[i] == '#') ||
+               word(s[i]) || ((cubrid || edb || dameng || oracleHash) && s[i] == '#') ||
                ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick || clickHouse) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))

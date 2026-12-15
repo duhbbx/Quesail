@@ -127,16 +127,7 @@ QString columnType(const MYSQL_FIELD& field) {
 
 QByteArray preparedSql(const QString& statement, bool definitionMode) {
     native::validate(statement, oracle, definitionMode);
-    auto bytes = statement.toUtf8();
-    if (!definitionMode) {
-        const auto tokens = sql::lex(bytes.toStdString(), oracle).tokens;
-        const auto last = std::find_if(tokens.rbegin(), tokens.rend(),
-            [](const auto& token) { return token.kind != sql::TokenKind::Comment; });
-        if (last != tokens.rend() && last->end == last->begin + 1 &&
-                bytes[int(last->begin)] == ';')
-            bytes.remove(int(last->begin), 1);
-    }
-    return bytes;
+    return QByteArray::fromStdString(sql::oracleRpcStatement(statement.toStdString()));
 }
 
 class OceanBaseOracleDatabase final : public Database {

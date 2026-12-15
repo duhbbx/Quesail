@@ -430,6 +430,8 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       if (kind == "table") object.oracleSqlMacro = Kind::Table;
       else if (kind == "scalar") object.oracleSqlMacro = Kind::Scalar;
     }
+  }
+  if (usesOracleSql(out->driver)) {
     Stmt synonyms(d->db, "SELECT object_key,target_schema,target_name,remote FROM oracle_synonym_targets WHERE scope=?");
     synonyms.bind(1, key);
     while (synonyms.row()) {
@@ -498,7 +500,10 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     c.hasDefault = members.number(6);
     c.variadic = members.number(7);
     c.nonNullKnown=members.number(8)==1;
-    if (const auto storage = members.text(9); storage == "stored")
+    const auto storage = members.text(9);
+    if (out->driver == DatabaseKind::SQLServer) {
+      if (storage == "stored" || storage == "virtual") c.sqlServerComputedPersisted = storage == "stored";
+    } else if (storage == "stored")
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Stored;
     else if (storage == "virtual")
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
@@ -853,7 +858,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
             ? QStringLiteral("table") : QStringLiteral("scalar"));
         oracleMacro.done();
       }
-      if (s.driver == DatabaseKind::Oracle && o.kind == "synonym" && o.oracleSynonym) {
+      if (usesOracleSql(s.driver) && o.kind == "synonym" && o.oracleSynonym) {
         const auto &target = *o.oracleSynonym;
         bytes += 2LL * (target.schema.size() + target.name.size());
         if (bytes > 16 * 1024 * 1024)
@@ -921,12 +926,14 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
           invisibleMember.done();
         }
         if(c.nonNullKnown && o.kind=="table") {constraint.bind(1,s.key);constraint.bind(2,o.key);constraint.bind(3,c.ordinal);constraint.done();}
-        if (o.kind == "table" && sql::compiler::postgresGeneratedColumn(c.postgresGenerated)) {
+        const bool sqlServerComputed = s.driver == DatabaseKind::SQLServer && c.sqlServerComputedPersisted.has_value();
+        if (o.kind == "table" && (sqlServerComputed || sql::compiler::postgresGeneratedColumn(c.postgresGenerated))) {
+          const bool stored = sqlServerComputed ? *c.sqlServerComputedPersisted :
+              c.postgresGenerated == sql::compiler::PostgresGeneratedStorage::Stored;
           generation.bind(1, s.key);
           generation.bind(2, o.key);
           generation.bind(3, c.ordinal);
-          generation.bind(4, c.postgresGenerated == sql::compiler::PostgresGeneratedStorage::Stored
-                                 ? QString("stored") : QString("virtual"));
+          generation.bind(4, stored ? QString("stored") : QString("virtual"));
           generation.done();
         }
         if (isMySqlFamily(s.driver) && o.kind == "table" &&

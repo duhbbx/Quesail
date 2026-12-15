@@ -4,6 +4,12 @@
 #include <string_view>
 
 namespace quesail::sql::compiler {
+// Keep active SET overlays, recorded expression writes and the script
+// catalog bounded together. These are tracking budgets, not lexer limits.
+inline constexpr std::size_t mySqlTrackedUserVariables = 2048;
+inline constexpr std::size_t mySqlTrackedVariableBytes = 4 * 64 + 3; // @ plus two delimiters
+
+
 inline std::string_view mySqlSetScopeName(MySqlSetScope scope) {
   switch (scope) {
   case MySqlSetScope::Implicit: return {};

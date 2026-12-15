@@ -50,6 +50,7 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::Functions: return "FUNCTIONS";
   case InspectionKind::SessionProperties: return "SESSION";
   case InspectionKind::TableStatistics: return "STATS";
+  case InspectionKind::DuckDbSummarize: return "SUMMARIZE";
   case InspectionKind::Roles: return "ROLES";
   case InspectionKind::CurrentRoles: return "CURRENT ROLES";
   case InspectionKind::RoleGrants: return "ROLE GRANTS";
@@ -652,6 +653,20 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
   auto add = [&](std::string name, ValueType type = ValueType::String) {
     output.columns.push_back({std::move(name), type});
   };
+  if (options.extension == SqlExtension::DuckDb) {
+    if (inspection.kind == InspectionKind::DuckDbSummarize) {
+      add("column_name"); add("column_type"); add("min"); add("max");
+      add("approx_unique", ValueType::Integer);
+      for (auto field : {"avg", "std", "q25", "q50", "q75"}) add(field);
+      add("count", ValueType::Integer);
+      add("null_percentage", ValueType::Decimal);
+    } else if (inspection.kind == InspectionKind::Describe) {
+      for (auto field : {"column_name", "column_type", "null", "key", "default", "extra"}) add(field);
+    } else {
+      output.complete = output.arityKnown = false;
+    }
+    return output;
+  }
   if (context.dialect == Dialect::Trino) {
     switch (inspection.kind) {
     case InspectionKind::Catalogs: add("Catalog"); break;
@@ -927,6 +942,7 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
       add("Create Materialized View");
     }
     break;
+  case InspectionKind::DuckDbSummarize:
   case InspectionKind::Catalogs: case InspectionKind::Schemas: case InspectionKind::Functions:
   case InspectionKind::SessionProperties: case InspectionKind::TableStatistics: case InspectionKind::Roles:
   case InspectionKind::CurrentRoles: case InspectionKind::RoleGrants: case InspectionKind::Grants:

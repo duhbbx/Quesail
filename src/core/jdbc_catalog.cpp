@@ -1424,7 +1424,10 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
     if (!current.isEmpty()) out.searchPath = QStringList{current};
-    out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb || p.driver == DatabaseKind::Derby;
+    // HANA's parser already uppercases ordinary references. Preserve the
+    // distinct catalog spellings of delimited tables and columns.
+    out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb ||
+                        p.driver == DatabaseKind::Derby || p.driver == DatabaseKind::SapHana;
     if (p.driver == DatabaseKind::OpenGauss) {
         try {
             const auto settings = db.execute("SELECT version(), current_setting('sql_compatibility')",

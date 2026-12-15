@@ -41,6 +41,7 @@
 #include "quesail/sql/compiler/sqlserver_constructors.hpp"
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -56,7 +57,8 @@ bool wordByte(unsigned char c);
 std::string fold(std::string s);
 bool fuzzyIdentifier(CompletionKind kind);
 int fuzzyPenalty(std::string_view original, std::string candidate, std::string needle);
-std::optional<int> nameMatch(std::string_view label, const std::string &wanted, bool fuzzy);
+std::optional<int> nameMatch(std::string_view label, const std::string &wanted, bool fuzzy,
+                             bool qualifiedLabel = true);
 bool betterCandidate(const CompletionItem &a, const CompletionItem &b);
 char identifierOpener(Dialect d, const LanguageOptions &language);
 bool escapedIdentifier(Dialect d, const LanguageOptions &language);
@@ -95,6 +97,7 @@ class Completer {
   CompletionResult result;
   bool allowEmbeddedSql, recoverLiteral;
   bool caseSensitiveRelations = false;
+  bool sqlServerExactColumns = false;
   std::string bindingPrefix;
   std::vector<SqlServerDynamicParameter> embeddedSqlParameters;
   std::vector<Token> tokens, before;
@@ -149,8 +152,12 @@ class Completer {
   bool oracleMacroColumnList = false;
   std::vector<const TableDefinition *> oracleMacroInputTables;
   bool postgresMergeReturning = false, privilegeRelation = false;
+  bool postgresPageExpression = false;
   bool oracleReturningProjection = false;
   bool expressionSlot = false;
+  // Narrow fallback for column spelling only. Do not grant parser-only
+  // capabilities (for example, assigning to an UPDATE target) from tokens.
+  bool partialSelectExpression = false;
   bool oracleSequenceProjection = false;
   std::size_t oracleSequenceCursor = 0;
   bool compositeFieldSite = false;
@@ -270,7 +277,8 @@ class Completer {
   }
   std::optional<std::size_t> triggerKeyword(const std::vector<Token> &list,std::size_t start) const;
   std::size_t triggerTerminator(const std::vector<Token> &list,std::size_t at);
-  bool plainPreludeRead(const std::vector<Token> &list, std::size_t begin, std::size_t end);
+  bool plainPreludeRead(const std::vector<Token> &list, std::size_t begin, std::size_t end,
+                        const Compilation *analyzed = nullptr);
   std::size_t sqlServerImplicitPrelude(const std::string &normalized, const std::vector<Token> &tokens,
                                       std::size_t first, LanguageOptions language);
   // A 64-character variable name, even with multibyte or doubled
@@ -667,6 +675,19 @@ class Completer {
   bool outputIntoGrammar();
   bool referenceColumnGrammar();
   std::shared_ptr<const TableDefinition> sqlServerWriteTable() const;
+  // Keep ranking hints separate from resolution. Only physical key facts
+  // reported by the bound definition are eligible, never guessed id names.
+  std::set<std::string> completionPrimaryKey(const TableDefinition &table) {
+    std::set<std::string> fields;
+    if (table.primaryKeyKnown) {
+      for (const auto &field : table.primaryKey) {
+        stop();
+        fields.insert(columnKey(field));
+      }
+    }
+    return fields;
+  }
+
   // Metadata is already in memory. For a typed prefix, filter names before
   // copying column details into the candidate buffer. Bound the scan separately
   // so a late column can be found without lifting the popup or storage limits.
@@ -696,7 +717,8 @@ class Completer {
         ++matched;
         return true;
       }
-      const auto score = nameMatch(name, wanted, true);
+      // The catalog gives us one raw column, not an alias-qualified label.
+      const auto score = nameMatch(name, wanted, true, false);
       if (!score) return false;
       if (++matched <= owner.options.maxCatalogEntries) return true;
       owner.result.truncated = truncated = true;
@@ -784,7 +806,9 @@ class Completer {
   bool mysqlHandlerGrammar();
   bool postgresJsonPredicateGrammar();
   bool postgresJsonGrammar();
+  bool sqlServerReplacementHeader = false;
   bool sqlServerMethodGrammar();
+  bool sqlServerTriggerGrammar();
   bool sqlServerFullTextGrammar();
   bool tiDbAdvisorGrammar();
   bool tiDbExplainGrammar();
@@ -825,10 +849,20 @@ class Completer {
   void endRoutineBlockCompletion(RoutineEnd end, bool afterEnd);
   void ifStatementCompletion();
 
+  bool sqlServerTriggerBody() const {
+    return dialect == Dialect::SQLServer && routineHeader && !routineSite.triggerRelation &&
+           routine.ast.sqlServerTrigger && !routine.ast.sqlServerTrigger->relation.empty();
+  }
+
   std::shared_ptr<const TableDefinition> definition(const VisibleRelation &relation) {
     // The bound model already owns an immutable definition. Do not copy
     // every column and comment just to search for a few candidate names.
     if (relation.table.definition) return relation.table.definition;
+    // Recovery can leave a written FROM source without a bound model.
+    // OUTPUT pseudo-symbols have their own DML target shape.
+    if (sqlServerTriggerBody() && !relation.table.pseudo && !relation.table.query &&
+        sqlServerTriggerRowsetName(relation.table.name))
+      return routine.ast.sqlServerTrigger->subjectTable;
     auto fallback = lookupDefinition(relation);
     return fallback ? std::make_shared<const TableDefinition>(std::move(*fallback)) : nullptr;
   }
@@ -840,7 +874,12 @@ class Completer {
   };
   using JoinFields = std::map<std::string, JoinField>;
 
+  std::string columnKey(const std::string &name) const {
+    return sqlServerExactColumns ? name : key(name);
+  }
   std::string joinColumnKey(const std::string &name) const {
+    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None)
+      return columnKey(name);
     const bool insensitive = mysql(dialect) || detail::foldQueryNames(dialect, options.language.extension) ||
         (catalog && catalog->columnNameEquals("a", "A"));
     return insensitive ? fold(name) : name;
@@ -854,17 +893,46 @@ class Completer {
   void joinColumns();
   void clickHouseInterpolationColumns();
 
+  // Enumerators apply visibility and syntax rules before matches(), so
+  // hidden, closed or ineligible names cannot consume the direct-match pass.
+  template<class Enumerate>
+  auto rankedNames(CompletionKind completion, Enumerate enumerate) {
+    auto wanted = fold(prefix);
+    if (parameterPrefix && !wanted.empty() && wanted.front() == '@') wanted.erase(0, 1);
+    const bool fuzzy = fuzzyIdentifier(completion) && !parameterPrefix;
+    const auto collect = [&](std::size_t count, DirectMatchBudget *direct) {
+      return enumerate(count, [&](std::string_view candidate) {
+        stop();
+        if (wanted.empty()) return true;
+        if (parameterPrefix && dialect == Dialect::SQLServer && !candidate.empty() && candidate.front() == '@')
+          candidate.remove_prefix(1);
+        const auto score = nameMatch(candidate, wanted, fuzzy && !direct);
+        return direct ? direct->accept(score) : score.has_value();
+      });
+    };
+    auto hits = collect(options.maxCatalogEntries + 1, nullptr);
+    if (hits.size() <= options.maxCatalogEntries) return hits;
+    result.truncated = true;
+    hits.resize(options.maxCatalogEntries);
+    if (wanted.empty()) return hits;
+    // Keep room for a late exact match even after exhausting the prefix budget.
+    // add() deduplicates the overlap using the final insertion and object detail.
+    DirectMatchBudget budget{options.maxItems, options.maxItems};
+    auto direct = collect(2 * options.maxItems, &budget);
+    hits.insert(hits.end(), std::make_move_iterator(direct.begin()), std::make_move_iterator(direct.end()));
+    return hits;
+  }
+  std::vector<std::string> rankedTableObjects(const std::vector<std::string> &table,
+      CatalogObjectKind kind, const TableObjectNameFilter &eligible = {});
   void sqlServerStatisticsNames(const std::vector<std::string> &table) {
-    auto statistics = catalog->listTableStatistics(names, table, options.maxCatalogEntries + 1);
-    result.truncated |= statistics.size() > options.maxCatalogEntries;
-    if (statistics.size() > options.maxCatalogEntries) statistics.resize(options.maxCatalogEntries);
-    for (const auto &statistic : statistics) {
+    for (const auto &statistic : rankedTableObjects(table, CatalogObjectKind::Statistic)) {
       stop();
       add(statistic, spelling(statistic, quotedPrefix), table.back() + " · statistics",
           CompletionKind::Statistic, 149);
     }
   }
-  bool groupingAlias(ExprId root, bool groupKey);
+  bool groupingAlias(ExprId root, bool groupKey,
+                     const std::set<std::string> &partialSources);
   void exasolLocalAliases();
   void outputAliases();
 
@@ -916,6 +984,8 @@ class Completer {
                    bool requireStrongOracle = false, bool includeNamed = true);
   void routineRecordFields(ProceduralScopeId scope);
   bool mySqlSessionVariableSite() const;
+  const std::vector<MySqlSetTarget> *mySqlSetAtCursor();
+  void mySqlSessionVariables();
   std::string sqlServerVariableSpelling(SourceRange origin, const std::string &canonicalName) const;
   void variables(bool cursorOnly = false);
 
@@ -934,12 +1004,28 @@ class Completer {
   bool mysqlDatabaseQualifier() const {
     return mysql(dialect) && !names.separateMySqlSchema;
   }
+  bool skipOracleMemberScan() const {
+    return options.automatic && dialect == Dialect::Oracle && expect == Expect::Expression &&
+           qualifier.size() == 1 && catalog && !catalog->mayListOracleMembers(qualifier.front());
+  }
+
+  // Keep explicitly requested lists and owner-qualified lookups exhaustive.
+  // Only narrow the automatic row-source popup when we know the active owner.
+  bool automaticOracleSource() const {
+    if (dialect != Dialect::Oracle || options.language.extension != SqlExtension::None ||
+        !options.automatic || expect != Expect::Relation || !qualifier.empty() ||
+        names.schema.empty() || privilegeRelation) return false;
+    if (nameSite.kind == NameCompletionKind::RowSource) return true;
+    if (nameSite.kind != NameCompletionKind::None || before.empty()) return false;
+    const auto last = before.size() - 1;
+    return wordAt(before, last, "FROM") || wordAt(before, last, "JOIN") || isSymbol(before.back(), ",");
+  }
   bool catalogQualifierMatches(const std::string &database,const std::string &schema) const;
   NameResolutionContext qualifiedCatalogContext() const;
 
   bool qualifiesCatalogName(const std::string &schema) const {
     return qualifier.empty() && !schema.empty() && !mysqlDatabaseQualifier() &&
-        (key(schema) != key(names.schema) || nameSite.sqlServerSchemaBoundView ||
+        (key(schema) != key(names.schema) || nameSite.sqlServerSchemaBoundModule ||
          (dialect == Dialect::PostgreSQL && !quotedPrefix && prefix.find('.') != std::string::npos));
   }
 
@@ -979,6 +1065,7 @@ class Completer {
         (dialect == Dialect::SQLServer || dialect == Dialect::Trino));
   }
   void relationQualifiers();
+  void projectionAliasSites();
   void relations();
   void catalogPrefixes();
   void sqlServerFunctionPrefixes();
@@ -987,15 +1074,15 @@ class Completer {
     if (!catalog) return;
     auto lookup = names;
     lookup.database.clear();
-    const auto catalogs = catalog->listObjects(lookup, CatalogObjectKind::Database, options.maxCatalogEntries + 1);
-    result.truncated |= catalogs.size() > options.maxCatalogEntries;
-    for (std::size_t i = 0; i < std::min(catalogs.size(), options.maxCatalogEntries); ++i) {
-      stop();
-      const auto &name = catalogs[i].name;
+    for (const auto &name : namespaceNames(lookup, CatalogObjectKind::Database))
       add(name, spelling(name, quotedPrefix) + qualifierSuffix(), "Trino catalog", CompletionKind::Database, 65);
-    }
   }
-  void objects(CatalogObjectKind kind, std::optional<bool> tableValued = {});
+  using ObjectLabel = std::function<std::optional<std::string>(
+      const std::string &database, const std::string &schema, const std::string &name, const std::string &parent)>;
+  std::vector<CatalogObjectDefinition> rankedObjects(const NameResolutionContext &, CatalogObjectKind,
+                                                    CompletionKind, const ObjectLabel & = {});
+  void objects(CatalogObjectKind kind, std::optional<bool> tableValued = {},
+               const std::set<std::string> *oracleSourceNames = nullptr);
   void oracleSequenceValues();
   enum class Invocation { Expression, Procedure, RowSource, ExecuteScalar, TriggerFunction, EventTriggerFunction };
   bool oracleCollectionMembers(Invocation site);
@@ -1025,6 +1112,7 @@ public:
     names.dialect = d;
     if (d == Dialect::Oracle && options.language.extension == SqlExtension::None)
       oracleSessionOwner = names.schema;
+    names.configureSqlServerQueryNames(d, options.language);
     names.configureMySqlNamespaces(options.language.extension);
     if (options.language.extension == SqlExtension::SpannerPostgres && names.schema.empty()) names.schema = "public";
     options.maxItems =
