@@ -21,3 +21,4 @@ __pycache__/
 secrets.json
 credentials*.json
 test-results*.xml
+/local-vms.md
