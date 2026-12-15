@@ -8,6 +8,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 ARTIFACT_SUFFIXES = (
@@ -68,6 +69,72 @@ def is_artifact(path: pathlib.Path) -> bool:
     return any(low.endswith(s) for s in ARTIFACT_SUFFIXES)
 
 
+def format_size(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024.0 or unit == "GB":
+            return f"{int(value)} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def _find_matching(files: dict[str, int], pattern: str) -> tuple[str, int] | None:
+    rx = re.compile(pattern)
+    for name in sorted(files):
+        if rx.fullmatch(name):
+            return name, files[name]
+    return None
+
+
+def _asset_link(repo: str, tag: str, label: str, match: tuple[str, int] | None) -> str:
+    if not match:
+        return "—"
+    name, size = match
+    url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+    return f"[{label}]({url}) (`{format_size(size)}`)"
+
+
+def build_download_matrix_markdown(version: str, repo: str, tag: str, files: dict[str, int]) -> str:
+    ver = re.escape(version)
+    find = lambda pat: _find_matching(files, pat)
+    link = lambda label, pat: _asset_link(repo, tag, label, find(pat))
+
+    lines = [
+        "## Download Matrix",
+        "",
+        "### Windows (x64)",
+        "| System | Installer (Recommended for daily use) | Portable (No install, extract & run `quesail.exe`) | Notes |",
+        "|---|---|---|---|",
+        f"| **Windows 11 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win11-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win11-x64-Portable\.zip')} | Modern Qt 6.8 MSVC edition |",
+        f"| **Windows 10 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win10-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win10-x64-Portable\.zip')} | Modern Qt 6.8 MSVC edition |",
+        f"| **Windows 8 / 8.1 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win8-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win8-x64-Portable\.zip')} | Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite) |",
+        f"| **Windows 7 SP1 (x64)** | {link('Setup.exe', rf'Quesail-{ver}-Win7-x64-Setup\.exe')} | {link('Portable.zip', rf'Quesail-{ver}-Win7-x64-Portable\.zip')} | Legacy Qt 5.15 MinGW (no UCRT needed; built-in SQLite) |",
+        "",
+        "### macOS",
+        "| Architecture | Installer (`.pkg`) | Portable (`.zip`, extract `Quesail.app`) | Notes |",
+        "|---|---|---|---|",
+        f"| **Apple Silicon (M1–M4, arm64)** *(Recommended)* | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Arm-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Arm-Portable\.zip')} | Native arm64 build |",
+        f"| **Intel (x86_64)** | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Intel-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Intel-Portable\.zip')} | Native Intel Mac build |",
+        f"| **Universal (arm64 + x86_64)** | {link('Setup.pkg', rf'Quesail-{ver}-macOS-Universal-Setup\.pkg')} | {link('Portable.zip', rf'Quesail-{ver}-macOS-Universal-Portable\.zip')} | Single fat binary for any Mac |",
+        "",
+        "### Linux (x86_64)",
+        "| Distribution | Native Package | Portable (`.tar.gz`, unpack & run `./Quesail`) | Notes |",
+        "|---|---|---|---|",
+        f"| **Universal Linux** *(Recommended, glibc >= 2.34)* | — | {link('Linux-x86_64-Portable.tar.gz', rf'Quesail-{ver}-Linux-x86_64-Portable\.tar\.gz')} | Built on Rocky 9 (`glibc 2.34`); works across Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc. |",
+        f"| **Ubuntu 24.04 LTS** | {link('.deb', rf'Quesail-{ver}-Ubuntu-24\.04-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-ubuntu-[^/]*-Portable\.tar\.gz')} | Native `.deb` (`sudo apt install ./Quesail-*.deb`) |",
+        f"| **Debian 12 (Bookworm)** | {link('.deb', rf'Quesail-{ver}-Debian-12-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-debian-12-[^/]*-Portable\.tar\.gz')} | Native `.deb` |",
+        f"| **Debian 13 (Trixie)** | {link('.deb', rf'Quesail-{ver}-Debian-13-amd64\.deb')} | {link('Portable.tar.gz', rf'Quesail-{ver}-debian-13-[^/]*-Portable\.tar\.gz')} | Native `.deb` |",
+        f"| **RHEL / Rocky / AlmaLinux 9** | {link('.rpm', rf'Quesail-{ver}-RockyLinux-9[^/]*\.rpm')} | {link('Portable.tar.gz', rf'Quesail-{ver}-rocky9-[^/]*-Portable\.tar\.gz')} | Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`) |",
+        f"| **Fedora** | {link('.rpm', rf'Quesail-{ver}-Fedora-[^/]*\.rpm')} | {link('Portable.tar.gz', rf'Quesail-{ver}-fedora-[^/]*-Portable\.tar\.gz')} | Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`) |",
+        f"| **Arch Linux / Manjaro** | {link('.pkg.tar.zst', rf'quesail-{ver}-[^/]*\.pkg\.tar\.zst')} | {link('Portable.tar.gz', rf'Quesail-{ver}-archlinux-[^/]*-Portable\.tar\.gz')} | Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`) |",
+        "",
+        "### Checksums & Manifest",
+        f"- [SHA256SUMS.txt](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt) — verify downloads with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c` on macOS)",
+        f"- [quesail-release-manifest.json](https://github.com/{repo}/releases/download/{tag}/quesail-release-manifest.json) — machine-readable release & update manifest",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Quesail release checksums and update manifest.")
     parser.add_argument("--dir", required=True, help="Directory containing release artifacts")
@@ -76,6 +143,7 @@ def main() -> int:
     parser.add_argument("--tag", required=True, help="Release git tag (e.g. v0.59.90)")
     parser.add_argument("--notes", default="", help="Optional path to release notes markdown file")
     parser.add_argument("--channel", default="stable", choices=("stable", "beta"))
+    parser.add_argument("--write-release-notes", default="", help="Optional output markdown path with release notes + download matrix")
     args = parser.parse_args()
 
     out_dir = pathlib.Path(args.dir)
@@ -91,11 +159,13 @@ def main() -> int:
 
     artifacts = []
     sha_lines = []
+    artifact_sizes: dict[str, int] = {}
     for path in sorted(out_dir.iterdir(), key=lambda p: p.name):
         if not is_artifact(path):
             continue
         digest = sha256_file(path)
         size = path.stat().st_size
+        artifact_sizes[path.name] = size
         sidecar = out_dir / f"{path.name}.sha256"
         sidecar.write_text(f"{digest}  {path.name}\n", encoding="utf-8")
         sha_lines.append(f"{digest}  {path.name}\n")
@@ -126,6 +196,10 @@ def main() -> int:
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    if args.write_release_notes:
+        matrix_md = build_download_matrix_markdown(args.version, args.repo, args.tag, artifact_sizes)
+        combined = f"{notes_text.rstrip()}\n\n{matrix_md}" if notes_text.strip() else matrix_md
+        pathlib.Path(args.write_release_notes).write_text(combined, encoding="utf-8")
     print(f"Generated checksums and manifest for {len(artifacts)} artifact(s) in {out_dir}")
     return 0
 

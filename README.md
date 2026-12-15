@@ -74,7 +74,47 @@ Check **Tools → Drivers & Runtime** in Quesail to see which client drivers and
 
 ## Downloads and Building
 
-Prebuilt installers and portable archives for Windows, macOS, and supported Linux distributions are published on [GitHub Releases](https://github.com/duhbbx/Quesail/releases) (see [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml) for CI build artifacts and the [Build guide](BUILDING.md) for the full platform matrix and vendor SDK options).
+Prebuilt installers and portable archives for Windows, macOS, and supported Linux distributions are published on [GitHub Releases (Latest)](https://github.com/duhbbx/Quesail/releases/latest) (see [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml) for CI build artifacts and the [Build guide](BUILDING.md) for the full platform matrix and vendor SDK options).
+
+### Download Matrix (Installers + Portable Archives)
+
+> **Quick pick guide**:
+> - **Windows 10 / 11**: pick `Win10-x64` or `Win11-x64` (`Setup.exe` for install, `Portable.zip` for unpack-and-run). **Windows 7 / 8**: use the dedicated `Win7-x64` / `Win8-x64` legacy packages (Qt 5.15, no UCRT needed).
+> - **macOS**: choose `macOS-Arm` on Apple Silicon (M1–M4), `macOS-Intel` on Intel Macs, or `macOS-Universal` for a single fat binary (`Portable.zip` contains `Quesail.app`; `Setup.pkg` is the macOS installer).
+> - **Linux**: for any modern distribution (`glibc >= 2.34`), download **`Quesail-<version>-Linux-x86_64-Portable.tar.gz`** (built on the low-glibc Rocky 9 baseline and works across Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc.), unpack, and run `./Quesail`; or pick your distro's native `.deb` / `.rpm` / `.pkg.tar.zst`.
+
+#### Windows (x64)
+
+| OS Version | Installer (Daily use) | Portable (No install, extract & run `quesail.exe`) | Notes |
+|---|---|---|---|
+| **Windows 11 (x64)** | `Quesail-<version>-Win11-x64-Setup.exe` | `Quesail-<version>-Win11-x64-Portable.zip` | Modern Qt 6.8 MSVC edition |
+| **Windows 10 (x64)** | `Quesail-<version>-Win10-x64-Setup.exe` | `Quesail-<version>-Win10-x64-Portable.zip` | Modern Qt 6.8 MSVC edition |
+| **Windows 8 / 8.1 (x64)** | `Quesail-<version>-Win8-x64-Setup.exe` | `Quesail-<version>-Win8-x64-Portable.zip` | Legacy Qt 5.15 MinGW (no UCRT required; built-in SQLite) |
+| **Windows 7 SP1 (x64)** | `Quesail-<version>-Win7-x64-Setup.exe` | `Quesail-<version>-Win7-x64-Portable.zip` | Legacy Qt 5.15 MinGW (no UCRT required; built-in SQLite) |
+
+#### macOS
+
+| Architecture | Installer (`.pkg`) | Portable (`.zip`, unpack `Quesail.app`) | Notes |
+|---|---|---|---|
+| **Apple Silicon (M1–M4, arm64)** *(Recommended)* | `Quesail-<version>-macOS-Arm-Setup.pkg` | `Quesail-<version>-macOS-Arm-Portable.zip` | Native arm64 build |
+| **Intel (x86_64)** | `Quesail-<version>-macOS-Intel-Setup.pkg` | `Quesail-<version>-macOS-Intel-Portable.zip` | Native x86_64 build |
+| **Universal (arm64 + x86_64)** | `Quesail-<version>-macOS-Universal-Setup.pkg` | `Quesail-<version>-macOS-Universal-Portable.zip` | Single binary for both architectures |
+
+#### Linux (x86_64)
+
+| Scope / Distribution | Native Package | Portable (`.tar.gz`, unpack & run `./Quesail`) | Install Command / Compatibility |
+|---|---|---|---|
+| **Universal Linux *(Recommended, glibc >= 2.34)*** | — | `Quesail-<version>-Linux-x86_64-Portable.tar.gz` | Built on Rocky Linux 9 (`glibc 2.34`); compatible with Ubuntu 22.04+/24.04, Debian 12/13, RHEL/Rocky/Alma 9+, Fedora, Arch, openSUSE, Mint, etc. |
+| **Ubuntu 24.04 LTS** | `Quesail-<version>-Ubuntu-24.04-amd64.deb` | `Quesail-<version>-ubuntu-24.04-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
+| **Debian 12 (Bookworm)** | `Quesail-<version>-Debian-12-amd64.deb` | `Quesail-<version>-debian-12-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
+| **Debian 13 (Trixie)** | `Quesail-<version>-Debian-13-amd64.deb` | `Quesail-<version>-debian-13-x86_64-Portable.tar.gz` | `sudo apt install ./Quesail-*.deb` |
+| **RHEL / Rocky / AlmaLinux 9** | `Quesail-<version>-RockyLinux-9*-x86_64.rpm` | `Quesail-<version>-rocky9-*-x86_64-Portable.tar.gz` | `sudo dnf install ./Quesail-*.rpm` (low-glibc EL9 baseline) |
+| **Fedora** | `Quesail-<version>-Fedora-*-x86_64.rpm` | `Quesail-<version>-fedora-*-x86_64-Portable.tar.gz` | `sudo dnf install ./Quesail-*.rpm` |
+| **Arch Linux / Manjaro** | `quesail-<version>-1-x86_64.pkg.tar.zst` | `Quesail-<version>-archlinux-rolling-x86_64-Portable.tar.gz` | `sudo pacman -U ./quesail-*.pkg.tar.zst` |
+
+> Releases include `SHA256SUMS.txt` and per-file `.sha256` files; verify integrity via `sha256sum -c SHA256SUMS.txt` (`shasum -a 256 -c` on macOS).
+
+### Building from Source
 
 Build the desktop app with CMake 3.24+, a C++20 compiler, Qt 6.4+ (with Core5Compat), and SQLite development libraries:
 

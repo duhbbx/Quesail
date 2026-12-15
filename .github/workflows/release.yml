@@ -97,18 +97,27 @@ jobs:
             install -m 644 "$asset" "$stage/upload/$filename"
           done < <(find "$stage/download" -type f -print0)
 
+          shopt -s nullglob
+          rocky_portables=("$stage/upload/Quesail-${VERSION}-rocky9-"*"-x86_64-Portable.tar.gz")
+          universal_linux="$stage/upload/Quesail-${VERSION}-Linux-x86_64-Portable.tar.gz"
+          if (( ${#rocky_portables[@]} > 0 )) && [[ ! -e "$universal_linux" ]]; then
+            install -m 644 "${rocky_portables[0]}" "$universal_linux"
+          fi
+
           python3 scripts/generate-release-manifest.py \
             --dir "$stage/upload" \
             --version "$VERSION" \
             --repo "$GITHUB_REPOSITORY" \
             --tag "$TAG" \
-            --notes "$NOTES_PATH"
+            --notes "$NOTES_PATH" \
+            --write-release-notes "$stage/release-notes.md"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$stage/upload/"* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file "$stage/release-notes.md" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "$stage/upload/"* \
               --title "Quesail $VERSION" \
-              --notes-file "$NOTES_PATH" \
+              --notes-file "$stage/release-notes.md" \
               --repo "$GITHUB_REPOSITORY"
           fi
