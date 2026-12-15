@@ -188,7 +188,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-O1 -g1 -ffunction-sections -fdata-sections -fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_C_FLAGS="-O1 -g1 -ffunction-sections -fdata-sections -fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -Wl,--gc-sections"
-          cmake --build build-asan --parallel "$(nproc)" --target quesail_core quesail_desktop
+          cmake --build build-asan --parallel "$(nproc)" \
+            --target quesail_core quesail_desktop_ui quesail_desktop_editor quesail_desktop_infra quesail_desktop_transfer quesail_desktop_design quesail_desktop_core
           cmake --build build-asan --parallel 1 \
             --target quesail-security-logging-tests quesail-tests quesail-i18n-fk-tests quesail-theme-system-tests
           ccache -s || true
