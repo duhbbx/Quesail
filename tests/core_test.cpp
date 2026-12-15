@@ -33,6 +33,7 @@
 #include "quesail/sql/statement_cursor.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/data_edit.hpp"
+#include "../src/core/data_edit_policy.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/source_preview.hpp"
@@ -7848,6 +7849,47 @@ private slots:
 
         ssh.ssh.keyFile = QStringLiteral("~/.quesail-missing-key-06027");
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::validateConnectionOptions(ssh));
+    }
+
+    void dataEditDialectPolicyParityCheck() {
+        using quesail::DatabaseKind;
+        const auto &sqlitePolicy = quesail::dataEditDialectPolicy(DatabaseKind::SQLite);
+        QVERIFY(sqlitePolicy.supportsDirectTableEditing);
+        QVERIFY(sqlitePolicy.supportsTableBrowsing);
+        QVERIFY(!sqlitePolicy.usesDriverTransaction);
+        QVERIFY(!sqlitePolicy.explicitNullsLast);
+        QVERIFY(sqlitePolicy.rowLockSuffix.isEmpty());
+
+        const auto &pgPolicy = quesail::dataEditDialectPolicy(DatabaseKind::PostgreSQL);
+        QVERIFY(pgPolicy.supportsDirectTableEditing);
+        QVERIFY(!pgPolicy.usesDriverTransaction);
+        QCOMPARE(pgPolicy.rowLockSuffix, QStringLiteral(" FOR UPDATE"));
+
+        const auto &oraclePolicy = quesail::dataEditDialectPolicy(DatabaseKind::Oracle);
+        QVERIFY(oraclePolicy.supportsDirectTableEditing);
+        QCOMPARE(oraclePolicy.rowLockSuffix, QStringLiteral(" FOR UPDATE NOWAIT"));
+
+        const auto &mssqlPolicy = quesail::dataEditDialectPolicy(DatabaseKind::SQLServer);
+        QVERIFY(mssqlPolicy.supportsDirectTableEditing);
+        QCOMPARE(mssqlPolicy.tableLockHint, QStringLiteral(" WITH (UPDLOCK, HOLDLOCK)"));
+
+        const auto &dmPolicy = quesail::dataEditDialectPolicy(DatabaseKind::Dameng);
+        QVERIFY(dmPolicy.usesDriverTransaction);
+        QVERIFY(dmPolicy.explicitNullsLast);
+        QCOMPARE(dmPolicy.rowLockSuffix, QStringLiteral(" FOR UPDATE NOWAIT"));
+
+        const auto &cqlPolicy = quesail::dataEditDialectPolicy(DatabaseKind::Cassandra);
+        QVERIFY(cqlPolicy.isCqlFamily);
+        QVERIFY(!cqlPolicy.supportsDirectTableEditing);
+        QVERIFY(cqlPolicy.supportsTableBrowsing);
+
+        const auto &trinoPolicy = quesail::dataEditDialectPolicy(DatabaseKind::Trino);
+        QVERIFY(trinoPolicy.isWarehouseAnalytical);
+        QVERIFY(trinoPolicy.supportsTableBrowsing);
+
+        const auto &phoenixPolicy = quesail::dataEditDialectPolicy(DatabaseKind::Phoenix);
+        QVERIFY(!phoenixPolicy.primaryKeyImmutableReason.isEmpty());
+        QVERIFY(phoenixPolicy.supportsDefaultOnUpdate);
     }
 };
 QTEST_GUILESS_MAIN(CoreTest)
