@@ -43,9 +43,11 @@ const QStringList &analyzers() {
     return list;
 }
 
-SqlEditor *makeJsonEditor(QWidget *parent, const QJsonObject &initial = {}) {
+SqlEditor *makeJsonEditor(QWidget *parent, const QJsonObject &initial = {},
+                          SearchCompletionScope scope = SearchCompletionScope::Auto) {
     auto *editor = new SqlEditor(parent);
     editor->setDiagnosticContext(quesail::DatabaseKind::Elasticsearch);
+    editor->setSearchCompletionContext({scope, {}, {}, {}});
     editor->setMinimumHeight(180);
     if (!initial.isEmpty())
         editor->setPlainText(QString::fromUtf8(QJsonDocument(initial).toJson(QJsonDocument::Indented)));
@@ -277,7 +279,7 @@ std::optional<QJsonObject> promptEditSearchSettings(QWidget *parent, const QStri
     infoLabel->setWordWrap(true);
     root->addWidget(infoLabel);
 
-    auto *editor = makeJsonEditor(&dialog, defaults);
+    auto *editor = makeJsonEditor(&dialog, defaults, SearchCompletionScope::Settings);
     editor->setObjectName(QStringLiteral("esSettingsEditor"));
     auto *formatBtn = new Button(QStringLiteral("格式化 JSON"), QStringLiteral("esFormatSettings"), QuickActionIcon::Format);
     QObject::connect(formatBtn, &QToolButton::clicked, editor, [&dialog, editor] { formatJsonInEditor(&dialog, editor); });
@@ -338,7 +340,7 @@ std::optional<QJsonObject> promptEditSearchMapping(QWidget *parent, const QStrin
     auto *jsonTab = new QWidget;
     auto *jsonLayout = new QVBoxLayout(jsonTab);
     QJsonObject initialBody{{"properties", QJsonObject{{"tag", QJsonObject{{"type", QStringLiteral("keyword")}}}}}};
-    auto *editor = makeJsonEditor(jsonTab, initialBody);
+    auto *editor = makeJsonEditor(jsonTab, initialBody, SearchCompletionScope::Mapping);
     editor->setObjectName(QStringLiteral("esMappingEditor"));
     jsonLayout->addWidget(editor, 1);
     tabs->addTab(jsonTab, quesail::trText(QStringLiteral("变更 JSON")));
@@ -435,7 +437,7 @@ std::optional<QJsonObject> promptSearchDocument(QWidget *parent, const QString &
     const QJsonObject starter = initialDoc.isEmpty()
         ? QJsonObject{{"title", QStringLiteral("示例文档")}, {"status", QStringLiteral("active")}}
         : initialDoc;
-    auto *editor = makeJsonEditor(&dialog, starter);
+    auto *editor = makeJsonEditor(&dialog, starter, SearchCompletionScope::Document);
     editor->setObjectName(QStringLiteral("esDocBodyEditor"));
     auto *formatBtn = new Button(QStringLiteral("格式化 JSON"), QStringLiteral("esFormatDocJson"), QuickActionIcon::Format);
     QObject::connect(formatBtn, &QToolButton::clicked, editor, [&dialog, editor] { formatJsonInEditor(&dialog, editor); });
@@ -624,7 +626,7 @@ std::optional<QJsonObject> promptSearchAlias(QWidget *parent, const QStringList 
     form->addRow(QStringLiteral("路由键"), routingInput);
     root->addLayout(form);
 
-    auto *filterEditor = makeJsonEditor(&dialog);
+    auto *filterEditor = makeJsonEditor(&dialog, {}, SearchCompletionScope::QueryDsl);
     filterEditor->setMaximumHeight(120);
     filterEditor->setPlaceholderText(QStringLiteral("可选过滤查询 JSON，如 {\"term\":{\"tenant\":\"cn\"}}"));
     root->addWidget(new QLabel(QStringLiteral("可选过滤条件 (filter)")));
@@ -780,7 +782,7 @@ std::optional<QJsonObject> promptSearchReindex(QWidget *parent, const QStringLis
     form->addRow(QStringLiteral("目标索引"), destCombo);
     root->addLayout(form);
 
-    auto *queryEditor = makeJsonEditor(&dialog);
+    auto *queryEditor = makeJsonEditor(&dialog, {}, SearchCompletionScope::QueryDsl);
     queryEditor->setPlaceholderText(QStringLiteral("可选 source.query JSON，如 {\"term\":{\"status\":\"active\"}}"));
     root->addWidget(new QLabel(QStringLiteral("可选源过滤查询 (source.query)")));
     root->addWidget(queryEditor, 1);

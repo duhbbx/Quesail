@@ -11,9 +11,11 @@
 #include <functional>
 #include <optional>
 
+class QCompleter;
 class QFrame;
 class QLabel;
 class QMenu;
+class QStringListModel;
 class QTabWidget;
 class QTableWidget;
 class SqlEditor;
@@ -164,6 +166,7 @@ private:
 
     void executeRestRequest();
     void insertRestPreset(const QString &method, const QString &path, const QJsonObject &body = {});
+    void syncSearchEditorCompletionContexts();
 
     quesail::QueryService &service_;
     ResolveProfile resolveProfile_;
@@ -273,6 +276,9 @@ private:
     // REST Console tab
     quesail::ui::Select *restMethodSelect_ = nullptr;
     quesail::ui::TextInput *restPathInput_ = nullptr;
+    QCompleter *restPathCompleter_ = nullptr;
+    QStringListModel *restPathModel_ = nullptr;
+    QStringList cachedFields_;
     quesail::ui::Button *restSendBtn_ = nullptr;
     quesail::ui::Button *restPresetBtn_ = nullptr;
     QMenu *restPresetMenu_ = nullptr;

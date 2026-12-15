@@ -496,4 +496,5 @@ private slots:
     void connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi();
     void searchNoSqlWorkspaceTabsQuickCommandsAndAutoRefresh();
     void elasticsearchWorkbenchEndToEnd();
+    void elasticsearchRestConsoleAndDslCompletion();
 };

@@ -168,6 +168,7 @@ public:
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
     void setRedisKeys(QVector<QByteArray>);
+    void setSearchCompletionContext(SearchCompletionContext);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }

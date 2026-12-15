@@ -12,6 +12,7 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QClipboard>
+#include <QCompleter>
 #include <QFile>
 #include <QFileDialog>
 #include <QFrame>
@@ -26,6 +27,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStringListModel>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -147,6 +149,7 @@ SearchWorkbenchPane::SearchWorkbenchPane(const quesail::ConnectionProfile &profi
     connect(&service_, &quesail::QueryService::completed,
             this, &SearchWorkbenchPane::handleOutcome);
     bindThemeRefresh(this, [this] { refreshThemeStyles(); });
+    syncSearchEditorCompletionContexts();
     refreshThemeStyles();
     updateControls();
 }
@@ -693,6 +696,11 @@ QWidget *SearchWorkbenchPane::buildRestConsoleTab() {
     restPathInput_ = new TextInput(QStringLiteral("/_cluster/health"));
     restPathInput_->setObjectName(QStringLiteral("esRestPath"));
     restPathInput_->setPlaceholderText(QStringLiteral("/_search 或 /my_index/_settings"));
+    restPathModel_ = new QStringListModel(restPathInput_);
+    restPathCompleter_ = new QCompleter(restPathModel_, restPathInput_);
+    restPathCompleter_->setCaseSensitivity(Qt::CaseInsensitive);
+    restPathCompleter_->setFilterMode(Qt::MatchContains);
+    restPathInput_->setCompleter(restPathCompleter_);
     restSendBtn_ = new Button(QStringLiteral("发送请求"), QStringLiteral("esRestSend"), Icon::Run);
     auto *formatBtn = new Button(QStringLiteral("格式化 JSON"), QStringLiteral("esRestFormat"), Icon::Format);
     restPresetBtn_ = new Button(QStringLiteral("API 预设"), QStringLiteral("esRestPresets"), Icon::Bi);
@@ -758,6 +766,7 @@ QWidget *SearchWorkbenchPane::buildRestConsoleTab() {
 
     connect(restSendBtn_, &QToolButton::clicked, this, &SearchWorkbenchPane::executeRestRequest);
     connect(restPathInput_, &QLineEdit::returnPressed, this, &SearchWorkbenchPane::executeRestRequest);
+    connect(restPathInput_, &QLineEdit::textChanged, this, &SearchWorkbenchPane::syncSearchEditorCompletionContexts);
     auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), restRequestEditor_);
     shortcut->setContext(Qt::WidgetShortcut);
     connect(shortcut, &QShortcut::activated, this, &SearchWorkbenchPane::executeRestRequest);
@@ -905,6 +914,7 @@ void SearchWorkbenchPane::handleOutcome(const quesail::QueryOutcome &outcome) {
             if (!previousDocIndex.isEmpty()) docsIndexSelect_->setCurrentText(previousDocIndex);
         }
         renderIndicesTable();
+        syncSearchEditorCompletionContexts();
         break;
     }
     case TaskKind::IndexMappingInspector: {
@@ -943,6 +953,8 @@ void SearchWorkbenchPane::handleOutcome(const quesail::QueryOutcome &outcome) {
             const auto props = mapObj.value("mappings").toObject().value("properties").toObject();
             collectMappingFields(props, {}, fields);
         }
+        cachedFields_ = fields;
+        syncSearchEditorCompletionContexts();
         const QString prevField = docsFieldSelect_->currentText();
         const QString prevSort = docsSortFieldSelect_->currentData().toString();
         docsFieldSelect_->clear();
@@ -1011,6 +1023,7 @@ void SearchWorkbenchPane::handleOutcome(const quesail::QueryOutcome &outcome) {
             if (!entry.alias.isEmpty()) aliases_.append(std::move(entry));
         }
         renderAliasesTable();
+        syncSearchEditorCompletionContexts();
         break;
     }
     case TaskKind::AliasMutation: {
@@ -1698,6 +1711,72 @@ void SearchWorkbenchPane::insertRestPreset(const QString &method, const QString 
     restPathInput_->setText(path);
     if (body.isEmpty()) restRequestEditor_->clear();
     else restRequestEditor_->setPlainText(QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Indented)));
+    syncSearchEditorCompletionContexts();
+}
+
+void SearchWorkbenchPane::syncSearchEditorCompletionContexts() {
+    QStringList targets;
+    QSet<QString> seenTargets;
+    for (const auto &e : indices_) {
+        if (!e.index.startsWith('.') && !seenTargets.contains(e.index)) {
+            seenTargets.insert(e.index);
+            targets << e.index;
+        }
+    }
+    for (const auto &a : aliases_) {
+        if (!a.alias.isEmpty() && !seenTargets.contains(a.alias)) {
+            seenTargets.insert(a.alias);
+            targets << a.alias;
+        }
+    }
+
+    if (restPathModel_) {
+        QStringList paths{
+            QStringLiteral("/_cluster/health"),
+            QStringLiteral("/_cluster/stats"),
+            QStringLiteral("/_cat/indices?format=json"),
+            QStringLiteral("/_cat/nodes?format=json"),
+            QStringLiteral("/_cat/shards?format=json"),
+            QStringLiteral("/_cat/aliases?format=json"),
+            QStringLiteral("/_search"),
+            QStringLiteral("/_count"),
+            QStringLiteral("/_analyze"),
+            QStringLiteral("/_aliases"),
+            QStringLiteral("/_index_template"),
+            QStringLiteral("/_bulk"),
+            QStringLiteral("/_reindex"),
+            QStringLiteral("/_stats"),
+            QStringLiteral("/_settings"),
+            QStringLiteral("/_mapping")
+        };
+        for (const auto &idx : targets) {
+            const QString prefix = QLatin1Char('/') + idx;
+            paths << (prefix + QStringLiteral("/_search"))
+                  << (prefix + QStringLiteral("/_mapping"))
+                  << (prefix + QStringLiteral("/_settings"))
+                  << (prefix + QStringLiteral("/_stats"))
+                  << (prefix + QStringLiteral("/_count"))
+                  << (prefix + QStringLiteral("/_doc/"))
+                  << (prefix + QStringLiteral("/_update/"))
+                  << (prefix + QStringLiteral("/_bulk"))
+                  << (prefix + QStringLiteral("/_refresh"));
+        }
+        restPathModel_->setStringList(paths);
+    }
+
+    const QString restPath = restPathInput_ ? restPathInput_->text().trimmed() : QString{};
+    if (restRequestEditor_) {
+        restRequestEditor_->setSearchCompletionContext(
+            {SearchCompletionScope::RestBody, restPath, targets, cachedFields_});
+    }
+    if (docsDslEditor_) {
+        docsDslEditor_->setSearchCompletionContext(
+            {SearchCompletionScope::QueryDsl, QStringLiteral("/_search"), targets, cachedFields_});
+    }
+    if (docJsonEditor_) {
+        docJsonEditor_->setSearchCompletionContext(
+            {SearchCompletionScope::Document, QStringLiteral("/_doc"), targets, cachedFields_});
+    }
 }
 
 void SearchWorkbenchPane::openSection(const QString &section, const QString &indexName) {

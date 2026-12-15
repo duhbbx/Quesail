@@ -1551,6 +1551,19 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
       completionController_->request(SqlCompletionController::Activation::ColumnList);
       return;
     }
+    if (quesail::supportsSearchIndexManagement(diagnosticKind_) || quesail::isMongoFamily(diagnosticKind_)) {
+      if (inserted == "\"" || (completionList_ && completionList_->isVisible())) {
+        completionController_->request();
+        return;
+      }
+      if (!inserted.isEmpty() && inserted.back().isLetterOrNumber()) {
+        const auto pos = caret.position();
+        if (pos >= 2 && document()->characterAt(pos - 2) == QLatin1Char('"')) {
+          completionController_->request();
+          return;
+        }
+      }
+    }
     if (inserted == "." || inserted == "%" || inserted == "{" || inserted == ":" ||
         (inserted == " " && shouldAutoTriggerCompletionOnSpace(inserted, caret.block().text(), offset))) {
       completionController_->request();
@@ -2361,6 +2374,10 @@ quesail::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
 
 void SqlEditor::setRedisKeys(QVector<QByteArray> keys) {
   completionController_->setRedisKeys(std::move(keys));
+}
+
+void SqlEditor::setSearchCompletionContext(SearchCompletionContext context) {
+  completionController_->setSearchCompletionContext(std::move(context));
 }
 
 void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
