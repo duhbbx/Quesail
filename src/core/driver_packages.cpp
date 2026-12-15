@@ -113,8 +113,8 @@ QString packagePlatform() {
 #endif
     if (arch == "aarch64") arch = "arm64";
     if (arch != "arm64" && arch != "x86_64") return {};
-#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
-    if (arch != "x86_64") return {}; // Hosted release builds currently produce x64 packages.
+#if defined(Q_OS_WIN)
+    if (arch != "x86_64") return {}; // Hosted Windows release builds currently produce x64 packages.
 #endif
     return os + '-' + arch;
 }

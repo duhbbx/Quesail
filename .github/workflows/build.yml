@@ -169,12 +169,15 @@ jobs:
                   },
               ]
               linux_matrix = [
-                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
-                  {"edition": "debian", "image": "debian:13"},
-                  {"edition": "debian12", "image": "debian:12"},
-                  {"edition": "archlinux", "image": "archlinux:base-devel"},
-                  {"edition": "fedora", "image": "fedora:44"},
-                  {"edition": "rocky9", "image": "rockylinux:9"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "debian", "image": "debian:13", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "debian12", "image": "debian:12", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "archlinux", "image": "archlinux:base-devel", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "fedora", "image": "fedora:44", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "rocky9", "image": "rockylinux:9", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
+                  {"edition": "debian12", "image": "debian:12", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
+                  {"edition": "rocky9", "image": "rockylinux:9", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
               ]
           else:
               macos_matrix = [
@@ -205,7 +208,8 @@ jobs:
                   },
               ]
               linux_matrix = [
-                  {"edition": "ubuntu", "image": "ubuntu:24.04"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04", "arch": "x64"},
+                  {"edition": "ubuntu", "image": "ubuntu:24.04", "runner": "ubuntu-24.04-arm", "arch": "arm64"},
               ]
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -569,8 +573,8 @@ jobs:
   linux:
     needs: [changes]
     if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
-    name: Linux ${{ matrix.edition }} x64
-    runs-on: ubuntu-24.04
+    name: Linux ${{ matrix.edition }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.edition == 'rocky9' && 120 || 90 }}
     strategy:
       fail-fast: false
@@ -581,10 +585,10 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          key: ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
-            ccache-linux-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
-            ccache-linux-${{ matrix.edition }}-
+            ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
+            ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -656,12 +660,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: Quesail-${{ matrix.edition }}-test-results
+          name: Quesail-${{ matrix.edition }}-${{ matrix.arch }}-test-results
           path: dist/${{ matrix.edition }}/test-results-*.xml
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Quesail-${{ matrix.edition }}-x64
+          name: Quesail-${{ matrix.edition }}-${{ matrix.arch }}
           path: |
             dist/${{ matrix.edition }}/*.deb
             dist/${{ matrix.edition }}/*.rpm

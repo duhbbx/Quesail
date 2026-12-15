@@ -116,8 +116,11 @@ jobs:
               "quesail_${BASE_VERSION}_"*.deb)
                 case "$artifact" in
                   Quesail-ubuntu-x64) filename="Quesail-$BASE_VERSION-Ubuntu-24.04-amd64.deb" ;;
+                  Quesail-ubuntu-arm64) filename="Quesail-$BASE_VERSION-Ubuntu-24.04-arm64.deb" ;;
                   Quesail-debian-x64) filename="Quesail-$BASE_VERSION-Debian-13-amd64.deb" ;;
+                  Quesail-debian-arm64) filename="Quesail-$BASE_VERSION-Debian-13-arm64.deb" ;;
                   Quesail-debian12-x64) filename="Quesail-$BASE_VERSION-Debian-12-amd64.deb" ;;
+                  Quesail-debian12-arm64) filename="Quesail-$BASE_VERSION-Debian-12-arm64.deb" ;;
                   *) continue ;;
                 esac ;;
               test-results-*.xml)
@@ -134,6 +137,11 @@ jobs:
           universal_linux="$stage/upload/Quesail-${BASE_VERSION}-Linux-x86_64-Portable.tar.gz"
           if (( ${#rocky_portables[@]} > 0 )) && [[ ! -e "$universal_linux" ]]; then
             install -m 644 "${rocky_portables[0]}" "$universal_linux"
+          fi
+          rocky_arm_portables=("$stage/upload/Quesail-${BASE_VERSION}-rocky9-"*"-aarch64-Portable.tar.gz")
+          universal_linux_arm="$stage/upload/Quesail-${BASE_VERSION}-Linux-aarch64-Portable.tar.gz"
+          if (( ${#rocky_arm_portables[@]} > 0 )) && [[ ! -e "$universal_linux_arm" ]]; then
+            install -m 644 "${rocky_arm_portables[0]}" "$universal_linux_arm"
           fi
 
           python3 scripts/bundle-offline-drivers.py fetch \
@@ -166,6 +174,19 @@ jobs:
               --drivers-dir "$stage/oss-drivers/components" \
               "${linux_args[@]}" \
               --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-x86_64-Full-OSS-Portable.tar.gz"
+          fi
+
+          if [[ -f "$universal_linux_arm" ]]; then
+            linux_arm_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz" ]] && \
+              linux_arm_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz")
+            python3 scripts/bundle-offline-drivers.py assemble-full \
+              --platform linux \
+              --tier oss \
+              --portable "$universal_linux_arm" \
+              --drivers-dir "$stage/oss-drivers/components" \
+              "${linux_arm_args[@]}" \
+              --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-aarch64-Full-OSS-Portable.tar.gz"
           fi
 
           python3 scripts/generate-release-manifest.py \

@@ -22,7 +22,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("platform", choices=("macos-arm64", "macos-x86_64", "windows-x86_64", "linux-x86_64"))
+    parser.add_argument("platform", choices=("macos-arm64", "macos-x86_64", "windows-x86_64", "linux-x86_64", "linux-arm64"))
     args = parser.parse_args()
     cache = (args.build / "CMakeCache.txt").read_text(encoding="utf-8")
     version = re.search(r"^CMAKE_PROJECT_VERSION:STATIC=(\d+\.\d+\.\d+)$", cache, re.MULTILINE)
