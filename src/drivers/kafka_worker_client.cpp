@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/json_integer.hpp"
 #include "quesail/kafka_commands.hpp"
 #include "collector.hpp"
 #include "worker_transport.hpp"
@@ -113,7 +114,7 @@ public:
             out.error = reply.value(QStringLiteral("error")).toString();
             out.executionUnknown = reply.value(QStringLiteral("executionUnknown")).toBool();
             if (reply.contains(QStringLiteral("affectedRows")))
-                out.affectedRows = reply.value(QStringLiteral("affectedRows")).toInteger(0);
+                out.affectedRows = jsonInteger(reply.value(QStringLiteral("affectedRows")), 0);
             if (!out.error.isEmpty())
                 return out;
 

@@ -51,6 +51,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\bQTimeZone::(?:utc\s*\(|UTC\b)"),
         "QTimeZone::utc()/UTC requires Qt 6.5+ (guard with #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0))",
     ),
+    (
+        re.compile(r"(?:->|\.)toInteger\s*\("),
+        "QJsonValue::toInteger() requires Qt 6 (use quesail::jsonInteger() from quesail/json_integer.hpp)",
+    ),
 ]
 
 

@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/json_integer.hpp"
 #include "quesail/zookeeper_commands.hpp"
 #include "collector.hpp"
 #include "worker_transport.hpp"
@@ -84,7 +85,7 @@ public:
             if (!c.result.error.isEmpty())
                 return c.result;
             if (reply.contains(QStringLiteral("affectedRows")))
-                c.result.affectedRows = reply.value(QStringLiteral("affectedRows")).toInteger(0);
+                c.result.affectedRows = jsonInteger(reply.value(QStringLiteral("affectedRows")), 0);
             const auto cols = reply.value(QStringLiteral("columns")).toArray();
             const auto types = reply.value(QStringLiteral("types")).toArray();
             for (int i = 0; i < cols.size(); ++i) {

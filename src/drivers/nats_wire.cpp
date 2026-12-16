@@ -1,6 +1,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/json_integer.hpp"
 #include "quesail/nats_commands.hpp"
 #include "collector.hpp"
 
@@ -279,7 +280,7 @@ class NatsWireDatabase final : public Database {
         const bool isMirror = config.contains(QStringLiteral("mirror")) && config.value(QStringLiteral("mirror")).isObject();
         const bool isSealed = config.value(QStringLiteral("sealed")).toBool();
         const bool noAck = config.value(QStringLiteral("no_ack")).toBool();
-        const qint64 maxMsgSize = config.value(QStringLiteral("max_msg_size")).toInteger(-1);
+        const qint64 maxMsgSize = jsonInteger(config.value(QStringLiteral("max_msg_size")), -1);
         if (!captures || isMirror || isSealed || noAck)
             fail("此 Subject 不在允许发布并返回确认的 Stream 范围内");
         if (maxMsgSize > 0 && command.payload.size() > maxMsgSize)
@@ -298,7 +299,7 @@ class NatsWireDatabase final : public Database {
         const auto ackDoc = QJsonDocument::fromJson(rawAck);
         const auto ack = ackDoc.object();
         const auto ackStream = ack.value(QStringLiteral("stream")).toString().toUtf8();
-        const quint64 seq = quint64(ack.value(QStringLiteral("seq")).toInteger(0));
+        const quint64 seq = quint64(jsonInteger(ack.value(QStringLiteral("seq")), 0));
         const bool duplicate = ack.value(QStringLiteral("duplicate")).toBool();
         auto &result = collector.result;
         if (!ackDoc.isObject() || ack.contains(QStringLiteral("error")) || ackStream != command.stream || !seq) {
@@ -328,8 +329,8 @@ class NatsWireDatabase final : public Database {
         const auto state = info.value(QStringLiteral("state")).toObject();
         const bool follow = command.operation == NatsMessageCommand::Operation::Follow;
         const bool exact = !follow && command.sequence && command.count == 1 && command.subject.isEmpty();
-        const quint64 firstSeq = quint64(qMax<qint64>(1, state.value(QStringLiteral("first_seq")).toInteger(1)));
-        const quint64 lastSeq = quint64(qMax<qint64>(0, state.value(QStringLiteral("last_seq")).toInteger(0)));
+        const quint64 firstSeq = quint64(qMax<qint64>(1, jsonInteger(state.value(QStringLiteral("first_seq")), 1)));
+        const quint64 lastSeq = quint64(qMax<qint64>(0, jsonInteger(state.value(QStringLiteral("last_seq")), 0)));
         const auto maxSeq = std::numeric_limits<quint64>::max();
         if (follow && !command.sequence && lastSeq == maxSeq)
             return;

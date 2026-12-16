@@ -351,10 +351,10 @@ class RocketMqDatabase final : public Database {
             if (queueTopic.isEmpty()) fail("RocketMQ 队列缺少 Topic");
             QVector<QVariant> row{boundText(broker.name,out),boundText(queueTopic,out),id};
             if (group.isEmpty()) {
-                row << data.value("minOffset").toInteger() << data.value("maxOffset").toInteger();
+                row << jsonInteger(data.value("minOffset")) << jsonInteger(data.value("maxOffset"));
             } else {
-                const auto stored = data.value("consumerOffset").toInteger();
-                const auto head = data.value("brokerOffset").toInteger();
+                const auto stored = jsonInteger(data.value("consumerOffset"));
+                const auto head = jsonInteger(data.value("brokerOffset"));
                 if (stored < 0 || head < 0) fail("RocketMQ 返回无效的消息位点");
                 row << stored << head << qMax<qint64>(0,head-stored);
             }

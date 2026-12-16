@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/json_integer.hpp"
 #include "collector.hpp"
 #include "worker_transport.hpp"
 
@@ -75,7 +76,7 @@ public:
                 active_ = true;
             else if (command == QStringLiteral("COMMIT") || command == QStringLiteral("ROLLBACK") || command == QStringLiteral("END"))
                 active_ = false;
-            out.affectedRows = reply.value(QStringLiteral("affectedRows")).toInteger(0);
+            out.affectedRows = jsonInteger(reply.value(QStringLiteral("affectedRows")), 0);
             const auto cols = reply.value(QStringLiteral("columns")).toArray();
             const auto types = reply.value(QStringLiteral("types")).toArray();
             for (int i = 0; i < cols.size(); ++i) {

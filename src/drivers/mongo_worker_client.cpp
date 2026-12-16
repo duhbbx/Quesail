@@ -1,5 +1,6 @@
 #include "quesail/database.hpp"
 #include "quesail/document_commands.hpp"
+#include "quesail/json_integer.hpp"
 #include "collector.hpp"
 #include "worker_transport.hpp"
 
@@ -107,7 +108,7 @@ public:
             result.columns = QStringList{QStringLiteral("文档")};
             result.columnTypes = QStringList{QStringLiteral("Extended JSON")};
             if (reply.contains(QStringLiteral("affectedRows")))
-                result.affectedRows = reply.value(QStringLiteral("affectedRows")).toInteger(0);
+                result.affectedRows = jsonInteger(reply.value(QStringLiteral("affectedRows")), 0);
             for (const auto &rowVal : reply.value(QStringLiteral("rows")).toArray()) {
                 if (cancel && cancel->load()) {
                     result.cancelled = true;

@@ -1,5 +1,6 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/json_integer.hpp"
 #include "../core/client_codec.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
@@ -147,7 +148,7 @@ public:
             if (meta.size() > 4096)
                 fail("TDengine 查询列数超过限制");
             if (meta.isEmpty()) {
-                out.affectedRows = obj.value(QStringLiteral("rows")).toInteger(0);
+                out.affectedRows = jsonInteger(obj.value(QStringLiteral("rows")), 0);
                 return out;
             }
             for (const auto &entry : meta) {
