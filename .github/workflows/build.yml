@@ -444,6 +444,9 @@ jobs:
           }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cliOut = & "dist/Quesail-Win$($env:EDITION)-x64/quesail-cli.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Win$($env:EDITION) CLI shim version: $cliOut"
           if ($env:EDITION -eq '7') {
             & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows7-x86_64
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -539,6 +542,9 @@ jobs:
           Copy-Item LICENSE,NOTICE $stage
           & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cliOut = & "$stage/quesail-cli.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Modern Windows CLI shim version: $cliOut"
 
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
           $editionList = $env:EDITIONS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }

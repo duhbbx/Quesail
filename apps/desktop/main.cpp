@@ -32,6 +32,17 @@
 #include <QTranslator>
 #include <exception>
 #include <typeinfo>
+#ifdef QUESAIL_EMBEDDED_AGENT_CLI
+#include "agent_cli.hpp"
+#include <cstring>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <cstdio>
+#endif
+#endif
 
 namespace {
 class QuesailApplication final : public QApplication {
@@ -83,6 +94,27 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
+#ifdef QUESAIL_EMBEDDED_AGENT_CLI
+    if (argc > 1 && std::strcmp(argv[1], "--quesail-cli") == 0) {
+#ifdef _WIN32
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            auto rebindConsole = [](DWORD stdId, const char *device, const char *mode, FILE *stream) {
+                HANDLE h = GetStdHandle(stdId);
+                if (h != NULL && h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_CHAR) {
+#ifdef _MSC_VER
+#pragma warning(suppress: 4996)
+#endif
+                    std::freopen(device, mode, stream);
+                }
+            };
+            rebindConsole(STD_INPUT_HANDLE, "CONIN$", "r", stdin);
+            rebindConsole(STD_OUTPUT_HANDLE, "CONOUT$", "w", stdout);
+            rebindConsole(STD_ERROR_HANDLE, "CONOUT$", "w", stderr);
+        }
+#endif
+        return runAgentCliMain(argc, argv);
+    }
+#endif
     StartupTiming startup;
     QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QuesailApplication app(argc, argv);
