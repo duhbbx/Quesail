@@ -144,7 +144,7 @@ FieldRow reportObjectRow(const TableObject& object, bool comments) {
     return {cells[0],cells[1],cells[2],cells[3],comments ? cells[4] : QString{}};
 }
 QByteArray hex(const QColor& color) { return color.name().mid(1).toLatin1().toUpper(); }
-constexpr std::array<int,5> fieldWidths{21,19,14,15,31};
+constexpr std::array<int,5> fieldWidths{24,17,13,15,31};
 constexpr int documentWidth = 9506; // A4 width minus both side margins in twips.
 const QColor titleDarkColor("#0F172A"); // theme-allow: print document palette
 const QColor bodyColor("#1E293B"); // theme-allow: print document palette
@@ -1052,7 +1052,7 @@ void exportDatabaseDictionary(const DatabaseDictionary& dictionary, const Dictio
             report.text(title,34,true,false,0,0,&layout.titleFont);
             report.text(dictionaryText(layout.subtitle,dictionary),20,false,false,0,0,&layout.subtitleFont);
             report.coverCallout(scope, notes, &layout.notesFont);
-            report.artwork(artwork,1.,0.34);
+            report.artwork(artwork,1.,0.44);
             report.text(dictionaryText(layout.coverFooter,dictionary),14,false,true,0,0,&layout.coverFooterFont);
             if (!sections.isEmpty()) report.nextPage();
         }

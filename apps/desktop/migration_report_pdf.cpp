@@ -243,7 +243,9 @@ QString prepareReportHtmlForPrint(const QString &rawHtml) {
         "table,table.data{width:100%;border-collapse:collapse;font-size:8.5pt;margin:6px 0 14px 0;}"
         "th,table.data th{background:#1E3A5F;color:#FFFFFF;border:1px solid #1E3A5F;padding:7px 8px;font-weight:700;text-align:left;}" // theme-allow: print document palette
         "td,table.data td{border:1px solid #DCE5EF;padding:6px 8px;vertical-align:middle;}" // theme-allow: print document palette
+        "table table td{border:0;padding:0;margin:0;}"
         "tr.alt td{background:#F8FAFC;}" // theme-allow: print document palette
+        "tr.alt table td{background:transparent;}"
         "code{background:#F1F5F9;padding:1px 4px;font-family:'%3',monospace;font-size:8.5pt;color:#0F172A;}" // theme-allow: print document palette
         "ul,ol{margin:4px 0 10px 18px;padding:0;}"
         "li{margin-bottom:3px;}"

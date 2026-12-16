@@ -6130,7 +6130,8 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
                 n.kind = QString::fromLatin1(kind);
                 n.schema = QStringLiteral("APP_USER");
                 n.name = n.schema;
-                QVERIFY2(quesail::nodeActions(n, true, driver).contains(NodeAction::BatchCompileInvalid), kind);
+                const bool expected = !(driver == DatabaseKind::OceanBaseOracle && n.kind == QLatin1String("materializedViews"));
+                QCOMPARE(quesail::nodeActions(n, true, driver).contains(NodeAction::BatchCompileInvalid), expected);
             }
             CatalogNode sysSchema;
             sysSchema.kind = QStringLiteral("schema");

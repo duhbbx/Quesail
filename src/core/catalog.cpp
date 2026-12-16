@@ -2694,14 +2694,14 @@ CatalogObjectHealth catalogObjectHealth(const CatalogNode &node) {
     return CatalogObjectHealth::Normal;
   if (const auto exactDetail = classifyStatus(detailUpper))
     return *exactDetail;
-  if (detailUpper.startsWith(QLatin1String("INVALID ·")) ||
+  if (detailUpper.startsWith(QStringLiteral("INVALID ·")) ||
       detailUpper.startsWith(QLatin1String("INVALID ")) ||
-      detailUpper.endsWith(QLatin1String("· INVALID")) ||
+      detailUpper.endsWith(QStringLiteral("· INVALID")) ||
       node.detail.trimmed().endsWith(QStringLiteral("· 无效")))
     return CatalogObjectHealth::Invalid;
-  if (detailUpper.startsWith(QLatin1String("NEEDS_COMPILE ·")) ||
-      detailUpper.startsWith(QLatin1String("STALE ·")) ||
-      detailUpper.startsWith(QLatin1String("BODY_INVALID ·")))
+  if (detailUpper.startsWith(QStringLiteral("NEEDS_COMPILE ·")) ||
+      detailUpper.startsWith(QStringLiteral("STALE ·")) ||
+      detailUpper.startsWith(QStringLiteral("BODY_INVALID ·")))
     return CatalogObjectHealth::Warning;
   return CatalogObjectHealth::Normal;
 }

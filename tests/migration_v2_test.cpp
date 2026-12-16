@@ -990,7 +990,8 @@ private slots:
             portrait, strategy, preChecks, QStringLiteral("RepSrc"), QStringLiteral("RepDst"));
         QVERIFY(assessHtml.contains(QStringLiteral("ledger")));
 
-        const QString assessPdfPath = dir.filePath(QStringLiteral("assessment.pdf"));
+        const QDir exportDir(qEnvironmentVariable("QUESAIL_TEST_MIGRATION_EXPORT_DIR", dir.path()));
+        const QString assessPdfPath = exportDir.filePath(QStringLiteral("assessment.pdf"));
         QString err;
         QVERIFY2(quesail::ui::exportHtmlReportToPdf(assessHtml, assessPdfPath, QStringLiteral("Assessment Report"), &err),
                  qPrintable(err));
@@ -1014,7 +1015,7 @@ private slots:
         const QString migHtml = quesail::renderMigrationReportHtml(report);
         QVERIFY(migHtml.contains(QStringLiteral("ledger")));
 
-        const QString migPdfPath = dir.filePath(QStringLiteral("migration_report.pdf"));
+        const QString migPdfPath = exportDir.filePath(QStringLiteral("migration_report.pdf"));
         QVERIFY2(quesail::ui::exportHtmlReportToPdf(migHtml, migPdfPath, QStringLiteral("Migration Report"), &err),
                  qPrintable(err));
         const QFileInfo migInfo(migPdfPath);
@@ -1026,7 +1027,7 @@ private slots:
             QVERIFY(f.read(5) == QByteArray("%PDF-"));
         }
 
-        const QString migDocxPath = dir.filePath(QStringLiteral("migration_report.docx"));
+        const QString migDocxPath = exportDir.filePath(QStringLiteral("migration_report.docx"));
         QVERIFY2(quesail::ui::exportHtmlReportToDocx(migHtml, migDocxPath, QStringLiteral("Migration Report"), &err),
                  qPrintable(err));
         {
@@ -1036,6 +1037,11 @@ private slots:
             QVERIFY(bytes.size() > 500);
             QVERIFY(bytes.startsWith(QByteArray("PK\x03\x04", 4)));
             QVERIFY(bytes.contains("word/document.xml"));
+            QVERIFY(bytes.contains("word/styles.xml"));
+            QVERIFY(bytes.contains("word/footer.xml"));
+            QVERIFY(bytes.contains("<w:tblHeader/>"));
+            QVERIFY(bytes.contains("<w:tblCellMar>"));
+            QVERIFY(bytes.contains("<w:cantSplit/>"));
             QVERIFY(!bytes.contains("header1.xml"));
             QVERIFY(!bytes.contains("PowerPlusWaterMarkObject"));
         }

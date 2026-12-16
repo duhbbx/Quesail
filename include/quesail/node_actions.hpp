@@ -1023,20 +1023,22 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
         const auto after=actions.indexOf(A::NewQuery);
         actions.insert(after<0?actions.size():after+1,A::NewSourceList);
     }
+    if (supportsBulkTables(driver,kind)) {
+        const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";
+        actions.removeAll(A::TruncateTable);
+        if (!single || !actions.contains(A::DeleteRows)) {
+            const auto refresh=actions.indexOf(A::Refresh);
+            auto index=refresh<0 ? int(actions.size()) : int(refresh);
+            if (index && actions[index-1]!=A::Separator) actions.insert(index++, A::Separator);
+            actions.insert(index++,A::ClearAllTables);
+            if (!single && !isRedisFamily(driver)) actions.insert(index++,A::DropAllTables);
+            if (index<actions.size() && actions[index]!=A::Separator) actions.insert(index,A::Separator);
+        }
+    }
     if (supportsFolderBatchCompile(driver, kind) && !actions.contains(A::BatchCompileInvalid)) {
         const auto refresh = actions.indexOf(A::Refresh);
         actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
-    if (!supportsBulkTables(driver,kind)) return actions;
-    const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";
-    actions.removeAll(A::TruncateTable);
-    if (single && actions.contains(A::DeleteRows)) return actions;
-    const auto refresh=actions.indexOf(A::Refresh);
-    auto index=refresh<0 ? int(actions.size()) : int(refresh);
-    if (index && actions[index-1]!=A::Separator) actions.insert(index++, A::Separator);
-    actions.insert(index++,A::ClearAllTables);
-    if (!single && !isRedisFamily(driver)) actions.insert(index++,A::DropAllTables);
-    if (index<actions.size() && actions[index]!=A::Separator) actions.insert(index,A::Separator);
     return actions;
 }
 
