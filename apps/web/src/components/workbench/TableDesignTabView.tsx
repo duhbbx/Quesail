@@ -255,8 +255,9 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
         </Space>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <Tabs
+          className="qs-workbench-tabs qs-workbench-tabs--inner qs-workbench-tabs--scroll"
           size="small"
           activeKey={activeSubTab}
           onChange={setActiveSubTab}

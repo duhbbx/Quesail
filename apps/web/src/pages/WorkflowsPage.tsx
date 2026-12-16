@@ -67,8 +67,8 @@ export const WorkflowsPage: React.FC = () => {
     if (res.items.length > 0) {
       const target = res.items.find((w) => w.id === selectedWfId) || res.items[0];
       setSelectedWfId(target.id);
-      setNodes(target.draftGraph.nodes);
-      setEdges(target.draftGraph.edges);
+      setNodes(target.draftGraph?.nodes || []);
+      setEdges(target.draftGraph?.edges || []);
     }
   };
 
@@ -96,8 +96,8 @@ export const WorkflowsPage: React.FC = () => {
     setSelectedWfId(id);
     const wf = workflows.find((w) => w.id === id);
     if (wf) {
-      setNodes(wf.draftGraph.nodes);
-      setEdges(wf.draftGraph.edges);
+      setNodes(wf.draftGraph?.nodes || []);
+      setEdges(wf.draftGraph?.edges || []);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       setValidation(null);
@@ -105,7 +105,7 @@ export const WorkflowsPage: React.FC = () => {
   };
 
   const handleDropKind = (kind: WorkflowNodeKind, pos: { x: number; y: number }) => {
-    const id = `n-${Date.now()}`;
+    const id = `n-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const labelMap: Record<WorkflowNodeKind, string> = {
       start: t('workflows.node.start'),
       policy_check: t('workflows.node.policy_check'),
@@ -131,10 +131,15 @@ export const WorkflowsPage: React.FC = () => {
     };
     setNodes((prev) => [...prev, nextNode]);
     setSelectedNodeId(id);
+    message.success(`已添加节点: ${labelMap[kind]}`);
   };
 
   const handleSaveDraft = async () => {
-    if (!currentWf) return;
+    if (!currentWf) {
+      setNewTplModalOpen(true);
+      message.info('当前无选中模板，请先命名以保存为新审批流模板');
+      return;
+    }
     await api.saveWorkflowDraft({
       ...currentWf,
       draftGraph: { nodes, edges }
@@ -144,8 +149,8 @@ export const WorkflowsPage: React.FC = () => {
   };
 
   const handleValidate = async () => {
-    if (!currentWf) return;
-    const res = await api.validateWorkflow(currentWf.id, { nodes, edges });
+    const wfId = currentWf?.id || 'draft-temp';
+    const res = await api.validateWorkflow(wfId, { nodes, edges });
     setValidation(res);
     if (res.valid) {
       message.success('DAG 校验通过（无环、全连通、条件分支含兜底出口）');
@@ -155,7 +160,11 @@ export const WorkflowsPage: React.FC = () => {
   };
 
   const handlePublish = async () => {
-    if (!currentWf) return;
+    if (!currentWf) {
+      setNewTplModalOpen(true);
+      message.info('请先新建审批流模板再发布版本');
+      return;
+    }
     const val = await api.validateWorkflow(currentWf.id, { nodes, edges });
     setValidation(val);
     if (!val.valid) {
@@ -242,15 +251,17 @@ export const WorkflowsPage: React.FC = () => {
                 draggable
                 onDragStart={(e) => {
                   e.dataTransfer.setData('application/quesail-node-kind', item.kind);
+                  e.dataTransfer.setData('text/plain', item.kind);
                   e.dataTransfer.effectAllowed = 'move';
                 }}
-                onClick={() => handleDropKind(item.kind, { x: 260 + nodes.length * 30, y: 140 })}
+                onClick={() => handleDropKind(item.kind, { x: 240 + (nodes.length % 5) * 40, y: 120 + Math.floor(nodes.length / 5) * 60 })}
                 style={{
                   padding: '8px 10px',
                   borderRadius: 6,
                   border: `1px dashed ${themeSpec.colors.border}`,
                   background: themeSpec.colors.bgSubtle,
-                  cursor: 'grab'
+                  cursor: 'grab',
+                  userSelect: 'none'
                 }}
               >
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{t(item.labelKey as never)}</div>
@@ -261,8 +272,9 @@ export const WorkflowsPage: React.FC = () => {
         </Card>
 
         {/* Center React Flow Canvas */}
-        <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <WorkflowGraphCanvas
+            key={selectedWfId || 'new-workflow-draft'}
             nodes={nodes}
             edges={edges}
             onChange={(nextNodes, nextEdges) => {
@@ -517,7 +529,10 @@ export const WorkflowsPage: React.FC = () => {
         onCancel={() => setNewTplModalOpen(false)}
         onOk={async () => {
           if (!newTplName.trim()) return;
-          const created = await api.saveWorkflowDraft({ tplName: newTplName.trim() });
+          const created = await api.saveWorkflowDraft({
+            tplName: newTplName.trim(),
+            draftGraph: nodes.length > 0 || edges.length > 0 ? { nodes, edges } : undefined
+          });
           setNewTplName('');
           setNewTplModalOpen(false);
           await loadWorkflows();

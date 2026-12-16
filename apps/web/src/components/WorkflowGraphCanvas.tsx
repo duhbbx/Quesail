@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -13,7 +13,8 @@ import {
   type Node,
   type NodeProps,
   type OnEdgesChange,
-  type OnNodesChange
+  type OnNodesChange,
+  type ReactFlowInstance
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Tag } from 'antd';
@@ -84,7 +85,7 @@ const QuesailWorkflowNode: React.FC<NodeProps<Node<QuesailNodeData>>> = ({ data,
         background: bgColor,
         border: `2px solid ${borderColor}`,
         color: c.textPrimary,
-        boxShadow: selected ? `0 0 0 3px ${c.accentSoft}` : '0 2px 6px rgba(0,0,0,0.06)'
+        boxShadow: selected ? `0 0 0 2px ${c.accentSoft}` : 'none'
       }}
     >
       {data.kind !== 'start' && (
@@ -145,6 +146,12 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   onDropKind
 }) => {
   const { themeSpec } = useApp();
+  const rfInstanceRef = useRef<ReactFlowInstance<Node<QuesailNodeData>, Edge> | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [nodeMeta, setNodeMeta] = useState<
+    Record<string, Pick<Node<QuesailNodeData>, 'measured' | 'selected' | 'dragging'>>
+  >({});
+  const [edgeMeta, setEdgeMeta] = useState<Record<string, { selected?: boolean }>>({});
 
   const rfNodes = useMemo<Node<QuesailNodeData>[]>(
     () =>
@@ -152,12 +159,15 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         id: n.id,
         type: 'quesailNode',
         position: n.position,
+        measured: nodeMeta[n.id]?.measured,
+        selected: nodeMeta[n.id]?.selected,
+        dragging: nodeMeta[n.id]?.dragging,
         data: {
           ...n.data,
           runtimeStatus: runtimeStatusMap?.[n.id]
         }
       })),
-    [nodes, runtimeStatusMap]
+    [nodes, runtimeStatusMap, nodeMeta]
   );
 
   const rfEdges = useMemo<Edge[]>(
@@ -166,6 +176,7 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         id: e.id,
         source: e.source,
         target: e.target,
+        selected: edgeMeta[e.id]?.selected,
         label: e.label || e.data?.conditionLabel,
         data: e.data,
         animated: e.data?.isDefault === true,
@@ -175,13 +186,32 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           strokeWidth: 1.8
         }
       })),
-    [edges, themeSpec.colors.accent, themeSpec.colors.warning]
+    [edges, edgeMeta, themeSpec.colors.accent, themeSpec.colors.warning]
   );
 
   const handleNodesChange: OnNodesChange<Node<QuesailNodeData>> = useCallback(
     (changes) => {
+      const applied = changes.applyTo(rfNodes);
+      const nextMeta: Record<string, Pick<Node<QuesailNodeData>, 'measured' | 'selected' | 'dragging'>> = {};
+      for (const n of applied) {
+        if (n.measured || n.selected || n.dragging) {
+          nextMeta[n.id] = {
+            measured: n.measured,
+            selected: n.selected,
+            dragging: n.dragging
+          };
+        }
+      }
+      setNodeMeta(nextMeta);
       if (readOnly || !onChange) return;
-      const updated = changes.applyTo(rfNodes).map((n) => ({
+      const structureOrPosChanged =
+        applied.length !== nodes.length ||
+        applied.some((n, idx) => {
+          const orig = nodes[idx];
+          return !orig || orig.id !== n.id || orig.position.x !== n.position.x || orig.position.y !== n.position.y;
+        });
+      if (!structureOrPosChanged) return;
+      const updated = applied.map((n) => ({
         id: n.id,
         type: n.type || 'quesailNode',
         position: n.position,
@@ -202,13 +232,28 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       }));
       onChange(updated, edges);
     },
-    [readOnly, onChange, rfNodes, edges]
+    [readOnly, onChange, rfNodes, nodes, edges]
   );
 
   const handleEdgesChange: OnEdgesChange = useCallback(
     (changes) => {
+      const applied = changes.applyTo(rfEdges);
+      const nextMeta: Record<string, { selected?: boolean }> = {};
+      for (const e of applied) {
+        if (e.selected) {
+          nextMeta[e.id] = { selected: e.selected };
+        }
+      }
+      setEdgeMeta(nextMeta);
       if (readOnly || !onChange) return;
-      const updated = changes.applyTo(rfEdges).map((e) => ({
+      const structureChanged =
+        applied.length !== edges.length ||
+        applied.some((e, idx) => {
+          const orig = edges[idx];
+          return !orig || orig.id !== e.id || orig.source !== e.source || orig.target !== e.target;
+        });
+      if (!structureChanged) return;
+      const updated = applied.map((e) => ({
         id: e.id,
         source: e.source,
         target: e.target,
@@ -217,7 +262,7 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       }));
       onChange(nodes, updated);
     },
-    [readOnly, onChange, rfEdges, nodes]
+    [readOnly, onChange, rfEdges, nodes, edges]
   );
 
   const handleConnect = useCallback(
@@ -245,24 +290,63 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   return (
     <div
       className="qs-flow-container"
+      style={
+        dragOver
+          ? {
+              borderColor: themeSpec.colors.accent,
+              boxShadow: `inset 0 0 0 2px ${themeSpec.colors.accentBorder}`
+            }
+          : undefined
+      }
       onDragOver={(e) => {
-        if (!readOnly) e.preventDefault();
+        if (!readOnly) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          if (!dragOver) setDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+          setDragOver(false);
+        }
       }}
       onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
         if (readOnly || !onDropKind) return;
-        const kind = e.dataTransfer.getData('application/quesail-node-kind') as WorkflowNodeKind;
+        const kind = (
+          e.dataTransfer.getData('application/quesail-node-kind') ||
+          e.dataTransfer.getData('text/plain')
+        ).trim() as WorkflowNodeKind;
         if (!kind) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        onDropKind(kind, {
-          x: Math.max(20, e.clientX - rect.left - 80),
-          y: Math.max(20, e.clientY - rect.top - 30)
-        });
+        if (rfInstanceRef.current) {
+          const flowPos = rfInstanceRef.current.screenToFlowPosition({
+            x: e.clientX,
+            y: e.clientY
+          });
+          onDropKind(kind, {
+            x: Math.round(flowPos.x - 85),
+            y: Math.round(flowPos.y - 26)
+          });
+        } else {
+          const rect = e.currentTarget.getBoundingClientRect();
+          onDropKind(kind, {
+            x: Math.max(20, e.clientX - rect.left - 85),
+            y: Math.max(20, e.clientY - rect.top - 26)
+          });
+        }
       }}
     >
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={nodeTypes}
+        onInit={(instance) => {
+          rfInstanceRef.current = instance;
+          if (nodes.length > 0) {
+            requestAnimationFrame(() => instance.fitView({ padding: 0.2 }));
+          }
+        }}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={handleConnect}
@@ -281,7 +365,7 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         elementsSelectable={!readOnly}
-        fitView
+        fitViewOptions={{ padding: 0.2 }}
         className={themeSpec.isDark ? 'dark' : 'light'}
       >
         <Background color={themeSpec.colors.borderSubtle} gap={18} />

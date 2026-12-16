@@ -1305,15 +1305,57 @@ export const api = {
   },
 
   // Workflows
-  listWorkflows: async (): Promise<{ items: WorkflowTemplate[] }> =>
-    ensureItems(
-      await request<{ items?: WorkflowTemplate[] | null }>('/workflows', { method: 'GET' }, () => ({
-        items: previewStore.workflows
-      }))
-    ),
+  listWorkflows: async (): Promise<{ items: WorkflowTemplate[] }> => {
+    const raw = await request<{ items?: RawRecord[] | null }>('/workflows', { method: 'GET' }, () => ({
+      items: previewStore.workflows
+    }));
+    const normalizeWorkflow = (item: RawRecord): WorkflowTemplate => {
+      const tpl = (item.template ?? item) as RawRecord;
+      const ver = item.version as RawRecord | null | undefined;
+      const rawGraph = (ver?.graph ?? ver?.graphJson ?? tpl.draftGraph ?? { nodes: [], edges: [] }) as RawRecord;
+      const normVer = ver
+        ? {
+            id: String(ver.id || ''),
+            tplId: String(ver.tplId || tpl.id || ''),
+            verNum: Number(ver.verNum || 1),
+            graphJson: {
+              nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
+              edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
+            },
+            createdBy: String(ver.createdBy || 'admin'),
+            createdMs: Number(ver.createdMs || Date.now())
+          }
+        : undefined;
+      return {
+        id: String(tpl.id || ''),
+        tplName: String(tpl.tplName || '未命名审批流'),
+        projectId: tpl.projectId ?? null,
+        activeVerId: tpl.activeVerId ?? null,
+        isEnabled: tpl.isEnabled !== undefined ? Boolean(tpl.isEnabled) : true,
+        matchJson: tpl.matchJson ?? tpl.match ?? { envTiers: ['prod'], ticketKinds: ['sql_change'] },
+        draftGraph: {
+          nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
+          edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
+        },
+        versions: normVer ? [normVer] : Array.isArray(tpl.versions) ? tpl.versions : [],
+        createdMs: Number(tpl.createdMs || Date.now()),
+        updatedMs: Number(tpl.updatedMs || Date.now())
+      };
+    };
+    const items = Array.isArray(raw.items) ? raw.items.map(normalizeWorkflow) : [];
+    return { items };
+  },
 
-  saveWorkflowDraft: (payload: Partial<WorkflowTemplate>) =>
-    request<WorkflowTemplate>('/workflows', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  saveWorkflowDraft: async (payload: Partial<WorkflowTemplate>): Promise<WorkflowTemplate> => {
+    const body = {
+      id: payload.id,
+      tplName: payload.tplName || '新建审批流',
+      projectId: payload.projectId ?? null,
+      isEnabled: payload.isEnabled ?? true,
+      match: payload.matchJson || { envTiers: ['prod'], ticketKinds: ['sql_change'] },
+      graph: payload.draftGraph || { nodes: [], edges: [] }
+    };
+    const raw = await request<RawRecord>('/workflows', { method: 'POST', body: JSON.stringify(body) }, () => {
       if (payload.id) {
         const idx = previewStore.workflows.findIndex((w) => w.id === payload.id);
         if (idx >= 0) {
@@ -1334,12 +1376,31 @@ export const api = {
       };
       previewStore.workflows.push(created);
       return created;
-    }),
+    });
+    const tpl = (raw.template ?? raw) as RawRecord;
+    const ver = raw.version as RawRecord | null | undefined;
+    const rawGraph = (ver?.graph ?? ver?.graphJson ?? tpl.draftGraph ?? payload.draftGraph ?? { nodes: [], edges: [] }) as RawRecord;
+    return {
+      id: String(tpl.id || payload.id || ''),
+      tplName: String(tpl.tplName || body.tplName),
+      projectId: tpl.projectId ?? null,
+      activeVerId: tpl.activeVerId ?? null,
+      isEnabled: tpl.isEnabled !== undefined ? Boolean(tpl.isEnabled) : true,
+      matchJson: tpl.matchJson ?? tpl.match ?? body.match,
+      draftGraph: {
+        nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
+        edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
+      },
+      versions: Array.isArray(tpl.versions) ? tpl.versions : [],
+      createdMs: Number(tpl.createdMs || Date.now()),
+      updatedMs: Number(tpl.updatedMs || Date.now())
+    };
+  },
 
-  validateWorkflow: (workflowId: string, graphJson: WorkflowTemplate['draftGraph']) =>
-    request<WorkflowValidationResponse>(
+  validateWorkflow: async (workflowId: string, graphJson: WorkflowTemplate['draftGraph']): Promise<WorkflowValidationResponse> => {
+    const raw = await request<RawRecord>(
       `/workflows/${workflowId}/validate`,
-      { method: 'POST', body: JSON.stringify({ graphJson }) },
+      { method: 'POST', body: JSON.stringify({ graph: graphJson }) },
       () => {
         const errors: string[] = [];
         const warnings: string[] = [];
@@ -1395,12 +1456,18 @@ export const api = {
 
         return { valid: errors.length === 0, errors, warnings };
       }
-    ),
+    );
+    return {
+      valid: Boolean(raw.valid),
+      errors: Array.isArray(raw.errors) ? raw.errors : [],
+      warnings: Array.isArray(raw.warnings) ? raw.warnings : []
+    };
+  },
 
-  publishWorkflow: (workflowId: string, graphJson: WorkflowTemplate['draftGraph']) =>
-    request<WorkflowVersion>(
+  publishWorkflow: async (workflowId: string, graphJson: WorkflowTemplate['draftGraph']): Promise<WorkflowVersion> => {
+    const raw = await request<RawRecord>(
       `/workflows/${workflowId}/publish`,
-      { method: 'POST', body: JSON.stringify({ graphJson }) },
+      { method: 'POST', body: JSON.stringify({ graph: graphJson }) },
       () => {
         const wf = previewStore.workflows.find((w) => w.id === workflowId);
         const verNum = (wf?.versions?.[0]?.verNum || 0) + 1;
@@ -1418,7 +1485,21 @@ export const api = {
         }
         return ver;
       }
-    ),
+    );
+    const ver = (raw.version ?? raw) as RawRecord;
+    const rawGraph = (ver.graph ?? ver.graphJson ?? graphJson) as RawRecord;
+    return {
+      id: String(ver.id || ''),
+      tplId: String(ver.tplId || workflowId),
+      verNum: Number(ver.verNum || 1),
+      graphJson: {
+        nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
+        edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
+      },
+      createdBy: String(ver.createdBy || 'admin'),
+      createdMs: Number(ver.createdMs || Date.now())
+    };
+  },
 
   // Tickets
   listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }): Promise<{ items: TicketItem[] }> =>

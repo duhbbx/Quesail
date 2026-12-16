@@ -841,7 +841,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const resultSection = (
     <div className="qs-flat-pane">
       <Tabs
-        className="qs-workbench-tabs"
+        className="qs-workbench-tabs qs-workbench-tabs--inner"
         size="small"
         activeKey={activeBottomTab}
         onChange={setActiveBottomTab}

@@ -104,6 +104,14 @@ export const MainLayout: React.FC = () => {
     }
   };
 
+  const handleSshOpsClick = () => {
+    if (isWorkbenchRoute) {
+      window.dispatchEvent(new CustomEvent('quesail:open-ssh-ops'));
+    } else {
+      navigate('/', { state: { openSshOps: true } });
+    }
+  };
+
   const connectionMenuItems: MenuProps['items'] = [
     {
       key: 'new-conn',
@@ -188,7 +196,7 @@ export const MainLayout: React.FC = () => {
                 type="button"
                 className="qs-quick-btn"
                 data-active={active ? 'true' : 'false'}
-                onClick={() => navigate(item.key)}
+                onClick={() => (item.key === '/ops' ? handleSshOpsClick() : navigate(item.key))}
                 style={
                   active
                     ? {

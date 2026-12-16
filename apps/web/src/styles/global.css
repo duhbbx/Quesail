@@ -379,22 +379,68 @@ body,
 
 .qs-workbench-tabs > .ant-tabs-nav {
   margin-bottom: 0 !important;
-  padding: 2px 8px 0;
+  padding: 0 4px;
+  min-height: 31px;
   background: var(--qs-bgPanelHeader);
   border-bottom: 1px solid var(--qs-borderSubtle);
   flex-shrink: 0;
 }
 
+.qs-workbench-tabs > .ant-tabs-nav::before {
+  border-bottom: none !important;
+}
+
 .qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab {
-  border-radius: 4px 4px 0 0 !important;
-  border-color: transparent !important;
+  border-radius: 0 !important;
+  border: none !important;
+  border-right: 1px solid var(--qs-borderSubtle) !important;
+  border-top: 2px solid transparent !important;
+  margin: 0 !important;
   background: transparent !important;
-  padding: 4px 10px !important;
+  padding: 5px 10px !important;
+  font-size: 12px;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab:hover {
+  background: var(--qs-bgHover) !important;
 }
 
 .qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active {
   background: var(--qs-bgSurface) !important;
-  border-color: var(--qs-borderSubtle) var(--qs-borderSubtle) var(--qs-bgSurface) !important;
+  border-top-color: var(--qs-accent) !important;
+  border-bottom: 1px solid var(--qs-bgSurface) !important;
+  margin-bottom: -1px !important;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-nav-add {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  min-width: 28px;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-nav-add:hover {
+  background: var(--qs-bgHover) !important;
+}
+
+/* Inner result / design / SSH sub-tabs: flat minimal underline strip */
+.qs-workbench-tabs--inner > .ant-tabs-nav {
+  padding: 0 10px;
+  min-height: 28px;
+  background: var(--qs-bgSubtle);
+}
+
+.qs-workbench-tabs--inner > .ant-tabs-nav .ant-tabs-tab {
+  padding: 4px 2px !important;
+  margin: 0 14px 0 0 !important;
+  font-size: 12px;
+  border-radius: 0 !important;
+}
+
+.qs-workbench-tabs--inner > .ant-tabs-nav .ant-tabs-ink-bar {
+  height: 2px !important;
+  background: var(--qs-accent) !important;
 }
 
 .qs-workbench-tabs > .ant-tabs-content-holder {
@@ -421,4 +467,9 @@ body,
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.qs-workbench-tabs--scroll > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+  overflow: auto;
+  padding: 10px 12px;
 }

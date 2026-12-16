@@ -6,7 +6,8 @@ export type WorkspaceTabKind =
   | 'table_data'
   | 'table_design'
   | 'object_source'
-  | 'objects_list';
+  | 'objects_list'
+  | 'ssh_ops';
 
 export interface WorkspaceTab {
   key: string;

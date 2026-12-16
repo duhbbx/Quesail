@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Space, Tabs } from 'antd';
 import {
+  CloudServerOutlined,
   CodeOutlined,
   FileTextOutlined,
   PlusOutlined,
@@ -19,6 +20,7 @@ import { TableDataTabView } from '../components/workbench/TableDataTabView';
 import { TableDesignTabView } from '../components/workbench/TableDesignTabView';
 import { ObjectSourceTabView } from '../components/workbench/ObjectSourceTabView';
 import { ObjectsListTabView } from '../components/workbench/ObjectsListTabView';
+import { SshOpsTabView } from '../components/workbench/SshOpsTabView';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
@@ -68,6 +70,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <FileTextOutlined />;
     case 'objects_list':
       return <UnorderedListOutlined />;
+    case 'ssh_ops':
+      return <CloudServerOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -79,6 +83,7 @@ export const WorkbenchPage: React.FC = () => {
   const { assets, projects, activeAssetId, setActiveAssetId } = useApp();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
+  const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
   const selectedAsset = useMemo(
     () => dbAssets.find((a) => a.id === activeAssetId) || dbAssets[0] || null,
     [dbAssets, activeAssetId]
@@ -159,6 +164,33 @@ export const WorkbenchPage: React.FC = () => {
     [dbAssets, selectedAsset, selectedDb]
   );
 
+  const handleOpenSshOps = useCallback(
+    (sshAsset?: AssetItem, sshAssetId?: string) => {
+      const target =
+        sshAsset ||
+        (sshAssetId ? sshAssets.find((a) => a.id === sshAssetId) : null) ||
+        sshAssets.find((a) => a.id === activeAssetId) ||
+        sshAssets[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `ssh:${target.id}`,
+          kind: 'ssh_ops',
+          title: `${target.assetName} [SSH]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'ssh:default',
+          kind: 'ssh_ops',
+          title: 'SSH 运维',
+          assetId: ''
+        });
+      }
+    },
+    [sshAssets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
   // Listen for Top QuickEntryBar & Bottom StatusBar events
   useEffect(() => {
     const onNewQueryEvent = () => {
@@ -167,25 +199,39 @@ export const WorkbenchPage: React.FC = () => {
     const onOpenPaletteEvent = () => {
       setPaletteOpen(true);
     };
+    const onOpenSshOpsEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ assetId?: string } | undefined>;
+      handleOpenSshOps(undefined, customEv.detail?.assetId);
+    };
     window.addEventListener('quesail:new-query', onNewQueryEvent);
     window.addEventListener('quesail:open-palette', onOpenPaletteEvent);
+    window.addEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
     return () => {
       window.removeEventListener('quesail:new-query', onNewQueryEvent);
       window.removeEventListener('quesail:open-palette', onOpenPaletteEvent);
+      window.removeEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
     };
-  }, [handleNewQuery]);
+  }, [handleNewQuery, handleOpenSshOps]);
 
-  // Handle cross-route triggers (e.g., clicking "新建查询" or "⌘K" from another page)
+  // Handle cross-route triggers (e.g., clicking "新建查询" / "SSH 运维" / "⌘K" from another page)
   useEffect(() => {
-    const state = location.state as { newQuery?: boolean; openPalette?: boolean } | null;
+    const state = location.state as {
+      newQuery?: boolean;
+      openPalette?: boolean;
+      openSshOps?: boolean;
+      sshAssetId?: string;
+    } | null;
     if (state?.newQuery) {
       handleNewQuery();
       navigate('.', { replace: true, state: null });
     } else if (state?.openPalette) {
       setPaletteOpen(true);
       navigate('.', { replace: true, state: null });
+    } else if (state?.openSshOps) {
+      handleOpenSshOps(undefined, state.sshAssetId);
+      navigate('.', { replace: true, state: null });
     }
-  }, [location.state, handleNewQuery, navigate]);
+  }, [location.state, handleNewQuery, handleOpenSshOps, navigate]);
 
   const treeActions = useMemo<CatalogTreeActions>(
     () => ({
@@ -291,8 +337,7 @@ export const WorkbenchPage: React.FC = () => {
         });
       },
       onOpenSshOps: (sshAsset: AssetItem) => {
-        setActiveAssetId(sshAsset.id);
-        navigate('/ops');
+        handleOpenSshOps(sshAsset);
       },
       onEditAsset: (targetAsset: AssetItem) => {
         navigate('/admin', {
@@ -303,7 +348,7 @@ export const WorkbenchPage: React.FC = () => {
         });
       }
     }),
-    [selectedAsset, selectedDb, openOrFocusTab, handleNewQuery, activeTab, navigate, setActiveAssetId]
+    [selectedAsset, selectedDb, openOrFocusTab, handleNewQuery, handleOpenSshOps, activeTab, navigate, setActiveAssetId]
   );
 
   const insertHistorySql = (sqlText: string) => {
@@ -423,6 +468,8 @@ export const WorkbenchPage: React.FC = () => {
                     );
                   } else if (tb.kind === 'object_source' && tb.node) {
                     content = <ObjectSourceTabView asset={tabAsset} node={tb.node} />;
+                  } else if (tb.kind === 'ssh_ops') {
+                    content = <SshOpsTabView initialAssetId={tb.assetId} />;
                   } else if (tb.kind === 'objects_list') {
                     content = (
                       <ObjectsListTabView
