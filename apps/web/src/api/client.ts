@@ -22,6 +22,7 @@ import type {
   RoleItem,
   RolePermissionMatrix,
   SchemaResponse,
+  SemanticHighlightPreset,
   ServerOpsKind,
   ServerOpsResponse,
   SftpEntry,
@@ -30,6 +31,7 @@ import type {
   SshCommandCheckResponse,
   SshPresetsResponse,
   SshRecordingItem,
+  TerminalColorPreset,
   TableDataCommitPayload,
   TableDataCommitResponse,
   TableDataQueryPayload,
@@ -1707,8 +1709,76 @@ export const api = {
     ),
 
   // SSH / SFTP / ServerOps
-  getSshPresets: () =>
-    request<SshPresetsResponse>('/ssh/presets', { method: 'GET' }, () => DEMO_SSH_PRESETS),
+  getSshPresets: async (): Promise<SshPresetsResponse> => {
+    const raw = await request<RawRecord>('/ssh/presets', { method: 'GET' }, () => DEMO_SSH_PRESETS);
+
+    const mapColorNameToAnsi = (color?: string, bold?: boolean): string => {
+      const c = String(color || '').toLowerCase();
+      const map: Record<string, string> = {
+        red: bold ? '\x1b[1;91m' : '\x1b[91m',
+        green: bold ? '\x1b[1;92m' : '\x1b[92m',
+        yellow: bold ? '\x1b[1;93m' : '\x1b[93m',
+        blue: bold ? '\x1b[1;94m' : '\x1b[94m',
+        magenta: bold ? '\x1b[1;95m' : '\x1b[95m',
+        cyan: bold ? '\x1b[1;96m' : '\x1b[96m',
+        white: bold ? '\x1b[1;97m' : '\x1b[37m',
+        gray: '\x1b[90m',
+        grey: '\x1b[90m'
+      };
+      return map[c] || (bold ? '\x1b[1;33m' : '\x1b[36m');
+    };
+
+    const rawThemes = Array.isArray(raw.themes) ? raw.themes : DEMO_SSH_PRESETS.themes;
+    const themes: TerminalColorPreset[] = rawThemes.map((th: RawRecord) => {
+      const fallback =
+        DEMO_SSH_PRESETS.themes.find((d) => d.id === th.id) || DEMO_SSH_PRESETS.themes[0];
+      const pal = (th.palette || {}) as Record<string, string | undefined>;
+      return {
+        id: String(th.id || fallback.id),
+        name: String(th.name || fallback.name),
+        background: String(th.background || fallback.background),
+        foreground: String(th.foreground || fallback.foreground),
+        cursor: String(th.cursor || fallback.cursor),
+        selectionBackground: String(th.selectionBackground || fallback.selectionBackground),
+        black: String(th.black || pal.black || fallback.black),
+        red: String(th.red || pal.red || fallback.red),
+        green: String(th.green || pal.green || fallback.green),
+        yellow: String(th.yellow || pal.yellow || fallback.yellow),
+        blue: String(th.blue || pal.blue || fallback.blue),
+        magenta: String(th.magenta || pal.magenta || fallback.magenta),
+        cyan: String(th.cyan || pal.cyan || fallback.cyan),
+        white: String(th.white || pal.white || fallback.white),
+        brightBlack: String(th.brightBlack || fallback.brightBlack),
+        brightRed: String(th.brightRed || pal.red || fallback.brightRed),
+        brightGreen: String(th.brightGreen || pal.green || fallback.brightGreen),
+        brightYellow: String(th.brightYellow || pal.yellow || fallback.brightYellow),
+        brightBlue: String(th.brightBlue || pal.blue || fallback.brightBlue),
+        brightMagenta: String(th.brightMagenta || pal.magenta || fallback.brightMagenta),
+        brightCyan: String(th.brightCyan || pal.cyan || fallback.brightCyan),
+        brightWhite: String(th.brightWhite || pal.white || fallback.brightWhite)
+      };
+    });
+
+    const rawPresets = Array.isArray(raw.highlightPresets)
+      ? raw.highlightPresets
+      : DEMO_SSH_PRESETS.highlightPresets;
+    const highlightPresets: SemanticHighlightPreset[] = rawPresets.map((hp: RawRecord) => {
+      const demoMatch = DEMO_SSH_PRESETS.highlightPresets.find((d) => d.id === hp.id);
+      const rawRules = Array.isArray(hp.rules) ? hp.rules : [];
+      return {
+        id: String(hp.id || ''),
+        name: String(hp.name || ''),
+        description: String(hp.description || demoMatch?.description || hp.name || ''),
+        rules: rawRules.map((r: RawRecord) => ({
+          pattern: String(r.pattern || ''),
+          ansiColor: String(r.ansiColor || mapColorNameToAnsi(r.color, Boolean(r.bold))),
+          label: String(r.label || r.name || 'Rule')
+        }))
+      };
+    });
+
+    return { themes, highlightPresets };
+  },
 
   checkSshCommand: (assetId: string, command: string) =>
     request<SshCommandCheckResponse>(

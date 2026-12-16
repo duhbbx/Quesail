@@ -49,49 +49,12 @@ import type {
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { EnvBadge } from '../EnvBadge';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { formatPrompt, highlightCommandInput, highlightSshChunk } from './sshHighlighter';
 
 interface SshSubTabState {
   key: string;
   assetId: string;
   title: string;
-}
-
-const MAX_HIGHLIGHT_LINE_LEN = 4096;
-
-function applySemanticHighlight(
-  chunk: string,
-  preset: SemanticHighlightPreset | undefined,
-  customRegex: string
-): string {
-  if (!preset && !customRegex.trim()) return chunk;
-  if (chunk.includes('\x1b[')) return chunk;
-
-  const lines = chunk.split('\n');
-  return lines
-    .map((line) => {
-      if (line.length > MAX_HIGHLIGHT_LINE_LEN) return line;
-      let out = line;
-      if (preset) {
-        for (const r of preset.rules) {
-          try {
-            const re = new RegExp(r.pattern, 'g');
-            out = out.replace(re, (m) => `${r.ansiColor}${m}\x1b[0m`);
-          } catch {
-            // ignore invalid regex
-          }
-        }
-      }
-      if (customRegex.trim()) {
-        try {
-          const re = new RegExp(customRegex, 'g');
-          out = out.replace(re, (m) => `\x1b[1;35m${m}\x1b[0m`);
-        } catch {
-          // ignore
-        }
-      }
-      return out;
-    })
-    .join('\n');
 }
 
 interface SshTerminalPaneProps {
@@ -156,7 +119,12 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
     searchRef.current = search;
 
     const writeHighlighted = (text: string) => {
-      term.write(applySemanticHighlight(text, highlightRef.current, customRegexRef.current));
+      term.write(highlightSshChunk(text, highlightRef.current, customRegexRef.current));
+    };
+
+    const previewPrompt = 'opsadmin@quesail:~$ ';
+    const renderPreviewInputLine = () => {
+      term.write(`\r\x1b[2K${formatPrompt(previewPrompt)}${highlightCommandInput(lineBufferRef.current)}`);
     };
 
     const sendRaw = (data: string) => {
@@ -167,10 +135,24 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
           const cmd = lineBufferRef.current.trim();
           term.write('\r\n');
           if (cmd === 'help') {
-            writeHighlighted('INFO  Available demo commands: uname -a, tail-log, db-err, clear, rm -rf /\r\n');
+            writeHighlighted(
+              'INFO  Available demo commands: ls -alh, uname -a, tail-log, db-err, clear, rm -rf /\r\n'
+            );
+          } else if (cmd === 'ls' || cmd === 'ls -alh' || cmd === 'll') {
+            writeHighlighted(
+              'drwxr-xr-x 4 opsadmin opsadmin 4.0K 2026-12-16 14:30:00 /etc/quesail\r\n' +
+                '-rw-r--r-- 1 opsadmin opsadmin  18K 2026-12-16 14:28:12 /var/log/quesail/worker.log\r\n' +
+                'ERROR: /var/log/quesail/deadlock.err (permission denied on archive-01 10.20.1.18:5432)\r\n'
+            );
+          } else if (cmd === 'uname -a') {
+            writeHighlighted(
+              'Linux quesail-ops 6.8.0-generic x86_64 GNU/Linux (OK · READY)\r\n'
+            );
           } else if (cmd === 'tail-log') {
             writeHighlighted(
-              '2026-12-16T10:15:01Z INFO  worker healthy 10.20.0.10\r\n2026-12-16T10:15:02Z WARN  slow query elapsed 412ms\r\n2026-12-16T10:15:03Z ERROR connection timeout 10.20.1.18\r\n'
+              '2026-12-16T10:15:01Z INFO  worker healthy 10.20.0.10\r\n' +
+                '2026-12-16T10:15:02Z WARN  slow query elapsed 412ms\r\n' +
+                '2026-12-16T10:15:03Z ERROR connection timeout 10.20.1.18\r\n'
             );
           } else if (cmd === 'db-err') {
             writeHighlighted(
@@ -181,16 +163,20 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
           } else if (cmd) {
             writeHighlighted(`[preview-pty] executed: ${cmd}\r\n`);
           }
-          term.write('opsadmin@quesail:~$ ');
           lineBufferRef.current = '';
+          term.write(formatPrompt(previewPrompt));
         } else if (data === '\u007f') {
           if (lineBufferRef.current.length > 0) {
             lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-            term.write('\b \b');
+            renderPreviewInputLine();
           }
-        } else {
+        } else if (data === '\u0003') {
+          term.write('^C\r\n');
+          lineBufferRef.current = '';
+          term.write(formatPrompt(previewPrompt));
+        } else if (!data.startsWith('\x1b') && data >= ' ') {
           lineBufferRef.current += data;
-          term.write(data);
+          renderPreviewInputLine();
         }
       }
     };
@@ -208,15 +194,15 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
         };
         ws.onerror = () => {
           writeHighlighted(
-            '\r\nWARN  WebSocket SSH 控制面未连接，已进入本地交互仿真终端（输入 tail-log / db-err / rm -rf / 体验高危拦截与语义高亮）。\r\nopsadmin@quesail:~$ '
+            `\r\nWARN  WebSocket SSH 控制面未连接，已进入本地交互仿真终端（输入 ls -alh / tail-log / db-err / rm -rf / 体验高亮与拦截）。\r\n${previewPrompt}`
           );
         };
       } catch {
-        writeHighlighted('WARN  WebSocket 初始化失败，进入本地仿真终端。\r\nopsadmin@quesail:~$ ');
+        writeHighlighted(`WARN  WebSocket 初始化失败，进入本地仿真终端。\r\n${previewPrompt}`);
       }
     } else {
       writeHighlighted(
-        'INFO  Quesail Web SSH 预览终端就绪（支持多主题、语义高亮与高危命令拦截，输入 help 查看示例指令）。\r\nopsadmin@quesail:~$ '
+        `INFO  Quesail Web SSH 预览终端就绪（支持多主题、语义高亮与高危命令拦截，输入 help 查看示例指令）。\r\n${previewPrompt}`
       );
     }
 
