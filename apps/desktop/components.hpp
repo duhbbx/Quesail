@@ -1940,7 +1940,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
         QComboBox { padding-right:25px; }
-        QComboBox:editable { padding:3px 24px 3px 7px; }
+        QComboBox:editable { padding:3px 0px 3px 7px; }
         QComboBox QLineEdit, QComboBox QLineEdit:focus, QComboBox QLineEdit:disabled { border:0; border-radius:0; background:transparent; padding:0; min-height:0; }
         QComboBox QLineEdit:disabled { color:%15; }
         QLineEdit QToolButton, QLineEdit QToolButton:hover, QLineEdit QToolButton:pressed { padding:0; border:0; border-radius:0; background:transparent; }

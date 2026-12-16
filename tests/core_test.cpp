@@ -5,6 +5,7 @@
 #include <QtTest>
 #include <algorithm>
 #include <QTemporaryDir>
+#include <QSettings>
 #include <QFile>
 #include <QBuffer>
 #include <QScopeGuard>
@@ -1499,6 +1500,17 @@ private slots:
         }
 
         // Custom Maven mirror rewrites host while keeping exact digest and asset name.
+        QTemporaryDir settingsDir;
+        QVERIFY(settingsDir.isValid());
+        const auto savedOrg = QCoreApplication::organizationName();
+        const auto savedFormat = QSettings::defaultFormat();
+        const auto restoreSettings = qScopeGuard([&] {
+            QCoreApplication::setOrganizationName(savedOrg);
+            QSettings::setDefaultFormat(savedFormat);
+        });
+        QCoreApplication::setOrganizationName(QStringLiteral("Quesail-DriverPackages-Core-Test"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
         const auto savedMirror = customMavenMirrorUrl();
         const auto restoreMirror = qScopeGuard([&] { saveCustomMavenMirrorUrl(savedMirror); });
         QString mirrorErr;
