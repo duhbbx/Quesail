@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "export_paths.hpp"
+#include "message_dialog.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/database_tools.hpp"
 #include "object_dialogs.hpp"
@@ -17,6 +18,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QSaveFile>
+#include <QSet>
 #include <QTabWidget>
 #include <QUuid>
 #include <algorithm>
@@ -66,24 +68,60 @@ bool matchesPane(QWidget* widget, const QString& id, const CatalogNode& node, bo
 void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const QVector<quesail::CatalogNode>& nodes) {
     const auto profile=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& entry) { return entry.id==id; });
     if (profile==profiles_.cend() || nodes.size()<2) return;
-    const auto& kind=nodes.front().kind;
-    const auto driver=profile->driver;
-    auto* heading=menu->addAction(quesail::trText(QString("已选择 %1 个对象")).arg(nodes.size()));
+    const auto& kind = nodes.front().kind;
+    const auto driver = profile->driver;
+    const bool sameKind = std::all_of(nodes.cbegin(), nodes.cend(), [&](const auto& entry) {
+        return entry.kind == kind &&
+               entry.database == nodes.front().database &&
+               entry.schema == nodes.front().schema;
+    });
+    auto* heading = menu->addAction(quesail::trText(QString("已选择 %1 个对象")).arg(nodes.size()));
     heading->setEnabled(false);
     menu->addSeparator();
-    auto* generate=quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
-    generate->setObjectName("contextGenerateBatchSql");
-    auto* exportMenu=quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Export, "批量导出 SQL");
-    exportMenu->setObjectName("contextExportBatchSql");
-    for (const auto& choice : choices) {
-        if (!quesail::supportsObjectBatchSql(driver,kind,choice.type)) continue;
-        const auto type=choice.type;
-        quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,false); });
-        quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,true); });
+    if (sameKind) {
+        auto* generate = quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
+        generate->setObjectName("contextGenerateBatchSql");
+        auto* exportMenu = quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Export, "批量导出 SQL");
+        exportMenu->setObjectName("contextExportBatchSql");
+        for (const auto& choice : choices) {
+            if (!quesail::supportsObjectBatchSql(driver, kind, choice.type))
+                continue;
+            const auto type = choice.type;
+            quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title, this,
+                                       [this, id, nodes, type] { submitBatchObjectSql(id, nodes, type, false); });
+            quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title, this,
+                                       [this, id, nodes, type] { submitBatchObjectSql(id, nodes, type, true); });
+        }
+        generate->setEnabled(!service_.busy() && !generate->isEmpty());
+        exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
     }
-    generate->setEnabled(!service_.busy() && !generate->isEmpty());
-    exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
-    if (quesail::supportsObjectBatchDrop(driver,kind)) {
+    QVector<quesail::CatalogNode> compilable;
+    QVector<quesail::CatalogNode> invalidCompilable;
+    for (const auto& entry : nodes) {
+        if (quesail::supportsObjectCompile(driver, entry.kind) &&
+            !quesail::isSystemCatalogNode(driver, entry)) {
+            compilable.push_back(entry);
+            if (quesail::catalogObjectHealth(entry) != quesail::CatalogObjectHealth::Normal)
+                invalidCompilable.push_back(entry);
+        }
+    }
+    if (!compilable.isEmpty()) {
+        const bool writable = !profile->readOnly && !profile->http.enabled && !service_.busy();
+        menu->addSeparator();
+        auto* compileSel = quesail::ui::addIconAction(
+            *menu, quesail::ui::QuickActionIcon::Run, "批量编译选中对象", this,
+            [this, id, compilable] { compileSelectedObjects(id, compilable); });
+        compileSel->setObjectName("contextBatchCompileSelected");
+        compileSel->setEnabled(writable);
+        if (!invalidCompilable.isEmpty() && invalidCompilable.size() < compilable.size()) {
+            auto* compileInv = quesail::ui::addIconAction(
+                *menu, quesail::ui::QuickActionIcon::Run, "仅编译选中无效对象", this,
+                [this, id, invalidCompilable] { compileSelectedObjects(id, invalidCompilable); });
+            compileInv->setObjectName("contextBatchCompileSelectedInvalid");
+            compileInv->setEnabled(writable);
+        }
+    }
+    if (sameKind && quesail::supportsObjectBatchDrop(driver, kind)) {
         const bool writable=!profile->readOnly && !profile->http.enabled && !service_.busy();
         menu->addSeparator();
         auto* drop=quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Remove, "批量删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
@@ -246,6 +284,104 @@ void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogN
                 }
             });
     }
+}
+
+void MainWindow::compileSelectedObjects(const QString& id, const QVector<quesail::CatalogNode>& nodes,
+                                          const std::function<void()>& onDone) {
+    if (nodes.isEmpty() || service_.busy() || workspaceCloseFlow_)
+        return;
+    if (nodes.size() > 1024) {
+        showError("选中对象过多", "单批最多处理 1024 个对象");
+        return;
+    }
+    const auto& context = nodes.front();
+    const auto profile = databaseToolProfile(id, context);
+    if (!profile)
+        return;
+    const QString title = QStringLiteral("批量编译对象");
+    QString rejection;
+    const auto job = tasks_->submit(
+        {title, quesail::trText(QString("%1 · %2 个对象")).arg(profile->name).arg(nodes.size()), {}, {}},
+        [profile = *profile, nodes](const quesail::TaskContext& task) {
+            const auto compiled = quesail::compileCatalogObjects(profile, nodes, task.cancel);
+            quesail::TaskResult result;
+            result.cancelled = compiled.cancelled;
+            result.payload = QVariant::fromValue(QStringList{
+                QString::number(compiled.attempted),
+                QString::number(compiled.succeeded),
+                QString::number(compiled.failed),
+                [&compiled] {
+                    QStringList errs;
+                    for (const auto& item : compiled.items) {
+                        if (!item.attempted || item.succeeded)
+                            continue;
+                        const QString msg = !item.error.isEmpty() ? item.error : item.diagnostics;
+                        errs << QStringLiteral("%1: %2").arg(item.node.name, msg);
+                        if (errs.size() >= 12)
+                            break;
+                    }
+                    return errs.join(QLatin1Char('\n'));
+                }()
+            });
+            result.detail = quesail::trText(QString("已编译 %1 个对象，成功 %2 个，失败 %3 个"))
+                                .arg(compiled.attempted).arg(compiled.succeeded).arg(compiled.failed);
+            return result;
+        },
+        &rejection);
+    if (job.isEmpty()) {
+        showError("无法启动批量编译任务", rejection);
+        return;
+    }
+    status_->setText(QStringLiteral("正在批量编译所选对象"));
+    auto* scope = new QObject(this);
+    connect(tasks_, &quesail::BackgroundTasks::finished, scope,
+            [this, scope, job, id, nodes, onDone](const QString& done, const quesail::TaskResult& result) {
+                if (done != job)
+                    return;
+                scope->deleteLater();
+                if (navigation_) {
+                    QSet<QString> refreshed;
+                    for (const auto& node : nodes) {
+                        const QString fk = quesail::isPackageObject(node.kind) ? QStringLiteral("packages")
+                            : node.kind == QLatin1String("materializedView")   ? QStringLiteral("materializedViews")
+                                                                               : node.kind + QLatin1Char('s');
+                        const QString key = node.database + QLatin1Char('\n') + node.schema + QLatin1Char('\n') + fk;
+                        if (!refreshed.contains(key)) {
+                            refreshed.insert(key);
+                            navigation_->refreshFolder(id, node, fk);
+                        }
+                    }
+                }
+                if (onDone)
+                    onDone();
+                if (!result.error.isEmpty()) {
+                    status_->setText(QStringLiteral("批量编译失败"));
+                    showError(QStringLiteral("批量编译失败"), result.error);
+                    return;
+                }
+                const QStringList parts = result.payload.toStringList();
+                const int attempted = parts.value(0).toInt();
+                const int succeeded = parts.value(1).toInt();
+                const int failed = parts.value(2).toInt();
+                const QString errSummary = parts.value(3);
+                if (result.cancelled) {
+                    status_->setText(quesail::trText(QStringLiteral("批量编译已停止：成功 %1 个，失败 %2 个"))
+                                         .arg(succeeded).arg(failed));
+                    return;
+                }
+                status_->setText(quesail::trText(QStringLiteral("批量编译完成：成功 %1 个，失败 %2 个"))
+                                     .arg(succeeded).arg(failed));
+                if (failed == 0) {
+                    quesail::ui::MessageDialog::information(
+                        this, QStringLiteral("批量编译完成"),
+                        quesail::trText(QStringLiteral("已编译 %1 个对象，全部成功。")).arg(succeeded));
+                } else {
+                    quesail::ui::MessageDialog::warning(
+                        this, QStringLiteral("批量编译完成（部分失败）"),
+                        quesail::trText(QStringLiteral("共尝试 %1 个，成功 %2 个，失败 %3 个：\n%4"))
+                            .arg(attempted).arg(succeeded).arg(failed).arg(errSummary));
+                }
+            });
 }
 
 void MainWindow::submitCatalogDdl(const QString& id, const quesail::CatalogNode& node,

@@ -1,4 +1,5 @@
 #include "quesail/materialize.hpp"
+#include "quesail/document_commands.hpp"
 #include "quesail/document_data_generation.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/catalog.hpp"
@@ -8893,6 +8894,26 @@ private slots:
 
         const QString mongoCmd = formatMongoInsertScript(QStringLiteral("orders"), docsA, true, false);
         QVERIFY(mongoCmd.contains(QStringLiteral("\"insert\": \"orders\"")));
+        const auto parsedInsert = parseDocumentCommand(mongoCmd);
+        QVERIFY2(parsedInsert.error.isEmpty(), qPrintable(parsedInsert.error));
+        QCOMPARE(parsedInsert.name, QStringLiteral("insert"));
+
+        // Serialization puts MongoDB command keys before alphabetically earlier option keys.
+        const QJsonObject findObj = mongoFindCommand(QStringLiteral("orders"), QStringLiteral("{\"a\":1}"));
+        const auto parsedFind = parseDocumentCommand(serializeMongoCommandJson(findObj, false));
+        QCOMPARE(parsedFind.name, QStringLiteral("find"));
+        const QJsonObject delObj = mongoDeleteDocumentCommand(QStringLiteral("orders"), QStringLiteral("ord_1"));
+        const auto parsedDel = parseDocumentCommand(serializeMongoCommandJson(delObj, false));
+        QCOMPARE(parsedDel.name, QStringLiteral("delete"));
+        const auto parsedList = parseDocumentCommand(serializeMongoCommandJson(mongoListCollectionsCommand(), true));
+        QCOMPARE(parsedList.name, QStringLiteral("listCollections"));
+        const QString explainCompact = serializeMongoCommandJson(
+            mongoExplainCommand(serializeMongoCommandJson(findObj, false)), false);
+        QVERIFY(explainCompact.startsWith(QStringLiteral("{\"explain\":{\"find\":\"orders\"")));
+        const auto parsedExplain = parseDocumentCommand(
+            serializeMongoCommandJson(mongoExplainCommand(serializeMongoCommandJson(findObj, false)), true));
+        QCOMPARE(parsedExplain.name, QStringLiteral("explain"));
+
         const QString mongosh = formatMongoInsertScript(QStringLiteral("orders"), docsA, false, true);
         QVERIFY(mongosh.contains(QStringLiteral("db.getCollection(\"orders\").insertMany")));
 
@@ -8966,10 +8987,71 @@ private slots:
             QVERIFY2(!sql.trimmed().isEmpty(), qPrintable(databaseKindKey(kind)));
             QVERIFY2(sql.contains(QLatin1String("INSERT INTO")), qPrintable(databaseKindKey(kind) + ": " + sql));
             if (kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle) {
-                QVERIFY2(sql.contains(QStringLiteral("TIMESTAMP '2026-12-15 13:18:01'")), qPrintable(sql));
+        QVERIFY2(sql.contains(QStringLiteral("TIMESTAMP '2026-12-15 13:18:01'")), qPrintable(sql));
                 QVERIFY2(!sql.contains(QStringLiteral("2026-12-15T13:18:01Z")), qPrintable(sql));
             }
         }
+    }
+
+    void damengReadTableDefinitionFiltersExactCaseJdbcRows() {
+        class CaseSensitiveDamengCatalog final : public Database {
+        public:
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("DM DBMS V8"); }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                Q_UNUSED(sql);
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& table,
+                                     QueryLimits, const Cancellation&) override {
+                Q_UNUSED(schema);
+                Q_UNUSED(table);
+                QueryResult res;
+                if (kind == JdbcMetadata::Columns) {
+                    res.columns = {QStringLiteral("TABLE_SCHEM"), QStringLiteral("TABLE_NAME"),
+                                   QStringLiteral("COLUMN_NAME"), QStringLiteral("TYPE_NAME"),
+                                   QStringLiteral("DATA_TYPE"), QStringLiteral("NULLABLE")};
+                    res.rows = {
+                        {QStringLiteral("DM"), QStringLiteral("CUSTOMERS"), QStringLiteral("CUST_ID"), QStringLiteral("INTEGER"), 4, 0},
+                        {QStringLiteral("DM"), QStringLiteral("customers"), QStringLiteral("cust_id"), QStringLiteral("INTEGER"), 4, 0},
+                        {QStringLiteral("DM"), QStringLiteral("customers"), QStringLiteral("email"), QStringLiteral("VARCHAR"), 12, 1}
+                    };
+                } else if (kind == JdbcMetadata::PrimaryKeys) {
+                    res.columns = {QStringLiteral("TABLE_SCHEM"), QStringLiteral("TABLE_NAME"),
+                                   QStringLiteral("COLUMN_NAME"), QStringLiteral("KEY_SEQ"),
+                                   QStringLiteral("PK_NAME")};
+                    res.rows = {
+                        {QStringLiteral("DM"), QStringLiteral("CUSTOMERS"), QStringLiteral("CUST_ID"), 1, QStringLiteral("PK_UPPER")},
+                        {QStringLiteral("DM"), QStringLiteral("customers"), QStringLiteral("cust_id"), 1, QStringLiteral("pk_lower")}
+                    };
+                }
+                return res;
+            }
+        };
+
+        ConnectionProfile dm;
+        dm.driver = DatabaseKind::Dameng;
+        dm.user = QStringLiteral("DM");
+        CaseSensitiveDamengCatalog db;
+
+        CatalogNode upperNode;
+        upperNode.kind = QStringLiteral("table");
+        upperNode.schema = QStringLiteral("DM");
+        upperNode.object = QStringLiteral("CUSTOMERS");
+        const TableDefinition upperDef = readTableDefinition(db, dm, upperNode, cancellation(), false);
+        QCOMPARE(upperDef.node.object, QStringLiteral("CUSTOMERS"));
+        QCOMPARE(upperDef.columns.size(), 1);
+        QCOMPARE(upperDef.columns.at(0).name, QStringLiteral("CUST_ID"));
+        QCOMPARE(upperDef.columns.at(0).primaryKey, 1);
+
+        CatalogNode lowerNode = upperNode;
+        lowerNode.object = QStringLiteral("customers");
+        const TableDefinition lowerDef = readTableDefinition(db, dm, lowerNode, cancellation(), false);
+        QCOMPARE(lowerDef.node.object, QStringLiteral("customers"));
+        QCOMPARE(lowerDef.columns.size(), 2);
+        QCOMPARE(lowerDef.columns.at(0).name, QStringLiteral("cust_id"));
+        QCOMPARE(lowerDef.columns.at(1).name, QStringLiteral("email"));
+        QCOMPARE(lowerDef.columns.at(0).primaryKey, 1);
     }
 
     void allDatabaseKindsSafeSmoke() {

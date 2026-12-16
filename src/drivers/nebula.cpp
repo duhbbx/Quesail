@@ -1,4 +1,5 @@
 #include "quesail/catalog.hpp"
+#include "quesail/driver_packages.hpp"
 #include "collector.hpp"
 
 #include <QCoreApplication>
@@ -21,6 +22,8 @@ constexpr int maxResultBytes = 6 * 1024 * 1024;
 struct Interrupted {};
 
 QString workerPath() {
+    if (const auto resolved = workerExecutablePath(DriverPackage::NebulaWorker); !resolved.isEmpty())
+        return resolved;
     auto directory = QCoreApplication::applicationDirPath();
     QString name = "quesail-nebula-worker";
 #ifdef Q_OS_WIN

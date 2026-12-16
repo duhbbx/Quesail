@@ -54,7 +54,7 @@ public final class Bridge {
     private static synchronized LoadedDriver loadDriver(DriverKey key) throws Exception {
         LoadedDriver loaded = drivers.get(key);
         if (loaded != null) return loaded;
-        if (drivers.size() >= 16) throw new IOException("已达到 JDBC 驱动加载数量上限");
+        if (drivers.size() >= 64) throw new IOException("已达到 JDBC 驱动加载数量上限");
         var urls = new ArrayList<URL>();
         urls.add(key.jar().toUri().toURL());
         if (key.name().startsWith("org.apache.derby.")) {

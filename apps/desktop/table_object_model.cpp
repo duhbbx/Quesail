@@ -103,8 +103,8 @@ bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){
                 o.tablespace.clear();
             }
         }else if(kind==O::ForeignKey && c==7)o.deferrable=checked;else if(kind==O::ForeignKey && c==8){o.initiallyDeferred=checked;if(checked)o.deferrable=true;}else o.enabled=checked;
-    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1){o.expression=text.trimmed();if(driver==K::Ignite3)o.columns.clear();}if(c==3){o.method=text.trimmed();if(nonUniqueDamengIndex(driver, o.method))o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=quesail::parseIdentifierList(text);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
-        else if(kind==O::ForeignKey){if(c==1)o.columns=quesail::parseIdentifierList(text);if (c == 2 && o.referenceSchema != text.trimmed()) {
+    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1){o.expression=text.trimmed();if(driver==K::Ignite3)o.columns.clear();}if(c==3){o.method=text.trimmed();if(nonUniqueDamengIndex(driver, o.method))o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=quesail::parseIdentifierList(text,driver);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
+        else if(kind==O::ForeignKey){if(c==1)o.columns=quesail::parseIdentifierList(text,driver);if (c == 2 && o.referenceSchema != text.trimmed()) {
             o.referenceSchema = text.trimmed();
             o.referenceTable.clear();
             o.referenceColumns.clear();
@@ -118,7 +118,7 @@ bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){
             o.referenceSchema.clear();
             o.referenceTable.clear();
             o.referenceColumns.clear();
-        }if(c==4)o.referenceColumns=quesail::parseIdentifierList(text);if(c==5)o.onDelete=text.trimmed();if(c==6)o.onUpdate=text.trimmed();o.sql.clear();}
+        }if(c==4)o.referenceColumns=quesail::parseIdentifierList(text,driver);if(c==5)o.onDelete=text.trimmed();if(c==6)o.onUpdate=text.trimmed();o.sql.clear();}
         else if(kind==O::Check){if(c==1)o.expression=text.trimmed();o.sql.clear();}
     }catch(const std::exception&){return false;}}else return false;
     if(kind==O::Check || kind==O::ForeignKey || (o.constraint && c!=6))o.sql.clear();emit dataChanged(index(i.row(),0),index(i.row(),columnCount()-1));return true;

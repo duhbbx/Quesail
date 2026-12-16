@@ -31,6 +31,79 @@ void MainWindow::openDataCompare() {
     tabs_->setCurrentIndex(index);
 }
 
+BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
+                                               const quesail::CatalogNode &context) {
+    QString effectiveId = profileId;
+    quesail::CatalogNode effectiveContext = context;
+    if (effectiveId.isEmpty() && navigation_) {
+        if (auto *item = navigation_->currentItem()) {
+            effectiveId = item->data(0, Qt::UserRole).toString();
+            effectiveContext = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+        }
+    }
+    if (!effectiveId.isEmpty()) {
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                     [&](const auto &p) { return p.id == effectiveId; });
+        if (it == profiles_.cend() || !quesail::supportsBatchCompile(it->driver)) {
+            effectiveId.clear();
+            effectiveContext = {};
+        }
+    }
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = qobject_cast<BatchCompilePane *>(tabs_->widget(i))) {
+            existing->refreshConnections();
+            if (!effectiveId.isEmpty() || !effectiveContext.kind.isEmpty())
+                existing->configureScope(effectiveId, effectiveContext, !effectiveId.isEmpty());
+            tabs_->setCurrentIndex(i);
+            return existing;
+        }
+    }
+
+    auto *pane = new BatchCompilePane(
+        &profiles_,
+        [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        [this](const QString &pid, const QVector<quesail::CatalogNode> &nodes,
+               const QPoint &globalPos, const std::function<void()> &refresh) {
+            if (nodes.isEmpty())
+                return;
+            quesail::ui::ContextMenu menu(this);
+            menu.setObjectName(QStringLiteral("batchCompileContextMenu"));
+            if (nodes.size() == 1) {
+                QTreeWidgetItem item;
+                item.setData(0, Qt::UserRole, pid);
+                item.setData(0, Qt::UserRole + 2, QVariant::fromValue(nodes.front()));
+                populateCatalogMenu(&menu, &item, refresh);
+            } else {
+                populateBatchObjectMenu(&menu, pid, nodes);
+            }
+            if (!menu.isEmpty())
+                menu.execAt(globalPos, this);
+        },
+        [this](const QString &pid, const quesail::CatalogNode &node) {
+            if (!pid.isEmpty())
+                openSource(pid, node, true);
+        },
+        [this](const QString &pid, const QString &sql, const QString &db, const QString &schema) {
+            newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema, true, false);
+        },
+        [this](const QString &pid, const quesail::CatalogNode &scope) {
+            if (!navigation_ || pid.isEmpty())
+                return;
+            for (const char *fk : {"views", "materializedViews", "functions", "procedures", "triggers", "packages"})
+                navigation_->refreshFolder(pid, scope, QString::fromLatin1(fk), true);
+        },
+        [this](const QString &pid) {
+            return navigation_ ? navigation_->namespaces(pid) : QVector<quesail::CatalogNode>{};
+        },
+        tabs_);
+    if (!effectiveId.isEmpty() || !effectiveContext.kind.isEmpty())
+        pane->configureScope(effectiveId, effectiveContext, !effectiveId.isEmpty());
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("批量编译对象"));
+    tabs_->setCurrentIndex(index);
+    return pane;
+}
+
 DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const quesail::CatalogNode &node) {
     QString effectiveId = profileId;
     quesail::CatalogNode effectiveNode = node;
@@ -87,11 +160,87 @@ DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const
             if (navigation_) navigation_->queueRefresh(pid);
         },
         tabs_);
+    pane->setOpenObjectDefinitionHandler(
+        [this](const QString &pid, const quesail::CatalogNode &target, const quesail::CatalogNode &ctx) {
+            openObjectDefinitionFromError(pid, target, ctx);
+        });
     if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty())
         pane->configureTarget(effectiveId, effectiveNode);
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据生成"));
     tabs_->setCurrentIndex(index);
     return pane;
+}
+
+void MainWindow::openObjectDefinitionFromError(const QString &profileId,
+                                               const quesail::CatalogNode &targetNode,
+                                               const quesail::CatalogNode &contextTableNode) {
+    if (profileId.isEmpty() || targetNode.object.trimmed().isEmpty())
+        return;
+    const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &p) { return p.id == profileId; });
+    if (profileIt == profiles_.cend())
+        return;
+
+    quesail::CatalogNode resolved = targetNode;
+    if (metadata_) {
+        int bestScore = -1;
+        const auto snapshots = metadata_->cachedSnapshots();
+        for (const auto &snapshot : snapshots) {
+            if (!snapshot || snapshot->profileId != profileId)
+                continue;
+            for (const auto &obj : snapshot->objects) {
+                if (obj.name.compare(targetNode.object, Qt::CaseInsensitive) != 0)
+                    continue;
+                int score = 0;
+                const QString objDb = obj.database.isEmpty() ? snapshot->database : obj.database;
+                const QString objSchema = obj.schema.isEmpty() ? snapshot->schema : obj.schema;
+                if (!targetNode.database.isEmpty() && objDb.compare(targetNode.database, Qt::CaseInsensitive) == 0)
+                    score += 4;
+                if (!targetNode.schema.isEmpty() && objSchema.compare(targetNode.schema, Qt::CaseInsensitive) == 0)
+                    score += 4;
+                if (!targetNode.kind.isEmpty() && obj.kind.compare(targetNode.kind, Qt::CaseInsensitive) == 0)
+                    score += 8;
+                if (score > bestScore) {
+                    bestScore = score;
+                    resolved.kind = obj.kind;
+                    resolved.name = obj.name;
+                    resolved.object = obj.name;
+                    resolved.database = objDb;
+                    resolved.schema = objSchema;
+                    if (!obj.key.isEmpty())
+                        resolved.key = obj.key;
+                }
+            }
+        }
+    }
+
+    if (resolved.kind.isEmpty()) {
+        if (!contextTableNode.object.isEmpty() &&
+            resolved.object.compare(contextTableNode.object, Qt::CaseInsensitive) == 0) {
+            resolved.kind = contextTableNode.kind.isEmpty() ? QStringLiteral("table") : contextTableNode.kind;
+        } else {
+            const QString lower = resolved.object.trimmed().toLower();
+            if (lower.startsWith(QLatin1String("trg_")) || lower.startsWith(QLatin1String("tri_")))
+                resolved.kind = QStringLiteral("trigger");
+        }
+    }
+    if (resolved.kind == QLatin1String("trigger") && resolved.key.isEmpty() && !contextTableNode.object.isEmpty())
+        resolved.key = contextTableNode.object;
+
+    if (service_.operationBusy()) {
+        status_->setText(quesail::trText(QStringLiteral("请等待当前操作完成")));
+        return;
+    }
+
+    if (resolved.kind == QLatin1String("table")) {
+        openTableDesigner(profileId, resolved, true);
+    } else if (!resolved.kind.isEmpty() && quesail::supportsSourceDesign(profileIt->driver, resolved)) {
+        openSource(profileId, resolved, true);
+    } else if (!resolved.kind.isEmpty() && quesail::supportsObjectProperties(profileIt->driver, resolved.kind)) {
+        showObjectProperties(profileId, resolved);
+    } else if (!contextTableNode.object.isEmpty()) {
+        openTableDesigner(profileId, contextTableNode, true);
+    }
 }
 
 void MainWindow::openQueryHistory() {
@@ -462,6 +611,60 @@ void MainWindow::openPluginManager() {
 
 void MainWindow::openMqSshTools() {
     MqSshToolsDialog dialog(this);
+    dialog.exec();
+}
+
+void MainWindow::openHealthRecoveryPane() {
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = qobject_cast<HealthRecoveryPane *>(tabs_->widget(i))) {
+            existing->refreshConnections();
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
+    auto *pane = new HealthRecoveryPane(
+        &profiles_,
+        [this](const QString &id) { return connectionController_->authenticatedProfile(id).value_or(quesail::ConnectionProfile{}); },
+        [this](const QString &profileId, const QString &database, const QString &sql) {
+            if (!sql.trimmed().isEmpty())
+                newQuery(sql, profileId, database);
+        },
+        [this](const QString &prompt, const QString &) {
+            openAiAssistant();
+            if (aiAssistant_)
+                aiAssistant_->setPromptDraft(prompt);
+        },
+        tabs_);
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("防呆巡检与恢复"));
+    tabs_->setCurrentIndex(index);
+}
+
+void MainWindow::openModernDbWorkbench() {
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (qobject_cast<ModernDbWorkbenchPane *>(tabs_->widget(i))) {
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
+    auto *pane = new ModernDbWorkbenchPane(
+        [this](const QString &sql) {
+            if (!sql.trimmed().isEmpty())
+                newQuery(sql);
+        },
+        tabs_);
+    const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("现代数据库高阶工作区"));
+    tabs_->setCurrentIndex(index);
+}
+
+void MainWindow::openSshNetworkProfiles() {
+    const QString storePath = QDir(dataDirectory_).filePath(QStringLiteral("ssh_network_profiles.json"));
+    SshNetworkProfilesDialog dialog(storePath, this);
+    dialog.exec();
+}
+
+void MainWindow::openCustomJdbcRegistry() {
+    const QString registryPath = QDir(dataDirectory_).filePath(QStringLiteral("custom_jdbc_registry.json"));
+    CustomJdbcDialog dialog(registryPath, this);
     dialog.exec();
 }
 
@@ -1240,6 +1443,8 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuSchemaCompare");
     addIconAction(*tools, Icon::Compare, "数据比对", this, [this] { openDataCompare(); })
         ->setObjectName("menuDataCompare");
+    addIconAction(*tools, Icon::Run, "批量编译对象", this, [this] { openBatchCompile(); })
+        ->setObjectName("menuBatchCompile");
     addIconAction(*tools, Icon::Sequence, "数据生成", this, [this] { openDataGenerator(); })
         ->setObjectName("menuDataGenerator");
     addIconAction(*tools, Icon::Query, "执行历史", this, [this] { openQueryHistory(); })
@@ -1274,6 +1479,14 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuOlapDesigner");
     addIconAction(*tools, Icon::Message, "MQ 与 SSH 进阶排障", this, [this] { openMqSshTools(); })
         ->setObjectName("menuMqSshTools");
+    addIconAction(*tools, Icon::Protection, "防呆巡检与恢复", this, [this] { openHealthRecoveryPane(); })
+        ->setObjectName("menuHealthRecoveryPane");
+    addIconAction(*tools, Icon::NewTable, "现代数据库高阶工作区", this, [this] { openModernDbWorkbench(); })
+        ->setObjectName("menuModernDbWorkbench");
+    addIconAction(*tools, Icon::Key, "SSH 网络配置与隧道", this, [this] { openSshNetworkProfiles(); })
+        ->setObjectName("menuSshNetworkProfiles");
+    addIconAction(*tools, Icon::Plug, "自定义 JDBC 与离线源", this, [this] { openCustomJdbcRegistry(); })
+        ->setObjectName("menuCustomJdbcRegistry");
     addIconAction(*tools, Icon::Plug, "插件与扩展管理", this, [this] { openPluginManager(); })
         ->setObjectName("menuPluginManager");
     updateNodeActions();

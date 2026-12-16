@@ -94,6 +94,10 @@ QString constraintDefinition(const TableObject& object,const TableDefinition& ta
     if (columns.isEmpty() || columns.size()!=object.referenceColumns.size() || object.deferrable ||
         object.initiallyDeferred || object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION")
         fail("请选择对应的外键字段及引用字段。此约束仅供优化器使用。");
+    if (const QString dup = findDuplicateColumnName(columns, kind); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup));
+    if (const QString dup = findDuplicateColumnName(object.referenceColumns, kind); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup));
     for (const auto& name:columns)
         if (std::none_of(table.columns.cbegin(),table.columns.cend(),[&](const auto& col){return col.name==name;}))
             fail("外键字段不存在。");

@@ -1544,11 +1544,16 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             sql = packageDefinitionSql(p, b);
         const auto r = read(db, sql, cancel, {2, 8 * 1024 * 1024, 1024 * 1024});
         bool exists = !r.rows.isEmpty() && (!highGo || !r.rows[0].value(0).isNull());
-        if (exists && oracle(p.driver) && p.driver != K::Oscar)
+        if (exists && oracle(p.driver) && p.driver != K::Oscar) {
             b.detail = value(r, r.rows[0], "status");
-        if (exists && p.driver == K::Firebird && !r.rows[0].value(0).isNull())
+            if (!b.detail.trimmed().isEmpty())
+                b.tableProperties[QStringLiteral("objectStatus")] = b.detail.trimmed();
+        }
+        if (exists && p.driver == K::Firebird && !r.rows[0].value(0).isNull()) {
             b.detail =
                 truth(r.rows[0].value(0).toString()) ? "VALID" : "INVALID";
+            b.tableProperties[QStringLiteral("objectStatus")] = b.detail;
+        }
         if (exists && (postgresPackages(p.driver) || p.driver == K::XuguDb))
             exists = truth(value(r, r.rows[0], "quesail_body_exists"));
         if (exists)
@@ -1583,10 +1588,19 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             "=" + lit(scope(p, n), p.driver) +
             " AND type='PACKAGE' ORDER BY name";
     else if (oracle(p.driver))
-        sql = "SELECT object_name,status FROM " + oracleObjects(p.driver) +
-              " WHERE " + oracleScope(p.driver) + "=" +
-              lit(n.schema, p.driver) +
-              " AND object_type='PACKAGE' ORDER BY object_name";
+        sql = p.driver == K::Oscar
+            ? "SELECT object_name,status FROM " + oracleObjects(p.driver) +
+                  " WHERE " + oracleScope(p.driver) + "=" +
+                  lit(n.schema, p.driver) +
+                  " AND object_type='PACKAGE' ORDER BY object_name"
+            : "SELECT a.object_name, CASE WHEN a.status<>'VALID' THEN a.status "
+              "WHEN EXISTS (SELECT 1 FROM " + oracleObjects(p.driver) +
+                  " b WHERE b." + oracleScope(p.driver) + "=a." + oracleScope(p.driver) +
+                  " AND b.object_name=a.object_name AND b.object_type IN ('PACKAGE BODY') "
+                  "AND b.status<>'VALID') THEN 'BODY_INVALID' ELSE a.status END FROM " +
+                  oracleObjects(p.driver) + " a WHERE a." + oracleScope(p.driver) + "=" +
+                  lit(n.schema, p.driver) +
+                  " AND a.object_type='PACKAGE' ORDER BY a.object_name";
     else if (p.driver == K::MariaDB)
         sql = "SHOW PACKAGE STATUS WHERE Db=" + lit(scope(p, n), p.driver);
     else if (p.driver == K::IvorySql)
@@ -1623,10 +1637,22 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             node.tableProperties["highGoBarePackageSchema"] = row.value(1);
             node.tableProperties["highGoBarePackageName"] = row.value(2);
         }
-        node.detail =
-            (oracle(p.driver) && p.driver != K::Oscar) || p.driver == K::XuguDb
-                ? row.value(1).toString()
-                : QString{};
+        if ((oracle(p.driver) && p.driver != K::Oscar) || p.driver == K::XuguDb) {
+            const QString status = row.value(1).toString().trimmed();
+            if (!status.isEmpty())
+                node.tableProperties[QStringLiteral("objectStatus")] = status;
+            node.detail = status == QLatin1String("BODY_INVALID")
+                ? QStringLiteral("INVALID BODY")
+                : status;
+        } else if (p.driver == K::Firebird && !row.value(1).isNull()) {
+            const QString status = truth(row.value(1).toString())
+                ? QStringLiteral("VALID")
+                : QStringLiteral("INVALID");
+            node.tableProperties[QStringLiteral("objectStatus")] = status;
+            node.detail.clear();
+        } else {
+            node.detail.clear();
+        }
         node.expandable = true;
         out.nodes << node;
     }

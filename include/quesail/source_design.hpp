@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <functional>
 namespace quesail {
 enum class SourceObjectKind {
     Unknown,
@@ -90,6 +91,47 @@ QString buildCompileObjectSql(DatabaseKind kind, const InvalidObjectEntry &entry
 BatchCompileResult batchCompileInvalidObjects(Database &db, const ConnectionProfile &profile,
                                               const QVector<InvalidObjectEntry> &entries,
                                               const Cancellation &cancel = cancellation());
+bool supportsBatchCompile(DatabaseKind kind);
+bool supportsNativeInvalidObjectQuery(DatabaseKind kind);
+struct CompilableObjectEntry {
+    CatalogNode node;
+    QString status;
+    QString objectType;
+};
+struct CompilableObjectListResult {
+    QVector<CompilableObjectEntry> objects;
+    QString error;
+    bool truncated = false;
+    bool cancelled = false;
+};
+CompilableObjectListResult loadCompilableObjects(Database &db, const ConnectionProfile &profile,
+                                                 const QString &database, const QString &schema,
+                                                 const QString &folderKind = {}, bool onlyInvalid = false,
+                                                 bool includeSystem = false,
+                                                 const Cancellation &cancel = cancellation());
+struct BatchCompileItemResult {
+    CatalogNode node;
+    QString sql;
+    QString statusBefore;
+    QString statusAfter;
+    bool attempted = false;
+    bool succeeded = false;
+    QString error;
+    QString diagnostics;
+    qint64 elapsedMs = 0;
+};
+struct BatchCompileObjectsResult {
+    QVector<BatchCompileItemResult> items;
+    int attempted = 0;
+    int succeeded = 0;
+    int failed = 0;
+    bool cancelled = false;
+};
+BatchCompileObjectsResult compileCatalogObjects(
+    const ConnectionProfile &profile, const QVector<CatalogNode> &nodes,
+    const Cancellation &cancel = cancellation(),
+    const std::function<void(int done, int total, const BatchCompileItemResult &)> &onProgress = {},
+    bool retryFailedPass = true);
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);
 QString sqlServerRoutineDefinitionSql(const QString &schema, const QString &routineName);

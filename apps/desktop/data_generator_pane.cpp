@@ -10,6 +10,7 @@
 #include "quesail/data_generation.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/document_commands.hpp"
 #include "quesail/generation_configuration.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
@@ -20,6 +21,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCompleter>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -39,6 +41,7 @@
 #include <QPointer>
 #include <QProgressBar>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -48,6 +51,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 
 using quesail::trText;
 
@@ -128,8 +132,13 @@ QVector<quesail::CatalogNode> collectRelationalTables(quesail::Database &db,
         }
     }
     std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) {
-        const int s = a.schema.compare(b.schema, Qt::CaseInsensitive);
-        return s != 0 ? s < 0 : a.object.compare(b.object, Qt::CaseInsensitive) < 0;
+        if (const int si = a.schema.compare(b.schema, Qt::CaseInsensitive); si != 0)
+            return si < 0;
+        if (const int se = a.schema.compare(b.schema, Qt::CaseSensitive); se != 0)
+            return se < 0;
+        if (const int oi = a.object.compare(b.object, Qt::CaseInsensitive); oi != 0)
+            return oi < 0;
+        return a.object.compare(b.object, Qt::CaseSensitive) < 0;
     });
     return out;
 }
@@ -177,7 +186,7 @@ quesail::QueryResult documentsToQueryResult(const QVector<quesail::DocumentField
 }
 
 QString multiTableNodeKey(const quesail::CatalogNode &node) {
-    return (node.schema.trimmed() + QLatin1Char('.') + node.object.trimmed()).toCaseFolded();
+    return node.schema.trimmed() + QLatin1Char('.') + node.object.trimmed();
 }
 
 QString targetKindKey(quesail::DataGenerationTargetKind kind) {
@@ -314,6 +323,9 @@ void DataGeneratorPane::buildUi() {
     objectSelect_ = new Select(topCard_);
     objectSelect_->setObjectName(QStringLiteral("dgObjectSelect"));
     objectSelect_->setEditable(true);
+    objectSelect_->setInsertPolicy(QComboBox::NoInsert);
+    if (auto *completer = objectSelect_->completer())
+        completer->setCaseSensitivity(Qt::CaseSensitive);
     objectSelect_->setMinimumWidth(200);
     if (auto *edit = objectSelect_->lineEdit()) {
         edit->setPlaceholderText(trText(QStringLiteral("可留空或直接输入名称")));
@@ -645,8 +657,12 @@ void DataGeneratorPane::buildUi() {
             this, &DataGeneratorPane::onScopeChanged);
     connect(objectSelect_, &QComboBox::currentTextChanged,
             this, &DataGeneratorPane::onTargetObjectChanged);
+    connect(objectSelect_, qOverload<int>(&QComboBox::activated),
+            this, &DataGeneratorPane::onTargetObjectSelected);
+    connect(objectSelect_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &DataGeneratorPane::onTargetObjectSelected);
     connect(loadSchemaBtn_, &QToolButton::clicked,
-            this, &DataGeneratorPane::loadTargetSchemaAsync);
+            this, [this] { loadTargetSchemaAsync(true); });
     connect(addFieldBtn_, &QToolButton::clicked, this, [this] {
         addCustomFieldRow({QStringLiteral("custom_field"), QStringLiteral("keyword"),
                            QStringLiteral("series"), QStringLiteral("val_"), 0});
@@ -710,7 +726,7 @@ void DataGeneratorPane::buildUi() {
     connect(multiApplyRowsBtn_, &QToolButton::clicked, this, [this] {
         applyDefaultRowCountToMultiTables(false);
     });
-    connect(sortByFkBtn_, &QToolButton::clicked, this, &DataGeneratorPane::sortMultiTablesByForeignKeysAsync);
+    connect(sortByFkBtn_, &QToolButton::clicked, this, [this] { sortMultiTablesByForeignKeysAsync(true); });
     connect(relMultiTableList_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (!item) return;
         if (item->column() == 1) {
@@ -750,6 +766,76 @@ void DataGeneratorPane::refreshConnections() {
     onConnectionChanged();
 }
 
+void DataGeneratorPane::setOpenObjectDefinitionHandler(OpenObjectDefinitionFn handler) {
+    openObjectDefinition_ = std::move(handler);
+}
+
+void DataGeneratorPane::showGenerationErrorDialog(const QString &title,
+                                                  const QString &errorText,
+                                                  const QString &targetProfileId,
+                                                  const quesail::CatalogNode &targetNode,
+                                                  const std::optional<quesail::TableDefinition> &tableDef) {
+    quesail::ui::MessageDialog dialog(QMessageBox::Warning, title, errorText, QMessageBox::Ok, this);
+    QPushButton *openRefBtn = nullptr;
+    QPushButton *openTableBtn = nullptr;
+    quesail::CatalogNode refNode;
+
+    if (openObjectDefinition_ && !targetProfileId.isEmpty()) {
+        const auto ref = quesail::extractErrorObjectReference(errorText);
+        if (ref.valid()) {
+            refNode.database = targetNode.database;
+            refNode.schema = ref.schema.isEmpty() ? targetNode.schema : ref.schema;
+            refNode.object = ref.object;
+            refNode.name = ref.object;
+            refNode.kind = ref.kindHint;
+            if (tableDef) {
+                const quesail::TableObject *matchedTrigger = nullptr;
+                for (const auto &obj : tableDef->objects) {
+                    if (obj.kind != quesail::TableObjectKind::Trigger)
+                        continue;
+                    if (obj.name == ref.object) {
+                        matchedTrigger = &obj;
+                        break;
+                    }
+                    if (!matchedTrigger && obj.name.compare(ref.object, Qt::CaseInsensitive) == 0)
+                        matchedTrigger = &obj;
+                }
+                if (matchedTrigger) {
+                    refNode.kind = QStringLiteral("trigger");
+                    refNode.object = matchedTrigger->name;
+                    refNode.name = matchedTrigger->name;
+                    refNode.key = targetNode.object;
+                }
+            }
+            if (refNode.kind == QLatin1String("trigger") && refNode.key.isEmpty() && !targetNode.object.isEmpty())
+                refNode.key = targetNode.object;
+            if (refNode.kind.isEmpty() && !targetNode.object.isEmpty() &&
+                refNode.object.compare(targetNode.object, Qt::CaseInsensitive) == 0) {
+                refNode.kind = targetNode.kind;
+            }
+            openRefBtn = dialog.addButton(
+                quesail::trText(QStringLiteral("查看对象定义：%1")).arg(ref.displayName()),
+                QMessageBox::ActionRole);
+            openRefBtn->setObjectName(QStringLiteral("dgOpenErrorObjectBtn"));
+        }
+        if (!targetNode.object.isEmpty() && targetNode.kind == QLatin1String("table") &&
+            (!ref.valid() || ref.object.compare(targetNode.object, Qt::CaseInsensitive) != 0)) {
+            openTableBtn = dialog.addButton(
+                quesail::trText(QStringLiteral("打开表设计：%1")).arg(targetNode.object),
+                QMessageBox::ActionRole);
+            openTableBtn->setObjectName(QStringLiteral("dgOpenErrorTableBtn"));
+        }
+    }
+
+    dialog.setDefaultButton(QMessageBox::Ok);
+    dialog.exec();
+    if (openRefBtn && dialog.clickedButton() == openRefBtn) {
+        openObjectDefinition_(targetProfileId, refNode, targetNode);
+    } else if (openTableBtn && dialog.clickedButton() == openTableBtn) {
+        openObjectDefinition_(targetProfileId, targetNode, targetNode);
+    }
+}
+
 void DataGeneratorPane::configureTarget(const QString &profileId, const quesail::CatalogNode &node) {
     refreshConnections();
     if (!profileId.isEmpty()) {
@@ -759,18 +845,15 @@ void DataGeneratorPane::configureTarget(const QString &profileId, const quesail:
             connectionSelect_->setCurrentIndex(idx);
         }
     }
-    pendingDesiredScope_ = node.database;
-    if (currentTargetKind() == quesail::DataGenerationTargetKind::Relational &&
-        !node.schema.isEmpty() && node.database != node.schema) {
-        pendingDesiredScope_ = node.database;
-    }
+    pendingDesiredScope_ = !node.database.isEmpty() ? node.database : node.schema;
     activeNode_ = node;
     pendingDesiredObject_ = node.object;
     onConnectionChanged();
 
     if (!node.object.isEmpty()) {
         const QSignalBlocker objBlocker(objectSelect_);
-        objectSelect_->setEditText(relationalObjectLabel(node, {}));
+        objectSelect_->addItem(node.object, QVariant::fromValue(node));
+        objectSelect_->setCurrentIndex(0);
         loadTargetSchemaAsync();
     }
 }
@@ -809,21 +892,38 @@ std::optional<quesail::ConnectionProfile> DataGeneratorPane::resolveSelectedProf
 void DataGeneratorPane::onConnectionChanged() {
     ++connectionRequestSeq_;
     ++objectRequestSeq_;
+    ++schemaRequestSeq_;
     ++multiTableRequestSeq_;
+    loadingSchema_ = false;
     sortingMultiTables_ = false;
+    activeSchemaRequestKey_.clear();
     profileId = currentProfileId();
     relTableLoaded_ = false;
     relTableDef_.reset();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
     fullGeneratedScript_.clear();
+    if (!applyingPreset_) {
+        pendingMultiTablePreset_ = QJsonArray{};
+        if (presetSelect_) {
+            const QSignalBlocker presetBlocker(presetSelect_);
+            presetSelect_->setCurrentIndex(-1);
+        }
+        if (pendingDesiredObject_.isEmpty() && objectSelect_) {
+            const QSignalBlocker objBlocker(objectSelect_);
+            objectSelect_->clear();
+            objectSelect_->setCurrentIndex(-1);
+            objectSelect_->setEditText({});
+        }
+    }
     syncMultiTableListFromAvailable();
     updateEngineUi();
     populateDefaultStarterFields();
     refreshLocalPreviewSnippet();
     updateActionStates();
+    const QString desiredScope = std::exchange(pendingDesiredScope_, {});
     if (!profileId.isEmpty())
-        loadScopesAsync(pendingDesiredScope_);
+        loadScopesAsync(desiredScope);
 }
 
 void DataGeneratorPane::updateEngineUi() {
@@ -867,21 +967,41 @@ void DataGeneratorPane::updateEngineUi() {
 
 void DataGeneratorPane::onScopeChanged() {
     ++objectRequestSeq_;
+    ++schemaRequestSeq_;
     ++multiTableRequestSeq_;
+    loadingSchema_ = false;
     sortingMultiTables_ = false;
+    activeSchemaRequestKey_.clear();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
     syncMultiTableListFromAvailable();
+    const QString desiredObject = std::exchange(pendingDesiredObject_, {});
     if (currentTargetKind() == quesail::DataGenerationTargetKind::Elasticsearch)
         return;
-    loadObjectsAsync(pendingDesiredObject_);
+    loadObjectsAsync(desiredObject);
 }
 
 void DataGeneratorPane::onTargetObjectChanged() {
+    ++schemaRequestSeq_;
+    loadingSchema_ = false;
+    activeSchemaRequestKey_.clear();
     relTableLoaded_ = false;
     relTableDef_.reset();
     refreshLocalPreviewSnippet();
     updateActionStates();
+}
+
+void DataGeneratorPane::onTargetObjectSelected(int index) {
+    if (index < 0 || running_ || isMultiTableMode() || applyingPreset_ || !objectSelect_)
+        return;
+    const QString objText = objectSelect_->itemText(index).trimmed();
+    if (objText.isEmpty())
+        return;
+    const QString key = currentProfileId() + QLatin1Char('\n') +
+                        (scopeSelect_ ? scopeSelect_->currentText() : QString()) + QLatin1Char('\n') + objText;
+    if ((loadingSchema_ || relTableLoaded_) && activeSchemaRequestKey_ == key)
+        return;
+    loadTargetSchemaAsync(false);
 }
 
 void DataGeneratorPane::loadScopesAsync(const QString &desiredScope) {
@@ -935,16 +1055,25 @@ void DataGeneratorPane::loadScopesAsync(const QString &desiredScope) {
             if (!guard || guard->connectionRequestSeq_ != connSeq || guard->currentProfileId() != profileId) return;
             const QSignalBlocker blocker(guard->scopeSelect_);
             guard->scopeSelect_->clear();
-            int matchIdx = -1;
+            int exactMatchIdx = -1;
+            int foldedMatchIdx = -1;
             for (int i = 0; i < scopes.size(); ++i) {
                 const auto &s = scopes.at(i);
-                guard->scopeSelect_->addItem(generatorScopeLabel(s), QVariant::fromValue(s));
-                if (!desiredScope.isEmpty() &&
-                    (s.database.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
-                     s.schema.compare(desiredScope, Qt::CaseInsensitive) == 0)) {
-                    matchIdx = i;
+                const QString label = generatorScopeLabel(s);
+                guard->scopeSelect_->addItem(label, QVariant::fromValue(s));
+                if (!desiredScope.isEmpty()) {
+                    if (exactMatchIdx < 0 &&
+                        (s.database == desiredScope || s.schema == desiredScope || label == desiredScope)) {
+                        exactMatchIdx = i;
+                    } else if (foldedMatchIdx < 0 &&
+                               (s.database.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
+                                s.schema.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
+                                label.compare(desiredScope, Qt::CaseInsensitive) == 0)) {
+                        foldedMatchIdx = i;
+                    }
                 }
             }
+            const int matchIdx = exactMatchIdx >= 0 ? exactMatchIdx : foldedMatchIdx;
             if (matchIdx >= 0) guard->scopeSelect_->setCurrentIndex(matchIdx);
             if (!error.isEmpty()) {
                 guard->statusLabel_->setText(quesail::trText(QStringLiteral("读取库列表失败：%1")).arg(error));
@@ -1015,18 +1144,24 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
             const QString typed = guard->objectSelect_->currentText().trimmed();
             const QSignalBlocker blocker(guard->objectSelect_);
             guard->objectSelect_->clear();
-            int matchIdx = -1;
+            int exactMatchIdx = -1;
+            int foldedMatchIdx = -1;
             const QString target = !desiredObject.isEmpty() ? desiredObject : typed;
             for (int i = 0; i < objects.size(); ++i) {
                 const auto &o = objects.at(i);
                 const QString label = relationalObjectLabel(o, scopeNode);
                 guard->objectSelect_->addItem(label, QVariant::fromValue(o));
-                if (!target.isEmpty() &&
-                    (o.object.compare(target, Qt::CaseInsensitive) == 0 ||
-                     label.compare(target, Qt::CaseInsensitive) == 0)) {
-                    matchIdx = i;
+                if (!target.isEmpty()) {
+                    if (exactMatchIdx < 0 && (o.object == target || label == target)) {
+                        exactMatchIdx = i;
+                    } else if (foldedMatchIdx < 0 &&
+                               (o.object.compare(target, Qt::CaseInsensitive) == 0 ||
+                                label.compare(target, Qt::CaseInsensitive) == 0)) {
+                        foldedMatchIdx = i;
+                    }
                 }
             }
+            const int matchIdx = exactMatchIdx >= 0 ? exactMatchIdx : foldedMatchIdx;
             if (matchIdx >= 0) {
                 guard->objectSelect_->setCurrentIndex(matchIdx);
             } else if (!target.isEmpty()) {
@@ -1040,6 +1175,19 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
             else
                 guard->relAvailableTables_.clear();
             guard->syncMultiTableListFromAvailable();
+            if (guard->isMultiTableMode() && !guard->running_ && !guard->sortingMultiTables_ &&
+                guard->relMultiTableList_ && guard->relMultiTableList_->rowCount() > 0 &&
+                guard->relCachedTableDefs_.isEmpty()) {
+                guard->sortMultiTablesByForeignKeysAsync(false);
+            } else if (matchIdx >= 0 && !guard->isMultiTableMode() && !guard->applyingPreset_ &&
+                       !guard->relTableLoaded_ && !guard->loadingSchema_) {
+                const QString objText = guard->objectSelect_->itemText(matchIdx).trimmed();
+                const QString key = guard->currentProfileId() + QLatin1Char('\n') +
+                                    (guard->scopeSelect_ ? guard->scopeSelect_->currentText() : QString()) +
+                                    QLatin1Char('\n') + objText;
+                if (guard->activeSchemaRequestKey_ != key)
+                    guard->loadTargetSchemaAsync(false);
+            }
             guard->updateActionStates();
             if (!error.isEmpty()) {
                 guard->statusLabel_->setText(quesail::trText(QStringLiteral("读取对象列表失败：%1")).arg(error));
@@ -1055,33 +1203,28 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
     worker->start();
 }
 
-void DataGeneratorPane::loadTargetSchemaAsync() {
+void DataGeneratorPane::loadTargetSchemaAsync(bool authenticateIfNeeded) {
     const QString objText = objectSelect_->currentText().trimmed();
     if (objText.isEmpty()) {
         statusLabel_->setText(quesail::trText(QStringLiteral("未指定目标对象，已使用默认示例字段规则。")));
         return;
     }
-    const auto profOpt = resolveSelectedProfile(true);
+    const auto profOpt = resolveSelectedProfile(authenticateIfNeeded);
     if (!profOpt) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("请先选择有效的数据库连接。")));
+        if (authenticateIfNeeded)
+            statusLabel_->setText(quesail::trText(QStringLiteral("请先选择有效的数据库连接。")));
         return;
     }
     const auto profile = *profOpt;
     const auto targetKind = quesail::dataGenerationTargetKind(profile.driver);
-    quesail::CatalogNode node = objectSelect_->currentData().value<quesail::CatalogNode>();
-    if (node.object.isEmpty()) {
-        node.object = objText;
-        const auto scopeNode = scopeSelect_->currentData().value<quesail::CatalogNode>();
-        node.database = scopeNode.database.isEmpty() ? profile.database : scopeNode.database;
-        node.schema = scopeNode.schema;
-        if (targetKind == quesail::DataGenerationTargetKind::Elasticsearch)
-            node.kind = QStringLiteral("searchIndex");
-        else if (targetKind == quesail::DataGenerationTargetKind::MongoDb)
-            node.kind = QStringLiteral("mongoCollection");
-        else
-            node.kind = QStringLiteral("table");
-    }
+    quesail::CatalogNode node = resolveSelectedObjectNode();
+    if (node.database.isEmpty())
+        node.database = profile.database;
 
+    ++schemaRequestSeq_;
+    const quint64 schemaSeq = schemaRequestSeq_;
+    activeSchemaRequestKey_ = profile.id + QLatin1Char('\n') +
+                              (scopeSelect_ ? scopeSelect_->currentText() : QString()) + QLatin1Char('\n') + objText;
     loadingSchema_ = true;
     statusLabel_->setText(quesail::trText(QStringLiteral("正在读取目标结构…")));
     updateActionStates();
@@ -1089,7 +1232,7 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
     QPointer<DataGeneratorPane> guard(this);
     const auto token = cancel_;
     const quint64 connSeq = connectionRequestSeq_;
-    auto *worker = QThread::create([guard, profile, targetKind, node, token, connSeq]() {
+    auto *worker = QThread::create([guard, profile, targetKind, node, token, connSeq, schemaSeq]() {
         QString error;
         std::optional<quesail::TableDefinition> relDef;
         QVector<quesail::DocumentFieldSpec> docFields;
@@ -1100,7 +1243,7 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
                                       {QStringLiteral("index"), node.object}};
                 quesail::QueryLimits limits;
                 limits.maxRows = 50;
-                const auto res = db->execute(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)), limits, token);
+                const auto res = db->execute(quesail::serializeMongoCommandJson(cmd, false), limits, token);
                 if (!res.error.isEmpty()) error = res.error;
                 else if (!res.rows.isEmpty() && res.rows.first().size() >= 2) {
                     const auto doc = QJsonDocument::fromJson(res.rows.first().at(1).toString().toUtf8());
@@ -1113,7 +1256,7 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
                                       {QStringLiteral("limit"), 20}};
                 quesail::QueryLimits limits;
                 limits.maxRows = 20;
-                const auto res = db->execute(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)), limits, token);
+                const auto res = db->execute(quesail::serializeMongoCommandJson(cmd, false), limits, token);
                 if (!res.error.isEmpty()) error = res.error;
                 else {
                     QVector<QJsonObject> docs;
@@ -1139,8 +1282,9 @@ void DataGeneratorPane::loadTargetSchemaAsync() {
             error = quesail::trText(QStringLiteral("未知内部异常"));
         }
 
-        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, targetKind, node, relDef, docFields, error, connSeq]() {
-            if (!guard || guard->connectionRequestSeq_ != connSeq || guard->currentProfileId() != profileId) return;
+        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, targetKind, node, relDef, docFields, error, connSeq, schemaSeq]() {
+            if (!guard || guard->connectionRequestSeq_ != connSeq || guard->schemaRequestSeq_ != schemaSeq ||
+                guard->currentProfileId() != profileId) return;
             guard->loadingSchema_ = false;
             guard->activeNode_ = node;
             if (!error.isEmpty()) {
@@ -1400,18 +1544,52 @@ quesail::DocumentGenerationSpec DataGeneratorPane::buildDocumentSpec(bool forceS
     return spec;
 }
 
+quesail::CatalogNode DataGeneratorPane::resolveSelectedObjectNode() const {
+    const QString objText = objectSelect_ ? objectSelect_->currentText().trimmed() : QString{};
+    if (objectSelect_ && !objText.isEmpty()) {
+        const int curIdx = objectSelect_->currentIndex();
+        if (curIdx >= 0 && objectSelect_->itemText(curIdx).trimmed() == objText) {
+            const auto node = objectSelect_->itemData(curIdx).value<quesail::CatalogNode>();
+            if (!node.object.isEmpty())
+                return node;
+        }
+        for (int i = 0; i < objectSelect_->count(); ++i) {
+            const auto node = objectSelect_->itemData(i).value<quesail::CatalogNode>();
+            if (objectSelect_->itemText(i).trimmed() == objText ||
+                (!node.object.isEmpty() && node.object == objText)) {
+                if (!node.object.isEmpty())
+                    return node;
+            }
+        }
+    }
+    const auto sc = scopeSelect_ ? scopeSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    const auto targetKind = currentTargetKind();
+    quesail::CatalogNode node;
+    node.database = sc.database;
+    if (node.database.isEmpty() && profiles_) {
+        const QString id = currentProfileId();
+        for (const auto &p : *profiles_) {
+            if (p.id == id) {
+                node.database = p.database;
+                break;
+            }
+        }
+    }
+    node.schema = sc.schema;
+    node.object = objText;
+    if (targetKind == quesail::DataGenerationTargetKind::Elasticsearch)
+        node.kind = QStringLiteral("searchIndex");
+    else if (targetKind == quesail::DataGenerationTargetKind::MongoDb)
+        node.kind = QStringLiteral("mongoCollection");
+    else
+        node.kind = QStringLiteral("table");
+    return node;
+}
+
 quesail::TableTask DataGeneratorPane::buildRelationalTask(bool preview) const {
     quesail::TableTask task;
     task.action = quesail::TableAction::GenerateData;
-    quesail::CatalogNode node = objectSelect_->currentData().value<quesail::CatalogNode>();
-    if (node.object.isEmpty()) {
-        const auto sc = scopeSelect_->currentData().value<quesail::CatalogNode>();
-        node.kind = QStringLiteral("table");
-        node.database = sc.database;
-        node.schema = sc.schema;
-        node.object = objectSelect_->currentText().trimmed();
-    }
-    task.node = node;
+    task.node = resolveSelectedObjectNode();
     const bool byCap = relSizeMode_->currentData().toString() == QLatin1String("capacity");
     task.generation.sizeMode = byCap ? quesail::GenerationSizeMode::Capacity : quesail::GenerationSizeMode::Rows;
     task.generation.size = relSizeInput_->text().trimmed();
@@ -1600,13 +1778,18 @@ void DataGeneratorPane::startGeneration(bool preview) {
             if (!outcome.result.columns.isEmpty() && !outcome.result.rows.isEmpty()) {
                 sqlPreview = formatPreviewOutcomeSql(scoped.driver, task.node, def, outcome.result, 128);
             }
-            QMetaObject::invokeMethod(qApp, [guard, outcome, sqlPreview, scriptOnly, id = scoped.id]() {
+            QMetaObject::invokeMethod(qApp, [guard, outcome, sqlPreview, scriptOnly, id = scoped.id, taskNode = task.node, def]() {
                 if (!guard) return;
                 guard->running_ = false;
                 guard->progressBar_->setVisible(false);
                 if (!outcome.error.isEmpty()) {
                     guard->statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(outcome.error));
-                    quesail::ui::MessageDialog::warning(guard, quesail::trText(QStringLiteral("数据生成失败")), outcome.error);
+                    guard->showGenerationErrorDialog(
+                        quesail::trText(QStringLiteral("数据生成失败")),
+                        outcome.error,
+                        id,
+                        taskNode,
+                        def);
                 } else {
                     if (!sqlPreview.isEmpty()) {
                         guard->fullGeneratedScript_ = sqlPreview;
@@ -1635,8 +1818,9 @@ void DataGeneratorPane::startGeneration(bool preview) {
     if (preview) spec.count = qMin<qint64>(spec.count, 5);
     const bool mongoshStyle = targetKind == quesail::DataGenerationTargetKind::MongoDb &&
                               mongoOutputMode_->currentData().toString() == QLatin1String("script_mongosh");
+    const auto targetNodeSnapshot = activeNode_;
 
-    auto *worker = quesail::ui::createGuardedThread("data-generator", [guard, profile, spec, preview, mongoshStyle, token]() {
+    auto *worker = quesail::ui::createGuardedThread("data-generator", [guard, profile, spec, preview, mongoshStyle, token, targetNodeSnapshot]() {
         quesail::DocumentGenerationResult res;
         try {
             if (mongoshStyle && spec.outputMode == quesail::DocumentOutputMode::ScriptOnly) {
@@ -1667,13 +1851,17 @@ void DataGeneratorPane::startGeneration(bool preview) {
         } catch (...) {
             res.error = quesail::trText(QStringLiteral("未知内部异常"));
         }
-        QMetaObject::invokeMethod(qApp, [guard, res, preview, spec, id = profile.id]() {
+        QMetaObject::invokeMethod(qApp, [guard, res, preview, spec, id = profile.id, targetNodeSnapshot]() {
             if (!guard) return;
             guard->running_ = false;
             guard->progressBar_->setVisible(false);
             if (!res.error.isEmpty()) {
                 guard->statusLabel_->setText(quesail::trText(QStringLiteral("执行失败：%1")).arg(res.error));
-                quesail::ui::MessageDialog::warning(guard, quesail::trText(QStringLiteral("数据生成失败")), res.error);
+                guard->showGenerationErrorDialog(
+                    quesail::trText(QStringLiteral("数据生成失败")),
+                    res.error,
+                    id,
+                    targetNodeSnapshot);
             } else {
                 const QString display = !res.fullOutputScript.isEmpty() ? res.fullOutputScript : res.samplePreview;
                 if (!display.isEmpty()) {
@@ -1714,11 +1902,11 @@ void DataGeneratorPane::updateActionStates() {
     const bool hasStore = !dataDirectory_.trimmed().isEmpty();
 
     if (relSizeMode_) relSizeMode_->setEnabled(!busy && !multiMode);
-    if (objectSelect_) objectSelect_->setEnabled(!busy && !multiMode);
+    if (objectSelect_) objectSelect_->setEnabled(!running_ && !multiMode);
     addFieldBtn_->setEnabled(!busy && !multiMode && !(relationalCustom && relTableLoaded_));
     removeFieldBtn_->setEnabled(!busy && !multiMode && !(relationalCustom && relTableLoaded_));
     resetFieldsBtn_->setEnabled(!busy && !multiMode);
-    loadSchemaBtn_->setEnabled(!busy && !multiMode && !currentProfileId().isEmpty() && !objectSelect_->currentText().trimmed().isEmpty());
+    loadSchemaBtn_->setEnabled(!running_ && !multiMode && !currentProfileId().isEmpty() && !objectSelect_->currentText().trimmed().isEmpty());
     fieldsTable_->setEnabled(!multiMode);
     previewBtn_->setEnabled(!busy && (multiMode ? checkedMulti > 0 : fieldsTable_->rowCount() > 0));
     runBtn_->setEnabled(!busy && (multiMode ? checkedMulti > 0 : fieldsTable_->rowCount() > 0));
@@ -1736,7 +1924,7 @@ void DataGeneratorPane::updateActionStates() {
         if (multiSelectAllBtn_) multiSelectAllBtn_->setEnabled(!busy && hasTables);
         if (multiSelectNoneBtn_) multiSelectNoneBtn_->setEnabled(!busy && hasTables);
         if (multiApplyRowsBtn_) multiApplyRowsBtn_->setEnabled(!busy && hasTables);
-        if (sortByFkBtn_) sortByFkBtn_->setEnabled(!busy && hasTables && !currentProfileId().isEmpty());
+        if (sortByFkBtn_) sortByFkBtn_->setEnabled(!running_ && hasTables && !currentProfileId().isEmpty());
     }
     if (presetSelect_) presetSelect_->setEnabled(!busy && hasStore);
     if (savePresetBtn_) savePresetBtn_->setEnabled(!busy && hasStore);
@@ -1923,8 +2111,9 @@ void DataGeneratorPane::refreshPresetList(const QString &selectName) {
         presetSelect_->addItem(name, name);
     if (!prevName.isEmpty()) {
         const int idx = presetSelect_->findData(prevName);
-        if (idx >= 0)
-            presetSelect_->setCurrentIndex(idx);
+        presetSelect_->setCurrentIndex(idx);
+    } else {
+        presetSelect_->setCurrentIndex(-1);
     }
 }
 
@@ -2017,6 +2206,8 @@ QJsonObject DataGeneratorPane::buildPresetJson(const QString &name) const {
 }
 
 void DataGeneratorPane::applyPresetJson(const QJsonObject &preset) {
+    applyingPreset_ = true;
+    const auto restorePresetFlag = qScopeGuard([this] { applyingPreset_ = false; });
     const QString tk = preset.value(QLatin1String("targetKind")).toString(QStringLiteral("relational"));
     quesail::DataGenerationTargetKind desiredKind = quesail::DataGenerationTargetKind::Relational;
     if (tk == QLatin1String("elasticsearch"))
@@ -2051,17 +2242,27 @@ void DataGeneratorPane::applyPresetJson(const QJsonObject &preset) {
             connectionSelect_->setCurrentIndex(matchIdx);
         }
     } else if (!desiredScope.isEmpty() && scopeSelect_->isVisible()) {
+        int exactIdx = -1;
+        int foldedIdx = -1;
         for (int i = 0; i < scopeSelect_->count(); ++i) {
             const auto sc = scopeSelect_->itemData(i).value<quesail::CatalogNode>();
-            if (scopeSelect_->itemText(i).compare(desiredScope, Qt::CaseInsensitive) == 0 ||
-                sc.database.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
-                sc.schema.compare(desiredScope, Qt::CaseInsensitive) == 0) {
-                if (scopeSelect_->currentIndex() != i) {
-                    pendingDesiredObject_ = desiredObject;
-                    scopeSelect_->setCurrentIndex(i);
-                }
+            const QString text = scopeSelect_->itemText(i);
+            if (exactIdx < 0 &&
+                (text == desiredScope || sc.database == desiredScope || sc.schema == desiredScope)) {
+                exactIdx = i;
                 break;
             }
+            if (foldedIdx < 0 &&
+                (text.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
+                 sc.database.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
+                 sc.schema.compare(desiredScope, Qt::CaseInsensitive) == 0)) {
+                foldedIdx = i;
+            }
+        }
+        const int targetIdx = exactIdx >= 0 ? exactIdx : foldedIdx;
+        if (targetIdx >= 0 && scopeSelect_->currentIndex() != targetIdx) {
+            pendingDesiredObject_ = desiredObject;
+            scopeSelect_->setCurrentIndex(targetIdx);
         }
     }
 
@@ -2070,7 +2271,12 @@ void DataGeneratorPane::applyPresetJson(const QJsonObject &preset) {
     fullGeneratedScript_.clear();
     {
         const QSignalBlocker objBlocker(objectSelect_);
-        const int objIdx = desiredObject.isEmpty() ? -1 : objectSelect_->findText(desiredObject, Qt::MatchFixedString);
+        int objIdx = -1;
+        if (!desiredObject.isEmpty()) {
+            objIdx = objectSelect_->findText(desiredObject, Qt::MatchFixedString | Qt::MatchCaseSensitive);
+            if (objIdx < 0)
+                objIdx = objectSelect_->findText(desiredObject, Qt::MatchFixedString);
+        }
         if (objIdx >= 0)
             objectSelect_->setCurrentIndex(objIdx);
         else
@@ -2264,6 +2470,10 @@ void DataGeneratorPane::updateRelationalModeUi() {
         const int rowsIdx = relSizeMode_->findData(QStringLiteral("rows"));
         if (rowsIdx >= 0) relSizeMode_->setCurrentIndex(rowsIdx);
     }
+    if (multi && !running_ && !sortingMultiTables_ && !applyingPreset_ &&
+        relMultiTableList_ && relMultiTableList_->rowCount() > 0 && relCachedTableDefs_.isEmpty()) {
+        sortMultiTablesByForeignKeysAsync(false);
+    }
     refreshLocalPreviewSnippet();
 }
 
@@ -2291,6 +2501,7 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
     }
 
     QHash<QString, QPair<bool, qint64>> presetOverrides;
+    QHash<QString, QPair<bool, qint64>> foldedPresetOverrides;
     if (!pendingMultiTablePreset_.isEmpty() && !relAvailableTables_.isEmpty()) {
         for (const auto &v : pendingMultiTablePreset_) {
             if (!v.isObject()) continue;
@@ -2300,8 +2511,11 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
             n.object = o.value(QLatin1String("table")).toString();
             const qint64 cnt = o.value(QLatin1String("rows")).toVariant().toLongLong();
             const bool chk = o.value(QLatin1String("checked")).toBool(true);
-            presetOverrides.insert(multiTableNodeKey(n), {chk, cnt > 0 ? cnt : defaultMultiTableRowCount()});
-            presetOverrides.insert(n.object.trimmed().toCaseFolded(), {chk, cnt > 0 ? cnt : defaultMultiTableRowCount()});
+            const QPair<bool, qint64> entry{chk, cnt > 0 ? cnt : defaultMultiTableRowCount()};
+            presetOverrides.insert(multiTableNodeKey(n), entry);
+            presetOverrides.insert(n.object.trimmed(), entry);
+            foldedPresetOverrides.insert(multiTableNodeKey(n).toCaseFolded(), entry);
+            foldedPresetOverrides.insert(n.object.trimmed().toCaseFolded(), entry);
         }
         pendingMultiTablePreset_ = QJsonArray{};
     }
@@ -2313,15 +2527,29 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
     for (int r = 0; r < relAvailableTables_.size(); ++r) {
         const auto &node = relAvailableTables_.at(r);
         const QString key = multiTableNodeKey(node);
+        const QString objExact = node.object.trimmed();
+        const QString foldedKey = key.toCaseFolded();
+        const QString foldedObj = objExact.toCaseFolded();
         Qt::CheckState state = Qt::Checked;
         qint64 rows = defCount;
         bool isCustom = false;
         if (presetOverrides.contains(key)) {
-            state = presetOverrides.value(key).first ? Qt::Checked : Qt::Unchecked;
-            rows = presetOverrides.value(key).second;
+            const auto ov = presetOverrides.value(key);
+            state = ov.first ? Qt::Checked : Qt::Unchecked;
+            rows = ov.second;
             isCustom = true;
-        } else if (presetOverrides.contains(node.object.trimmed().toCaseFolded())) {
-            const auto ov = presetOverrides.value(node.object.trimmed().toCaseFolded());
+        } else if (presetOverrides.contains(objExact)) {
+            const auto ov = presetOverrides.value(objExact);
+            state = ov.first ? Qt::Checked : Qt::Unchecked;
+            rows = ov.second;
+            isCustom = true;
+        } else if (foldedPresetOverrides.contains(foldedKey)) {
+            const auto ov = foldedPresetOverrides.value(foldedKey);
+            state = ov.first ? Qt::Checked : Qt::Unchecked;
+            rows = ov.second;
+            isCustom = true;
+        } else if (foldedPresetOverrides.contains(foldedObj)) {
+            const auto ov = foldedPresetOverrides.value(foldedObj);
             state = ov.first ? Qt::Checked : Qt::Unchecked;
             rows = ov.second;
             isCustom = true;
@@ -2386,12 +2614,13 @@ int DataGeneratorPane::checkedMultiTableCount() const {
     return count;
 }
 
-void DataGeneratorPane::sortMultiTablesByForeignKeysAsync() {
-    if (running_ || sortingMultiTables_ || !relMultiTableList_ || relMultiTableList_->rowCount() == 0)
+void DataGeneratorPane::sortMultiTablesByForeignKeysAsync(bool authenticateIfNeeded) {
+    if (running_ || (!authenticateIfNeeded && sortingMultiTables_) || !relMultiTableList_ || relMultiTableList_->rowCount() == 0)
         return;
-    const auto profOpt = resolveSelectedProfile(true);
+    const auto profOpt = resolveSelectedProfile(authenticateIfNeeded);
     if (!profOpt) {
-        statusLabel_->setText(trText(QStringLiteral("请先选择有效的关系型数据库连接。")));
+        if (authenticateIfNeeded)
+            statusLabel_->setText(trText(QStringLiteral("请先选择有效的关系型数据库连接。")));
         return;
     }
     const auto profile = *profOpt;
@@ -2485,10 +2714,17 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
         QString displayLabel;
     };
     QHash<QString, RowSnapshot> snapshots;
-    QSet<QString> checkedObjectNames;
-    QSet<QString> loadedObjectNames;
-    for (const auto &d : defs)
-        loadedObjectNames.insert(d.node.object.trimmed().toCaseFolded());
+    QSet<QString> loadedExactKeys;
+    QSet<QString> loadedExactObjects;
+    QSet<QString> loadedFoldedObjects;
+    QSet<QString> checkedExactKeys;
+    QSet<QString> checkedExactObjects;
+    QSet<QString> checkedFoldedObjects;
+    for (const auto &d : defs) {
+        loadedExactKeys.insert(multiTableNodeKey(d.node));
+        loadedExactObjects.insert(d.node.object.trimmed());
+        loadedFoldedObjects.insert(d.node.object.trimmed().toCaseFolded());
+    }
 
     for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
         const auto *item0 = relMultiTableList_->item(r, 0);
@@ -2502,8 +2738,11 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
         snap.rowCountText = item1 ? item1->text() : QString::number(defaultMultiTableRowCount());
         snap.customCount = item1 && item1->data(Qt::UserRole + 1).toBool();
         snapshots.insert(key, snap);
-        if (snap.checkState == Qt::Checked)
-            checkedObjectNames.insert(node.object.trimmed().toCaseFolded());
+        if (snap.checkState == Qt::Checked) {
+            checkedExactKeys.insert(key);
+            checkedExactObjects.insert(node.object.trimmed());
+            checkedFoldedObjects.insert(node.object.trimmed().toCaseFolded());
+        }
     }
 
     QStringList missingOrUncheckedParents;
@@ -2516,21 +2755,42 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
         const auto &def = defs.at(exportOrder.orderedIndices.at(pos));
         const QString key = multiTableNodeKey(def.node);
         const RowSnapshot snap = snapshots.value(key);
-        const QString objLower = def.node.object.trimmed().toCaseFolded();
+        const QString objSchema = def.node.schema.trimmed();
+        const QString objExact = def.node.object.trimmed();
+        const QString objLower = objExact.toCaseFolded();
 
         QStringList fkDeps;
         for (const auto &obj : def.objects) {
             if (obj.kind != quesail::TableObjectKind::ForeignKey || !obj.enabled || obj.referenceTable.trimmed().isEmpty())
                 continue;
             const QString refName = obj.referenceTable.trimmed();
+            const QString refSchemaExplicit = obj.referenceSchema.trimmed();
+            const QString effectiveRefSchema = refSchemaExplicit.isEmpty() ? objSchema : refSchemaExplicit;
+            const QString refKey = effectiveRefSchema + QLatin1Char('.') + refName;
             const QString refLower = refName.toCaseFolded();
-            if (!fkDeps.contains(refName, Qt::CaseInsensitive))
+            if (!fkDeps.contains(refName, Qt::CaseSensitive))
                 fkDeps << refName;
-            if (snap.checkState == Qt::Checked && refLower != objLower) {
-                if (!loadedObjectNames.contains(refLower)) {
+            if (snap.checkState == Qt::Checked) {
+                const bool exactSelf = (refSchemaExplicit.isEmpty() || refSchemaExplicit == objSchema) &&
+                                       refName == objExact;
+                const bool exactLoaded = loadedExactKeys.contains(refKey) ||
+                                         (refSchemaExplicit.isEmpty() && loadedExactObjects.contains(refName));
+                const bool exactChecked = checkedExactKeys.contains(refKey) ||
+                                          (refSchemaExplicit.isEmpty() && checkedExactObjects.contains(refName));
+                if (exactLoaded) {
+                    if (!exactSelf && !exactChecked) {
+                        missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）")).arg(refName, def.node.object);
+                    }
+                } else if (!loadedExactObjects.contains(refName)) {
+                    if (refLower != objLower) {
+                        if (!loadedFoldedObjects.contains(refLower)) {
+                            missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）")).arg(refName, def.node.object);
+                        } else if (!checkedFoldedObjects.contains(refLower)) {
+                            missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）")).arg(refName, def.node.object);
+                        }
+                    }
+                } else {
                     missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（缺失，被 %2 引用）")).arg(refName, def.node.object);
-                } else if (!checkedObjectNames.contains(refLower)) {
-                    missingOrUncheckedParents << quesail::trText(QStringLiteral("%1（未勾选，被 %2 引用）")).arg(refName, def.node.object);
                 }
             }
         }
@@ -2646,6 +2906,8 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
     const auto token = cancel_;
     auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, token, seq, connSeq]() {
         QString error;
+        quesail::CatalogNode failedNode;
+        std::optional<quesail::TableDefinition> failedDef;
         bool cancelled = false;
         bool hasCycles = false;
         QStringList cycleTables;
@@ -2743,6 +3005,8 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                     }
                     if (!outcome.error.isEmpty()) {
                         error = quesail::trText(QStringLiteral("表 %1 生成失败：%2")).arg(def.node.object, outcome.error);
+                        failedNode = def.node;
+                        failedDef = def;
                         break;
                     }
 
@@ -2788,7 +3052,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
         }
 
         const int totalSelected = selected.size();
-        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, error, cancelled, hasCycles, cycleTables,
+        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, error, failedNode, failedDef, cancelled, hasCycles, cycleTables,
                                          orderedNames, combinedScript, totalWrittenRows, completedTables,
                                          totalSelected, preview, scriptOnly, seq, connSeq]() {
             if (!guard || guard->multiTableRequestSeq_ != seq || guard->connectionRequestSeq_ != connSeq)
@@ -2806,7 +3070,12 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
             }
             if (!error.isEmpty()) {
                 guard->statusLabel_->setText(error);
-                quesail::ui::MessageDialog::warning(guard, quesail::trText(QStringLiteral("多表数据生成失败")), error);
+                guard->showGenerationErrorDialog(
+                    quesail::trText(QStringLiteral("多表数据生成失败")),
+                    error,
+                    profileId,
+                    failedNode,
+                    failedDef);
                 guard->updateActionStates();
                 return;
             }

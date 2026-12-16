@@ -3142,4 +3142,111 @@ CrossDbExportBatchPlan planChunkedCrossDbExportBatches(qint64 totalRows, int req
     plan.useExplicitCheckpoint = (plan.totalBatches > 1);
     return plan;
 }
+
+namespace {
+
+QString stripIdentifierQuotes(QString token) {
+    token = token.trimmed();
+    while (token.size() >= 2) {
+        const QChar first = token.front();
+        const QChar last = token.back();
+        const bool paired = (first == QLatin1Char('[') && last == QLatin1Char(']')) ||
+                            (first == QLatin1Char('"') && last == QLatin1Char('"')) ||
+                            (first == QLatin1Char('`') && last == QLatin1Char('`')) ||
+                            (first == QLatin1Char('\'') && last == QLatin1Char('\''));
+        if (!paired)
+            break;
+        token = token.mid(1, token.size() - 2).trimmed();
+    }
+    return token;
+}
+
+QString inferObjectKindFromName(const QString& objectName) {
+    const QString lower = objectName.trimmed().toLower();
+    if (lower.startsWith(QLatin1String("trg_")) || lower.startsWith(QLatin1String("tri_")) ||
+        lower.startsWith(QLatin1String("trigger_")))
+        return QStringLiteral("trigger");
+    if (lower.startsWith(QLatin1String("v_")) || lower.startsWith(QLatin1String("vw_")))
+        return QStringLiteral("view");
+    if (lower.startsWith(QLatin1String("fn_")) || lower.startsWith(QLatin1String("func_")))
+        return QStringLiteral("function");
+    if (lower.startsWith(QLatin1String("sp_")) || lower.startsWith(QLatin1String("proc_")))
+        return QStringLiteral("procedure");
+    if (lower.startsWith(QLatin1String("pkg_")))
+        return QStringLiteral("packageSpec");
+    return {};
+}
+
+ErrorObjectReference buildErrorObjectReference(const QString& rawToken, const QString& explicitKind) {
+    ErrorObjectReference out;
+    const QString clean = stripIdentifierQuotes(rawToken);
+    if (clean.isEmpty())
+        return out;
+    const int dotIdx = clean.lastIndexOf(QLatin1Char('.'));
+    if (dotIdx > 0 && dotIdx + 1 < clean.size()) {
+        out.schema = stripIdentifierQuotes(clean.left(dotIdx));
+        out.object = stripIdentifierQuotes(clean.mid(dotIdx + 1));
+    } else {
+        out.object = clean;
+    }
+    if (out.object.isEmpty())
+        return {};
+    out.kindHint = explicitKind.isEmpty() ? inferObjectKindFromName(out.object) : explicitKind;
+    return out;
+}
+
+} // namespace
+
+ErrorObjectReference extractErrorObjectReference(const QString& errorMessage) {
+    if (errorMessage.trimmed().isEmpty())
+        return {};
+    struct Rule {
+        QRegularExpression re;
+        const char* kindHint;
+    };
+    static const QString quotedId = QStringLiteral(R"re((?:'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`|\[([^\[\]\r\n]+)\]))re");
+    static const QString qualifiedQuoted = QStringLiteral(R"re((?:)re") + quotedId + QStringLiteral(R"re(\s*\.\s*)?)re") + quotedId;
+    static const QVector<Rule> rules{
+        {QRegularExpression(QStringLiteral(R"(触发器\s*\[([^\[\]\r\n]+)\])")), "trigger"},
+        {QRegularExpression(QStringLiteral(R"(视图\s*\[([^\[\]\r\n]+)\])")), "view"},
+        {QRegularExpression(QStringLiteral(R"((?:存储过程|过程)\s*\[([^\[\]\r\n]+)\])")), "procedure"},
+        {QRegularExpression(QStringLiteral(R"(函数\s*\[([^\[\]\r\n]+)\])")), "function"},
+        {QRegularExpression(QStringLiteral(R"(包体\s*\[([^\[\]\r\n]+)\])")), "packageBody"},
+        {QRegularExpression(QStringLiteral(R"(包\s*\[([^\[\]\r\n]+)\])")), "packageSpec"},
+        {QRegularExpression(QStringLiteral(R"(对象\s*\[([^\[\]\r\n]+)\])")), ""},
+        {QRegularExpression(QStringLiteral(R"(表\s*\[([^\[\]\r\n]+)\])")), "table"},
+        {QRegularExpression(QStringLiteral(R"(\btrigger\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "trigger"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:materialized\s+)?view\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "view"},
+        {QRegularExpression(QStringLiteral(R"(\bprocedure\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "procedure"},
+        {QRegularExpression(QStringLiteral(R"(\bfunction\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "function"},
+        {QRegularExpression(QStringLiteral(R"(\bpackage\s+body\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "packageBody"},
+        {QRegularExpression(QStringLiteral(R"(\bpackage\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "packageSpec"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:relation|table)\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), "table"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:invalid\s+object\s+name|object)\s+)") + qualifiedQuoted,
+                            QRegularExpression::CaseInsensitiveOption), ""},
+    };
+    for (const auto& rule : rules) {
+        const auto m = rule.re.match(errorMessage);
+        if (!m.hasMatch())
+            continue;
+        QStringList parts;
+        for (int g = 1; g <= m.lastCapturedIndex(); ++g) {
+            if (!m.captured(g).isEmpty())
+                parts.append(m.captured(g));
+        }
+        const QString token = parts.size() >= 2 ? (parts.at(0) + QLatin1Char('.') + parts.at(1))
+                                                : (parts.isEmpty() ? QString() : parts.first());
+        const auto parsed = buildErrorObjectReference(token, QString::fromLatin1(rule.kindHint));
+        if (parsed.valid())
+            return parsed;
+    }
+    return {};
+}
 }

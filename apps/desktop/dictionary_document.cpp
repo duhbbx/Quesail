@@ -106,11 +106,11 @@ QString dictionaryThemeName(DictionaryTheme theme) {
 
 DictionaryColors dictionaryColors(DictionaryTheme theme) {
     static const std::array<DictionaryColors,5> palette{{
-        {QColor("#995013"), QColor("#F4E0C7"), QColor("#FBF5ED"), QColor("#D9C4AD")},
-        {QColor("#9B384D"), QColor("#F1DDE1"), QColor("#FAF2F4"), QColor("#D9BFC6")},
-        {QColor("#24272D"), QColor("#EAEBED"), QColor("#F6F6F7"), QColor("#CED0D4")},
-        {QColor("#245B82"), QColor("#DDEAF4"), QColor("#F2F7FB"), QColor("#BDD2E2")},
-        {QColor("#186856"), QColor("#D8EEE7"), QColor("#F0F8F5"), QColor("#B8D8CD")}
+        {QColor("#B45309"), QColor("#FDE8CD"), QColor("#FFFBF5"), QColor("#E7D3BE")}, // theme-allow: print document palette
+        {QColor("#9F1239"), QColor("#FBE2E8"), QColor("#FDF8FA"), QColor("#E4C7D0")}, // theme-allow: print document palette
+        {QColor("#1E293B"), QColor("#E2E8F0"), QColor("#F8FAFC"), QColor("#CBD5E1")}, // theme-allow: print document palette
+        {QColor("#1D4E89"), QColor("#DFECF7"), QColor("#F5F9FD"), QColor("#C5D7E8")}, // theme-allow: print document palette
+        {QColor("#0F766E"), QColor("#D9F0EB"), QColor("#F4FAF8"), QColor("#BBDCD5")} // theme-allow: print document palette
     }};
     return palette.at(size_t(theme));
 }
@@ -147,15 +147,38 @@ QImage dictionaryArtwork(const DictionaryLayout& layout) {
         }
     } else {
         const auto colors = dictionaryColors(layout.theme);
-        paint.fillRect(result.rect(), colors.stripe);
+        QLinearGradient gradient(0, 0, size.width(), size.height());
+        gradient.setColorAt(0.0, colors.stripe);
+        gradient.setColorAt(0.6, colors.heading.lighter(108));
+        gradient.setColorAt(1.0, Qt::white);
+        paint.fillRect(result.rect(), gradient);
         paint.setPen(Qt::NoPen);
-        const auto variant = int(layout.theme);
-        for (int i = 0; i < 6; ++i) {
-            const int x = 14 + i * 167;
-            const int height = 52 + ((i * (39 + variant * 9) + 61 * variant) % 192);
-            paint.setBrush(i % 3 == 2 ? colors.accent : (i % 2 ? colors.grid : colors.heading));
-            paint.drawRoundedRect(QRectF(x, 286-height, 143, height), 18, 18);
-        }
+
+        auto withAlpha = [](QColor c, int alpha) {
+            c.setAlpha(alpha);
+            return c;
+        };
+        const int shift = int(layout.theme) * 28;
+        paint.setBrush(withAlpha(colors.heading, 175));
+        paint.drawEllipse(QPointF(size.width() * 0.78 - shift, size.height() * 0.18), 210, 210);
+        paint.setBrush(withAlpha(colors.grid, 130));
+        paint.drawEllipse(QPointF(size.width() * 0.90 - shift * 0.5, size.height() * 0.85), 185, 185);
+        paint.setBrush(withAlpha(colors.accent, 28));
+        paint.drawEllipse(QPointF(size.width() * 0.62 + shift * 0.4, size.height() * 0.65), 130, 130);
+
+        QPolygonF ribbon;
+        ribbon << QPointF(0, size.height() * 0.76)
+               << QPointF(size.width() * 0.46, size.height() * 0.56)
+               << QPointF(size.width(), size.height() * 0.82)
+               << QPointF(size.width(), size.height())
+               << QPointF(0, size.height());
+        paint.setBrush(withAlpha(colors.heading, 120));
+        paint.drawPolygon(ribbon);
+
+        paint.setBrush(colors.accent);
+        paint.drawRoundedRect(QRectF(0, size.height() - 8, size.width() * 0.36, 4), 2, 2);
+        paint.setBrush(withAlpha(colors.grid, 210));
+        paint.drawRect(QRectF(size.width() * 0.36 + 10, size.height() - 7, size.width() * 0.64 - 10, 2));
     }
     paint.end();
     return result;
@@ -176,6 +199,10 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
                        DictionaryPreviewSection section, const Cancellation& cancel) {
     const auto colors = dictionaryColors(layout.theme);
     const auto accent = colors.accent.name(), heading = colors.heading.name(), stripe = colors.stripe.name();
+    const auto grid = colors.grid.name();
+    const QString textMain = QStringLiteral("#1E293B"); // theme-allow: print document palette
+    const QString textMuted = QStringLiteral("#64748B"); // theme-allow: print document palette
+    const QString whiteHex = QStringLiteral("#FFFFFF"); // theme-allow: print document palette
     const bool all = section == DictionaryPreviewSection::Full;
     const auto paper = layout.pageLayout().fullRect(QPageLayout::Millimeter);
     const QString margins = QString("%1mm %2mm %3mm %4mm").arg(layout.margins.top()).arg(layout.margins.right())
@@ -183,25 +210,41 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
     const auto title = dictionaryTitle(dictionary, layout);
     QString html = "<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>" + htmlText(title) +
         "</title><style>@page{size:" + QString("%1mm %2mm").arg(paper.width()).arg(paper.height()) +
-        ";margin:" + margins + "}body{color:#253548;font-family:system-ui,sans-serif;margin:0}table{width:100%;border-collapse:collapse}"
-        "th,td{border:1px solid " + colors.grid.name() + ";padding:6px 7px;vertical-align:top}th{background-color:" + heading +
-        ";text-align:left}tr:nth-child(odd){background-color:" + stripe + "}h2,h3,a{color:" + accent +
-        "}h2,h3{break-after:avoid}.cover{page-break-after:always;padding-top:28px}.contents{page-break-after:always}"
+        ";margin:" + margins + "}body{color:" + textMain + ";font-family:'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif;margin:0;line-height:1.6}"
+        "table{width:100%;border-collapse:collapse;margin:8px 0 18px 0}"
+        "th,td{border:1px solid " + grid + ";padding:8px 10px;vertical-align:top;text-align:left}"
+        "th{background-color:" + accent + ";color:" + whiteHex + ";font-weight:700;border-color:" + accent + "}"
+        "tbody tr:nth-child(even){background-color:" + stripe + "}"
+        "table{border-bottom:2px solid " + accent + "}"
+        "h1{margin:6px 0 8px 0;letter-spacing:-0.01em}"
+        "h2{color:" + accent + ";border-left:4px solid " + accent + ";background-color:" + stripe + ";padding:7px 12px;margin:22px 0 10px 0;break-after:avoid}"
+        "h3{color:" + accent + ";border-bottom:1.5px solid " + grid + ";padding-bottom:4px;margin:18px 0 8px 0;break-after:avoid}"
+        "h4{color:" + textMain + ";margin:12px 0 6px 0;break-after:avoid}"
+        "a{color:" + accent + ";text-decoration:none}"
+        ".cover{page-break-after:always;padding-top:24px;border-top:4px solid " + accent + "}"
+        ".cover-meta{border-left:3px solid " + accent + ";background-color:" + stripe + ";padding:8px 12px;margin:12px 0}"
+        ".contents{page-break-after:always}"
+        ".contents ol{padding-left:20px;line-height:1.8}"
+        ".col-name{font-weight:600}"
+        ".col-type{font-family:'Menlo','Consolas','DejaVu Sans Mono',monospace;color:" + textMain + "}"
+        ".col-pk{color:" + accent + ";font-weight:700}"
+        ".col-muted{color:" + textMuted + "}"
         "</style></head><body>";
     const auto count = quesail::trText(QString("%1 · %2 个对象")).arg(dictionary.scope).arg(dictionary.tables.size());
     if (section == DictionaryPreviewSection::Cover || (all && layout.cover)) {
         if (!layout.cover) html += QStringLiteral("<p>%1</p>").arg(quesail::trText(QStringLiteral("已隐藏封面")).toHtmlEscaped());
         else {
             html += "<div class='cover'>" + inlineImage(layout.logo, "90");
-            html += paragraph("p", dictionaryText(layout.coverHeader, dictionary), layout.coverHeaderFont);
-            html += paragraph("h1", title, layout.titleFont, "color:" + accent);
-            html += paragraph("p", dictionaryText(layout.subtitle, dictionary), layout.subtitleFont);
-            html += paragraph("p", count, layout.notesFont) + paragraph("p", dictionaryText(layout.notes, dictionary), layout.notesFont);
+            html += paragraph("p", dictionaryText(layout.coverHeader, dictionary), layout.coverHeaderFont, "color:" + textMuted + ";");
+            html += paragraph("h1", title, layout.titleFont, "color:" + accent + ";");
+            html += paragraph("p", dictionaryText(layout.subtitle, dictionary), layout.subtitleFont, "color:" + textMain + ";");
+            html += "<div class='cover-meta'>" + paragraph("p", count, layout.notesFont, "margin:0 0 4px 0;font-weight:600;")
+                  + paragraph("p", dictionaryText(layout.notes, dictionary), layout.notesFont, "margin:0;color:" + textMuted + ";") + "</div>";
             html += inlineImage(dictionaryArtwork(layout),
                                 QString::number(layout.pageLayout().paintRect(QPageLayout::Point).width()));
-            html += paragraph("p", dictionaryText(layout.coverFooter, dictionary), layout.coverFooterFont) + "</div>";
+            html += paragraph("p", dictionaryText(layout.coverFooter, dictionary), layout.coverFooterFont, "color:" + textMuted + ";") + "</div>";
         }
-    } else if (all) html += paragraph("h1", title, layout.titleFont);
+    } else if (all) html += paragraph("h1", title, layout.titleFont, "color:" + accent + ";");
     if (section == DictionaryPreviewSection::Contents || (all && layout.contents)) {
         if (!layout.contents) html += QStringLiteral("<p>%1</p>").arg(quesail::trText(QStringLiteral("已隐藏目录")).toHtmlEscaped());
         else {
@@ -227,13 +270,25 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
             paragraph("p", dictionaryText(layout.introductionText, dictionary), layout.bodyFont);
     }
     if (all || section == DictionaryPreviewSection::Body) {
-        if (layout.header) html += paragraph("p", layout.headerText.isEmpty() ? title : dictionaryText(layout.headerText,dictionary), layout.headerFont);
+        if (layout.header) html += paragraph("p", layout.headerText.isEmpty() ? title : dictionaryText(layout.headerText,dictionary), layout.headerFont, "color:" + textMuted + ";border-bottom:1px solid " + grid + ";padding-bottom:4px;");
         const auto renderRow = [&](const QStringList& values, bool header) {
             const QString tag = header ? "th" : "td";
             html += "<tr>";
-            for (const auto& value : values)
-                html += "<" + tag + " style=\"" + fontCss(layout.bodyFont) + (header ? "font-weight:700;background-color:" + heading : QString{}) +
-                    "\">" + htmlText(value) + "</" + tag + ">";
+            for (int col = 0; col < values.size(); ++col) {
+                QString extraCss;
+                if (header) {
+                    extraCss = "font-weight:700;background-color:" + accent + ";color:" + whiteHex + ";";
+                } else if (col == 0) {
+                    extraCss = "font-weight:600;color:" + textMain + ";";
+                } else if (col == 1) {
+                    extraCss = "font-family:'Menlo','Consolas','DejaVu Sans Mono',monospace;color:" + textMain + ";";
+                } else if (col == 2 && values[col].startsWith(QLatin1String("PK "))) {
+                    extraCss = "font-weight:700;color:" + accent + ";";
+                } else if (col == 3) {
+                    extraCss = "font-family:'Menlo','Consolas','DejaVu Sans Mono',monospace;color:" + textMuted + ";";
+                }
+                html += "<" + tag + " style=\"" + fontCss(layout.bodyFont) + extraCss + "\">" + htmlText(values[col]) + "</" + tag + ">";
+            }
             html += "</tr>";
         };
         int entry = 0;
@@ -248,7 +303,7 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
             if (!all && i > 0) break;
             const auto& table = dictionary.tables[i];
             html += "<a name='object-" + QString::number(i) + "'></a>" + paragraph("h3",table.name,layout.objectFont);
-            if (layout.comments && !table.comment.isEmpty()) html += paragraph("p",table.comment,layout.bodyFont);
+            if (layout.comments && !table.comment.isEmpty()) html += paragraph("p",table.comment,layout.bodyFont,"color:" + textMuted + ";");
             if (!table.columns.isEmpty()) {
                 html += "<table cellspacing='0' cellpadding='5'><thead>";
                 renderRow({"字段","数据类型","约束","默认值","注释"},true);
@@ -275,7 +330,7 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
             }
             if (html.size() > 16 * 1024 * 1024) throw std::runtime_error("数据字典预览过大，请缩小范围");
         }
-        if (layout.footer) html += paragraph("p",dictionaryText(layout.footerText, dictionary),layout.footerFont);
+        if (layout.footer) html += paragraph("p",dictionaryText(layout.footerText, dictionary),layout.footerFont,"color:" + textMuted + ";border-top:1px solid " + grid + ";padding-top:4px;margin-top:16px;");
     }
     return html + "</body></html>";
 }

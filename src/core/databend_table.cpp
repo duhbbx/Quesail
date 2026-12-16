@@ -50,6 +50,8 @@ QString fieldList(const TableObject& index,const TableDefinition& table) {
         (!index.method.isEmpty() && index.method!="INVERTED")) fail("此设计器支持 Databend 倒排索引。");
     const auto columns=quesail::parseIdentifierList(index.expression,kind);
     if (columns.isEmpty()) fail("请选择倒排索引字段。");
+    if (const QString dup = findDuplicateColumnName(columns, kind); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
     for (const auto& name:columns)
         if (std::none_of(table.columns.cbegin(),table.columns.cend(),[&](const auto& c){return c.name==name;}))
             fail(quesail::trText(QStringLiteral("倒排索引字段不存在：%1")).arg(name));

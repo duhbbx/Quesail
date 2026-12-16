@@ -204,6 +204,18 @@ fi
 if [[ "$(sed -n 's/^QUESAIL_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
   install_go_worker quesail-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
 fi
+if [[ "$(sed -n 's/^QUESAIL_WITH_MONGO_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-mongo-worker apps/tools/mongo_worker Mongo-Worker
+fi
+if [[ "$(sed -n 's/^QUESAIL_WITH_CASSANDRA_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-cassandra-worker apps/tools/cassandra_worker Cassandra-Worker
+fi
+if [[ "$(sed -n 's/^QUESAIL_WITH_KAFKA_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-kafka-worker apps/tools/kafka_worker Kafka-Worker
+fi
+if [[ "$(sed -n 's/^QUESAIL_WITH_ZOOKEEPER_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-zookeeper-worker apps/tools/zookeeper_worker ZooKeeper-Worker
+fi
 if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON &&
       "$(sed -n 's/^QUESAIL_WITH_REDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
   redis_source="$build_dir/driver-runtime/redis"

@@ -1,4 +1,5 @@
 #include "quesail/web_workbench.hpp"
+#include "quesail/database.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 
@@ -28,6 +29,10 @@ struct HttpResult {
     int status = 0;
     QByteArray body;
     QByteArray contentType;
+    QByteArray csp;
+    QByteArray xContentTypeOptions;
+    QByteArray xFrameOptions;
+    QByteArray referrerPolicy;
 };
 
 HttpResult sendRequest(QNetworkAccessManager &nam, const QByteArray &verb, const QUrl &url,
@@ -56,6 +61,10 @@ HttpResult sendRequest(QNetworkAccessManager &nam, const QByteArray &verb, const
     out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     out.body = reply->readAll();
     out.contentType = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
+    out.csp = reply->rawHeader("Content-Security-Policy");
+    out.xContentTypeOptions = reply->rawHeader("X-Content-Type-Options");
+    out.xFrameOptions = reply->rawHeader("X-Frame-Options");
+    out.referrerPolicy = reply->rawHeader("Referrer-Policy");
     reply->deleteLater();
     return out;
 }
@@ -329,6 +338,107 @@ private slots:
             rawSocket.waitForReadyRead(200);
         const QByteArray rawResponse = rawSocket.readAll();
         QVERIFY2(rawResponse.startsWith("HTTP/1.1 413 "), rawResponse.constData());
+    }
+
+    void enforcesSecurityHeadersExternalAuthAndSchemaEndpoint() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("schema_workbench.sqlite"));
+        {
+            QFile file(dbPath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.close();
+        }
+
+        ConnectionProfile sqliteProfile;
+        sqliteProfile.id = QStringLiteral("sqlite-schema");
+        sqliteProfile.name = QStringLiteral("Schema SQLite");
+        sqliteProfile.driver = DatabaseKind::SQLite;
+        sqliteProfile.database = dbPath;
+        sqliteProfile.readOnly = false;
+
+        {
+            auto db = connectDatabase(sqliteProfile);
+            QVERIFY(db != nullptr);
+            const auto r1 = db->execute(QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)"),
+                                        {}, cancellation());
+            QVERIFY2(r1.error.isEmpty(), qPrintable(r1.error));
+            const auto r2 = db->execute(QStringLiteral("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"),
+                                        {}, cancellation());
+            QVERIFY2(r2.error.isEmpty(), qPrintable(r2.error));
+            const auto r3 = db->execute(QStringLiteral("CREATE VIEW v_active_users AS SELECT id, name FROM users"),
+                                        {}, cancellation());
+            QVERIFY2(r3.error.isEmpty(), qPrintable(r3.error));
+        }
+
+        WebWorkbenchConfig config;
+        config.port = 0;
+        config.authToken = QString();
+        config.readOnlyMode = true;
+        config.externalTokenVerifier = [](const QString &bearerToken, QString *subjectOut) {
+            if (bearerToken == QLatin1String("oidc-jwt-valid")) {
+                if (subjectOut)
+                    *subjectOut = QStringLiteral("alice@example.com");
+                return true;
+            }
+            return false;
+        };
+
+        WebWorkbenchServer server(config);
+        server.setProfilesProvider([sqliteProfile] { return QVector<ConnectionProfile>{sqliteProfile}; });
+        QString startErr;
+        QVERIFY2(server.start(&startErr), qPrintable(startErr));
+
+        QNetworkAccessManager nam;
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+
+        // Security headers are present on HTML and JSON responses, and HTML has schema sidebar
+        const HttpResult htmlRes = sendRequest(nam, "GET", QUrl(baseUrl + QStringLiteral("/")));
+        QCOMPARE(htmlRes.status, 200);
+        QCOMPARE(htmlRes.csp,
+                 QByteArrayLiteral("default-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"));
+        QCOMPARE(htmlRes.xContentTypeOptions, QByteArrayLiteral("nosniff"));
+        QCOMPARE(htmlRes.xFrameOptions, QByteArrayLiteral("DENY"));
+        QCOMPARE(htmlRes.referrerPolicy, QByteArrayLiteral("no-referrer"));
+        QVERIFY(htmlRes.body.contains("schemaBtn"));
+        QVERIFY(htmlRes.body.contains("/api/schema"));
+        QVERIFY(!htmlRes.body.contains("https://"));
+        QVERIFY(!htmlRes.body.contains("http://"));
+
+        // External OIDC-style verifier rejects invalid token and allows valid token
+        const QUrl connsUrl(baseUrl + QStringLiteral("/api/connections"));
+        const HttpResult expiredRes = sendRequest(nam, "GET", connsUrl, QByteArrayLiteral("oidc-jwt-expired"));
+        QCOMPARE(expiredRes.status, 401);
+        QCOMPARE(expiredRes.xFrameOptions, QByteArrayLiteral("DENY"));
+        QCOMPARE(expiredRes.referrerPolicy, QByteArrayLiteral("no-referrer"));
+
+        const HttpResult validOidcRes = sendRequest(nam, "GET", connsUrl, QByteArrayLiteral("oidc-jwt-valid"));
+        QCOMPARE(validOidcRes.status, 200);
+        QCOMPARE(QJsonDocument::fromJson(validOidcRes.body).array().size(), 1);
+
+        // /api/schema enforces auth, validates connectionId, and returns bounded tables/views
+        const QUrl missingAuthSchema(baseUrl + QStringLiteral("/api/schema?connectionId=sqlite-schema"));
+        QCOMPARE(sendRequest(nam, "GET", missingAuthSchema).status, 401);
+
+        const QUrl missingIdSchema(baseUrl + QStringLiteral("/api/schema"));
+        QCOMPARE(sendRequest(nam, "GET", missingIdSchema, QByteArrayLiteral("oidc-jwt-valid")).status, 400);
+
+        const QUrl unknownIdSchema(baseUrl + QStringLiteral("/api/schema?connectionId=does-not-exist"));
+        QCOMPARE(sendRequest(nam, "GET", unknownIdSchema, QByteArrayLiteral("oidc-jwt-valid")).status, 404);
+
+        const QUrl validSchemaUrl(
+            baseUrl + QStringLiteral("/api/schema?connectionId=sqlite-schema&database="));
+        const HttpResult schemaRes = sendRequest(nam, "GET", validSchemaUrl, QByteArrayLiteral("oidc-jwt-valid"));
+        QCOMPARE(schemaRes.status, 200);
+        QCOMPARE(schemaRes.csp,
+                 QByteArrayLiteral("default-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"));
+        const QJsonObject schemaObj = QJsonDocument::fromJson(schemaRes.body).object();
+        QCOMPARE(schemaObj.value(QStringLiteral("truncated")).toBool(), false);
+        const QJsonArray tables = schemaObj.value(QStringLiteral("tables")).toArray();
+        QCOMPARE(tables.size(), 3);
+        QCOMPARE(tables.at(0).toString(), QStringLiteral("orders"));
+        QCOMPARE(tables.at(1).toString(), QStringLiteral("users"));
+        QCOMPARE(tables.at(2).toString(), QStringLiteral("v_active_users"));
     }
 };
 

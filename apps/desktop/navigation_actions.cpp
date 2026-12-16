@@ -2396,77 +2396,122 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::BatchCompileInvalid: {
-      added = menu.addAction("批量编译无效对象", this, [this, id, node] {
+      auto *compileMenu = addIconMenu(menu, Icon::Run, "批量编译");
+      compileMenu->setObjectName("contextBatchCompileMenu");
+      compileMenu->setEnabled(idle && sourceWritable);
+
+      const auto runFolderCompile = [this, id, node](bool onlyInvalid) {
         if (service_.busy() || workspaceCloseFlow_)
           return;
         const auto target = databaseToolProfile(id, node);
         if (!target)
           return;
-        const QString schema = node.schema.isEmpty() ? node.name : node.schema;
+        const QString dbName = node.database;
+        const QString schema = !node.schema.isEmpty() ? node.schema
+                                                      : (node.kind == "schema" ? node.name : QString{});
+        const QString scopeLabel = !schema.isEmpty() ? schema : (!dbName.isEmpty() ? dbName : target->name);
         const QString folderKind = node.kind;
-        if (schema.isEmpty())
-          return;
-        status_->setText(quesail::trText(QStringLiteral("正在检索 %1 下的无效对象")).arg(schema));
+        status_->setText(quesail::trText(
+            onlyInvalid ? QStringLiteral("正在检索 %1 下的无效对象")
+                        : QStringLiteral("正在检索 %1 下的可编译对象")).arg(scopeLabel));
         const auto cancel = quesail::cancellation();
-        runDatabaseJob(this, [profile = *target, schema, folderKind, cancel] {
+        runDatabaseJob(this, [profile = *target, dbName, schema, folderKind, onlyInvalid, cancel] {
           struct Outcome {
-            int invalidFound = 0;
-            quesail::BatchCompileResult compile;
+            int found = 0;
+            quesail::BatchCompileObjectsResult compile;
           } outcome;
           auto db = quesail::connectDatabase(profile);
-          const QString querySql = quesail::invalidObjectsQuerySql(profile.driver, schema);
-          if (querySql.isEmpty())
+          const auto list = quesail::loadCompilableObjects(
+              *db, profile, dbName, schema, folderKind, onlyInvalid, false, cancel);
+          if (list.cancelled || (cancel && cancel->load())) {
+            outcome.compile.cancelled = true;
             return outcome;
-          const auto rows = db->execute(querySql, {4096, 4 * 1024 * 1024, 32768}, cancel);
-          if (!rows.error.isEmpty())
-            throw std::runtime_error(rows.error.toStdString());
-          QVector<quesail::InvalidObjectEntry> entries;
-          for (const auto &row : rows.rows) {
-            const QString name = row.value(0).toString();
-            const QString type = row.value(1).toString().trimmed().toUpper();
-            const QString st = row.value(2).toString();
-            if (folderKind == QLatin1String("views") && type != QLatin1String("VIEW") && type != QLatin1String("MATERIALIZED VIEW"))
-              continue;
-            if (folderKind == QLatin1String("functions") && type != QLatin1String("FUNCTION"))
-              continue;
-            if (folderKind == QLatin1String("procedures") && type != QLatin1String("PROCEDURE"))
-              continue;
-            entries.push_back({schema, name, type, st});
           }
-          outcome.invalidFound = entries.size();
-          if (!entries.isEmpty())
-            outcome.compile = quesail::batchCompileInvalidObjects(*db, profile, entries, cancel);
+          if (!list.error.isEmpty())
+            throw std::runtime_error(list.error.toStdString());
+          QVector<quesail::CatalogNode> targets;
+          targets.reserve(list.objects.size());
+          for (const auto &entry : list.objects)
+            targets.push_back(entry.node);
+          outcome.found = targets.size();
+          if (!targets.isEmpty()) {
+            db.reset();
+            outcome.compile = quesail::compileCatalogObjects(profile, targets, cancel);
+          }
           return outcome;
-        }, [this, schema](const auto &outcomeOpt, const QString &error) {
+        }, [this, id, node, folderKind, onlyInvalid, scopeLabel](const auto &outcomeOpt, const QString &error) {
           if (!error.isEmpty()) {
             status_->setText(QStringLiteral("批量编译失败"));
-            showError(QStringLiteral("批量编译无效对象失败"), error);
+            showError(QStringLiteral("批量编译失败"), error);
             return;
           }
           if (!outcomeOpt)
             return;
-          if (outcomeOpt->invalidFound == 0) {
-            status_->setText(quesail::trText(QStringLiteral("%1 下没有需要编译的无效对象")).arg(schema));
-            quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
-                quesail::trText(QStringLiteral("%1 下当前没有无效对象。")).arg(schema));
+          if (outcomeOpt->found == 0) {
+            status_->setText(quesail::trText(
+                onlyInvalid ? QStringLiteral("%1 下没有需要编译的无效对象")
+                            : QStringLiteral("%1 下没有可编译对象")).arg(scopeLabel));
+            quesail::ui::MessageDialog::information(
+                this, QStringLiteral("批量编译完成"),
+                quesail::trText(onlyInvalid ? QStringLiteral("%1 下当前没有无效对象。")
+                                            : QStringLiteral("%1 下当前没有可编译对象。"))
+                    .arg(scopeLabel));
             return;
+          }
+          if (navigation_) {
+            if (folderKind == QLatin1String("schema") || folderKind == QLatin1String("database")) {
+              for (const char *fk : {"views", "materializedViews", "functions", "procedures", "triggers", "packages"})
+                navigation_->refreshFolder(id, node, QString::fromLatin1(fk), true);
+            } else {
+              navigation_->refreshFolder(id, node, folderKind);
+            }
           }
           const auto &res = outcomeOpt->compile;
           status_->setText(quesail::trText(QStringLiteral("批量编译 %1：共 %2 个，成功 %3 个，失败 %4 个"))
-              .arg(schema).arg(res.attempted).arg(res.succeeded).arg(res.failed));
-          if (res.failed == 0) {
-            quesail::ui::MessageDialog::information(this, QStringLiteral("批量编译完成"),
-                quesail::trText(QStringLiteral("已在 %1 中编译 %2 个对象，全部成功。")).arg(schema).arg(res.succeeded));
+                               .arg(scopeLabel).arg(res.attempted).arg(res.succeeded).arg(res.failed));
+          QStringList failLines;
+          for (const auto &item : res.items) {
+            if (!item.attempted || item.succeeded)
+              continue;
+            const QString msg = !item.error.isEmpty() ? item.error : item.diagnostics;
+            failLines << QStringLiteral("%1: %2").arg(item.node.name, msg);
+            if (failLines.size() >= 12)
+              break;
+          }
+          if (res.cancelled) {
+            status_->setText(quesail::trText(QStringLiteral("批量编译已停止：成功 %1 个，失败 %2 个"))
+                                 .arg(res.succeeded).arg(res.failed));
+          } else if (res.failed == 0) {
+            quesail::ui::MessageDialog::information(
+                this, QStringLiteral("批量编译完成"),
+                quesail::trText(QStringLiteral("已在 %1 中编译 %2 个对象，全部成功。"))
+                    .arg(scopeLabel).arg(res.succeeded));
           } else {
-            quesail::ui::MessageDialog::warning(this, QStringLiteral("批量编译完成（部分失败）"),
+            quesail::ui::MessageDialog::warning(
+                this, QStringLiteral("批量编译完成（部分失败）"),
                 quesail::trText(QStringLiteral("共尝试 %1 个，成功 %2 个，失败 %3 个：\n%4"))
                     .arg(res.attempted).arg(res.succeeded).arg(res.failed)
-                    .arg(res.errors.mid(0, 12).join(QLatin1Char('\n'))));
+                    .arg(failLines.join(QLatin1Char('\n'))));
           }
         });
-      });
-      added->setObjectName("contextBatchCompileInvalid");
-      added->setEnabled(idle && sourceWritable);
+      };
+
+      auto *invalidAct = addIconAction(*compileMenu, Icon::Run, "编译无效对象", this,
+          [runFolderCompile] { runFolderCompile(true); });
+      invalidAct->setObjectName("contextBatchCompileInvalid");
+      invalidAct->setEnabled(idle && sourceWritable);
+
+      auto *allAct = addIconAction(*compileMenu, Icon::Run, "编译全部对象", this,
+          [runFolderCompile] { runFolderCompile(false); });
+      allAct->setObjectName("contextBatchCompileAll");
+      allAct->setEnabled(idle && sourceWritable);
+
+      compileMenu->addSeparator();
+      auto *openToolAct = addIconAction(*compileMenu, Icon::Repair, "打开批量编译工具", this,
+          [this, id, node] { openBatchCompile(id, node); });
+      openToolAct->setObjectName("contextOpenBatchCompileTool");
+      openToolAct->setEnabled(idle);
+
       added = nullptr;
       break;
     }

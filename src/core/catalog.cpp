@@ -1736,6 +1736,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       return column.compare("quesail_comment", Qt::CaseInsensitive) == 0;
     });
     const auto commentIndex = int(commentColumn - r.columns.cbegin());
+    const auto statusColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) {
+      return column.compare("quesail_status", Qt::CaseInsensitive) == 0;
+    });
+    const auto statusIndex = int(statusColumn - r.columns.cbegin());
     for (const auto &row : r.rows) {
       auto node = child(n, kind, row[0].toString(), expandable,
                         row.size() > 1 ? row[1].toString() : QString{});
@@ -1743,6 +1747,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         node.key = row[2].toString();
       if (commentColumn != r.columns.cend())
         node.comment = row.value(commentIndex).toString();
+      if (statusColumn != r.columns.cend()) {
+        const QString status = row.value(statusIndex).toString().trimmed();
+        if (!status.isEmpty()) {
+          node.tableProperties[QStringLiteral("objectStatus")] = status;
+          node.detail = formatOracleObjectStatusDetail(node.detail, status);
+        }
+      }
       out.nodes.push_back(node);
     }
   };
@@ -2293,29 +2304,52 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
-    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Dameng)
+    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Dameng) {
       query("SELECT o.object_name,o.status,o.object_id FROM sys.all_objects o "
             "JOIN sys.vsysobjects s ON s.id=o.object_id WHERE o.owner=" + sch +
             " AND o.object_type='VIEW' AND BITAND(s.info1,512)>0 ORDER BY o.object_name",
             "materializedView");
-    else if (n.kind == "materializedViews" && (p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb))
+      for (auto &node : out.nodes) {
+        const QString status = node.detail.trimmed();
+        if (!status.isEmpty())
+          node.tableProperties[QStringLiteral("objectStatus")] = status;
+      }
+    } else if (n.kind == "materializedViews" && (p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb)) {
       query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
             " AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL ORDER BY object_name",
             "materializedView");
-    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Oracle)
-      query("SELECT m.mview_name,m.staleness,o.object_id,cm.comments AS quesail_comment FROM all_mviews m "
+      for (auto &node : out.nodes) {
+        const QString status = node.detail.trimmed();
+        if (!status.isEmpty())
+          node.tableProperties[QStringLiteral("objectStatus")] = status;
+      }
+    } else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Oracle) {
+      query("SELECT m.mview_name,m.staleness,o.object_id,cm.comments AS quesail_comment,o.status AS quesail_status FROM all_mviews m "
             "LEFT JOIN all_objects o ON o.owner=m.owner AND o.object_name=m.mview_name "
             "AND o.object_type='MATERIALIZED VIEW' AND o.subobject_name IS NULL "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
             "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
-    else if (n.kind == "materializedViews")
+      for (auto &node : out.nodes) {
+        const QString objStatus = node.tableProperties.value(QStringLiteral("objectStatus")).toString().trimmed().toUpper();
+        if (objStatus == QLatin1String("VALID")) {
+          if (node.detail.contains(QLatin1String("NEEDS_COMPILE"), Qt::CaseInsensitive))
+            node.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("NEEDS_COMPILE");
+          else if (node.detail.contains(QLatin1String("STALE"), Qt::CaseInsensitive))
+            node.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("STALE");
+          else if (node.detail.contains(QLatin1String("COMPILATION_ERROR"), Qt::CaseInsensitive))
+            node.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("COMPILATION_ERROR");
+        }
+      }
+    } else if (n.kind == "materializedViews")
       query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS quesail_comment FROM all_mviews m "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
             "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")
       query("SELECT o.object_name, o.object_type, " +
             QString(p.driver == DatabaseKind::OceanBaseOracle && n.kind == "views" ? "o.object_id" : "NULL") +
-            ", cm.comments AS quesail_comment FROM all_objects o "
+            ", cm.comments AS quesail_comment" +
+            QString(n.kind == "views" ? ", o.status AS quesail_status" : "") +
+            " FROM all_objects o "
             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
             "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
@@ -2346,12 +2380,17 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           "SELECT index_name, uniqueness FROM all_indexes WHERE table_owner=" +
               sch + " AND table_name=" + obj + " ORDER BY index_name",
           "index", false);
-    else if ((n.kind == "functions" || n.kind == "procedures") && p.driver == DatabaseKind::YashanDb)
+    else if ((n.kind == "functions" || n.kind == "procedures") && p.driver == DatabaseKind::YashanDb) {
       query("SELECT object_name,status,object_id FROM SYS.ALL_OBJECTS WHERE owner=" + sch +
             " AND subobject_name IS NULL AND object_type IN " +
             (n.kind == "functions" ? "('FUNCTION','UDF')" : "('PROCEDURE')") + " ORDER BY object_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "functions" || n.kind == "procedures") {
+      for (auto &node : out.nodes) {
+        const QString status = node.detail.trimmed();
+        if (!status.isEmpty())
+          node.tableProperties[QStringLiteral("objectStatus")] = status;
+      }
+    } else if (n.kind == "functions" || n.kind == "procedures") {
       query("SELECT object_name, object_type, status FROM all_objects WHERE owner=" +
                 sch + " AND object_type=" +
                 (n.kind == "functions" && p.driver == DatabaseKind::YashanDb ? QString("'UDF'")
@@ -2610,6 +2649,61 @@ QString formatOracleObjectStatusDetail(const QString &objectType, const QString 
   if (statusTrim == QLatin1String("INVALID"))
     return typeTrim.isEmpty() ? QStringLiteral("INVALID") : QStringLiteral("INVALID · ") + typeTrim;
   return typeTrim;
+}
+
+CatalogObjectHealth catalogObjectHealth(const CatalogNode &node) {
+  static const QSet<QString> containerKinds{
+      QStringLiteral("connection"), QStringLiteral("group"), QStringLiteral("database"),
+      QStringLiteral("schema"), QStringLiteral("tables"), QStringLiteral("views"),
+      QStringLiteral("materializedViews"), QStringLiteral("functions"), QStringLiteral("procedures"),
+      QStringLiteral("triggers"), QStringLiteral("packages"), QStringLiteral("sequences"),
+      QStringLiteral("columns"), QStringLiteral("indexes"), QStringLiteral("foreignKeys"),
+      QStringLiteral("checks"), QStringLiteral("parameters"), QStringLiteral("tablespaces"),
+      QStringLiteral("constraints"), QStringLiteral("primaryKeys"), QStringLiteral("note"),
+      QStringLiteral("tableGroup"), QStringLiteral("favoriteTables")
+  };
+  if (node.kind.isEmpty() || containerKinds.contains(node.kind))
+    return CatalogObjectHealth::Normal;
+
+  const auto classifyStatus = [](const QString &raw) -> std::optional<CatalogObjectHealth> {
+    const QString s = raw.trimmed().toUpper();
+    if (s.isEmpty())
+      return std::nullopt;
+    if (s == QLatin1String("INVALID") || s == QLatin1String("COMPILATION_ERROR") ||
+        s == QLatin1String("ERROR") || s == QLatin1String("BROKEN") ||
+        s == QLatin1String("INOPERATIVE") || s == QLatin1String("X") ||
+        s == QLatin1String("N") || s == QLatin1String("F"))
+      return CatalogObjectHealth::Invalid;
+    if (s == QLatin1String("BODY_INVALID") || s == QLatin1String("NEEDS_COMPILE") ||
+        s == QLatin1String("STALE") || s == QLatin1String("UNUSABLE") ||
+        s == QLatin1String("UNCOMPILED") || s == QLatin1String("WARNING") ||
+        s == QLatin1String("INVALID_WITH_WARNING"))
+      return CatalogObjectHealth::Warning;
+    if (s == QLatin1String("VALID") || s == QLatin1String("ENABLED") ||
+        s == QLatin1String("FRESH") || s == QLatin1String("Y") ||
+        s == QLatin1String("T") || s == QLatin1String("O"))
+      return CatalogObjectHealth::Normal;
+    return std::nullopt;
+  };
+
+  if (const auto propHealth = classifyStatus(node.tableProperties.value(QStringLiteral("objectStatus")).toString()))
+    return *propHealth;
+
+  const QString detailUpper = node.detail.trimmed().toUpper();
+  if (detailUpper.isEmpty())
+    return CatalogObjectHealth::Normal;
+  if (const auto exactDetail = classifyStatus(detailUpper))
+    return *exactDetail;
+  if (detailUpper.startsWith(QLatin1String("INVALID ·")) ||
+      detailUpper.startsWith(QLatin1String("INVALID ")) ||
+      detailUpper.endsWith(QLatin1String("· INVALID")) ||
+      node.detail.trimmed().endsWith(QStringLiteral("· 无效")))
+    return CatalogObjectHealth::Invalid;
+  if (detailUpper.startsWith(QLatin1String("NEEDS_COMPILE ·")) ||
+      detailUpper.startsWith(QLatin1String("STALE ·")) ||
+      detailUpper.startsWith(QLatin1String("BODY_INVALID ·")))
+    return CatalogObjectHealth::Warning;
+  return CatalogObjectHealth::Normal;
 }
 
 QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &objectLiteral,

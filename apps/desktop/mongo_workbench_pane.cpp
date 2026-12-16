@@ -92,7 +92,7 @@ QFrame *makeSummaryCard(const QString &objectName, const QString &title, QLabel 
 }
 
 QString jsonCommandString(const QJsonObject &cmd) {
-    return QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+    return quesail::serializeMongoCommandJson(cmd, false);
 }
 
 QString formatByteSize(qint64 bytes) {
@@ -359,7 +359,7 @@ void MongoWorkbenchPane::setupUi() {
         const QJsonObject cmd = coll.isEmpty()
             ? QJsonObject{{QStringLiteral("listCollections"), 1}, {QStringLiteral("nameOnly"), true}}
             : quesail::mongoFindCommand(coll, QStringLiteral("{}"), {}, {}, 50, 0);
-        openQueryDraft_(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Indented)), currentDatabase());
+        openQueryDraft_(quesail::serializeMongoCommandJson(cmd, true), currentDatabase());
     });
     header->addWidget(openQueryBtn_);
 
@@ -2179,7 +2179,7 @@ void MongoWorkbenchPane::openAggregationInQueryTab() {
         MessageDialog::warning(this, quesail::trText(QStringLiteral("聚合管道无效")), err);
         return;
     }
-    openQueryDraft_(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Indented)), currentDatabase());
+    openQueryDraft_(quesail::serializeMongoCommandJson(cmd, true), currentDatabase());
 }
 
 void MongoWorkbenchPane::loadIndexes() {
@@ -2339,7 +2339,7 @@ void MongoWorkbenchPane::explainCurrentFilter() {
         return;
     }
     const QJsonObject explainCmd = quesail::mongoExplainCommand(
-        QString::fromUtf8(QJsonDocument(findCmd).toJson(QJsonDocument::Compact)),
+        quesail::serializeMongoCommandJson(findCmd, false),
         QStringLiteral("executionStats"),
         &err);
     if (explainCmd.isEmpty()) {

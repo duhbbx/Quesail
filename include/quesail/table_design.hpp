@@ -96,6 +96,9 @@ QString tableObjectKindKey(TableObjectKind);
 QString tableObjectKindName(TableObjectKind);
 QStringList parseIdentifierList(const QString&, DatabaseKind dialect=DatabaseKind::SQLServer);
 QString formatIdentifierList(const QStringList&,DatabaseKind);
+bool tableColumnsCaseInsensitive(DatabaseKind kind);
+QString findDuplicateColumnName(const QStringList& columns, DatabaseKind kind);
+QStringList extractIndexKeyColumnNames(const QString& expression, DatabaseKind kind);
 QJsonObject tableDefinitionJson(const TableDefinition&);
 TableDefinition tableDefinitionFromJson(const QJsonObject&);
 struct TableDesignResult {

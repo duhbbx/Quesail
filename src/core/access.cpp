@@ -1,6 +1,7 @@
 #include "quesail/access.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/table_design.hpp"
 #include "jdbc_catalog.hpp"
 
 #include <QDateTime>
@@ -130,6 +131,8 @@ QString columnDdl(const TableColumn& column) {
 
 QString createIndex(const CatalogNode& table,const TableObject& object) {
     if (object.columns.isEmpty()) fail("Access 索引必须指定字段。");
+    if (const QString dup = findDuplicateColumnName(object.columns, DatabaseKind::Access); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
     return QString(object.unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ")+
         accessIdentifier(object.name)+" ON "+accessTableName(table)+" ("+indexFields(object.columns)+")";
 }
@@ -138,6 +141,10 @@ QString createForeignKey(const CatalogNode& table,const TableObject& object) {
     if (object.columns.isEmpty() || object.columns.size()!=object.referenceColumns.size() ||
         !object.referenceSchema.isEmpty() || !object.referenceDatabase.isEmpty())
         fail("Access 外键只能引用当前文件，引用字段数需要一致。");
+    if (const QString dup = findDuplicateColumnName(object.columns, DatabaseKind::Access); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup));
+    if (const QString dup = findDuplicateColumnName(object.referenceColumns, DatabaseKind::Access); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup));
     return "ALTER TABLE "+accessTableName(table)+" ADD CONSTRAINT "+accessIdentifier(object.name)+
         " FOREIGN KEY ("+identifiers(object.columns)+") REFERENCES "+accessIdentifier(object.referenceTable)+
         " ("+identifiers(object.referenceColumns)+")"+actionSql("UPDATE",object.onUpdate)+actionSql("DELETE",object.onDelete);

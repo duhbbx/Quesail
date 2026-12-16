@@ -1,4 +1,5 @@
 #include "quesail/auto_updater.hpp"
+#include "quesail/plugin_sdk.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -244,6 +245,87 @@ private slots:
 
         QVERIFY2(quesail::rollbackUpdateStage(plan, &err), qPrintable(err));
         QCOMPARE(readFileBytes(targetFile), QByteArray("old-exe-v0.59.39"));
+    }
+
+    void cryptographicReleaseVerification() {
+        const quesail::Ed25519KeyPair releaseKey = quesail::generateEd25519KeyPair();
+        if (releaseKey.privateKeyHex.isEmpty())
+            QSKIP("OpenSSL Ed25519 is not enabled in this build");
+
+        const quesail::Ed25519KeyPair wrongKey = quesail::generateEd25519KeyPair();
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pkgPath = dir.filePath(QStringLiteral("Quesail-0.61.0-arm64.dmg"));
+        const QByteArray payload("quesail-release-artifact-0.61.0");
+        const QString expectedHex = QString::fromLatin1(writeTempFile(pkgPath, payload)).toLower();
+        QCOMPARE(expectedHex.size(), 64);
+
+        QString signErr;
+        const QString sigHex =
+            quesail::signEd25519Hex(expectedHex.toLatin1(), releaseKey.privateKeyHex, &signErr);
+        QVERIFY2(signErr.isEmpty(), qPrintable(signErr));
+        QCOMPARE(sigHex.size(), 128);
+
+        const auto okRes = quesail::verifyReleaseArtifactCryptographic(
+            pkgPath, expectedHex, sigHex, releaseKey.publicKeyHex);
+        QVERIFY2(okRes.sha256Valid && okRes.signatureCryptographicValid, qPrintable(okRes.error));
+        QVERIFY(okRes.signatureFormatValid);
+        QVERIFY(okRes.error.isEmpty());
+
+        // Wrong trusted public key fails
+        const auto wrongKeyRes = quesail::verifyReleaseArtifactCryptographic(
+            pkgPath, expectedHex, sigHex, wrongKey.publicKeyHex);
+        QVERIFY(wrongKeyRes.sha256Valid);
+        QVERIFY(!wrongKeyRes.signatureCryptographicValid);
+        QVERIFY(!wrongKeyRes.error.isEmpty());
+
+        // Tampered signature fails
+        QString badSig = sigHex;
+        badSig[0] = (badSig.at(0) == QLatin1Char('0')) ? QLatin1Char('1') : QLatin1Char('0');
+        const auto badSigRes = quesail::verifyReleaseArtifactCryptographic(
+            pkgPath, expectedHex, badSig, releaseKey.publicKeyHex);
+        QVERIFY(badSigRes.sha256Valid);
+        QVERIFY(!badSigRes.signatureCryptographicValid);
+        QVERIFY(!badSigRes.error.isEmpty());
+
+        // Tampered file on disk fails SHA-256 and cryptographic verification
+        QFile tamper(pkgPath);
+        QVERIFY(tamper.open(QIODevice::ReadWrite));
+        tamper.seek(0);
+        tamper.write("Z", 1);
+        tamper.close();
+        const auto tamperedFileRes = quesail::verifyReleaseArtifactCryptographic(
+            pkgPath, expectedHex, sigHex, releaseKey.publicKeyHex);
+        QVERIFY(!tamperedFileRes.sha256Valid);
+        QVERIFY(!tamperedFileRes.signatureCryptographicValid);
+        QVERIFY(!tamperedFileRes.error.isEmpty());
+    }
+
+    void packageManagerManifestRendering() {
+        quesail::PackageManagerMetadata meta;
+        meta.version = QStringLiteral("0.61.0");
+        meta.macosArm64Sha256 = QString(64, QLatin1Char('a'));
+        meta.windowsX64Sha256 = QString(64, QLatin1Char('b'));
+        meta.linuxX64Sha256 = QString(64, QLatin1Char('c'));
+
+        const QString cask = quesail::renderHomebrewCaskFormula(meta);
+        QVERIFY(cask.contains(QStringLiteral("cask \"quesail\" do")));
+        QVERIFY(cask.contains(QStringLiteral("version \"0.61.0\"")));
+        QVERIFY(cask.contains(meta.macosArm64Sha256));
+        QVERIFY(cask.contains(QStringLiteral("Quesail-#{version}-macOS-#{arch}-Portable.zip")));
+
+        const QString scoopText = quesail::renderScoopManifestJson(meta);
+        QJsonParseError parseErr;
+        const QJsonDocument scoopDoc = QJsonDocument::fromJson(scoopText.toUtf8(), &parseErr);
+        QCOMPARE(parseErr.error, QJsonParseError::NoError);
+        QVERIFY(scoopDoc.isObject());
+        const QJsonObject root = scoopDoc.object();
+        QCOMPARE(root.value(QStringLiteral("version")).toString(), QStringLiteral("0.61.0"));
+        const QJsonObject arch64 =
+            root.value(QStringLiteral("architecture")).toObject().value(QStringLiteral("64bit")).toObject();
+        QCOMPARE(arch64.value(QStringLiteral("hash")).toString(), meta.windowsX64Sha256);
+        QVERIFY(arch64.value(QStringLiteral("url")).toString().contains(QStringLiteral("Quesail-0.61.0-Win10-x64-Portable.zip")));
     }
 };
 

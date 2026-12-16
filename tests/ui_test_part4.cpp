@@ -2220,6 +2220,102 @@ void UiTest::tableDesignerChildPagesSaveAndRestoreObjectDrafts() {
         pane->focusObject("index",pane->objectModels[int(TableObjectKind::Index)]->objects[0].name,2);QVERIFY(pane->dirty());QVERIFY(pane->sql->toPlainText().contains("DROP INDEX"));QTRY_VERIFY(window.close());
     }
     MainWindow restored(withSqliteFixture(dir.path()));auto* pane=dynamic_cast<TablePane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QVERIFY(pane->dirty());QCOMPARE(pane->originalDefinition().objects.size(),3);QCOMPARE(pane->definition().objects.size(),2);QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
+
+    // MySQL index & foreign key column pickers toggle cleanly without duplicating backtick columns
+    {
+        ConnectionProfile mysql;
+        mysql.id = QStringLiteral("mysql-dup-check");
+        mysql.name = QStringLiteral("MySQL Dup Check");
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.database = QStringLiteral("shop");
+        CatalogNode node;
+        node.kind = QStringLiteral("table");
+        node.database = QStringLiteral("shop");
+        node.object = QStringLiteral("testaaaaa");
+        TablePane mysqlPane(mysql, node, false);
+        mysqlPane.resize(1000, 560);
+        mysqlPane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&mysqlPane));
+
+        mysqlPane.model->addColumn(DatabaseKind::MySQL);
+        QVERIFY(mysqlPane.model->setData(mysqlPane.model->index(1, 0), QStringLiteral("column_3"), Qt::EditRole));
+        mysqlPane.model->addColumn(DatabaseKind::MySQL);
+        QVERIFY(mysqlPane.model->setData(mysqlPane.model->index(2, 0), QStringLiteral("column_4"), Qt::EditRole));
+
+        const auto chooseField = [](QTableView *view, TableObjectModel *mdl, int row, int col, const QString &val) {
+            const auto cell = mdl->index(row, col);
+            view->scrollTo(cell);
+            view->setCurrentIndex(cell);
+            view->edit(cell);
+            QPointer<QComboBox> picker;
+            for (auto *candidate : view->findChildren<QComboBox *>(QStringLiteral("tableReferenceSelect"))) {
+                if (candidate->isVisible()) {
+                    picker = candidate;
+                    break;
+                }
+            }
+            QVERIFY(picker);
+            QTRY_VERIFY_WITH_TIMEOUT(picker && picker->findData(val) >= 0, 3000);
+            const auto item = picker->model()->index(picker->findData(val), 0);
+            picker->showPopup();
+            picker->view()->scrollTo(item);
+            QTRY_VERIFY(picker && picker->view()->isVisible());
+            QTest::mouseClick(picker->view()->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              picker->view()->visualRect(item).center());
+        };
+
+        mysqlPane.focusObject(QStringLiteral("indexes"), {}, 1);
+        mysqlPane.commitEditor();
+        auto *mysqlIdxModel = mysqlPane.objectModels[int(TableObjectKind::Index)];
+        auto *mysqlIdxView = mysqlPane.objectViews[int(TableObjectKind::Index)];
+        QCOMPARE(mysqlIdxModel->rowCount(), 1);
+
+        chooseField(mysqlIdxView, mysqlIdxModel, 0, 1, QStringLiteral("column_3"));
+        mysqlPane.commitEditor();
+        QCOMPARE(mysqlIdxModel->objects[0].expression, QStringLiteral("`column_3`"));
+
+        // Selecting column_3 again removes it rather than appending "`column_3`, `column_3`"
+        chooseField(mysqlIdxView, mysqlIdxModel, 0, 1, QStringLiteral("column_3"));
+        mysqlPane.commitEditor();
+        QCOMPARE(mysqlIdxModel->objects[0].expression, QString{});
+
+        chooseField(mysqlIdxView, mysqlIdxModel, 0, 1, QStringLiteral("column_3"));
+        chooseField(mysqlIdxView, mysqlIdxModel, 0, 1, QStringLiteral("column_4"));
+        mysqlPane.commitEditor();
+        QCOMPARE(mysqlIdxModel->objects[0].expression, QStringLiteral("`column_3`, `column_4`"));
+        QVERIFY(mysqlPane.save->isEnabled());
+
+        // Manually entering duplicate columns disables Save and reports duplicate error
+        QVERIFY(mysqlIdxModel->setData(mysqlIdxModel->index(0, 1), QStringLiteral("`column_3`, `column_3`"), Qt::EditRole));
+        auto *feedback = mysqlPane.findChild<QLabel *>(QStringLiteral("tableDesignMessage"));
+        QVERIFY(feedback);
+        QVERIFY(!mysqlPane.save->isEnabled());
+        QVERIFY2(feedback->text().contains(QStringLiteral("索引字段重复")), qPrintable(feedback->text()));
+
+        mysqlIdxModel->remove(0);
+
+        // Foreign key local columns: toggling and duplicate rejection
+        mysqlPane.focusObject(QStringLiteral("foreignKeys"), {}, 1);
+        mysqlPane.commitEditor();
+        auto *mysqlFkModel = mysqlPane.objectModels[int(TableObjectKind::ForeignKey)];
+        auto *mysqlFkView = mysqlPane.objectViews[int(TableObjectKind::ForeignKey)];
+        QCOMPARE(mysqlFkModel->rowCount(), 1);
+        QVERIFY(mysqlFkModel->setData(mysqlFkModel->index(0, 3), QStringLiteral("parents"), Qt::EditRole));
+        QVERIFY(mysqlFkModel->setData(mysqlFkModel->index(0, 4), QStringLiteral("p1"), Qt::EditRole));
+
+        chooseField(mysqlFkView, mysqlFkModel, 0, 1, QStringLiteral("column_3"));
+        mysqlPane.commitEditor();
+        QCOMPARE(mysqlFkModel->objects[0].columns, (QStringList{QStringLiteral("column_3")}));
+
+        chooseField(mysqlFkView, mysqlFkModel, 0, 1, QStringLiteral("column_3"));
+        mysqlPane.commitEditor();
+        QCOMPARE(mysqlFkModel->objects[0].columns, QStringList{});
+
+        QVERIFY(mysqlFkModel->setData(mysqlFkModel->index(0, 1), QStringLiteral("column_3, column_3"), Qt::EditRole));
+        QVERIFY(mysqlFkModel->setData(mysqlFkModel->index(0, 4), QStringLiteral("p1, p2"), Qt::EditRole));
+        QVERIFY(!mysqlPane.save->isEnabled());
+        QVERIFY2(feedback->text().contains(QStringLiteral("外键本地字段重复")), qPrintable(feedback->text()));
+    }
 }
 
 void UiTest::legacyDockerProfilesBecomeManualWithoutDockerCalls() {
@@ -6132,11 +6228,10 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QCOMPARE(configStack->currentIndex(), 2);
     QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("\"insert\"")), 3000);
 
-    // Relational direct generation writes rows to live SQLite table
+    // Selecting a target table automatically loads its schema without requiring manual button click
     connSelect->setCurrentIndex(connSelect->findData(sqliteId));
     QTRY_VERIFY_WITH_TIMEOUT(objectSelect->findText(QStringLiteral("gen_items")) >= 0, 5000);
     objectSelect->setCurrentIndex(objectSelect->findText(QStringLiteral("gen_items")));
-    pane->findChild<QToolButton *>(QStringLiteral("dgLoadSchemaBtn"))->click();
     auto *fieldsTable = pane->findChild<QTableWidget *>(QStringLiteral("dgFieldsTable"));
     QTRY_VERIFY_WITH_TIMEOUT(fieldsTable && fieldsTable->rowCount() == 2 &&
                                  fieldsTable->item(0, 0)->text() == QStringLiteral("id"),
@@ -6209,4 +6304,162 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QVERIFY(docMenuActions.contains(trText(QStringLiteral("数据生成"))));
     QVERIFY(docMenuActions.contains(trText(QStringLiteral("复制文档 JSON"))));
     QVERIFY(docMenuActions.contains(trText(QStringLiteral("删除文档"))));
+}
+
+void UiTest::invalidObjectBadgesAndBatchCompileTool() {
+    using namespace quesail;
+
+    // 1. Verify badge overlay produces distinct non-null icons on both light and dark themes
+    const QIcon baseIcon = quesail::ui::objectIcon(QStringLiteral("procedure"));
+    QVERIFY(!baseIcon.isNull());
+    for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark")}) {
+        const auto spec = quesail::themeSpecById(themeId);
+        const QIcon normalIcon = quesail::ui::decorateIconWithHealthBadge(baseIcon, CatalogObjectHealth::Normal, spec);
+        const QIcon invalidIcon = quesail::ui::decorateIconWithHealthBadge(baseIcon, CatalogObjectHealth::Invalid, spec);
+        const QIcon warningIcon = quesail::ui::decorateIconWithHealthBadge(baseIcon, CatalogObjectHealth::Warning, spec);
+        QVERIFY(!normalIcon.isNull());
+        QVERIFY(!invalidIcon.isNull());
+        QVERIFY(!warningIcon.isNull());
+        const QImage imgNormal = normalIcon.pixmap(32, 32).toImage();
+        const QImage imgInvalid = invalidIcon.pixmap(32, 32).toImage();
+        const QImage imgWarning = warningIcon.pixmap(32, 32).toImage();
+        QVERIFY(imgNormal != imgInvalid);
+        QVERIFY(imgNormal != imgWarning);
+        QVERIFY(imgInvalid != imgWarning);
+    }
+
+    // 2. Verify BatchCompilePane filters, auto-checked invalid rows, selection buttons, & context menu hooks
+    ConnectionProfile oracle;
+    oracle.id = QStringLiteral("oracle-compile");
+    oracle.name = QStringLiteral("Oracle Dev");
+    oracle.driver = DatabaseKind::Oracle;
+    oracle.user = QStringLiteral("APP");
+
+    ConnectionProfile dameng;
+    dameng.id = QStringLiteral("dameng-compile");
+    dameng.name = QStringLiteral("Dameng Dev");
+    dameng.driver = DatabaseKind::Dameng;
+    dameng.user = QStringLiteral("SYSDBA");
+
+    ConnectionProfile sqlite;
+    sqlite.id = QStringLiteral("sqlite-skip");
+    sqlite.name = QStringLiteral("SQLite Local");
+    sqlite.driver = DatabaseKind::SQLite;
+
+    QVector<ConnectionProfile> profiles{oracle, dameng, sqlite};
+    QVector<CatalogNode> contextMenuNodes;
+    QString contextMenuProfile;
+
+    BatchCompilePane pane(
+        &profiles,
+        [](const QString &) { return std::nullopt; },
+        [&](const QString &pid, const QVector<CatalogNode> &nodes, const QPoint &, const std::function<void()> &) {
+            contextMenuProfile = pid;
+            contextMenuNodes = nodes;
+        },
+        {},
+        {},
+        {},
+        [&](const QString &pid) {
+            QVector<CatalogNode> ns;
+            if (pid == oracle.id) {
+                CatalogNode sch;
+                sch.kind = QStringLiteral("schema");
+                sch.name = sch.schema = QStringLiteral("APP");
+                ns.push_back(sch);
+            }
+            return ns;
+        });
+
+    auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileConnection"));
+    auto *table = pane.findChild<QTableView *>(QStringLiteral("batchCompileTable"));
+    auto *statusFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileStatusFilter"));
+    auto *typeFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileTypeFilter"));
+    auto *searchInput = pane.findChild<QLineEdit *>(QStringLiteral("batchCompileSearch"));
+    auto *selectVisibleBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileSelectVisible"));
+    auto *selectInvalidBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileSelectInvalid"));
+    auto *clearBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileClearSelection"));
+    auto *compileCheckedBtn = pane.findChild<QPushButton *>(QStringLiteral("batchCompileRunChecked"));
+    auto *compileInvalidBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileRunInvalid"));
+    QVERIFY(connSelect && table && statusFilter && typeFilter && searchInput &&
+            selectVisibleBtn && selectInvalidBtn && clearBtn && compileCheckedBtn && compileInvalidBtn);
+
+    QCOMPARE(connSelect->count(), 2);
+    QCOMPARE(connSelect->itemData(0).toString(), oracle.id);
+    QCOMPARE(connSelect->itemData(1).toString(), dameng.id);
+
+    auto makeEntry = [](const QString &kind, const QString &name, const QString &status, const QString &detail = {}) {
+        CatalogNode n;
+        n.kind = kind;
+        n.name = n.object = name;
+        n.schema = QStringLiteral("APP");
+        n.detail = detail.isEmpty() ? formatOracleObjectStatusDetail(kind.toUpper(), status) : detail;
+        n.tableProperties[QStringLiteral("objectStatus")] = status;
+        return CompilableObjectEntry{n, status, kind.toUpper()};
+    };
+
+    const QVector<CompilableObjectEntry> entries{
+        makeEntry(QStringLiteral("view"), QStringLiteral("V_ACTIVE"), QStringLiteral("VALID")),
+        makeEntry(QStringLiteral("procedure"), QStringLiteral("P_BROKEN"), QStringLiteral("INVALID")),
+        makeEntry(QStringLiteral("package"), QStringLiteral("PKG_BILL"), QStringLiteral("BODY_INVALID"), QStringLiteral("INVALID BODY")),
+        makeEntry(QStringLiteral("trigger"), QStringLiteral("TRG_AUDIT"), QStringLiteral("INVALID")),
+    };
+    pane.setLoadedObjects(oracle.id, entries);
+
+    QCOMPARE(table->model()->rowCount(), 4);
+    QVERIFY(!table->model()->data(table->model()->index(0, 0), Qt::DecorationRole).value<QIcon>().isNull());
+    QCOMPARE(table->model()->data(table->model()->index(0, 0), Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+    QCOMPARE(table->model()->data(table->model()->index(1, 0), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+    QCOMPARE(table->model()->data(table->model()->index(2, 0), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+    QCOMPARE(table->model()->data(table->model()->index(3, 0), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+    QVERIFY(compileCheckedBtn->isEnabled());
+    QVERIFY(compileInvalidBtn->isEnabled());
+
+    // Filter to Invalid or Warning -> 3 rows
+    statusFilter->setCurrentIndex(statusFilter->findData(int(BatchCompilePane::StatusFilter::InvalidOrWarning)));
+    QCOMPARE(table->model()->rowCount(), 3);
+
+    // Filter by type "procedure" -> 1 row
+    typeFilter->setCurrentIndex(typeFilter->findData(QStringLiteral("procedure")));
+    QCOMPARE(table->model()->rowCount(), 1);
+    QCOMPARE(table->model()->data(table->model()->index(0, 0), Qt::DisplayRole).toString(), QStringLiteral("P_BROKEN"));
+
+    // Reset filters and test search
+    statusFilter->setCurrentIndex(0);
+    typeFilter->setCurrentIndex(0);
+    QCOMPARE(table->model()->rowCount(), 4);
+    searchInput->setText(QStringLiteral("trg"));
+    QCOMPARE(table->model()->rowCount(), 1);
+    searchInput->clear();
+    QCOMPARE(table->model()->rowCount(), 4);
+
+    // Selection buttons
+    clearBtn->click();
+    QVERIFY(!compileCheckedBtn->isEnabled());
+    selectInvalidBtn->click();
+    QVERIFY(compileCheckedBtn->isEnabled());
+    QCOMPARE(table->model()->data(table->model()->index(0, 0), Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+    selectVisibleBtn->click();
+    QCOMPARE(table->model()->data(table->model()->index(0, 0), Qt::CheckStateRole).toInt(), int(Qt::Checked));
+
+    // Context menu single & multi selection
+    table->selectRow(1);
+    emit table->customContextMenuRequested(QPoint(10, 10));
+    QCOMPARE(contextMenuProfile, oracle.id);
+    QCOMPARE(contextMenuNodes.size(), 1);
+    QCOMPARE(contextMenuNodes.front().name, QStringLiteral("P_BROKEN"));
+
+    table->selectionModel()->select(table->model()->index(3, 0),
+                                   QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    emit table->customContextMenuRequested(QPoint(10, 10));
+    QCOMPARE(contextMenuNodes.size(), 2);
+
+    // 3. Verify MainWindow menuBatchCompile opens BatchCompilePane tab
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    auto *menuAct = window.findChild<QAction *>(QStringLiteral("menuBatchCompile"));
+    QVERIFY(menuAct != nullptr);
+    menuAct->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<BatchCompilePane *>() != nullptr, 3000);
 }

@@ -1462,6 +1462,97 @@ private slots:
         QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-dev"), QStringLiteral("0.61.0")) < 0);
         QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-beta.1"), QStringLiteral("0.61.0-beta.2")) < 0);
         QVERIFY(quesail::compareSemVer(QStringLiteral("0.61.0-beta.1"), QStringLiteral("0.61.0")) < 0);
+
+        for (const auto pkg : {
+                 DriverPackage::OceanBaseOracle, DriverPackage::Firebird, DriverPackage::Ignite3,
+                 DriverPackage::IoTDb, DriverPackage::YashanDb, DriverPackage::GBase8s,
+                 DriverPackage::XuguDb, DriverPackage::H2Legacy, DriverPackage::HsqlDb,
+                 DriverPackage::Derby, DriverPackage::Informix, DriverPackage::DatabricksSql,
+                 DriverPackage::SapHana, DriverPackage::Teradata, DriverPackage::Vertica,
+                 DriverPackage::Exasol, DriverPackage::Snowflake, DriverPackage::Redshift,
+                 DriverPackage::Kyuubi, DriverPackage::Dremio, DriverPackage::Phoenix,
+                 DriverPackage::Kylin,
+             }) {
+            const auto spec = driverDownload(pkg);
+            QVERIFY2(!spec.asset.isEmpty(), qPrintable(driverPackageKey(pkg)));
+            QCOMPARE(spec.url.host(), QStringLiteral("repo.maven.apache.org"));
+            QCOMPARE(spec.sha256.size(), 32);
+            QVERIFY(!spec.archive);
+        }
+        {
+            const auto impala = driverDownload(DriverPackage::Impala);
+            QCOMPARE(impala.asset, QStringLiteral("ImpalaJDBC42-2.6.26.1031.jar"));
+            QCOMPARE(impala.url.host(), QStringLiteral("repository.cloudera.com"));
+            QCOMPARE(impala.sha256.size(), 32);
+            QVERIFY(!impala.archive);
+        }
+        for (const auto workerPkg : {
+                 DriverPackage::MongoWorker, DriverPackage::CassandraWorker,
+                 DriverPackage::KafkaWorker, DriverPackage::ZooKeeperWorker,
+                 DriverPackage::DuckDbWorker, DriverPackage::NebulaWorker,
+             }) {
+            const auto spec = driverDownload(workerPkg);
+            if (!packagePlatform().isEmpty() && packagePlatform() != QStringLiteral("windows7-x86_64")) {
+                QVERIFY(spec.archive);
+                QVERIFY(spec.asset.contains(QStringLiteral("-Worker-")));
+            }
+        }
+
+        // Custom Maven mirror rewrites host while keeping exact digest and asset name.
+        const auto savedMirror = customMavenMirrorUrl();
+        const auto restoreMirror = qScopeGuard([&] { saveCustomMavenMirrorUrl(savedMirror); });
+        QString mirrorErr;
+        QVERIFY(!saveCustomMavenMirrorUrl(QStringLiteral("ftp://example.org/repo"), &mirrorErr));
+        QVERIFY(saveCustomMavenMirrorUrl(QStringLiteral("https://maven.aliyun.com/repository/public"), &mirrorErr));
+        const auto mirrored = driverDownload(DriverPackage::YashanDb);
+        QCOMPARE(mirrored.url.host(), QStringLiteral("maven.aliyun.com"));
+        QCOMPARE(mirrored.sha256, driverDownload(DriverPackage::YashanDb).sha256);
+        QCOMPARE(driverDownload(DriverPackage::Impala).url.host(), QStringLiteral("repository.cloudera.com"));
+        QVERIFY(saveCustomMavenMirrorUrl(QString{}));
+
+        // Vendor JAR import stores atomically under components/vendor-jdbc/<kind>/ and replaces prior JAR.
+        const bool wasTestMode = QStandardPaths::isTestModeEnabled();
+        const auto restoreTestMode = qScopeGuard([&] { QStandardPaths::setTestModeEnabled(wasTestMode); });
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QDir().rmpath(QDir(driverPackagesDirectory()).filePath(QStringLiteral("vendor-jdbc/oscar")));
+        const QString badJar = tempDir.filePath(QStringLiteral("bad.jar"));
+        {
+            QFile f(badJar);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("NOTZIP");
+        }
+        QString importErr;
+        QVERIFY(!installLocalJdbcJar(DatabaseKind::Oscar, badJar, &importErr));
+
+        const QString jarOne = tempDir.filePath(QStringLiteral("oscar-1.0.jar"));
+        const QString jarTwo = tempDir.filePath(QStringLiteral("oscar-2.0.jar"));
+        for (const auto &p : {jarOne, jarTwo}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("PK\x03\x04dummy");
+        }
+        QVERIFY(installLocalJdbcJar(DatabaseKind::Oscar, jarOne, &importErr));
+        QVERIFY(customManagedJdbcJar(DatabaseKind::Oscar).endsWith(QStringLiteral("oscar-1.0.jar")));
+        QVERIFY(installLocalJdbcJar(DatabaseKind::Oscar, jarTwo, &importErr));
+        QVERIFY(customManagedJdbcJar(DatabaseKind::Oscar).endsWith(QStringLiteral("oscar-2.0.jar")));
+
+        // None of the 14 extended drivers may claim to be compiled-out / unavailable in the registry.
+        const auto registry = driverRegistry();
+        for (const auto kind : {
+                 DatabaseKind::MongoDb, DatabaseKind::DocumentDb, DatabaseKind::ClickHouse,
+                 DatabaseKind::Tdengine, DatabaseKind::Nats, DatabaseKind::OceanBaseOracle,
+                 DatabaseKind::Firebird, DatabaseKind::Ignite3, DatabaseKind::IoTDb,
+                 DatabaseKind::Cassandra, DatabaseKind::ScyllaDb, DatabaseKind::Kafka,
+                 DatabaseKind::ZooKeeper, DatabaseKind::DuckDb,
+             }) {
+            const auto it = std::find_if(registry.cbegin(), registry.cend(),
+                                         [kind](const DriverInfo &d) { return d.id == kind; });
+            QVERIFY(it != registry.cend());
+            QVERIFY2(it->status != QStringLiteral("此构建未包含适配器"),
+                     qPrintable(it->name + QLatin1String(": ") + it->status));
+        }
     }
 
     void redisCommandsAndNativeFixture() {
@@ -7890,6 +7981,48 @@ private slots:
         const auto &phoenixPolicy = quesail::dataEditDialectPolicy(DatabaseKind::Phoenix);
         QVERIFY(!phoenixPolicy.primaryKeyImmutableReason.isEmpty());
         QVERIFY(phoenixPolicy.supportsDefaultOnUpdate);
+    }
+
+    void extractErrorObjectReferenceParsesCrossDialectReferences() {
+        using namespace quesail;
+        const auto dmTrigger = extractErrorObjectReference(
+            QStringLiteral("表 order_items 生成失败：第1 行附近出现错误:\n对象[trg_order_items_audit]处于无效状态"));
+        QVERIFY(dmTrigger.valid());
+        QCOMPARE(dmTrigger.object, QStringLiteral("trg_order_items_audit"));
+        QCOMPARE(dmTrigger.kindHint, QStringLiteral("trigger"));
+
+        const auto dmView = extractErrorObjectReference(
+            QStringLiteral("对象[APP.V_ORDER_SUMMARY]处于无效状态"));
+        QVERIFY(dmView.valid());
+        QCOMPARE(dmView.schema, QStringLiteral("APP"));
+        QCOMPARE(dmView.object, QStringLiteral("V_ORDER_SUMMARY"));
+        QCOMPARE(dmView.kindHint, QStringLiteral("view"));
+
+        const auto oraTrigger = extractErrorObjectReference(
+            QStringLiteral("ORA-04098: trigger 'HR.TRG_EMP_AUDIT' is invalid and failed re-validation"));
+        QVERIFY(oraTrigger.valid());
+        QCOMPARE(oraTrigger.schema, QStringLiteral("HR"));
+        QCOMPARE(oraTrigger.object, QStringLiteral("TRG_EMP_AUDIT"));
+        QCOMPARE(oraTrigger.kindHint, QStringLiteral("trigger"));
+
+        const auto oraQuoted = extractErrorObjectReference(
+            QStringLiteral("ORA-04098: trigger \"HR\".\"TRG_EMP_AUDIT\" is invalid"));
+        QVERIFY(oraQuoted.valid());
+        QCOMPARE(oraQuoted.schema, QStringLiteral("HR"));
+        QCOMPARE(oraQuoted.object, QStringLiteral("TRG_EMP_AUDIT"));
+        QCOMPARE(oraQuoted.kindHint, QStringLiteral("trigger"));
+
+        const auto pgFn = extractErrorObjectReference(
+            QStringLiteral("ERROR: function \"audit_order_fn\" does not exist"));
+        QVERIFY(pgFn.valid());
+        QCOMPARE(pgFn.object, QStringLiteral("audit_order_fn"));
+        QCOMPARE(pgFn.kindHint, QStringLiteral("function"));
+
+        const auto mssqlTbl = extractErrorObjectReference(
+            QStringLiteral("Invalid object name 'dbo.missing_tbl'"));
+        QVERIFY(mssqlTbl.valid());
+        QCOMPARE(mssqlTbl.schema, QStringLiteral("dbo"));
+        QCOMPARE(mssqlTbl.object, QStringLiteral("missing_tbl"));
     }
 };
 QTEST_GUILESS_MAIN(CoreTest)

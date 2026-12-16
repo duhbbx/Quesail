@@ -47,6 +47,7 @@ enum class SshViewMode : int;
 class SshPane;
 enum class QueryContextPart;
 class TablePane;
+class BatchCompilePane;
 class DataPane;
 class WorkspacePane;
 class RedisBrowserPane;
@@ -321,6 +322,8 @@ class MainWindow final : public QMainWindow {
                               std::optional<quesail::StatementTemplate>, bool saveFile);
     void submitFolderBatchSql(const QString &, const quesail::CatalogNode &, const QString &,
                                std::optional<quesail::StatementTemplate>, bool saveFile);
+    void compileSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &,
+                                const std::function<void()> &onDone = {});
     void submitCatalogDdl(const QString &, const quesail::CatalogNode &, quesail::CatalogDdl);
     void deleteSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &, bool cascade);
     void materializedViewSettingsDialog(const QString&, const quesail::CatalogNode&);
@@ -338,7 +341,11 @@ class MainWindow final : public QMainWindow {
     void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();
     void openDataCompare();
+    BatchCompilePane *openBatchCompile(const QString &profileId = {}, const quesail::CatalogNode &context = {});
     DataGeneratorPane *openDataGenerator(const QString &profileId = {}, const quesail::CatalogNode &node = {});
+    void openObjectDefinitionFromError(const QString &profileId,
+                                       const quesail::CatalogNode &targetNode,
+                                       const quesail::CatalogNode &contextTableNode);
     void openQueryHistory();
     void openImportWizard();
     void openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node);
@@ -358,6 +365,10 @@ class MainWindow final : public QMainWindow {
     void openOlapDesigner();
     void openPluginManager();
     void openMqSshTools();
+    void openHealthRecoveryPane();
+    void openModernDbWorkbench();
+    void openSshNetworkProfiles();
+    void openCustomJdbcRegistry();
     void openInAppUpdater();
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);

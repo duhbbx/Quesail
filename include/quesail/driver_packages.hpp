@@ -9,8 +9,60 @@
 
 namespace quesail {
 struct ConnectionProfile;
-enum class DriverPackage { Java, Redis, H2, Dameng, Db2, Kingbase, GaussDb, OpenGauss, Trino, PrestoSql, Access, Ignite2, Hive, Neo4j, Iris, Spanner, Oracle, SqlServer };
-enum class MissingDriverReason { None, JdbcBridgeUnavailable, JavaRuntime, JdbcJar, RedisLibrary };
+enum class DriverTier { BuiltinNative, BuiltinProtocol, ManagedJdbc, WorkerComponent, VendorJdbc };
+enum class DriverComponentKind { None, JavaRuntime, JdbcJar, NativeSharedLibrary, WorkerExecutable };
+enum class DriverPackage {
+    Java,
+    Redis,
+    H2,
+    Dameng,
+    Db2,
+    Kingbase,
+    GaussDb,
+    OpenGauss,
+    Trino,
+    PrestoSql,
+    Access,
+    Ignite2,
+    Hive,
+    Neo4j,
+    Iris,
+    Spanner,
+    Oracle,
+    SqlServer,
+    // Extended Maven Central JDBC packages (Tier 2)
+    OceanBaseOracle,
+    Firebird,
+    Ignite3,
+    IoTDb,
+    YashanDb,
+    GBase8s,
+    XuguDb,
+    H2Legacy,
+    HsqlDb,
+    Derby,
+    Informix,
+    DatabricksSql,
+    SapHana,
+    Teradata,
+    Vertica,
+    Exasol,
+    Snowflake,
+    Redshift,
+    Kyuubi,
+    Dremio,
+    Phoenix,
+    Kylin,
+    Impala,
+    // Route A Out-of-process worker components (Tier 3)
+    MongoWorker,
+    CassandraWorker,
+    KafkaWorker,
+    ZooKeeperWorker,
+    DuckDbWorker,
+    NebulaWorker,
+};
+enum class MissingDriverReason { None, JdbcBridgeUnavailable, JavaRuntime, JdbcJar, RedisLibrary, WorkerComponent };
 struct MissingDriverCheck {
     MissingDriverReason reason = MissingDriverReason::None;
     DatabaseKind driver = DatabaseKind::Unknown;
@@ -54,10 +106,22 @@ QString javaRuntimeExecutable(const std::optional<JavaRuntimePreference>&,
                               const QString& bundledExecutable = {});
 QString javaRuntimeVersion(const QString& executable);
 QString managedJdbcJar(DatabaseKind);
+QString customManagedJdbcJar(DatabaseKind);
+bool installLocalJdbcJar(DatabaseKind, const QString& sourcePath, QString* errorOut = nullptr);
 QString jdbcJarPath(DatabaseKind, const QString& selected);
 DriverDownload driverDownload(DriverPackage);
 DriverDownload githubDriverAsset(DriverDownload, const QByteArray& releaseJson);
 QString redisPackageLibraryName();
+std::optional<DriverPackage> managedPackageForDriver(DatabaseKind);
+DriverComponentKind packageComponentKind(DriverPackage);
+bool isWorkerPackage(DriverPackage);
+bool isJdbcPackage(DriverPackage);
+QString driverPackageKey(DriverPackage);
+QString workerExecutableName(DriverPackage);
+QString workerExecutablePath(DriverPackage);
+QString customMavenMirrorUrl();
+bool saveCustomMavenMirrorUrl(const QString& url, QString* errorOut = nullptr);
+QString driverTierLabel(DriverTier);
 bool jdbcBridgeSupported();
 bool managedRedisSupported();
 bool isLegacyWindowsBuild();

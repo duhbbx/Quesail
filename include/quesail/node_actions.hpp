@@ -5,6 +5,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/package_design.hpp"
 #include "trigger_design.hpp"
+#include "source_design.hpp"
 #pragma once
 #include "catalog.hpp"
 #include "namespace_design.hpp"
@@ -971,6 +972,28 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="note" || kind.isEmpty()) return {};
     return {A::CopyName};
 }
+inline bool supportsFolderBatchCompile(DatabaseKind driver, const QString& kind) {
+    if (kind == QLatin1String("views"))
+        return supportsObjectCompile(driver, QStringLiteral("view"));
+    if (kind == QLatin1String("materializedViews"))
+        return supportsObjectCompile(driver, QStringLiteral("materializedView"));
+    if (kind == QLatin1String("functions"))
+        return supportsObjectCompile(driver, QStringLiteral("function"));
+    if (kind == QLatin1String("procedures"))
+        return supportsObjectCompile(driver, QStringLiteral("procedure"));
+    if (kind == QLatin1String("triggers"))
+        return supportsObjectCompile(driver, QStringLiteral("trigger"));
+    if (kind == QLatin1String("packages"))
+        return supportsObjectCompile(driver, QStringLiteral("package"));
+    if (kind == QLatin1String("schema"))
+        return supportsBatchCompile(driver);
+    if (kind == QLatin1String("database"))
+        return !usesSchemaAtConnection(driver) &&
+               (driver == DatabaseKind::OceanBase || driver == DatabaseKind::Firebird ||
+                driver == DatabaseKind::GoldenDb);
+    return false;
+}
+
 inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     auto actions=baseNodeActions(kind,opened,driver);
@@ -999,6 +1022,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
        (kind=="schema" || (kind=="database" && (driver==DatabaseKind::SQLite || isMySqlFamily(viewSqlKind(driver)) || isAnalyticalMySql(viewSqlKind(driver)) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::Databend)))) {
         const auto after=actions.indexOf(A::NewQuery);
         actions.insert(after<0?actions.size():after+1,A::NewSourceList);
+    }
+    if (supportsFolderBatchCompile(driver, kind) && !actions.contains(A::BatchCompileInvalid)) {
+        const auto refresh = actions.indexOf(A::Refresh);
+        actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
     if (!supportsBulkTables(driver,kind)) return actions;
     const bool single=kind=="table" || kind=="mongoCollection" || kind=="cassandraTable";
@@ -1484,6 +1511,12 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             : actions.contains(A::Refresh) ? actions.indexOf(A::Refresh) : actions.size();
         actions.insert(at, A::ViewDependents);
         actions.insert(at, A::ViewDependencies);
+    }
+    if (isSystemCatalogNode(driver, n)) {
+        actions.removeAll(A::BatchCompileInvalid);
+    } else if (supportsFolderBatchCompile(driver, n.kind) && !actions.contains(A::BatchCompileInvalid)) {
+        const auto refresh = actions.indexOf(A::Refresh);
+        actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
     return actions;
 }

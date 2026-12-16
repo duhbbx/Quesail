@@ -1,5 +1,6 @@
 #include "quesail/auto_updater.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/plugin_sdk.hpp"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -581,6 +582,136 @@ UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
     }
 
     return result;
+}
+
+UpdateVerificationResult verifyReleaseArtifactCryptographic(const QString &filePath,
+                                                          const QString &expectedSha256Hex,
+                                                          const QString &signatureHex,
+                                                          const QString &trustedEd25519PublicKeyHex,
+                                                          const Cancellation &cancel) {
+    UpdateVerificationResult result =
+        verifyFileSha256Cancellable(filePath, expectedSha256Hex, signatureHex, cancel);
+    if (!result.sha256Valid) {
+        result.signatureCryptographicValid = false;
+        return result;
+    }
+
+    const QString sigNormalized = signatureHex.trimmed().toLower();
+    if (!result.signatureFormatValid || sigNormalized.size() != 128) {
+        result.signatureFormatValid = false;
+        result.signatureCryptographicValid = false;
+        result.error = QStringLiteral("Ed25519 签名格式无效（需要 64 字节 / 128 位十六进制字符串）。");
+        return result;
+    }
+
+    const QByteArray signedPayload = expectedSha256Hex.trimmed().toLower().toLatin1();
+    QString verifyErr;
+    if (!verifyEd25519Hex(signedPayload, sigNormalized, trustedEd25519PublicKeyHex, &verifyErr)) {
+        result.signatureCryptographicValid = false;
+        result.error = verifyErr.isEmpty()
+                           ? QStringLiteral("安装包 Ed25519 数字签名校验失败。")
+                           : verifyErr;
+        return result;
+    }
+
+    result.signatureCryptographicValid = true;
+    result.error.clear();
+    return result;
+}
+
+QString renderHomebrewCaskFormula(const PackageManagerMetadata &meta) {
+    QString ver = meta.version.trimmed();
+    if (ver.startsWith(QLatin1Char('v')) || ver.startsWith(QLatin1Char('V')))
+        ver.remove(0, 1);
+    ver.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char('"'), QLatin1String("\\\""));
+
+    QString armSha = meta.macosArm64Sha256.trimmed().toLower();
+    armSha.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char('"'), QLatin1String("\\\""));
+
+    const QString shaLine = armSha.isEmpty()
+                                ? QStringLiteral("  sha256 :no_check")
+                                : QStringLiteral("  sha256 arm: \"%1\", intel: :no_check").arg(armSha);
+
+    return QStringLiteral(
+               "cask \"quesail\" do\n"
+               "  arch arm: \"Arm\", intel: \"Intel\"\n"
+               "\n"
+               "  version \"%1\"\n"
+               "%2\n"
+               "\n"
+               "  url \"https://github.com/duhbbx/Quesail/releases/download/v#{version}/Quesail-#{version}-macOS-#{arch}-Portable.zip\"\n"
+               "  name \"Quesail\"\n"
+               "  desc \"Cross-platform database and infrastructure workbench with AI assistant and MCP server\"\n"
+               "  homepage \"https://github.com/duhbbx/Quesail\"\n"
+               "\n"
+               "  livecheck do\n"
+               "    url :url\n"
+               "    strategy :github_latest\n"
+               "  end\n"
+               "\n"
+               "  depends_on macos: \">= :monterey\"\n"
+               "\n"
+               "  app \"Quesail.app\"\n"
+               "  binary \"#{appdir}/Quesail.app/Contents/MacOS/quesail-cli\", target: \"quesail-cli\"\n"
+               "\n"
+               "  zap trash: [\n"
+               "    \"~/Library/Application Support/Quesail\",\n"
+               "    \"~/Library/Caches/Quesail\",\n"
+               "    \"~/Library/Logs/Quesail\",\n"
+               "    \"~/Library/Preferences/app.quesail.database.plist\",\n"
+               "  ]\n"
+               "end\n")
+        .arg(ver, shaLine);
+}
+
+QString renderScoopManifestJson(const PackageManagerMetadata &meta) {
+    QString ver = meta.version.trimmed();
+    if (ver.startsWith(QLatin1Char('v')) || ver.startsWith(QLatin1Char('V')))
+        ver.remove(0, 1);
+
+    const QString winSha = meta.windowsX64Sha256.trimmed().toLower();
+
+    QJsonObject arch64;
+    arch64.insert(
+        QStringLiteral("url"),
+        QStringLiteral("https://github.com/duhbbx/Quesail/releases/download/v%1/Quesail-%1-Win10-x64-Portable.zip")
+            .arg(ver));
+    if (!winSha.isEmpty())
+        arch64.insert(QStringLiteral("hash"), winSha);
+    arch64.insert(QStringLiteral("extract_dir"), QStringLiteral("Quesail-Win10-x64"));
+
+    QJsonObject architecture;
+    architecture.insert(QStringLiteral("64bit"), arch64);
+
+    QJsonObject checkver;
+    checkver.insert(QStringLiteral("github"), QStringLiteral("https://github.com/duhbbx/Quesail"));
+
+    QJsonObject autoupdate64;
+    autoupdate64.insert(
+        QStringLiteral("url"),
+        QStringLiteral("https://github.com/duhbbx/Quesail/releases/download/v$version/Quesail-$version-Win10-x64-Portable.zip"));
+    QJsonObject autoupdateArch;
+    autoupdateArch.insert(QStringLiteral("64bit"), autoupdate64);
+    QJsonObject autoupdate;
+    autoupdate.insert(QStringLiteral("architecture"), autoupdateArch);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("$schema"),
+                QStringLiteral("https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json"));
+    root.insert(QStringLiteral("version"), ver);
+    root.insert(QStringLiteral("description"),
+                QStringLiteral("Cross-platform database and infrastructure workbench with AI assistant and local MCP server"));
+    root.insert(QStringLiteral("homepage"), QStringLiteral("https://github.com/duhbbx/Quesail"));
+    root.insert(QStringLiteral("license"), QStringLiteral("Apache-2.0"));
+    root.insert(QStringLiteral("architecture"), architecture);
+    root.insert(QStringLiteral("bin"),
+                QJsonArray{QStringLiteral("quesail.exe"), QStringLiteral("quesail-cli.exe")});
+    root.insert(QStringLiteral("shortcuts"),
+                QJsonArray{QJsonArray{QStringLiteral("quesail.exe"), QStringLiteral("Quesail")}});
+    root.insert(QStringLiteral("checkver"), checkver);
+    root.insert(QStringLiteral("autoupdate"), autoupdate);
+
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
 }
 
 UpdateInstallPlan planUpdateInstall(const QString &stagedPackagePath,

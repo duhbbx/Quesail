@@ -1767,6 +1767,17 @@ void AiAssistant::includeEditorSelection(bool fixError) {
     question_->setFocus();
 }
 
+void AiAssistant::setPromptDraft(const QString &prompt) {
+    if (isBusy()) {
+        setStatus("请等待当前请求结束，或先停止请求。");
+        return;
+    }
+    mode_->setCurrentIndex(mode_->findData("ask"));
+    question_->setPlainText(prompt);
+    refreshContext();
+    question_->setFocus();
+}
+
 void AiAssistant::setContextSources(TargetContext target, Namespaces namespaces, RequestObjects requestObjects) {
     targetContext_ = std::move(target);
     namespaces_ = std::move(namespaces);

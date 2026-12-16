@@ -43,5 +43,9 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&,bool isola
 std::unique_ptr<Database> connectDameng(const ConnectionProfile&);
 std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile&, bool isolatedProcess = false);
 std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile&, bool isolatedProcess = false);
+std::unique_ptr<Database> connectOceanBaseOracleJdbc(const ConnectionProfile&, bool isolatedProcess = false);
+std::unique_ptr<Database> connectFirebirdJdbc(const ConnectionProfile&, bool isolatedProcess = false);
+std::unique_ptr<Database> connectIgnite3Jdbc(const ConnectionProfile&, bool isolatedProcess = false);
+std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile&, bool isolatedProcess = false);
 
 }

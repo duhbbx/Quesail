@@ -12,6 +12,7 @@
 #include "redis_browser_pane.hpp"
 #include "search_workbench_pane.hpp"
 #include "data_generator_pane.hpp"
+#include "batch_compile_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "redis_workspace_tools.hpp"
 #include "redis_value_formats.hpp"
@@ -503,4 +504,5 @@ private slots:
     void dataGeneratorPresetsRoundTripAndValidation();
     void dataGeneratorSwitchConnectionsWithoutJdbc();
     void allSupportedDialectsDataGeneratorSmoke();
+    void invalidObjectBadgesAndBatchCompileTool();
 };

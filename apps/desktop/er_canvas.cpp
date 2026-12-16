@@ -227,7 +227,11 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
         if (!key.enabled || key.kind!=quesail::TableObjectKind::Index || !key.unique) continue;
         auto names=key.columns;
         if (names.isEmpty() && !key.expression.isEmpty()) {
-            try { names=quesail::parseIdentifierList(key.expression); } catch (const std::exception&) {}
+            try { names=quesail::parseIdentifierList(key.expression); }
+            catch (const std::exception&) {
+                try { names=quesail::parseIdentifierList(key.expression, quesail::DatabaseKind::MySQL); }
+                catch (const std::exception&) {}
+            }
         }
         for (const auto& name:names) uniqueColumns.insert(name);
     }

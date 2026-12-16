@@ -535,9 +535,18 @@ public:
             setToolTip("可从下拉列表插入字段，并继续编辑表达式。");
         connect(lineEdit(), &QLineEdit::textEdited, this, [this](const QString& text) { value_ = text; });
         connect(this, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+            ignoredLastActivation_ = false;
             const auto choice = itemData(index).toString();
             if (mode_ == Single) {
                 setValue(choice);
+                return;
+            }
+            // Ignore QComboBoxPrivate::editingFinished() activations triggered on focusOut / openPopup;
+            // multi-column toggling and expression insertion only apply when an item is chosen from the popup.
+            const bool fromPopup = allowActivatedFromPopup_;
+            allowActivatedFromPopup_ = false;
+            if (!fromPopup) {
+                ignoredLastActivation_ = true;
                 return;
             }
             if (mode_ == Fields || mode_ == IndexTerms) {
@@ -545,15 +554,79 @@ public:
                     setValue(quesail::quoteIdentifier(choice,driver_));
                     return;
                 }
+                const auto columnMatches = [this](const QString& a, const QString& b) {
+                    return a.compare(b, quesail::tableColumnsCaseInsensitive(driver_)
+                                            ? Qt::CaseInsensitive
+                                            : Qt::CaseSensitive) == 0;
+                };
+                QString cleaned = value_.trimmed();
+                while (!cleaned.isEmpty() && (cleaned.back().isSpace() || cleaned.back() == QLatin1Char(',')))
+                    cleaned.chop(1);
+                cleaned = cleaned.trimmed();
                 try {
-                    auto fields = quesail::parseIdentifierList(value_);
-                    if (!fields.removeOne(choice)) fields << choice;
-                    setValue(mode_ == Fields ? tableFieldListText(fields, driver_)
-                                             : quesail::formatIdentifierList(fields, driver_));
+                    auto fields = quesail::parseIdentifierList(cleaned, driver_);
+                    QStringList deduped;
+                    deduped.reserve(fields.size() + 1);
+                    bool removed = false;
+                    for (const auto& f : std::as_const(fields)) {
+                        if (columnMatches(f, choice)) {
+                            removed = true;
+                            continue;
+                        }
+                        if (std::none_of(deduped.cbegin(), deduped.cend(),
+                                         [&](const QString& present) { return columnMatches(present, f); })) {
+                            deduped << f;
+                        }
+                    }
+                    if (!removed)
+                        deduped << choice;
+                    setValue(mode_ == Fields ? tableFieldListText(deduped, driver_)
+                                             : quesail::formatIdentifierList(deduped, driver_));
                     return;
                 } catch (const std::exception&) {
                     if (mode_ == Fields) {
                         setValue(value_);
+                        return;
+                    }
+                    const QByteArray bytes = cleaned.toUtf8();
+                    const auto lexed = quesail::sql::lex(
+                        std::string_view(bytes.constData(), bytes.size()), quesail::scriptDialect(driver_));
+                    if (lexed.diagnostics.empty()) {
+                        QStringList segments;
+                        int depth = 0;
+                        int segStart = 0;
+                        for (const auto& t : lexed.tokens) {
+                            const QString tokText = QString::fromUtf8(bytes.mid(int(t.begin), int(t.end - t.begin)));
+                            if (t.kind == quesail::sql::TokenKind::Symbol) {
+                                if (tokText == QLatin1String("(") || tokText == QLatin1String("[")) {
+                                    ++depth;
+                                } else if ((tokText == QLatin1String(")") || tokText == QLatin1String("]")) && depth > 0) {
+                                    --depth;
+                                } else if (tokText == QLatin1String(",") && depth == 0) {
+                                    const QString seg = QString::fromUtf8(bytes.mid(segStart, int(t.begin) - segStart)).trimmed();
+                                    if (!seg.isEmpty())
+                                        segments << seg;
+                                    segStart = int(t.end);
+                                }
+                            }
+                        }
+                        const QString tail = QString::fromUtf8(bytes.mid(segStart)).trimmed();
+                        if (!tail.isEmpty())
+                            segments << tail;
+                        bool removed = false;
+                        QStringList updated;
+                        updated.reserve(segments.size() + 1);
+                        for (const auto& seg : std::as_const(segments)) {
+                            const QStringList cols = quesail::extractIndexKeyColumnNames(seg, driver_);
+                            if (cols.size() == 1 && columnMatches(cols.front(), choice)) {
+                                removed = true;
+                                continue;
+                            }
+                            updated << seg;
+                        }
+                        if (!removed)
+                            updated << quesail::quoteIdentifier(choice, driver_);
+                        setValue(updated.join(QStringLiteral(", ")));
                         return;
                     }
                 }
@@ -574,16 +647,34 @@ public:
         setEditText(value_);
     }
 
+    void showPopup() override {
+        Select::showPopup();
+        popupShown_ = view() && view()->isVisible();
+    }
+    void hidePopup() override {
+        Select::hidePopup();
+        const bool wasShown = popupShown_;
+        popupShown_ = false;
+        if (wasShown && mode_ != Single) {
+            // QComboBoxPrivate::itemSelected() closes the popup just before emitting activated().
+            allowActivatedFromPopup_ = true;
+            QTimer::singleShot(0, this, [this] { allowActivatedFromPopup_ = false; });
+        }
+    }
     void setValue(const QString& value) {
         value_ = value;
         setEditText(value_);
     }
     const QString& value() const { return value_; }
+    bool ignoredLastActivation() const { return ignoredLastActivation_; }
 
 private:
     Mode mode_;
     K driver_;
     QString value_;
+    bool popupShown_ = false;
+    bool allowActivatedFromPopup_ = false;
+    bool ignoredLastActivation_ = false;
 };
 
 class ObjectDelegate final : public QStyledItemDelegate {
@@ -608,7 +699,8 @@ public:
             auto* editor = new ReferenceSelect(mode, model->driver, parent);
             populate_(editor, index);
             connect(editor, QOverload<int>::of(&QComboBox::activated), this, [this, editor] {
-                emit const_cast<ObjectDelegate*>(this)->commitData(editor);
+                if (!editor->ignoredLastActivation())
+                    emit const_cast<ObjectDelegate*>(this)->commitData(editor);
             });
             return editor;
         }

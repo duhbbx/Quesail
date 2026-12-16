@@ -6,6 +6,7 @@
 #include "quesail/databricks_catalog.hpp"
 #include "quesail/hive_catalog.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "quesail/transwarp_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -22,6 +23,97 @@ static QString unquoteTableIdentifier(const QString& token, K kind) {
 }
 QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<tableDdlIdentifier(s,k);return out.join(", ");}
 QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquoteTableIdentifier(t.text,kind);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
+bool tableColumnsCaseInsensitive(DatabaseKind kind) {
+    return kind == K::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) ||
+           kind == K::SQLServer || kind == K::Access || kind == K::Teradata ||
+           kind == K::Hive || usesSparkObjectDialect(kind) || kind == K::Impala ||
+           kind == K::DatabricksSql || kind == K::BigQuery ||
+           hasOlapWorkbench(kind) || isAnalyticalMySql(kind);
+}
+QString findDuplicateColumnName(const QStringList& columns, DatabaseKind kind) {
+    const bool ignoreCase = tableColumnsCaseInsensitive(kind);
+    QSet<QString> seen;
+    for (const auto& column : columns) {
+        const QString trimmed = column.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const QString key = ignoreCase ? trimmed.toCaseFolded() : trimmed;
+        if (seen.contains(key))
+            return trimmed;
+        seen.insert(key);
+    }
+    return {};
+}
+QStringList extractIndexKeyColumnNames(const QString& expression, DatabaseKind kind) {
+    const QByteArray bytes = expression.toUtf8();
+    const auto lexed = sql::lex(std::string_view(bytes.constData(), bytes.size()), scriptDialect(kind));
+    if (!lexed.diagnostics.empty())
+        return {};
+    QVector<Token> ts;
+    ts.reserve(int(lexed.tokens.size()));
+    for (const auto& t : lexed.tokens) {
+        if (t.kind == sql::TokenKind::Comment)
+            continue;
+        ts << Token{QString::fromUtf8(bytes.mid(t.begin, t.end - t.begin)), t.kind, int(t.begin), int(t.end)};
+    }
+    QVector<QVector<Token>> terms;
+    QVector<Token> current;
+    int depth = 0;
+    for (const auto& t : ts) {
+        if (t.kind == sql::TokenKind::Symbol) {
+            if (t.text == "(" || t.text == "[")
+                ++depth;
+            else if ((t.text == ")" || t.text == "]") && depth > 0)
+                --depth;
+            else if (t.text == "," && depth == 0) {
+                terms << std::move(current);
+                current.clear();
+                continue;
+            }
+        }
+        current << t;
+    }
+    if (!current.isEmpty())
+        terms << std::move(current);
+
+    static const QSet<QString> exprOperators{
+        QStringLiteral("("), QStringLiteral("."), QStringLiteral("+"), QStringLiteral("-"),
+        QStringLiteral("*"), QStringLiteral("/"), QStringLiteral("%"), QStringLiteral("||"),
+        QStringLiteral("="), QStringLiteral("<"), QStringLiteral(">"), QStringLiteral("!"),
+        QStringLiteral("~"), QStringLiteral("&"), QStringLiteral("|"), QStringLiteral("^"),
+        QStringLiteral("::"), QStringLiteral("->"), QStringLiteral("->>"), QStringLiteral("#>"),
+        QStringLiteral("#>>"), QStringLiteral("?"), QStringLiteral("[")
+    };
+    QStringList out;
+    for (const auto& term : terms) {
+        if (term.isEmpty())
+            continue;
+        const auto& head = term.first();
+        if (head.kind != sql::TokenKind::Word && head.kind != sql::TokenKind::Identifier)
+            continue;
+        int idx = 1;
+        if (term.size() > 1 && term.at(1).text == "(") {
+            // Allow MySQL/MariaDB numeric prefix length like col(10), reject function calls like LOWER(col).
+            if (term.size() >= 4 && term.at(2).kind == sql::TokenKind::Number && term.at(3).text == ")")
+                idx = 4;
+            else
+                continue;
+        }
+        bool isExpression = false;
+        for (; idx < term.size(); ++idx) {
+            if (exprOperators.contains(term.at(idx).text)) {
+                isExpression = true;
+                break;
+            }
+        }
+        if (isExpression)
+            continue;
+        const QString col = unquoteTableIdentifier(head.text, kind).trimmed();
+        if (!col.isEmpty())
+            out << col;
+    }
+    return out;
+}
 bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
     a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
     a.node.tableProperties.value("postgresPartitionKey")==b.node.tableProperties.value("postgresPartitionKey") &&
@@ -42,12 +134,19 @@ QString storageIdentifier(const QString& name, K kind) {
     return tableDdlIdentifier(name, kind);
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail(quesail::trText(QStringLiteral("外键操作不支持：%1")).arg(s));return value;}
+void validateForeignKeyColumns(const TableObject& object, K kind) {
+    if (const QString dup = findDuplicateColumnName(object.columns, kind); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup));
+    if (const QString dup = findDuplicateColumnName(object.referenceColumns, kind); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup));
+}
 QString teradataForeignKey(const ConnectionProfile& p,const CatalogNode& table,const TableObject& object,bool dropping) {
     name(object.name);
     name(object.referenceTable);
     if (object.columns.isEmpty() || object.columns.size()!=object.referenceColumns.size() ||
         object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION" || object.deferrable || object.initiallyDeferred)
         fail("Teradata 外键需要对应字段，且使用引擎默认的更新和删除规则。");
+    validateForeignKeyColumns(object, p.driver);
     if (!QStringList{"","WITH CHECK OPTION","WITH NO CHECK OPTION"}.contains(object.method))
         fail("无法识别 Teradata 外键检查模式。");
     CatalogNode parent;
@@ -67,6 +166,18 @@ static QString postgresIndexSuffix(const TableObject &o, K kind) {
     if (!o.includedColumns.isEmpty()) {
         for (const auto &column : o.includedColumns)
             name(column);
+        if (const QString dup = findDuplicateColumnName(o.includedColumns, kind); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("INCLUDE 字段重复：%1")).arg(dup));
+        const QStringList keyCols = extractIndexKeyColumnNames(o.expression, kind);
+        const bool ignoreCase = tableColumnsCaseInsensitive(kind);
+        for (const auto &inc : o.includedColumns) {
+            const QString incKey = ignoreCase ? inc.trimmed().toCaseFolded() : inc.trimmed();
+            if (std::any_of(keyCols.cbegin(), keyCols.cend(), [&](const QString& kc) {
+                    return (ignoreCase ? kc.trimmed().toCaseFolded() : kc.trimmed()) == incKey;
+                })) {
+                fail(quesail::trText(QStringLiteral("INCLUDE 字段不能与索引字段重复：%1")).arg(inc.trimmed()));
+            }
+        }
         suffix += " INCLUDE (" + formatIdentifierList(o.includedColumns, kind) + ")";
     }
     if (o.nullsNotDistinct && !o.constraint) {
@@ -96,13 +207,14 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         if (o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size() ||
             o.onDelete!="NO ACTION" || o.onUpdate!="NO ACTION" || o.deferrable || o.initiallyDeferred)
             fail("请选择相互对应的外键字段及默认更新和删除规则。");
+        validateForeignKeyColumns(o, k);
         CatalogNode target;
         target.schema=o.referenceSchema.isEmpty()?table.schema:o.referenceSchema;
         target.object=o.referenceTable;
         return out+"FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,target)+
             " ("+formatIdentifierList(o.referenceColumns,k)+")";
     }
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");validateForeignKeyColumns(o, k);name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
         if (k==K::DatabricksSql) n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
         if (k==K::Snowflake) {
             n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
@@ -138,7 +250,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
     }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(usesHiveFieldDdl(k))out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
-    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out += (o.nullsNotDistinct ? "UNIQUE NULLS NOT DISTINCT (" : "UNIQUE (") + o.expression + ")" + postgresIndexSuffix(o,k);if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
+    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);if (const QString dup = findDuplicateColumnName(extractIndexKeyColumnNames(o.expression, k), k); !dup.isEmpty()) fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));out += (o.nullsNotDistinct ? "UNIQUE NULLS NOT DISTINCT (" : "UNIQUE (") + o.expression + ")" + postgresIndexSuffix(o,k);if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::Derby && !o.enabled) fail("请用原生 SQL 管理未执行约束。");
@@ -212,7 +324,7 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
     if (o.unique || !o.enabled || !o.method.isEmpty() || !o.predicate.isEmpty() || !o.sql.isEmpty() ||
         !o.comment.isEmpty() || !o.tablespace.isEmpty())
         fail("Snowflake 混合表的次级索引支持字段和 INCLUDE 列。");
-    const auto fields=parseIdentifierList(o.expression);
+    const auto fields=parseIdentifierList(o.expression, kind);
     if (fields.isEmpty()) fail("请选择索引字段。");
     QSet<QString> seen;
     for (const auto& field:fields+o.referenceColumns) {
@@ -231,6 +343,8 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
             fail("请选择 Teradata 标准二级索引。");
         const auto columns=parseIdentifierList(o.expression,k);
         if (columns.isEmpty() || columns.size()>64) fail("二级索引需要 1 至 64 个字段。");
+        if (const QString dup = findDuplicateColumnName(columns, k); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
         const auto names=columnOrder(d);
         for (const auto& column:columns)
             if (!names.contains(column,Qt::CaseInsensitive)) fail(quesail::trText(QStringLiteral("索引字段不存在：%1")).arg(column));
@@ -294,6 +408,8 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (fields.isEmpty() || std::any_of(fields.cbegin(),fields.cend(),[&](const auto& name) {
             return std::none_of(d.columns.cbegin(),d.columns.cend(),[&](const auto& field) { return field.name==name; });
         })) fail("请选择 HyperSQL 表中的字段。");
+        if (const QString dup = findDuplicateColumnName(fields, k); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
         return QString(o.unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ")+qualifiedObject(p,d.node,o.name)+
             " ON "+tableDdlName(p,d.node)+" ("+formatIdentifierList(fields,k)+")";
     }
@@ -304,7 +420,10 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (!o.predicate.isEmpty() || !o.sql.isEmpty())
             fail("请输入 SAP HANA 普通索引的字段列表。");
         QStringList fields;
-        for (const auto& field : parseIdentifierList(o.expression,k)) fields<<tableDdlIdentifier(field,k);
+        const auto parsed = parseIdentifierList(o.expression, k);
+        if (const QString dup = findDuplicateColumnName(parsed, k); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
+        for (const auto& field : parsed) fields<<tableDdlIdentifier(field,k);
         if (fields.isEmpty()) fail("请选择索引字段。");
         const auto method=o.method.trimmed().toUpper();
         const QStringList allowed{"","BTREE","BTREE_UNIQUE","INVERTED VALUE","INVERTED VALUE UNIQUE"};
@@ -318,13 +437,13 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (o.originalName.isEmpty() && !o.tablespace.isEmpty())
             fail("使用完整索引定义时，请在 SQL 中指定表空间");
         validateObjectSql(p,d,o);return o.sql.trimmed();
-    }if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
+    }if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if (const QString dup = findDuplicateColumnName(extractIndexKeyColumnNames(o.expression, k), k); !dup.isEmpty())fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();
     if(k==K::DuckDb && method=="ART")method.clear();if(k==K::Dameng && method=="FUNCTION-BASED NORMAL")method.clear();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
     auto index=tableDdlIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2 || k==K::Derby)index=qualifiedObject(p,d.node,o.name);
     auto table=tableDdlName(p,d.node);if(k==K::SQLite)table=tableDdlIdentifier(d.node.object,k);
     if (k == K::Dameng && method == "FULLTEXT") {
-        const auto fields = parseIdentifierList(o.expression);
+        const auto fields = parseIdentifierList(o.expression, k);
         if (fields.size() != 1 || o.unique || !o.predicate.isEmpty())
             fail("达梦全文索引需要一个文本字段。");
         return "CREATE CONTEXT INDEX " + index + " ON " + table + " (" +
@@ -367,7 +486,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     else if(!mysql(k) && !method.isEmpty() && method!="BTREE" && method!="NORMAL" && method!="NONCLUSTERED" && method!="CLUSTERED")fail(quesail::trText(QStringLiteral("该引擎不支持索引方法：%1")).arg(method));
     if (k==K::Firebird) {
         QStringList fields;
-        try { fields=parseIdentifierList(o.expression); }
+        try { fields=parseIdentifierList(o.expression, k); }
         catch (const std::runtime_error&) { expression(o.expression,k); }
         out+=(fields.isEmpty() ? " COMPUTED BY (" : " (")+o.expression+")";
     } else {

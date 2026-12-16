@@ -32,7 +32,7 @@ const QVector<ManualJdbcProfile> presets{
     {K::Redshift,"redshift","Amazon Redshift","com.amazon.redshift.jdbc.Driver",
      "jdbc:redshift://host:5439/database?sslmode=verify-full",5439},
     {K::Kylin,"kylin","Apache Kylin","org.apache.kylin.jdbc.Driver","jdbc:kylin://host:7070/project",7070},
-    {K::Kyuubi,"kyuubi","Apache Kyuubi","org.apache.hive.jdbc.HiveDriver","jdbc:hive2://host:10009/default",10009},
+    {K::Kyuubi,"kyuubi","Apache Kyuubi","org.apache.kyuubi.jdbc.KyuubiHiveDriver","jdbc:hive2://host:10009/default",10009},
     {K::Impala,"impala","Apache Impala","com.cloudera.impala.jdbc.Driver","jdbc:impala://host:21050/default",21050},
     {K::Dremio,"dremio","Dremio","org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver",
      "jdbc:arrow-flight-sql://host:32010?useEncryption=true",32010},

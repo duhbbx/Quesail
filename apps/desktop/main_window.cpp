@@ -1467,7 +1467,7 @@ void MainWindow::showError(const QString &title, const QString &detail) {
 void MainWindow::syncConnections() {
     queryDatabases_.clear();
     querySchemas_.clear();
-    for (int i = 0; i < tabs_->count(); ++i)
+    for (int i = 0; i < tabs_->count(); ++i) {
         if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
@@ -1477,7 +1477,10 @@ void MainWindow::syncConnections() {
                                               profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
+        } else if (auto *compilePane = qobject_cast<BatchCompilePane *>(tabs_->widget(i))) {
+            compilePane->refreshConnections();
         }
+    }
     refreshObjectsPanes();
 }
 TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile,

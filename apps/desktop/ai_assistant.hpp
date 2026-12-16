@@ -59,6 +59,7 @@ public:
     void setSystemObjectVisibility(std::function<bool()> visible);
     void setAuthorizationPreferences(std::function<void(const AiQueryContext &)> open);
     void includeEditorSelection(bool fixError = false);
+    void setPromptDraft(const QString &prompt);
     void setExpanded(bool expanded);
 
 signals:

@@ -103,8 +103,14 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         JdbcConnectionSpec spec;
         spec.isolatedProcess = true;
         spec.genericJdbc = isGenericJdbc(p.driver);
-        spec.driverJar = QFileInfo(p.jdbcDriverJar).absoluteFilePath();
+        const auto resolvedJar = jdbcJarPath(p.driver, p.jdbcDriverJar);
+        spec.driverJar = resolvedJar.isEmpty() ? QString{} : QFileInfo(resolvedJar).absoluteFilePath();
         spec.driverClass = p.jdbcDriverClass;
+        if (p.driver == DatabaseKind::Kyuubi &&
+            (spec.driverClass.isEmpty() || spec.driverClass == QStringLiteral("org.apache.hive.jdbc.HiveDriver")) &&
+            QFileInfo(spec.driverJar).fileName().startsWith(QStringLiteral("kyuubi-hive-jdbc-shaded"), Qt::CaseInsensitive)) {
+            spec.driverClass = QStringLiteral("org.apache.kyuubi.jdbc.KyuubiHiveDriver");
+        }
         spec.url = p.jdbcConnectionUrl.trimmed();
         spec.properties = {{"user",p.user},{"password",p.password}};
         if (p.driver == DatabaseKind::DatabricksSql && !p.password.isEmpty()) {
@@ -402,6 +408,135 @@ std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile& p, bool 
     }
     applyJdbcProxyOptions(spec, p);
     applyCloudKerberosProperties(spec, p);
+    return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectOceanBaseOracleJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::OceanBaseOracle, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 OceanBase JDBC 驱动（oceanbase-client）。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR。");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("com.oceanbase.jdbc.Driver");
+    const auto endpoint = serverEndpoint(p);
+    spec.url = QStringLiteral("jdbc:oceanbase://") + endpoint;
+    if (!p.database.isEmpty())
+        spec.url += QLatin1Char('/') + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    spec.properties = {{QStringLiteral("user"), p.user}, {QStringLiteral("password"), p.password}};
+    spec.properties.insert(QStringLiteral("connectTimeout"), QString::number(p.advanced.connectTimeout * 1000));
+    if (p.advanced.readTimeout > 0)
+        spec.properties.insert(QStringLiteral("socketTimeout"), QString::number(p.advanced.readTimeout * 1000));
+    spec.properties.insert(QStringLiteral("useSSL"), p.tls ? QStringLiteral("true") : QStringLiteral("false"));
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    applyCloudKerberosProperties(spec, p);
+    return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectFirebirdJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::Firebird, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 Firebird JDBC 驱动（jaybird）。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR。");
+    if (p.database.trimmed().isEmpty())
+        throw std::runtime_error("请填写 Firebird 数据库文件路径或别名");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.firebirdsql.jdbc.FBDriver");
+    const auto endpoint = serverEndpoint(p);
+    QString dbPath = p.database.trimmed();
+    if (!dbPath.startsWith('/'))
+        dbPath.prepend('/');
+    spec.url = QStringLiteral("jdbc:firebirdsql://") + endpoint + dbPath;
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    spec.properties = {
+        {QStringLiteral("user"), p.user},
+        {QStringLiteral("password"), p.password},
+        {QStringLiteral("encoding"), QStringLiteral("UTF8")},
+        {QStringLiteral("connectTimeout"), QString::number(p.advanced.connectTimeout)},
+    };
+    if (p.advanced.readTimeout > 0)
+        spec.properties.insert(QStringLiteral("soTimeout"), QString::number(p.advanced.readTimeout * 1000));
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectIgnite3Jdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::Ignite3, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 Apache Ignite 3 JDBC 驱动。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR。");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.apache.ignite.jdbc.IgniteJdbcDriver");
+    spec.url = QStringLiteral("jdbc:ignite:thin://") + serverEndpoint(p);
+    if (!p.database.isEmpty())
+        spec.url += QStringLiteral("?schema=") + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = true;
+    if (!p.user.isEmpty())
+        spec.properties.insert(QStringLiteral("user"), p.user);
+    if (!p.password.isEmpty())
+        spec.properties.insert(QStringLiteral("password"), p.password);
+    spec.properties.insert(QStringLiteral("connectionTimeZone"), QStringLiteral("UTC"));
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
+    return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    const auto jarPath = jdbcJarPath(DatabaseKind::IoTDb, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("未找到 Apache IoTDB JDBC 驱动。请在「工具 → 驱动与运行时」下载安装，或在连接高级设置中选择自定义 JAR。");
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = isolatedProcess;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.apache.iotdb.jdbc.IoTDBDriver");
+    spec.url = QStringLiteral("jdbc:iotdb://") + serverEndpoint(p) + QLatin1Char('/');
+    if (!p.database.isEmpty())
+        spec.url += QString::fromLatin1(QUrl::toPercentEncoding(p.database));
+    spec.scriptDialect = scriptDialect(p.driver);
+    spec.connectTimeout = p.advanced.connectTimeout;
+    spec.readTimeout = p.advanced.readTimeout;
+    spec.supportsTransactions = false;
+    spec.properties = {{QStringLiteral("user"), p.user}, {QStringLiteral("password"), p.password}};
+    if (p.iotdbTable)
+        spec.properties.insert(QStringLiteral("sql_dialect"), QStringLiteral("table"));
+    if (p.tls)
+        spec.properties.insert(QStringLiteral("use_ssl"), QStringLiteral("true"));
+    if (!p.advanced.extraOptions.trimmed().isEmpty()) {
+        for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
+            if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                spec.properties.insert(entry.first, entry.second);
+    }
+    applyJdbcProxyOptions(spec, p);
     return connectJdbc(spec);
 }
 

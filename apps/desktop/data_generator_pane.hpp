@@ -39,6 +39,9 @@ public:
     using OpenQueryFn = std::function<void(const QString &profileId, const QString &database, const QString &sql)>;
     using OpenRestFn = std::function<void(const QString &profileId, const QString &method, const QString &path, const QString &body)>;
     using OnMutatedFn = std::function<void(const QString &profileId)>;
+    using OpenObjectDefinitionFn = std::function<void(const QString &profileId,
+                                                      const quesail::CatalogNode &targetNode,
+                                                      const quesail::CatalogNode &contextTableNode)>;
 
     DataGeneratorPane(const QVector<quesail::ConnectionProfile> *profiles,
                       AuthenticateFn authenticate,
@@ -52,6 +55,7 @@ public:
 
     void refreshConnections();
     void configureTarget(const QString &profileId, const quesail::CatalogNode &node = {});
+    void setOpenObjectDefinitionHandler(OpenObjectDefinitionFn handler);
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &state);
 
@@ -63,16 +67,18 @@ private:
     void onConnectionChanged();
     void onScopeChanged();
     void onTargetObjectChanged();
+    void onTargetObjectSelected(int index);
     void updateEngineUi();
     void loadScopesAsync(const QString &desiredScope = {});
     void loadObjectsAsync(const QString &desiredObject = {});
-    void loadTargetSchemaAsync();
+    void loadTargetSchemaAsync(bool authenticateIfNeeded = true);
     void populateDefaultStarterFields();
     void populateRelationalTableFields(const quesail::TableDefinition &def);
     void populateDocumentFields(const QVector<quesail::DocumentFieldSpec> &fields);
     void addCustomFieldRow(const quesail::DocumentFieldSpec &spec = {});
     void removeSelectedFieldRows();
     quesail::DocumentGenerationSpec buildDocumentSpec(bool forceScriptOnly = false) const;
+    quesail::CatalogNode resolveSelectedObjectNode() const;
     quesail::TableTask buildRelationalTask(bool preview) const;
     void startGeneration(bool preview);
     void stopGeneration();
@@ -95,9 +101,14 @@ private:
     void syncMultiTableListFromAvailable();
     void applyDefaultRowCountToMultiTables(bool onlyNonCustom);
     int checkedMultiTableCount() const;
-    void sortMultiTablesByForeignKeysAsync();
+    void sortMultiTablesByForeignKeysAsync(bool authenticateIfNeeded = true);
     void applyMultiTableSortResult(const QVector<quesail::TableDefinition> &defs, const QString &error);
     void startMultiTableGeneration(bool preview);
+    void showGenerationErrorDialog(const QString &title,
+                                   const QString &errorText,
+                                   const QString &targetProfileId,
+                                   const quesail::CatalogNode &targetNode = {},
+                                   const std::optional<quesail::TableDefinition> &tableDef = std::nullopt);
     std::optional<quesail::ConnectionProfile> resolveSelectedProfile(bool authenticateIfNeeded);
     quesail::DatabaseKind currentDriver() const;
     quesail::DataGenerationTargetKind currentTargetKind() const;
@@ -110,6 +121,7 @@ private:
     OpenQueryFn openQueryDraft_;
     OpenRestFn openRestConsole_;
     OnMutatedFn onMutated_;
+    OpenObjectDefinitionFn openObjectDefinition_;
 
     quesail::ui::Select *connectionSelect_ = nullptr;
     QLabel *engineBadge_ = nullptr;
@@ -186,6 +198,7 @@ private:
     bool loadingSchema_ = false;
     bool sortingMultiTables_ = false;
     bool running_ = false;
+    bool applyingPreset_ = false;
     bool relTableLoaded_ = false;
     quesail::CatalogNode activeNode_;
     std::optional<quesail::TableDefinition> relTableDef_;
@@ -194,10 +207,12 @@ private:
     QString fullGeneratedScript_;
     QString pendingDesiredScope_;
     QString pendingDesiredObject_;
+    QString activeSchemaRequestKey_;
     QJsonArray pendingMultiTablePreset_;
     quesail::Cancellation cancel_;
     QVector<QThread *> activeWorkers_;
     quint64 connectionRequestSeq_ = 0;
     quint64 objectRequestSeq_ = 0;
+    quint64 schemaRequestSeq_ = 0;
     quint64 multiTableRequestSeq_ = 0;
 };

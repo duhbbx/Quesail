@@ -332,6 +332,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         Dialog dialog(this);
         dialog.setWindowTitle(ignite ? "输入已知账号" : "选择外部用户");
         auto *layout=new QFormLayout(&dialog);
+        layout->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
         auto *name=new TextInput;
         name->setPlaceholderText(ignite ? "区分大小写的用户名" : "Db2 授权 ID");
         layout->addRow(ignite ? "用户名" : "授权 ID",name);
@@ -744,11 +745,11 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         dialog.setWindowTitle(engine_==E::SqlServerInstance && action==A::Create && kind==P::User ?
                               QString("新建登录") : title(action,change.principal.kind));
         auto *form=new QFormLayout(&dialog);
+        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
         auto *name=new TextInput;
         auto *extra=new TextInput;
         auto *secret=new TextInput;
         auto *again=new TextInput;
-        for (auto *widget:{name,extra,secret,again}) widget->setParent(&dialog);
         secret->setEchoMode(QLineEdit::Password);
         again->setEchoMode(QLineEdit::Password);
         auto *message=label({},"muted");
@@ -875,6 +876,18 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         form->addRow(message);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
         form->addRow(buttons);
+        for (auto *widget : {name, extra, secret, again}) {
+            if (!widget->parentWidget()) {
+                widget->setParent(&dialog);
+                widget->hide();
+            }
+        }
+        if (action != A::Password)
+            name->setFocus();
+        else if (oldPassword)
+            oldPassword->setFocus();
+        else if (usesPassword)
+            secret->setFocus();
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
             if (dataSpace && busy_) {

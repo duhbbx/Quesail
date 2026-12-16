@@ -1,5 +1,6 @@
 #pragma once
 #include "popup_surface.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -422,6 +423,48 @@ protected:
 
     virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };
+
+inline QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
+                                         quesail::CatalogObjectHealth health,
+                                         const quesail::ThemeSpec &themeSpec) {
+    if (baseIcon.isNull() || health == quesail::CatalogObjectHealth::Normal)
+        return baseIcon;
+    constexpr int kLogical = 32;
+    constexpr qreal kDpr = 2.0;
+    QPixmap canvas(int(kLogical * kDpr), int(kLogical * kDpr));
+    canvas.setDevicePixelRatio(kDpr);
+    canvas.fill(Qt::transparent);
+
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    baseIcon.paint(&painter, QRect(0, 0, kLogical, kLogical), Qt::AlignCenter, QIcon::Normal, QIcon::Off);
+
+    const QColor badgeFill = health == quesail::CatalogObjectHealth::Invalid
+        ? QColor(themeSpec.colors.danger)
+        : QColor(themeSpec.colors.warning);
+    const QColor haloColor(themeSpec.colors.bgSurface);
+    const QColor optLight(themeSpec.colors.menuPopupSelectedFg);
+    const QColor optDark(themeSpec.colors.textPrimary);
+    const QColor glyphColor =
+        quesail::computeWcagContrastRatio(optLight, badgeFill) >=
+                quesail::computeWcagContrastRatio(optDark, badgeFill)
+            ? optLight
+            : optDark;
+
+    const QPointF center(24.5, 24.5);
+    constexpr qreal radius = 6.2;
+    painter.setPen(QPen(haloColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(badgeFill);
+    painter.drawEllipse(center, radius, radius);
+
+    painter.setPen(QPen(glyphColor, 2.0, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(center.x(), center.y() - 3.6), QPointF(center.x(), center.y() + 0.5));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(glyphColor);
+    painter.drawEllipse(QPointF(center.x(), center.y() + 2.9), 1.15, 1.15);
+    return QIcon(canvas);
+}
 #ifdef Q_OS_MACOS
 void syncNativeMouseButtons(QWidget *anchor = nullptr, bool flushEvents = true);
 void installNativeMouseSyncFilter(QCoreApplication *app);
@@ -1893,7 +1936,11 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
         QComboBox { padding-right:25px; }
-        QComboBox::drop-down { border:0; width:22px; }
+        QComboBox:editable { padding:3px 24px 3px 7px; }
+        QComboBox QLineEdit, QComboBox QLineEdit:focus, QComboBox QLineEdit:disabled { border:0; border-radius:0; background:transparent; padding:0; min-height:0; }
+        QComboBox QLineEdit:disabled { color:%15; }
+        QLineEdit QToolButton, QLineEdit QToolButton:hover, QLineEdit QToolButton:pressed { padding:0; border:0; border-radius:0; background:transparent; }
+        QComboBox::drop-down { subcontrol-origin:border; subcontrol-position:top right; border:0; width:24px; background:transparent; }
         QComboBox::down-arrow { image:none; width:0; height:0; }
         QComboBox QAbstractItemView { background:%3; color:%7; border:1px solid %6; selection-background-color:%13; selection-color:%20; }
         QCheckBox, QRadioButton { spacing:6px; color:%7; }

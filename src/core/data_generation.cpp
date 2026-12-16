@@ -115,19 +115,26 @@ QString generationRuleExample(const QString& kind,const TableColumn& column) {
 }
 
 QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
-    QSet<QString> foreign;
+    const bool caseInsensitive = kind == K::SQLite || isMySqlFamily(kind) || kind == K::SQLServer;
+    QSet<QString> foreignExact;
+    QSet<QString> foreignFolded;
     for (const auto& constraint : table.objects)
         if (constraint.kind == TableObjectKind::ForeignKey &&
             (constraint.enabled || usesNativePostgres(kind)))
-            for (const auto& column : constraint.columns) foreign.insert(column.toCaseFolded());
+            for (const auto& column : constraint.columns) {
+                foreignExact.insert(column);
+                foreignFolded.insert(column.toCaseFolded());
+            }
     QJsonObject result;
     for (const auto& column : table.columns) {
         const auto type = fieldType(column,kind);
         const auto name = column.name.toLower();
         const bool defaultValue = generation::readOnlyColumn(column) ||
                                   sqliteRowId(table, column, kind) || !column.defaultExpression.isEmpty();
+        const bool isForeign = foreignExact.contains(column.name) ||
+                               (caseInsensitive && foreignFolded.contains(column.name.toCaseFolded()));
         QString rule = "default";
-        if (foreign.contains(name) && !generation::readOnlyColumn(column)) rule = "foreign";
+        if (isForeign && !generation::readOnlyColumn(column)) rule = "foreign";
         else if (!defaultValue) {
             if (generation::requiresEnumRule(column, type, kind)) rule = "enum";
             else if (type.family == Family::Integer && (column.primaryKey || name == "id")) rule = "sequence";
@@ -284,7 +291,7 @@ QVector<TableObject> readForeignKeys(Database& db, const ConnectionProfile& p, c
 QVector<int> indexFields(const TableDefinition& table, const TableObject& object, K driver) {
     QStringList columns = object.columns;
     if (columns.isEmpty()) {
-        try { columns = parseIdentifierList(object.expression); }
+        try { columns = parseIdentifierList(object.expression, driver); }
         catch (const std::exception&) { return {}; }
     }
     QVector<int> fields;

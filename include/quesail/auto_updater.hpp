@@ -53,6 +53,7 @@ struct UpdateCheckResult {
 struct UpdateVerificationResult {
     bool sha256Valid = false;
     bool signatureFormatValid = false;
+    bool signatureCryptographicValid = false;
     qint64 actualBytes = 0;
     QString actualSha256Hex;
     QString error;
@@ -108,6 +109,33 @@ UpdateVerificationResult verifyFileSha256Cancellable(const QString &filePath,
                                                      const QString &expectedSha256Hex,
                                                      const QString &signatureHex,
                                                      const Cancellation &cancel);
+
+/**
+ * @brief Streams a local release artifact, verifies its SHA-256 digest, and cryptographically
+ *        verifies the Ed25519 signature over the lowercase 64-char SHA-256 ASCII bytes.
+ */
+UpdateVerificationResult verifyReleaseArtifactCryptographic(const QString &filePath,
+                                                          const QString &expectedSha256Hex,
+                                                          const QString &signatureHex,
+                                                          const QString &trustedEd25519PublicKeyHex,
+                                                          const Cancellation &cancel = cancellation());
+
+struct PackageManagerMetadata {
+    QString version;
+    QString macosArm64Sha256;
+    QString windowsX64Sha256;
+    QString linuxX64Sha256;
+};
+
+/**
+ * @brief Renders a Homebrew Cask formula for Quesail matching the provided release metadata.
+ */
+QString renderHomebrewCaskFormula(const PackageManagerMetadata &meta);
+
+/**
+ * @brief Renders a Scoop manifest JSON document for Quesail matching the provided release metadata.
+ */
+QString renderScoopManifestJson(const PackageManagerMetadata &meta);
 
 /**
  * @brief Builds a staged installation plan, blocking if unsaved drafts or active tasks remain.

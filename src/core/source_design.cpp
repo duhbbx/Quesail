@@ -43,6 +43,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/object_management.hpp"
 #include "quesail/source_preview.hpp"
 #include "quesail/jdbc_routine_call.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
@@ -59,6 +60,7 @@
 #include "quesail/database_sql.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
+#include <QElapsedTimer>
 #include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
@@ -2665,21 +2667,24 @@ bool sqlSourceEquivalentIgnoringLineEndings(const QString& a, const QString& b) 
 }
 
 QString invalidObjectsQuerySql(DatabaseKind kind, const QString& schema) {
-    if (kind != K::Dameng && !usesOracleSql(kind))
+    if (kind != K::Dameng && kind != K::YashanDb && !usesOracleSql(kind))
         return {};
     const QString escapedOwner = literal(schema.trimmed(), kind);
+    const QString table = kind == K::YashanDb ? QStringLiteral("SYS.ALL_OBJECTS")
+                                              : QStringLiteral("all_objects");
+    const QString extraPredicate = kind == K::YashanDb ? QStringLiteral(" AND subobject_name IS NULL") : QString{};
     return QStringLiteral(
-               "SELECT object_name, object_type, status FROM all_objects "
-               "WHERE owner = %1 AND status <> 'VALID' "
+               "SELECT object_name, object_type, status FROM %1 "
+               "WHERE owner = %2%3 AND status <> 'VALID' "
                "AND object_type IN ('VIEW','PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TRIGGER','MATERIALIZED VIEW') "
                "ORDER BY CASE object_type WHEN 'PACKAGE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'FUNCTION' THEN 2 "
                "WHEN 'PROCEDURE' THEN 3 WHEN 'PACKAGE BODY' THEN 4 WHEN 'MATERIALIZED VIEW' THEN 5 ELSE 6 END, "
                "object_name")
-        .arg(escapedOwner);
+        .arg(table, escapedOwner, extraPredicate);
 }
 
 QString buildCompileObjectSql(DatabaseKind kind, const InvalidObjectEntry& entry) {
-    if (kind != K::Dameng && !usesOracleSql(kind))
+    if (kind != K::Dameng && kind != K::YashanDb && !usesOracleSql(kind))
         return {};
     const QString type = entry.objectType.trimmed().toUpper();
     const QString name = entry.name.trimmed();
@@ -2723,6 +2728,618 @@ BatchCompileResult batchCompileInvalidObjects(Database& db, const ConnectionProf
         } else {
             ++out.succeeded;
         }
+    }
+    return out;
+}
+
+bool supportsBatchCompile(DatabaseKind kind) {
+    for (const char* objectKind :
+         {"view", "materializedView", "function", "procedure", "trigger", "package", "packageBody"}) {
+        if (supportsObjectCompile(kind, QString::fromLatin1(objectKind)))
+            return true;
+    }
+    return false;
+}
+
+bool supportsNativeInvalidObjectQuery(DatabaseKind kind) {
+    return usesOracleSql(kind) || kind == K::Dameng || kind == K::YashanDb || kind == K::Db2;
+}
+
+namespace {
+int compileOrderRank(const QString& kind) {
+    if (kind == QLatin1String("package") || kind == QLatin1String("packageSpec"))
+        return 0;
+    if (kind == QLatin1String("view"))
+        return 1;
+    if (kind == QLatin1String("function"))
+        return 2;
+    if (kind == QLatin1String("procedure"))
+        return 3;
+    if (kind == QLatin1String("packageBody"))
+        return 4;
+    if (kind == QLatin1String("trigger"))
+        return 5;
+    if (kind == QLatin1String("materializedView"))
+        return 6;
+    return 7;
+}
+
+QString normalizeScopeFolder(const QString& folderKind) {
+    const QString k = folderKind.trimmed();
+    if (k.isEmpty() || k == QLatin1String("schema") || k == QLatin1String("database") ||
+        k == QLatin1String("connection"))
+        return {};
+    if (k == QLatin1String("view"))
+        return QStringLiteral("views");
+    if (k == QLatin1String("materializedView"))
+        return QStringLiteral("materializedViews");
+    if (k == QLatin1String("function"))
+        return QStringLiteral("functions");
+    if (k == QLatin1String("procedure"))
+        return QStringLiteral("procedures");
+    if (k == QLatin1String("trigger"))
+        return QStringLiteral("triggers");
+    if (k == QLatin1String("package") || k == QLatin1String("packageSpec") || k == QLatin1String("packageBody"))
+        return QStringLiteral("packages");
+    return k;
+}
+
+QString nativeOracleTypeToNodeKind(const QString& objectType) {
+    const QString t = objectType.trimmed().toUpper();
+    if (t == QLatin1String("VIEW"))
+        return QStringLiteral("view");
+    if (t == QLatin1String("MATERIALIZED VIEW"))
+        return QStringLiteral("materializedView");
+    if (t == QLatin1String("FUNCTION") || t == QLatin1String("UDF"))
+        return QStringLiteral("function");
+    if (t == QLatin1String("PROCEDURE"))
+        return QStringLiteral("procedure");
+    if (t == QLatin1String("TRIGGER"))
+        return QStringLiteral("trigger");
+    if (t == QLatin1String("PACKAGE"))
+        return QStringLiteral("package");
+    if (t == QLatin1String("PACKAGE BODY"))
+        return QStringLiteral("packageBody");
+    return {};
+}
+
+QString nodeKindToOracleObjectType(const QString& kind) {
+    if (kind == QLatin1String("view"))
+        return QStringLiteral("VIEW");
+    if (kind == QLatin1String("materializedView"))
+        return QStringLiteral("MATERIALIZED VIEW");
+    if (kind == QLatin1String("function"))
+        return QStringLiteral("FUNCTION");
+    if (kind == QLatin1String("procedure"))
+        return QStringLiteral("PROCEDURE");
+    if (kind == QLatin1String("trigger"))
+        return QStringLiteral("TRIGGER");
+    if (kind == QLatin1String("package") || kind == QLatin1String("packageSpec"))
+        return QStringLiteral("PACKAGE");
+    if (kind == QLatin1String("packageBody"))
+        return QStringLiteral("PACKAGE BODY");
+    return {};
+}
+
+QString statusStringForNode(const CatalogNode& node) {
+    const QString raw = node.tableProperties.value(QStringLiteral("objectStatus")).toString().trimmed();
+    if (!raw.isEmpty())
+        return raw.toUpper();
+    const auto health = catalogObjectHealth(node);
+    if (health == CatalogObjectHealth::Invalid)
+        return QStringLiteral("INVALID");
+    if (health == CatalogObjectHealth::Warning)
+        return QStringLiteral("WARNING");
+    return QStringLiteral("VALID");
+}
+
+bool expandableForCompiledKind(const QString& kind) {
+    return kind == QLatin1String("view") || kind == QLatin1String("materializedView") ||
+           kind == QLatin1String("function") || kind == QLatin1String("procedure") ||
+           kind == QLatin1String("package");
+}
+} // namespace
+
+CompilableObjectListResult loadCompilableObjects(Database& db, const ConnectionProfile& profile,
+                                                 const QString& database, const QString& schema,
+                                                 const QString& folderKind, bool onlyInvalid,
+                                                 bool includeSystem, const Cancellation& cancel) {
+    CompilableObjectListResult out;
+    if (!supportsBatchCompile(profile.driver))
+        return out;
+    if (cancel && cancel->load()) {
+        out.cancelled = true;
+        return out;
+    }
+
+    const auto driver = profile.driver;
+    const QString scopeDatabase = database.trimmed();
+    const QString scopeSchema = schema.trimmed();
+    const QString folderFilter = normalizeScopeFolder(folderKind);
+    auto scopedProfile = profile;
+    if (!scopeDatabase.isEmpty() && !usesSchemaAtConnection(driver))
+        scopedProfile.database = scopeDatabase;
+
+    const auto includeNode = [&](const CatalogNode& node) {
+        if (!supportsObjectCompile(driver, node.kind))
+            return false;
+        if (!includeSystem && isSystemCatalogNode(driver, node))
+            return false;
+        if (onlyInvalid && catalogObjectHealth(node) == CatalogObjectHealth::Normal)
+            return false;
+        return true;
+    };
+
+    if (usesOracleSql(driver) || driver == K::Dameng || driver == K::YashanDb) {
+        if (scopeSchema.isEmpty())
+            return out;
+        QStringList types;
+        const auto addIfSupported = [&](const QString& nodeKind, const QString& sqlType) {
+            if (supportsObjectCompile(driver, nodeKind))
+                types << QStringLiteral("'%1'").arg(sqlType);
+        };
+        if (folderFilter.isEmpty()) {
+            addIfSupported(QStringLiteral("view"), QStringLiteral("VIEW"));
+            if (driver != K::Dameng)
+                addIfSupported(QStringLiteral("materializedView"), QStringLiteral("MATERIALIZED VIEW"));
+            addIfSupported(QStringLiteral("function"), QStringLiteral("FUNCTION"));
+            if (driver == K::YashanDb)
+                addIfSupported(QStringLiteral("function"), QStringLiteral("UDF"));
+            addIfSupported(QStringLiteral("procedure"), QStringLiteral("PROCEDURE"));
+            addIfSupported(QStringLiteral("trigger"), QStringLiteral("TRIGGER"));
+            addIfSupported(QStringLiteral("package"), QStringLiteral("PACKAGE"));
+            addIfSupported(QStringLiteral("packageBody"), QStringLiteral("PACKAGE BODY"));
+        } else if (folderFilter == QLatin1String("views")) {
+            addIfSupported(QStringLiteral("view"), QStringLiteral("VIEW"));
+        } else if (folderFilter == QLatin1String("materializedViews")) {
+            addIfSupported(QStringLiteral("materializedView"),
+                           driver == K::Dameng ? QStringLiteral("VIEW") : QStringLiteral("MATERIALIZED VIEW"));
+        } else if (folderFilter == QLatin1String("functions")) {
+            addIfSupported(QStringLiteral("function"), QStringLiteral("FUNCTION"));
+            if (driver == K::YashanDb)
+                addIfSupported(QStringLiteral("function"), QStringLiteral("UDF"));
+        } else if (folderFilter == QLatin1String("procedures")) {
+            addIfSupported(QStringLiteral("procedure"), QStringLiteral("PROCEDURE"));
+        } else if (folderFilter == QLatin1String("triggers")) {
+            addIfSupported(QStringLiteral("trigger"), QStringLiteral("TRIGGER"));
+        } else if (folderFilter == QLatin1String("packages")) {
+            addIfSupported(QStringLiteral("package"), QStringLiteral("PACKAGE"));
+            addIfSupported(QStringLiteral("packageBody"), QStringLiteral("PACKAGE BODY"));
+        }
+        if (types.isEmpty())
+            return out;
+
+        const QString escapedOwner = literal(scopeSchema, driver);
+        QString sql;
+        if (driver == K::Dameng) {
+            QString extraFilter;
+            if (folderFilter == QLatin1String("views"))
+                extraFilter = QStringLiteral(" AND NOT EXISTS (SELECT 1 FROM sys.vsysobjects mv WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0)");
+            else if (folderFilter == QLatin1String("materializedViews"))
+                extraFilter = QStringLiteral(" AND EXISTS (SELECT 1 FROM sys.vsysobjects mv WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0)");
+            sql = QStringLiteral(
+                      "SELECT o.object_name, "
+                      "CASE WHEN o.object_type='VIEW' AND EXISTS (SELECT 1 FROM sys.vsysobjects mv "
+                      "WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0) "
+                      "THEN 'MATERIALIZED VIEW' ELSE o.object_type END AS resolved_type, "
+                      "o.status FROM sys.all_objects o "
+                      "WHERE o.owner=%1 AND o.object_type IN (%2)%3%4 "
+                      "ORDER BY CASE o.object_type WHEN 'PACKAGE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'FUNCTION' THEN 2 "
+                      "WHEN 'PROCEDURE' THEN 3 WHEN 'PACKAGE BODY' THEN 4 WHEN 'TRIGGER' THEN 5 ELSE 6 END, o.object_name")
+                      .arg(escapedOwner,
+                           types.join(QLatin1Char(',')),
+                           onlyInvalid ? QStringLiteral(" AND o.status<>'VALID'") : QString{},
+                           extraFilter);
+        } else {
+            const QString table = driver == K::YashanDb ? QStringLiteral("SYS.ALL_OBJECTS")
+                                                        : QStringLiteral("all_objects");
+            sql = QStringLiteral(
+                      "SELECT object_name, object_type, status FROM %1 "
+                      "WHERE owner=%2 AND subobject_name IS NULL AND object_type IN (%3)%4 "
+                      "ORDER BY CASE object_type WHEN 'PACKAGE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'FUNCTION' THEN 2 "
+                      "WHEN 'PROCEDURE' THEN 3 WHEN 'PACKAGE BODY' THEN 4 WHEN 'TRIGGER' THEN 5 "
+                      "WHEN 'MATERIALIZED VIEW' THEN 6 ELSE 7 END, object_name")
+                      .arg(table,
+                           escapedOwner,
+                           types.join(QLatin1Char(',')),
+                           onlyInvalid ? QStringLiteral(" AND status<>'VALID'") : QString{});
+        }
+        const auto res = db.execute(sql, {8192, 8 * 1024 * 1024, 32768}, cancel);
+        out.cancelled = res.cancelled || (cancel && cancel->load());
+        out.truncated = res.truncated || res.cellTruncated;
+        if (!res.error.isEmpty()) {
+            out.error = res.error;
+            return out;
+        }
+        if (out.cancelled)
+            return out;
+        for (const auto& row : res.rows) {
+            const QString objName = row.value(0).toString();
+            const QString objType = row.value(1).toString().trimmed().toUpper();
+            const QString status = row.value(2).toString().trimmed().toUpper();
+            const QString nodeKind = nativeOracleTypeToNodeKind(objType);
+            if (objName.isEmpty() || nodeKind.isEmpty())
+                continue;
+            CatalogNode node;
+            node.kind = nodeKind;
+            node.name = nodeKind == QLatin1String("packageBody")
+                ? QStringLiteral("%1 (BODY)").arg(objName)
+                : objName;
+            node.object = objName;
+            node.database = scopeDatabase;
+            node.schema = scopeSchema;
+            node.expandable = expandableForCompiledKind(nodeKind);
+            if (!status.isEmpty())
+                node.tableProperties[QStringLiteral("objectStatus")] = status;
+            node.detail = formatOracleObjectStatusDetail(objType, status);
+            if (!includeNode(node))
+                continue;
+            out.objects.push_back({std::move(node), status.isEmpty() ? QStringLiteral("VALID") : status, objType});
+        }
+        return out;
+    }
+
+    if (driver == K::Db2) {
+        if (scopeSchema.isEmpty())
+            return out;
+        const QString escSchema = literal(scopeSchema, driver);
+        const auto queryRows = [&](const QString& sql, const QString& nodeKind, const QString& objType, bool routineKey = false) {
+            if (cancel && cancel->load()) {
+                out.cancelled = true;
+                return;
+            }
+            const auto r = db.execute(sql, {4096, 4 * 1024 * 1024, 16384}, cancel);
+            out.cancelled |= r.cancelled || (cancel && cancel->load());
+            out.truncated |= r.truncated || r.cellTruncated;
+            if (!r.error.isEmpty() && out.error.isEmpty()) {
+                out.error = r.error;
+                return;
+            }
+            for (const auto& row : r.rows) {
+                const QString name = row.value(0).toString();
+                if (name.isEmpty())
+                    continue;
+                const QString extra = row.value(1).toString();
+                const QString validFlag = row.value(2).toString().trimmed().toUpper();
+                const QString status = (validFlag == QLatin1String("N") || validFlag == QLatin1String("X"))
+                    ? QStringLiteral("INVALID")
+                    : QStringLiteral("VALID");
+                CatalogNode node;
+                node.kind = nodeKind;
+                node.name = node.object = name;
+                node.database = scopeDatabase;
+                node.schema = scopeSchema;
+                node.expandable = expandableForCompiledKind(nodeKind);
+                if (routineKey) {
+                    node.key = extra;
+                    node.tableProperties[QStringLiteral("routineSpecificName")] = extra;
+                    node.tableProperties[QStringLiteral("routineKind")] = nodeKind;
+                    node.detail = extra;
+                } else {
+                    node.key = extra;
+                    node.detail = extra;
+                }
+                node.tableProperties[QStringLiteral("objectStatus")] = status;
+                if (status == QLatin1String("INVALID"))
+                    node.detail = formatOracleObjectStatusDetail(node.detail, status);
+                if (includeNode(node))
+                    out.objects.push_back({std::move(node), status, objType});
+            }
+        };
+
+        const auto wants = [&](const char* f) {
+            return folderFilter.isEmpty() || folderFilter == QLatin1String(f);
+        };
+        if (wants("packages")) {
+            queryRows(
+                QStringLiteral("SELECT MODULENAME, '', VALID FROM SYSCAT.MODULES WHERE MODULESCHEMA=%1%2 ORDER BY MODULENAME")
+                    .arg(escSchema, onlyInvalid ? QStringLiteral(" AND VALID<>'Y'") : QString{}),
+                QStringLiteral("package"), QStringLiteral("MODULE"));
+        }
+        if (wants("views")) {
+            queryRows(
+                QStringLiteral("SELECT VIEWNAME, 'VIEW', VALID FROM SYSCAT.VIEWS WHERE VIEWSCHEMA=%1%2 ORDER BY VIEWNAME")
+                    .arg(escSchema, onlyInvalid ? QStringLiteral(" AND VALID<>'Y'") : QString{}),
+                QStringLiteral("view"), QStringLiteral("VIEW"));
+        }
+        if (wants("functions")) {
+            queryRows(
+                QStringLiteral("SELECT ROUTINENAME, SPECIFICNAME, VALID FROM SYSCAT.ROUTINES "
+                               "WHERE ROUTINESCHEMA=%1 AND ROUTINETYPE='F' AND ROUTINEMODULEID IS NULL "
+                               "AND ORIGIN NOT IN ('S','B')%2 ORDER BY ROUTINENAME, SPECIFICNAME")
+                    .arg(escSchema, onlyInvalid ? QStringLiteral(" AND VALID<>'Y'") : QString{}),
+                QStringLiteral("function"), QStringLiteral("FUNCTION"), true);
+        }
+        if (wants("procedures")) {
+            queryRows(
+                QStringLiteral("SELECT ROUTINENAME, SPECIFICNAME, VALID FROM SYSCAT.ROUTINES "
+                               "WHERE ROUTINESCHEMA=%1 AND ROUTINETYPE='P' AND ROUTINEMODULEID IS NULL "
+                               "AND ORIGIN NOT IN ('S','B')%2 ORDER BY ROUTINENAME, SPECIFICNAME")
+                    .arg(escSchema, onlyInvalid ? QStringLiteral(" AND VALID<>'Y'") : QString{}),
+                QStringLiteral("procedure"), QStringLiteral("PROCEDURE"), true);
+        }
+        if (wants("triggers")) {
+            queryRows(
+                QStringLiteral("SELECT TRIGNAME, TABNAME, VALID FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=%1%2 ORDER BY TRIGNAME")
+                    .arg(escSchema, onlyInvalid ? QStringLiteral(" AND VALID<>'Y'") : QString{}),
+                QStringLiteral("trigger"), QStringLiteral("TRIGGER"));
+        }
+        return out;
+    }
+
+    // Generic path for PostgreSQL-family, SQL Server, Firebird, XuguDB, SunDB, Oscar, GoldenDB, H2, etc.
+    QStringList folders;
+    if (!folderFilter.isEmpty()) {
+        folders << folderFilter;
+    } else {
+        for (const auto& pair : QVector<QPair<const char*, const char*>>{
+                 {"packages", "package"}, {"views", "view"}, {"functions", "function"},
+                 {"procedures", "procedure"}, {"triggers", "trigger"}, {"materializedViews", "materializedView"}}) {
+            if (supportsObjectCompile(driver, QString::fromLatin1(pair.second)))
+                folders << QString::fromLatin1(pair.first);
+        }
+    }
+
+    for (const QString& fk : folders) {
+        if (cancel && cancel->load()) {
+            out.cancelled = true;
+            break;
+        }
+        CatalogNode parent;
+        parent.kind = fk;
+        parent.name = fk;
+        parent.database = scopeDatabase;
+        parent.schema = scopeSchema;
+        parent.expandable = true;
+        try {
+            const auto loaded = loadCatalog(db, scopedProfile, parent, cancel);
+            out.cancelled |= loaded.cancelled;
+            out.truncated |= loaded.truncated;
+            if (!loaded.error.isEmpty()) {
+                if (out.error.isEmpty())
+                    out.error = loaded.error;
+                continue;
+            }
+            for (const auto& node : loaded.nodes) {
+                if (!includeNode(node))
+                    continue;
+                const QString status = statusStringForNode(node);
+                QString objType = nodeKindToOracleObjectType(node.kind);
+                if (objType.isEmpty())
+                    objType = node.kind.toUpper();
+                out.objects.push_back({node, status, objType});
+            }
+        } catch (const std::exception& exc) {
+            if (out.error.isEmpty())
+                out.error = QString::fromUtf8(exc.what());
+        }
+    }
+
+    std::stable_sort(out.objects.begin(), out.objects.end(), [](const CompilableObjectEntry& a, const CompilableObjectEntry& b) {
+        const int ra = compileOrderRank(a.node.kind);
+        const int rb = compileOrderRank(b.node.kind);
+        if (ra != rb)
+            return ra < rb;
+        return a.node.object.compare(b.node.object, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+BatchCompileObjectsResult compileCatalogObjects(
+    const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+    const Cancellation& cancel,
+    const std::function<void(int done, int total, const BatchCompileItemResult&)>& onProgress,
+    bool retryFailedPass) {
+    BatchCompileObjectsResult out;
+    if (nodes.isEmpty())
+        return out;
+
+    QVector<int> order(nodes.size());
+    for (int i = 0; i < nodes.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](int ia, int ib) {
+        const int ra = compileOrderRank(nodes[ia].kind);
+        const int rb = compileOrderRank(nodes[ib].kind);
+        if (ra != rb)
+            return ra < rb;
+        return nodes[ia].object.compare(nodes[ib].object, Qt::CaseInsensitive) < 0;
+    });
+
+    out.items.resize(nodes.size());
+    for (int pos = 0; pos < order.size(); ++pos) {
+        const auto& node = nodes[order[pos]];
+        BatchCompileItemResult item;
+        item.node = node;
+        item.statusBefore = statusStringForNode(node);
+        out.items[pos] = item;
+    }
+
+    const auto driver = profile.driver;
+    const bool nativeOracleBatch = usesOracleSql(driver) || driver == K::Dameng || driver == K::YashanDb;
+    std::unique_ptr<Database> sharedDb;
+    QString sharedDbName;
+
+    const auto compileSingle = [&](BatchCompileItemResult& item) {
+        QElapsedTimer timer;
+        timer.start();
+        item.attempted = true;
+        auto scoped = scopeDatabase(profile, item.node);
+        try {
+            if (item.node.kind == QLatin1String("packageBody") && driver == K::Dameng) {
+                item.sql = quesail::trText(QStringLiteral("-- 从目录源码重新应用达梦包体 %1")).arg(item.node.object);
+                const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
+                item.elapsedMs = timer.elapsed();
+                if (single.cancelled || (cancel && cancel->load())) {
+                    out.cancelled = true;
+                    return;
+                }
+                item.diagnostics = single.diagnostics;
+                item.error = single.error;
+                item.succeeded = single.applied && single.error.isEmpty();
+                item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
+                return;
+            }
+
+            item.sql = catalogObjectChangeSql(scoped, item.node, CatalogObjectChange::Compile);
+            if (nativeOracleBatch && !(driver == K::Dameng && item.node.kind == QLatin1String("materializedView"))) {
+                if (!sharedDb || !sharedDb->healthy() || sharedDbName != scoped.database) {
+                    sharedDb = connectDatabase(scoped);
+                    sharedDbName = scoped.database;
+                }
+                const auto execRes = sharedDb->execute(item.sql, {}, cancel);
+                if (execRes.cancelled || (cancel && cancel->load())) {
+                    out.cancelled = true;
+                    item.elapsedMs = timer.elapsed();
+                    return;
+                }
+                QString objType = nodeKindToOracleObjectType(item.node.kind);
+                if (objType == QLatin1String("PACKAGE") && item.node.kind == QLatin1String("packageBody"))
+                    objType = QStringLiteral("PACKAGE BODY");
+                const QString allObjectsTable = driver == K::YashanDb ? QStringLiteral("SYS.ALL_OBJECTS")
+                                                                      : QStringLiteral("all_objects");
+                const QString owner = (driver == K::GoldenDb && item.node.schema.isEmpty())
+                    ? item.node.database
+                    : item.node.schema;
+                if (item.node.kind == QLatin1String("package")) {
+                    QStringList diag;
+                    for (const QString& partKind : {QStringLiteral("PACKAGE"), QStringLiteral("PACKAGE BODY")}) {
+                        const auto errs = readOracleCompileErrors(*sharedDb, driver, owner, item.node.object, partKind);
+                        if (!errs.isEmpty())
+                            diag << formatCompileErrors(errs);
+                    }
+                    item.diagnostics = diag.join(QLatin1Char('\n')).trimmed();
+                    const auto st = sharedDb->execute(
+                        QStringLiteral("SELECT object_type, status FROM %1 WHERE owner=%2 AND object_name=%3 "
+                                       "AND object_type IN ('PACKAGE','PACKAGE BODY')")
+                            .arg(allObjectsTable, literal(owner, driver), literal(item.node.object, driver)),
+                        {4, 16384, 1024}, cancel);
+                    QString specStatus = QStringLiteral("VALID");
+                    bool anyBodyInvalid = false;
+                    for (const auto& r : st.rows) {
+                        const QString t = r.value(0).toString().trimmed().toUpper();
+                        const QString s = r.value(1).toString().trimmed().toUpper();
+                        if (t == QLatin1String("PACKAGE"))
+                            specStatus = s;
+                        else if (t == QLatin1String("PACKAGE BODY") && s != QLatin1String("VALID"))
+                            anyBodyInvalid = true;
+                    }
+                    if (!execRes.error.isEmpty()) {
+                        item.error = execRes.error;
+                        item.succeeded = false;
+                        item.statusAfter = specStatus != QLatin1String("VALID")
+                            ? specStatus
+                            : anyBodyInvalid ? QStringLiteral("BODY_INVALID") : QStringLiteral("INVALID");
+                    } else if (specStatus != QLatin1String("VALID")) {
+                        item.error = QStringLiteral("服务器编译后包头仍处于无效状态");
+                        item.succeeded = false;
+                        item.statusAfter = specStatus;
+                    } else if (anyBodyInvalid) {
+                        item.error = QStringLiteral("服务器编译后包体仍处于无效状态");
+                        item.succeeded = false;
+                        item.statusAfter = QStringLiteral("BODY_INVALID");
+                    } else {
+                        item.succeeded = true;
+                        item.statusAfter = QStringLiteral("VALID");
+                    }
+                } else {
+                    if (supportsOracleCompileErrors(driver) && !objType.isEmpty()) {
+                        const auto errs = readOracleCompileErrors(*sharedDb, driver, owner, item.node.object, objType);
+                        if (!errs.isEmpty())
+                            item.diagnostics = formatCompileErrors(errs);
+                    }
+                    const QString extraSub = driver == K::Dameng ? QString{} : QStringLiteral(" AND subobject_name IS NULL");
+                    const auto st = sharedDb->execute(
+                        QStringLiteral("SELECT status FROM %1 WHERE owner=%2 AND object_name=%3 AND object_type=%4%5")
+                            .arg(allObjectsTable, literal(owner, driver), literal(item.node.object, driver),
+                                 literal(objType, driver), extraSub),
+                        {2, 8192, 1024}, cancel);
+                    const QString verifiedStatus = st.rows.isEmpty()
+                        ? QString{}
+                        : st.rows.front().value(0).toString().trimmed().toUpper();
+                    if (!execRes.error.isEmpty()) {
+                        item.error = execRes.error;
+                        item.succeeded = false;
+                        item.statusAfter = verifiedStatus.isEmpty() ? QStringLiteral("INVALID") : verifiedStatus;
+                    } else if (verifiedStatus != QLatin1String("VALID") && !verifiedStatus.isEmpty()) {
+                        item.error = QStringLiteral("服务器编译后对象仍处于无效状态");
+                        item.succeeded = false;
+                        item.statusAfter = verifiedStatus;
+                    } else {
+                        item.succeeded = true;
+                        item.statusAfter = QStringLiteral("VALID");
+                    }
+                }
+                item.elapsedMs = timer.elapsed();
+                return;
+            }
+
+            const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
+            item.elapsedMs = timer.elapsed();
+            if (single.cancelled || (cancel && cancel->load())) {
+                out.cancelled = true;
+                return;
+            }
+            item.diagnostics = single.diagnostics;
+            item.error = single.error;
+            item.succeeded = single.applied && single.error.isEmpty();
+            item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
+        } catch (const std::exception& exc) {
+            item.elapsedMs = timer.elapsed();
+            if (cancel && cancel->load()) {
+                out.cancelled = true;
+                return;
+            }
+            item.error = QString::fromUtf8(exc.what());
+            item.succeeded = false;
+            item.statusAfter = QStringLiteral("INVALID");
+        }
+    };
+
+    const int total = out.items.size();
+    for (int i = 0; i < total; ++i) {
+        if (cancel && cancel->load()) {
+            out.cancelled = true;
+            break;
+        }
+        compileSingle(out.items[i]);
+        if (out.cancelled)
+            break;
+        if (onProgress)
+            onProgress(i + 1, total, out.items[i]);
+    }
+
+    if (!out.cancelled && retryFailedPass) {
+        bool anySucceeded = false;
+        bool anyFailed = false;
+        for (const auto& item : out.items) {
+            anySucceeded |= item.succeeded;
+            anyFailed |= (item.attempted && !item.succeeded);
+        }
+        if (anySucceeded && anyFailed) {
+            for (int i = 0; i < total; ++i) {
+                if (cancel && cancel->load()) {
+                    out.cancelled = true;
+                    break;
+                }
+                if (!out.items[i].attempted || out.items[i].succeeded)
+                    continue;
+                compileSingle(out.items[i]);
+                if (out.cancelled)
+                    break;
+                if (onProgress)
+                    onProgress(total, total, out.items[i]);
+            }
+        }
+    }
+
+    for (const auto& item : out.items) {
+        if (!item.attempted)
+            continue;
+        ++out.attempted;
+        if (item.succeeded)
+            ++out.succeeded;
+        else
+            ++out.failed;
     }
     return out;
 }

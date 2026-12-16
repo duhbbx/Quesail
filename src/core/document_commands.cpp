@@ -1589,6 +1589,109 @@ QJsonObject mongoExplainCommand(const QString& innerCommandJson,
     return cmd;
 }
 
+QString serializeMongoCommandJson(const QJsonObject& command, bool indented) {
+    if (command.isEmpty())
+        return QStringLiteral("{}");
+    static constexpr const char* kCommandKeys[] = {
+        "explain",
+        "insert",
+        "update",
+        "delete",
+        "find",
+        "aggregate",
+        "count",
+        "distinct",
+        "listDatabases",
+        "listCollections",
+        "listIndexes",
+        "create",
+        "drop",
+        "dropDatabase",
+        "createIndexes",
+        "dropIndexes",
+        "collMod",
+        "renameCollection",
+        "dbStats",
+        "collStats",
+        "ping",
+        "buildInfo",
+        "serverStatus",
+        "replSetGetStatus",
+        "currentOp",
+        "killOp",
+        "validate",
+        "usersInfo",
+        "rolesInfo",
+        "createUser",
+        "updateUser",
+        "dropUser",
+        "createRole",
+        "dropRole",
+        "grantRolesToUser",
+        "revokeRolesFromUser",
+        "grantRolesToRole",
+        "revokeRolesFromRole",
+        "grantPrivilegesToRole",
+        "revokePrivilegesFromRole",
+    };
+    QString primaryKey;
+    for (const char* candidate : kCommandKeys) {
+        const QString key = QString::fromLatin1(candidate);
+        if (command.contains(key)) {
+            primaryKey = key;
+            break;
+        }
+    }
+    if (primaryKey.isEmpty()) {
+        return QString::fromUtf8(
+            QJsonDocument(command).toJson(indented ? QJsonDocument::Indented : QJsonDocument::Compact));
+    }
+
+    QStringList orderedKeys;
+    orderedKeys.reserve(command.size());
+    orderedKeys.append(primaryKey);
+    for (auto it = command.constBegin(); it != command.constEnd(); ++it) {
+        if (it.key() != primaryKey)
+            orderedKeys.append(it.key());
+    }
+
+    const auto encodeFieldValue = [indented](const QString& key, const QJsonValue& value) -> QString {
+        if (key == QLatin1String("explain") && value.isObject())
+            return serializeMongoCommandJson(value.toObject(), indented);
+        if (indented) {
+            if (value.isObject())
+                return QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Indented)).trimmed();
+            if (value.isArray())
+                return QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Indented)).trimmed();
+        }
+        return jsonValue(value);
+    };
+
+    if (!indented) {
+        QString out = QStringLiteral("{");
+        for (int i = 0; i < orderedKeys.size(); ++i) {
+            if (i > 0)
+                out += QLatin1Char(',');
+            const QString& key = orderedKeys.at(i);
+            out += jsonValue(key) + QLatin1Char(':') + encodeFieldValue(key, command.value(key));
+        }
+        out += QLatin1Char('}');
+        return out;
+    }
+
+    QString out = QStringLiteral("{\n");
+    for (int i = 0; i < orderedKeys.size(); ++i) {
+        if (i > 0)
+            out += QStringLiteral(",\n");
+        const QString& key = orderedKeys.at(i);
+        QString valText = encodeFieldValue(key, command.value(key));
+        valText.replace(QLatin1String("\n"), QLatin1String("\n    "));
+        out += QStringLiteral("    ") + jsonValue(key) + QStringLiteral(": ") + valText;
+    }
+    out += QStringLiteral("\n}");
+    return out;
+}
+
 MongoExplainSummary summarizeMongoExplainReply(const QString& replyJson) {
     MongoExplainSummary summary;
     QJsonParseError err{};

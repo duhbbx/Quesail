@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -285,6 +286,225 @@ private slots:
 
         QVERIFY2(quesail::loadInstalledPlugins(registryPath, loaded, &err), qPrintable(err));
         QCOMPARE(loaded, expected);
+    }
+
+    void ed25519KeyPairSignVerifyAndTrustPolicy() {
+        const quesail::Ed25519KeyPair publisher = quesail::generateEd25519KeyPair();
+        if (publisher.privateKeyHex.isEmpty())
+            QSKIP("OpenSSL Ed25519 is not enabled in this build");
+
+        QCOMPARE(publisher.publicKeyHex.size(), 64);
+        QCOMPARE(publisher.privateKeyHex.size(), 64);
+        const quesail::Ed25519KeyPair other = quesail::generateEd25519KeyPair();
+        QVERIFY(other.publicKeyHex != publisher.publicKeyHex);
+
+        QString err;
+        const QByteArray sampleMsg = QByteArrayLiteral("quesail-ed25519-payload");
+        const QString sig = quesail::signEd25519Hex(sampleMsg, publisher.privateKeyHex, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(sig.size(), 128);
+        QVERIFY2(quesail::verifyEd25519Hex(sampleMsg, sig, publisher.publicKeyHex, &err), qPrintable(err));
+        QVERIFY(!quesail::verifyEd25519Hex(QByteArrayLiteral("tampered"), sig, publisher.publicKeyHex, &err));
+        QVERIFY(!quesail::verifyEd25519Hex(sampleMsg, sig, other.publicKeyHex, &err));
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString pkgDir = temp.filePath(QStringLiteral("trusted-plugin"));
+        const QByteArray binBytes = QByteArrayLiteral("#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\n");
+        const QString exePath = QDir(pkgDir).filePath(QStringLiteral("bin/worker"));
+        QVERIFY(writeFileBytes(exePath, binBytes));
+
+        quesail::PluginManifest manifest;
+        manifest.id = QStringLiteral("com.quesail.trusted-driver");
+        manifest.name = QStringLiteral("Trusted Driver");
+        manifest.version = QStringLiteral("1.4.0");
+        manifest.apiVersion = quesail::pluginHostApiVersion;
+        manifest.executableRelPath = QStringLiteral("bin/worker");
+        manifest.packageSha256 = sha256Hex(binBytes);
+
+        const QByteArray canonicalPayload =
+            (manifest.id + QLatin1Char(':') + manifest.version + QLatin1Char(':') + manifest.packageSha256).toUtf8();
+        manifest.ed25519SignatureHex = quesail::signEd25519Hex(canonicalPayload, publisher.privateKeyHex, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+
+        const QString manifestPath = QDir(pkgDir).filePath(QStringLiteral("manifest.json"));
+        QVERIFY(writeFileBytes(manifestPath,
+                               QJsonDocument(quesail::pluginManifestToJson(manifest)).toJson(QJsonDocument::Indented)));
+
+        quesail::PluginTrustPolicy policy;
+        policy.requireCryptographicSignature = true;
+        policy.trustedPublicKeysHex = {publisher.publicKeyHex};
+
+        const quesail::PluginVerificationResult okRes = quesail::verifyPluginPackageWithTrust(pkgDir, policy);
+        QVERIFY2(okRes.valid, qPrintable(okRes.error));
+        QVERIFY(okRes.sha256Matched);
+        QVERIFY(okRes.signaturePresent);
+
+        // Untrusted key list fails
+        quesail::PluginTrustPolicy untrustedPolicy = policy;
+        untrustedPolicy.trustedPublicKeysHex = {other.publicKeyHex};
+        QVERIFY(!quesail::verifyPluginPackageWithTrust(pkgDir, untrustedPolicy).valid);
+
+        // Revoked plugin id fails
+        quesail::PluginTrustPolicy revokedIdPolicy = policy;
+        revokedIdPolicy.revokedPluginIds = {manifest.id};
+        QVERIFY(!quesail::verifyPluginPackageWithTrust(pkgDir, revokedIdPolicy).valid);
+
+        // Revoked publisher key fails
+        quesail::PluginTrustPolicy revokedKeyPolicy = policy;
+        revokedKeyPolicy.revokedPublisherKeysHex = {publisher.publicKeyHex};
+        QVERIFY(!quesail::verifyPluginPackageWithTrust(pkgDir, revokedKeyPolicy).valid);
+
+        // Tampered signature fails
+        quesail::PluginManifest badSigManifest = manifest;
+        badSigManifest.ed25519SignatureHex[0] =
+            (badSigManifest.ed25519SignatureHex.at(0) == QLatin1Char('0')) ? QLatin1Char('1') : QLatin1Char('0');
+        QVERIFY(writeFileBytes(
+            manifestPath,
+            QJsonDocument(quesail::pluginManifestToJson(badSigManifest)).toJson(QJsonDocument::Compact)));
+        QVERIFY(!quesail::verifyPluginPackageWithTrust(pkgDir, policy).valid);
+
+        // Restore manifest, tamper binary -> fails SHA-256 & signature
+        QVERIFY(writeFileBytes(
+            manifestPath,
+            QJsonDocument(quesail::pluginManifestToJson(manifest)).toJson(QJsonDocument::Compact)));
+        QVERIFY(writeFileBytes(exePath, QByteArrayLiteral("tampered-binary-content")));
+        QVERIFY(!quesail::verifyPluginPackageWithTrust(pkgDir, policy).valid);
+    }
+
+    void processHostSandboxedRpcEnvCrashAndTimeout() {
+        // Verify environment sanitization directly
+        QProcessEnvironment rawEnv;
+        rawEnv.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+        rawEnv.insert(QStringLiteral("LANG"), QStringLiteral("en_US.UTF-8"));
+        rawEnv.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        rawEnv.insert(QStringLiteral("TMPDIR"), QStringLiteral("/tmp"));
+        rawEnv.insert(QStringLiteral("TEMP"), QStringLiteral("/tmp"));
+        rawEnv.insert(QStringLiteral("SystemRoot"), QStringLiteral("C:\\Windows"));
+        rawEnv.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        rawEnv.insert(QStringLiteral("PGPASSWORD"), QStringLiteral("pg-secret"));
+        rawEnv.insert(QStringLiteral("MYSQL_PWD"), QStringLiteral("mysql-secret"));
+        rawEnv.insert(QStringLiteral("QUESAIL_MASTER_KEY"), QStringLiteral("master-secret"));
+        rawEnv.insert(QStringLiteral("OPENAI_API_KEY"), QStringLiteral("sk-secret"));
+        rawEnv.insert(QStringLiteral("OAUTH_TOKEN"), QStringLiteral("tok-secret"));
+        rawEnv.insert(QStringLiteral("APP_SECRET"), QStringLiteral("app-secret"));
+
+        const QProcessEnvironment sanitized = quesail::PluginProcessHost::sanitizeEnvironment(rawEnv);
+        QCOMPARE(sanitized.value(QStringLiteral("PATH")), QStringLiteral("/usr/bin:/bin"));
+        QCOMPARE(sanitized.value(QStringLiteral("LANG")), QStringLiteral("en_US.UTF-8"));
+        QCOMPARE(sanitized.value(QStringLiteral("LC_ALL")), QStringLiteral("C"));
+        QCOMPARE(sanitized.value(QStringLiteral("TMPDIR")), QStringLiteral("/tmp"));
+        QCOMPARE(sanitized.value(QStringLiteral("TEMP")), QStringLiteral("/tmp"));
+        QCOMPARE(sanitized.value(QStringLiteral("SystemRoot")), QStringLiteral("C:\\Windows"));
+        QCOMPARE(sanitized.value(QStringLiteral("QT_QPA_PLATFORM")), QStringLiteral("offscreen"));
+        QVERIFY(!sanitized.contains(QStringLiteral("PGPASSWORD")));
+        QVERIFY(!sanitized.contains(QStringLiteral("MYSQL_PWD")));
+        QVERIFY(!sanitized.contains(QStringLiteral("QUESAIL_MASTER_KEY")));
+        QVERIFY(!sanitized.contains(QStringLiteral("OPENAI_API_KEY")));
+        QVERIFY(!sanitized.contains(QStringLiteral("OAUTH_TOKEN")));
+        QVERIFY(!sanitized.contains(QStringLiteral("APP_SECRET")));
+
+#ifdef Q_OS_WIN
+        QSKIP("POSIX shell plugin script test skipped on Windows");
+#else
+        qputenv("PGPASSWORD", "secret-pg-pass");
+        qputenv("MYSQL_PWD", "secret-mysql-pass");
+        qputenv("QUESAIL_INTERNAL_TOKEN", "secret-quesail-tok");
+        qputenv("MY_SECRET_KEY", "secret-api-key");
+        auto envCleanup = qScopeGuard([] {
+            qunsetenv("PGPASSWORD");
+            qunsetenv("MYSQL_PWD");
+            qunsetenv("QUESAIL_INTERNAL_TOKEN");
+            qunsetenv("MY_SECRET_KEY");
+        });
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString pkgDir = temp.filePath(QStringLiteral("rpc-plugin"));
+        const QString exePath = QDir(pkgDir).filePath(QStringLiteral("bin/plugin.sh"));
+        const QByteArray script = QByteArrayLiteral(
+            "#!/bin/sh\n"
+            "IFS= read -r _line\n"
+            "if [ -n \"$PGPASSWORD\" ] || [ -n \"$MYSQL_PWD\" ] || [ -n \"$QUESAIL_INTERNAL_TOKEN\" ] || [ -n \"$MY_SECRET_KEY\" ]; then\n"
+            "  echo '{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32099,\"message\":\"sensitive env leaked\"}}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ -z \"$PATH\" ]; then\n"
+            "  echo '{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32098,\"message\":\"missing PATH\"}}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "echo '{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"envClean\":true,\"pathPresent\":true}}'\n");
+        QVERIFY(writeFileBytes(exePath, script));
+        QVERIFY(QFile::setPermissions(exePath,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                                          QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                                          QFileDevice::ReadOther | QFileDevice::ExeOther));
+
+        quesail::PluginManifest manifest;
+        manifest.id = QStringLiteral("com.quesail.rpc-echo");
+        manifest.name = QStringLiteral("RPC Echo");
+        manifest.version = QStringLiteral("1.0.0");
+        manifest.apiVersion = quesail::pluginHostApiVersion;
+        manifest.executableRelPath = QStringLiteral("bin/plugin.sh");
+
+        quesail::PluginRpcRequest req;
+        req.id = 7;
+        req.method = QStringLiteral("plugin.ping");
+        req.params = QJsonObject{{QStringLiteral("echo"), QStringLiteral("hello")}};
+
+        const quesail::PluginRpcResponse okResp =
+            quesail::PluginProcessHost::invokeRpc(manifest, pkgDir, req, 5000, 1024 * 1024);
+        QVERIFY2(okResp.ok, qPrintable(okResp.errorMessage));
+        QCOMPARE(okResp.id, 7LL);
+        QCOMPARE(okResp.result.toObject().value(QStringLiteral("envClean")).toBool(), true);
+        QCOMPARE(okResp.result.toObject().value(QStringLiteral("pathPresent")).toBool(), true);
+
+        // Timeout handling
+        const QString slowExePath = QDir(pkgDir).filePath(QStringLiteral("bin/slow.sh"));
+        QVERIFY(writeFileBytes(slowExePath, QByteArrayLiteral("#!/bin/sh\nsleep 2\n")));
+        QVERIFY(QFile::setPermissions(slowExePath,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        quesail::PluginManifest slowManifest = manifest;
+        slowManifest.executableRelPath = QStringLiteral("bin/slow.sh");
+        const quesail::PluginRpcResponse timeoutResp =
+            quesail::PluginProcessHost::invokeRpc(slowManifest, pkgDir, req, 150, 1024 * 1024);
+        QVERIFY(!timeoutResp.ok);
+        QVERIFY(!timeoutResp.errorMessage.isEmpty());
+
+        // Crash / invalid JSON handling
+        const QString crashExePath = QDir(pkgDir).filePath(QStringLiteral("bin/crash.sh"));
+        QVERIFY(writeFileBytes(crashExePath, QByteArrayLiteral("#!/bin/sh\necho 'not-valid-json'\nexit 1\n")));
+        QVERIFY(QFile::setPermissions(crashExePath,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        quesail::PluginManifest crashManifest = manifest;
+        crashManifest.executableRelPath = QStringLiteral("bin/crash.sh");
+        const quesail::PluginRpcResponse crashResp =
+            quesail::PluginProcessHost::invokeRpc(crashManifest, pkgDir, req, 5000, 1024 * 1024);
+        QVERIFY(!crashResp.ok);
+        QVERIFY(!crashResp.errorMessage.isEmpty());
+
+        // Oversized output handling
+        const QString bigExePath = QDir(pkgDir).filePath(QStringLiteral("bin/big.sh"));
+        const QByteArray bigPayload(1024, 'x');
+        QVERIFY(writeFileBytes(bigExePath,
+                               QByteArrayLiteral("#!/bin/sh\nprintf '") + bigPayload + QByteArrayLiteral("\\n'\n")));
+        QVERIFY(QFile::setPermissions(bigExePath,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        quesail::PluginManifest bigManifest = manifest;
+        bigManifest.executableRelPath = QStringLiteral("bin/big.sh");
+        const quesail::PluginRpcResponse bigResp =
+            quesail::PluginProcessHost::invokeRpc(bigManifest, pkgDir, req, 5000, 256);
+        QVERIFY(!bigResp.ok);
+        QVERIFY(!bigResp.errorMessage.isEmpty());
+
+        // Path traversal rejection
+        quesail::PluginManifest traversalManifest = manifest;
+        traversalManifest.executableRelPath = QStringLiteral("../outside.sh");
+        const quesail::PluginRpcResponse traversalResp =
+            quesail::PluginProcessHost::invokeRpc(traversalManifest, pkgDir, req, 5000, 1024 * 1024);
+        QVERIFY(!traversalResp.ok);
+        QVERIFY(!traversalResp.errorMessage.isEmpty());
+#endif
     }
 };
 

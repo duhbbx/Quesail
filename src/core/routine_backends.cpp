@@ -266,7 +266,7 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
             " GROUP BY ROUTINE_NAME HAVING MAX(CASE WHEN ROUTINE_TYPE='FUNCTION' THEN 1 ELSE 0 END)="+
             (procedure?"0":"1")+" ORDER BY ROUTINE_NAME";
     } else if(p.driver==K::Db2) {
-        sql="SELECT ROUTINENAME,SPECIFICNAME,REMARKS FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA="+lit(folder.schema)+
+        sql="SELECT ROUTINENAME,SPECIFICNAME,REMARKS,VALID FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA="+lit(folder.schema)+
             " AND ROUTINETYPE="+lit(procedure?"P":"F")+" AND ROUTINEMODULEID IS NULL AND ORIGIN NOT IN ('S','B') ORDER BY ROUTINENAME,SPECIFICNAME";
     } else {
         const QString object=procedure?"PROCEDURE":"FUNCTION";
@@ -278,7 +278,16 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
         auto n=folder;n.kind=procedure?"procedure":"function";n.name=n.object=row.value(0).toString();
         n.key=row.value(1).toString();n.comment=row.value(2).toString();n.detail=n.key;n.expandable=true;
         n.tableProperties["routineKind"]=n.kind;
-        if(p.driver==K::Db2)n.tableProperties["routineSpecificName"]=n.key;
+        if(p.driver==K::Db2){
+            n.tableProperties["routineSpecificName"]=n.key;
+            const QString v = row.value(3).toString().trimmed().toUpper();
+            if (v == QLatin1String("N") || v == QLatin1String("X")) {
+                n.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("INVALID");
+                n.detail = formatOracleObjectStatusDetail(n.detail, QStringLiteral("INVALID"));
+            } else if (!v.isEmpty()) {
+                n.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("VALID");
+            }
+        }
         out.nodes<<n;
     }
     return out;

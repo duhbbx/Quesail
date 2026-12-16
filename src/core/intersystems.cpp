@@ -93,6 +93,8 @@ QString objectDefinition(const CatalogNode& node,const TableObject& object,K kin
             fail("索引类别不支持。");
         if (method=="COLUMNAR" && kind==K::Cache) fail("Caché 不支持列式索引。");
         const auto columns=object.columns.isEmpty()?parseIdentifierList(object.expression,kind):object.columns;
+        if (const QString dup = findDuplicateColumnName(columns, kind); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
         return "CREATE "+QString(object.unique?"UNIQUE ":method.isEmpty() || method=="INDEX"?QString{}:method+" ")+
             "INDEX "+name+" ON TABLE "+interSystemsRelationName(node,kind)+" ("+formatList(columns,kind)+")";
     }
@@ -101,6 +103,10 @@ QString objectDefinition(const CatalogNode& node,const TableObject& object,K kin
             (!object.referenceDatabase.isEmpty() && object.referenceDatabase.compare(node.database,Qt::CaseInsensitive)) ||
             object.columns.size()!=object.referenceColumns.size())
             fail("InterSystems 外键需要同一命名空间中等长字段，且不接受延迟约束。");
+        if (const QString dup = findDuplicateColumnName(object.columns, kind); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup));
+        if (const QString dup = findDuplicateColumnName(object.referenceColumns, kind); !dup.isEmpty())
+            fail(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup));
         auto target=node;
         target.schema=object.referenceSchema.isEmpty()?node.schema:object.referenceSchema;
         target.object=object.referenceTable;

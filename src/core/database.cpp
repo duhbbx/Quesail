@@ -1083,8 +1083,18 @@ public:
 std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile&);
 bool oceanBaseOracleClientAvailable();
 #endif
-#ifdef QUESAIL_HAS_REDIS
+std::unique_ptr<Database> connectClickHouseHttp(const ConnectionProfile&);
+std::unique_ptr<Database> connectTdengineHttp(const ConnectionProfile&);
+std::unique_ptr<Database> connectNatsWire(const ConnectionProfile&);
+std::unique_ptr<Database> connectMongoWorker(const ConnectionProfile&);
+std::unique_ptr<Database> connectCassandraWorker(const ConnectionProfile&);
+std::unique_ptr<Database> connectKafkaWorker(const ConnectionProfile&);
+std::unique_ptr<Database> connectZooKeeperWorker(const ConnectionProfile&);
+std::unique_ptr<Database> connectDuckDbWorker(const ConnectionProfile&);
+#ifdef QUESAIL_HAS_NATS
 std::unique_ptr<Database> connectNats(const ConnectionProfile&);
+#endif
+#ifdef QUESAIL_HAS_REDIS
 std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
 #endif
@@ -1132,7 +1142,11 @@ QString kafkaClientVersion();
 std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
-    QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery, DatabaseKind::Mqtt};
+    QVector<DatabaseKind> out{
+        DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2,
+        DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery, DatabaseKind::Mqtt,
+        DatabaseKind::ClickHouse, DatabaseKind::Tdengine, DatabaseKind::Nats
+    };
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
     for (const auto &service : httpServiceInfos()) out << service.kind;
 #ifdef QUESAIL_HAS_ROCKETMQ
@@ -1140,33 +1154,39 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
 #ifdef QUESAIL_HAS_KAFKA
     out << DatabaseKind::Kafka;
+#else
+    if (!workerExecutablePath(DriverPackage::KafkaWorker).isEmpty()) out << DatabaseKind::Kafka;
 #endif
 #ifdef QUESAIL_HAS_ZOOKEEPER
     out << DatabaseKind::ZooKeeper;
+#else
+    if (!workerExecutablePath(DriverPackage::ZooKeeperWorker).isEmpty()) out << DatabaseKind::ZooKeeper;
+#endif
+#ifdef QUESAIL_HAS_CASSANDRA
+    out << DatabaseKind::Cassandra << DatabaseKind::ScyllaDb;
+#else
+    if (!workerExecutablePath(DriverPackage::CassandraWorker).isEmpty())
+        out << DatabaseKind::Cassandra << DatabaseKind::ScyllaDb;
+#endif
+#ifdef QUESAIL_HAS_DUCKDB
+    out << DatabaseKind::DuckDb;
+#else
+    if (!workerExecutablePath(DriverPackage::DuckDbWorker).isEmpty()) out << DatabaseKind::DuckDb;
+#endif
+#ifdef QUESAIL_HAS_MONGODB
+    out << DatabaseKind::MongoDb << DatabaseKind::DocumentDb;
+#else
+    if (!workerExecutablePath(DriverPackage::MongoWorker).isEmpty())
+        out << DatabaseKind::MongoDb << DatabaseKind::DocumentDb;
 #endif
 #ifdef QUESAIL_HAS_IOTDB
     out << DatabaseKind::IoTDb;
 #endif
-#ifdef QUESAIL_HAS_CASSANDRA
-    out << DatabaseKind::Cassandra << DatabaseKind::ScyllaDb;
-#endif
 #ifdef QUESAIL_HAS_IGNITE3
     out << DatabaseKind::Ignite3;
 #endif
-#ifdef QUESAIL_HAS_TDENGINE
-    out << DatabaseKind::Tdengine;
-#endif
 #ifdef QUESAIL_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
-#endif
-#ifdef QUESAIL_HAS_DUCKDB
-    out << DatabaseKind::DuckDb;
-#endif
-#ifdef QUESAIL_HAS_CLICKHOUSE
-    out << DatabaseKind::ClickHouse;
-#endif
-#ifdef QUESAIL_HAS_MONGODB
-    out << DatabaseKind::MongoDb << DatabaseKind::DocumentDb;
 #endif
 #ifdef QUESAIL_HAS_REDIS
     if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey;
@@ -1194,12 +1214,11 @@ QVector<DatabaseKind> availableDrivers() {
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
             << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
-        if (!out.contains(DatabaseKind::Oracle)) out << DatabaseKind::Oracle;
-        if (!out.contains(DatabaseKind::SQLServer)) out << DatabaseKind::SQLServer;
+        for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::SQLServer, DatabaseKind::OceanBaseOracle,
+                                DatabaseKind::Firebird, DatabaseKind::Ignite3, DatabaseKind::IoTDb}) {
+            if (!out.contains(kind)) out << kind;
+        }
     }
-#endif
-#ifdef QUESAIL_HAS_NATS
-    out << DatabaseKind::Nats;
 #endif
     for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
     return out;
@@ -1207,7 +1226,7 @@ QVector<DatabaseKind> availableDrivers() {
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
-        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 节点与 ACL", {}, false, 2181},
+        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "独立组件 · 节点与 ACL", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting", {}, false, 9876},
         {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、X11、端口转发与集群运维", {}, false, 22},
         {DatabaseKind::AliyunOss, "阿里云 OSS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
@@ -1219,24 +1238,24 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::TcpSocket, "TCP 调试", "TCP Client / Server 原始报文收发", {}, false, 8080},
         {DatabaseKind::Kubernetes, "Kubernetes", "kubectl · 命名空间、Pod 与容器日志浏览", {}, true, 6443},
         {DatabaseKind::Ldap, "LDAP", "ldapsearch · 目录树与实体属性检索", {}, false, 389},
-        {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
+        {DatabaseKind::Nats, "NATS JetStream", "内置 NATS TCP/TLS 线协议", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
-        {DatabaseKind::Kafka, "Apache Kafka", "librdkafka", {}, false, 9092},
-        {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
+        {DatabaseKind::Kafka, "Apache Kafka", "独立组件 · 零 JRE Kafka 客户端", {}, false, 9092},
+        {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 JDBC Thin / 原生客户端", {}, false, 10800},
         {DatabaseKind::BigQuery, "Google BigQuery", "Google BigQuery Jobs REST API · OAuth", {}, false, 443},
         {DatabaseKind::Spanner, "Google Cloud Spanner（GoogleSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::SpannerPostgres, "Google Cloud Spanner（PostgreSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
         {DatabaseKind::Cache, "InterSystems Caché", "InterSystems Caché JDBC · 自选版本", {}, false, 1972},
-        {DatabaseKind::NebulaGraph, "NebulaGraph", "NebulaGraph 官方 Go 客户端 · nGQL", {}, false, 9669},
+        {DatabaseKind::NebulaGraph, "NebulaGraph", "独立组件 · NebulaGraph 3.8 客户端", {}, false, 9669},
         {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},
-        {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB C++ Session · 树模型 / 表模型", {}, false, 6667},
-        {DatabaseKind::ScyllaDb, "ScyllaDB", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
-        {DatabaseKind::Cassandra, "Apache Cassandra", "Apache Cassandra C/C++ · CQL", {}, false, 9042},
+        {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB 官方 JDBC · 树模型 / 表模型", {}, false, 6667},
+        {DatabaseKind::ScyllaDb, "ScyllaDB", "独立组件 · CQL 原生协议", {}, false, 9042},
+        {DatabaseKind::Cassandra, "Apache Cassandra", "独立组件 · CQL 原生协议", {}, false, 9042},
         {DatabaseKind::Hive, "Apache Hive", "HiveServer2 官方 JDBC", {}, false, 10000},
         {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
         {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
-        {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
+        {DatabaseKind::Tdengine, "TDengine", "内置 REST HTTP(S) / 可选本地 libtaos", {}, false, 6041},
         {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC", {}, false, 0},
         {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
@@ -1245,12 +1264,16 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 键值与角色", {}, false, 2379},
         {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 目录与键值", {}, false, 2379},
         {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API", {}, false, 15672},
-        {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
-        {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
-        {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
+        {DatabaseKind::Firebird, "Firebird", "Firebird Jaybird 官方 JDBC / 原生 fbclient", {}, false, 3050},
+        {DatabaseKind::DuckDb, "DuckDB", "独立组件 · DuckDB 原生引擎", {}, false, 0},
+#ifdef QUESAIL_HAS_CLICKHOUSE
+        {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方原生 TCP / HTTP", {}, false, 9000},
+#else
+        {DatabaseKind::ClickHouse, "ClickHouse", "内置 ClickHouse HTTP(S) 协议", {}, false, 8123},
+#endif
         {DatabaseKind::OpenGauss, "openGauss", "基于 PostgreSQL 9.2 演进的独立内核 · openGauss 官方 JDBC", {}, false, 5432},
-        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · MongoDB 兼容协议", {}, false, 27017},
-        {DatabaseKind::MongoDb, "MongoDB", "MongoDB 官方 libmongoc", {}, false, 27017},
+        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "独立组件 · MongoDB 兼容协议", {}, false, 27017},
+        {DatabaseKind::MongoDb, "MongoDB", "独立组件 · MongoDB 官方驱动", {}, false, 27017},
         {DatabaseKind::Doris, "Apache Doris", "MySQL 官方 C API · Doris MySQL 协议", {}, false, 9030},
         {DatabaseKind::StarRocks, "StarRocks", "MySQL 官方 C API · StarRocks MySQL 协议", {}, false, 9030},
         {DatabaseKind::CockroachDb, "CockroachDB", "基于 PostgreSQL wire 协议的分布式数据库 · 原生 libpq", {}, false, 26257},
@@ -1261,7 +1284,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::PostgreSQL, "PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432},
         {DatabaseKind::Oracle, "Oracle", "Oracle JDBC Thin（免客户端） / ODPI-C (OCI)", {}, false, 1521},
         {DatabaseKind::TiDB, "TiDB", "基于 MySQL 协议的分布式 HTAP 数据库 · 原生 libmysqlclient（支持表、视图、序列、外键、放置策略与资源组；标准版不支持触发器、存储过程、事件与表空间）", {}, false, 4000},
-        {DatabaseKind::OceanBaseOracle, "OceanBase（Oracle 模式）", "OceanBase 官方 Connector/C", {}, false, 2881},
+        {DatabaseKind::OceanBaseOracle, "OceanBase（Oracle 模式）", "OceanBase 官方 JDBC / Connector/C", {}, false, 2881},
         {DatabaseKind::OceanBase, "OceanBase（MySQL 模式）", "MySQL 官方 C API · OceanBase 文档认可", {}, false, 2881},
         {DatabaseKind::SQLServer, "SQL Server", "Microsoft JDBC Thin（免客户端） / ODBC Driver 18 / 17", {}, false, 1433},
         {DatabaseKind::Dameng, "达梦 DM8", "达梦官方 JDBC · 内置 OpenJDK 25", {}, false, 5236},
@@ -1318,17 +1341,75 @@ QVector<DriverInfo> driverRegistry() {
         driver.ready = driver.id == DatabaseKind::Ssh ? sshAvailable()
                      : isNonDatabaseConnection(driver.id) ? true
                      : compiled.contains(driver.id);
-        driver.status = driver.ready ? "适配器已编译" : "此构建未包含适配器";
-        if (driver.id == DatabaseKind::NebulaGraph)
-            driver.status = driver.ready ? "NebulaGraph 3.8 客户端已就绪" : "当前安装未包含 NebulaGraph 客户端";
-        if (driver.id == DatabaseKind::Tdengine && driver.ready) driver.status="请在连接中选择 libtaosws 客户端";
-        if (usesJdbcDriver(driver.id))
-            driver.status = driver.ready
-                ? (managedJdbcJar(driver.id).isEmpty() ? "可下载安装或选择官方 JDBC JAR" : "托管 JDBC 已安装，可自选覆盖")
-                : (jdbcBridgeSupported() ? "请在驱动与运行时配置 Java 运行时" : "此构建未包含 JDBC 连接组件");
-        if (isManualJdbc(driver.id) && driver.ready) driver.status = "请选择官方 JDBC JAR 并填写 JDBC URL";
-        if (isRedisFamily(driver.id) && managedRedisSupported())
+        driver.status = driver.ready ? "内置驱动已就绪" : "此构建未包含适配器";
+        const auto managedPkg = managedPackageForDriver(driver.id);
+        const bool isBuiltinHttp = isHttpMetadataService(driver.id) || driver.id == DatabaseKind::BigQuery ||
+            driver.id == DatabaseKind::Databend || driver.id == DatabaseKind::CnosDb ||
+            driver.id == DatabaseKind::Etcd || driver.id == DatabaseKind::EtcdV2 ||
+            driver.id == DatabaseKind::RabbitMq || driver.id == DatabaseKind::Mqtt ||
+            driver.id == DatabaseKind::RocketMq || driver.id == DatabaseKind::Nats ||
+            driver.id == DatabaseKind::Tdengine;
+        if (isBuiltinHttp) {
+            driver.tier = DriverTier::BuiltinProtocol;
+            if (driver.id == DatabaseKind::Tdengine) {
+                driver.ready = true;
+                driver.status = "内置 REST 协议已就绪，可选本地 libtaos";
+            } else if (driver.id == DatabaseKind::Nats) {
+                driver.ready = true;
+                driver.status = "内置 NATS 协议已就绪";
+            }
+        }
+        if (driver.id == DatabaseKind::ClickHouse) {
+#ifdef QUESAIL_HAS_CLICKHOUSE
+            driver.tier = DriverTier::BuiltinNative;
+            driver.status = "内置 ClickHouse 原生驱动已就绪";
+#else
+            driver.tier = DriverTier::BuiltinProtocol;
+            driver.status = "内置 HTTP(S) 协议已就绪（默认端口 8123）";
+#endif
+        }
+        if (managedPkg && isWorkerPackage(*managedPkg)) {
+            driver.componentKind = DriverComponentKind::WorkerExecutable;
+            const bool workerPresent = !workerExecutablePath(*managedPkg).isEmpty();
+            if (driver.ready && !workerPresent) {
+                driver.tier = DriverTier::BuiltinNative;
+                driver.status = "内置原生驱动已就绪";
+            } else {
+                driver.tier = DriverTier::WorkerComponent;
+                driver.ready = workerPresent;
+                if (driver.ready) {
+                    driver.status = driver.id == DatabaseKind::NebulaGraph
+                        ? QStringLiteral("NebulaGraph 3.8 独立组件已就绪")
+                        : QStringLiteral("独立组件已就绪");
+                } else {
+                    const bool downloadable = !driverDownload(*managedPkg).asset.isEmpty();
+                    driver.status = downloadable
+                        ? QStringLiteral("通过驱动与运行时下载安装独立组件")
+                        : QStringLiteral("可将编译后的独立组件放入程序目录");
+                }
+            }
+        }
+        if (usesJdbcDriver(driver.id)) {
+            const bool managed = managedPkg && isJdbcPackage(*managedPkg);
+            driver.tier = managed ? DriverTier::ManagedJdbc : DriverTier::VendorJdbc;
+            driver.componentKind = DriverComponentKind::JdbcJar;
+            const bool hasJar = !managedJdbcJar(driver.id).isEmpty();
+            if (!jdbcBridgeSupported()) {
+                driver.status = "此构建未包含 JDBC 连接组件";
+            } else if (!driver.ready) {
+                driver.status = "请在驱动与运行时配置 Java 运行时";
+            } else if (hasJar) {
+                driver.status = managed ? "托管 JDBC 已安装，可自选覆盖" : "已导入厂商 JDBC JAR，可重新导入覆盖";
+            } else if (managed) {
+                driver.status = "可下载安装或选择官方 JDBC JAR";
+            } else {
+                driver.status = "请从厂商下载页获取 JAR 后导入，或在连接高级设置选择";
+            }
+        }
+        if (isRedisFamily(driver.id) && managedRedisSupported()) {
+            driver.componentKind = DriverComponentKind::NativeSharedLibrary;
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
+        }
 #ifdef QUESAIL_HAS_DUCKDB
         if (driver.id == DatabaseKind::DuckDb) driver.status = quesail::trText(QStringLiteral("原生库 %1")).arg(duckDbClientVersion());
 #endif
@@ -1337,6 +1418,8 @@ QVector<DriverInfo> driverRegistry() {
 #endif
         if (driver.id == DatabaseKind::Oracle) {
 #ifdef QUESAIL_HAS_JDBC
+            driver.tier = DriverTier::ManagedJdbc;
+            driver.componentKind = DriverComponentKind::JdbcJar;
             const bool hasThin = !managedJdbcJar(DatabaseKind::Oracle).isEmpty();
             const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
             if (hasThin && jdbcReady) {
@@ -1360,6 +1443,8 @@ QVector<DriverInfo> driverRegistry() {
                 odbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic);
 #endif
 #ifdef QUESAIL_HAS_JDBC
+            driver.tier = DriverTier::ManagedJdbc;
+            driver.componentKind = DriverComponentKind::JdbcJar;
             const bool hasThin = !managedJdbcJar(DatabaseKind::SQLServer).isEmpty();
             const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
             driver.ready = !odbc.isEmpty() || jdbcReady;
@@ -1382,6 +1467,44 @@ QVector<DriverInfo> driverRegistry() {
             }
 #endif
         }
+        if (driver.id == DatabaseKind::OceanBaseOracle || driver.id == DatabaseKind::Firebird ||
+            driver.id == DatabaseKind::Ignite3 || driver.id == DatabaseKind::IoTDb) {
+#ifdef QUESAIL_HAS_JDBC
+            bool hasNative = false;
+            if (driver.id == DatabaseKind::OceanBaseOracle) {
+# ifdef QUESAIL_HAS_OCEANBASE_ORACLE
+                hasNative = oceanBaseOracleClientAvailable();
+# endif
+            } else if (driver.id == DatabaseKind::Firebird) {
+# ifdef QUESAIL_HAS_FIREBIRD
+                hasNative = true;
+# endif
+            } else if (driver.id == DatabaseKind::Ignite3) {
+# ifdef QUESAIL_HAS_IGNITE3
+                hasNative = true;
+# endif
+            } else if (driver.id == DatabaseKind::IoTDb) {
+# ifdef QUESAIL_HAS_IOTDB
+                hasNative = true;
+# endif
+            }
+            if (!hasNative) {
+                driver.tier = DriverTier::ManagedJdbc;
+                driver.componentKind = DriverComponentKind::JdbcJar;
+                const bool hasThin = !managedJdbcJar(driver.id).isEmpty();
+                const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
+                if (hasThin && jdbcReady) {
+                    driver.ready = true;
+                    driver.status = "托管 JDBC 已安装，可直接使用";
+                } else if (jdbcReady) {
+                    driver.ready = true;
+                    driver.status = "可在驱动与运行时一键下载托管 JDBC";
+                } else if (jdbcBridgeSupported()) {
+                    driver.status = "请在驱动与运行时配置 Java 并下载托管 JDBC";
+                }
+            }
+#endif
+        }
     }
     return drivers;
 }
@@ -1398,45 +1521,87 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
     if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
     if (isHttpMetadataService(p.driver)) return connectHttpService(p);
+    if (p.driver == DatabaseKind::Nats) {
 #ifdef QUESAIL_HAS_NATS
-    if (p.driver == DatabaseKind::Nats) return connectNats(p);
+        return connectNats(p);
+#else
+        return connectNatsWire(p);
 #endif
+    }
     if (p.driver==DatabaseKind::Mqtt) return connectMqtt(p);
+    if (p.driver == DatabaseKind::IoTDb) {
 #ifdef QUESAIL_HAS_IOTDB
-    if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
+        return connectIoTDb(p);
+#elif defined(QUESAIL_HAS_JDBC)
+        return connectIoTDbJdbc(p, isolatedProcess);
 #endif
+    }
+    if (isCqlFamily(p.driver)) {
 #ifdef QUESAIL_HAS_CASSANDRA
-    if (isCqlFamily(p.driver)) return connectCassandra(p);
+        return connectCassandra(p);
+#else
+        return connectCassandraWorker(p);
 #endif
+    }
+    if (p.driver == DatabaseKind::Ignite3) {
 #ifdef QUESAIL_HAS_IGNITE3
-    if (p.driver == DatabaseKind::Ignite3) return connectIgnite3(p);
+        return connectIgnite3(p);
+#elif defined(QUESAIL_HAS_JDBC)
+        return connectIgnite3Jdbc(p, isolatedProcess);
 #endif
+    }
+    if (p.driver == DatabaseKind::Tdengine) {
 #ifdef QUESAIL_HAS_TDENGINE
-    if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
+        if (!p.tdWsLibrary.trimmed().isEmpty())
+            return connectTdengine(p);
 #endif
+        return connectTdengineHttp(p);
+    }
 #ifdef QUESAIL_HAS_ROCKETMQ
     if (p.driver == DatabaseKind::RocketMq) return connectRocketMq(p);
 #endif
+    if (p.driver == DatabaseKind::Kafka) {
 #ifdef QUESAIL_HAS_KAFKA
-    if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
+        return connectKafka(p);
+#else
+        return connectKafkaWorker(p);
 #endif
+    }
+    if (p.driver == DatabaseKind::ZooKeeper) {
 #ifdef QUESAIL_HAS_ZOOKEEPER
-    if (p.driver == DatabaseKind::ZooKeeper) return connectZooKeeper(p);
+        return connectZooKeeper(p);
+#else
+        return connectZooKeeperWorker(p);
 #endif
+    }
+    if (p.driver == DatabaseKind::Firebird) {
 #ifdef QUESAIL_HAS_FIREBIRD
-    if (p.driver == DatabaseKind::Firebird)
         return openNativeDriverWithIsolationSeam(p, [&] { return connectFirebird(p); });
+#elif defined(QUESAIL_HAS_JDBC)
+        return connectFirebirdJdbc(p, isolatedProcess);
 #endif
+    }
+    if (p.driver == DatabaseKind::DuckDb) {
 #ifdef QUESAIL_HAS_DUCKDB
-    if (p.driver == DatabaseKind::DuckDb)
         return openNativeDriverWithIsolationSeam(p, [&] { return connectDuckDb(p); });
+#else
+        return connectDuckDbWorker(p);
 #endif
+    }
+    if (p.driver == DatabaseKind::ClickHouse) {
 #ifdef QUESAIL_HAS_CLICKHOUSE
-    if (p.driver == DatabaseKind::ClickHouse) return connectClickHouse(p);
+        return connectClickHouse(p);
+#else
+        return connectClickHouseHttp(p);
 #endif
+    }
+    if (isMongoFamily(p.driver)) {
 #ifdef QUESAIL_HAS_MONGODB
-    if (isMongoFamily(p.driver)) return connectMongoDb(p);
+        return connectMongoDb(p);
+#else
+        return connectMongoWorker(p);
 #endif
+    }
 #ifdef QUESAIL_HAS_POSTGRES
     if (usesNativePostgres(p.driver)) return std::make_unique<PostgresDatabase>(p);
     if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::PostgreSQL)
@@ -1489,9 +1654,13 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     }
     if (p.driver == DatabaseKind::OceanBaseOracle) {
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
-        return openNativeDriverWithIsolationSeam(p, [&] { return connectOceanBaseOracle(p); });
+        if (oceanBaseOracleClientAvailable())
+            return openNativeDriverWithIsolationSeam(p, [&] { return connectOceanBaseOracle(p); });
+#endif
+#ifdef QUESAIL_HAS_JDBC
+        return connectOceanBaseOracleJdbc(p, isolatedProcess);
 #else
-        fail("此构建未包含 OceanBase Oracle 模式所需的 Connector/C");
+        fail("此构建未包含 OceanBase Oracle 模式所需的 Connector/C 或 JDBC 组件");
 #endif
     }
     fail("此构建未包含所选数据库驱动");
@@ -2358,26 +2527,76 @@ QString decodeLegacySingleByteText(const QByteArray &bytes, const QString &chars
 
 namespace {
 bool hasManagedJdbcDownload(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::H2:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::Db2:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::Trino:
-    case DatabaseKind::PrestoSql:
-    case DatabaseKind::Access:
-    case DatabaseKind::Ignite2:
-    case DatabaseKind::Spanner:
-    case DatabaseKind::SpannerPostgres:
-    case DatabaseKind::Iris:
-    case DatabaseKind::Neo4j:
-    case DatabaseKind::Hive:
-    case DatabaseKind::SparkSql:
-    case DatabaseKind::Oracle:
-    case DatabaseKind::SQLServer:
+    const auto pkg = managedPackageForDriver(kind);
+    return pkg && isJdbcPackage(*pkg);
+}
+
+bool usesDualModeJdbcFallback(DatabaseKind kind) {
+    if (kind == DatabaseKind::OceanBaseOracle) {
+#ifdef QUESAIL_HAS_OCEANBASE_ORACLE
+        return !oceanBaseOracleClientAvailable();
+#else
         return true;
+#endif
+    }
+    if (kind == DatabaseKind::Firebird) {
+#ifdef QUESAIL_HAS_FIREBIRD
+        return false;
+#else
+        return true;
+#endif
+    }
+    if (kind == DatabaseKind::Ignite3) {
+#ifdef QUESAIL_HAS_IGNITE3
+        return false;
+#else
+        return true;
+#endif
+    }
+    if (kind == DatabaseKind::IoTDb) {
+#ifdef QUESAIL_HAS_IOTDB
+        return false;
+#else
+        return true;
+#endif
+    }
+    return false;
+}
+
+bool compiledNativeWorkerDriver(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::MongoDb:
+    case DatabaseKind::DocumentDb:
+#ifdef QUESAIL_HAS_MONGODB
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Cassandra:
+    case DatabaseKind::ScyllaDb:
+#ifdef QUESAIL_HAS_CASSANDRA
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Kafka:
+#ifdef QUESAIL_HAS_KAFKA
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::ZooKeeper:
+#ifdef QUESAIL_HAS_ZOOKEEPER
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::DuckDb:
+#ifdef QUESAIL_HAS_DUCKDB
+        return true;
+#else
+        return false;
+#endif
     default:
         return false;
     }
@@ -2395,7 +2614,7 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
     MissingDriverCheck out;
     out.driver = profile.driver;
 
-    bool usesJdbc = usesJdbcDriver(profile.driver);
+    bool usesJdbc = usesJdbcDriver(profile.driver) || usesDualModeJdbcFallback(profile.driver);
     if (!usesJdbc && profile.driver == DatabaseKind::Oracle) {
         usesJdbc = oracleUsesJdbcThin(profile);
     } else if (!usesJdbc && profile.driver == DatabaseKind::SQLServer) {
@@ -2426,7 +2645,7 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
             const QString name = driverDisplayNameForPrompt(profile.driver);
             out.message = out.managedDownloadAvailable
                 ? quesail::trText(QStringLiteral("未找到 %1 所需的 JDBC 驱动，是否前往驱动管理页自动筛选并下载安装？")).arg(name)
-                : quesail::trText(QStringLiteral("未找到 %1 所需的官方 JDBC JAR，是否前往驱动管理页查看厂商下载页或选择本地 JAR？")).arg(name);
+                : quesail::trText(QStringLiteral("未找到 %1 所需的官方 JDBC JAR，是否前往驱动管理页下载导入或选择本地 JAR？")).arg(name);
             return out;
         }
 
@@ -2452,6 +2671,19 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
             out.message = out.managedDownloadAvailable
                 ? quesail::trText(QStringLiteral("未检测到可用的 Java 运行时（需要 Java 17 及以上），是否前往驱动管理页自动下载并安装 JRE？"))
                 : quesail::trText(QStringLiteral("未检测到可用的 Java 运行时（需要 Java 17 及以上），是否前往驱动管理页配置或下载 JRE？"));
+            return out;
+        }
+        return out;
+    }
+
+    if (const auto pkg = managedPackageForDriver(profile.driver); pkg && isWorkerPackage(*pkg)) {
+        if (!compiledNativeWorkerDriver(profile.driver) && workerExecutablePath(*pkg).isEmpty()) {
+            out.reason = MissingDriverReason::WorkerComponent;
+            out.managedDownloadAvailable = !driverDownload(*pkg).asset.isEmpty();
+            const QString name = driverDisplayNameForPrompt(profile.driver);
+            out.message = out.managedDownloadAvailable
+                ? quesail::trText(QStringLiteral("未安装 %1 独立驱动组件，是否前往驱动管理页下载安装？")).arg(name)
+                : quesail::trText(QStringLiteral("未找到 %1 独立驱动组件，请前往驱动管理页查看组件说明。")).arg(name);
             return out;
         }
         return out;

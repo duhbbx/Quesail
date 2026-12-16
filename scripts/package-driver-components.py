@@ -64,6 +64,26 @@ def main() -> None:
     if (redis / library).is_file() and (redis / "COPYING").is_file():
         write_asset(redis, [redis / library, redis / "COPYING"],
                     args.output / f"{stem}-Driver-Redis-{args.platform}.tar.gz")
+    if args.platform != "windows7-x86_64":
+        exe_suffix = ".exe" if args.platform.startswith("windows") else ""
+        workers = (
+            ("quesail-mongo-worker", "Mongo"),
+            ("quesail-cassandra-worker", "Cassandra"),
+            ("quesail-kafka-worker", "Kafka"),
+            ("quesail-zookeeper-worker", "ZooKeeper"),
+            ("quesail-duckdb-worker", "DuckDB"),
+            ("quesail-nebula-worker", "Nebula"),
+        )
+        for binary_base, label in workers:
+            binary = args.build / f"{binary_base}{exe_suffix}"
+            if not binary.is_file():
+                continue
+            ext = ".zip" if args.platform.startswith("windows") else ".tar.gz"
+            asset_out = args.output / f"{stem}-Worker-{label}-{args.platform}{ext}"
+            if args.platform.startswith("windows"):
+                write_zip_asset(args.build, [binary], asset_out)
+            else:
+                write_asset(args.build, [binary], asset_out)
 
 
 if __name__ == "__main__":

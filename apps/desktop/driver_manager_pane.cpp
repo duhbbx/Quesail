@@ -57,30 +57,12 @@ enum class Page { Catalog, Jdbc, Storage };
 enum class Family { All, Relational, Domestic, Embedded, Analytics, Document, Messaging };
 enum class State { All, Available, Setup, Unavailable };
 
-constexpr std::pair<DatabaseKind, DriverPackage> jdbcPackages[] = {
-    {DatabaseKind::H2, DriverPackage::H2},
-    {DatabaseKind::Access, DriverPackage::Access},
-    {DatabaseKind::Ignite2, DriverPackage::Ignite2},
-    {DatabaseKind::Neo4j, DriverPackage::Neo4j},
-    {DatabaseKind::Iris, DriverPackage::Iris},
-    {DatabaseKind::Spanner, DriverPackage::Spanner},
-    {DatabaseKind::SpannerPostgres, DriverPackage::Spanner},
-    {DatabaseKind::Hive, DriverPackage::Hive},
-    {DatabaseKind::SparkSql, DriverPackage::Hive},
-    {DatabaseKind::Trino, DriverPackage::Trino},
-    {DatabaseKind::PrestoSql, DriverPackage::PrestoSql},
-    {DatabaseKind::Dameng, DriverPackage::Dameng},
-    {DatabaseKind::Db2, DriverPackage::Db2},
-    {DatabaseKind::Kingbase, DriverPackage::Kingbase},
-    {DatabaseKind::GaussDb, DriverPackage::GaussDb},
-    {DatabaseKind::OpenGauss, DriverPackage::OpenGauss},
-    {DatabaseKind::Oracle, DriverPackage::Oracle},
-    {DatabaseKind::SQLServer, DriverPackage::SqlServer},
-};
-
 bool supportsManagedJdbc(DatabaseKind kind) {
     return quesail::usesJdbcDriver(kind) ||
-           ((kind == DatabaseKind::Oracle || kind == DatabaseKind::SQLServer) && quesail::jdbcBridgeSupported());
+           ((kind == DatabaseKind::Oracle || kind == DatabaseKind::SQLServer ||
+             kind == DatabaseKind::OceanBaseOracle || kind == DatabaseKind::Firebird ||
+             kind == DatabaseKind::Ignite3 || kind == DatabaseKind::IoTDb) &&
+            quesail::jdbcBridgeSupported());
 }
 
 Family driverFamily(DatabaseKind kind) {
@@ -168,9 +150,11 @@ struct DriverEntry {
     QString artifact;
     QString localJar;
     std::optional<DriverPackage> package;
-    QUrl vendorUrl;
+    QUrl docsUrl;
+    QUrl downloadPageUrl;
     State state = State::Unavailable;
     bool installed = false;
+    bool importableVendorJar = false;
 };
 
 QLabel* label(QWidget* parent, const QString& text = {}, const QString& role = {}) {
@@ -187,103 +171,158 @@ QVector<DriverEntry> driverEntries() {
         entry.info = info;
         entry.state = info.ready ? State::Available : State::Unavailable;
         const bool jdbc = quesail::usesJdbcDriver(info.id);
-        entry.transport = jdbc ? "JDBC" : "原生";
+        entry.transport = jdbc ? QStringLiteral("JDBC") : QStringLiteral("原生");
+        const auto managedPkg = quesail::managedPackageForDriver(info.id);
+        if (managedPkg && quesail::isWorkerPackage(*managedPkg) &&
+            info.tier == quesail::DriverTier::WorkerComponent) {
+            entry.package = *managedPkg;
+            entry.transport = QStringLiteral("独立组件");
+            entry.installed = !quesail::workerExecutablePath(*managedPkg).isEmpty();
+            entry.state = entry.installed ? State::Available : State::Setup;
+        }
         if (jdbc) {
             entry.localJar = quesail::managedJdbcJar(info.id);
             entry.installed = !entry.localJar.isEmpty();
             if (quesail::jdbcBridgeSupported()) {
                 entry.state = info.ready && entry.installed ? State::Available : State::Setup;
-                for (const auto& [kind, package] : jdbcPackages)
-                    if (kind == info.id) entry.package = package;
-                if (info.ready && !entry.installed)
-                    entry.info.status = info.id == DatabaseKind::UxDb
-                        ? "在连接的高级设置中选择优炫官方 JAR。"
-                        : "可安装托管 JAR，也可以在连接的高级设置中选择厂商 JAR。";
+                if (managedPkg && quesail::isJdbcPackage(*managedPkg))
+                    entry.package = *managedPkg;
+                else
+                    entry.importableVendorJar = !quesail::isGenericJdbc(info.id);
+                if (info.ready && !entry.installed) {
+                    if (entry.package)
+                        entry.info.status = QStringLiteral("可下载安装或选择官方 JDBC JAR。");
+                    else if (!quesail::isGenericJdbc(info.id))
+                        entry.info.status = QStringLiteral("可导入本地厂商 JAR 全局复用，或在连接高级设置中覆盖。");
+                }
             }
         }
         if (const auto service=quesail::httpServiceInfo(info.id)) {
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl(QString::fromLatin1(service->documentation));
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QString::fromLatin1(service->documentation));
         }
         switch (info.id) {
         case DatabaseKind::Mqtt:
-            entry.transport = "MQTT";
-            entry.vendorUrl = QUrl("https://mqtt.org/mqtt-specification/");
+            entry.transport = QStringLiteral("MQTT");
+            entry.docsUrl = QUrl(QStringLiteral("https://mqtt.org/mqtt-specification/"));
             break;
         case DatabaseKind::ZooKeeper:
-            entry.transport = "ZooKeeper";
-            entry.vendorUrl = QUrl("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html");
+            entry.docsUrl = QUrl(QStringLiteral("https://zookeeper.apache.org/doc/current/zookeeperProgrammers.html"));
             break;
         case DatabaseKind::RocketMq:
-            entry.transport = "RocketMQ Remoting";
-            entry.vendorUrl = QUrl("https://rocketmq.apache.org/docs/cli-admin-tool/");
+            entry.transport = QStringLiteral("RocketMQ Remoting");
+            entry.docsUrl = QUrl(QStringLiteral("https://rocketmq.apache.org/docs/cli-admin-tool/"));
             break;
         case DatabaseKind::Kafka:
-            entry.transport = "Kafka";
-            entry.vendorUrl = QUrl("https://kafka.apache.org/");
+            entry.docsUrl = QUrl(QStringLiteral("https://kafka.apache.org/"));
             break;
         case DatabaseKind::Ignite3:
-            entry.transport = "Ignite Thin";
-            entry.vendorUrl = QUrl("https://ignite.apache.org/download/");
+            entry.docsUrl = QUrl(QStringLiteral("https://ignite.apache.org/docs/ignite3/latest/"));
+            if (info.tier == quesail::DriverTier::ManagedJdbc && quesail::jdbcBridgeSupported()) {
+                entry.transport = QStringLiteral("JDBC Thin");
+                entry.package = DriverPackage::Ignite3;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::Ignite3);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
+            }
+            break;
+        case DatabaseKind::IoTDb:
+            entry.docsUrl = QUrl(QStringLiteral("https://iotdb.apache.org/UserGuide/latest/API/Programming-JDBC.html"));
+            if (info.tier == quesail::DriverTier::ManagedJdbc && quesail::jdbcBridgeSupported()) {
+                entry.transport = QStringLiteral("JDBC");
+                entry.package = DriverPackage::IoTDb;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::IoTDb);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
+            }
+            break;
+        case DatabaseKind::OceanBaseOracle:
+            entry.docsUrl = QUrl(QStringLiteral("https://www.oceanbase.com/docs"));
+            if (info.tier == quesail::DriverTier::ManagedJdbc && quesail::jdbcBridgeSupported()) {
+                entry.transport = QStringLiteral("JDBC");
+                entry.package = DriverPackage::OceanBaseOracle;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::OceanBaseOracle);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
+            }
+            break;
+        case DatabaseKind::Firebird:
+            entry.docsUrl = QUrl(QStringLiteral("https://firebirdsql.github.io/jaybird-manual/jaybird_manual.html"));
+            if (info.tier == quesail::DriverTier::ManagedJdbc && quesail::jdbcBridgeSupported()) {
+                entry.transport = QStringLiteral("JDBC");
+                entry.package = DriverPackage::Firebird;
+                entry.localJar = quesail::managedJdbcJar(DatabaseKind::Firebird);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
+            }
             break;
         case DatabaseKind::Tdengine:
-            entry.transport = "WebSocket";
-            entry.vendorUrl = QUrl("https://tdengine.com/downloads/");
-            if (info.ready) entry.state = State::Setup;
+            entry.transport = QStringLiteral("REST / WS");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.tdengine.com/"));
+            entry.state = State::Available;
+            break;
+        case DatabaseKind::ClickHouse:
+            if (info.tier == quesail::DriverTier::BuiltinProtocol)
+                entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QStringLiteral("https://clickhouse.com/docs/interfaces/http"));
+            entry.state = State::Available;
+            break;
+        case DatabaseKind::Nats:
+            entry.transport = QStringLiteral("TCP / JetStream");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.nats.io/nats-concepts/jetstream"));
+            entry.state = State::Available;
             break;
         case DatabaseKind::CnosDb:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl("https://docs.cnosdb.com/en/docs/reference/rest_api/");
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.cnosdb.com/en/docs/reference/rest_api/"));
             break;
         case DatabaseKind::Databend:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl("https://docs.databend.com/developer/apis/http");
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.databend.com/developer/apis/http"));
             break;
         case DatabaseKind::Trino:
-            entry.vendorUrl = QUrl("https://trino.io/docs/current/client/jdbc.html");
+            entry.docsUrl = QUrl(QStringLiteral("https://trino.io/docs/current/client/jdbc.html"));
             break;
         case DatabaseKind::PrestoSql:
-            entry.vendorUrl = QUrl("https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino");
+            entry.docsUrl = QUrl(QStringLiteral("https://trino.io/blog/2021/01/04/migrating-from-prestosql-to-trino"));
             break;
         case DatabaseKind::Etcd:
         case DatabaseKind::EtcdV2:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl(info.id == DatabaseKind::Etcd ?
-                "https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/" : "https://etcd.io/docs/v2.3/api/");
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(info.id == DatabaseKind::Etcd ?
+                QStringLiteral("https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/")
+                : QStringLiteral("https://etcd.io/docs/v2.3/api/"));
             break;
         case DatabaseKind::RabbitMq:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl("https://www.rabbitmq.com/docs/http-api-reference");
-            break;
-        case DatabaseKind::Firebird:
-            entry.vendorUrl = QUrl("https://www.firebirdsql.org/en/server-packages/");
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QStringLiteral("https://www.rabbitmq.com/docs/http-api-reference"));
             break;
         case DatabaseKind::Oracle:
             if (quesail::jdbcBridgeSupported()) {
-                entry.transport = "JDBC Thin / OCI";
+                entry.transport = QStringLiteral("JDBC Thin / OCI");
                 entry.package = DriverPackage::Oracle;
                 entry.localJar = quesail::managedJdbcJar(DatabaseKind::Oracle);
                 entry.installed = !entry.localJar.isEmpty();
-                entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/appdev/jdbc-downloads.html");
+                entry.docsUrl = QUrl(QStringLiteral("https://www.oracle.com/database/technologies/appdev/jdbc-downloads.html"));
                 entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
             } else {
-                entry.transport = "OCI";
-                entry.vendorUrl = QUrl("https://www.oracle.com/database/technologies/instant-client/downloads.html");
+                entry.transport = QStringLiteral("OCI");
+                entry.downloadPageUrl = QUrl(QStringLiteral("https://www.oracle.com/database/technologies/instant-client/downloads.html"));
                 if (info.ready) entry.state = State::Setup;
             }
             break;
         case DatabaseKind::SQLServer:
             if (quesail::jdbcBridgeSupported()) {
-                entry.transport = "JDBC Thin / ODBC";
+                entry.transport = QStringLiteral("JDBC Thin / ODBC");
                 entry.package = DriverPackage::SqlServer;
                 entry.localJar = quesail::managedJdbcJar(DatabaseKind::SQLServer);
                 entry.installed = !entry.localJar.isEmpty();
-                entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/jdbc/download-microsoft-jdbc-driver-for-sql-server");
+                entry.docsUrl = QUrl(QStringLiteral("https://learn.microsoft.com/sql/connect/jdbc/download-microsoft-jdbc-driver-for-sql-server"));
                 entry.state = info.ready && (entry.installed || info.status.contains("ODBC Driver", Qt::CaseInsensitive))
                     ? State::Available : State::Setup;
             } else {
-                entry.transport = "ODBC";
-                entry.vendorUrl = QUrl("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server");
+                entry.transport = QStringLiteral("ODBC");
+                entry.downloadPageUrl = QUrl(QStringLiteral("https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server"));
                 if (!info.ready && info.status.startsWith("未安装")) entry.state = State::Setup;
             }
             break;
@@ -293,30 +332,49 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::ChromaDb:
         case DatabaseKind::CouchDb:
         case DatabaseKind::Meilisearch:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl(QString::fromLatin1(quesail::httpServiceInfo(info.id)->documentation));
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QString::fromLatin1(quesail::httpServiceInfo(info.id)->documentation));
             break;
         case DatabaseKind::NebulaGraph:
-            entry.transport = "nGQL";
-            entry.vendorUrl = QUrl("https://docs.nebula-graph.io/3.8.0/");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.nebula-graph.io/3.8.0/"));
             break;
         case DatabaseKind::BigQuery:
-            entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl("https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs");
+            entry.transport = QStringLiteral("HTTP(S)");
+            entry.docsUrl = QUrl(QStringLiteral("https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs"));
             break;
         case DatabaseKind::Spanner:
         case DatabaseKind::SpannerPostgres:
-            entry.vendorUrl = QUrl("https://docs.cloud.google.com/spanner/docs/use-oss-jdbc");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.cloud.google.com/spanner/docs/use-oss-jdbc"));
             break;
         case DatabaseKind::Iris:
-            entry.vendorUrl = QUrl("https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris");
+            entry.docsUrl = QUrl(QStringLiteral("https://docs.intersystems.com/components/csp/docbook/DocBook.UI.Page.cls?KEY=GDRIVE_iris"));
             break;
         case DatabaseKind::Cache:
-            entry.vendorUrl = QUrl("https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting");
-            if (info.ready) entry.info.status = "请在连接的高级设置中选择与服务版本匹配的 cachejdbc.jar";
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=BGJD_connecting"));
+            if (info.ready && !entry.installed)
+                entry.info.status = QStringLiteral("请导入与服务版本匹配的 cachejdbc.jar，或在连接高级设置中选择");
             break;
         case DatabaseKind::UxDb:
-            entry.vendorUrl = QUrl("https://license.uxsino.com/download");
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://license.uxsino.com/download"));
+            break;
+        case DatabaseKind::GBase8a:
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://www.gbase.cn/download/gbase-8a"));
+            break;
+        case DatabaseKind::Oscar:
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://www.shentongdata.com/"));
+            break;
+        case DatabaseKind::SunDb:
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://www.csii.com.cn/"));
+            break;
+        case DatabaseKind::Inceptor:
+        case DatabaseKind::ArgoDb:
+            entry.downloadPageUrl = QUrl(QStringLiteral("https://www.transwarp.cn/"));
+            break;
+        case DatabaseKind::Impala:
+            entry.docsUrl = QUrl(QStringLiteral("https://www.cloudera.com/downloads/connectors/impala/jdbc.html"));
+            break;
+        case DatabaseKind::Kylin:
+            entry.docsUrl = QUrl(QStringLiteral("https://kylin.apache.org/download/"));
             break;
         case DatabaseKind::Valkey:
         case DatabaseKind::Redis:
@@ -334,9 +392,10 @@ QVector<DriverEntry> driverEntries() {
         if (entry.package) {
             const auto spec = quesail::driverDownload(*entry.package);
             entry.artifact = spec.asset;
+            const bool isJdbc = quesail::isJdbcPackage(*entry.package);
             if (spec.asset.isEmpty()) entry.package.reset();
-            // Managed JDBC asset names end in the actual artifact version.
-            if (supportsManagedJdbc(entry.info.id)) entry.version = spec.url.path().section('/', -2, -2);
+            if (supportsManagedJdbc(entry.info.id) && isJdbc)
+                entry.version = spec.url.path().section('/', -2, -2);
         }
         entries.push_back(std::move(entry));
     }
@@ -395,6 +454,7 @@ class DriverManagerPane final : public WorkspacePane {
     QLabel* detailName_ = nullptr;
     QLabel* detailText_ = nullptr;
     PushButton* action_ = nullptr;
+    PushButton* importJar_ = nullptr;
     PushButton* localJar_ = nullptr;
     PushButton* refresh_ = nullptr;
     PushButton* returnToConnection_ = nullptr;
@@ -461,8 +521,10 @@ class DriverManagerPane final : public WorkspacePane {
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                 if (status == 404) {
                     reset(package_ == DriverPackage::Redis
-                        ? "此版本没有对应的 Redis 驱动发布。请使用包含原生组件的安装包。"
-                        : "此版本的托管 Java 组件尚未发布。可以使用系统 Java 或自定义路径。");
+                              ? QStringLiteral("此版本没有对应的 Redis 驱动发布。请使用包含原生组件的安装包。")
+                              : (quesail::isWorkerPackage(package_)
+                                     ? QStringLiteral("此版本尚未发布独立驱动组件包，可点击「刷新」检测随程序附带的组件或从源码构建。")
+                                     : QStringLiteral("此版本的托管 Java 组件尚未发布。可以使用系统 Java 或自定义路径。")));
                 } else if (status == 429 || (status == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0")) {
                     reset("GitHub 暂时限制了组件下载请求。请稍后再试。");
                 } else {
@@ -584,11 +646,11 @@ class DriverManagerPane final : public WorkspacePane {
 
     void install(DriverPackage package) {
         if (installing_) return;
-        const bool jdbcPackage = package != DriverPackage::Java && package != DriverPackage::Redis;
+        const bool jdbcPackage = quesail::isJdbcPackage(package);
         const auto java = quesail::javaRuntimePreference().value_or(JavaRuntimePreference{});
         if (jdbcPackage && java.source == JavaRuntimeSource::Managed &&
             std::none_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
-                return quesail::usesJdbcDriver(entry.info.id) && entry.info.ready;
+                return supportsManagedJdbc(entry.info.id) && entry.info.ready;
             }) && !quesail::driverDownload(DriverPackage::Java).asset.isEmpty()) {
             jdbcAfterJava_ = package;
             package = DriverPackage::Java;
@@ -636,11 +698,18 @@ class DriverManagerPane final : public WorkspacePane {
         detailText_->setText(description);
         detailText_->setToolTip(entry->localJar);
         const bool installable = entry->package && !entry->installed;
-        const bool vendor = !entry->vendorUrl.isEmpty();
-        action_->setVisible(installable || vendor);
+        const bool hasDownloadPage = !entry->downloadPageUrl.isEmpty();
+        const bool hasDocs = !entry->docsUrl.isEmpty();
+        action_->setVisible(installable || hasDownloadPage || hasDocs);
         if (installable) action_->setText(quesail::trText(QStringLiteral("下载安装")));
-        else if (vendor) action_->setText(quesail::trText(QStringLiteral("打开厂商下载页")));
+        else if (hasDownloadPage) action_->setText(quesail::trText(QStringLiteral("打开厂商下载页")));
+        else if (hasDocs) action_->setText(quesail::trText(QStringLiteral("查看官方文档")));
         action_->setEnabled(!installing_);
+        const bool canImport = entry->importableVendorJar && quesail::jdbcBridgeSupported();
+        importJar_->setVisible(canImport);
+        importJar_->setEnabled(!installing_);
+        importJar_->setText(entry->installed ? quesail::trText(QStringLiteral("更新导入 JAR"))
+                                             : quesail::trText(QStringLiteral("导入驱动 JAR")));
         const bool canChoose = selected_ == entry->info.id && supportsManagedJdbc(selected_) &&
                                quesail::jdbcBridgeSupported();
         localJar_->setVisible(canChoose);
@@ -679,8 +748,9 @@ class DriverManagerPane final : public WorkspacePane {
             }
             cells.front()->setIcon(databaseIcon(entry.info.id));
             cells.front()->setData(static_cast<int>(entry.info.id), Qt::UserRole);
-            if (entry.state == State::Available) cells[2]->setForeground(QColor("#24624f"));
-            if (entry.state == State::Setup) cells[2]->setForeground(QColor("#875918"));
+            const auto &themeColors = quesail::activeThemeSpec().colors;
+            if (entry.state == State::Available) cells[2]->setForeground(QColor(themeColors.success));
+            if (entry.state == State::Setup) cells[2]->setForeground(QColor(themeColors.warning));
             model_->appendRow(cells);
         }
         const int visible = model_->rowCount();
@@ -773,8 +843,8 @@ class DriverManagerPane final : public WorkspacePane {
                 const auto bytes = files.fileInfo().size();
                 sizes[0] += bytes;
                 if (kind == "java") sizes[1] += bytes;
-                else if (kind == "redis") sizes[2] += bytes;
-                else if (path.endsWith(".jar", Qt::CaseInsensitive)) sizes[3] += bytes;
+                else if (kind == "redis" || kind.endsWith("-worker")) sizes[2] += bytes;
+                else if (path.endsWith(".jar", Qt::CaseInsensitive) || kind == "vendor-jdbc") sizes[3] += bytes;
                 else sizes[4] += bytes;
             }
             if (cancel && cancel->load()) return;
@@ -970,6 +1040,9 @@ class DriverManagerPane final : public WorkspacePane {
         detailCopy->addWidget(detailName_);
         detailCopy->addWidget(detailText_);
         detail->addLayout(detailCopy, 1);
+        importJar_ = new PushButton("导入驱动 JAR", details_);
+        importJar_->setObjectName("importVendorDriverJar");
+        importJar_->setAutoDefault(false);
         localJar_ = new PushButton("为此连接选择 JAR", details_);
         localJar_->setObjectName("chooseConnectionDriverJar");
         localJar_->setAutoDefault(false);
@@ -977,6 +1050,7 @@ class DriverManagerPane final : public WorkspacePane {
         action_->setAutoDefault(false);
         action_->setObjectName("driverInstall");
         action_->setProperty("primary", true);
+        detail->addWidget(importJar_, 0, Qt::AlignVCenter);
         detail->addWidget(localJar_, 0, Qt::AlignVCenter);
         detail->addWidget(action_, 0, Qt::AlignVCenter);
         layout->addWidget(details_);
@@ -995,7 +1069,24 @@ class DriverManagerPane final : public WorkspacePane {
             const auto* entry = currentEntry();
             if (!entry) return;
             if (entry->package && !entry->installed) install(*entry->package);
-            else if (!entry->vendorUrl.isEmpty()) QDesktopServices::openUrl(entry->vendorUrl);
+            else if (!entry->downloadPageUrl.isEmpty()) QDesktopServices::openUrl(entry->downloadPageUrl);
+            else if (!entry->docsUrl.isEmpty()) QDesktopServices::openUrl(entry->docsUrl);
+        });
+        connect(importJar_, &QPushButton::clicked, this, [this] {
+            const auto* entry = currentEntry();
+            if (!entry) return;
+            const auto path = QFileDialog::getOpenFileName(
+                this, quesail::trText(QStringLiteral("导入厂商 JDBC 驱动（%1）")).arg(quesail::trText(entry->info.name)),
+                quesail::ui::defaultOpenDirectory(this), "JDBC 驱动 (*.jar)");
+            if (path.isEmpty()) return;
+            QString err;
+            if (!quesail::installLocalJdbcJar(entry->info.id, path, &err)) {
+                status_->setText(err);
+                return;
+            }
+            refreshCatalog();
+            status_->setText(quesail::trText(QStringLiteral("已导入 %1 驱动 JAR，所有同类型连接均可直接复用。"))
+                .arg(quesail::trText(entry->info.name)));
         });
         connect(localJar_, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getOpenFileName(
@@ -1091,6 +1182,40 @@ class DriverManagerPane final : public WorkspacePane {
                 status_->setText("无法打开组件目录，请检查路径和权限。");
         });
         layout->addWidget(location);
+
+        auto* mirrorCard = new QFrame(storage_);
+        mirrorCard->setObjectName("driverPanel");
+        auto* mirrorLayout = new QVBoxLayout(mirrorCard);
+        mirrorLayout->setContentsMargins(14, 12, 14, 12);
+        mirrorLayout->setSpacing(8);
+        mirrorLayout->addWidget(label(mirrorCard, "Maven 驱动镜像源（可选）", "driverSection"));
+        auto* mirrorRow = new QHBoxLayout;
+        auto* mirrorInput = new TextInput(quesail::customMavenMirrorUrl(), mirrorCard);
+        mirrorInput->setObjectName("driverMavenMirrorUrl");
+        mirrorInput->setAccessibleName("Maven 驱动镜像源地址");
+        mirrorInput->setPlaceholderText("默认使用 Maven Central；可填写阿里云或企业私服地址");
+        mirrorRow->addWidget(mirrorInput, 1);
+        auto* mirrorSave = new PushButton("保存镜像", mirrorCard);
+        mirrorSave->setObjectName("saveDriverMavenMirror");
+        mirrorSave->setAutoDefault(false);
+        mirrorRow->addWidget(mirrorSave);
+        mirrorLayout->addLayout(mirrorRow);
+        auto* mirrorNote = label(mirrorCard, "仅替换托管 JAR 下载前缀，所有驱动仍严格校验官方 SHA-256 摘要。", "driverMuted");
+        mirrorNote->setWordWrap(true);
+        mirrorLayout->addWidget(mirrorNote);
+        connect(mirrorSave, &QPushButton::clicked, this, [this, mirrorInput] {
+            QString err;
+            if (!quesail::saveCustomMavenMirrorUrl(mirrorInput->text(), &err)) {
+                status_->setText(err.isEmpty() ? QStringLiteral("无法保存驱动镜像地址。") : err);
+                return;
+            }
+            mirrorInput->setText(quesail::customMavenMirrorUrl());
+            refreshCatalog();
+            status_->setText(quesail::customMavenMirrorUrl().isEmpty()
+                                 ? QStringLiteral("已恢复默认 Maven Central 驱动源。")
+                                 : QStringLiteral("已保存自定义 Maven 驱动镜像源。"));
+        });
+        layout->addWidget(mirrorCard);
         layout->addStretch();
         pages_->addWidget(storage_);
     }
@@ -1204,19 +1329,30 @@ public:
             const QDir root(stage_->filePath("payload"));
             const auto target = quesail::driverPackageDirectory(package_);
             const bool java = package_ == DriverPackage::Java;
-            const QString installedFile = java ? QDir(target).relativeFilePath(quesail::javaPackageExecutable())
-                                               : quesail::redisPackageLibraryName();
+            const bool isWorker = quesail::isWorkerPackage(package_);
+            const QString installedFile = java
+                ? QDir(target).relativeFilePath(quesail::javaPackageExecutable())
+                : (isWorker ? quesail::workerExecutableName(package_) : quesail::redisPackageLibraryName());
             const QFileInfo file(root.filePath(installedFile));
-            if (code || exit != QProcess::NormalExit || !file.isFile() ||
-                !file.canonicalFilePath().startsWith(root.canonicalPath() + '/') ||
-                (java && (!file.isExecutable() || !QFileInfo(root.filePath("release")).isFile()))) {
+            if (isWorker && file.isFile()) {
+                QFile::setPermissions(file.absoluteFilePath(),
+                    file.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+            }
+            const QFileInfo checked(root.filePath(installedFile));
+            if (code || exit != QProcess::NormalExit || !checked.isFile() ||
+                !checked.canonicalFilePath().startsWith(root.canonicalPath() + '/') ||
+                (java && (!checked.isExecutable() || !QFileInfo(root.filePath("release")).isFile())) ||
+                (isWorker && !checked.isExecutable())) {
                 reset("组件解压失败，或组件内容与平台不匹配。");
                 return;
             }
             if (!QDir().rename(root.absolutePath(), target)) { reset("无法安装组件，请检查目录权限。"); return; }
             const auto next = jdbcAfterJava_;
             const bool keepAutoReturn = java && next && autoReturnAfterInstall_;
-            reset(java ? "Java 运行时已安装。" : "Redis 原生驱动已安装。", !(java && next));
+            reset(java ? QStringLiteral("Java 运行时已安装。")
+                       : (isWorker ? QStringLiteral("独立驱动组件已安装，可返回连接测试。")
+                                   : QStringLiteral("Redis 原生驱动已安装。")),
+                  !(java && next));
             if (java && next) {
                 autoReturnAfterInstall_ = keepAutoReturn;
                 install(*next);

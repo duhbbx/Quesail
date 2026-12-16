@@ -2502,12 +2502,63 @@ private slots:
         QCOMPARE(h2Check.reason, MissingDriverReason::JdbcJar);
         QVERIFY(h2Check.managedDownloadAvailable);
 
+        ConnectionProfile yashanMissing;
+        yashanMissing.driver = DatabaseKind::YashanDb;
+        yashanMissing.jdbcDriverJar = directory.filePath("missing-yashan.jar");
+        const auto yashanCheck = checkMissingDriverForConnection(yashanMissing);
+        QCOMPARE(yashanCheck.reason, MissingDriverReason::JdbcJar);
+        QVERIFY(yashanCheck.managedDownloadAvailable);
+
+        for (const auto officialManagedKind : {DatabaseKind::Kylin, DatabaseKind::Impala}) {
+            ConnectionProfile prof;
+            prof.driver = officialManagedKind;
+            prof.jdbcDriverJar = directory.filePath("missing-official.jar");
+            const auto chk = checkMissingDriverForConnection(prof);
+            QCOMPARE(chk.reason, MissingDriverReason::JdbcJar);
+            QVERIFY(chk.managedDownloadAvailable);
+        }
+
+        const auto registry = driverRegistry();
+        int managedFallbackChecked = 0;
+        for (const auto dualJdbcKind : {DatabaseKind::OceanBaseOracle, DatabaseKind::Firebird,
+                                        DatabaseKind::Ignite3, DatabaseKind::IoTDb}) {
+            const auto pkg = managedPackageForDriver(dualJdbcKind);
+            QVERIFY(pkg.has_value() && isJdbcPackage(*pkg));
+            DriverTier registeredTier = DriverTier::ManagedJdbc;
+            for (const auto &entry : registry) {
+                if (entry.id == dualJdbcKind) {
+                    registeredTier = entry.tier;
+                    break;
+                }
+            }
+            ConnectionProfile prof;
+            prof.driver = dualJdbcKind;
+            prof.jdbcDriverJar = directory.filePath("missing-dual.jar");
+            const auto chk = checkMissingDriverForConnection(prof);
+            if (registeredTier == DriverTier::ManagedJdbc) {
+                QCOMPARE(chk.reason, MissingDriverReason::JdbcJar);
+                QVERIFY(chk.managedDownloadAvailable);
+                ++managedFallbackChecked;
+            } else {
+                QCOMPARE(chk.reason, MissingDriverReason::None);
+            }
+        }
+        QVERIFY(managedFallbackChecked >= 3);
+
         ConnectionProfile genericMissing;
-        genericMissing.driver = DatabaseKind::YashanDb;
+        genericMissing.driver = DatabaseKind::Oscar;
         genericMissing.jdbcDriverJar = directory.filePath("missing-vendor.jar");
         const auto genericCheck = checkMissingDriverForConnection(genericMissing);
         QCOMPARE(genericCheck.reason, MissingDriverReason::JdbcJar);
         QVERIFY(!genericCheck.managedDownloadAvailable);
+
+        if (workerExecutablePath(DriverPackage::DuckDbWorker).isEmpty()) {
+            ConnectionProfile duckMissing;
+            duckMissing.driver = DatabaseKind::DuckDb;
+            const auto duckCheck = checkMissingDriverForConnection(duckMissing);
+            QCOMPARE(duckCheck.reason, MissingDriverReason::WorkerComponent);
+            QVERIFY(duckCheck.managedDownloadAvailable);
+        }
 
         QFile customJar(directory.filePath("driver.jar"));
         QVERIFY(customJar.open(QIODevice::WriteOnly));

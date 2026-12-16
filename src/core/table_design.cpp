@@ -1363,7 +1363,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
-    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb || k==K::Snowflake;
+    const bool exactNames = !tableColumnsCaseInsensitive(k);
     for(const auto& c:after.columns) {
         auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail(quesail::trText(QStringLiteral("字段名重复：%1")).arg(c.name));names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}

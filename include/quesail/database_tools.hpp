@@ -321,4 +321,13 @@ struct CrossDbExportBatchPlan {
     bool useExplicitCheckpoint = true;
 };
 CrossDbExportBatchPlan planChunkedCrossDbExportBatches(qint64 totalRows, int requestedBatchSize = 1000);
+
+struct ErrorObjectReference {
+    QString schema;
+    QString object;
+    QString kindHint;
+    bool valid() const { return !object.trimmed().isEmpty(); }
+    QString displayName() const { return schema.isEmpty() ? object : (schema + QLatin1Char('.') + object); }
+};
+ErrorObjectReference extractErrorObjectReference(const QString& errorMessage);
 }

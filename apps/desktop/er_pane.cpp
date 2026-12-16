@@ -673,8 +673,8 @@ void ErPane::addRelation() {
             quesail::TableObject fk;
             fk.kind = quesail::TableObjectKind::ForeignKey;
             fk.name = name->text().trimmed();
-            fk.columns = quesail::parseIdentifierList(from->text());
-            fk.referenceColumns = quesail::parseIdentifierList(to->text());
+            fk.columns = quesail::parseIdentifierList(from->text(), project_.driver);
+            fk.referenceColumns = quesail::parseIdentifierList(to->text(), project_.driver);
             fk.referenceTable = destination.node.object;
             fk.referenceSchema = ns(destination.node,project_.driver);
             fk.onDelete = onDelete->currentText();
@@ -683,6 +683,10 @@ void ErPane::addRelation() {
             if (fk.name.isEmpty() || fk.columns.isEmpty() || fk.referenceColumns.isEmpty() ||
                 (mode != 2 && fk.columns.size() != fk.referenceColumns.size()))
                 throw std::runtime_error("请填写约束名并提供数量相同的源字段和目标字段");
+            if (const QString dup = quesail::findDuplicateColumnName(fk.columns, project_.driver); !dup.isEmpty())
+                throw std::runtime_error(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup).toStdString());
+            if (const QString dup = quesail::findDuplicateColumnName(fk.referenceColumns, project_.driver); !dup.isEmpty())
+                throw std::runtime_error(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup).toStdString());
             const auto contains = [](const auto& table,const QStringList& columns) {
                 const auto names = fieldsOf(table);
                 return std::all_of(columns.cbegin(),columns.cend(),[&](const auto& c){return names.contains(c);});

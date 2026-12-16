@@ -159,8 +159,18 @@ if(NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
     endif()
 endif()
 target_sources(quesail_core PRIVATE src/core/iris_sources.cpp src/core/intersystems_atelier.cpp src/core/dremio.cpp src/core/h2_objects.cpp src/core/hsql_objects.cpp src/core/derby_objects.cpp src/core/ignite3_objects.cpp src/core/ignite3_accounts.cpp src/core/ignite2_objects.cpp)
+target_sources(quesail_core PRIVATE
+    src/drivers/clickhouse_http.cpp
+    src/drivers/tdengine_http.cpp
+    src/drivers/nats_wire.cpp
+    src/drivers/worker_transport.cpp
+    src/drivers/mongo_worker_client.cpp
+    src/drivers/cassandra_worker_client.cpp
+    src/drivers/kafka_worker_client.cpp
+    src/drivers/zookeeper_worker_client.cpp
+    src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
-target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n_meta.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/redis_ops_tools.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp)
+target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n_meta.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/redis_ops_tools.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp src/core/sql_policy_guard.cpp src/core/recovery_wizard.cpp src/core/health_inspection.cpp src/core/modern_db_features.cpp src/core/ssh_network_profiles.cpp src/core/custom_jdbc_registry.cpp)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(NOT Python3_EXECUTABLE)
     find_program(Python3_EXECUTABLE NAMES python3 python REQUIRED)
@@ -218,42 +228,32 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)
-option(QUESAIL_WITH_NEBULA "Build the NebulaGraph client when Go is available" ON)
-if(QUESAIL_WITH_NEBULA AND NOT CMAKE_CROSSCOMPILING AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
-    find_program(QUESAIL_GO_EXECUTABLE go)
-    if(QUESAIL_GO_EXECUTABLE)
-        set(quesail_nebula_source "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools/nebula_worker")
-        set(quesail_nebula_executable "${CMAKE_CURRENT_BINARY_DIR}/quesail-nebula-worker${CMAKE_EXECUTABLE_SUFFIX}")
-        add_custom_command(OUTPUT "${quesail_nebula_executable}"
-            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false -o "${quesail_nebula_executable}" .
-            DEPENDS "${quesail_nebula_source}/go.mod" "${quesail_nebula_source}/go.sum" "${quesail_nebula_source}/main.go"
-            WORKING_DIRECTORY "${quesail_nebula_source}" VERBATIM)
-        add_custom_target(quesail_nebula_worker DEPENDS "${quesail_nebula_executable}")
-        add_dependencies(quesail_core quesail_nebula_worker)
-        if(NOT APPLE)
-            install(PROGRAMS "${quesail_nebula_executable}" DESTINATION bin)
+function(quesail_add_go_worker option_name option_desc binary_name source_subdir target_name)
+    option(${option_name} "${option_desc}" ON)
+    if(${option_name} AND NOT CMAKE_CROSSCOMPILING AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
+        find_program(QUESAIL_GO_EXECUTABLE go)
+        if(QUESAIL_GO_EXECUTABLE)
+            set(worker_source "${CMAKE_CURRENT_SOURCE_DIR}/${source_subdir}")
+            set(worker_executable "${CMAKE_CURRENT_BINARY_DIR}/${binary_name}${CMAKE_EXECUTABLE_SUFFIX}")
+            add_custom_command(OUTPUT "${worker_executable}"
+                COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                    "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false -o "${worker_executable}" .
+                DEPENDS "${worker_source}/go.mod" "${worker_source}/go.sum" "${worker_source}/main.go"
+                WORKING_DIRECTORY "${worker_source}" VERBATIM)
+            add_custom_target(${target_name} DEPENDS "${worker_executable}")
+            add_dependencies(quesail_core ${target_name})
+            if(NOT APPLE)
+                install(PROGRAMS "${worker_executable}" DESTINATION bin)
+            endif()
         endif()
     endif()
-endif()
-option(QUESAIL_WITH_SERVICEBUS_AMQP "Build the Azure Service Bus AMQP data client" ON)
-if(QUESAIL_WITH_SERVICEBUS_AMQP AND NOT CMAKE_CROSSCOMPILING AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
-    find_program(QUESAIL_GO_EXECUTABLE go)
-    if(QUESAIL_GO_EXECUTABLE)
-        set(quesail_servicebus_source "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools/servicebus_worker")
-        set(quesail_servicebus_executable "${CMAKE_CURRENT_BINARY_DIR}/quesail-servicebus-worker${CMAKE_EXECUTABLE_SUFFIX}")
-        add_custom_command(OUTPUT "${quesail_servicebus_executable}"
-            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false -o "${quesail_servicebus_executable}" .
-            DEPENDS "${quesail_servicebus_source}/go.mod" "${quesail_servicebus_source}/go.sum" "${quesail_servicebus_source}/main.go"
-            WORKING_DIRECTORY "${quesail_servicebus_source}" VERBATIM)
-        add_custom_target(quesail_servicebus_worker DEPENDS "${quesail_servicebus_executable}")
-        add_dependencies(quesail_core quesail_servicebus_worker)
-        if(NOT APPLE)
-            install(PROGRAMS "${quesail_servicebus_executable}" DESTINATION bin)
-        endif()
-    endif()
-endif()
+endfunction()
+quesail_add_go_worker(QUESAIL_WITH_NEBULA "Build the NebulaGraph client when Go is available" quesail-nebula-worker apps/tools/nebula_worker quesail_nebula_worker)
+quesail_add_go_worker(QUESAIL_WITH_SERVICEBUS_AMQP "Build the Azure Service Bus AMQP data client" quesail-servicebus-worker apps/tools/servicebus_worker quesail_servicebus_worker)
+quesail_add_go_worker(QUESAIL_WITH_MONGO_WORKER "Build the MongoDB / DocumentDB worker when Go is available" quesail-mongo-worker apps/tools/mongo_worker quesail_mongo_worker)
+quesail_add_go_worker(QUESAIL_WITH_CASSANDRA_WORKER "Build the Cassandra / ScyllaDB worker when Go is available" quesail-cassandra-worker apps/tools/cassandra_worker quesail_cassandra_worker)
+quesail_add_go_worker(QUESAIL_WITH_KAFKA_WORKER "Build the Kafka worker when Go is available" quesail-kafka-worker apps/tools/kafka_worker quesail_kafka_worker)
+quesail_add_go_worker(QUESAIL_WITH_ZOOKEEPER_WORKER "Build the ZooKeeper worker when Go is available" quesail-zookeeper-worker apps/tools/zookeeper_worker quesail_zookeeper_worker)
 target_sources(quesail_core PRIVATE src/core/federated_query.cpp)
 target_sources(quesail_core PRIVATE src/core/er_model.cpp src/core/er_compare.cpp src/core/er_reverse.cpp src/core/er_layout.cpp src/core/er_routing.cpp)
 target_sources(quesail_core PRIVATE src/core/generation_configuration.cpp)
@@ -481,6 +481,16 @@ add_library(quesail_vterm STATIC
 target_include_directories(quesail_vterm PUBLIC "${quesail_vterm_SOURCE_DIR}/include")
 set_target_properties(quesail_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
     AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_sources(quesail_core PRIVATE
+    src/drivers/clickhouse_http.cpp
+    src/drivers/tdengine_http.cpp
+    src/drivers/nats_wire.cpp
+    src/drivers/worker_transport.cpp
+    src/drivers/mongo_worker_client.cpp
+    src/drivers/cassandra_worker_client.cpp
+    src/drivers/kafka_worker_client.cpp
+    src/drivers/zookeeper_worker_client.cpp
+    src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
 set(quesail_desktop_ui_sources
     apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
@@ -525,7 +535,8 @@ set(quesail_desktop_infra_sources
     apps/desktop/ssh_pane.cpp apps/desktop/ssh_forward_pane.cpp apps/desktop/ssh_terminal.cpp
     apps/desktop/ssh_key_dialog.cpp apps/desktop/server_ops_pane.cpp apps/desktop/object_storage_pane.cpp
     apps/desktop/comm_pane.cpp apps/desktop/infra_browser_pane.cpp apps/desktop/mq_ssh_tools_dialog.cpp
-    apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_value_formats.cpp apps/desktop/cloud_secret_dialog.cpp)
+    apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_value_formats.cpp apps/desktop/cloud_secret_dialog.cpp
+    apps/desktop/ssh_network_profiles_dialog.cpp apps/desktop/custom_jdbc_dialog.cpp)
 add_library(quesail_desktop_infra STATIC ${quesail_desktop_infra_sources})
 target_link_libraries(quesail_desktop_infra PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_vterm)
 if(TARGET quesail_hiredis)
@@ -563,8 +574,9 @@ set(quesail_desktop_design_sources
     apps/desktop/dependency_graph_view.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp
     apps/desktop/cql_view_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/table_report_dialog.cpp
     apps/desktop/olap_designer_dialog.cpp apps/desktop/mysql_accounts_pane.cpp apps/desktop/server_accounts_pane.cpp
+    apps/desktop/batch_compile_pane.cpp
     apps/desktop/mysql_event_dialog.cpp apps/desktop/scheduled_jobs_dialog.cpp apps/desktop/db_monitor_pane.cpp
-    apps/desktop/er_canvas.cpp)
+    apps/desktop/er_canvas.cpp apps/desktop/health_recovery_pane.cpp apps/desktop/modern_db_workbench_pane.cpp)
 add_library(quesail_desktop_design STATIC ${quesail_desktop_design_sources})
 target_link_libraries(quesail_desktop_design PUBLIC quesail_desktop_editor quesail_desktop_ui)
 if(QUESAIL_ENABLE_PCH)
@@ -823,6 +835,18 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_executable(quesail-ai-rag-mq-ssh-tests tests/ai_rag_mq_ssh_test.cpp)
     target_link_libraries(quesail-ai-rag-mq-ssh-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
     add_test(NAME quesail-ai-rag-mq-ssh COMMAND quesail-ai-rag-mq-ssh-tests)
+    add_executable(quesail-enterprise-guard-tests tests/enterprise_guard_inspection_test.cpp)
+    target_link_libraries(quesail-enterprise-guard-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    add_test(NAME quesail-enterprise-guard COMMAND quesail-enterprise-guard-tests)
+    add_executable(quesail-modern-db-features-tests tests/modern_db_features_test.cpp)
+    target_link_libraries(quesail-modern-db-features-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    add_test(NAME quesail-modern-db-features COMMAND quesail-modern-db-features-tests)
+    add_executable(quesail-ssh-network-profiles-tests tests/ssh_network_profiles_test.cpp)
+    target_link_libraries(quesail-ssh-network-profiles-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    add_test(NAME quesail-ssh-network-profiles COMMAND quesail-ssh-network-profiles-tests)
+    add_executable(quesail-custom-jdbc-tests tests/custom_jdbc_and_regression_test.cpp)
+    target_link_libraries(quesail-custom-jdbc-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    add_test(NAME quesail-custom-jdbc COMMAND quesail-custom-jdbc-tests)
     if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
         target_include_directories(quesail-view-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
         target_compile_definitions(quesail-view-tests PRIVATE QUESAIL_VIEW_DUCKDB=1)

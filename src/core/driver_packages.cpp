@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSet>
 #include <QStandardPaths>
@@ -77,26 +78,72 @@ QString systemJava() {
 
 QString packageKey(DriverPackage package) {
     switch (package) {
-    case DriverPackage::Java: return "java";
-    case DriverPackage::Redis: return "redis";
-    case DriverPackage::H2: return "h2";
-    case DriverPackage::Dameng: return "dameng";
-    case DriverPackage::Db2: return "db2";
-    case DriverPackage::Kingbase: return "kingbase";
-    case DriverPackage::GaussDb: return "gaussdb";
-    case DriverPackage::OpenGauss: return "opengauss";
-    case DriverPackage::Trino: return "trino";
-    case DriverPackage::PrestoSql: return "prestosql";
-    case DriverPackage::Access: return "access";
-    case DriverPackage::Ignite2: return "ignite2";
-    case DriverPackage::Hive: return "hive";
-    case DriverPackage::Neo4j: return "neo4j";
-    case DriverPackage::Iris: return "iris";
-    case DriverPackage::Spanner: return "spanner";
-    case DriverPackage::Oracle: return "oracle";
-    case DriverPackage::SqlServer: return "sqlserver";
+    case DriverPackage::Java: return QStringLiteral("java");
+    case DriverPackage::Redis: return QStringLiteral("redis");
+    case DriverPackage::H2: return QStringLiteral("h2");
+    case DriverPackage::Dameng: return QStringLiteral("dameng");
+    case DriverPackage::Db2: return QStringLiteral("db2");
+    case DriverPackage::Kingbase: return QStringLiteral("kingbase");
+    case DriverPackage::GaussDb: return QStringLiteral("gaussdb");
+    case DriverPackage::OpenGauss: return QStringLiteral("opengauss");
+    case DriverPackage::Trino: return QStringLiteral("trino");
+    case DriverPackage::PrestoSql: return QStringLiteral("prestosql");
+    case DriverPackage::Access: return QStringLiteral("access");
+    case DriverPackage::Ignite2: return QStringLiteral("ignite2");
+    case DriverPackage::Hive: return QStringLiteral("hive");
+    case DriverPackage::Neo4j: return QStringLiteral("neo4j");
+    case DriverPackage::Iris: return QStringLiteral("iris");
+    case DriverPackage::Spanner: return QStringLiteral("spanner");
+    case DriverPackage::Oracle: return QStringLiteral("oracle");
+    case DriverPackage::SqlServer: return QStringLiteral("sqlserver");
+    case DriverPackage::OceanBaseOracle: return QStringLiteral("oceanbase-oracle");
+    case DriverPackage::Firebird: return QStringLiteral("firebird");
+    case DriverPackage::Ignite3: return QStringLiteral("ignite3");
+    case DriverPackage::IoTDb: return QStringLiteral("iotdb");
+    case DriverPackage::YashanDb: return QStringLiteral("yashandb");
+    case DriverPackage::GBase8s: return QStringLiteral("gbase8s");
+    case DriverPackage::XuguDb: return QStringLiteral("xugudb");
+    case DriverPackage::H2Legacy: return QStringLiteral("h2-legacy");
+    case DriverPackage::HsqlDb: return QStringLiteral("hsqldb");
+    case DriverPackage::Derby: return QStringLiteral("derby");
+    case DriverPackage::Informix: return QStringLiteral("informix");
+    case DriverPackage::DatabricksSql: return QStringLiteral("databricks-sql");
+    case DriverPackage::SapHana: return QStringLiteral("sap-hana");
+    case DriverPackage::Teradata: return QStringLiteral("teradata");
+    case DriverPackage::Vertica: return QStringLiteral("vertica");
+    case DriverPackage::Exasol: return QStringLiteral("exasol");
+    case DriverPackage::Snowflake: return QStringLiteral("snowflake");
+    case DriverPackage::Redshift: return QStringLiteral("redshift");
+    case DriverPackage::Kyuubi: return QStringLiteral("kyuubi");
+    case DriverPackage::Dremio: return QStringLiteral("dremio");
+    case DriverPackage::Phoenix: return QStringLiteral("phoenix");
+    case DriverPackage::Kylin: return QStringLiteral("kylin");
+    case DriverPackage::Impala: return QStringLiteral("impala");
+    case DriverPackage::MongoWorker: return QStringLiteral("mongo-worker");
+    case DriverPackage::CassandraWorker: return QStringLiteral("cassandra-worker");
+    case DriverPackage::KafkaWorker: return QStringLiteral("kafka-worker");
+    case DriverPackage::ZooKeeperWorker: return QStringLiteral("zookeeper-worker");
+    case DriverPackage::DuckDbWorker: return QStringLiteral("duckdb-worker");
+    case DriverPackage::NebulaWorker: return QStringLiteral("nebula-worker");
     }
     return {};
+}
+
+constexpr auto mavenMirrorKey = "drivers/mavenMirrorUrl";
+
+QString effectiveMavenBaseUrl() {
+    const auto mirror = customMavenMirrorUrl();
+    if (mirror.isEmpty())
+        return QString::fromLatin1(maven);
+    return mirror.endsWith(QLatin1Char('/')) ? mirror : (mirror + QLatin1Char('/'));
+}
+
+QString vendorJdbcDirectory(DatabaseKind kind) {
+    const auto root = driverPackagesDirectory();
+    const auto key = databaseKindKey(kind);
+    if (root.isEmpty() || key.isEmpty())
+        return {};
+    return QDir(root).filePath(QStringLiteral("vendor-jdbc/") + key);
 }
 }
 
@@ -164,8 +211,13 @@ QString driverPackageDirectory(DriverPackage package) {
     // An older managed image must not shadow the expanded runtime.
     if (package == DriverPackage::Java)
         key += '/' + packagePlatform() + "/0.57.13";
-    if (package == DriverPackage::Redis)
+    else if (package == DriverPackage::Redis)
         key += '/' + packagePlatform() + "/0.54.23";
+    else if (isWorkerPackage(package)) {
+        const auto platform = packagePlatform();
+        if (platform.isEmpty()) return {};
+        key += '/' + platform;
+    }
     return QDir(root).filePath(key);
 }
 
@@ -334,40 +386,264 @@ QString redisPackageLibraryName() {
 #endif
 }
 
-QString managedJdbcJar(DatabaseKind kind) {
-    DriverPackage package;
+QString driverPackageKey(DriverPackage package) {
+    return packageKey(package);
+}
+
+DriverComponentKind packageComponentKind(DriverPackage package) {
+    if (package == DriverPackage::Java) return DriverComponentKind::JavaRuntime;
+    if (package == DriverPackage::Redis) return DriverComponentKind::NativeSharedLibrary;
+    if (package == DriverPackage::MongoWorker ||
+        package == DriverPackage::CassandraWorker ||
+        package == DriverPackage::KafkaWorker ||
+        package == DriverPackage::ZooKeeperWorker ||
+        package == DriverPackage::DuckDbWorker ||
+        package == DriverPackage::NebulaWorker)
+        return DriverComponentKind::WorkerExecutable;
+    return DriverComponentKind::JdbcJar;
+}
+
+bool isWorkerPackage(DriverPackage package) {
+    return packageComponentKind(package) == DriverComponentKind::WorkerExecutable;
+}
+
+bool isJdbcPackage(DriverPackage package) {
+    return packageComponentKind(package) == DriverComponentKind::JdbcJar;
+}
+
+std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     switch (kind) {
-    case DatabaseKind::H2: package = DriverPackage::H2; break;
-    case DatabaseKind::Dameng: package = DriverPackage::Dameng; break;
-    case DatabaseKind::Db2: package = DriverPackage::Db2; break;
-    case DatabaseKind::Kingbase: package = DriverPackage::Kingbase; break;
-    case DatabaseKind::GaussDb: package = DriverPackage::GaussDb; break;
-    case DatabaseKind::OpenGauss: package = DriverPackage::OpenGauss; break;
-    case DatabaseKind::Trino: package = DriverPackage::Trino; break;
-    case DatabaseKind::PrestoSql: package = DriverPackage::PrestoSql; break;
-    case DatabaseKind::Access: package = DriverPackage::Access; break;
-    case DatabaseKind::Ignite2: package = DriverPackage::Ignite2; break;
-    case DatabaseKind::Spanner:
-    case DatabaseKind::SpannerPostgres: package = DriverPackage::Spanner; break;
-    case DatabaseKind::Iris: package = DriverPackage::Iris; break;
-    case DatabaseKind::Neo4j: package = DriverPackage::Neo4j; break;
+    case DatabaseKind::Redis:
+    case DatabaseKind::Valkey:
+        return managedRedisSupported() ? std::optional<DriverPackage>(DriverPackage::Redis) : std::nullopt;
+    case DatabaseKind::H2: return DriverPackage::H2;
+    case DatabaseKind::Dameng: return DriverPackage::Dameng;
+    case DatabaseKind::Db2: return DriverPackage::Db2;
+    case DatabaseKind::Kingbase: return DriverPackage::Kingbase;
+    case DatabaseKind::GaussDb: return DriverPackage::GaussDb;
+    case DatabaseKind::OpenGauss:
+    case DatabaseKind::MogDb: return DriverPackage::OpenGauss;
+    case DatabaseKind::Trino: return DriverPackage::Trino;
+    case DatabaseKind::PrestoSql: return DriverPackage::PrestoSql;
+    case DatabaseKind::Access: return DriverPackage::Access;
+    case DatabaseKind::Ignite2: return DriverPackage::Ignite2;
     case DatabaseKind::Hive:
-    case DatabaseKind::SparkSql: package = DriverPackage::Hive; break;
-    case DatabaseKind::Oracle: package = DriverPackage::Oracle; break;
-    case DatabaseKind::SQLServer: package = DriverPackage::SqlServer; break;
+    case DatabaseKind::SparkSql: return DriverPackage::Hive;
+    case DatabaseKind::Neo4j: return DriverPackage::Neo4j;
+    case DatabaseKind::Iris: return DriverPackage::Iris;
+    case DatabaseKind::Spanner:
+    case DatabaseKind::SpannerPostgres: return DriverPackage::Spanner;
+    case DatabaseKind::Oracle: return DriverPackage::Oracle;
+    case DatabaseKind::SQLServer: return DriverPackage::SqlServer;
+    case DatabaseKind::OceanBaseOracle: return DriverPackage::OceanBaseOracle;
+    case DatabaseKind::Firebird: return DriverPackage::Firebird;
+    case DatabaseKind::Ignite3: return DriverPackage::Ignite3;
+    case DatabaseKind::IoTDb: return DriverPackage::IoTDb;
+    case DatabaseKind::YashanDb: return DriverPackage::YashanDb;
+    case DatabaseKind::GBase8s: return DriverPackage::GBase8s;
+    case DatabaseKind::XuguDb: return DriverPackage::XuguDb;
+    case DatabaseKind::H2Legacy: return DriverPackage::H2Legacy;
+    case DatabaseKind::HsqlDb: return DriverPackage::HsqlDb;
+    case DatabaseKind::Derby: return DriverPackage::Derby;
+    case DatabaseKind::Informix: return DriverPackage::Informix;
+    case DatabaseKind::DatabricksSql: return DriverPackage::DatabricksSql;
+    case DatabaseKind::SapHana: return DriverPackage::SapHana;
+    case DatabaseKind::Teradata: return DriverPackage::Teradata;
+    case DatabaseKind::Vertica: return DriverPackage::Vertica;
+    case DatabaseKind::Exasol: return DriverPackage::Exasol;
+    case DatabaseKind::Snowflake: return DriverPackage::Snowflake;
+    case DatabaseKind::Redshift: return DriverPackage::Redshift;
+    case DatabaseKind::Kyuubi: return DriverPackage::Kyuubi;
+    case DatabaseKind::Dremio: return DriverPackage::Dremio;
+    case DatabaseKind::Phoenix: return DriverPackage::Phoenix;
+    case DatabaseKind::Kylin: return DriverPackage::Kylin;
+    case DatabaseKind::Impala: return DriverPackage::Impala;
+    case DatabaseKind::MongoDb:
+    case DatabaseKind::DocumentDb: return DriverPackage::MongoWorker;
+    case DatabaseKind::Cassandra:
+    case DatabaseKind::ScyllaDb: return DriverPackage::CassandraWorker;
+    case DatabaseKind::Kafka: return DriverPackage::KafkaWorker;
+    case DatabaseKind::ZooKeeper: return DriverPackage::ZooKeeperWorker;
+    case DatabaseKind::DuckDb: return DriverPackage::DuckDbWorker;
+    case DatabaseKind::NebulaGraph: return DriverPackage::NebulaWorker;
+    default: return std::nullopt;
+    }
+}
+
+QString workerExecutableName(DriverPackage package) {
+    QString base;
+    switch (package) {
+    case DriverPackage::MongoWorker: base = QStringLiteral("quesail-mongo-worker"); break;
+    case DriverPackage::CassandraWorker: base = QStringLiteral("quesail-cassandra-worker"); break;
+    case DriverPackage::KafkaWorker: base = QStringLiteral("quesail-kafka-worker"); break;
+    case DriverPackage::ZooKeeperWorker: base = QStringLiteral("quesail-zookeeper-worker"); break;
+    case DriverPackage::DuckDbWorker: base = QStringLiteral("quesail-duckdb-worker"); break;
+    case DriverPackage::NebulaWorker: base = QStringLiteral("quesail-nebula-worker"); break;
     default: return {};
     }
-    const auto asset = driverDownload(package).asset;
-    const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(asset));
-    if (jar.isFile() && jar.isReadable())
-        return jar.absoluteFilePath();
-    const auto bundledRoot = bundledDriverPackagesDirectory();
-    if (!bundledRoot.isEmpty()) {
-        const QFileInfo bundled(QDir(bundledRoot).filePath(packageKey(package) + QLatin1Char('/') + asset));
-        if (bundled.isFile() && bundled.isReadable())
-            return bundled.absoluteFilePath();
+#ifdef Q_OS_WIN
+    base += QStringLiteral(".exe");
+#endif
+    return base;
+}
+
+QString workerExecutablePath(DriverPackage package) {
+    const auto name = workerExecutableName(package);
+    if (name.isEmpty()) return {};
+    const auto appDir = QCoreApplication::applicationDirPath();
+    QStringList candidates;
+    if (!appDir.isEmpty()) {
+#ifdef Q_OS_MACOS
+        candidates << (appDir + QStringLiteral("/../Helpers/") + name);
+        if (appDir.endsWith(QStringLiteral("/quesail.app/Contents/MacOS")))
+            candidates << (appDir + QStringLiteral("/../../../") + name);
+#endif
+        candidates << (appDir + QLatin1Char('/') + name);
+    }
+    if (const auto bundled = bundledDriverPackagesDirectory(); !bundled.isEmpty()) {
+        const auto key = packageKey(package);
+        candidates << (bundled + QStringLiteral("/workers/") + key + QLatin1Char('/') + name)
+                   << (bundled + QLatin1Char('/') + key + QLatin1Char('/') + name);
+    }
+    if (const auto managedDir = driverPackageDirectory(package); !managedDir.isEmpty())
+        candidates << QDir(managedDir).filePath(name);
+    for (const auto& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.isFile() && info.isExecutable())
+            return info.absoluteFilePath();
     }
     return {};
+}
+
+QString customMavenMirrorUrl() {
+    const auto saved = QSettings().value(mavenMirrorKey).toString().trimmed();
+    if (saved.isEmpty()) return {};
+    const QUrl url(saved, QUrl::StrictMode);
+    if (!url.isValid() || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http")) ||
+        url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        return {};
+    return saved;
+}
+
+bool saveCustomMavenMirrorUrl(const QString& url, QString* errorOut) {
+    const auto trimmed = url.trimmed();
+    if (!trimmed.isEmpty()) {
+        const QUrl parsed(trimmed, QUrl::StrictMode);
+        if (!parsed.isValid() ||
+            (parsed.scheme() != QStringLiteral("https") && parsed.scheme() != QStringLiteral("http")) ||
+            parsed.host().isEmpty() || !parsed.userInfo().isEmpty() || parsed.hasQuery() || parsed.hasFragment()) {
+            if (errorOut)
+                *errorOut = quesail::trText(QStringLiteral("镜像地址需为有效的 http/https 地址，且不能包含账号凭据或查询参数。"));
+            return false;
+        }
+    }
+    QSettings settings;
+    if (trimmed.isEmpty()) settings.remove(mavenMirrorKey);
+    else settings.setValue(mavenMirrorKey, trimmed);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+QString driverTierLabel(DriverTier tier) {
+    switch (tier) {
+    case DriverTier::BuiltinNative: return quesail::trText(QStringLiteral("内置原生"));
+    case DriverTier::BuiltinProtocol: return quesail::trText(QStringLiteral("内置协议"));
+    case DriverTier::ManagedJdbc: return quesail::trText(QStringLiteral("托管 JDBC"));
+    case DriverTier::WorkerComponent: return quesail::trText(QStringLiteral("独立组件"));
+    case DriverTier::VendorJdbc: return quesail::trText(QStringLiteral("厂商 JDBC"));
+    }
+    return {};
+}
+
+QString customManagedJdbcJar(DatabaseKind kind) {
+    auto firstJarInDir = [](const QString& dirPath) -> QString {
+        if (dirPath.isEmpty()) return {};
+        const QDir dir(dirPath);
+        if (!dir.exists()) return {};
+        const auto files = dir.entryInfoList(QStringList{QStringLiteral("*.jar")}, QDir::Files | QDir::Readable, QDir::Name);
+        for (const auto& info : files) {
+            if (info.isFile() && info.isReadable())
+                return info.absoluteFilePath();
+        }
+        return {};
+    };
+    if (const auto found = firstJarInDir(vendorJdbcDirectory(kind)); !found.isEmpty())
+        return found;
+    if (const auto bundled = bundledDriverPackagesDirectory(); !bundled.isEmpty()) {
+        const auto key = databaseKindKey(kind);
+        if (!key.isEmpty()) {
+            if (const auto found = firstJarInDir(QDir(bundled).filePath(QStringLiteral("vendor-jdbc/") + key)); !found.isEmpty())
+                return found;
+        }
+    }
+    return {};
+}
+
+bool installLocalJdbcJar(DatabaseKind kind, const QString& sourcePath, QString* errorOut) {
+    const auto failInstall = [&](const QString& msg) {
+        if (errorOut) *errorOut = msg;
+        return false;
+    };
+    const QFileInfo source(sourcePath);
+    if (!source.exists() || !source.isFile() || !source.isReadable() ||
+        source.suffix().compare(QStringLiteral("jar"), Qt::CaseInsensitive) != 0)
+        return failInstall(quesail::trText(QStringLiteral("请选择可读取的 .jar 驱动文件。")));
+    if (source.size() <= 0 || source.size() > 256 * mib)
+        return failInstall(quesail::trText(QStringLiteral("驱动 JAR 文件大小超出允许范围（1B ~ 256 MiB）。")));
+    QFile input(source.absoluteFilePath());
+    if (!input.open(QIODevice::ReadOnly))
+        return failInstall(quesail::trText(QStringLiteral("无法读取所选 JAR 文件。")));
+    if (input.read(2) != QByteArray("PK"))
+        return failInstall(quesail::trText(QStringLiteral("所选文件不是有效的 JAR/ZIP 压缩包。")));
+    input.seek(0);
+
+    const auto targetDirPath = vendorJdbcDirectory(kind);
+    if (targetDirPath.isEmpty() || !QDir().mkpath(targetDirPath))
+        return failInstall(quesail::trText(QStringLiteral("无法创建本地驱动存储目录。")));
+    QDir targetDir(targetDirPath);
+    const auto fileName = source.fileName();
+    if (fileName.isEmpty() || fileName.contains('/') || fileName.contains('\\'))
+        return failInstall(quesail::trText(QStringLiteral("驱动文件名无效。")));
+    const auto targetPath = targetDir.filePath(fileName);
+
+    QSaveFile output(targetPath);
+    if (!output.open(QIODevice::WriteOnly))
+        return failInstall(quesail::trText(QStringLiteral("无法写入本地驱动目录。")));
+    QByteArray chunk;
+    while (!(chunk = input.read(1024 * 1024)).isEmpty()) {
+        if (output.write(chunk) != chunk.size()) {
+            output.cancelWriting();
+            return failInstall(quesail::trText(QStringLiteral("复制 JAR 文件失败。")));
+        }
+    }
+    if (!output.commit())
+        return failInstall(quesail::trText(QStringLiteral("无法保存 JAR 文件到驱动目录。")));
+
+    for (const auto& existing : targetDir.entryInfoList(QStringList{QStringLiteral("*.jar")}, QDir::Files)) {
+        if (existing.absoluteFilePath() != QFileInfo(targetPath).absoluteFilePath())
+            QFile::remove(existing.absoluteFilePath());
+    }
+    return true;
+}
+
+QString managedJdbcJar(DatabaseKind kind) {
+    const auto managedPkg = managedPackageForDriver(kind);
+    if (managedPkg && isJdbcPackage(*managedPkg)) {
+        const auto package = *managedPkg;
+        const auto asset = driverDownload(package).asset;
+        if (!asset.isEmpty()) {
+            const auto jar = QFileInfo(QDir(driverPackageDirectory(package)).filePath(asset));
+            if (jar.isFile() && jar.isReadable())
+                return jar.absoluteFilePath();
+            const auto bundledRoot = bundledDriverPackagesDirectory();
+            if (!bundledRoot.isEmpty()) {
+                const QFileInfo bundled(QDir(bundledRoot).filePath(packageKey(package) + QLatin1Char('/') + asset));
+                if (bundled.isFile() && bundled.isReadable())
+                    return bundled.absoluteFilePath();
+            }
+        }
+    }
+    return customManagedJdbcJar(kind);
 }
 
 QString jdbcJarPath(DatabaseKind kind, const QString& selected) {
@@ -379,8 +655,9 @@ QString jdbcJarPath(DatabaseKind kind, const QString& selected) {
 }
 
 DriverDownload driverDownload(DriverPackage package) {
-    auto jar = [](const QString& path, const char* digest) -> DriverDownload {
-        return {path.section('/', -1), QUrl(maven + path), QByteArray::fromHex(digest), 24 * mib, false};
+    const auto mavenBase = effectiveMavenBaseUrl();
+    auto jar = [&mavenBase](const QString& path, const char* digest, qint64 maxBytes = 24 * mib) -> DriverDownload {
+        return {path.section('/', -1), QUrl(mavenBase + path), QByteArray::fromHex(digest), maxBytes, false};
     };
     switch (package) {
     case DriverPackage::H2:
@@ -404,24 +681,18 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Trino:
         return jar("io/trino/trino-jdbc/484/trino-jdbc-484.jar",
                    "46476af2968e6f3234e8b22d7e29c26e6d7213ce88ab546a29c4c318c921cd34");
-    case DriverPackage::Spanner: {
-        auto download = jar("com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar",
-                            "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245");
-        download.maxBytes = 96 * mib;
-        return download;
-    }
+    case DriverPackage::Spanner:
+        return jar("com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar",
+                   "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245", 96 * mib);
     case DriverPackage::Iris:
         return jar("com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.jar",
                    "08469804eadbfe62f8139b42cd81af814180300f006d5132dd1ab11c8f9d80ce");
     case DriverPackage::Neo4j:
         return jar("org/neo4j/neo4j-jdbc-full-bundle/6.9.1/neo4j-jdbc-full-bundle-6.9.1.jar",
                    "ad2ea00288bd1ec40c65674cb8c44cf3e1e5c2975d997272149f10229be4c511");
-    case DriverPackage::Hive: {
-        auto download = jar("org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar",
-                            "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e");
-        download.maxBytes = 64 * mib;
-        return download;
-    }
+    case DriverPackage::Hive:
+        return jar("org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar",
+                   "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e", 64 * mib);
     case DriverPackage::Ignite2:
         return jar("org/apache/ignite/ignite-core/2.17.0/ignite-core-2.17.0.jar",
                    "99eb9daa15208b6aaf39adb11403b5f6a6380ace134a5100b9be349bc81901da");
@@ -437,6 +708,78 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::SqlServer:
         return jar("com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar",
                    "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6");
+    case DriverPackage::OceanBaseOracle:
+        return jar("com/oceanbase/oceanbase-client/2.4.19/oceanbase-client-2.4.19.jar",
+                   "d7c1511600b3e82e4c0dc5d426ec43aa39be9501fc6550713cb1c1a964d2ba60");
+    case DriverPackage::Firebird:
+        return jar("org/firebirdsql/jdbc/jaybird/6.0.7/jaybird-6.0.7.jar",
+                   "c0186747e4d56c6083095b722a6da2ae513735c9e6f53c17e48a42f4c4a12158");
+    case DriverPackage::Ignite3:
+        return jar("org/apache/ignite/ignite-jdbc/3.1.0/ignite-jdbc-3.1.0-all.jar",
+                   "7dc532e7aee33257c13595539e47f04ff776f431a28569d1658fe41cf97737df", 48 * mib);
+    case DriverPackage::IoTDb:
+        return jar("org/apache/iotdb/iotdb-jdbc/2.0.12/iotdb-jdbc-2.0.12-jar-with-dependencies.jar",
+                   "0947e82028e48861d416e37ad1dafe9b049d3d6e9f01d91325e3c8fccb734c47", 48 * mib);
+    case DriverPackage::YashanDb:
+        return jar("com/yashandb/yashandb-jdbc/1.10.19/yashandb-jdbc-1.10.19.jar",
+                   "8858d381801d82930b2f7ea378e50abcc4ee265fe5d35e073c8d08a379c301bc");
+    case DriverPackage::GBase8s:
+        return jar("com/gbasedbt/jdbc/3.6.5.218_nobson/jdbc-3.6.5.218_nobson.jar",
+                   "4d3b1dd24c454693d1a13d1dc0d5629b7ade62614ca5398eca3b1c29e890c904");
+    case DriverPackage::XuguDb:
+        return jar("com/xugudb/xugu-jdbc/12.3.9/xugu-jdbc-12.3.9.jar",
+                   "eab7e0ad4ea8c462f76dee11f0c0513dbff04da40005ec582d626ffca7eb3ced");
+    case DriverPackage::H2Legacy:
+        return jar("com/h2database/h2/2.1.214/h2-2.1.214.jar",
+                   "d623cdc0f61d218cf549a8d09f1c391ff91096116b22e2475475fce4fbe72bd0");
+    case DriverPackage::HsqlDb:
+        return jar("org/hsqldb/hsqldb/2.7.4/hsqldb-2.7.4.jar",
+                   "5fab2bb4384ac06b762638c8fa2740c944b8d080e4796c0c6c2af8b90dd4e5ad");
+    case DriverPackage::Derby:
+        return jar("org/apache/derby/derbyclient/10.14.2.0/derbyclient-10.14.2.0.jar",
+                   "2fdcd2a01cec01315c497e321940b7d39c1e8310d31922b3a0099ccefdd8bfbd");
+    case DriverPackage::Informix:
+        return jar("com/ibm/informix/jdbc/15.0.1.4/jdbc-15.0.1.4.jar",
+                   "152fe3380e414261266d7bde6bacae348c94b6db0cf16f969d1094368449cec7");
+    case DriverPackage::DatabricksSql:
+        return jar("com/databricks/databricks-jdbc/3.4.6/databricks-jdbc-3.4.6.jar",
+                   "e9a4c0735804d7d5440232198659ddd7a177f898634d128d9cbdac694a9f8de7", 64 * mib);
+    case DriverPackage::SapHana:
+        return jar("com/sap/cloud/db/jdbc/ngdbc/2.31.8/ngdbc-2.31.8.jar",
+                   "22ef2b215829852f944069764e12071ce789117213ab2e4a73c98e1a9f3de419");
+    case DriverPackage::Teradata:
+        return jar("com/teradata/jdbc/terajdbc/20.00.00.65/terajdbc-20.00.00.65.jar",
+                   "6621b83b46497a47b41ac3acb4cff07703cffae176e87ddf6274b52ce1798bf2");
+    case DriverPackage::Vertica:
+        return jar("com/vertica/jdbc/vertica-jdbc/25.3.0-0/vertica-jdbc-25.3.0-0.jar",
+                   "f43c4ed61a9639d95214e00c888fd21c4ea283d60ca2ce06c6855a774ff5e583");
+    case DriverPackage::Exasol:
+        return jar("com/exasol/exasol-jdbc/26.2.11/exasol-jdbc-26.2.11.jar",
+                   "b56c690c01c190c79b4062452db69de250c28dd087477a619f79b2350c65e0af");
+    case DriverPackage::Snowflake:
+        return jar("net/snowflake/snowflake-jdbc/4.4.2/snowflake-jdbc-4.4.2.jar",
+                   "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8", 128 * mib);
+    case DriverPackage::Redshift:
+        return jar("com/amazon/redshift/redshift-jdbc42/2.3.0/redshift-jdbc42-2.3.0.jar",
+                   "133009e292b583654c45e37bce15947d4e17a60a5804f730cb8abd22320b4295");
+    case DriverPackage::Kyuubi:
+        return jar("org/apache/kyuubi/kyuubi-hive-jdbc-shaded/1.13.0/kyuubi-hive-jdbc-shaded-1.13.0.jar",
+                   "9a41fcb10709381e811b186802ea317f2b7e2f1ebf4ff2d4e26a7ca9b5239021", 48 * mib);
+    case DriverPackage::Dremio:
+        return jar("org/apache/arrow/flight-sql-jdbc-driver/20.0.0/flight-sql-jdbc-driver-20.0.0.jar",
+                   "dcab7a551324d02bda3ebf2e4e5e29ec62f40d12eb561b8991e144a6bcc7a2a9", 64 * mib);
+    case DriverPackage::Phoenix:
+        return jar("org/apache/phoenix/phoenix-queryserver-client/6.0.0/phoenix-queryserver-client-6.0.0.jar",
+                   "94e634ded958525f1dee090999c77ab1d0e7e022ea2767b0c73416cc67c8ebcf");
+    case DriverPackage::Kylin:
+        return jar("org/apache/kylin/kylin-jdbc/5.0.5/kylin-jdbc-5.0.5.jar",
+                   "e4ec598dac5a05b46c0f9f7032068bde6a55fec46a6ed3a35a21880ef14b3c87");
+    case DriverPackage::Impala:
+        // Hosted on Cloudera's official repository rather than Maven Central mirrors.
+        return {QStringLiteral("ImpalaJDBC42-2.6.26.1031.jar"),
+                QUrl(QStringLiteral("https://repository.cloudera.com/repository/cloudera-repos/Impala/ImpalaJDBC42/2.6.26.1031/ImpalaJDBC42-2.6.26.1031.jar")),
+                QByteArray::fromHex("22d4f3a39d11e8a75ce335b76c44383c8c66c11bc0bfb0b87f5c3012382b790c"),
+                24 * mib, false};
     case DriverPackage::Java:
     case DriverPackage::Redis: {
         const auto platform = packagePlatform();
@@ -448,6 +791,31 @@ DriverDownload driverDownload(DriverPackage package) {
             ? QStringLiteral(".zip") : QStringLiteral(".tar.gz");
         return {QString("Quesail-%1-%2-%3%4").arg(quesail::coreVersionString(), prefix, platform, ext), {},
                 {}, package == DriverPackage::Java ? 180 * mib : 8 * mib, true};
+    }
+    case DriverPackage::MongoWorker:
+    case DriverPackage::CassandraWorker:
+    case DriverPackage::KafkaWorker:
+    case DriverPackage::ZooKeeperWorker:
+    case DriverPackage::DuckDbWorker:
+    case DriverPackage::NebulaWorker: {
+        const auto platform = packagePlatform();
+        if (platform.isEmpty() || platform == QStringLiteral("windows7-x86_64"))
+            return {};
+        const char* label = nullptr;
+        switch (package) {
+        case DriverPackage::MongoWorker: label = "Mongo"; break;
+        case DriverPackage::CassandraWorker: label = "Cassandra"; break;
+        case DriverPackage::KafkaWorker: label = "Kafka"; break;
+        case DriverPackage::ZooKeeperWorker: label = "ZooKeeper"; break;
+        case DriverPackage::DuckDbWorker: label = "DuckDB"; break;
+        case DriverPackage::NebulaWorker: label = "Nebula"; break;
+        default: break;
+        }
+        const auto ext = platform.startsWith(QStringLiteral("windows"))
+            ? QStringLiteral(".zip") : QStringLiteral(".tar.gz");
+        const qint64 maxBytes = package == DriverPackage::DuckDbWorker ? 96 * mib : 48 * mib;
+        return {QString("Quesail-%1-Worker-%2-%3%4").arg(quesail::coreVersionString(), QLatin1String(label), platform, ext),
+                {}, {}, maxBytes, true};
     }
     }
     return {};

@@ -642,6 +642,8 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
             node.schema=row.value(2).toString();
             node.detail=node.key+(row.value(3).toBool() ?
                 (row.value(4).toBool()?" · 已启用":" · 无效"):" · 已禁用");
+            node.tableProperties[QStringLiteral("objectStatus")] =
+                row.value(4).toBool() ? QStringLiteral("VALID") : QStringLiteral("INVALID");
             node.tableProperties["xuguTriggerId"]=row.value(5).toString();
             node.tableProperties["xuguTriggerTableSchema"]=row.value(6).toString();
             node.expandable=false;
@@ -706,6 +708,13 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
               lit(scope, k) +
               (table.isEmpty() ? QString{} : " AND EVENT_OBJECT_TABLE=" + lit(table, k)) +
               " ORDER BY EVENT_OBJECT_TABLE,TRIGGER_NAME";
+    else if (usesOracleSql(k) || k == K::Dameng || k == K::YashanDb)
+        sql = "SELECT t.trigger_name,t.table_name,t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' "
+              "END,o.status FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner "
+              "AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" +
+              lit(scope, k) + " AND t.table_name IS NOT NULL" +
+              (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) +
+              " ORDER BY t.table_name,t.trigger_name";
     else
         sql = "SELECT trigger_name,table_name,owner,CASE WHEN status='ENABLED' THEN 'O' ELSE 'D' "
               "END FROM all_triggers WHERE owner=" +
@@ -727,6 +736,19 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
                     : row[3].toString() == "A"                             ? "ALWAYS"
                     : row[3].toString() == "X" || row[3].toString() == "N" ? "无效"
                                                                            : "已启用");
+        if (k == K::Db2) {
+            const QString v = row[3].toString().trimmed().toUpper();
+            n.tableProperties[QStringLiteral("objectStatus")] =
+                (v == QLatin1String("N") || v == QLatin1String("X")) ? QStringLiteral("INVALID")
+                                                                     : QStringLiteral("VALID");
+        } else if (row.size() > 4) {
+            const QString status = row[4].toString().trimmed();
+            if (!status.isEmpty()) {
+                n.tableProperties[QStringLiteral("objectStatus")] = status;
+                if (status.compare(QLatin1String("VALID"), Qt::CaseInsensitive) != 0)
+                    n.detail += QStringLiteral(" · ") + status.toUpper();
+            }
+        }
         out.nodes << n;
     }
     return out;

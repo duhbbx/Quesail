@@ -1,6 +1,8 @@
 #include "quesail/spanner.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/table_design.hpp"
 
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -100,6 +102,10 @@ QString constraint(const ConnectionProfile& profile,const CatalogNode& table,con
         (profile.driver==K::SpannerPostgres && !item.enabled) ||
         !QStringList{"NO ACTION","CASCADE","SET NULL"}.contains(item.onDelete))
         fail("请选择支持的 Spanner 外键规则和成对字段。");
+    if (const QString dup = findDuplicateColumnName(item.columns, profile.driver); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键本地字段重复：%1")).arg(dup));
+    if (const QString dup = findDuplicateColumnName(item.referenceColumns, profile.driver); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("外键引用字段重复：%1")).arg(dup));
     auto reference=table;
     reference.schema=item.referenceSchema;
     reference.object=item.referenceTable;
@@ -115,6 +121,19 @@ QString indexDdl(const ConnectionProfile& profile,const CatalogNode& table,const
     auto index=table;
     index.object=item.name;
     const auto keys=parseIdentifierList(item.expression,profile.driver);
+    if (const QString dup = findDuplicateColumnName(keys, profile.driver); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("索引字段重复：%1")).arg(dup));
+    if (const QString dup = findDuplicateColumnName(item.referenceColumns, profile.driver); !dup.isEmpty())
+        fail(quesail::trText(QStringLiteral("INCLUDE 字段重复：%1")).arg(dup));
+    const bool ignoreCase = tableColumnsCaseInsensitive(profile.driver);
+    for (const auto& inc : item.referenceColumns) {
+        const QString incKey = ignoreCase ? inc.trimmed().toCaseFolded() : inc.trimmed();
+        if (std::any_of(keys.cbegin(), keys.cend(), [&](const QString& kc) {
+                return (ignoreCase ? kc.trimmed().toCaseFolded() : kc.trimmed()) == incKey;
+            })) {
+            fail(quesail::trText(QStringLiteral("INCLUDE 字段不能与索引字段重复：%1")).arg(inc.trimmed()));
+        }
+    }
     const bool postgres=profile.driver==K::SpannerPostgres;
     auto ddl="CREATE "+QString(item.unique ? "UNIQUE " : "")+
         (!postgres && item.method=="NULL_FILTERED" ? "NULL_FILTERED " : "")+

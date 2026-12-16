@@ -92,7 +92,8 @@ void styleSelectRows(Select* combo, QAbstractItemView* view) {
 Select::Select(QWidget* parent) : QComboBox(parent) {
     // Use Qt's item view popup on macOS as well, so it can share the row styles.
     setStyleSheet("QComboBox { combobox-popup:0; border-radius:6px; }"
-                  "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
+                  "QComboBox QLineEdit, QComboBox QLineEdit:focus { border:0; border-radius:0; padding:0; min-height:0; background:transparent; }"
+                  "QComboBox QLineEdit QToolButton, QComboBox QLineEdit QToolButton:hover, QComboBox QLineEdit QToolButton:pressed { border:0; padding:0; background:transparent; }");
 }
 
 void Select::enableTextFilter() {

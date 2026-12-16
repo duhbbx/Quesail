@@ -722,7 +722,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                 [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
-                    if (result.applied || result.cancelled) {
+                    if (result.applied || result.cancelled || change == Change::Compile) {
                         if (change == Change::Compile)
                             navigation_->refreshFolder(id, node,
                                 quesail::isPackageObject(node.kind) ? QString("packages")

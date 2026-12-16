@@ -213,5 +213,6 @@ QJsonObject mongoDeleteDocumentCommand(const QString& collection,
 QJsonObject mongoExplainCommand(const QString& innerCommandJson,
                                 const QString& verbosity = QStringLiteral("executionStats"),
                                 QString* error = nullptr);
+QString serializeMongoCommandJson(const QJsonObject& command, bool indented = false);
 MongoExplainSummary summarizeMongoExplainReply(const QString& replyJson);
 }

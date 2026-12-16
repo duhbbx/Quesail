@@ -4913,6 +4913,172 @@ void WorkbenchRegressionTest::testSprintXFeatures() {
         childTbl.objects << fk;
         QCOMPARE(quesail::orderTablesForDataGeneration({childTbl, parentTbl}),
                  (QStringList{QStringLiteral("customers"), QStringLiteral("invoices")}));
+
+        // Coexisting case-distinct tables in the same schema must preserve exact casing & FK edges
+        quesail::TableDefinition upperParent, upperChild, lowerParent, lowerChild;
+        upperParent.node.schema = QStringLiteral("APP");
+        upperParent.node.object = QStringLiteral("CUSTOMERS");
+        lowerParent.node.schema = QStringLiteral("APP");
+        lowerParent.node.object = QStringLiteral("customers");
+
+        upperChild.node.schema = QStringLiteral("APP");
+        upperChild.node.object = QStringLiteral("ORDERS");
+        quesail::TableObject upperFk;
+        upperFk.kind = quesail::TableObjectKind::ForeignKey;
+        upperFk.name = QStringLiteral("FK_ORDERS_CUSTOMERS");
+        upperFk.referenceSchema = QStringLiteral("APP");
+        upperFk.referenceTable = QStringLiteral("CUSTOMERS");
+        upperFk.enabled = true;
+        upperChild.objects << upperFk;
+
+        lowerChild.node.schema = QStringLiteral("APP");
+        lowerChild.node.object = QStringLiteral("orders");
+        quesail::TableObject lowerFk;
+        lowerFk.kind = quesail::TableObjectKind::ForeignKey;
+        lowerFk.name = QStringLiteral("fk_orders_customers");
+        lowerFk.referenceSchema = QStringLiteral("APP");
+        lowerFk.referenceTable = QStringLiteral("customers");
+        lowerFk.enabled = true;
+        lowerChild.objects << lowerFk;
+
+        // Place CUSTOMERS and orders before customers so case-folding would wrongly link orders -> CUSTOMERS
+        const QStringList exactOrdered = quesail::orderTablesForDataGeneration(
+            {upperParent, lowerChild, lowerParent, upperChild});
+        QCOMPARE(exactOrdered.size(), 4);
+        QVERIFY(exactOrdered.contains(QStringLiteral("CUSTOMERS"), Qt::CaseSensitive));
+        QVERIFY(exactOrdered.contains(QStringLiteral("customers"), Qt::CaseSensitive));
+        QVERIFY(exactOrdered.contains(QStringLiteral("ORDERS"), Qt::CaseSensitive));
+        QVERIFY(exactOrdered.contains(QStringLiteral("orders"), Qt::CaseSensitive));
+        QVERIFY(exactOrdered.indexOf(QStringLiteral("CUSTOMERS")) < exactOrdered.indexOf(QStringLiteral("ORDERS")));
+        QVERIFY(exactOrdered.indexOf(QStringLiteral("customers")) < exactOrdered.indexOf(QStringLiteral("orders")));
+
+        const auto subLower = quesail::selectTablesForExport(
+            {upperParent, lowerChild, lowerParent, upperChild},
+            {QStringLiteral("APP.orders")}, true, false);
+        QCOMPARE(subLower.orderedIndices.size(), 2);
+        QCOMPARE(subLower.orderedIndices.at(0), 2); // customers
+        QCOMPARE(subLower.orderedIndices.at(1), 1); // orders
+    }
+
+    // Duplicate column extraction and validation in indexes, foreign keys, and INCLUDE columns
+    {
+        QCOMPARE(quesail::extractIndexKeyColumnNames(
+                     QStringLiteral("`column_3`, `column_3`, `column_3`"), quesail::DatabaseKind::MySQL),
+                 (QStringList{QStringLiteral("column_3"), QStringLiteral("column_3"), QStringLiteral("column_3")}));
+        QCOMPARE(quesail::extractIndexKeyColumnNames(
+                     QStringLiteral("`column_3`(10), `column_3` DESC"), quesail::DatabaseKind::MySQL),
+                 (QStringList{QStringLiteral("column_3"), QStringLiteral("column_3")}));
+        QCOMPARE(quesail::extractIndexKeyColumnNames(
+                     QStringLiteral("\"col\" ASC, \"col\" DESC"), quesail::DatabaseKind::PostgreSQL),
+                 (QStringList{QStringLiteral("col"), QStringLiteral("col")}));
+        QVERIFY(quesail::extractIndexKeyColumnNames(
+                    QStringLiteral("LOWER(email), UPPER(email)"), quesail::DatabaseKind::PostgreSQL)
+                    .isEmpty());
+        QCOMPARE(quesail::extractIndexKeyColumnNames(
+                     QStringLiteral("a, LOWER(a)"), quesail::DatabaseKind::PostgreSQL),
+                 (QStringList{QStringLiteral("a")}));
+
+        const auto makeColumn = [](const QString& name, const QString& type, bool nullable, int pk) {
+            quesail::TableColumn col;
+            col.originalName = name;
+            col.name = name;
+            col.type = type;
+            col.nullable = nullable;
+            col.primaryKey = pk;
+            return col;
+        };
+
+        quesail::ConnectionProfile mysql;
+        mysql.driver = quesail::DatabaseKind::MySQL;
+        quesail::TableDefinition before, after;
+        after.exists = before.exists = true;
+        after.node.kind = before.node.kind = QStringLiteral("table");
+        after.node.database = before.node.database = QStringLiteral("shop");
+        after.node.object = before.node.object = QStringLiteral("testaaaaa");
+        const auto c1 = makeColumn(QStringLiteral("id"), QStringLiteral("INT"), false, 1);
+        const auto c2 = makeColumn(QStringLiteral("column_3"), QStringLiteral("VARCHAR(64)"), true, 0);
+        const auto c3 = makeColumn(QStringLiteral("email"), QStringLiteral("VARCHAR(120)"), true, 0);
+        before.columns = {c1, c2, c3};
+        after.columns = {c1, c2, c3};
+
+        // MySQL rejects duplicate index columns (same name, case-insensitive, or prefix length)
+        quesail::TableObject dupIdx;
+        dupIdx.kind = quesail::TableObjectKind::Index;
+        dupIdx.name = QStringLiteral("idx_dup");
+        dupIdx.expression = QStringLiteral("`column_3`, `column_3`, `column_3`");
+        after.objects = {dupIdx};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(mysql, before, after));
+
+        after.objects[0].expression = QStringLiteral("`column_3`, `COLUMN_3`");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(mysql, before, after));
+
+        after.objects[0].expression = QStringLiteral("`column_3`(10), `column_3` DESC");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(mysql, before, after));
+
+        // MySQL rejects duplicate FK local and referenced columns
+        quesail::TableObject fk;
+        fk.kind = quesail::TableObjectKind::ForeignKey;
+        fk.name = QStringLiteral("fk_dup");
+        fk.referenceTable = QStringLiteral("parents");
+        fk.columns = {QStringLiteral("id"), QStringLiteral("ID")};
+        fk.referenceColumns = {QStringLiteral("p1"), QStringLiteral("p2")};
+        after.objects = {fk};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(mysql, before, after));
+
+        fk.columns = {QStringLiteral("id"), QStringLiteral("column_3")};
+        fk.referenceColumns = {QStringLiteral("p1"), QStringLiteral("P1")};
+        after.objects = {fk};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(mysql, before, after));
+
+        // PostgreSQL: case-distinct columns allowed, exact duplicates / INCLUDE duplicates / overlap rejected
+        quesail::ConnectionProfile pg;
+        pg.driver = quesail::DatabaseKind::PostgreSQL;
+        quesail::TableDefinition pgBefore, pgAfter;
+        pgAfter.exists = pgBefore.exists = true;
+        pgAfter.node.kind = pgBefore.node.kind = QStringLiteral("table");
+        pgAfter.node.schema = pgBefore.node.schema = QStringLiteral("public");
+        pgAfter.node.object = pgBefore.node.object = QStringLiteral("items");
+        const auto pLow = makeColumn(QStringLiteral("col"), QStringLiteral("int"), false, 1);
+        const auto pUp = makeColumn(QStringLiteral("COL"), QStringLiteral("int"), true, 0);
+        const auto pEmail = makeColumn(QStringLiteral("email"), QStringLiteral("text"), true, 0);
+        pgBefore.columns = {pLow, pUp, pEmail};
+        pgAfter.columns = {pLow, pUp, pEmail};
+
+        quesail::TableObject pgIdx;
+        pgIdx.kind = quesail::TableObjectKind::Index;
+        pgIdx.name = QStringLiteral("idx_pg");
+        pgIdx.expression = QStringLiteral("\"col\", \"COL\"");
+        pgAfter.objects = {pgIdx};
+        QVERIFY(!quesail::tableChangeSql(pg, pgBefore, pgAfter).isEmpty());
+
+        pgAfter.objects[0].expression = QStringLiteral("LOWER(email), UPPER(email)");
+        QVERIFY(!quesail::tableChangeSql(pg, pgBefore, pgAfter).isEmpty());
+
+        pgAfter.objects[0].expression = QStringLiteral("\"col\" ASC, \"col\" DESC");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(pg, pgBefore, pgAfter));
+
+        pgAfter.objects[0].expression = QStringLiteral("\"col\"");
+        pgAfter.objects[0].constraint = true;
+        pgAfter.objects[0].unique = true;
+        pgAfter.objects[0].expression = QStringLiteral("\"col\", \"col\"");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(pg, pgBefore, pgAfter));
+
+        pgAfter.objects[0].constraint = false;
+        pgAfter.objects[0].expression = QStringLiteral("\"col\"");
+        pgAfter.objects[0].includedColumns = {QStringLiteral("COL"), QStringLiteral("COL")};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(pg, pgBefore, pgAfter));
+
+        pgAfter.objects[0].includedColumns = {QStringLiteral("col")};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(pg, pgBefore, pgAfter));
+
+        // Dameng: rejects exact duplicate index columns, allows distinct case
+        quesail::ConnectionProfile dm;
+        dm.driver = quesail::DatabaseKind::Dameng;
+        pgAfter.objects[0].includedColumns.clear();
+        pgAfter.objects[0].expression = QStringLiteral("\"col\", \"COL\"");
+        QVERIFY(!quesail::tableChangeSql(dm, pgBefore, pgAfter).isEmpty());
+        pgAfter.objects[0].expression = QStringLiteral("\"COL\", \"COL\"");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::tableChangeSql(dm, pgBefore, pgAfter));
     }
 }
 
@@ -5901,5 +6067,82 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
             QStringLiteral("/../../etc/backups"), QStringLiteral("../prod"), QStringLiteral("app"), QStringLiteral("sql"), dt);
         QVERIFY(!safeKey.contains(QStringLiteral("..")));
         QVERIFY(!safeKey.startsWith(QLatin1Char('/')));
+    }
+
+    // Invalid object health classification, batch compile capabilities, & folder/schema actions
+    {
+        using quesail::CatalogNode;
+        using quesail::CatalogObjectHealth;
+        using quesail::DatabaseKind;
+        using quesail::NodeAction;
+
+        CatalogNode proc;
+        proc.kind = QStringLiteral("procedure");
+        proc.name = proc.object = QStringLiteral("P_CALC");
+        proc.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("INVALID");
+        QCOMPARE(quesail::catalogObjectHealth(proc), CatalogObjectHealth::Invalid);
+
+        proc.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("COMPILATION_ERROR");
+        QCOMPARE(quesail::catalogObjectHealth(proc), CatalogObjectHealth::Invalid);
+
+        proc.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("VALID");
+        QCOMPARE(quesail::catalogObjectHealth(proc), CatalogObjectHealth::Normal);
+
+        CatalogNode pkg;
+        pkg.kind = QStringLiteral("package");
+        pkg.name = pkg.object = QStringLiteral("PKG_API");
+        pkg.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("BODY_INVALID");
+        QCOMPARE(quesail::catalogObjectHealth(pkg), CatalogObjectHealth::Warning);
+
+        CatalogNode mv;
+        mv.kind = QStringLiteral("materializedView");
+        mv.name = mv.object = QStringLiteral("MV_SALES");
+        mv.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("NEEDS_COMPILE");
+        QCOMPARE(quesail::catalogObjectHealth(mv), CatalogObjectHealth::Warning);
+
+        CatalogNode trgFallback;
+        trgFallback.kind = QStringLiteral("trigger");
+        trgFallback.name = QStringLiteral("TRG_AUDIT");
+        trgFallback.detail = QStringLiteral("ORDERS · INVALID");
+        QCOMPARE(quesail::catalogObjectHealth(trgFallback), CatalogObjectHealth::Invalid);
+
+        CatalogNode folder;
+        folder.kind = QStringLiteral("views");
+        folder.tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("INVALID");
+        QCOMPARE(quesail::catalogObjectHealth(folder), CatalogObjectHealth::Normal);
+
+        QVERIFY(quesail::supportsBatchCompile(DatabaseKind::Oracle));
+        QVERIFY(quesail::supportsBatchCompile(DatabaseKind::Dameng));
+        QVERIFY(quesail::supportsBatchCompile(DatabaseKind::YashanDb));
+        QVERIFY(quesail::supportsBatchCompile(DatabaseKind::Db2));
+        QVERIFY(quesail::supportsBatchCompile(DatabaseKind::PostgreSQL));
+        QVERIFY(!quesail::supportsBatchCompile(DatabaseKind::SQLite));
+
+        QVERIFY(quesail::supportsNativeInvalidObjectQuery(DatabaseKind::Oracle));
+        QVERIFY(quesail::supportsNativeInvalidObjectQuery(DatabaseKind::Dameng));
+        QVERIFY(quesail::supportsNativeInvalidObjectQuery(DatabaseKind::YashanDb));
+        QVERIFY(quesail::supportsNativeInvalidObjectQuery(DatabaseKind::Db2));
+        QVERIFY(!quesail::supportsNativeInvalidObjectQuery(DatabaseKind::PostgreSQL));
+
+        for (const auto driver : {DatabaseKind::Oracle, DatabaseKind::Dameng, DatabaseKind::OceanBaseOracle}) {
+            for (const char *kind : {"schema", "views", "materializedViews", "functions", "procedures", "triggers", "packages"}) {
+                CatalogNode n;
+                n.kind = QString::fromLatin1(kind);
+                n.schema = QStringLiteral("APP_USER");
+                n.name = n.schema;
+                QVERIFY2(quesail::nodeActions(n, true, driver).contains(NodeAction::BatchCompileInvalid), kind);
+            }
+            CatalogNode sysSchema;
+            sysSchema.kind = QStringLiteral("schema");
+            sysSchema.schema = QStringLiteral("SYS");
+            sysSchema.name = QStringLiteral("SYS");
+            QVERIFY(!quesail::nodeActions(sysSchema, true, driver).contains(NodeAction::BatchCompileInvalid));
+        }
+
+        const QString yashanQuery = quesail::invalidObjectsQuerySql(DatabaseKind::YashanDb, QStringLiteral("APP_USER"));
+        QVERIFY(yashanQuery.contains(QStringLiteral("SYS.ALL_OBJECTS"), Qt::CaseInsensitive));
+        QCOMPARE(quesail::buildCompileObjectSql(DatabaseKind::YashanDb,
+                     {QStringLiteral("APP"), QStringLiteral("FN_TAX"), QStringLiteral("FUNCTION"), QStringLiteral("INVALID")}),
+                 QStringLiteral("ALTER FUNCTION \"APP\".\"FN_TAX\" COMPILE"));
     }
 }

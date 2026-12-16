@@ -658,7 +658,7 @@ QString formatMongoInsertScript(const QString &collection,
     }
     QJsonObject cmd = buildMongoInsertCommand(coll, arr);
     cmd.insert(QStringLiteral("ordered"), ordered);
-    return QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Indented));
+    return serializeMongoCommandJson(cmd, true);
 }
 
 QString normalizeRelationalTemporalCell(const QString &raw, const QString &colType) {
@@ -929,7 +929,7 @@ DocumentGenerationResult executeDocumentDataGeneration(const ConnectionProfile &
                     arr.append(d);
                 QJsonObject payload = buildMongoInsertCommand(targetName, arr);
                 payload.insert(QStringLiteral("ordered"), effective.mongoOrdered);
-                command = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                command = serializeMongoCommandJson(payload, false);
             }
 
             QueryLimits limits;

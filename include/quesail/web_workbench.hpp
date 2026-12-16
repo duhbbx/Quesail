@@ -17,6 +17,7 @@ struct WebWorkbenchConfig {
     QString bindAddress = QStringLiteral("127.0.0.1");
     quint16 port = 8420;
     QString authToken;
+    std::function<bool(const QString &bearerToken, QString *subjectOut)> externalTokenVerifier;
     QString dataDirectory;
     int maxResultRows = 1000;
     qint64 maxResultBytes = 4 * 1024 * 1024;

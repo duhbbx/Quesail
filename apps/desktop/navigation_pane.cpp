@@ -383,9 +383,22 @@ class NavigationOrderItem final : public QTreeWidgetItem {
     }
 };
 
+QString catalogItemTooltip(const quesail::CatalogNode &node) {
+    const auto health = quesail::catalogObjectHealth(node);
+    if (health == quesail::CatalogObjectHealth::Normal)
+        return node.detail;
+    const QString summary = health == quesail::CatalogObjectHealth::Invalid
+        ? quesail::trText(QStringLiteral("对象状态无效，建议重新编译"))
+        : quesail::trText(QStringLiteral("对象状态存在告警，建议检查或重新编译"));
+    return node.detail.trimmed().isEmpty()
+        ? summary
+        : quesail::trText(QStringLiteral("%1\n%2")).arg(summary, node.detail);
+}
+
 bool batchSelectable(const QModelIndex& index) {
     const auto kind = index.data(CatalogRole).value<quesail::CatalogNode>().kind;
-    return kind == "table" || quesail::isSourceRelation(kind) || quesail::isRoutineObject(kind);
+    return kind == "table" || quesail::isSourceRelation(kind) || quesail::isRoutineObject(kind) ||
+           kind == "trigger" || quesail::isPackageObject(kind);
 }
 
 class NavigationTree final : public quesail::ui::ObjectTree {
@@ -716,22 +729,29 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
 
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
                              const QModelIndex &index) const override {
-        const auto themeSpec = quesail::activeThemeSpec();
-        const bool isDb = index.data(DatabaseArtworkRole).toBool();
-        if (!isDb && !themeSpec.isDark)
-            return option.icon;
         if (option.icon.isNull())
             return option.icon;
+        const auto themeSpec = quesail::activeThemeSpec();
+        const bool isDb = index.data(DatabaseArtworkRole).toBool();
+        const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
+        const auto health = quesail::catalogObjectHealth(node);
+        if (!isDb && !themeSpec.isDark && health == quesail::CatalogObjectHealth::Normal)
+            return option.icon;
 
-        const QString cacheKey = QStringLiteral("%1:%2:%3:%4")
+        const QString cacheKey = QStringLiteral("%1:%2:%3:%4:%5")
                                      .arg(option.icon.cacheKey())
                                      .arg(isDb ? 1 : 0)
                                      .arg(themeSpec.isDark ? 1 : 0)
-                                     .arg(themeSpec.id);
+                                     .arg(themeSpec.id)
+                                     .arg(static_cast<int>(health));
         if (const auto *adapted = databaseArtwork_.object(cacheKey))
             return *adapted;
 
-        const QIcon result = adaptNavigationIconForTheme(option.icon, themeSpec, isDb);
+        QIcon result = (isDb || themeSpec.isDark)
+            ? adaptNavigationIconForTheme(option.icon, themeSpec, isDb)
+            : option.icon;
+        if (health != quesail::CatalogObjectHealth::Normal)
+            result = quesail::ui::decorateIconWithHealthBadge(result, health, themeSpec);
         databaseArtwork_.insert(cacheKey, new QIcon(result));
         return result;
     }
@@ -1986,7 +2006,8 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
         const auto missing = quesail::checkMissingDriverForConnection(*p);
         if (missing.reason == quesail::MissingDriverReason::JdbcJar ||
             missing.reason == quesail::MissingDriverReason::JavaRuntime ||
-            missing.reason == quesail::MissingDriverReason::RedisLibrary) {
+            missing.reason == quesail::MissingDriverReason::RedisLibrary ||
+            missing.reason == quesail::MissingDriverReason::WorkerComponent) {
             emit missingDriverDetected(id, p->driver, missing.managedDownloadAvailable, missing.message);
             return;
         }
@@ -2028,7 +2049,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         item->setText(0, quesail::catalogNodeLabel(node));
     if (node.kind == "column" && !node.detail.isEmpty())
         item->setText(0, node.name + ' ' + node.detail);
-    item->setToolTip(0, node.detail);
+    item->setToolTip(0, catalogItemTooltip(node));
     if (node.expandable)
         item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
     if (node.kind == "database" || node.kind == "schema")
@@ -2212,8 +2233,10 @@ void NavigationPane::reconcileCatalogChildren(
         if (previous.comment != node.comment || previous.detail != node.detail ||
             previous.tableProperties != node.tableProperties)
             child->setData(0, CatalogRole, QVariant::fromValue(node));
+        if (previous.detail != node.detail || previous.tableProperties != node.tableProperties) {
+            child->setToolTip(0, catalogItemTooltip(node));
+        }
         if (previous.detail != node.detail) {
-            child->setToolTip(0, node.detail);
             if (node.kind == "column")
                 child->setText(0, node.name + (node.detail.isEmpty()
                                                    ? QString{}

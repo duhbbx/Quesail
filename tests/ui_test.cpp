@@ -5888,6 +5888,46 @@ void UiTest::serverAccountsWorkspaceScopeAndRestore() {
     QCOMPARE(state["database"].toString(),QString("owned"));
     QCOMPARE(state["filter"].toString(),QString("owned"));
     QCOMPARE(state["type"].toInt(),2);
+    auto *newRole = pane.findChild<QToolButton *>("serverAccountNewRole");
+    auto *newUser = pane.findChild<QToolButton *>("serverAccountNewUser");
+    QVERIFY(newRole && newUser);
+    pane.resize(900, 600);
+    pane.show();
+    const auto checkAccountDialog = [&](QToolButton *trigger, const QString &expectedTitle,
+                                        int expectedVisible, int expectedHidden) {
+        bool inspected = false;
+        int visibleInputs = 0;
+        int hiddenInputs = 0;
+        int minWidth = 0;
+        QString actualTitle;
+        QTimer::singleShot(0, &pane, [&] {
+            auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (modal) {
+                QApplication::processEvents();
+                actualTitle = modal->windowTitle();
+                for (const auto *edit : modal->findChildren<QLineEdit *>()) {
+                    if (!edit->isHidden() && edit->isVisible()) {
+                        ++visibleInputs;
+                        minWidth = minWidth == 0 ? edit->geometry().width()
+                                                 : qMin(minWidth, edit->geometry().width());
+                    } else {
+                        ++hiddenInputs;
+                    }
+                }
+                inspected = true;
+                modal->reject();
+            }
+        });
+        emit trigger->clicked();
+        QVERIFY(inspected);
+        QCOMPARE(actualTitle, expectedTitle);
+        QCOMPARE(visibleInputs, expectedVisible);
+        QCOMPARE(hiddenInputs, expectedHidden);
+        QVERIFY2(minWidth > 100, qPrintable(QString("width=%1").arg(minWidth)));
+    };
+    checkAccountDialog(newRole, QStringLiteral("新建角色"), 1, 3);
+    checkAccountDialog(newUser, QStringLiteral("新建用户"), 3, 1);
+
     auto *refresh = pane.findChild<QToolButton *>("serverAccountsRefresh");
     QVERIFY(refresh);
     refresh->click();
@@ -6253,6 +6293,15 @@ void UiTest::dataGeneratorMultiTableFkOrderingAndBatchGeneration() {
     relGenMode->setCurrentIndex(relGenMode->findData(QStringLiteral("multi")));
     QVERIFY(multiTableList->isVisible());
 
+    // Auto-sort resolves parent-child FK topology on entering multi-table mode before manual click
+    QTRY_VERIFY_WITH_TIMEOUT(
+        orderHint->text().contains(QStringLiteral("departments -> employees -> tasks")) &&
+            !orderHint->text().contains(QStringLiteral("警告")),
+        5000);
+    QCOMPARE(multiTableList->item(0, 0)->text(), QStringLiteral("departments"));
+    QCOMPARE(multiTableList->item(1, 0)->text(), QStringLiteral("employees"));
+    QCOMPARE(multiTableList->item(2, 0)->text(), QStringLiteral("tasks"));
+
     // Configure per-table row counts: departments=3, employees=6, tasks=9
     for (int r = 0; r < multiTableList->rowCount(); ++r) {
         const QString tbl = multiTableList->item(r, 0)->text();
@@ -6357,6 +6406,125 @@ void UiTest::dataGeneratorMultiTableFkOrderingAndBatchGeneration() {
         if (tbl == QLatin1String("a_child")) aChildRow = r;
     }
     QVERIFY(zParentRow >= 0 && aChildRow >= 0 && zParentRow < aChildRow);
+
+    // Verify uppercase / mixed-case table names keep exact case across objectSelect_, multi-table FK sort, and preview SQL
+    ConnectionProfile upperDb;
+    upperDb.id = QStringLiteral("dg-upper-case");
+    upperDb.name = QStringLiteral("Uppercase SQLite");
+    upperDb.driver = DatabaseKind::SQLite;
+    upperDb.database = directory.filePath(QStringLiteral("upper_case.db"));
+    {
+        sqlite3 *handle = nullptr;
+        QCOMPARE(sqlite3_open(upperDb.database.toUtf8().constData(), &handle), SQLITE_OK);
+        char *errMsg = nullptr;
+        const int rc = sqlite3_exec(
+            handle,
+            "CREATE TABLE \"CUSTOMERS\" (id INTEGER PRIMARY KEY, \"NAME\" TEXT NOT NULL);"
+            "CREATE TABLE \"ORDER_ITEMS\" (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES \"CUSTOMERS\"(id));"
+            "CREATE TABLE \"MixedCase_Log\" (id INTEGER PRIMARY KEY, msg TEXT);",
+            nullptr, nullptr, &errMsg);
+        if (errMsg) sqlite3_free(errMsg);
+        sqlite3_close(handle);
+        QCOMPARE(rc, SQLITE_OK);
+    }
+    auto *objectSelect = pane.findChild<QComboBox *>(QStringLiteral("dgObjectSelect"));
+    auto *statusLabel = pane.findChild<QLabel *>(QStringLiteral("dgStatusLabel"));
+    QVERIFY(objectSelect && statusLabel);
+    relGenMode->setCurrentIndex(relGenMode->findData(QStringLiteral("single")));
+    profiles.append(upperDb);
+    pane.refreshConnections();
+    connSelect->setCurrentIndex(connSelect->findData(upperDb.id));
+    QTRY_VERIFY_WITH_TIMEOUT(objectSelect->count() == 3 && multiTableList->rowCount() == 3, 5000);
+    QVERIFY(objectSelect->findText(QStringLiteral("CUSTOMERS"), Qt::MatchFixedString | Qt::MatchCaseSensitive) >= 0);
+    QVERIFY(objectSelect->findText(QStringLiteral("ORDER_ITEMS"), Qt::MatchFixedString | Qt::MatchCaseSensitive) >= 0);
+    QVERIFY(objectSelect->findText(QStringLiteral("MixedCase_Log"), Qt::MatchFixedString | Qt::MatchCaseSensitive) >= 0);
+
+    const int orderItemsIdx = objectSelect->findText(QStringLiteral("ORDER_ITEMS"), Qt::MatchFixedString | Qt::MatchCaseSensitive);
+    QVERIFY(orderItemsIdx >= 0);
+    objectSelect->setCurrentIndex(orderItemsIdx);
+    QTRY_VERIFY_WITH_TIMEOUT(statusLabel->text().contains(QStringLiteral("ORDER_ITEMS")), 5000);
+
+    relGenMode->setCurrentIndex(relGenMode->findData(QStringLiteral("multi")));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        orderHint->text().contains(QStringLiteral("CUSTOMERS -> MixedCase_Log -> ORDER_ITEMS")) &&
+            !orderHint->text().contains(QStringLiteral("警告")),
+        5000);
+    QStringList multiNames;
+    for (int r = 0; r < multiTableList->rowCount(); ++r)
+        multiNames << multiTableList->item(r, 0)->text();
+    QVERIFY(multiNames.contains(QStringLiteral("CUSTOMERS"), Qt::CaseSensitive));
+    QVERIFY(multiNames.contains(QStringLiteral("ORDER_ITEMS"), Qt::CaseSensitive));
+    QVERIFY(multiNames.contains(QStringLiteral("MixedCase_Log"), Qt::CaseSensitive));
+
+    previewBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("\"ORDER_ITEMS\"")), 5000);
+    QVERIFY(previewEditor->toPlainText().contains(QStringLiteral("\"CUSTOMERS\"")));
+
+    // Error dialog offers quick navigation to offending object definition (e.g. invalid trigger) & table designer
+    modalWatchdog.stop();
+    ConnectionProfile triggerErrDb;
+    triggerErrDb.id = QStringLiteral("dg-trigger-error-nav");
+    triggerErrDb.name = QStringLiteral("Trigger Err SQLite");
+    triggerErrDb.driver = DatabaseKind::SQLite;
+    triggerErrDb.database = directory.filePath(QStringLiteral("trigger_err.db"));
+    {
+        sqlite3 *handle = nullptr;
+        QCOMPARE(sqlite3_open(triggerErrDb.database.toUtf8().constData(), &handle), SQLITE_OK);
+        char *errMsg = nullptr;
+        const int rc = sqlite3_exec(
+            handle,
+            "CREATE TABLE order_items (id INTEGER PRIMARY KEY, qty INTEGER);"
+            "CREATE TRIGGER trg_order_items_audit BEFORE INSERT ON order_items BEGIN "
+            "SELECT RAISE(ABORT, '对象[trg_order_items_audit]处于无效状态'); END;",
+            nullptr, nullptr, &errMsg);
+        if (errMsg) sqlite3_free(errMsg);
+        sqlite3_close(handle);
+        QCOMPARE(rc, SQLITE_OK);
+    }
+    QString navigatedProfile;
+    quesail::CatalogNode navigatedNode;
+    quesail::CatalogNode navigatedContext;
+    pane.setOpenObjectDefinitionHandler([&](const QString &pid, const quesail::CatalogNode &target,
+                                            const quesail::CatalogNode &ctx) {
+        navigatedProfile = pid;
+        navigatedNode = target;
+        navigatedContext = ctx;
+    });
+    profiles.append(triggerErrDb);
+    pane.refreshConnections();
+    connSelect->setCurrentIndex(connSelect->findData(triggerErrDb.id));
+    QTRY_VERIFY_WITH_TIMEOUT(multiTableList->rowCount() == 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(orderHint->text().contains(QStringLiteral("order_items")), 5000);
+
+    bool clickedNavBtn = false;
+    QString sawRefText;
+    QString sawTableText;
+    QTimer errDlgTimer;
+    connect(&errDlgTimer, &QTimer::timeout, &pane, [&] {
+        if (auto *dlg = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+            auto *refBtn = dlg->findChild<QPushButton *>(QStringLiteral("dgOpenErrorObjectBtn"));
+            auto *tblBtn = dlg->findChild<QPushButton *>(QStringLiteral("dgOpenErrorTableBtn"));
+            sawRefText = refBtn ? refBtn->text() : QString{};
+            sawTableText = tblBtn ? tblBtn->text() : QString{};
+            errDlgTimer.stop();
+            if (refBtn) {
+                clickedNavBtn = true;
+                refBtn->click();
+            } else {
+                dlg->reject();
+            }
+        }
+    });
+    errDlgTimer.start(30);
+    runBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(clickedNavBtn, 5000);
+    QVERIFY2(sawRefText.contains(QStringLiteral("trg_order_items_audit")), qPrintable(sawRefText));
+    QVERIFY2(sawTableText.contains(QStringLiteral("order_items")), qPrintable(sawTableText));
+    QCOMPARE(navigatedProfile, triggerErrDb.id);
+    QCOMPARE(navigatedNode.object, QStringLiteral("trg_order_items_audit"));
+    QCOMPARE(navigatedNode.kind, QStringLiteral("trigger"));
+    QCOMPARE(navigatedNode.key, QStringLiteral("order_items"));
+    QCOMPARE(navigatedContext.object, QStringLiteral("order_items"));
 }
 
 void UiTest::dataGeneratorPresetsRoundTripAndValidation() {
@@ -6500,10 +6668,21 @@ void UiTest::dataGeneratorPresetsRoundTripAndValidation() {
     pane.findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->setText(QStringLiteral("25"));
     pane.findChild<QLineEdit *>(QStringLiteral("dgRelSeedInput"))->setText(QStringLiteral("77"));
     saveWithName(QStringLiteral("rel-preset"));
+    QCOMPARE(presetSelect->currentData().toString(), QStringLiteral("rel-preset"));
 
-    // Save Elasticsearch preset
+    // Editable Select clear button & drop-down margin must stay compact without double-padding gap.
+    if (auto *objEdit = objectSelect->lineEdit()) {
+        QApplication::processEvents();
+        const int rightMargin = objectSelect->width() - (objEdit->geometry().x() + objEdit->geometry().width());
+        QVERIFY2(rightMargin <= 28, qPrintable(QString("rightMargin=%1").arg(rightMargin)));
+    }
+
+    // Switching connections clears the selected preset rather than carrying over the previous one
     connSelect->setCurrentIndex(connSelect->findData(esProfile.id));
     QCOMPARE(configStack->currentIndex(), 1);
+    QCOMPARE(presetSelect->currentIndex(), -1);
+    QVERIFY(presetSelect->currentData().toString().isEmpty());
+    QVERIFY(objectSelect->currentText().trimmed().isEmpty());
     objectSelect->setEditText(QStringLiteral("logs-2026"));
     pane.findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("42"));
     pane.findChild<QLineEdit *>(QStringLiteral("dgEsIdPrefix"))->setText(QStringLiteral("es_"));

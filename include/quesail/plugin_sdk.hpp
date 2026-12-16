@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMetaType>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -77,10 +78,67 @@ struct PluginRpcResponse {
     bool operator!=(const PluginRpcResponse &other) const { return !(*this == other); }
 };
 
+struct Ed25519KeyPair {
+    QString publicKeyHex;
+    QString privateKeyHex;
+
+    bool operator==(const Ed25519KeyPair &other) const;
+    bool operator!=(const Ed25519KeyPair &other) const { return !(*this == other); }
+};
+
+struct PluginTrustPolicy {
+    bool requireCryptographicSignature = true;
+    QStringList trustedPublicKeysHex;
+    QStringList revokedPluginIds;
+    QStringList revokedPublisherKeysHex;
+
+    bool operator==(const PluginTrustPolicy &other) const;
+    bool operator!=(const PluginTrustPolicy &other) const { return !(*this == other); }
+};
+
 QJsonObject pluginManifestToJson(const PluginManifest &manifest);
 PluginManifest parsePluginManifest(const QByteArray &jsonBytes, QString *error = nullptr);
 bool isPluginApiCompatible(int apiVersion, int hostApiVersion = pluginHostApiVersion);
 PluginVerificationResult verifyPluginPackage(const QString &pluginDir, bool requireSignature = false);
+
+/**
+ * @brief Generates a fresh Ed25519 keypair encoded as 32-byte lowercase hex strings.
+ */
+Ed25519KeyPair generateEd25519KeyPair();
+
+/**
+ * @brief Signs message bytes with a 32-byte hex-encoded Ed25519 private key.
+ */
+QString signEd25519Hex(const QByteArray &message, const QString &privateKeyHex, QString *error = nullptr);
+
+/**
+ * @brief Verifies a 64-byte hex-encoded Ed25519 signature using a 32-byte hex public key.
+ */
+bool verifyEd25519Hex(const QByteArray &message,
+                      const QString &signatureHex,
+                      const QString &publicKeyHex,
+                      QString *error = nullptr);
+
+/**
+ * @brief Verifies a plugin package against trust policy (manifest, path containment, SHA-256,
+ *        revocation lists, and real Ed25519 cryptographic signature).
+ */
+PluginVerificationResult verifyPluginPackageWithTrust(const QString &pluginDir,
+                                                      const PluginTrustPolicy &policy);
+
+/**
+ * @brief Out-of-process sandboxed JSON-RPC 2.0 plugin host using QProcess.
+ *        Designed to be invoked off the GUI thread.
+ */
+class PluginProcessHost {
+public:
+    static QProcessEnvironment sanitizeEnvironment(const QProcessEnvironment &baseEnv);
+    static PluginRpcResponse invokeRpc(const PluginManifest &manifest,
+                                       const QString &pluginDir,
+                                       const PluginRpcRequest &req,
+                                       int timeoutMs = 5000,
+                                       qint64 maxResponseBytes = 1024 * 1024);
+};
 
 QByteArray encodePluginRpcRequest(const PluginRpcRequest &req);
 PluginRpcResponse decodePluginRpcResponse(const QByteArray &jsonBytes, QString *parseError = nullptr);
@@ -95,3 +153,5 @@ Q_DECLARE_METATYPE(quesail::PluginManifest)
 Q_DECLARE_METATYPE(quesail::PluginVerificationResult)
 Q_DECLARE_METATYPE(quesail::PluginRpcRequest)
 Q_DECLARE_METATYPE(quesail::PluginRpcResponse)
+Q_DECLARE_METATYPE(quesail::Ed25519KeyPair)
+Q_DECLARE_METATYPE(quesail::PluginTrustPolicy)

@@ -969,6 +969,19 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 }
             }
         }
+        QSet<QString> db2InvalidViews;
+        if (profile.driver == DatabaseKind::Db2 && parent.kind == "views") {
+            const auto invalids = optionalRenameMetadata(
+                "SELECT VIEWNAME FROM SYSCAT.VIEWS WHERE VIEWSCHEMA=? AND VALID<>'Y'",
+                {parent.schema}, 2 * 1024 * 1024);
+            if (invalids.cancelled || cancel->load()) { out.cancelled = true; return out; }
+            if (invalids.error.isEmpty()) {
+                for (const auto& row : invalids.rows) {
+                    const QString vname = row.value(0).toString();
+                    if (!vname.isEmpty()) db2InvalidViews.insert(vname);
+                }
+            }
+        }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
             if (((profile.driver==DatabaseKind::Phoenix || usesVerifiedJdbcBaseTables(profile.driver)) && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
@@ -985,6 +998,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 add(type, name, nativeType, true, rows.get(row, "REMARKS").toString());
                 if (const auto identity = db2TableIdentities.value(name); type == "table" && !identity.isEmpty())
                     out.nodes.last().tableProperties["db2TableRenameIdentity"] = identity;
+                if (type == "view" && db2InvalidViews.contains(name)) {
+                    out.nodes.last().tableProperties[QStringLiteral("objectStatus")] = QStringLiteral("INVALID");
+                    out.nodes.last().detail = formatOracleObjectStatusDetail(nativeType, QStringLiteral("INVALID"));
+                }
             }
         }
     } else if (parent.kind == "materializedView" &&
@@ -1200,16 +1217,33 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
             throw std::runtime_error("JDBC 表结构读取不完整");
     if (columns.result.rows.isEmpty())
         throw std::runtime_error("未读取到表字段");
+
+    const auto matchesExact = [&](const Rows& source, const QVector<QVariant>& row, bool strict) {
+        const bool checkSchema = strict || (source.has("TABLE_SCHEM") && !node.schema.isEmpty());
+        const bool schemaOk = !checkSchema || source.get(row, "TABLE_SCHEM").toString() == node.schema;
+        const bool checkTable = source.has("TABLE_NAME") && (strict || !node.object.isEmpty());
+        const bool tableOk = !checkTable || source.get(row, "TABLE_NAME").toString() == node.object;
+        return schemaOk && tableOk;
+    };
+    const auto hasExactRow = [&](const Rows& source) {
+        const bool hasFilterableColumn = (!node.schema.isEmpty() && source.has("TABLE_SCHEM")) ||
+                                         (!node.object.isEmpty() && source.has("TABLE_NAME"));
+        if (!hasFilterableColumn)
+            return false;
+        return std::any_of(source.result.rows.cbegin(), source.result.rows.cend(),
+                           [&](const auto& row) { return matchesExact(source, row, false); });
+    };
+    const bool filterKeysExact = exactScope || hasExactRow(keys);
+    const bool filterColsExact = exactScope || hasExactRow(columns);
+
     QHash<QString, int> primary;
     for (const auto& row : keys.result.rows) {
-        if (exactScope && (keys.get(row,"TABLE_SCHEM").toString()!=node.schema ||
-            (keys.has("TABLE_NAME") && keys.get(row,"TABLE_NAME").toString()!=node.object))) continue;
+        if (filterKeysExact && !matchesExact(keys, row, exactScope)) continue;
         primary.insert(keys.get(row, "COLUMN_NAME").toString(), keys.get(row, "KEY_SEQ").toInt());
         out.primaryKeyName = keys.get(row, "PK_NAME").toString();
     }
     for (const auto& row : columns.result.rows) {
-        if (exactScope && (columns.get(row,"TABLE_SCHEM").toString()!=node.schema ||
-            (columns.has("TABLE_NAME") && columns.get(row,"TABLE_NAME").toString()!=node.object))) continue;
+        if (filterColsExact && !matchesExact(columns, row, exactScope)) continue;
         TableColumn field;
         field.originalName = field.name = columns.get(row, "COLUMN_NAME").toString();
         field.type = columnType(columns, row);

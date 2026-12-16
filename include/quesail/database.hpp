@@ -1,4 +1,5 @@
 #pragma once
+#include "driver_packages.hpp"
 #include "types.hpp"
 #include <functional>
 #include <stdexcept>
@@ -141,7 +142,14 @@ public:
     virtual QStringList tables() = 0;
     virtual QString serverVersion() = 0;
 };
-struct DriverInfo { DatabaseKind id; QString name, provider, status; bool ready; int defaultPort; };
+struct DriverInfo {
+    DatabaseKind id;
+    QString name, provider, status;
+    bool ready;
+    int defaultPort;
+    DriverTier tier = DriverTier::BuiltinNative;
+    DriverComponentKind componentKind = DriverComponentKind::None;
+};
 bool isMySqlExpiredPasswordError(unsigned int errorCode, const QString &message);
 QString mysqlChangeExpiredPasswordSql(const QString &newPassword);
 QString normalizePostgresClientEncoding(const QString &charset);
