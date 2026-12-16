@@ -725,7 +725,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           title: (
             <Dropdown menu={{ items: buildConnectionContextMenu(asset) }} trigger={['contextMenu']}>
               <div className="qs-tree-node-wrap" title={`${asset.assetName} · ${asset.driverKey} · ${endpoint}`}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden', flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, overflow: 'hidden', flex: 1 }}>
                   <Tag
                     style={{
                       margin: 0,
