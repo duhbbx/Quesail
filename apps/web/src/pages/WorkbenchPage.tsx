@@ -6,14 +6,19 @@ import {
   AppstoreOutlined,
   BookOutlined,
   CloudServerOutlined,
+  CloudSyncOutlined,
   CodeOutlined,
   DeploymentUnitOutlined,
   DiffOutlined,
   ExperimentOutlined,
   FileTextOutlined,
   PlusOutlined,
+  RadarChartOutlined,
+  RobotOutlined,
   SearchOutlined,
+  SwapOutlined,
   TableOutlined,
+  ThunderboltOutlined,
   ToolOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons';
@@ -32,9 +37,26 @@ import { QueryLibraryTabView } from '../components/workbench/QueryLibraryTabView
 import { ErDiagramTabView } from '../components/workbench/ErDiagramTabView';
 import { SchemaCompareTabView } from '../components/workbench/SchemaCompareTabView';
 import { DataGeneratorTabView } from '../components/workbench/DataGeneratorTabView';
+import { DataCompareTabView } from '../components/workbench/DataCompareTabView';
+import { ObjectSearchTabView } from '../components/workbench/ObjectSearchTabView';
+import { RedisBrowserTabView } from '../components/workbench/RedisBrowserTabView';
+import { InfraBrowserTabView } from '../components/workbench/InfraBrowserTabView';
+import { MigrationTabView } from '../components/workbench/MigrationTabView';
+import { AiAssistantDrawer } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
+
+export type WorkbenchToolId =
+  | 'query_library'
+  | 'er_diagram'
+  | 'schema_compare'
+  | 'data_generator'
+  | 'data_compare'
+  | 'object_search'
+  | 'redis_browser'
+  | 'infra_browser'
+  | 'migration';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 
@@ -91,6 +113,16 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <DiffOutlined />;
     case 'data_generator':
       return <ExperimentOutlined />;
+    case 'data_compare':
+      return <SwapOutlined />;
+    case 'object_search':
+      return <SearchOutlined />;
+    case 'redis_browser':
+      return <ThunderboltOutlined />;
+    case 'infra_browser':
+      return <RadarChartOutlined />;
+    case 'migration':
+      return <CloudSyncOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -117,6 +149,13 @@ export const WorkbenchPage: React.FC = () => {
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+
+  const schemaSummary = useMemo(() => {
+    const entries = Object.entries(schemaCompletionMap).slice(0, 30);
+    if (entries.length === 0) return '';
+    return entries.map(([tbl, cols]) => `${tbl}(${cols.slice(0, 12).join(', ')})`).join('\n');
+  }, [schemaCompletionMap]);
 
   // Sync default database when active asset changes
   useEffect(() => {
@@ -210,13 +249,91 @@ export const WorkbenchPage: React.FC = () => {
     [sshAssets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
+  const handleOpenRedis = useCallback(
+    (redisAsset?: AssetItem, redisAssetId?: string) => {
+      const redisCandidates = assets.filter((a) => (a.driverKey || '').toLowerCase().includes('redis'));
+      const target =
+        redisAsset ||
+        (redisAssetId ? redisCandidates.find((a) => a.id === redisAssetId) : null) ||
+        redisCandidates.find((a) => a.id === activeAssetId) ||
+        redisCandidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `redis:${target.id}`,
+          kind: 'redis_browser',
+          title: `${target.assetName} [Redis]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'redis:default',
+          kind: 'redis_browser',
+          title: 'Redis 浏览器',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
+  const handleOpenInfra = useCallback(
+    (infraAsset?: AssetItem, infraAssetId?: string) => {
+      const isInfra = (a: AssetItem) => {
+        const k = (a.driverKey || '').toLowerCase();
+        return (
+          k.includes('elastic') ||
+          k.includes('opensearch') ||
+          k.includes('nacos') ||
+          k.includes('consul') ||
+          k.includes('influx') ||
+          k.includes('mqtt')
+        );
+      };
+      const infraCandidates = assets.filter(isInfra);
+      const target =
+        infraAsset ||
+        (infraAssetId ? infraCandidates.find((a) => a.id === infraAssetId) : null) ||
+        infraCandidates.find((a) => a.id === activeAssetId) ||
+        infraCandidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `infra:${target.id}`,
+          kind: 'infra_browser',
+          title: `${target.assetName} [基础设施]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'infra:default',
+          kind: 'infra_browser',
+          title: '基础设施面板',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
   const handleOpenTool = useCallback(
-    (tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator') => {
-      const meta: Record<typeof tool, { key: string; title: string }> = {
+    (tool: WorkbenchToolId) => {
+      if (tool === 'redis_browser') {
+        handleOpenRedis();
+        return;
+      }
+      if (tool === 'infra_browser') {
+        handleOpenInfra();
+        return;
+      }
+      const meta: Record<Exclude<WorkbenchToolId, 'redis_browser' | 'infra_browser'>, { key: string; title: string }> = {
         query_library: { key: 'tool:query_library', title: '查询库' },
         er_diagram: { key: `tool:er_diagram:${selectedAsset?.id || 'default'}`, title: `${selectedAsset?.assetName || ''} ER 模型` },
         schema_compare: { key: 'tool:schema_compare', title: '结构对比' },
-        data_generator: { key: 'tool:data_generator', title: '数据生成' }
+        data_generator: { key: 'tool:data_generator', title: '数据生成' },
+        data_compare: { key: 'tool:data_compare', title: '数据对比' },
+        object_search: { key: 'tool:object_search', title: '对象搜索' },
+        migration: { key: 'tool:migration', title: '跨库迁移' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -226,7 +343,7 @@ export const WorkbenchPage: React.FC = () => {
         database: selectedDb
       });
     },
-    [selectedAsset, selectedDb, openOrFocusTab]
+    [selectedAsset, selectedDb, openOrFocusTab, handleOpenRedis, handleOpenInfra]
   );
 
   // Listen for Top QuickEntryBar & Bottom StatusBar events
@@ -237,13 +354,16 @@ export const WorkbenchPage: React.FC = () => {
     const onOpenPaletteEvent = () => {
       setPaletteOpen(true);
     };
+    const onOpenAiEvent = () => {
+      setAiOpen(true);
+    };
     const onOpenSshOpsEvent = (ev: Event) => {
       const customEv = ev as CustomEvent<{ assetId?: string } | undefined>;
       handleOpenSshOps(undefined, customEv.detail?.assetId);
     };
     const onOpenToolEvent = (ev: Event) => {
       const customEv = ev as CustomEvent<{
-        tool?: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator';
+        tool?: WorkbenchToolId;
       }>;
       if (customEv.detail?.tool) {
         handleOpenTool(customEv.detail.tool);
@@ -251,30 +371,36 @@ export const WorkbenchPage: React.FC = () => {
     };
     window.addEventListener('quesail:new-query', onNewQueryEvent);
     window.addEventListener('quesail:open-palette', onOpenPaletteEvent);
+    window.addEventListener('quesail:open-ai', onOpenAiEvent);
     window.addEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
     window.addEventListener('quesail:open-tool', onOpenToolEvent);
     return () => {
       window.removeEventListener('quesail:new-query', onNewQueryEvent);
       window.removeEventListener('quesail:open-palette', onOpenPaletteEvent);
+      window.removeEventListener('quesail:open-ai', onOpenAiEvent);
       window.removeEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
       window.removeEventListener('quesail:open-tool', onOpenToolEvent);
     };
   }, [handleNewQuery, handleOpenSshOps, handleOpenTool]);
 
-  // Handle cross-route triggers (e.g., clicking "新建查询" / "SSH 运维" / 工具 / "⌘K" from another page)
+  // Handle cross-route triggers (e.g., clicking "新建查询" / "SSH 运维" / 工具 / AI / "⌘K" from another page)
   useEffect(() => {
     const state = location.state as {
       newQuery?: boolean;
       openPalette?: boolean;
+      openAi?: boolean;
       openSshOps?: boolean;
       sshAssetId?: string;
-      openTool?: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator';
+      openTool?: WorkbenchToolId;
     } | null;
     if (state?.newQuery) {
       handleNewQuery();
       navigate('.', { replace: true, state: null });
     } else if (state?.openPalette) {
       setPaletteOpen(true);
+      navigate('.', { replace: true, state: null });
+    } else if (state?.openAi) {
+      setAiOpen(true);
       navigate('.', { replace: true, state: null });
     } else if (state?.openSshOps) {
       handleOpenSshOps(undefined, state.sshAssetId);
@@ -391,6 +517,12 @@ export const WorkbenchPage: React.FC = () => {
       onOpenSshOps: (sshAsset: AssetItem) => {
         handleOpenSshOps(sshAsset);
       },
+      onOpenRedis: (redisAsset: AssetItem) => {
+        handleOpenRedis(redisAsset);
+      },
+      onOpenInfra: (infraAsset: AssetItem) => {
+        handleOpenInfra(infraAsset);
+      },
       onEditAsset: (targetAsset: AssetItem) => {
         navigate('/admin', {
           state: {
@@ -400,7 +532,18 @@ export const WorkbenchPage: React.FC = () => {
         });
       }
     }),
-    [selectedAsset, selectedDb, openOrFocusTab, handleNewQuery, handleOpenSshOps, activeTab, navigate, setActiveAssetId]
+    [
+      selectedAsset,
+      selectedDb,
+      openOrFocusTab,
+      handleNewQuery,
+      handleOpenSshOps,
+      handleOpenRedis,
+      handleOpenInfra,
+      activeTab,
+      navigate,
+      setActiveAssetId
+    ]
   );
 
   const insertHistorySql = (sqlText: string) => {
@@ -450,6 +593,14 @@ export const WorkbenchPage: React.FC = () => {
                 tabBarExtraContent={{
                   right: (
                     <Space size={4} style={{ paddingRight: 6 }}>
+                      <Button
+                        size="small"
+                        type={aiOpen ? 'primary' : 'text'}
+                        icon={<RobotOutlined />}
+                        onClick={() => setAiOpen((v) => !v)}
+                      >
+                        AI 助手
+                      </Button>
                       <Dropdown
                         trigger={['click']}
                         menu={{
@@ -459,6 +610,12 @@ export const WorkbenchPage: React.FC = () => {
                               icon: <BookOutlined />,
                               label: '查询库',
                               onClick: () => handleOpenTool('query_library')
+                            },
+                            {
+                              key: 'object_search',
+                              icon: <SearchOutlined />,
+                              label: '全局对象搜索',
+                              onClick: () => handleOpenTool('object_search')
                             },
                             {
                               key: 'er_diagram',
@@ -473,12 +630,36 @@ export const WorkbenchPage: React.FC = () => {
                               onClick: () => handleOpenTool('schema_compare')
                             },
                             {
+                              key: 'data_compare',
+                              icon: <SwapOutlined />,
+                              label: '数据对比与同步',
+                              onClick: () => handleOpenTool('data_compare')
+                            },
+                            {
+                              key: 'migration',
+                              icon: <CloudSyncOutlined />,
+                              label: '跨库迁移 (SSE)',
+                              onClick: () => handleOpenTool('migration')
+                            },
+                            {
                               key: 'data_generator',
                               icon: <ExperimentOutlined />,
                               label: '数据生成器',
                               onClick: () => handleOpenTool('data_generator')
                             },
                             { type: 'divider' },
+                            {
+                              key: 'redis_browser',
+                              icon: <ThunderboltOutlined />,
+                              label: 'Redis 浏览器',
+                              onClick: () => handleOpenTool('redis_browser')
+                            },
+                            {
+                              key: 'infra_browser',
+                              icon: <RadarChartOutlined />,
+                              label: '基础设施面板',
+                              onClick: () => handleOpenTool('infra_browser')
+                            },
                             {
                               key: 'ssh_ops',
                               icon: <CloudServerOutlined />,
@@ -610,6 +791,37 @@ export const WorkbenchPage: React.FC = () => {
                         onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
                       />
                     );
+                  } else if (tb.kind === 'data_compare') {
+                    content = (
+                      <DataCompareTabView
+                        dbAssets={dbAssets}
+                        defaultSourceAssetId={tabAsset?.id}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
+                  } else if (tb.kind === 'object_search') {
+                    content = (
+                      <ObjectSearchTabView
+                        asset={tabAsset}
+                        dbAssets={dbAssets}
+                        catalogObjects={catalogObjects}
+                        onOpenTableData={treeActions.onOpenTableData}
+                        onOpenTableDesign={treeActions.onOpenTableDesign}
+                        onOpenObjectSource={treeActions.onOpenObjectSource}
+                      />
+                    );
+                  } else if (tb.kind === 'redis_browser') {
+                    content = <RedisBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
+                  } else if (tb.kind === 'infra_browser') {
+                    content = <InfraBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
+                  } else if (tb.kind === 'migration') {
+                    content = (
+                      <MigrationTabView
+                        dbAssets={dbAssets}
+                        defaultSourceAssetId={tabAsset?.id}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
                   } else if (tb.kind === 'objects_list') {
                     content = (
                       <ObjectsListTabView
@@ -659,6 +871,7 @@ export const WorkbenchPage: React.FC = () => {
         onOpenHistory={() => setHistoryOpen(true)}
         onOpenTool={(tool) => handleOpenTool(tool)}
         onOpenSshOps={() => handleOpenSshOps()}
+        onOpenAi={() => setAiOpen(true)}
         onOpenObject={(node) => {
           if (node.kind === 'table' || node.kind === 'view' || node.kind === 'materialized_view') {
             treeActions.onOpenTableData(node);
@@ -666,6 +879,17 @@ export const WorkbenchPage: React.FC = () => {
             treeActions.onOpenObjectSource(node);
           }
         }}
+      />
+
+      <AiAssistantDrawer
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        asset={selectedAsset}
+        database={activeTab?.database || selectedDb}
+        currentSql={activeTab?.kind === 'query' ? activeTab.sql || '' : ''}
+        schemaSummary={schemaSummary}
+        onInsertSql={insertHistorySql}
+        onOpenInNewTab={(sqlText, title) => handleNewQuery(sqlText, title, selectedAsset?.id)}
       />
     </ProdWatermarkGuard>
   );

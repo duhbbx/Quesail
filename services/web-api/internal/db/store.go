@@ -17,7 +17,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const migrationV1ID = "0001_initial_v1"
+const (
+	migrationV1ID = "0001_initial_v1"
+	migrationV2ID = "0002_workbench_ext_v2"
+)
 
 // Store encapsulates the metadata database connection pool, dialect, and SQLite write lock.
 type Store struct {
@@ -181,23 +184,42 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("check migration %s: %w", migrationV1ID, err)
 	}
-	if count > 0 {
-		return nil
-	}
-
-	for _, tbl := range tables[1:] {
-		if err := s.ensureTable(ctx, tbl); err != nil {
-			return fmt.Errorf("create table %s: %w", tbl.Name, err)
+	if count == 0 {
+		for _, tbl := range tables[1:] {
+			if err := s.ensureTable(ctx, tbl); err != nil {
+				return fmt.Errorf("create table %s: %w", tbl.Name, err)
+			}
+		}
+		for _, idx := range CoreIndexes() {
+			if err := s.ensureIndex(ctx, idx); err != nil {
+				return fmt.Errorf("create index %s: %w", idx.Name, err)
+			}
+		}
+		if _, err = s.execWrite(ctx, "INSERT INTO schema_migrations (version_id, applied_ms) VALUES (?, ?)", migrationV1ID, time.Now().UnixMilli()); err != nil {
+			return err
 		}
 	}
-	for _, idx := range CoreIndexes() {
-		if err := s.ensureIndex(ctx, idx); err != nil {
-			return fmt.Errorf("create index %s: %w", idx.Name, err)
+
+	var countV2 int
+	if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", migrationV2ID).Scan(&countV2); err != nil {
+		return fmt.Errorf("check migration %s: %w", migrationV2ID, err)
+	}
+	if countV2 == 0 {
+		for _, tbl := range tables[1:] {
+			if err := s.ensureTable(ctx, tbl); err != nil {
+				return fmt.Errorf("ensure table %s: %w", tbl.Name, err)
+			}
+		}
+		for _, idx := range CoreIndexes() {
+			if err := s.ensureIndex(ctx, idx); err != nil {
+				return fmt.Errorf("ensure index %s: %w", idx.Name, err)
+			}
+		}
+		if _, err = s.execWrite(ctx, "INSERT INTO schema_migrations (version_id, applied_ms) VALUES (?, ?)", migrationV2ID, time.Now().UnixMilli()); err != nil {
+			return err
 		}
 	}
-
-	_, err = s.execWrite(ctx, "INSERT INTO schema_migrations (version_id, applied_ms) VALUES (?, ?)", migrationV1ID, time.Now().UnixMilli())
-	return err
+	return nil
 }
 
 func (s *Store) ensureTable(ctx context.Context, tbl TableSpec) error {

@@ -11,7 +11,12 @@ export type WorkspaceTabKind =
   | 'query_library'
   | 'er_diagram'
   | 'schema_compare'
-  | 'data_generator';
+  | 'data_generator'
+  | 'data_compare'
+  | 'object_search'
+  | 'redis_browser'
+  | 'infra_browser'
+  | 'migration';
 
 export interface WorkspaceTab {
   key: string;

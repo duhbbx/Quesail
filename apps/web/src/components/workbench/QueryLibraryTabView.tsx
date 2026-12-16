@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Input, Select, Space, Tag, Typography, message } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Empty, Input, Segmented, Select, Space, Tag, Typography, message } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -8,8 +8,10 @@ import {
   PlusOutlined,
   SaveOutlined,
   SearchOutlined,
+  TeamOutlined,
   UploadOutlined
 } from '@ant-design/icons';
+import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -23,6 +25,11 @@ import {
   type SavedQueryItem
 } from './queryLibraryStore';
 
+interface QueryLibraryEntry extends SavedQueryItem {
+  visibility?: 'private' | 'team';
+  createdBy?: string;
+}
+
 interface QueryLibraryTabViewProps {
   dbAssets: AssetItem[];
   onOpenInQuery: (sql: string, title: string, assetId?: string) => void;
@@ -33,25 +40,57 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
   const c = themeSpec.colors;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [items, setItems] = useState<SavedQueryItem[]>(() => loadSavedQueries());
+  const [items, setItems] = useState<QueryLibraryEntry[]>(() => loadSavedQueries());
   const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id || '');
   const [keyword, setKeyword] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('ALL');
+  const [visFilter, setVisFilter] = useState<'all' | 'team' | 'private'>('all');
 
   const [titleDraft, setTitleDraft] = useState('');
   const [descDraft, setDescDraft] = useState('');
   const [tagsDraft, setTagsDraft] = useState<string[]>([]);
   const [assetIdDraft, setAssetIdDraft] = useState<string | undefined>(undefined);
+  const [visDraft, setVisDraft] = useState<'private' | 'team'>('team');
   const [sqlDraft, setSqlDraft] = useState('');
 
+  const refreshFromServerAndLocal = useCallback(async () => {
+    const localList = loadSavedQueries();
+    try {
+      const serverRes = await api.listSavedQueries();
+      const map = new Map<string, QueryLibraryEntry>();
+      serverRes.items.forEach((s) =>
+        map.set(s.id, {
+          id: s.id,
+          title: s.title,
+          description: s.description || '',
+          sql: s.sql,
+          tags: s.tags || [],
+          assetId: s.assetId,
+          database: s.database,
+          visibility: s.visibility,
+          createdBy: s.createdBy,
+          updatedMs: s.updatedMs
+        })
+      );
+      localList.forEach((loc) => {
+        if (!map.has(loc.id)) {
+          map.set(loc.id, { ...loc, visibility: 'private' });
+        }
+      });
+      setItems(Array.from(map.values()).sort((a, b) => b.updatedMs - a.updatedMs));
+    } catch {
+      setItems(localList);
+    }
+  }, []);
+
   useEffect(() => {
+    void refreshFromServerAndLocal();
     const sync = () => {
-      const latest = loadSavedQueries();
-      setItems(latest);
+      void refreshFromServerAndLocal();
     };
     window.addEventListener('quesail:query-library-changed', sync);
     return () => window.removeEventListener('quesail:query-library-changed', sync);
-  }, []);
+  }, [refreshFromServerAndLocal]);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) || items[0] || null,
@@ -64,6 +103,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
       setDescDraft(selectedItem.description);
       setTagsDraft(selectedItem.tags);
       setAssetIdDraft(selectedItem.assetId);
+      setVisDraft(selectedItem.visibility || 'team');
       setSqlDraft(selectedItem.sql);
     }
   }, [selectedItem?.id]);
@@ -77,6 +117,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return items.filter((it) => {
+      if (visFilter !== 'all' && (it.visibility || 'private') !== visFilter) return false;
       if (tagFilter !== 'ALL' && !it.tags.includes(tagFilter)) return false;
       if (!kw) return true;
       return (
@@ -86,39 +127,71 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
         it.tags.some((t) => t.toLowerCase().includes(kw))
       );
     });
-  }, [items, keyword, tagFilter]);
+  }, [items, keyword, tagFilter, visFilter]);
 
-  const handleCreateNew = () => {
-    const created = saveQueryItem({
-      title: `新建保存查询 ${items.length + 1}`,
-      description: '',
-      tags: ['自定义'],
-      sql: '-- 在此编写可复用的 SQL 模板\nSELECT 1;\n'
-    });
-    setItems(loadSavedQueries());
-    setSelectedId(created.id);
-    message.success('已新建查询脚本');
+  const handleCreateNew = async () => {
+    const title = `新建保存查询 ${items.length + 1}`;
+    const sql = '-- 在此编写可复用的 SQL 模板\nSELECT 1;\n';
+    try {
+      const created = await api.upsertSavedQuery({
+        title,
+        description: '',
+        tags: ['团队共享'],
+        visibility: 'team',
+        sql
+      });
+      await refreshFromServerAndLocal();
+      setSelectedId(created.id);
+      message.success('已新建团队查询脚本');
+      return;
+    } catch {
+      const localCreated = saveQueryItem({ title, description: '', tags: ['自定义'], sql });
+      setItems(loadSavedQueries());
+      setSelectedId(localCreated.id);
+      message.success('已新建本地查询脚本');
+    }
   };
 
-  const handleSave = () => {
-    const saved = saveQueryItem({
-      id: selectedItem?.id,
-      title: titleDraft,
-      description: descDraft,
-      tags: tagsDraft,
-      assetId: assetIdDraft,
-      sql: sqlDraft
-    });
-    setItems(loadSavedQueries());
-    setSelectedId(saved.id);
-    message.success(`已保存查询 "${saved.title}"`);
+  const handleSave = async () => {
+    try {
+      const isSeed = selectedItem?.id?.startsWith('seed-');
+      const saved = await api.upsertSavedQuery({
+        id: isSeed ? undefined : selectedItem?.id,
+        title: titleDraft || '未命名查询',
+        description: descDraft,
+        tags: tagsDraft,
+        assetId: assetIdDraft,
+        visibility: visDraft,
+        sql: sqlDraft
+      });
+      await refreshFromServerAndLocal();
+      setSelectedId(saved.id);
+      message.success(`已保存到服务端查询库 "${saved.title}"`);
+    } catch {
+      const saved = saveQueryItem({
+        id: selectedItem?.id,
+        title: titleDraft,
+        description: descDraft,
+        tags: tagsDraft,
+        assetId: assetIdDraft,
+        sql: sqlDraft
+      });
+      setItems(loadSavedQueries());
+      setSelectedId(saved.id);
+      message.success(`已保存 "${saved.title}"`);
+    }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!selectedItem) return;
-    const next = deleteQueryItem(selectedItem.id);
-    setItems(next);
-    setSelectedId(next[0]?.id || '');
+    try {
+      await api.deleteSavedQuery(selectedItem.id);
+    } catch {
+      // ignore if local-only
+    }
+    deleteQueryItem(selectedItem.id);
+    await refreshFromServerAndLocal();
+    setSelectedId('');
     message.success('已从查询库移除');
   };
 
@@ -148,9 +221,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
           try {
             const text = await f.text();
             const count = importSavedQueriesJson(text);
-            const latest = loadSavedQueries();
-            setItems(latest);
-            if (latest[0]) setSelectedId(latest[0].id);
+            await refreshFromServerAndLocal();
             message.success(`已导入 ${count} 条保存查询`);
           } catch (err) {
             message.error(err instanceof Error ? err.message : '导入失败');
@@ -168,7 +239,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
           <div className="qs-flat-pane" style={{ borderRight: `1px solid ${c.borderSubtle}` }}>
             <div style={{ padding: 8, borderBottom: `1px solid ${c.borderSubtle}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
               <Space wrap size={6}>
-                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={handleCreateNew}>
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => void handleCreateNew()}>
                   新建脚本
                 </Button>
                 <Button size="small" icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
@@ -178,6 +249,17 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                   导出
                 </Button>
               </Space>
+              <Segmented
+                size="small"
+                block
+                value={visFilter}
+                onChange={(v) => setVisFilter(v as 'all' | 'team' | 'private')}
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'team', label: '团队共享' },
+                  { value: 'private', label: '我的私有' }
+                ]}
+              />
               <Input
                 size="small"
                 prefix={<SearchOutlined style={{ color: c.textMuted }} />}
@@ -216,7 +298,12 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                         borderLeft: `3px solid ${active ? c.accent : 'transparent'}`
                       }}
                     >
-                      <div style={{ fontWeight: 600, fontSize: 13, color: c.textPrimary }}>{item.title}</div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontWeight: 600, fontSize: 13, color: c.textPrimary }}>{item.title}</span>
+                        <Tag color={item.visibility === 'team' ? 'blue' : 'default'} style={{ margin: 0, fontSize: 10 }}>
+                          {item.visibility === 'team' ? '团队' : '私有'}
+                        </Tag>
+                      </div>
                       {item.description && (
                         <Typography.Text type="secondary" ellipsis style={{ fontSize: 11.5, display: 'block' }}>
                           {item.description}
@@ -253,8 +340,8 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                 }}
               >
                 <Space wrap size={6}>
-                  <Button size="small" type="primary" icon={<SaveOutlined />} onClick={handleSave}>
-                    保存更改
+                  <Button size="small" type="primary" icon={<SaveOutlined />} onClick={() => void handleSave()}>
+                    保存并同步
                   </Button>
                   <Button
                     size="small"
@@ -274,7 +361,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                     复制 SQL
                   </Button>
                 </Space>
-                <Button size="small" danger icon={<DeleteOutlined />} onClick={handleDelete}>
+                <Button size="small" danger icon={<DeleteOutlined />} onClick={() => void handleDelete()}>
                   删除
                 </Button>
               </div>
@@ -290,11 +377,22 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
                   />
                   <Select
                     size="small"
+                    style={{ width: 140 }}
+                    value={visDraft}
+                    onChange={(v) => setVisDraft(v)}
+                    suffixIcon={<TeamOutlined />}
+                    options={[
+                      { value: 'team', label: '团队共享' },
+                      { value: 'private', label: '仅自己可见' }
+                    ]}
+                  />
+                  <Select
+                    size="small"
                     allowClear
                     placeholder="关联数据源（可选）"
                     value={assetIdDraft}
                     onChange={setAssetIdDraft}
-                    style={{ width: 220 }}
+                    style={{ width: 200 }}
                     options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
                   />
                 </div>

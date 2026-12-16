@@ -18,6 +18,7 @@ import {
   AuditOutlined,
   BgColorsOutlined,
   BookOutlined,
+  CloudSyncOutlined,
   CodeOutlined,
   ConsoleSqlOutlined,
   DashboardOutlined,
@@ -31,8 +32,12 @@ import {
   LinkOutlined,
   LogoutOutlined,
   PlusOutlined,
+  RadarChartOutlined,
+  RobotOutlined,
   SearchOutlined,
   SettingOutlined,
+  SwapOutlined,
+  ThunderboltOutlined,
   ShareAltOutlined,
   UserOutlined
 } from '@ant-design/icons';
@@ -117,8 +122,25 @@ export const MainLayout: React.FC = () => {
     }
   };
 
+  const handleAiClick = () => {
+    if (isWorkbenchRoute) {
+      window.dispatchEvent(new CustomEvent('quesail:open-ai'));
+    } else {
+      navigate('/', { state: { openAi: true } });
+    }
+  };
+
   const handleOpenWorkbenchTool = (
-    tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator'
+    tool:
+      | 'query_library'
+      | 'er_diagram'
+      | 'schema_compare'
+      | 'data_generator'
+      | 'data_compare'
+      | 'object_search'
+      | 'redis_browser'
+      | 'infra_browser'
+      | 'migration'
   ) => {
     if (isWorkbenchRoute) {
       window.dispatchEvent(new CustomEvent('quesail:open-tool', { detail: { tool } }));
@@ -135,6 +157,12 @@ export const MainLayout: React.FC = () => {
       onClick: () => handleOpenWorkbenchTool('query_library')
     },
     {
+      key: 'object_search',
+      icon: <SearchOutlined />,
+      label: '全局对象搜索',
+      onClick: () => handleOpenWorkbenchTool('object_search')
+    },
+    {
       key: 'er_diagram',
       icon: <DeploymentUnitOutlined />,
       label: 'ER 模型图',
@@ -147,12 +175,43 @@ export const MainLayout: React.FC = () => {
       onClick: () => handleOpenWorkbenchTool('schema_compare')
     },
     {
+      key: 'data_compare',
+      icon: <SwapOutlined />,
+      label: '数据对比与同步',
+      onClick: () => handleOpenWorkbenchTool('data_compare')
+    },
+    {
+      key: 'migration',
+      icon: <CloudSyncOutlined />,
+      label: '跨库迁移 (SSE)',
+      onClick: () => handleOpenWorkbenchTool('migration')
+    },
+    {
       key: 'data_generator',
       icon: <ExperimentOutlined />,
       label: '数据生成器',
       onClick: () => handleOpenWorkbenchTool('data_generator')
     },
     { type: 'divider' },
+    {
+      key: 'redis_browser',
+      icon: <ThunderboltOutlined />,
+      label: 'Redis 浏览器',
+      onClick: () => handleOpenWorkbenchTool('redis_browser')
+    },
+    {
+      key: 'infra_browser',
+      icon: <RadarChartOutlined />,
+      label: '基础设施面板 (ES/Nacos/Consul)',
+      onClick: () => handleOpenWorkbenchTool('infra_browser')
+    },
+    { type: 'divider' },
+    {
+      key: 'ai_assistant',
+      icon: <RobotOutlined />,
+      label: 'AI SQL 助手',
+      onClick: handleAiClick
+    },
     {
       key: 'cmd_palette',
       icon: <SearchOutlined />,
@@ -233,6 +292,11 @@ export const MainLayout: React.FC = () => {
               <span>工具</span>
             </button>
           </Dropdown>
+
+          <button type="button" className="qs-quick-btn" onClick={handleAiClick}>
+            <RobotOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+            <span>AI 助手</span>
+          </button>
 
           <div
             style={{

@@ -4,6 +4,7 @@ import {
   BgColorsOutlined,
   BookOutlined,
   CloudServerOutlined,
+  CloudSyncOutlined,
   CodeOutlined,
   DatabaseOutlined,
   DeploymentUnitOutlined,
@@ -11,8 +12,12 @@ import {
   ExperimentOutlined,
   HistoryOutlined,
   PlusOutlined,
+  RadarChartOutlined,
+  RobotOutlined,
   SearchOutlined,
-  TableOutlined
+  SwapOutlined,
+  TableOutlined,
+  ThunderboltOutlined
 } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
@@ -37,8 +42,20 @@ interface CommandPaletteModalProps {
   onNewQuery: () => void;
   onOpenHistory: () => void;
   onOpenObject: (node: CatalogNode) => void;
-  onOpenTool?: (tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator') => void;
+  onOpenTool?: (
+    tool:
+      | 'query_library'
+      | 'er_diagram'
+      | 'schema_compare'
+      | 'data_generator'
+      | 'data_compare'
+      | 'object_search'
+      | 'redis_browser'
+      | 'infra_browser'
+      | 'migration'
+  ) => void;
   onOpenSshOps?: () => void;
+  onOpenAi?: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -51,7 +68,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenHistory,
   onOpenObject,
   onOpenTool,
-  onOpenSshOps
+  onOpenSshOps,
+  onOpenAi
 }) => {
   const { themeSpec, setThemeId } = useApp();
   const { lang } = useI18n();
@@ -118,8 +136,59 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           subtitle: '按字段规则批量生成测试数据与 INSERT 脚本',
           icon: <ExperimentOutlined style={{ color: themeSpec.colors.accent }} />,
           run: () => onOpenTool('data_generator')
+        },
+        {
+          id: 'tool-data-compare',
+          category: '工作台工具',
+          title: '打开数据对比与同步 (Data Compare)',
+          subtitle: '按主键逐行比对两张表的数据差异并生成同步 SQL',
+          icon: <SwapOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_compare')
+        },
+        {
+          id: 'tool-object-search',
+          category: '工作台工具',
+          title: '全局对象搜索 (Object Search)',
+          subtitle: '跨表/视图/列/函数快速检索并跳转结构与数据',
+          icon: <SearchOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('object_search')
+        },
+        {
+          id: 'tool-migration',
+          category: '工作台工具',
+          title: '跨库数据迁移任务 (SSE)',
+          subtitle: '配置源目库、Dry-Run 预检与分阶段并发迁移监控',
+          icon: <CloudSyncOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('migration')
+        },
+        {
+          id: 'tool-redis-browser',
+          category: '多模数据源',
+          title: '打开 Redis 浏览器',
+          subtitle: 'SCAN 键空间浏览、TTL 查看与带生产保护的 CLI 执行',
+          icon: <ThunderboltOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('redis_browser')
+        },
+        {
+          id: 'tool-infra-browser',
+          category: '多模数据源',
+          title: '打开基础设施面板 (ES / Nacos / Consul)',
+          subtitle: '统一巡检集群状态、索引与配置中心元数据',
+          icon: <RadarChartOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('infra_browser')
         }
       );
+    }
+
+    if (onOpenAi) {
+      list.push({
+        id: 'tool-ai-assistant',
+        category: 'AI Copilot',
+        title: '打开 AI SQL 助手侧边抽屉',
+        subtitle: '解释 SQL、优化性能、修复错误或生成查询语句',
+        icon: <RobotOutlined style={{ color: themeSpec.colors.accent }} />,
+        run: onOpenAi
+      });
     }
 
     if (onOpenSshOps) {
@@ -173,7 +242,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     });
 
     return list;
-  }, [dbAssets, catalogObjects, onNewQuery, onOpenHistory, onSelectAsset, onOpenObject, onOpenTool, onOpenSshOps, setThemeId, lang, themeSpec]);
+  }, [dbAssets, catalogObjects, onNewQuery, onOpenHistory, onSelectAsset, onOpenObject, onOpenTool, onOpenSshOps, onOpenAi, setThemeId, lang, themeSpec]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

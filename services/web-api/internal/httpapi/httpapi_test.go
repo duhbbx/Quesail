@@ -872,3 +872,167 @@ func TestImportQuesailConnections(t *testing.T) {
 		t.Fatalf("expected audit log entry (%d): %s", resp.StatusCode, string(raw))
 	}
 }
+
+func TestWorkbenchExtensionsAIMultimodalAndMigration(t *testing.T) {
+	ctx := context.Background()
+	ts, st, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "root", "displayName": "Root", "password": "RootPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. Saved Queries CRUD
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/saved-queries", boot.AccessToken, map[string]any{
+		"title":      "团队订单统计",
+		"sql":        "SELECT COUNT(*) FROM orders;",
+		"tags":       []string{"团队", "统计"},
+		"visibility": "team",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("create saved query failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var sqCreate struct {
+		Item db.SavedQuery `json:"item"`
+	}
+	_ = json.Unmarshal(raw, &sqCreate)
+	if sqCreate.Item.ID == "" || sqCreate.Item.Visibility != "team" {
+		t.Fatalf("unexpected saved query item: %+v", sqCreate.Item)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/saved-queries", boot.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "团队订单统计") {
+		t.Fatalf("list saved queries failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 2. AI Config encryption & Copilot fallback
+	resp, raw = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/ai/config", boot.AccessToken, map[string]any{
+		"provider":    "openai-compatible",
+		"baseUrl":     "",
+		"model":       "gpt-4o-mini",
+		"apiKey":      "sk-secret-test-key-999",
+		"temperature": 0.1,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("put ai config failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "sk-secret-test-key-999") || !strings.Contains(string(raw), `"hasApiKey":true`) {
+		t.Fatalf("expected encrypted apiKey with hasApiKey=true and zero leakage, got %s", string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/ai/chat", boot.AccessToken, map[string]any{
+		"mode":          "optimize",
+		"currentSql":    "SELECT * FROM orders;",
+		"schemaSummary": "orders(id, status, amount_cents)",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "SELECT *") {
+		t.Fatalf("ai chat fallback failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 3. Create source dev asset & prod target asset + background migration (enforces dryRun on prod)
+	proj := db.Project{ProjCode: "mig-proj", ProjName: "Migration Project"}
+	proj, err := st.CreateProject(ctx, proj, nil)
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.ID,
+		"assetName": "dev-src-mysql",
+		"assetKind": "database",
+		"driverKey": "mysql",
+		"envTier":   "dev",
+		"host":      "127.0.0.1",
+		"port":      3306,
+		"dbName":    "app_dev",
+		"username":  "dev",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create dev asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devResp struct{ Asset db.Asset }
+	_ = json.Unmarshal(raw, &devResp)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.ID,
+		"assetName": "prod-tgt-pg",
+		"assetKind": "database",
+		"driverKey": "postgresql",
+		"envTier":   "prod",
+		"host":      "127.0.0.1",
+		"port":      5432,
+		"dbName":    "app_prod",
+		"username":  "pg",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create prod asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var prodResp struct{ Asset db.Asset }
+	_ = json.Unmarshal(raw, &prodResp)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/migrations", boot.AccessToken, map[string]any{
+		"jobName":       "dev->prod dry run test",
+		"sourceAssetId": devResp.Asset.ID,
+		"targetAssetId": prodResp.Asset.ID,
+		"tables":        []string{"public.orders"},
+		"options": map[string]any{
+			"includeDdl":     true,
+			"includeData":    true,
+			"deferIndexesFk": true,
+			"dryRun":         false,
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create migration job failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var migResp struct {
+		Job db.MigrationJob `json:"job"`
+	}
+	_ = json.Unmarshal(raw, &migResp)
+	if !migResp.Job.Options.DryRun {
+		t.Fatalf("expected forced dryRun=true on prod target asset")
+	}
+
+	// Wait briefly for mock background migration goroutine to finish.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := st.GetMigrationJob(ctx, migResp.Job.ID)
+		if err == nil && j.JobState == "completed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	jFinal, err := st.GetMigrationJob(ctx, migResp.Job.ID)
+	if err != nil || jFinal.JobState != "completed" {
+		t.Fatalf("expected migration job completed, got err=%v state=%s", err, jFinal.JobState)
+	}
+
+	// 4. Redis destructive command blocked on prod
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.ID,
+		"assetName": "prod-redis",
+		"assetKind": "database",
+		"driverKey": "redis",
+		"envTier":   "prod",
+		"host":      "127.0.0.1",
+		"port":      6379,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create prod redis failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var redisResp struct{ Asset db.Asset }
+	_ = json.Unmarshal(raw, &redisResp)
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/multimodal/"+redisResp.Asset.ID+"/redis/command", boot.AccessToken, map[string]any{
+		"db":      0,
+		"command": "FLUSHALL",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for prod FLUSHALL, got (%d): %s", resp.StatusCode, string(raw))
+	}
+}

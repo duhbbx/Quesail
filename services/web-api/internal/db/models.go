@@ -241,6 +241,53 @@ type SSHRecording struct {
 	EndedMs    int64  `json:"endedMs"`
 }
 
+// SavedQuery represents saved_query (shared/private reusable SQL library item).
+type SavedQuery struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description,omitempty"`
+	SQLText      string   `json:"sql"`
+	Tags         []string `json:"tags"`
+	AssetID      string   `json:"assetId,omitempty"`
+	DatabaseName string   `json:"database,omitempty"`
+	Visibility   string   `json:"visibility"` // private | team
+	CreatedBy    string   `json:"createdBy"`
+	UpdatedMs    int64    `json:"updatedMs"`
+}
+
+// MigrationOptions configures cross-database background migration execution.
+type MigrationOptions struct {
+	IncludeDDL     bool `json:"includeDdl"`
+	IncludeData    bool `json:"includeData"`
+	DeferIndexesFK bool `json:"deferIndexesFk"`
+	DryRun         bool `json:"dryRun"`
+	MaxRowsPerTbl  int  `json:"maxRowsPerTable"`
+}
+
+// MigrationJob represents migration_job (server-side persisted cross-DB migration job).
+type MigrationJob struct {
+	ID            string           `json:"id"`
+	JobName       string           `json:"jobName"`
+	SourceAssetID string           `json:"sourceAssetId"`
+	TargetAssetID string           `json:"targetAssetId"`
+	SourceDB      string           `json:"sourceDb,omitempty"`
+	TargetDB      string           `json:"targetDb,omitempty"`
+	Tables        []string         `json:"tables"`
+	Options       MigrationOptions `json:"options"`
+	JobState      string           `json:"jobState"` // queued | running | completed | failed
+	TotalTables   int              `json:"totalTables"`
+	DoneTables    int              `json:"doneTables"`
+	TotalRows     int64            `json:"totalRows"`
+	MigratedRows  int64            `json:"migratedRows"`
+	ProgressPct   int              `json:"progressPct"`
+	Logs          []string         `json:"logs"`
+	GeneratedSQL  string           `json:"generatedSql,omitempty"`
+	ErrorMsg      string           `json:"errorMsg,omitempty"`
+	CreatedBy     string           `json:"createdBy"`
+	CreatedMs     int64            `json:"createdMs"`
+	UpdatedMs     int64            `json:"updatedMs"`
+}
+
 func nullStr(s string) sql.NullString {
 	if s == "" {
 		return sql.NullString{}

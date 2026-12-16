@@ -40,6 +40,7 @@ type Server struct {
 	recStorage recording.RecordingStorage
 	audit      *audit.Service
 	spa        http.Handler
+	migHub     *migrationHub
 }
 
 // Deps bundles dependencies required to construct the HTTP Server.
@@ -72,6 +73,7 @@ func NewServer(d Deps) *Server {
 		recStorage: d.RecStorage,
 		audit:      d.Audit,
 		spa:        ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
+		migHub:     newMigrationHub(),
 	}
 }
 
@@ -113,10 +115,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/assets/{assetId}/test", s.rbac.Middleware("", s.handleTestAsset))
 
 	// Workbench
+	mux.HandleFunc("GET /api/v1/workbench/saved-queries", s.rbac.Middleware("query:read", s.handleListSavedQueries))
+	mux.HandleFunc("POST /api/v1/workbench/saved-queries", s.rbac.Middleware("query:read", s.handleUpsertSavedQuery))
+	mux.HandleFunc("DELETE /api/v1/workbench/saved-queries/{queryId}", s.rbac.Middleware("query:read", s.handleDeleteSavedQuery))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/schema", s.rbac.Middleware("query:read", s.handleWorkbenchSchema))
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/history", s.rbac.Middleware("query:read", s.handleWorkbenchHistory))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
+
+	// Multi-Modal (Redis / ES / Nacos / Consul) & AI Copilot & Background Migrations
+	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/keys", s.rbac.Middleware("query:read", s.handleRedisListKeys))
+	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/get", s.rbac.Middleware("query:read", s.handleRedisGetKey))
+	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/redis/command", s.rbac.Middleware("query:read", s.handleRedisCommand))
+	mux.HandleFunc("POST /api/v1/multimodal/{assetId}/infra/inspect", s.rbac.Middleware("query:read", s.handleInfraInspect))
+
+	mux.HandleFunc("GET /api/v1/ai/config", s.rbac.Middleware("", s.handleGetAIConfig))
+	mux.HandleFunc("PUT /api/v1/ai/config", s.rbac.Middleware("settings:manage", s.handlePutAIConfig))
+	mux.HandleFunc("POST /api/v1/ai/chat", s.rbac.Middleware("query:read", s.handleAIChat))
+
+	mux.HandleFunc("GET /api/v1/migrations", s.rbac.Middleware("query:read", s.handleListMigrations))
+	mux.HandleFunc("POST /api/v1/migrations", s.rbac.Middleware("query:read", s.handleCreateMigration))
+	mux.HandleFunc("GET /api/v1/migrations/{jobId}", s.rbac.Middleware("query:read", s.handleGetMigration))
+	mux.HandleFunc("GET /api/v1/migrations/{jobId}/events", s.rbac.Middleware("query:read", s.handleMigrationEventsSSE))
 
 	// Workflows & Tickets
 	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))

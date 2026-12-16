@@ -46,8 +46,23 @@ export interface CatalogTreeActions {
   onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void;
   onSubmitTicket: (sql: string, title?: string, assetId?: string) => void;
   onOpenSshOps?: (asset: AssetItem) => void;
+  onOpenRedis?: (asset: AssetItem) => void;
+  onOpenInfra?: (asset: AssetItem) => void;
   onEditAsset?: (asset: AssetItem) => void;
 }
+
+const isRedisDriver = (driverKey?: string) => (driverKey || '').toLowerCase().includes('redis');
+const isInfraDriver = (driverKey?: string) => {
+  const k = (driverKey || '').toLowerCase();
+  return (
+    k.includes('elastic') ||
+    k.includes('opensearch') ||
+    k.includes('nacos') ||
+    k.includes('consul') ||
+    k.includes('influx') ||
+    k.includes('mqtt')
+  );
+};
 
 interface CatalogTreePaneProps {
   assets: AssetItem[];
@@ -413,6 +428,30 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             const connKey = `conn:${asset.id}`;
             setExpandedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
             void loadConnectionCatalog(asset, true);
+          }
+        });
+      }
+
+      if (isRedisDriver(asset.driverKey)) {
+        items.push({
+          key: 'conn_open_redis',
+          icon: <ThunderboltOutlined />,
+          label: '打开 Redis 浏览器',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenRedis?.(asset);
+          }
+        });
+      }
+
+      if (isInfraDriver(asset.driverKey)) {
+        items.push({
+          key: 'conn_open_infra',
+          icon: <ApiOutlined />,
+          label: '打开基础设施面板',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenInfra?.(asset);
           }
         });
       }
@@ -894,6 +933,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 onSelectAsset(asset.id);
                 if (asset.assetKind === 'ssh') {
                   actions.onOpenSshOps?.(asset);
+                  return;
+                }
+                if (isRedisDriver(asset.driverKey)) {
+                  actions.onOpenRedis?.(asset);
+                  return;
+                }
+                if (isInfraDriver(asset.driverKey)) {
+                  actions.onOpenInfra?.(asset);
                   return;
                 }
                 const k = `conn:${asset.id}`;

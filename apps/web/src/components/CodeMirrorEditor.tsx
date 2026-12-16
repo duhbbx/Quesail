@@ -17,6 +17,7 @@ interface CodeMirrorEditorProps {
   value: string;
   onChange?: (val: string) => void;
   onSelectionChange?: (selectedText: string) => void;
+  onCursorChange?: (pos: { line: number; offset: number }) => void;
   onRunShortcut?: () => void;
   diagnostics?: SqlDiagnosticItem[];
   jumpToLine?: { line: number; nonce: number } | null;
@@ -137,6 +138,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   value,
   onChange,
   onSelectionChange,
+  onCursorChange,
   onRunShortcut,
   diagnostics,
   jumpToLine,
@@ -154,9 +156,11 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const readOnlyComp = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onSelectionRef = useRef(onSelectionChange);
+  const onCursorChangeRef = useRef(onCursorChange);
   const onRunShortcutRef = useRef(onRunShortcut);
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
+  onCursorChangeRef.current = onCursorChange;
   onRunShortcutRef.current = onRunShortcut;
 
   const { themeSpec } = useApp();
@@ -265,10 +269,12 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           if (update.docChanged) {
             onChangeRef.current?.(update.state.doc.toString());
           }
-          if (update.selectionSet) {
+          if (update.selectionSet || update.docChanged) {
             const sel = update.state.selection.main;
             const text = sel.empty ? '' : update.state.sliceDoc(sel.from, sel.to);
             onSelectionRef.current?.(text);
+            const lineInfo = update.state.doc.lineAt(sel.head);
+            onCursorChangeRef.current?.({ line: lineInfo.number, offset: sel.head });
           }
         })
       ]

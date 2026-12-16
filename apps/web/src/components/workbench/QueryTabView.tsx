@@ -140,6 +140,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const { t } = useI18n();
 
   const [selectedSql, setSelectedSql] = useState('');
+  const [cursorOffset, setCursorOffset] = useState(0);
   const [running, setRunning] = useState(false);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const cancelledRef = useRef(false);
@@ -163,6 +164,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [libTitle, setLibTitle] = useState('');
   const [libDesc, setLibDesc] = useState('');
   const [libTags, setLibTags] = useState<string[]>(['常用查询']);
+  const [libVisibility, setLibVisibility] = useState<'team' | 'private'>('team');
   const [resultFilter, setResultFilter] = useState('');
   const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
   const [pinnedResults, setPinnedResults] = useState<Array<{ id: string; title: string; set: QueryResultSet }>>([]);
@@ -287,10 +289,73 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     };
   }, [activeBottomTab, resultSets, result, pinnedResults]);
 
+  const extractStatementAtOffset = (text: string, offset: number): string => {
+    const safeOffset = Math.max(0, Math.min(offset, text.length));
+    const splits: number[] = [0];
+    let inSingle = false;
+    let inDouble = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const nxt = text[i + 1] || '';
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && nxt === '/') {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (!inSingle && !inDouble) {
+        if (ch === '-' && nxt === '-') {
+          inLineComment = true;
+          i++;
+          continue;
+        }
+        if (ch === '/' && nxt === '*') {
+          inBlockComment = true;
+          i++;
+          continue;
+        }
+        if (ch === ';') {
+          splits.push(i + 1);
+          continue;
+        }
+      }
+      if (ch === "'" && !inDouble) {
+        if (inSingle && nxt === "'") {
+          i++;
+        } else {
+          inSingle = !inSingle;
+        }
+      } else if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+      }
+    }
+    splits.push(text.length);
+    for (let idx = 0; idx < splits.length - 1; idx++) {
+      const start = splits[idx];
+      const end = splits[idx + 1];
+      if (safeOffset >= start && safeOffset <= end) {
+        return text.slice(start, end).replace(/;\s*$/, '').trim();
+      }
+    }
+    return text.trim();
+  };
+
   const handleRun = useCallback(
-    async (useSelection: boolean) => {
+    async (mode: 'all' | 'selection' | 'current') => {
       if (!asset) return;
-      const sqlToRun = (useSelection && selectedSql.trim() ? selectedSql : sql).trim();
+      let sqlToRun = sql.trim();
+      if (mode === 'selection' && selectedSql.trim()) {
+        sqlToRun = selectedSql.trim();
+      } else if (mode === 'current') {
+        sqlToRun = extractStatementAtOffset(sql, cursorOffset) || sql.trim();
+      }
       if (!sqlToRun) {
         message.warning('请输入 SQL 语句');
         return;
@@ -336,7 +401,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, database, maxRows, selectedSql, sql]
+    [asset, cursorOffset, database, maxRows, selectedSql, sql]
   );
 
   const handleStop = async () => {
@@ -1027,23 +1092,33 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               options={dbOptions.map((d) => ({ value: d, label: d }))}
             />
           )}
-          <Tooltip title="运行 SQL (⌘/Ctrl + Enter)">
+          <Tooltip title="运行全部 SQL (⌘/Ctrl + Enter)">
             <Button
               size="small"
               type="primary"
               icon={<CaretRightOutlined />}
               loading={running}
               disabled={!asset}
-              onClick={() => void handleRun(false)}
+              onClick={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
             >
               运行
+            </Button>
+          </Tooltip>
+          <Tooltip title="仅运行当前光标所在的单条 SQL 语句">
+            <Button
+              size="small"
+              icon={<CaretRightOutlined />}
+              disabled={!asset || !sql.trim() || running}
+              onClick={() => void handleRun('current')}
+            >
+              运行当前语句
             </Button>
           </Tooltip>
           <Button
             size="small"
             icon={<CodeOutlined />}
             disabled={!asset || !selectedSql.trim() || running}
-            onClick={() => void handleRun(true)}
+            onClick={() => void handleRun('selection')}
           >
             运行选中
           </Button>
@@ -1093,7 +1168,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           value={sql}
           onChange={onChangeSql}
           onSelectionChange={setSelectedSql}
-          onRunShortcut={() => void handleRun(Boolean(selectedSql.trim()))}
+          onCursorChange={(pos) => setCursorOffset(pos.offset)}
+          onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
           diagnostics={diagnostics}
           jumpToLine={jumpToLine}
           language="sql"
@@ -1266,12 +1342,26 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
       {/* Save To Query Library Modal */}
       <Modal
-        title="保存到个人查询库"
+        title="保存到查询库 (支持服务端团队共享)"
         open={saveLibOpen}
         onCancel={() => setSaveLibOpen(false)}
-        onOk={() => {
+        onOk={async () => {
+          const title = libTitle || '未命名查询';
+          try {
+            await api.upsertSavedQuery({
+              title,
+              description: libDesc,
+              tags: libTags,
+              assetId: asset?.id,
+              database,
+              visibility: libVisibility,
+              sql
+            });
+          } catch {
+            // fallback handled cleanly with local cache
+          }
           const item = saveQueryItem({
-            title: libTitle || '未命名查询',
+            title,
             description: libDesc,
             tags: libTags,
             assetId: asset?.id,
@@ -1289,6 +1379,15 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             placeholder="可选：脚本用途说明"
             value={libDesc}
             onChange={(e) => setLibDesc(e.target.value)}
+          />
+          <Select
+            style={{ width: '100%' }}
+            value={libVisibility}
+            onChange={(v) => setLibVisibility(v)}
+            options={[
+              { value: 'team', label: '团队共享（所有成员可在查询库查看与复用）' },
+              { value: 'private', label: '仅自己可见（个人私有脚本）' }
+            ]}
           />
           <Select
             mode="tags"

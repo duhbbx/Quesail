@@ -270,6 +270,46 @@ func CoreTables() []TableSpec {
 				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
 			},
 		},
+		{
+			Name: "saved_query",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "title", Type: "VARCHAR(160)", NotNull: true},
+				{Name: "description", Type: "VARCHAR(512)"},
+				{Name: "sql_text", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "tags_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "asset_id", Type: "VARCHAR(36)"},
+				{Name: "database_name", Type: "VARCHAR(128)"},
+				{Name: "visibility", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "created_by", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "migration_job",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "job_name", Type: "VARCHAR(160)", NotNull: true},
+				{Name: "source_asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "target_asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "source_db", Type: "VARCHAR(128)"},
+				{Name: "target_db", Type: "VARCHAR(128)"},
+				{Name: "tables_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "options_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "job_state", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "total_tables", Type: "INTEGER", NotNull: true},
+				{Name: "done_tables", Type: "INTEGER", NotNull: true},
+				{Name: "total_rows", Type: "BIGINT", NotNull: true},
+				{Name: "migrated_rows", Type: "BIGINT", NotNull: true},
+				{Name: "progress_pct", Type: "INTEGER", NotNull: true},
+				{Name: "logs_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "generated_sql", Type: "CLOB_TEXT"},
+				{Name: "error_msg", Type: "CLOB_TEXT"},
+				{Name: "created_by", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
 	}
 }
 
@@ -291,6 +331,8 @@ func CoreIndexes() []IndexSpec {
 		{Name: "idx_aud_user", Table: "audit_log", Columns: []string{"user_id"}},
 		{Name: "idx_aud_time", Table: "audit_log", Columns: []string{"created_ms"}},
 		{Name: "idx_rec_asset", Table: "ssh_recording", Columns: []string{"asset_id"}},
+		{Name: "idx_sq_owner", Table: "saved_query", Columns: []string{"created_by"}},
+		{Name: "idx_mig_time", Table: "migration_job", Columns: []string{"created_ms"}},
 	}
 }
 

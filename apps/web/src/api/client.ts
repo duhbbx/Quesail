@@ -1,17 +1,23 @@
 import type {
+  AiChatRequest,
+  AiChatResponse,
+  AiConfigResponse,
   AssetItem,
   AuditLogItem,
   AuthUser,
   CatalogNode,
   CatalogResponse,
+  CreateMigrationPayload,
   DbMonitorSnapshot,
   DiagnoseSqlResponse,
   EnvPolicyItem,
   ExplainResponse,
   FormatSqlResponse,
   HealthResponse,
+  InfraInspectResponse,
   InspectionReport,
   InspectionSchedule,
+  MigrationJobItem,
   ObjectSourceResponse,
   PolicyCheckResponse,
   ProjectItem,
@@ -19,8 +25,12 @@ import type {
   QuesailImportResult,
   QueryHistoryItem,
   QueryResultResponse,
+  RedisCommandResponse,
+  RedisKeysResponse,
+  RedisValueResponse,
   RoleItem,
   RolePermissionMatrix,
+  SavedQueryRecord,
   SchemaResponse,
   SemanticHighlightPreset,
   ServerOpsKind,
@@ -1862,8 +1872,181 @@ export const api = {
     ),
 
   getRecordingCast: (recordingId: string) =>
-    request<string>(`/recordings/${recordingId}/cast`, { method: 'GET' }, () => DEMO_ASCIICAST)
+    request<string>(`/recordings/${recordingId}/cast`, { method: 'GET' }, () => DEMO_ASCIICAST),
+
+  // Saved Queries (Server-persisted shared/private query library)
+  listSavedQueries: async (): Promise<{ items: SavedQueryRecord[] }> =>
+    ensureItems(
+      await request<{ items?: SavedQueryRecord[] | null }>('/workbench/saved-queries', { method: 'GET' }, () => ({
+        items: []
+      }))
+    ),
+
+  upsertSavedQuery: async (
+    payload: Omit<SavedQueryRecord, 'id' | 'createdBy' | 'updatedMs'> & { id?: string }
+  ): Promise<SavedQueryRecord> => {
+    const res = await request<{ item: SavedQueryRecord }>(
+      '/workbench/saved-queries',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        item: {
+          id: payload.id || `qlib-${Date.now()}`,
+          title: payload.title,
+          description: payload.description,
+          sql: payload.sql,
+          tags: payload.tags,
+          assetId: payload.assetId,
+          database: payload.database,
+          visibility: payload.visibility,
+          createdBy: 'admin',
+          updatedMs: Date.now()
+        }
+      })
+    );
+    return res.item;
+  },
+
+  deleteSavedQuery: (queryId: string) =>
+    request<{ deleted: boolean }>(
+      `/workbench/saved-queries/${encodeURIComponent(queryId)}`,
+      { method: 'DELETE' },
+      () => ({ deleted: true })
+    ),
+
+  // Multi-Modal: Redis & Infra (ES / Nacos / Consul)
+  redisListKeys: (assetId: string, payload: { db: number; pattern: string; limit?: number }) =>
+    request<RedisKeysResponse>(
+      `/multimodal/${encodeURIComponent(assetId)}/redis/keys`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        db: payload.db,
+        keys: [
+          { key: 'session:admin:token', type: 'string', ttl: 3580 },
+          { key: 'order:cache:latest', type: 'hash', ttl: -1 },
+          { key: 'queue:async:jobs', type: 'list', ttl: -1 },
+          { key: 'feature:flags:enabled', type: 'set', ttl: 86400 }
+        ]
+      })
+    ),
+
+  redisGetKey: (assetId: string, payload: { db: number; key: string }) =>
+    request<RedisValueResponse>(
+      `/multimodal/${encodeURIComponent(assetId)}/redis/get`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        key: payload.key,
+        type: 'string',
+        ttl: 3580,
+        value: JSON.stringify({ user: 'admin', role: 'super_admin', ts: Date.now() }, null, 2)
+      })
+    ),
+
+  redisRunCommand: (assetId: string, payload: { db: number; command: string }) =>
+    request<RedisCommandResponse>(
+      `/multimodal/${encodeURIComponent(assetId)}/redis/command`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        command: payload.command,
+        reply: payload.command.trim().toUpperCase() === 'PING' ? 'PONG' : `OK [preview]: ${payload.command}`,
+        elapsedMs: 3
+      })
+    ),
+
+  infraInspect: (
+    assetId: string,
+    payload: { action: 'overview' | 'search' | 'get'; index?: string; query?: string; dataId?: string; group?: string; key?: string }
+  ) =>
+    request<InfraInspectResponse>(
+      `/multimodal/${encodeURIComponent(assetId)}/infra/inspect`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        kind: 'elasticsearch',
+        summary: { cluster_name: 'quesail-preview-cluster', status: 'green', number_of_nodes: 3 },
+        items: [
+          { index: 'quesail-orders-2026.12', health: 'green', 'docs.count': '128420', 'store.size': '42mb' },
+          { index: 'quesail-audit-logs', health: 'green', 'docs.count': '45120', 'store.size': '15mb' }
+        ]
+      })
+    ),
+
+  // AI Assistant
+  getAiConfig: () =>
+    request<AiConfigResponse>('/ai/config', { method: 'GET' }, () => ({
+      provider: 'openai-compatible',
+      baseUrl: '',
+      model: 'gpt-4o-mini',
+      temperature: 0.2,
+      hasApiKey: false
+    })),
+
+  saveAiConfig: (payload: { provider: string; baseUrl: string; model: string; apiKey?: string; temperature: number }) =>
+    request<AiConfigResponse>(
+      '/ai/config',
+      { method: 'PUT', body: JSON.stringify(payload) },
+      () => ({
+        provider: payload.provider,
+        baseUrl: payload.baseUrl,
+        model: payload.model,
+        temperature: payload.temperature,
+        hasApiKey: Boolean(payload.apiKey)
+      })
+    ),
+
+  aiChat: (payload: AiChatRequest) =>
+    request<AiChatResponse>(
+      '/ai/chat',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        reply: '本地预览模式已启用 built-in SQL Copilot：建议显式指定查询列名并加上 LIMIT 保护。',
+        suggestedSql: payload.currentSql?.trim() || 'SELECT id, status, amount_cents\nFROM orders\nORDER BY id DESC\nLIMIT 100;',
+        provider: 'quesail-builtin-copilot'
+      })
+    ),
+
+  // Cross-DB Background Migrations
+  listMigrations: async (): Promise<{ items: MigrationJobItem[] }> =>
+    ensureItems(
+      await request<{ items?: MigrationJobItem[] | null }>('/migrations', { method: 'GET' }, () => ({
+        items: []
+      }))
+    ),
+
+  createMigration: async (payload: CreateMigrationPayload): Promise<MigrationJobItem> => {
+    const res = await request<{ job: MigrationJobItem }>(
+      '/migrations',
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({
+        job: {
+          id: `mig-${Date.now()}`,
+          jobName: payload.jobName,
+          sourceAssetId: payload.sourceAssetId,
+          targetAssetId: payload.targetAssetId,
+          sourceDb: payload.sourceDb,
+          targetDb: payload.targetDb,
+          tables: payload.tables,
+          options: payload.options,
+          jobState: 'completed',
+          totalTables: payload.tables.length,
+          doneTables: payload.tables.length,
+          totalRows: payload.tables.length * 100,
+          migratedRows: payload.tables.length * 100,
+          progressPct: 100,
+          logs: ['[preview] 模拟跨库迁移已完成（阶段1 DDL -> 阶段2 数据 -> 阶段3 后置索引与外键）'],
+          generatedSql: `-- Preview DDL for ${payload.tables.join(', ')}`,
+          createdBy: 'admin',
+          createdMs: Date.now(),
+          updatedMs: Date.now()
+        }
+      })
+    );
+    return res.job;
+  }
 };
+
+export function buildMigrationEventsUrl(jobId: string): string {
+  const token = getAccessToken() || '';
+  return `/api/v1/migrations/${encodeURIComponent(jobId)}/events?token=${encodeURIComponent(token)}`;
+}
 
 export function buildSshWsUrl(assetId: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

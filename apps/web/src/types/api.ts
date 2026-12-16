@@ -821,3 +821,115 @@ export interface SshRecordingItem {
   startedMs: number;
   endedMs: number;
 }
+
+export interface SavedQueryRecord {
+  id: string;
+  title: string;
+  description?: string;
+  sql: string;
+  tags: string[];
+  assetId?: string;
+  database?: string;
+  visibility: 'private' | 'team';
+  createdBy: string;
+  updatedMs: number;
+}
+
+export interface RedisKeyItem {
+  key: string;
+  type: string;
+  ttl: number;
+}
+
+export interface RedisKeysResponse {
+  db: number;
+  keys: RedisKeyItem[];
+}
+
+export interface RedisValueResponse {
+  key: string;
+  type: string;
+  ttl: number;
+  value: unknown;
+}
+
+export interface RedisCommandResponse {
+  command: string;
+  reply: string;
+  elapsedMs: number;
+}
+
+export interface InfraInspectResponse {
+  kind: string;
+  summary?: Record<string, unknown>;
+  items?: unknown;
+  services?: unknown;
+  raw?: string;
+  status?: number;
+  message?: string;
+}
+
+export interface AiConfigResponse {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  hasApiKey: boolean;
+}
+
+export interface AiChatRequest {
+  assetId?: string;
+  database?: string;
+  mode: 'chat' | 'generate_sql' | 'explain' | 'optimize' | 'fix_error';
+  prompt: string;
+  currentSql?: string;
+  errorText?: string;
+  schemaSummary?: string;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  suggestedSql?: string;
+  provider: string;
+}
+
+export interface MigrationOptions {
+  includeDdl: boolean;
+  includeData: boolean;
+  deferIndexesFk: boolean;
+  dryRun: boolean;
+  maxRowsPerTable: number;
+}
+
+export interface MigrationJobItem {
+  id: string;
+  jobName: string;
+  sourceAssetId: string;
+  targetAssetId: string;
+  sourceDb?: string;
+  targetDb?: string;
+  tables: string[];
+  options: MigrationOptions;
+  jobState: 'queued' | 'running' | 'completed' | 'failed';
+  totalTables: number;
+  doneTables: number;
+  totalRows: number;
+  migratedRows: number;
+  progressPct: number;
+  logs: string[];
+  generatedSql?: string;
+  errorMsg?: string;
+  createdBy: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface CreateMigrationPayload {
+  jobName: string;
+  sourceAssetId: string;
+  targetAssetId: string;
+  sourceDb?: string;
+  targetDb?: string;
+  tables: string[];
+  options: MigrationOptions;
+}
