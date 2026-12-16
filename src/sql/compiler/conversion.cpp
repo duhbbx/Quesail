@@ -10,6 +10,7 @@
 #include "calendar_fields.hpp"
 #include "quesail/sql/compiler/null_comparison.hpp"
 #include "conversion_internal.hpp"
+#include "conversion_canonical.hpp"
 #include "quesail/sql/client_line.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
 #include "../oracle_script.hpp"
@@ -2285,6 +2286,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   const bool family = sameFamily(source, target);
   const bool oracleSource = source == Dialect::Oracle;
   const auto targetLanguage = conversionTargetLanguage(options);
+  const auto targetCaps = targetDialectCapabilities({target, targetLanguage.extension});
   const bool firebirdPrecisionEpochChange = source == Dialect::Firebird && target == source &&
       featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) !=
           featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes);
@@ -2412,6 +2414,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     else issue(errors,origin,"target has no supported equivalent for window EXCLUDE; frame subtraction is not an exact NULL / peer / aggregate rewrite");
   };
   std::vector<std::optional<bool>> exactSetArms(model.queries.size());
+  canonicalizeCrossDialectExpressions(model, source, targetCaps, change);
   for (auto &q : model.queries) {
     if (portableSeriesBodies.count(q.id)) continue;
     if (options.language.shouldStop && options.language.shouldStop()) {
@@ -3289,14 +3292,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors,q.origin,"non-literal, NULL or dynamic pagination requires an explicit numeric, null and target grammar mapping");
       }
       if (!convertedRowsRange && (q.limit || q.offset)) {
-        const auto pagination=[&](Dialect dialect)->std::string {
-          if(dialect==Dialect::SQLServer && !q.offset)return q.limitWithTies?"TOP WITH TIES":"TOP";
-          if(q.limitWithTies)return "FETCH FIRST … WITH TIES";
-          if(dialect==Dialect::Trino)
-            return q.offset ? (q.limit ? "OFFSET … LIMIT" : "OFFSET") : "LIMIT";
-          if(dialect==Dialect::Oracle || dialect==Dialect::SQLServer || dialect==Dialect::Firebird)
-            return q.limit ? (q.offset ? "OFFSET … ROWS FETCH NEXT" : "FETCH NEXT") : "OFFSET … ROWS";
-          return q.offset ? (q.limit?"LIMIT … OFFSET":"OFFSET") : "LIMIT";
+        const auto pagination = [&](Dialect dialect) -> std::string {
+          return canonicalPaginationDescription(dialect, q.limit != 0, q.offset != 0, q.limitWithTies);
         };
         auto written=pagination(source);
         if(q.limitSyntax==LimitSyntax::CommaLimit)written="LIMIT offset, count";
@@ -3530,9 +3527,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if ((!family || (model.sourceExtension == SqlExtension::Dameng &&
                      targetLanguage.extension != SqlExtension::Dameng)) &&
         q.kind == StatementKind::Select && !q.setOperation) {
-      if ((target == Dialect::Oracle || target == Dialect::Firebird) && !q.from && q.tables.empty()) {
+      if (targetCaps.requiresOneRowFrom && (target == Dialect::Oracle || target == Dialect::Firebird) &&
+          !q.from && q.tables.empty()) {
         ModelTable dual;
-        dual.name = target == Dialect::Firebird ? std::vector<std::string>{"RDB$DATABASE"}
+        dual.name = target == Dialect::Firebird ? std::vector<std::string>{std::string(targetCaps.oneRowTable)}
                                                 : std::vector<std::string>{"SYS", "DUAL"};
         q.scope.tables.push_back({dual.name.back(), 0});
         q.tables.push_back(std::move(dual));
@@ -5556,6 +5554,34 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   ConversionResult result;
   result.source = source;
   result.target = target;
+  const bool bestEffort = options.mode == ConversionMode::BestEffortAnnotated;
+  const auto makeFallbackComment = [&](std::string_view rawText, const std::vector<Diagnostic> &diags) {
+    std::string sanitized(rawText);
+    while (!sanitized.empty() &&
+           (sanitized.back() == ' ' || sanitized.back() == '\t' ||
+            sanitized.back() == '\r' || sanitized.back() == '\n' || sanitized.back() == ';')) {
+      sanitized.pop_back();
+    }
+    for (std::size_t pos = 0; (pos = sanitized.find("*/", pos)) != std::string::npos;) {
+      sanitized.replace(pos, 2, "* /");
+      pos += 3;
+    }
+    std::string header = "-- [Quesail Migration: Manual review required]";
+    if (!diags.empty() && !diags.front().message.empty()) {
+      header += " ";
+      header += diags.front().message;
+    }
+    return header + "\n/* ORIGINAL SQL (" + dialectName(source) + " -> " + dialectName(target) +
+           "):\n" + sanitized + "\n*/";
+  };
+  const auto finishBestEffortTopLevelError = [&]() -> ConversionResult {
+    result.sql = makeFallbackComment(text, result.diagnostics);
+    result.manualStatements = 1;
+    result.statementOutcomes.push_back({1, {0, text.size()}, ConversionDisposition::ManualRequired,
+                                      result.sql, result.diagnostics});
+    result.targetValidated = false;
+    return result;
+  };
   auto targetLanguage = conversionTargetLanguage(options);
   const DialectProfile targetProfile{target, targetLanguage.extension};
   const bool damengSource = options.language.extension == SqlExtension::Dameng;
@@ -5563,14 +5589,14 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   const bool damengReadOnlyQuery = damengTarget && !damengSource && options.allowDamengReadOnlyQuery;
   if (damengTarget && !damengSource && !damengReadOnlyQuery) {
     issue(result.diagnostics, {}, "target Dameng conversion requires verified source type and session mappings");
-    return result;
+    return bestEffort ? finishBestEffortTopLevelError() : result;
   }
   const bool openGaussSource = options.language.extension == SqlExtension::OpenGauss;
   const bool openGaussTarget = targetProfile.extension == SqlExtension::OpenGauss;
   if ((openGaussSource || openGaussTarget) &&
       (openGaussSource != openGaussTarget || options.language.openGaussMode != targetLanguage.openGaussMode)) {
     issue(result.diagnostics, {}, "openGauss conversion across database products or compatibility modes requires explicit semantic mappings");
-    return result;
+    return bestEffort ? finishBestEffortTopLevelError() : result;
   }
   if (!usesCoreSqlGrammar(targetProfile.extension) &&
       !openGaussTarget && !damengTarget &&
@@ -5581,7 +5607,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");
-    return result;
+    return bestEffort ? finishBestEffortTopLevelError() : result;
   }
   if (options.targetLanguage && options.language.shouldStop) {
     const auto stopSource = options.language.shouldStop;
@@ -5595,12 +5621,12 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     auto normalized = normalizeConversionScript(source, text, options.language,
                                                 result.diagnostics, &separators);
     if (!result.diagnostics.empty())
-      return result;
+      return bestEffort ? finishBestEffortTopLevelError() : result;
     Compilation tokens(source, normalized, options.language, "<conversion>");
     lex(tokens, true, true);
     if (!tokens.diagnostics.empty()) {
       result.diagnostics = tokens.diagnostics;
-      return result;
+      return bestEffort ? finishBestEffortTopLevelError() : result;
     }
     std::vector<Token> stream;
     for (const auto &t : tokens.tokens) {
@@ -5609,7 +5635,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       else if (polarDbHintAt(tokens, t.range.begin)) {
         // Statement splitting would discard a leading hint before lowering.
         issue(result.diagnostics, t.range, "conversion cannot preserve PolarDB optimizer hints");
-        return result;
+        return bestEffort ? finishBestEffortTopLevelError() : result;
       }
     }
     ConversionCatalog catalog(options.catalog);
@@ -5645,6 +5671,49 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
     auto batch = separators.begin();
     std::size_t scannedBatch = 0;
+    const std::size_t diagLimit = std::max<std::size_t>(1, options.language.limits.diagnostics);
+    const auto recordOutcome = [&](std::size_t stmtNo, SourceRange origin, ConversionDisposition disp,
+                                   std::string stmtSql, std::vector<Diagnostic> stmtDiags,
+                                   bool sourceBatch, bool needsBatch, bool closesBatch) -> bool {
+      if (disp == ConversionDisposition::Equivalent) ++result.equivalentStatements;
+      else if (disp == ConversionDisposition::Degraded) ++result.degradedStatements;
+      else ++result.manualStatements;
+      result.statementOutcomes.push_back({stmtNo, origin, disp, stmtSql, stmtDiags});
+      for (auto &d : stmtDiags) {
+        if (result.diagnostics.size() < diagLimit)
+          result.diagnostics.push_back(std::move(d));
+      }
+      const bool newTargetBatch = needsBatch || (sourceBatch && target == Dialect::SQLServer);
+      const std::string separator = generated.empty() ? ""
+          : (newTargetBatch && !sqlServerBatchClosed ? "\nGO\n\n" : "\n\n");
+      if (separator == "\nGO\n\n") insertedSqlServerBatch = true;
+      if (generated.size() > options.generation.maxBytes ||
+          separator.size() > options.generation.maxBytes - generated.size() ||
+          stmtSql.size() > options.generation.maxBytes - generated.size() - separator.size()) {
+        issue(result.diagnostics, origin, "conversion output byte limit exceeded");
+        return false;
+      }
+      generated += separator;
+      generated += stmtSql;
+      sqlServerBatchClosed = closesBatch;
+      return true;
+    };
+    const auto emitManualFallback = [&](std::size_t stmtNo, std::size_t begin, std::size_t end,
+                                        std::vector<Diagnostic> stmtDiags, bool sourceBatch) -> bool {
+      if (end <= begin) {
+        end = scriptStatementEnd({source, options.language.extension}, stream, cursor, normalized.size(),
+                                 batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
+        if (end <= begin && cursor < stream.size())
+          end = std::max(stream[cursor].range.end, begin + 1);
+      }
+      std::string raw = end > begin && end <= normalized.size()
+          ? normalized.substr(begin, end - begin) : std::string{};
+      while (cursor < stream.size() && stream[cursor].range.begin < end)
+        ++cursor;
+      return recordOutcome(stmtNo, {begin, end}, ConversionDisposition::ManualRequired,
+                           makeFallbackComment(raw, stmtDiags), std::move(stmtDiags),
+                           sourceBatch, false, false);
+    };
     while (cursor < stream.size() && stream[cursor].kind != TokenKind::End) {
       if (statementSeparator(stream[cursor])) {
         ++cursor;
@@ -5666,9 +5735,11 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       std::size_t end = begin;
       std::string sql;
       bool needsSqlServerBatch=false,closesSqlServerBatch=false;
+      std::vector<Diagnostic> stmtDiags;
+      auto &activeDiags = bestEffort ? stmtDiags : result.diagnostics;
       const auto checkLexicalMode = [&](bool routine) {
         if (const auto range = lexicalHazards.firstSensitiveToken(stream, cursor, end, normalized, routine)) {
-          issue(result.diagnostics, *range, source == Dialect::PostgreSQL ?
+          issue(activeDiags, *range, source == Dialect::PostgreSQL ?
               "earlier settings may change how PostgreSQL reads this string literal" :
               "earlier SQL_MODE changes may change how MySQL reads this token; use the matching session mode for this statement");
           return false;
@@ -5683,16 +5754,19 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         scannedBatch = batch == separators.end() ? normalized.size() : *batch;
         controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
       }
+      bool stmtDegraded = false;
       if (routineStart || controlBatch) {
         if (damengReadOnlyQuery) {
-          issue(result.diagnostics, {begin, end}, "Dameng migration query conversion accepts a SELECT body only");
+          issue(activeDiags, {begin, end}, "Dameng migration query conversion accepts a SELECT body only");
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
         if (!usesCoreSqlGrammar(targetProfile.extension) &&
             (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
-          issue(result.diagnostics, stream[cursor].range,
+          issue(activeDiags, stream[cursor].range,
                 "the target compatibility profile has no verified routine emitter");
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         const auto sourceNames = context.namesAtStatement(options.names);
@@ -5700,25 +5774,31 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           source == Dialect::SQLServer ? scannedBatch - begin : std::string::npos),
                                             options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
-          result.diagnostics = routine.diagnostics;
-          shift(result.diagnostics, begin);
+          activeDiags = routine.diagnostics;
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         end = controlBatch ? scannedBatch
                            : (source == Dialect::SQLServer
                                   ? std::min(scannedBatch, begin + routine.ast.origin.end)
                                   : begin + routine.ast.scriptEnd());
-        if (!checkLexicalMode(true)) break;
+        if (!checkLexicalMode(true)) {
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
+          break;
+        }
         if (!controlBatch)
           if (auto error = context.observe(routine)) {
-            result.diagnostics.push_back(*error);
-            shift(result.diagnostics, begin);
+            activeDiags.push_back(*error);
+            shift(activeDiags, begin);
+            if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
             break;
           }
         auto emitted = emitRoutine(routine.model, target, options);
         if (!emitted.ok()) {
-          result.diagnostics = emitted.diagnostics;
-          shift(result.diagnostics, begin);
+          activeDiags = emitted.diagnostics;
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         sql = emitted.sql;
@@ -5738,14 +5818,21 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
             ? compileRoutinePrefix(target, sql, targetLanguage, targetCatalog, std::move(targetNames), true)
             : compileRoutine(target, sql, targetLanguage, targetCatalog, std::move(targetNames));
         if (!validated.ok()) {
-          result.diagnostics = validated.diagnostics;
-          for (auto &d : result.diagnostics) {
+          activeDiags = validated.diagnostics;
+          for (auto &d : activeDiags) {
             d.range = {begin, end};
             d.message = "target routine validation failed: " + d.message;
           }
-          break;
+          if (bestEffort) {
+            stmtDegraded = true;
+            std::string note = "-- [Quesail Migration: Degraded] " +
+                (stmtDiags.empty() ? std::string("target routine validation note") : stmtDiags.front().message) + "\n";
+            sql = note + sql;
+          } else {
+            break;
+          }
         }
-        if(source!=target) {
+        if(source!=target && validated.ok()) {
           const ConversionChanges change{&result,count,begin,end};
           const auto &from=routine.ast, &to=validated.ast;
           change(ConversionChangeKind::RoutineBody, from.origin,
@@ -5771,13 +5858,17 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           closesSqlServerBatch=true;
         } else if (target == Dialect::Oracle)
           sql += "\n/";
-        reportStatement(begin, end, [&](std::size_t remaining) {
-          return dumpRoutineModel(routine, remaining, options.language.shouldStop);
-        });
+        if (!stmtDegraded)
+          reportStatement(begin, end, [&](std::size_t remaining) {
+            return dumpRoutineModel(routine, remaining, options.language.shouldStop);
+          });
       } else {
         end = useEnd ? useEnd : scriptStatementEnd({source, options.language.extension}, stream, cursor, normalized.size(),
                                  batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
-        if (!checkLexicalMode(false)) break;
+        if (!checkLexicalMode(false)) {
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
+          break;
+        }
         auto sourceNames = context.namesAtStatement(options.names);
         sourceNames.sqlServerTablesComplete = false;
         auto targetNames = source == Dialect::SQLServer && source == target
@@ -5785,8 +5876,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         auto c = compile(source, normalized.substr(begin, end - begin),
                          options.language, &context, std::move(sourceNames));
         if (!c->ok()) {
-          result.diagnostics = c->diagnostics;
-          shift(result.diagnostics, begin);
+          activeDiags = c->diagnostics;
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         if (damengReadOnlyQuery && (count != 1 || c->model.roots.size() != 1 ||
@@ -5796,36 +5888,41 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
                      query.selectInto || query.mysqlSelectInto || query.mysqlFileOutput ||
                      !query.oracleBulkSelectInto.empty();
             }))) {
-          issue(result.diagnostics, {begin, end}, "Dameng migration query conversion needs one read-only SELECT");
+          issue(activeDiags, {begin, end}, "Dameng migration query conversion needs one read-only SELECT");
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         const auto statementNumber = count;
         if (source == Dialect::SQLServer && c->statements.size() > 1) {
           count += c->statements.size() - 1;
           if (count > options.language.limits.statements) {
-            issue(result.diagnostics, {begin, end}, "conversion statement limit exceeded");
+            issue(activeDiags, {begin, end}, "conversion statement limit exceeded");
+            if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
             break;
           }
         }
         for (auto root : c->model.roots) {
           lexicalHazards.observe(c->model.queries.at(root - 1), options.language);
           if (auto error = context.observe(c->model, root))
-            result.diagnostics.push_back(*error);
+            activeDiags.push_back(*error);
         }
-        if (!result.diagnostics.empty()) {
-          shift(result.diagnostics, begin);
+        if (!activeDiags.empty()) {
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         auto program = c->model;
         const ConversionChanges change{&result,statementNumber,begin,end,&c->statements};
-        if (!lowerTarget(program, target, options, result.diagnostics,change)) {
-          shift(result.diagnostics, begin);
+        if (!lowerTarget(program, target, options, activeDiags,change)) {
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         auto emitted = generateSql(program, targetProfile, options.generation);
         if (!emitted.ok()) {
-          result.diagnostics = emitted.diagnostics;
-          shift(result.diagnostics, begin);
+          activeDiags = emitted.diagnostics;
+          shift(activeDiags, begin);
+          if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
         const bool verifyOracleMacros = source == Dialect::Oracle && source == target &&
@@ -5839,14 +5936,22 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         auto verified = compile(target, emitted.sql, targetLanguage, verifyOracleMacros ? &context : nullptr,
                                 std::move(targetNames));
         if (!verified->ok()) {
-          result.diagnostics = verified->diagnostics;
-          for (auto &d : result.diagnostics) {
+          activeDiags = verified->diagnostics;
+          for (auto &d : activeDiags) {
             d.range = {begin, end};
             d.message = "target grammar validation failed: " + d.message;
           }
-          break;
+          if (bestEffort) {
+            stmtDegraded = true;
+            std::string note = "-- [Quesail Migration: Degraded] " +
+                (stmtDiags.empty() ? std::string("target grammar validation note") : stmtDiags.front().message) + "\n";
+            sql = note + emitted.sql;
+          } else {
+            break;
+          }
+        } else {
+          sql = emitted.sql;
         }
-        sql = emitted.sql;
         if (target==Dialect::SQLServer && program.roots.size()==1) {
           const auto &root=program.queries.at(program.roots.front()-1);
           needsSqlServerBatch=root.ddl && sqlServerDefinitionRequiresBatch(root.kind,root.ddl->object);
@@ -5859,7 +5964,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           const auto &package=program.queries.at(program.roots.front()-1).package;
           if(package && !package->drop)sql+="\n/";
         }
-        reportStatement(begin, end, [&](std::size_t remaining) { return dumpModel(*c, remaining); });
+        if (!stmtDegraded)
+          reportStatement(begin, end, [&](std::size_t remaining) { return dumpModel(*c, remaining); });
       }
       if (end <= begin) {
         issue(result.diagnostics, {begin, begin},
@@ -5877,25 +5983,15 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           insertedSqlServerBatch=true;
         }
       }
-      const bool newTargetBatch = needsSqlServerBatch || (sourceBatch && target == Dialect::SQLServer);
-      const std::string separator=generated.empty()?"":
-          newTargetBatch && !sqlServerBatchClosed?"\nGO\n\n":"\n\n";
-      if (separator=="\nGO\n\n") insertedSqlServerBatch=true;
-      if (generated.size()>options.generation.maxBytes ||
-          separator.size()>options.generation.maxBytes-generated.size() ||
-          sql.size()>options.generation.maxBytes-generated.size()-separator.size()) {
-        issue(result.diagnostics, {begin, end},
-              "conversion output byte limit exceeded");
+      if (!recordOutcome(count, {begin, end},
+                         stmtDegraded ? ConversionDisposition::Degraded : ConversionDisposition::Equivalent,
+                         std::move(sql), std::move(stmtDiags), sourceBatch, needsSqlServerBatch, closesSqlServerBatch))
         break;
-      }
-      generated+=separator;
-      generated += sql;
-      sqlServerBatchClosed=closesSqlServerBatch;
     }
     reportModel([&] { report << "]}"; });
     if (!count && result.diagnostics.empty())
       issue(result.diagnostics, {}, "no SQL statements to convert");
-    if (result.diagnostics.empty()) {
+    if (result.diagnostics.empty() || (bestEffort && !generated.empty())) {
       std::stable_sort(result.changes.begin(), result.changes.end(),
         [](const auto& left,const auto& right){return left.origin.begin<right.origin.begin;});
       result.changes.erase(std::unique(result.changes.begin(),result.changes.end(),
@@ -5906,7 +6002,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           }),result.changes.end());
       result.sql = std::move(generated);
       result.modelJson = std::move(reportBuffer.value);
-      result.targetValidated = true;
+      result.targetValidated = result.diagnostics.empty() && result.manualStatements == 0 && result.degradedStatements == 0;
       if (insertedSqlServerBatch)
         result.notes.push_back("SQL Server definition batches use GO client separators; execute with a batch-aware client.");
       if (options.allowDdlTransactionChange)
@@ -5931,7 +6027,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     result.diagnostics.push_back(
         {DiagnosticCode::InvalidQueryShape, {}, e.what()});
   }
-  if (!result.diagnostics.empty()) {
+  if (!bestEffort && !result.diagnostics.empty()) {
     result.sql.clear();
     result.modelJson.clear();
     result.changes.clear();

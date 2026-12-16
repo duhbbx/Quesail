@@ -78,10 +78,10 @@ flowchart LR
 - **验收标准**：错误恢复与补全测试新增覆盖坏语法场景；`Parser` 虚函数数量大幅压降（目标 < 35）；772+ 语法回归全绿。
 
 ### Phase 4：打通分级转换与迁移引擎（终结 147 处正则双轨）
-- [ ] **4.1 引入转换双模式与节点 Disposition**：`convertSql` 支持 `Strict`（现有全校验等价模式）与 `BestEffortAnnotated`（单句/单子句无法等价时保留锚点注释与诊断继续产出，绝不整脚本返回空）。
-- [ ] **4.2 建立 M → Canonical → N 两段转换**：标准表达（`CASE`/`COALESCE`/`LimitOffset`/标识符/类型）统一归一化，再按目标方言能力表适配发射。
-- [ ] **4.3 分批收编 `migration_ir.cpp` 正则解析**：先用 `compile()`/`ddl` AST 替换 View / Index / Sequence 解析（干掉过半正则），再用 `compileRoutine()` 替换 Trigger / Routine Header & Body，最后复用类型系统替换 Default 表达式映射。
-- **验收标准**：`migration_ir.cpp` 实质性正则解析逻辑迁入编译器前端；`BestEffortAnnotated` 与全套迁移测试（`quesail-migration-v2` / `quesail-migration-agent`）通过。
+- [x] **4.1 引入转换双模式与节点 Disposition**：`convertSql` 支持 `Strict`（现有全校验等价模式）与 `BestEffortAnnotated`（单句/单子句无法等价时保留锚点注释与诊断继续产出，绝不整脚本返回空）。
+- [x] **4.2 建立 M → Canonical → N 两段转换**：标准表达（`CASE`/`COALESCE`/`LimitOffset`/标识符/类型）统一归一化，再按目标方言能力表适配发射。
+- [x] **4.3 分批收编 `migration_ir.cpp` 正则解析**：先用 `compile()`/`ddl` AST 替换 View / Index / Sequence 解析（干掉过半正则），再用 `compileRoutine()` 替换 Trigger / Routine Header & Body，最后复用类型系统替换 Default 表达式映射。
+- [x] **验收标准**：`migration_ir.cpp` 实质性正则解析逻辑迁入编译器前端；`BestEffortAnnotated` 与全套迁移测试（`quesail-migration-v2` / `quesail-migration-agent`）通过。
 
 ### Phase 5：优化器 `RexNode` 化、多方言回写与产品闭环
 - [ ] **5.1 引入独立 `RexNode` 表达式 Arena**：使 `LogicalPlan` 可自由构造/化简/折叠表达式，不再受限于只读 `ModelProgram`。
@@ -114,3 +114,8 @@ flowchart LR
   - 补全作用域联动：新增 `Completer::recoveredAstScope`（含 CTE 列推导与 `JOIN ON` 子树/左到右 `FROM` 可见性边界），优先消费错误恢复后的部分 AST 作用域；新增 4 组断句补全回归测试。
   - `Parser` 虚继承扁平化与头文件解耦：新增 `parser_hooks.hpp`（`DialectCapabilities` + `ParserStmtHooks`/`ParserQueryHooks`/`ParserExprHooks`/`ParserDdlHooks`/`ParserTypeHooks` 函数指针表）与 `parser_dialect_bridge.cpp`，将 `Parser` 虚函数由 **125 → 21**，扁平迁移 `frontends.hpp` 104 组扩展覆写，并移除 `parser.cpp` 全部 9 个具体方言头反向依赖。
   - 验证结果：全量构建（1043/1043）0 错误通过；`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过（46.21s）；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（169.4s）；`bash scripts/check-ui-standards.sh` 8/8 通过。
+- **Phase 4（已完成）**：
+  - 分级转换双模式：在 `conversion.hpp` / `conversion.cpp` 新增 `ConversionMode::Strict` 与 `ConversionMode::BestEffortAnnotated`、`ConversionDisposition`、`ConvertedStatementOutcome`（记录每条语句的处置结论与诊断），支持按语句降级/手工注释锚点保留（自动转义嵌套 `*/`）并维持 `Strict` 默认原子语义；新增 `tests/sql/conversion_test.cpp` 回归用例。
+  - M → Canonical → N 两段标准化：新增 `src/sql/compiler/conversion_canonical.hpp`，收敛 `TargetDialectCapabilities` / `CanonicalPaginationStyle` 与 `canonicalizeCrossDialectExpressions()`（在 `lowerTarget()` 统一归一跨方言表达式如 SQLite `IFNULL` → `COALESCE`）。
+  - 迁移引擎收编与正则清零：`src/core/migration_ir.cpp` 全面切换至编译器 AST（`sql::compiler::compile`）+ `sql::lex()` `LexView` 词法流及安全 UTF-8 `ByteEdit`（View / Sequence / Trigger / Routine Header & Body / CustomType / DefaultExpr），彻底移除 `#include <QRegularExpression>`，正则计数由 **133 → 0**；`src/core/migration_engine_sql.cpp` 在严格转换失败后接入 `BestEffortAnnotated` 诊断透传与多语句局部降级支持，并补齐 `core_migration.json` 8 语种词条（`23607 / 23607` 100% 覆盖）。
+  - 验证结果：全量构建（990/990）0 错误通过；`quesail-migration-*` 与 `quesail-sql-*` 12/12 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过（50.19s）；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（166.9s）；`bash scripts/check-ui-standards.sh` 8/8 通过。

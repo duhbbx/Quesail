@@ -687,7 +687,24 @@ ScriptCheckResult checkSqlScript(Dialect,std::string,LanguageOptions = {},
 struct QualifierMapping {
   std::vector<std::string> source, target;
 };
+enum class ConversionMode {
+  Strict,
+  BestEffortAnnotated,
+};
+enum class ConversionDisposition {
+  Equivalent,
+  Degraded,
+  ManualRequired,
+};
+struct ConvertedStatementOutcome {
+  std::size_t statement = 0; // One-based script statement number.
+  SourceRange origin;
+  ConversionDisposition disposition = ConversionDisposition::Equivalent;
+  std::string sql;
+  std::vector<Diagnostic> diagnostics;
+};
 struct ConversionOptions {
+  ConversionMode mode = ConversionMode::Strict;
   LanguageOptions language;
   GenerationOptions generation;
   std::vector<QualifierMapping> qualifiers;
@@ -727,10 +744,17 @@ struct ConversionResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<std::string> notes;
   std::vector<ConversionChange> changes;
+  std::vector<ConvertedStatementOutcome> statementOutcomes;
+  std::size_t equivalentStatements = 0;
+  std::size_t degradedStatements = 0;
+  std::size_t manualStatements = 0;
   bool changesTruncated = false;
   bool modelReportTruncated = false;
   bool targetValidated = false;
   bool ok() const { return targetValidated && diagnostics.empty(); }
+  bool partial() const {
+    return !sql.empty() && (!diagnostics.empty() || degradedStatements > 0 || manualStatements > 0);
+  }
 };
 // Atomic, offline conversion: any unsafe construct leaves sql empty. Original
 // source and target dialect identities are retained in the result/report.

@@ -921,6 +921,7 @@
     "结果校验未完成，未核对的对象仍需复核。": "La verificación de resultados está incompleta; los objetos no cotejados aún requieren revisión.",
     "结果确认": "Confirmación de resultados",
     "统一 SQL 编译器 IR 已完成 %1 处跨方言语法转换": "El IR unificado del compilador SQL completó %1 conversiones de sintaxis entre dialectos",
+    "统一 SQL 编译器已完成部分降级转换（等价 %1 条，降级 %2 条）": "El compilador SQL unificado completó una conversión parcial degradada (%1 equivalente(s), %2 degradada(s))",
     "综合评估【%1 · %2分】：%3 共处理 %4 条迁移项（结构对象 %5 个，其中已成功创建 %6 个；数据表 %7 张），成功 %8 / 告警 %9 / 失败 %10 / 跳过 %11，累计迁移数据 %12 行（均速 %13 行/秒）。总耗时 %14（对象结构 %15、数据迁移 %16、加索引 %17、加约束 %18、加外键 %19、后置校验 %20）；空间占用方面，源库约 %21，迁移后目标库实际占用 %22。": "Evaluación general [%1 · %2 pts]: %3 procesó %4 elementos de migración (%5 objetos de esquema, de los cuales %6 se crearon correctamente; %7 tablas de datos), Correcto %8 / Advertencias %9 / Error %10 / Omitido %11, migradas %12 filas en total (promedio %13 filas/s). Duración total %14 (esquema de objetos %15, migración de datos %16, índices %17, restricciones %18, claves foráneas %19, validación posterior %20); En cuanto al uso de espacio, la base de datos de origen ocupa aproximadamente %21 y la base de datos de destino ocupa realmente %22 tras la migración.",
     "编译/状态": "Compilación/Estado",
     "缺少 Qt 事件循环上下文，无法发送 Webhook 通知": "Falta el contexto del bucle de eventos de Qt; no se puede enviar la notificación webhook",

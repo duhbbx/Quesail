@@ -6945,6 +6945,43 @@ END;
     const auto skipReport = good(my, pg, "SELECT 1;", smallReport);
     require(!skipReport.modelReportTruncated && skipReport.modelJson.empty(),
             "conversion without a model must skip serialization");
+    {
+      // Phase 4: Strict atomic mode vs BestEffortAnnotated per-statement conversion & M -> Canonical -> N
+      const std::string mixedScript =
+          "SELECT 1 AS a;\n"
+          "SELECT /* broken */ 1 + ;\n"
+          "SELECT NULLS_LAST_COL FROM t ORDER BY NULLS_LAST_COL NULLS LAST;";
+      ConversionOptions strictOpts;
+      const auto strictRes = convertSql(pg, my, mixedScript, strictOpts);
+      require(!strictRes.ok() && strictRes.sql.empty() && !strictRes.partial(),
+              "Strict conversion mode must leave sql empty on error");
+
+      ConversionOptions bestEffortOpts;
+      bestEffortOpts.mode = ConversionMode::BestEffortAnnotated;
+      const auto partialRes = convertSql(pg, my, mixedScript, bestEffortOpts);
+      require(!partialRes.ok() && partialRes.partial(),
+              "BestEffortAnnotated must report partial result when some statements fail");
+      require(partialRes.equivalentStatements == 1 && partialRes.manualStatements == 2 &&
+                  partialRes.statementOutcomes.size() == 3,
+              "BestEffortAnnotated statement disposition counts mismatch");
+      require(partialRes.sql.find("SELECT 1 AS `a`;") != std::string::npos &&
+                  partialRes.sql.find("[Quesail Migration: Manual review required]") != std::string::npos &&
+                  partialRes.sql.find("/* broken */") == std::string::npos &&
+                  partialRes.sql.find("* /") != std::string::npos,
+              "BestEffortAnnotated did not preserve converted SQL and comment-escaped fallback blocks");
+      require(partialRes.statementOutcomes[0].disposition == ConversionDisposition::Equivalent &&
+                  partialRes.statementOutcomes[1].disposition == ConversionDisposition::ManualRequired &&
+                  partialRes.statementOutcomes[2].disposition == ConversionDisposition::ManualRequired,
+              "statementOutcomes dispositions did not match per-statement results");
+
+      // Cross-dialect canonical IFNULL -> COALESCE normalization for SQLite -> Oracle / PostgreSQL
+      const auto sqliteToPg = good(sq, pg, "SELECT IFNULL(NULL, 7);");
+      require(sqliteToPg.sql.find("COALESCE") != std::string::npos &&
+                  sqliteToPg.equivalentStatements == 1 &&
+                  sqliteToPg.statementOutcomes.size() == 1 &&
+                  sqliteToPg.statementOutcomes.front().disposition == ConversionDisposition::Equivalent,
+              "canonical IFNULL -> COALESCE normalization failed for SQLite -> PostgreSQL");
+    }
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });
     require(async.get() == converted.sql,

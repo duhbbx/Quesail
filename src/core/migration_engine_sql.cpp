@@ -2350,6 +2350,41 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 }
             }
         }
+        if (!compilerSucceeded) {
+            try {
+                sql::compiler::ConversionOptions beOpts;
+                if (const auto sp = compilerProfileFor(sourceKind))
+                    beOpts.language.extension = sp->extension;
+                sql::compiler::LanguageOptions beTl;
+                beTl.extension = dstExt;
+                beOpts.targetLanguage = beTl;
+                beOpts.allowDamengReadOnlyQuery = (kind == MigrationObjectKind::View);
+                beOpts.maxModelBytes = 0;
+                beOpts.mode = sql::compiler::ConversionMode::BestEffortAnnotated;
+                const auto be = sql::compiler::convertSql(*srcDialect, *dstDialect, trimmed.toStdString(), beOpts);
+                for (const auto &n : be.notes) {
+                    if (notes.size() < 20 && !n.empty())
+                        addUniqueNote(notes, QString::fromStdString(n));
+                }
+                for (const auto &outcome : be.statementOutcomes) {
+                    for (const auto &d : outcome.diagnostics) {
+                        if (notes.size() < 20 && !d.message.empty())
+                            addUniqueNote(notes, QString::fromStdString(d.message));
+                    }
+                }
+                if (be.statementOutcomes.size() > 1 && be.partial() &&
+                    be.manualStatements == 0 && !be.sql.empty()) {
+                    candidate = QString::fromStdString(be.sql).trimmed();
+                    addUniqueNote(notes, quesail::trText(
+                        QStringLiteral("统一 SQL 编译器已完成部分降级转换（等价 %1 条，降级 %2 条）"))
+                        .arg(be.equivalentStatements)
+                        .arg(be.degradedStatements));
+                    escalateStatus(status, DdlConversionStatus::Degradable);
+                    compilerSucceeded = true;
+                }
+            } catch (const std::exception &) {
+            }
+        }
     }
 
     if (compilerSucceeded)
