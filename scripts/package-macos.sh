@@ -254,6 +254,18 @@ if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt"
   ditto "$redis_source/COPYING" "$stage_dir/Contents/Resources/licenses/hiredis-COPYING"
   codesign --force --sign - "$redis_bundle/libquesail-hiredis.dylib"
 fi
+target_arch="$(lipo -archs "$stage_dir/Contents/MacOS/quesail")"
+if [[ "$target_arch" == "arm64" || "$target_arch" == "x86_64" ]]; then
+  while IFS= read -r -d '' bin_file; do
+    file_archs="$(lipo -archs "$bin_file" 2>/dev/null || true)"
+    if [[ "$file_archs" == *" "* && " $file_archs " == *" $target_arch "* ]]; then
+      file_mode="$(stat -f '%Lp' "$bin_file")"
+      lipo -thin "$target_arch" "$bin_file" -output "${bin_file}.thin"
+      chmod "$file_mode" "${bin_file}.thin"
+      mv -f "${bin_file}.thin" "$bin_file"
+    fi
+  done < <(find "$stage_dir/Contents/Frameworks" "$stage_dir/Contents/PlugIns" -type f -print0)
+fi
 for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
                     "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
   if [[ -f "$strip_target" ]]; then

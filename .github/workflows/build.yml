@@ -552,7 +552,9 @@ jobs:
             $package = "dist/Quesail-Win$ed-x64"
             if (Test-Path $package) { Remove-Item $package -Recurse -Force }
             Copy-Item $stage $package -Recurse -Force
-            Compress-Archive "$package/*" "dist/Quesail-$version-Win$ed-x64-Portable.zip" -Force
+            $portableZip = "dist/Quesail-$version-Win$ed-x64-Portable.zip"
+            & "$env:pythonLocation/python.exe" -c "import pathlib, sys, zipfile; src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]); z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()" "$package" "$portableZip"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ($ed -eq '10') {
               & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
