@@ -239,10 +239,10 @@ void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogN
     QString rejection;
     const auto job = tasks_->submit({title, profile->name + " · " + folder.name, {}, path},
         [profile = *profile, folder, childKind, statement, path](const quesail::TaskContext& task) {
-            if (task.cancel->load()) return quesail::TaskResult{.cancelled = true};
+            if (task.cancel->load()) { quesail::TaskResult r; r.cancelled = true; return r; }
             auto db = quesail::connectDatabase(profile);
             const auto catalog = quesail::loadCatalog(*db, profile, folder, task.cancel);
-            if (catalog.cancelled || task.cancel->load()) return quesail::TaskResult{.cancelled = true};
+            if (catalog.cancelled || task.cancel->load()) { quesail::TaskResult r; r.cancelled = true; return r; }
             if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
             QVector<quesail::CatalogNode> targets;
             for (const auto& entry : catalog.nodes)

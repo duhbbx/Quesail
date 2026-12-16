@@ -766,7 +766,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.rootCause = shellLoginSucceeded
             ? QStringLiteral("SSH 交互式 Shell 登录已成功，但 direct-tcpip 端口转发通道被服务端策略拒绝（常见于 sshd_config 设置 AllowTcpForwarding no 或 PermitOpen 限制）。")
             : QStringLiteral("SSH 服务端拒绝了 TCP 端口转发请求（administratively prohibited），通常由 AllowTcpForwarding no 或 PermitOpen 白名单策略导致。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("检查服务端 /etc/ssh/sshd_config 及 /etc/ssh/sshd_config.d/*.conf 中的 AllowTcpForwarding 配置。"),
             QStringLiteral("将 AllowTcpForwarding 修改为 yes（或 local），若存在 PermitOpen 限制请补充目标数据库主机与端口。"),
             QStringLiteral("在服务端执行 sshd -t 校验语法后重载 sshd 服务（如 systemctl reload sshd）。"),
@@ -786,7 +786,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::TunnelModeConflict;
         diag.title = QStringLiteral("SSH 隧道与 HTTP 隧道存在互斥冲突");
         diag.rootCause = QStringLiteral("同一数据库连接同时启用了 SSH 隧道与 HTTP 隧道，二者无法叠加转发。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("在连接配置中仅保留一种隧道模式（关闭 HTTP 隧道或关闭 SSH 隧道）。"),
             QStringLiteral("若需经 HTTP/SOCKS 代理连接跳板机，请在 SSH 网络配置中使用 ProxyCommand。"),
         };
@@ -805,7 +805,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::ProxyCommandMissingOrFailed;
         diag.title = QStringLiteral("ProxyCommand 代理命令缺失或握手失败");
         diag.rootCause = QStringLiteral("指定的 ProxyCommand 子进程未能正常启动或提前关闭标准输入输出流，导致 SSH 无法完成连接。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("确认本机已安装并可在 PATH 中找到对应代理工具（如 nc、socat、cloudflared）。"),
             QStringLiteral("核对 ProxyCommand 中的 %h、%p、%r 占位符及目标主机名是否正确。"),
             QStringLiteral("先在本地终端手动测试 ProxyCommand 连接，排查企业代理或 Zero Trust 登录状态。"),
@@ -826,7 +826,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.rootCause = localPort > 0
             ? quesail::trText(QStringLiteral("本地监听端口 %1 已被其他进程或已有隧道占用，无法重复绑定。")).arg(localPort)
             : QStringLiteral("指定的本地固定端口已被其他进程占用，无法绑定转发监听。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("将 SSH 网络配置中的“固定本地端口”设为 0（自动分配空闲端口）。"),
             QStringLiteral("或排查并释放当前占用该端口的本地进程后重试。"),
         };
@@ -849,7 +849,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::HostKeyMismatchOrUntrusted;
         diag.title = QStringLiteral("SSH 主机密钥不匹配或尚未受信任");
         diag.rootCause = QStringLiteral("目标 SSH 服务器的公钥指纹与本地 known_hosts 记录不一致，或尚未加入信任列表。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("联系运维确认跳板机/数据库主机是否重装或轮换了 SSH 主机密钥（防范中间人攻击）。"),
             QStringLiteral("确认可信后更新本地 known_hosts 记录，或仅在受控内网临时启用“跳过主机密钥校验”。"),
         };
@@ -869,7 +869,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::AlgorithmNegotiationFailed;
         diag.title = QStringLiteral("SSH 密钥交换或加密算法协商失败");
         diag.rootCause = QStringLiteral("客户端与服务端在 KEX、HostKey 或加密算法套件上没有交集（常见于老旧 OpenSSH 仅启用 ssh-rsa）。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("优先升级服务端 OpenSSH，启用 curve25519-sha256 与 ssh-ed25519 等现代算法。"),
             QStringLiteral("检查服务端 /etc/ssh/sshd_config 中的 KexAlgorithms、HostKeyAlgorithms 与 Ciphers 配置。"),
         };
@@ -890,7 +890,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::AuthenticationFailed;
         diag.title = QStringLiteral("SSH 身份认证失败");
         diag.rootCause = QStringLiteral("SSH 用户名、私钥文件、私钥口令、SSH Agent 或密码未被服务端接受。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("核对 SSH 用户名与认证方式（PublicKey / Agent / Password）是否匹配服务端要求。"),
             QStringLiteral("检查私钥文件格式（需 OpenSSH/PEM，非 .ppk）及远端 ~/.ssh/authorized_keys 权限（0600）。"),
         };
@@ -902,7 +902,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
         diag.kind = SshTunnelFailureKind::TcpForwardingDisabled;
         diag.title = QStringLiteral("Shell 可登录但隧道不通（疑似 AllowTcpForwarding 受限）");
         diag.rootCause = QStringLiteral("既然交互式 Shell 已可登录，说明网络连通、主机密钥与身份认证均正常；隧道失败多由服务端 AllowTcpForwarding=no 或 PermitOpen 禁止目标端口转发所致。");
-        diag.actionSteps = {
+        diag.actionSteps = QStringList{
             QStringLiteral("在服务端检查 /etc/ssh/sshd_config 中的 AllowTcpForwarding 与 PermitOpen 设置。"),
             QStringLiteral("同时确认跳板机能够解析并访问目标数据库主机与端口。"),
         };
@@ -917,7 +917,7 @@ SshTunnelFailureDiagnosis diagnoseSshTunnelFailure(const QString &rawError,
     diag.rootCause = trimmed.isEmpty()
         ? QStringLiteral("未能建立到 SSH 跳板机或目标主机的 TCP 连接。")
         : quesail::trText(QStringLiteral("连接失败或超时：%1")).arg(trimmed);
-    diag.actionSteps = {
+    diag.actionSteps = QStringList{
         QStringLiteral("检查 SSH 主机地址、端口、安全组防火墙与 VPN/专线连通性。"),
         QStringLiteral("若需经过跳板机或企业代理访问，请补充多跳 Jump Hosts 或 ProxyCommand 配置。"),
     };
@@ -1008,7 +1008,7 @@ CrossServerSftpTransferPlan buildCrossServerSftpTransferPlan(const SshNetworkPro
     }
 
     plan.valid = true;
-    plan.preflightChecks = {
+    plan.preflightChecks = QStringList{
         quesail::trText(QStringLiteral("校验源端 SSH 连通性与认证方式（%1@%2:%3）"))
             .arg(srcUser, srcHost)
             .arg(source.sshPort),
