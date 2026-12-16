@@ -48,6 +48,7 @@ private slots:
     void createViewAsSelectMapping();
     void selectStarAndUnknownExpressions();
     void estimatedPlanJsonRoundTripAndDiff();
+    void relMetadataLineageAlignment();
 };
 
 #ifndef Q_MOC_RUN
@@ -250,6 +251,17 @@ void ColumnLineageTest::estimatedPlanJsonRoundTripAndDiff() {
     }
     QVERIFY(foundImprovedJoin);
     QVERIFY(foundRegressedSort);
+}
+
+void ColumnLineageTest::relMetadataLineageAlignment() {
+    const QString sql = QStringLiteral(
+        "WITH base AS (SELECT id, total_amount FROM app.orders WHERE status = 'paid') "
+        "SELECT b.id AS order_id, b.total_amount * 1.1 AS taxed_total FROM base b");
+    const auto g = analyzeColumnLineage(sql, DatabaseKind::PostgreSQL);
+    QVERIFY(findNode(g, LineageNodeKind::Output, QStringLiteral("output"), QStringLiteral("order_id")) != nullptr);
+    QVERIFY(findNode(g, LineageNodeKind::Output, QStringLiteral("output"), QStringLiteral("taxed_total")) != nullptr);
+    const auto *srcId = findNode(g, LineageNodeKind::SourceTable, QStringLiteral("app.orders"), QStringLiteral("id"));
+    QVERIFY(srcId != nullptr);
 }
 
 #endif

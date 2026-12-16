@@ -1096,6 +1096,47 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
   context.result.logical.program = model;
   buildLogical(context);
 }
+LogicalPlan buildLogicalPlan(const compiler::ModelProgram &model,
+                             PlannerOptions options) {
+  OptimizationResult tmp;
+  tmp.logical.program = model;
+  tmp.logical.nodes.emplace_back();
+  options.maxNodes = std::max<std::size_t>(1, std::min<std::size_t>(16384, options.maxNodes));
+  options.maxDepth = std::max<std::size_t>(1, std::min<std::size_t>(128, options.maxDepth));
+  options.maxBytes = std::clamp<std::size_t>(options.maxBytes, 65536, 256 * 1024 * 1024);
+  options.maxTimeMs = std::clamp<std::size_t>(options.maxTimeMs, 1, 10000);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(options.maxTimeMs);
+  PlannerContext context{tmp, nullptr, options, deadline};
+  try {
+    buildLogical(context);
+    for (std::size_t i = 1; i < tmp.logical.nodes.size(); ++i) {
+      auto &node = tmp.logical.nodes[i];
+      if (node.kind == RelKind::Filter && !node.predicates.empty() && node.inputs.size() == 1) {
+        const auto &inputOutputs = tmp.logical.nodes[node.inputs.front()].outputs;
+        std::vector<RexId> terms;
+        terms.reserve(node.predicates.size());
+        for (const auto &pred : node.predicates) {
+          const RexId lowered = tmp.logical.rex.lowerModelExpression(tmp.logical, pred, inputOutputs);
+          if (lowered)
+            terms.push_back(lowered);
+        }
+        if (terms.size() == 1) {
+          node.rexPredicates.push_back(tmp.logical.rex.simplify(terms.front()));
+        } else if (terms.size() > 1) {
+          RexNode combined;
+          combined.kind = RexKind::And;
+          combined.args = std::move(terms);
+          node.rexPredicates.push_back(
+              tmp.logical.rex.simplify(tmp.logical.rex.add(std::move(combined))));
+        }
+      }
+    }
+  } catch (...) {
+    return LogicalPlan{};
+  }
+  return std::move(tmp.logical);
+}
 OptimizationResult optimize(const compiler::ModelProgram &model,
                             const StatisticsProvider *statistics,
                             PlannerOptions options) {

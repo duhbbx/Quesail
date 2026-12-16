@@ -1,20 +1,12 @@
 #pragma once
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/rex.hpp"
 #include <chrono>
 #include <limits>
 namespace quesail::sql::optimizer {
 using RelId = std::uint32_t;
 using GroupId = std::uint32_t;
 using PlanId = std::uint32_t;
-struct ExpressionRef {
-  compiler::QueryId query = 0;
-  compiler::ExprId expression = 0;
-};
-struct ColumnRef {
-  compiler::QueryId query = 0;
-  std::size_t table = 0;
-  std::string name;
-};
 struct JoinKeyPair {
   ExpressionRef left, right;
 };
@@ -142,6 +134,7 @@ struct RelNode {
   compiler::SetKind setKind = compiler::SetKind::Union;
   SetAlgorithm setAlgorithm = SetAlgorithm::Native;
   std::vector<ExpressionRef> predicates;
+  std::vector<RexId> rexPredicates;
   std::vector<ColumnRef> outputs;
   std::vector<ExpressionRef> keys;
   std::vector<IntegerWidening> integerWidenings;
@@ -171,6 +164,7 @@ struct LogicalPlan {
   compiler::ModelProgram program;
   std::vector<RelNode> nodes; // ID 0 reserved, owning DAG.
   RelId root = 0;
+  RexArena rex;
 };
 struct CostWeights {
   double cpu = 1, io = 100, memory = 0;
@@ -283,6 +277,10 @@ struct OptimizationResult {
   bool heuristicComplete=true;
   bool ok() const { return diagnostics.empty() && best.root != 0; }
 };
+// Build a logical plan (and lower filter predicates into LogicalPlan::rex)
+// without running the cost-based Memo/Volcano search.
+LogicalPlan buildLogicalPlan(const compiler::ModelProgram &,
+                             PlannerOptions = {});
 // SQL is parsed/bound by the caller. This layer consumes only the owning IR and
 // local statistics. Cost units are relative, never server timing predictions.
 OptimizationResult optimize(const compiler::ModelProgram &,

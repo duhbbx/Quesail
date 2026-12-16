@@ -1,6 +1,7 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cmath>
@@ -831,6 +832,178 @@ void operatorNamespaceRules() {
   check(parent.definition && !parent.definition->noDescendantsKnown,
         "foreign child left its parent eligible for local-table-only rewrites");
 }
+
+static void phase5RexAndMultiDialectTests() {
+  // 1. RexArena lowering, constant folding, algebraic simplification, and dialect rendering
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"name", sc::ValueType::String}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, name FROM app.users "
+        "WHERE (1 + 2 = 3) AND (NULL IS NULL) AND (NOT (NOT (id > 5))) AND id > 5;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 rex fixture failed compilation");
+    auto logical = opt::buildLogicalPlan(compiled->model);
+    check(logical.root != 0 && !logical.rex.empty(),
+          "buildLogicalPlan did not populate RexArena");
+    bool checkedSimplifiedFilter = false;
+    for (const auto &node : logical.nodes) {
+      if (node.kind != opt::RelKind::Filter || node.rexPredicates.empty())
+        continue;
+      checkedSimplifiedFilter = true;
+      check(node.rexPredicates.size() == 1, "single WHERE predicate expected");
+      const std::string pgSql = logical.rex.renderSql(
+          node.rexPredicates.front(),
+          opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None}),
+          [](std::size_t ord) { return "\"r1\".\"c" + std::to_string(ord + 1) + "\""; },
+          [](opt::ExpressionRef) { return std::string("FALSE"); });
+      // (1+2=3) and (NULL IS NULL) fold to TRUE and disappear; duplicate (id > 5) deduplicates!
+      check(pgSql.find("1 + 2") == std::string::npos &&
+                pgSql.find("IS NULL") == std::string::npos &&
+                pgSql.find("NOT") == std::string::npos,
+            "RexArena::simplify failed constant/boolean folding: " + pgSql);
+      check(pgSql.find("\"r1\".\"c1\"") != std::string::npos &&
+                pgSql.find("AND") == std::string::npos,
+            "RexArena::simplify failed duplicate conjunct pruning: " + pgSql);
+    }
+    check(checkedSimplifiedFilter, "no Filter node with rexPredicates found");
+
+    // Manual RexNode construction + CASE/COALESCE/FALSE short-circuiting without touching ModelProgram
+    auto &rex = logical.rex;
+    const auto cNull = rex.add({opt::RexKind::Null});
+    const auto cTrue = [&] { opt::RexNode n; n.kind = opt::RexKind::Boolean; n.boolValue = true; return rex.add(n); }();
+    const auto cFalse = [&] { opt::RexNode n; n.kind = opt::RexKind::Boolean; n.boolValue = false; return rex.add(n); }();
+    const auto c10 = [&] { opt::RexNode n; n.kind = opt::RexKind::Int64; n.intValue = 10; n.text = "10"; return rex.add(n); }();
+    const auto c20 = [&] { opt::RexNode n; n.kind = opt::RexKind::Int64; n.intValue = 20; n.text = "20"; return rex.add(n); }();
+    const auto caseNode = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Case;
+      n.args = {cFalse, c20, cTrue, c10, c20};
+      return rex.add(n);
+    }();
+    const auto simplifiedCase = rex.simplify(caseNode);
+    check(rex.get(simplifiedCase).kind == opt::RexKind::Int64 &&
+              rex.get(simplifiedCase).intValue == 10,
+          "RexArena CASE WHEN TRUE simplification failed");
+
+    const auto coalNode = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Call;
+      n.text = "COALESCE";
+      n.args = {cNull, c10, c20};
+      return rex.add(n);
+    }();
+    const auto simplifiedCoal = rex.simplify(coalNode);
+    check(rex.get(simplifiedCoal).kind == opt::RexKind::Int64 &&
+              rex.get(simplifiedCoal).intValue == 10,
+          "RexArena COALESCE NULL pruning failed");
+
+    const auto falseOrNull = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::IsNull;
+      n.args = {cNull};
+      return rex.add(n);
+    }();
+    check(rex.get(rex.simplify(falseOrNull)).kind == opt::RexKind::Boolean &&
+              rex.get(rex.simplify(falseOrNull)).boolValue,
+          "RexArena NULL IS NULL folding failed");
+  }
+
+  // 2. Multi-dialect OptimizerDialectPolicy + generatePlanSql across PG, MySQL, SQLite, Oracle, SQL Server
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+    sc::MemoryCatalog mysqlCatalog;
+    mysqlCatalog.tables.push_back(
+        {"app", "", "users", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, amount FROM app.users WHERE amount > 10 ORDER BY id DESC LIMIT 5 OFFSET 2;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 multi-dialect fixture failed compilation");
+    const auto result = opt::optimize(compiled->model);
+    check(result.ok(), "phase5 optimization failed");
+
+    struct TargetCheck {
+      sc::Dialect dialect;
+      std::string expectedToken;
+      std::string forbiddenToken;
+    };
+    const std::vector<TargetCheck> targets = {
+        {sc::Dialect::PostgreSQL, "LIMIT 5 OFFSET 2", ""},
+        {sc::Dialect::MySQL, "`app`.`users`", "\""},
+        {sc::Dialect::SQLite, "LIMIT 5 OFFSET 2", "`"},
+        {sc::Dialect::Oracle, "FETCH NEXT 5 ROWS ONLY", ") AS "},
+        {sc::Dialect::SQLServer, "FETCH NEXT 5 ROWS ONLY", "LIMIT "},
+    };
+    for (const auto &tc : targets) {
+      const auto generated = opt::generatePlanSql(result, {tc.dialect, sc::SqlExtension::None});
+      check(generated.ok(),
+            std::string("multi-dialect plan SQL failed for ") + sc::dialectName(tc.dialect) +
+                ": " + (generated.diagnostics.empty() ? "" : generated.diagnostics.front().message));
+      check(generated.sql.find(tc.expectedToken) != std::string::npos,
+            std::string("missing token '") + tc.expectedToken + "' in: " + generated.sql);
+      if (!tc.forbiddenToken.empty()) {
+        check(generated.sql.find(tc.forbiddenToken) == std::string::npos,
+              std::string("unexpected token '") + tc.forbiddenToken + "' in: " + generated.sql);
+      }
+      const auto &reparseCat = (tc.dialect == sc::Dialect::MySQL) ? mysqlCatalog : catalog;
+      const auto reparsed = sc::compile(tc.dialect, generated.sql, {}, &reparseCat);
+      check(reparsed->ok(),
+            std::string("generated plan SQL did not recompile cleanly under ") +
+                sc::dialectName(tc.dialect) + ": " +
+                (reparsed->diagnostics.empty() ? generated.sql : reparsed->diagnostics.front().message + " | " + generated.sql));
+    }
+
+    // Native MySQL / SQL Server / Oracle / SQLite source queries also generate Plan SQL
+    const std::vector<std::pair<sc::Dialect, std::string>> nativeQueries = {
+        {sc::Dialect::MySQL, "SELECT id, amount FROM app.users WHERE amount > 0 ORDER BY id ASC LIMIT 3 OFFSET 1;"},
+        {sc::Dialect::SQLite, "SELECT id, amount FROM app.users WHERE amount > 0 ORDER BY id ASC LIMIT 3;"},
+        {sc::Dialect::Oracle, "SELECT \"id\", \"amount\" FROM \"app\".\"users\" WHERE \"amount\" > 0 ORDER BY \"id\" ASC FETCH FIRST 3 ROWS ONLY;"},
+        {sc::Dialect::SQLServer, "SELECT TOP 3 id, amount FROM app.users WHERE amount > 0;"},
+    };
+    for (const auto &[dialect, sql] : nativeQueries) {
+      const auto &cat = (dialect == sc::Dialect::MySQL) ? mysqlCatalog : catalog;
+      const auto natComp = sc::compile(dialect, sql, {}, &cat);
+      check(natComp->ok(),
+            std::string("native query failed compile for ") + sc::dialectName(dialect) +
+                (natComp->diagnostics.empty() ? "" : ": " + natComp->diagnostics.front().message));
+      const auto natOpt = opt::optimize(natComp->model);
+      check(natOpt.ok(), std::string("native query failed optimize for ") + sc::dialectName(dialect));
+      const auto natPlanSql = opt::generatePlanSql(natOpt);
+      check(natPlanSql.ok(),
+            std::string("native plan SQL failed for ") + sc::dialectName(dialect) + ": " +
+                (natPlanSql.diagnostics.empty() ? "" : natPlanSql.diagnostics.front().message));
+      const auto natRecompile = sc::compile(dialect, natPlanSql.sql, {}, &cat);
+      check(natRecompile->ok(),
+            std::string("native plan SQL failed recompile under ") + sc::dialectName(dialect) + ": " +
+                (natRecompile->diagnostics.empty() ? natPlanSql.sql : natRecompile->diagnostics.front().message + " | " + natPlanSql.sql));
+    }
+  }
+
+  // 3. RelMetadataQuery columnOrigins & Structured Memo convergence
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"email", sc::ValueType::String}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "WITH u AS (SELECT id, email FROM app.users) SELECT id, email FROM u;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 lineage fixture failed compile");
+    const auto logical = opt::buildLogicalPlan(compiled->model);
+    check(logical.root != 0, "phase5 logical root invalid");
+    opt::RelMetadataQuery metadata(logical);
+    const auto *col0 = metadata.columnOrigins(logical.root, 0);
+    check(col0 && col0->complete && col0->origins.size() == 1 &&
+              col0->origins[0].table == "users" && col0->origins[0].column == "id",
+          "RelMetadataQuery::columnOrigins failed across CTE");
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -1955,6 +2128,7 @@ int main() {
     const auto sequence = sc::compile(sc::Dialect::MariaDB, "SELECT NEXT VALUE FOR invoice_seq;");
     check(sequence->ok() && !opt::optimize(sequence->model).ok(),
           "MariaDB sequence advancement was accepted for local replanning");
+    phase5RexAndMultiDialectTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

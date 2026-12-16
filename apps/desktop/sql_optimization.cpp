@@ -182,11 +182,12 @@ public:
         result.diagnostics = c->diagnostics;
       else {
         result = opt::optimize(c->model, &combined, request.options);
-        if (result.ok() && request.dialect==sc::Dialect::PostgreSQL) {
+        const sc::DialectProfile planProfile{request.dialect, quesail::compilerExtensionFor(request.kind)};
+        if (result.ok() && opt::supportsPlanSqlGeneration(planProfile)) {
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          auto preview=opt::generatePlanSql(result,generation);
+          auto preview=opt::generatePlanSql(result,planProfile,generation);
           if (preview.ok()) {
             sc::FormatOptions format;
             format.language=language;
@@ -261,7 +262,7 @@ class Dialog final : public quesail::ui::Dialog {
     report->clear();
     if (planSql) {
       planSql->setSourceSql({});
-      planSql->setPlaceholderText("分析后显示可生成的 PostgreSQL 计划 SQL。");
+      planSql->setPlaceholderText("分析后显示可生成的优化计划 SQL。");
     }
     reportBytes.clear();
     status->setText(
@@ -359,7 +360,7 @@ class Dialog final : public quesail::ui::Dialog {
     if (planSql) {
       planSql->setSourceSql(preview);
       if (!previewError.isEmpty())
-        planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成 PostgreSQL SQL。\n%1")).arg(previewError));
+        planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成目标方言 SQL。\n%1")).arg(previewError));
     }
 
     {
@@ -607,9 +608,10 @@ public:
     tabs->addTab(baseline, "基线计划");
     tabs->addTab(advice, "建议 / 诊断");
     tabs->addTab(rules, "规则轨迹");
-    if (base.dialect==sc::Dialect::PostgreSQL) {
+    const sc::DialectProfile planProfile{base.dialect, quesail::compilerExtensionFor(base.kind)};
+    if (opt::supportsPlanSqlGeneration(planProfile)) {
       planSql=new SqlReadOnlyView;
-      planSql->setDialect(sc::Dialect::PostgreSQL);
+      planSql->setDialect(base.dialect);
       planSql->setObjectName("optimizationPlanSql");
       planSql->setFormatStyle(base.formatting);
       const auto sqlTab = tabs->addTab(planSql->withActions(),"计划 SQL");

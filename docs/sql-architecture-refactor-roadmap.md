@@ -84,11 +84,11 @@ flowchart LR
 - [x] **验收标准**：`migration_ir.cpp` 实质性正则解析逻辑迁入编译器前端；`BestEffortAnnotated` 与全套迁移测试（`quesail-migration-v2` / `quesail-migration-agent`）通过。
 
 ### Phase 5：优化器 `RexNode` 化、多方言回写与产品闭环
-- [ ] **5.1 引入独立 `RexNode` 表达式 Arena**：使 `LogicalPlan` 可自由构造/化简/折叠表达式，不再受限于只读 `ModelProgram`。
-- [ ] **5.2 抽象 `OptimizerDialectPolicy` 解除 PG 硬编码**：覆盖 PostgreSQL、MySQL/MariaDB、Oracle、SQL Server、SQLite 五大主力方言语义。
-- [ ] **5.3 升级 `plan_sql.cpp` 支持多方言 SQL 反生成**：让 Hep 逻辑改写成果在五大主力方言上都能产出可执行/可审阅的等价改写 SQL，并在桌面端闭环使用。
-- [ ] **5.4 结构化 Memo（`RelDigest` + 强类型 `TraitSet`/Enforcer）与孤岛收敛**：替代字符串 digest；将 `src/core/column_lineage.cpp` 对齐至 `RelMetadataQuery::columnOrigins`；明确集成或归位 `materialized_view.cpp`。
-- **验收标准**：新增多方言 `plan_sql` 与 `RexNode` 测试全绿，桌面端优化与血缘链路打通。
+- [x] **5.1 引入独立 `RexNode` 表达式 Arena**：使 `LogicalPlan` 可自由构造/化简/折叠表达式，不再受限于只读 `ModelProgram`。
+- [x] **5.2 抽象 `OptimizerDialectPolicy` 解除 PG 硬编码**：覆盖 PostgreSQL、MySQL/MariaDB、Oracle、SQL Server、SQLite 五大主力方言语义。
+- [x] **5.3 升级 `plan_sql.cpp` 支持多方言 SQL 反生成**：让 Hep 逻辑改写成果在五大主力方言上都能产出可执行/可审阅的等价改写 SQL，并在桌面端闭环使用。
+- [x] **5.4 结构化 Memo（`RelDigest` + 强类型 `TraitSet`/Enforcer）与孤岛收敛**：替代字符串 digest；将 `src/core/column_lineage.cpp` 对齐至 `RelMetadataQuery::columnOrigins`；明确集成或归位 `materialized_view.cpp`。
+- [x] **验收标准**：新增多方言 `plan_sql` 与 `RexNode` 测试全绿，桌面端优化与血缘链路打通。
 
 ---
 
@@ -119,3 +119,8 @@ flowchart LR
   - M → Canonical → N 两段标准化：新增 `src/sql/compiler/conversion_canonical.hpp`，收敛 `TargetDialectCapabilities` / `CanonicalPaginationStyle` 与 `canonicalizeCrossDialectExpressions()`（在 `lowerTarget()` 统一归一跨方言表达式如 SQLite `IFNULL` → `COALESCE`）。
   - 迁移引擎收编与正则清零：`src/core/migration_ir.cpp` 全面切换至编译器 AST（`sql::compiler::compile`）+ `sql::lex()` `LexView` 词法流及安全 UTF-8 `ByteEdit`（View / Sequence / Trigger / Routine Header & Body / CustomType / DefaultExpr），彻底移除 `#include <QRegularExpression>`，正则计数由 **133 → 0**；`src/core/migration_engine_sql.cpp` 在严格转换失败后接入 `BestEffortAnnotated` 诊断透传与多语句局部降级支持，并补齐 `core_migration.json` 8 语种词条（`23607 / 23607` 100% 覆盖）。
   - 验证结果：全量构建（990/990）0 错误通过；`quesail-migration-*` 与 `quesail-sql-*` 12/12 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过（50.19s）；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（166.9s）；`bash scripts/check-ui-standards.sh` 8/8 通过。
+- **Phase 5（已完成）**：
+  - 独立 `RexNode` 表达式 Arena：新增 `include/quesail/sql/optimizer/rex.hpp` + `src/sql/optimizer/rex.cpp`（`RexArena::add` / `lowerModelExpression` / `simplify` / `structurallyEqual` / `renderSql`），支持常量折叠（64 位安全整数算术、`NULL IS NULL`）、布尔代数化简与合取去重、`CASE WHEN TRUE/FALSE` 与 `COALESCE(NULL, ...)` 剪枝；`optimizer.hpp` / `optimizer.cpp` 新增 `RelNode::rexPredicates`、`LogicalPlan::rex` 与 `buildLogicalPlan()`。
+  - 多方言策略与 `plan_sql` / 桌面闭环：新增 `include/quesail/sql/optimizer/dialect_policy.hpp` + `src/sql/optimizer/dialect_policy.cpp`（`OptimizerDialectPolicy`，覆盖 PostgreSQL / MySQL & MariaDB / SQLite / Oracle / SQL Server 标识符引用、分页、空值排序、CTE 关键字、`DUAL`/`VALUES` 与 `database` 2 段限定符策略），升级 `plan_sql.hpp` / `plan_sql.cpp` 与 `apps/desktop/sql_optimization.cpp`（打通五大方言桌面端「计划 SQL」并补齐 8 语种 `tools.json`，`23609 / 23609` 100% 覆盖）。
+  - 结构化 Memo 与血缘收敛：`src/sql/optimizer/memo.cpp` 用结构化 `RelDigest` / `RelDigestHash`、`OrderTrait` / `TraitKey` 与 `JoinGraphKey` 取代全部字符串 `digest` / trait / 签名拼接；`src/core/column_lineage.cpp` 新增 `enrichWithRelMetadata()` 对齐 `buildLogicalPlan()` + `RelMetadataQuery::columnOrigins`；`tests/sql/optimizer_test.cpp` 与 `tests/column_lineage_test.cpp` 新增 `RexNode`、五大方言重编译及血缘校验用例。
+  - 验证结果：`quesail-sql-*` 与 `quesail-column-lineage` 11/11 通过；全量构建（988/988）0 错误通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过（50.40s）；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（167.0s）；`bash scripts/check-ui-standards.sh` 8/8 通过。

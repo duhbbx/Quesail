@@ -1,4 +1,4 @@
-add_library(quesail_sql_optimizer STATIC optimizer.cpp logical.cpp memo.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp)
+add_library(quesail_sql_optimizer STATIC optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp)
 target_include_directories(quesail_sql_optimizer PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )

@@ -18,6 +18,7 @@
 #include <cmath>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 namespace quesail::sql::optimizer {
 namespace {
 constexpr std::size_t assumedRecursiveIterations = 8;
@@ -27,10 +28,286 @@ struct Estimate {
   double rows = 0, bytes = 64;
   bool assumed = false;
 };
+bool sameColumn(const ColumnRef &a, const ColumnRef &b);
+struct RelDigest {
+  RelKind kind = RelKind::Values;
+  compiler::QueryId query = 0;
+  std::optional<std::size_t> table;
+  ScanSource scanSource = ScanSource::Unverified;
+  compiler::JoinKind join = compiler::JoinKind::Inner;
+  compiler::SetKind setKind = compiler::SetKind::Union;
+  SetAlgorithm setAlgorithm = SetAlgorithm::Native;
+  bool distinct = false, scalar = false, correlated = false,
+       fixedOrder = false, materialized = false,
+       withTies = false, withOrdinality = false;
+  std::size_t valueCount = 1;
+  compiler::QueryId workingTableOf = 0;
+  RelId workingSeed = 0;
+  std::optional<double> rowLimit, rowOffset;
+  std::optional<compiler::TableSampling> sampling;
+  std::vector<GroupId> inputGroups;
+  std::vector<ExpressionRef> predicates;
+  std::vector<RexId> rexPredicates;
+  std::optional<JoinKeyPair> membershipKeys;
+  std::optional<JoinKeyPair> correlationKeys;
+  std::vector<ExpressionRef> keys;
+  std::vector<IntegerWidening> integerWidenings;
+  std::vector<compiler::TypeId> valueTypes;
+  std::vector<std::vector<ExpressionRef>> groupingSets;
+  std::vector<WindowGroup> windowGroups;
+  std::vector<ExpressionRef> nonNullWindowSums;
+  std::vector<ColumnRef> outputs;
+  std::vector<bool> descending;
+  std::vector<std::string> nullOrdering;
+  std::size_t hashValue = 0;
+
+  static void hashCombine(std::size_t &seed, std::size_t v) {
+    seed ^= v + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+  }
+  static bool sameExpr(const ExpressionRef &a, const ExpressionRef &b) {
+    return a.query == b.query && a.expression == b.expression;
+  }
+  static bool sameOptDouble(const std::optional<double> &a, const std::optional<double> &b) {
+    if (a.has_value() != b.has_value())
+      return false;
+    return !a || *a == *b;
+  }
+  static std::size_t hashDouble(double d) {
+    if (d == 0.0)
+      d = 0.0; // Canonicalize -0.0
+    return std::hash<double>{}(d);
+  }
+  void computeHash() {
+    std::size_t h = std::hash<int>{}(static_cast<int>(kind));
+    hashCombine(h, std::hash<compiler::QueryId>{}(query));
+    hashCombine(h, table ? (*table + 1) : 0);
+    hashCombine(h, static_cast<std::size_t>(scanSource));
+    hashCombine(h, static_cast<std::size_t>(join));
+    hashCombine(h, static_cast<std::size_t>(setKind));
+    hashCombine(h, static_cast<std::size_t>(setAlgorithm));
+    const std::size_t flags = (std::size_t(distinct) << 0) | (std::size_t(scalar) << 1) |
+                              (std::size_t(correlated) << 2) | (std::size_t(fixedOrder) << 3) |
+                              (std::size_t(materialized) << 4) | (std::size_t(withTies) << 5) |
+                              (std::size_t(withOrdinality) << 6);
+    hashCombine(h, flags);
+    hashCombine(h, valueCount);
+    hashCombine(h, workingTableOf);
+    hashCombine(h, workingSeed);
+    if (rowLimit)
+      hashCombine(h, hashDouble(*rowLimit));
+    if (rowOffset)
+      hashCombine(h, hashDouble(*rowOffset));
+    if (sampling) {
+      hashCombine(h, static_cast<std::size_t>(sampling->method));
+      hashCombine(h, sampling->milliPercent);
+      if (sampling->repeatable)
+        hashCombine(h, *sampling->repeatable);
+    }
+    for (const auto g : inputGroups)
+      hashCombine(h, g);
+    for (const auto &p : predicates) {
+      hashCombine(h, p.query);
+      hashCombine(h, p.expression);
+    }
+    for (const auto rp : rexPredicates)
+      hashCombine(h, rp);
+    if (membershipKeys) {
+      hashCombine(h, membershipKeys->left.query);
+      hashCombine(h, membershipKeys->left.expression);
+      hashCombine(h, membershipKeys->right.query);
+      hashCombine(h, membershipKeys->right.expression);
+    }
+    if (correlationKeys) {
+      hashCombine(h, correlationKeys->left.query);
+      hashCombine(h, correlationKeys->left.expression);
+      hashCombine(h, correlationKeys->right.query);
+      hashCombine(h, correlationKeys->right.expression);
+    }
+    for (const auto &k : keys) {
+      hashCombine(h, k.query);
+      hashCombine(h, k.expression);
+    }
+    for (const auto &w : integerWidenings) {
+      hashCombine(h, w.ordinal);
+      hashCombine(h, w.source);
+      hashCombine(h, w.target);
+    }
+    for (const auto t : valueTypes)
+      hashCombine(h, t);
+    for (const auto &gs : groupingSets) {
+      hashCombine(h, gs.size());
+      for (const auto &r : gs) {
+        hashCombine(h, r.query);
+        hashCombine(h, r.expression);
+      }
+    }
+    for (const auto &wg : windowGroups) {
+      hashCombine(h, wg.ordered ? 1 : 0);
+      for (const auto &r : wg.functions) {
+        hashCombine(h, r.query);
+        hashCombine(h, r.expression);
+      }
+    }
+    for (const auto &z : nonNullWindowSums) {
+      hashCombine(h, z.query);
+      hashCombine(h, z.expression);
+    }
+    for (const auto &o : outputs) {
+      hashCombine(h, o.query);
+      hashCombine(h, o.table);
+      hashCombine(h, std::hash<std::string>{}(o.name));
+    }
+    for (const bool d : descending)
+      hashCombine(h, d ? 1 : 0);
+    for (const auto &n : nullOrdering)
+      hashCombine(h, std::hash<std::string>{}(n));
+    hashValue = h;
+  }
+
+  std::size_t approxBytes() const {
+    std::size_t total = sizeof(RelDigest) +
+                        inputGroups.size() * sizeof(GroupId) +
+                        predicates.size() * sizeof(ExpressionRef) +
+                        rexPredicates.size() * sizeof(RexId) +
+                        keys.size() * sizeof(ExpressionRef) +
+                        integerWidenings.size() * sizeof(IntegerWidening) +
+                        valueTypes.size() * sizeof(compiler::TypeId) +
+                        nonNullWindowSums.size() * sizeof(ExpressionRef) +
+                        outputs.size() * (sizeof(ColumnRef) + 16) +
+                        descending.size();
+    for (const auto &gs : groupingSets)
+      total += gs.size() * sizeof(ExpressionRef);
+    for (const auto &wg : windowGroups)
+      total += wg.functions.size() * sizeof(ExpressionRef);
+    for (const auto &n : nullOrdering)
+      total += sizeof(std::string) + n.size();
+    return total;
+  }
+
+  bool operator==(const RelDigest &other) const {
+    if (hashValue != other.hashValue || kind != other.kind || query != other.query ||
+        table != other.table || scanSource != other.scanSource || join != other.join ||
+        setKind != other.setKind || setAlgorithm != other.setAlgorithm ||
+        distinct != other.distinct || scalar != other.scalar ||
+        correlated != other.correlated || fixedOrder != other.fixedOrder ||
+        materialized != other.materialized || withTies != other.withTies ||
+        withOrdinality != other.withOrdinality || valueCount != other.valueCount ||
+        workingTableOf != other.workingTableOf || workingSeed != other.workingSeed ||
+        !sameOptDouble(rowLimit, other.rowLimit) || !sameOptDouble(rowOffset, other.rowOffset) ||
+        inputGroups != other.inputGroups || valueTypes != other.valueTypes ||
+        descending != other.descending || nullOrdering != other.nullOrdering ||
+        rexPredicates != other.rexPredicates)
+      return false;
+    if (sampling.has_value() != other.sampling.has_value())
+      return false;
+    if (sampling && (sampling->method != other.sampling->method ||
+                     sampling->milliPercent != other.sampling->milliPercent ||
+                     sampling->repeatable != other.sampling->repeatable))
+      return false;
+    if (predicates.size() != other.predicates.size() ||
+        !std::equal(predicates.begin(), predicates.end(), other.predicates.begin(), sameExpr))
+      return false;
+    if (membershipKeys.has_value() != other.membershipKeys.has_value())
+      return false;
+    if (membershipKeys && (!sameExpr(membershipKeys->left, other.membershipKeys->left) ||
+                           !sameExpr(membershipKeys->right, other.membershipKeys->right)))
+      return false;
+    if (correlationKeys.has_value() != other.correlationKeys.has_value())
+      return false;
+    if (correlationKeys && (!sameExpr(correlationKeys->left, other.correlationKeys->left) ||
+                            !sameExpr(correlationKeys->right, other.correlationKeys->right)))
+      return false;
+    if (keys.size() != other.keys.size() ||
+        !std::equal(keys.begin(), keys.end(), other.keys.begin(), sameExpr))
+      return false;
+    if (integerWidenings.size() != other.integerWidenings.size() ||
+        !std::equal(integerWidenings.begin(), integerWidenings.end(), other.integerWidenings.begin(),
+                    [](const IntegerWidening &a, const IntegerWidening &b) {
+                      return a.ordinal == b.ordinal && a.source == b.source && a.target == b.target;
+                    }))
+      return false;
+    if (groupingSets.size() != other.groupingSets.size())
+      return false;
+    for (std::size_t i = 0; i < groupingSets.size(); ++i) {
+      if (groupingSets[i].size() != other.groupingSets[i].size() ||
+          !std::equal(groupingSets[i].begin(), groupingSets[i].end(),
+                      other.groupingSets[i].begin(), sameExpr))
+        return false;
+    }
+    if (windowGroups.size() != other.windowGroups.size())
+      return false;
+    for (std::size_t i = 0; i < windowGroups.size(); ++i) {
+      if (windowGroups[i].ordered != other.windowGroups[i].ordered ||
+          windowGroups[i].functions.size() != other.windowGroups[i].functions.size() ||
+          !std::equal(windowGroups[i].functions.begin(), windowGroups[i].functions.end(),
+                      other.windowGroups[i].functions.begin(), sameExpr))
+        return false;
+    }
+    if (nonNullWindowSums.size() != other.nonNullWindowSums.size() ||
+        !std::equal(nonNullWindowSums.begin(), nonNullWindowSums.end(),
+                    other.nonNullWindowSums.begin(), sameExpr))
+      return false;
+    if (outputs.size() != other.outputs.size() ||
+        !std::equal(outputs.begin(), outputs.end(), other.outputs.begin(), sameColumn))
+      return false;
+    return true;
+  }
+};
+
+struct RelDigestHash {
+  std::size_t operator()(const RelDigest &d) const noexcept { return d.hashValue; }
+};
+
+struct OrderTrait {
+  std::vector<ColumnRef> columns;
+  bool operator<(const OrderTrait &other) const {
+    return std::lexicographical_compare(
+        columns.begin(), columns.end(), other.columns.begin(), other.columns.end(),
+        [](const ColumnRef &a, const ColumnRef &b) {
+          return std::tie(a.query, a.table, a.name) < std::tie(b.query, b.table, b.name);
+        });
+  }
+  bool operator==(const OrderTrait &other) const {
+    return columns.size() == other.columns.size() &&
+           std::equal(columns.begin(), columns.end(), other.columns.begin(), sameColumn);
+  }
+  std::size_t approxBytes() const {
+    std::size_t bytes = 0;
+    for (const auto &c : columns)
+      bytes += sizeof(ColumnRef) + c.name.size();
+    return bytes;
+  }
+};
+
+struct TraitKey {
+  GroupId group = 0;
+  OrderTrait order;
+  bool operator<(const TraitKey &other) const {
+    if (group != other.group)
+      return group < other.group;
+    return order < other.order;
+  }
+};
+
+struct JoinGraphKey {
+  compiler::QueryId query = 0;
+  std::vector<RelId> scans;
+  std::vector<std::pair<compiler::QueryId, compiler::ExprId>> conditions;
+  std::vector<std::pair<compiler::QueryId, compiler::ExprId>> keys;
+  bool operator<(const JoinGraphKey &other) const {
+    return std::tie(query, scans, conditions, keys) <
+           std::tie(other.query, other.scans, other.conditions, other.keys);
+  }
+  std::size_t approxBytes() const {
+    return sizeof(JoinGraphKey) + scans.size() * sizeof(RelId) +
+           (conditions.size() + keys.size()) * sizeof(std::pair<compiler::QueryId, compiler::ExprId>);
+  }
+};
+
 struct Group {
   RelId original = 0;
   std::vector<RelId> alternatives;
-  std::set<std::string> digests;
+  std::unordered_set<RelDigest, RelDigestHash> digests;
   Estimate estimate;
   RowBounds bounds;
 };
@@ -67,12 +344,11 @@ class Memo {
   }
   std::vector<Group> groups{1};
   std::unordered_map<RelId, GroupId> owner;
-  std::unordered_map<std::string, GroupId> interned;
+  std::unordered_map<RelDigest, GroupId, RelDigestHash> interned;
   std::map<std::pair<QueryId, std::size_t>, TableStatistics> statistics;
   std::map<std::pair<QueryId, ExprId>, std::optional<int>> constantTruths;
-  std::set<std::string> joinGraphs;
+  std::set<JoinGraphKey> joinGraphs;
   std::map<std::string,RelId> sharedInputs;
-  using TraitKey = std::pair<GroupId, std::string>;
   std::map<TraitKey, PlanId> winners;
   std::set<TraitKey> solving;
   PhysicalPlan *physical = nullptr;
@@ -947,67 +1223,48 @@ class Memo {
     }
     return out;
   }
-  std::string digest(const RelNode &n) {
-    std::ostringstream s;
-    s << int(n.kind) << ':' << n.query << ':'
-      << (n.table ? std::to_string(*n.table) : "-") << ':' << int(n.scanSource) << ':' << int(n.join) << ':'
-      << int(n.setKind) << ':' << int(n.setAlgorithm) << ':' << n.distinct << ':' << n.scalar << ':'
-      << n.correlated << ':' << n.fixedOrder << ':' << n.materialized << ':' << n.valueCount << ':' << n.workingTableOf << ':'
-      << n.workingSeed << ':';
-    if (n.rowLimit)
-      s << *n.rowLimit;
-    s << '/';
-    if (n.rowOffset)
-      s << *n.rowOffset;
-    if (n.withTies)
-      s << "ties";
-    if (n.withOrdinality)
-      s << "ordinality";
-    if (n.sampling) {
-      s << 's' << tableSamplingMethodName(n.sampling->method) << ':' << n.sampling->milliPercent << '/';
-      if (n.sampling->repeatable) s << *n.sampling->repeatable;
-    }
-    for (auto input : n.inputs)
-      s << 'i' << intern(input);
-    for (auto p : n.predicates)
-      s << 'p' << p.query << '.' << p.expression;
-    if (n.membershipKeys) {
-      const auto &key = *n.membershipKeys;
-      s << 'j' << key.left.query << '.' << key.left.expression
-        << '=' << key.right.query << '.' << key.right.expression;
-    }
-    if (n.correlationKeys) {
-      const auto &key=*n.correlationKeys;
-      s << 'c' << key.left.query << '.' << key.left.expression
-        << '=' << key.right.query << '.' << key.right.expression;
-    }
-    for (auto k : n.keys)
-      s << 'k' << k.query << '.' << k.expression;
-    for (const auto &cast : n.integerWidenings)
-      s << 'w' << cast.ordinal << '.' << cast.source << '.' << cast.target;
-    for (auto type:n.valueTypes) s << 't' << type;
-    for (const auto &set:n.groupingSets) {
-      s << "g[";
-      for (auto ref:set) s << ref.query << '.' << ref.expression << ',';
-      s << ']';
-    }
-    for (const auto &window:n.windowGroups) {
-      s << 'f' << window.ordered << '[';
-      for (auto ref:window.functions) s << ref.query << '.' << ref.expression << ',';
-      s << ']';
-    }
-    for (auto ref:n.nonNullWindowSums) s << 'z' << ref.query << '.' << ref.expression;
-    for (const auto &out : n.outputs)
-      s << 'o' << out.query << '.' << out.table << '.' << out.name.size() << ':'
-        << out.name;
-    for (bool d : n.descending)
-      s << 'd' << d;
-    for (const auto &nulls : n.nullOrdering)
-      s << 'n' << nulls;
-    auto key = s.str();
-    if (key.size() > 256 * 1024)
+  RelDigest digest(const RelNode &n) {
+    RelDigest d;
+    d.kind = n.kind;
+    d.query = n.query;
+    d.table = n.table;
+    d.scanSource = n.scanSource;
+    d.join = n.join;
+    d.setKind = n.setKind;
+    d.setAlgorithm = n.setAlgorithm;
+    d.distinct = n.distinct;
+    d.scalar = n.scalar;
+    d.correlated = n.correlated;
+    d.fixedOrder = n.fixedOrder;
+    d.materialized = n.materialized;
+    d.withTies = n.withTies;
+    d.withOrdinality = n.withOrdinality;
+    d.valueCount = n.valueCount;
+    d.workingTableOf = n.workingTableOf;
+    d.workingSeed = n.workingSeed;
+    d.rowLimit = n.rowLimit;
+    d.rowOffset = n.rowOffset;
+    d.sampling = n.sampling;
+    d.inputGroups.reserve(n.inputs.size());
+    for (const auto input : n.inputs)
+      d.inputGroups.push_back(intern(input));
+    d.predicates = n.predicates;
+    d.rexPredicates = n.rexPredicates;
+    d.membershipKeys = n.membershipKeys;
+    d.correlationKeys = n.correlationKeys;
+    d.keys = n.keys;
+    d.integerWidenings = n.integerWidenings;
+    d.valueTypes = n.valueTypes;
+    d.groupingSets = n.groupingSets;
+    d.windowGroups = n.windowGroups;
+    d.nonNullWindowSums = n.nonNullWindowSums;
+    d.outputs = n.outputs;
+    d.descending = n.descending;
+    d.nullOrdering = n.nullOrdering;
+    d.computeHash();
+    if (d.approxBytes() > 256 * 1024)
       throw MemoLimit{};
-    return key;
+    return d;
   }
   GroupId intern(RelId id) {
     c.stop();
@@ -1026,7 +1283,7 @@ class Memo {
       throw MemoLimit{};
     auto value = estimate(n);
     auto group = GroupId(groups.size());
-    c.charge(sizeof(Group) + key.size() * 2 + 256);
+    c.charge(sizeof(Group) + key.approxBytes() * 2 + 256);
     RowBounds bounds;if(const auto *proof=properties(id))bounds=proof->rows;
     value.rows=std::max(value.rows,double(bounds.minimum));
     if(bounds.maximum)value.rows=std::min(value.rows,double(*bounds.maximum));
@@ -1059,7 +1316,7 @@ class Memo {
     if (expressionCount >= c.options.maxExpressions)
       throw MemoLimit{};
     auto id = make(std::move(n));
-    c.charge(key.size() + reason.size() + rule.size() + sizeof(RuleEvent) +
+    c.charge(key.approxBytes() + reason.size() + rule.size() + sizeof(RuleEvent) +
              128);
     groups[group].alternatives.push_back(id);
     groups[group].digests.insert(std::move(key));
@@ -1372,16 +1629,20 @@ class Memo {
       return std::tie(a.query,a.expression)<std::tie(b.query,b.expression);
     };
     std::sort(conditions.begin(),conditions.end(),expressionOrder);
-    std::string signature=std::to_string(root.query);
-    for (auto scan:scans) signature+=":"+std::to_string(scan);
-    signature+="|";
-    for (auto expression:conditions) signature+=":"+std::to_string(expression.expression);
+    JoinGraphKey signature;
+    signature.query = root.query;
+    signature.scans = scans;
+    signature.conditions.reserve(conditions.size());
+    for (const auto expression : conditions)
+      signature.conditions.emplace_back(expression.query, expression.expression);
     if (projected) {
-      signature+="|";
-      for (auto key:root.keys) signature+=":"+std::to_string(key.expression);
+      signature.keys.reserve(root.keys.size());
+      for (const auto key : root.keys)
+        signature.keys.emplace_back(key.query, key.expression);
     }
-    if (!joinGraphs.insert(signature).second) return;
-    c.charge(signature.size()+80);
+    const std::size_t sigBytes = signature.approxBytes();
+    if (!joinGraphs.insert(std::move(signature)).second) return;
+    c.charge(sigBytes + 80);
     std::vector<JoinSearchInput> inputs;
     for (std::size_t i=0;i<graph.scans.size();++i) {
       const auto scan=graph.scans[i];
@@ -4399,14 +4660,10 @@ class Memo {
   }
   PlanId solve(GroupId group, const std::vector<ColumnRef> &required = {}) {
     c.stop();
-    std::ostringstream key;
-    for (const auto &col : required)
-      key << col.query << ':' << col.table << ':' << col.name.size() << ':'
-          << col.name << ';';
-    TraitKey trait{group, key.str()};
+    TraitKey trait{group, {required}};
     if (auto it = winners.find(trait); it != winners.end())
       return it->second;
-    c.charge(sizeof(TraitKey) + trait.second.size() + 128);
+    c.charge(sizeof(TraitKey) + trait.order.approxBytes() + 128);
     if (!solving.insert(trait).second)
       c.fail(node(groups[group].original).origin, "cyclic memo dependency");
     PlanId best = 0;

@@ -4,6 +4,8 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -92,6 +94,8 @@ public:
             }
             analyzeRoot(rootId);
         }
+        if (processedRoots == 1)
+            enrichWithRelMetadata();
         assignLayers();
         return std::move(graph_);
     }
@@ -783,6 +787,84 @@ private:
         addWarning(quesail::trText(QStringLiteral("未限定的列 '%1' 在多表查询中无法确定来源表（缺少表结构元数据），已标记为 Unknown。"))
                        .arg(colName));
         return ensureNode(LineageNodeKind::Unknown, QStringLiteral("ambiguous"), colName);
+    }
+
+    void enrichWithRelMetadata() {
+        sql::optimizer::PlannerOptions opts;
+        opts.maxNodes = 1024;
+        opts.maxDepth = 32;
+        opts.maxTimeMs = 100;
+        const auto logical = sql::optimizer::buildLogicalPlan(program_, opts);
+        if (logical.root == 0 || logical.root >= logical.nodes.size())
+            return;
+
+        QStringList outputNodeIds;
+        for (const auto &node : graph_.nodes) {
+            if (node.kind == LineageNodeKind::Output || node.kind == LineageNodeKind::TargetTable)
+                outputNodeIds.append(node.id);
+        }
+        const auto &rootNode = logical.nodes[logical.root];
+        const std::size_t width = std::min<std::size_t>(
+            std::size_t(outputNodeIds.size()), rootNode.outputs.size());
+        if (width == 0)
+            return;
+
+        sql::optimizer::RelMetadataQuery metadata(
+            logical, {1024, 32, 4 * 1024 * 1024, {}});
+
+        auto reachesSourceColumn = [&](const QString &targetId, const QString &tableName,
+                                       const QString &schemaName, const QString &colName) {
+            const QString targetCol = folded(colName);
+            const QString bareTable = folded(tableName);
+            const QString qualTable = schemaName.isEmpty()
+                ? bareTable
+                : folded(schemaName + QLatin1Char('.') + tableName);
+            QSet<QString> visited;
+            QStringList queue{targetId};
+            while (!queue.isEmpty()) {
+                const QString cur = queue.takeFirst();
+                if (visited.contains(cur))
+                    continue;
+                visited.insert(cur);
+                const int idx = nodeIndexById_.value(cur, -1);
+                if (idx >= 0) {
+                    const auto &n = graph_.nodes[idx];
+                    if (n.kind == LineageNodeKind::SourceTable &&
+                        folded(n.columnName) == targetCol) {
+                        const QString scope = folded(n.tableOrScope);
+                        if (scope == bareTable || scope == qualTable ||
+                            scope.endsWith(QLatin1Char('.') + bareTable))
+                            return true;
+                    }
+                }
+                for (const auto &e : graph_.edges) {
+                    if (e.toNodeId == cur && !visited.contains(e.fromNodeId))
+                        queue.append(e.fromNodeId);
+                }
+            }
+            return false;
+        };
+
+        for (std::size_t ord = 0; ord < width; ++ord) {
+            const auto *lineage = metadata.columnOrigins(logical.root, ord);
+            if (!lineage || !lineage->complete)
+                continue;
+            const QString &outId = outputNodeIds.at(int(ord));
+            for (const auto &origin : lineage->origins) {
+                if (origin.table.empty() || origin.column.empty())
+                    continue;
+                const QString table = QString::fromStdString(origin.table);
+                const QString schema = QString::fromStdString(origin.schema);
+                const QString col = QString::fromStdString(origin.column);
+                if (reachesSourceColumn(outId, table, schema, col))
+                    continue;
+                const QString scope = schema.isEmpty()
+                    ? table
+                    : (schema + QLatin1Char('.') + table);
+                const QString srcId = ensureNode(LineageNodeKind::SourceTable, scope, col);
+                addEdge(srcId, outId, origin.derived ? QStringLiteral("derived") : QStringLiteral("direct"));
+            }
+        }
     }
 
     void assignLayers() {

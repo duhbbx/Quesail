@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include <map>
 #include <set>
 namespace quesail::sql::optimizer {

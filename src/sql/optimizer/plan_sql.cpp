@@ -21,6 +21,7 @@ class PlanRenderer {
     Demand columns;
   };
   const LogicalPlan &plan;
+  OptimizerDialectPolicy policy;
   const GenerationOptions &options;
   struct Cte {
     RelId root;
@@ -68,12 +69,10 @@ class PlanRenderer {
   void identifier(std::string_view text) {
     if (text.empty() || text.find('\0') != std::string_view::npos)
       fail({},"invalid relational SQL identifier",DiagnosticCode::InvalidQueryShape);
-    write("\"");
-    for (char ch : text) {
-      if (ch=='"') write("\"");
-      write(std::string_view(&ch,1));
-    }
-    write("\"");
+    write(policy.quoteIdentifier(text));
+  }
+  void tableAliasSpace() {
+    write(policy.supportsAsOnDerivedTable ? " AS " : " ");
   }
   static std::string slotName(std::size_t ordinal) {
     return "c" + std::to_string(ordinal + 1);
@@ -146,7 +145,8 @@ class PlanRenderer {
   void from(RelId id,const Input &source,std::size_t depth) {
     write("(");
     rows(id,source.columns,false,depth+1);
-    write(") AS ");
+    write(")");
+    tableAliasSpace();
     identifier(source.alias);
   }
 
@@ -206,10 +206,11 @@ class PlanRenderer {
           fail(e.origin,"relational SQL aggregate or window call requires its owning operator");
         if (grouped && !e.distinct && e.operands.size()==2 && e.name.size()==2 &&
             e.name[0]=="pg_catalog" && e.name[1]=="numeric_div") break;
-        const auto routine=builtinOperator(Dialect::PostgreSQL,e.name,e.nameQuoted,e.operands.size());
-        if (!routine || (e.routineResolved && (e.extraOrEmpty().routineSchema!="pg_catalog" ||
+        const bool pgNative = nativePostgres(policy.profile);
+        const auto routine=builtinOperator(policy.profile,e.name,e.nameQuoted,e.operands.size());
+        if (!routine || (pgNative && e.routineResolved && (e.extraOrEmpty().routineSchema!="pg_catalog" ||
                 e.routineKind!=routine->kind || e.routineVolatility!=FunctionVolatility::Immutable)))
-          fail(e.origin,"relational SQL needs a verified PostgreSQL aggregate call");
+          fail(e.origin,"relational SQL needs a verified aggregate call");
         const auto name=routine->name;
         if (windowed && routine->kind==RoutineKind::Window && !e.distinct) break;
         if (grouped && name=="GROUPING" && !e.distinct && e.name.size()==1) break;
@@ -223,13 +224,15 @@ class PlanRenderer {
           continue;
         if (name=="COUNT" && e.distinct && argument.kind==ExprKind::Row && argument.value=="ROW")
           break;
-        const auto &type = plan.program.types.get(argument.sqlType);
-        const bool nativeDecimal = (name == "SUM" || name == "MIN" || name == "MAX") &&
-            type.family == TypeFamily::Decimal && !type.arrayDimensions && !type.sqliteAffinity &&
-            type.opaqueName.empty() && type.flavor.empty();
-        const bool boundedDecimal = (name == "AVG" || name == "COUNT") && boundedPostgresNumeric(type);
-        if (!signedIntegerBits(type) && !nativeDecimal && !boundedDecimal)
-          fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact numeric type");
+        if (pgNative) {
+          const auto &type = plan.program.types.get(argument.sqlType);
+          const bool nativeDecimal = (name == "SUM" || name == "MIN" || name == "MAX") &&
+              type.family == TypeFamily::Decimal && !type.arrayDimensions && !type.sqliteAffinity &&
+              type.opaqueName.empty() && type.flavor.empty();
+          const bool boundedDecimal = (name == "AVG" || name == "COUNT") && boundedPostgresNumeric(type);
+          if (!signedIntegerBits(type) && !nativeDecimal && !boundedDecimal)
+            fail(argument.origin,"relational SQL aggregate argument needs a verified integer or supported exact numeric type");
+        }
         break;
       }
       case ExprKind::AggregateFilter:
@@ -295,7 +298,7 @@ class PlanRenderer {
       sql.resize(begin);
       return text;
     };
-    auto rendered=generateExpression(plan.program,ref.query,ref.expression,Dialect::PostgreSQL,
+    auto rendered=generateExpression(plan.program,ref.query,ref.expression,policy.profile,
                                      std::move(printerOptions),resolve,resolveQuery);
     if (!rendered.ok()) {
       auto diag=std::move(rendered.diagnostics.front());
@@ -306,6 +309,29 @@ class PlanRenderer {
   }
   void predicates(const RelNode &n,std::initializer_list<Input *> scope,
                   ExpressionScope mode=ExpressionScope::Scalar) {
+    if (!n.rexPredicates.empty() && mode==ExpressionScope::Scalar &&
+        scope.size()==1 && outerInputs.empty()) {
+      auto *source=*scope.begin();
+      const auto resolveInput=[&](std::size_t ord) -> std::string {
+        source->columns.at(ord)=true;
+        return policy.quoteIdentifier(source->alias) + "." + policy.quoteIdentifier(slotName(ord));
+      };
+      for (std::size_t i=0;i<n.rexPredicates.size();++i) {
+        if (i) write(" AND ");
+        write("(");
+        const auto txt=plan.rex.renderSql(n.rexPredicates[i], policy, resolveInput,
+            [&](ExpressionRef mref) {
+              const auto begin=sql.size();
+              expression(mref,scope,mode);
+              auto captured=sql.substr(begin);
+              sql.resize(begin);
+              return captured;
+            });
+        write(txt);
+        write(")");
+      }
+      return;
+    }
     for (std::size_t i=0;i<n.predicates.size();++i) {
       if (i) write(" AND ");
       write("(");
@@ -366,11 +392,13 @@ class PlanRenderer {
         typeSql(n.valueTypes[i],n.origin);
         write(")");
       });
-      write(" WHERE FALSE");
+      if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
+      write(policy.supportsBooleanLiterals ? " WHERE FALSE" : " WHERE 1 = 0");
       return;
     }
     if (n.valueCount==1 && n.outputs.empty() && n.keys.empty()) {
       write("SELECT 1");
+      if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
       return;
     }
     if (n.outputs.empty() || n.outputs.size()>options.maxVisits/n.valueCount ||
@@ -379,6 +407,32 @@ class PlanRenderer {
     Input source{&n,"r"+std::to_string(++nextAlias),Demand(n.outputs.size())};
     write("SELECT ");
     inputColumns(n,source,needed,visible);
+    if (!policy.supportsNativeValues) {
+      write(" FROM (");
+      for (std::size_t row=0;row<n.valueCount;++row) {
+        if (row) write(" UNION ALL ");
+        write("SELECT ");
+        for (std::size_t i=0;i<n.outputs.size();++i) {
+          if (i) write(", ");
+          if (typed && nativePostgres(policy.profile)) write("CAST(");
+          expression(n.keys[row*n.outputs.size()+i],{});
+          if (typed && nativePostgres(policy.profile)) {
+            write(" AS ");
+            typeSql(n.valueTypes[i],n.origin);
+            write(")");
+          }
+          if (row==0) {
+            write(" AS ");
+            identifier(slotName(i));
+          }
+        }
+        if (policy.requiresDualForTablelessSelect) write(" FROM DUAL");
+      }
+      write(")");
+      tableAliasSpace();
+      identifier(source.alias);
+      return;
+    }
     write(" FROM (VALUES ");
     for (std::size_t row=0;row<n.valueCount;++row) {
       if (row) write(", ");
@@ -395,7 +449,8 @@ class PlanRenderer {
       }
       write(")");
     }
-    write(") AS ");
+    write(")");
+    tableAliasSpace();
     identifier(source.alias);
     write("(");
     for (std::size_t i=0;i<n.outputs.size();++i) {
@@ -410,11 +465,15 @@ class PlanRenderer {
       fail(n.origin,"relational SQL scan needs a verified catalog binding");
     const auto &binding=q.tables[*n.table];
     const auto &table=sourceDefinition(binding);
+    const bool mysqlDbAsSchema =
+        (policy.profile.dialect == Dialect::MySQL || policy.profile.dialect == Dialect::MariaDB) &&
+        table && table->schema.empty() && !table->database.empty();
+    const std::string qualifier = table ? (!table->schema.empty() ? table->schema : table->database) : std::string{};
     if (!table || !table->complete ||
         (table->kind!=ObjectKind::Table &&
          (table->kind!=ObjectKind::MaterializedView || n.scanSource!=ScanSource::MaterializedView ||
           binding.inheritance!=TableInheritance::Default || q.tableQuery==TableQuerySyntax::Only)) ||
-        table->schema.empty() || (!table->database.empty() && table->database!=q.context.database) ||
+        qualifier.empty() || (!mysqlDbAsSchema && !table->database.empty() && table->database!=q.context.database) ||
         !binding.columnAliases.empty() || n.outputs.empty() ||
         n.outputs.size()!=table->columns.size())
       fail(n.origin,"relational SQL scan needs a complete table in the current database");
@@ -433,11 +492,11 @@ class PlanRenderer {
     write(" FROM ");
     if (binding.inheritance==TableInheritance::Only || q.tableQuery==TableQuerySyntax::Only)
       write("ONLY ");
-    identifier(table->schema);
+    identifier(qualifier);
     write(".");
     identifier(table->name);
     if (binding.inheritance==TableInheritance::IncludeDescendants) write("*");
-    write(" AS ");
+    tableAliasSpace();
     identifier(alias);
     if (sampling) {
       write(sampling->method == TableSamplingMethod::System ? " TABLESAMPLE SYSTEM (" : " TABLESAMPLE BERNOULLI (");
@@ -553,7 +612,7 @@ class PlanRenderer {
   }
   void workingFrom(const Input &source) {
     identifier(cteName(*recursiveScope));
-    write(" AS ");
+    tableAliasSpace();
     identifier(source.alias);
   }
   void workingTable(const RelNode &n,const Demand &needed,bool visible) {
@@ -634,11 +693,13 @@ class PlanRenderer {
       const auto &definition=ctes.at(id);
       const auto width=node(definition.root).outputs.size();
       if (!width) fail(node(definition.root).origin,"relational SQL CTE has no output shape");
-      write(i?", ":recursive?"WITH RECURSIVE ":"WITH ");
+      write(i?", ":(recursive && policy.supportsRecursiveKeyword)?"WITH RECURSIVE ":"WITH ");
       identifier(cteName(id));
       write(" AS ");
-      if (definition.materialization==CteMaterialization::Materialized) write("MATERIALIZED ");
-      if (definition.materialization==CteMaterialization::NotMaterialized) write("NOT MATERIALIZED ");
+      if (policy.supportsCteMaterializedHint) {
+        if (definition.materialization==CteMaterialization::Materialized) write("MATERIALIZED ");
+        if (definition.materialization==CteMaterialization::NotMaterialized) write("NOT MATERIALIZED ");
+      }
       write("(");
       if (definition.recursive) recursiveDefinition(id,definition);
       else rows(definition.root,Demand(width,true),false,0);
@@ -664,7 +725,7 @@ class PlanRenderer {
       if (!ctes.count(binding->query))
         fail(n.origin,"relational SQL CTE was not declared",DiagnosticCode::InvalidQueryShape);
       identifier(cteName(binding->query));
-      write(" AS ");
+      tableAliasSpace();
       identifier(source.alias);
     } else {
       from(sourceId,source,depth);
@@ -689,7 +750,8 @@ class PlanRenderer {
     write(" FROM ");
     from(sourceId,source,depth);
     if (narrowed) {
-      write(") AS ");
+      write(")");
+      tableAliasSpace();
       identifier(allFields.alias);
     }
   }
@@ -950,7 +1012,8 @@ class PlanRenderer {
       inputColumns(n,projected,needed,visible);
       write(" FROM (");
       setMembership(n,Demand(n.outputs.size(),true),false,depth+1);
-      write(") AS ");
+      write(")");
+      tableAliasSpace();
       identifier(projected.alias);
       return;
     }
@@ -995,7 +1058,8 @@ class PlanRenderer {
       write(" FROM ");
       from(n.inputs[arm],source,depth);
     }
-    write(") AS ");
+    write(")");
+    tableAliasSpace();
     identifier(combined.alias);
     write(" GROUP BY ");
     for (std::size_t i=0;i<n.outputs.size();++i) {
@@ -1133,7 +1197,8 @@ class PlanRenderer {
       rows(n.inputs[i],armsDemand,false,depth+1);
       write(")");
     }
-    write(") AS ");
+    write(")");
+    tableAliasSpace();
     identifier(combined.alias);
   }
   void membership(const RelNode &n,const Demand &needed,bool visible,std::size_t depth) {
@@ -1401,7 +1466,8 @@ class PlanRenderer {
         }
         write(")");
       }
-      write(") AS ");
+      write(")");
+      tableAliasSpace();
       identifier(alias);
       write("(");
       for (std::size_t i=0;i<labels+measures;++i) {
@@ -1479,9 +1545,10 @@ class PlanRenderer {
           write(" FROM ");
           from(n.inputs.back(),probe,depth);
           appendSuffix(where);
-          write(") AS ");
+          write(")");
+          tableAliasSpace();
           identifier(right.alias);
-          write(" ON TRUE");
+          write(policy.supportsBooleanLiterals ? " ON TRUE" : " ON 1 = 1");
           return;
         }
         // Render the right input first to discover the outer columns it
@@ -1510,28 +1577,96 @@ class PlanRenderer {
     write(" ORDER BY ");
     for (std::size_t i=0;i<n.keys.size();++i) {
       if (i) write(", ");
+      if (!policy.supportsNullsOrdering &&
+          (n.nullOrdering[i]=="FIRST" || n.nullOrdering[i]=="LAST")) {
+        write("CASE WHEN ");
+        expression(n.keys[i],{&source},ExpressionScope::Sort);
+        write(n.nullOrdering[i]=="FIRST"?" IS NULL THEN 0 ELSE 1 END, ":" IS NULL THEN 1 ELSE 0 END, ");
+      }
       expression(n.keys[i],{&source},ExpressionScope::Sort);
       write(n.descending[i]?" DESC":" ASC");
-      if (n.nullOrdering[i]=="FIRST") write(" NULLS FIRST");
-      else if (n.nullOrdering[i]=="LAST") write(" NULLS LAST");
-      else if (!n.nullOrdering[i].empty())
+      if (policy.supportsNullsOrdering) {
+        if (n.nullOrdering[i]=="FIRST") write(" NULLS FIRST");
+        else if (n.nullOrdering[i]=="LAST") write(" NULLS LAST");
+        else if (!n.nullOrdering[i].empty())
+          fail(n.origin,"invalid relational SQL NULL ordering",DiagnosticCode::InvalidQueryShape);
+      } else if (!n.nullOrdering[i].empty() && n.nullOrdering[i]!="FIRST" && n.nullOrdering[i]!="LAST") {
         fail(n.origin,"invalid relational SQL NULL ordering",DiagnosticCode::InvalidQueryShape);
+      }
     }
   }
-  void page(const RelNode &n) {
+  void page(const RelNode &n,const RelNode *ordering=nullptr) {
     const auto valid=[](double value) {
       return std::isfinite(value) && value>=0 && value<=9007199254740991. && std::floor(value)==value;
     };
     if (n.withTies || !n.rowOffset || !valid(*n.rowOffset) ||
         (!n.rowLimit && !n.keys.empty()) || (n.rowLimit && !valid(*n.rowLimit)))
       fail(n.origin,"relational SQL pagination requires literal LIMIT and OFFSET without ties");
-    if (n.rowLimit) {
-      write(" LIMIT ");
-      write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
-    }
-    if (*n.rowOffset) {
+    switch (policy.pagination) {
+    case PlanPaginationStyle::LimitOffset:
+      if (n.rowLimit) {
+        write(" LIMIT ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+      }
+      if (*n.rowOffset) {
+        write(" OFFSET ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+      }
+      break;
+    case PlanPaginationStyle::LimitMaxOffset:
+      if (n.rowLimit) {
+        write(" LIMIT ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+        if (*n.rowOffset) {
+          write(" OFFSET ");
+          write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+        }
+      } else if (*n.rowOffset) {
+        write(" LIMIT 18446744073709551615 OFFSET ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+      }
+      break;
+    case PlanPaginationStyle::LimitNegOneOffset:
+      if (n.rowLimit) {
+        write(" LIMIT ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+        if (*n.rowOffset) {
+          write(" OFFSET ");
+          write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+        }
+      } else if (*n.rowOffset) {
+        write(" LIMIT -1 OFFSET ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+      }
+      break;
+    case PlanPaginationStyle::OffsetFetch:
+      if (*n.rowOffset) {
+        write(" OFFSET ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+        write(" ROWS");
+      }
+      if (n.rowLimit) {
+        write(" FETCH NEXT ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+        write(" ROWS ONLY");
+      }
+      break;
+    case PlanPaginationStyle::TopOrOffsetFetch:
+      if (!ordering && *n.rowOffset == 0) {
+        // Handled cleanly as SELECT TOP (n) in rows()
+        break;
+      }
+      if (!ordering)
+        write(" ORDER BY (SELECT NULL)");
       write(" OFFSET ");
       write(std::to_string(static_cast<std::uint64_t>(*n.rowOffset)));
+      write(" ROWS");
+      if (n.rowLimit) {
+        write(" FETCH NEXT ");
+        write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+        write(" ROWS ONLY");
+      }
+      break;
     }
   }
 
@@ -1645,7 +1780,17 @@ class PlanRenderer {
       sourceId=child.inputs.front();
     }
     auto source=input(sourceId);
+    const bool useSqlServerTop = (n.kind==RelKind::Limit &&
+        policy.pagination==PlanPaginationStyle::TopOrOffsetFetch &&
+        !ordering && n.rowOffset && *n.rowOffset==0 && n.rowLimit &&
+        std::isfinite(*n.rowLimit) && *n.rowLimit>=0 &&
+        *n.rowLimit<=9007199254740991. && std::floor(*n.rowLimit)==*n.rowLimit);
     write("SELECT ");
+    if (useSqlServerTop) {
+      write("TOP (");
+      write(std::to_string(static_cast<std::uint64_t>(*n.rowLimit)));
+      write(") ");
+    }
     inputColumns(n,source,needed,visible);
     const auto suffix=collectSuffix([&] {
       if (n.kind==RelKind::Filter) {
@@ -1654,7 +1799,7 @@ class PlanRenderer {
         predicates(n,{&source});
       }
       if (ordering) order(*ordering,source);
-      if (n.kind==RelKind::Limit) page(n);
+      if (n.kind==RelKind::Limit) page(n,ordering);
     });
     write(" FROM ");
     from(sourceId,source,depth);
@@ -1662,10 +1807,11 @@ class PlanRenderer {
   }
 
 public:
-  PlanRenderer(const LogicalPlan &p,const GenerationOptions &limits):plan(p),options(limits) {}
+  PlanRenderer(const LogicalPlan &p,const GenerationOptions &limits,DialectProfile target)
+      :plan(p),policy(optimizerDialectPolicy(target)),options(limits) {}
   std::string run(RelId root) {
-    if (!nativePostgres(plan.program.sourceProfile()))
-      fail({}, "relational SQL generation requires native PostgreSQL semantics");
+    if (!policy.supportsPlanSql)
+      fail({}, "relational SQL generation is not supported for this dialect");
     // An unused data-modifying CTE is still executed by PostgreSQL. A
     // read-only emitter must reject one even when it is outside the root DAG.
     for (const auto &query:plan.program.queries) {
@@ -1683,9 +1829,10 @@ public:
 };
 } // namespace
 
-GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOptions options) {
+GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,
+                             DialectProfile target,GenerationOptions options) {
   try {
-    return {PlanRenderer(plan,options).run(root),{}};
+    return {PlanRenderer(plan,options,target).run(root),{}};
   } catch (const RenderFailure &error) {
     return {{},{error.diagnostic}};
   } catch (const std::bad_alloc &) {
@@ -1694,7 +1841,11 @@ GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOption
     return {{},{{DiagnosticCode::InvalidQueryShape,{},error.what()}}};
   }
 }
-GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions options) {
+GeneratedSql generatePlanSql(const LogicalPlan &plan,RelId root,GenerationOptions options) {
+  return generatePlanSql(plan,root,plan.program.sourceProfile(),std::move(options));
+}
+GeneratedSql generatePlanSql(const OptimizationResult &result, DialectProfile target,
+                             GenerationOptions options) {
   if (!result.diagnostics.empty()) return {{}, result.diagnostics};
   if (!result.best.root)
     return {{}, {{DiagnosticCode::InvalidQueryShape, {}, "optimization has no selected plan"}}};
@@ -1710,11 +1861,14 @@ GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions
           std::equal(output.begin(), output.end(), expected.begin(), [](const auto &a, const auto &b) {
             return a.query == b.query && a.table == b.table && a.name == b.name;
           })) {
-        auto sql = generatePlanSql(plan, selected, options);
+        auto sql = generatePlanSql(plan, selected, target, options);
         if (sql.ok() || sql.diagnostics.front().code == DiagnosticCode::Stopped) return sql;
       }
     }
   }
-  return generatePlanSql(plan, fallback, std::move(options));
+  return generatePlanSql(plan, fallback, target, std::move(options));
+}
+GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions options) {
+  return generatePlanSql(result, result.logical.program.sourceProfile(), std::move(options));
 }
 } // namespace quesail::sql::optimizer
