@@ -68,9 +68,14 @@ body,
 
 .qs-cm-wrapper .cm-scroller {
   flex: 1;
-  min-height: 0;
+  min-height: 100%;
+  align-items: stretch !important;
   overflow: auto;
   font-family: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+}
+
+.qs-cm-wrapper .cm-gutters {
+  min-height: 100% !important;
 }
 
 .qs-cm-wrapper .cm-gutters {
@@ -263,9 +268,49 @@ body,
   text-decoration: line-through;
 }
 
-/* Tree node row full-width right click target */
-.qs-tree-node-wrap {
+/* Tree node single-line Desktop alignment */
+.qs-nav-tree .ant-tree-treenode {
+  align-items: center;
+  padding-bottom: 1px;
+}
+
+.qs-nav-tree .ant-tree-switcher {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.qs-nav-tree .ant-tree-node-content-wrapper {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.qs-nav-tree .ant-tree-iconEle {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px !important;
+  height: 20px !important;
+  line-height: 1 !important;
+}
+
+.qs-nav-tree .ant-tree-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qs-tree-node-wrap {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;

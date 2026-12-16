@@ -170,11 +170,13 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           width: '100%'
         },
         '.cm-scroller': {
-          overflow: 'auto'
+          overflow: 'auto',
+          alignItems: 'stretch'
         },
         '.cm-content': {
           caretColor: themeSpec.colors.accent,
-          minHeight: '100%'
+          minHeight: '100%',
+          paddingBottom: '28px'
         },
         '.cm-cursor, .cm-dropCursor': {
           borderLeftColor: themeSpec.colors.accent
@@ -189,6 +191,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         '.cm-gutters': {
           backgroundColor: ed.gutterBg,
           color: ed.gutterText,
+          minHeight: '100%',
           borderRight: `1px solid ${themeSpec.colors.borderSubtle}`
         },
         '.cm-activeLineGutter': {

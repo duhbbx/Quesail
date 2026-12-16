@@ -768,7 +768,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       <div
         style={{
           flex: 1,
-          minHeight: 140,
+          minHeight: 80,
           height: '100%',
           display: 'flex',
           flexDirection: 'column',
@@ -800,6 +800,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           background: themeSpec.colors.bgSubtle,
           border: `1px solid ${themeSpec.colors.borderSubtle}`,
           minHeight: 28,
+          flexShrink: 0,
           overflowX: 'auto'
         }}
       >

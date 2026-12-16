@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Card, Form, Input, Space, Typography, message } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
-import { api, setAccessToken } from '../api/client';
+import { api, setAccessToken, setOfflineMode } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 
@@ -24,6 +24,7 @@ export const BootstrapPage: React.FC = () => {
       return;
     }
     setLoading(true);
+    setOfflineMode(false);
     try {
       const res = await api.bootstrap({
         username: values.username,

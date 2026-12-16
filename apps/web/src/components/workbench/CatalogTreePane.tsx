@@ -724,49 +724,36 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           children: isSsh ? undefined : childTree,
           title: (
             <Dropdown menu={{ items: buildConnectionContextMenu(asset) }} trigger={['contextMenu']}>
-              <div className="qs-tree-node-wrap">
-                <div style={{ minWidth: 0, overflow: 'hidden', flex: 1 }}>
-                  <Space size={5} style={{ minWidth: 0, width: '100%' }}>
-                    <Tag
-                      style={{
-                        margin: 0,
-                        fontSize: 10,
-                        lineHeight: '14px',
-                        padding: '0 4px',
-                        backgroundColor: isSsh ? themeSpec.colors.bgSubtle : themeSpec.colors.accentSoft,
-                        color: isSsh ? themeSpec.colors.textSecondary : themeSpec.colors.accentText,
-                        borderColor: isSsh ? themeSpec.colors.border : themeSpec.colors.accentBorder
-                      }}
-                    >
-                      {driverShortLabel(asset.driverKey)}
-                    </Tag>
-                    <span
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: isSelected ? 600 : 500,
-                        color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textPrimary,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {asset.assetName}
-                    </span>
-                  </Space>
-                  <div
-                    className="qs-mono"
+              <div className="qs-tree-node-wrap" title={`${asset.assetName} · ${asset.driverKey} · ${endpoint}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden', flex: 1 }}>
+                  <Tag
                     style={{
-                      fontSize: 10.5,
-                      color: themeSpec.colors.textMuted,
+                      margin: 0,
+                      fontSize: 10,
+                      lineHeight: '14px',
+                      padding: '0 4px',
+                      flexShrink: 0,
+                      backgroundColor: isSsh ? themeSpec.colors.bgSubtle : themeSpec.colors.accentSoft,
+                      color: isSsh ? themeSpec.colors.textSecondary : themeSpec.colors.accentText,
+                      borderColor: isSsh ? themeSpec.colors.border : themeSpec.colors.accentBorder
+                    }}
+                  >
+                    {driverShortLabel(asset.driverKey)}
+                  </Tag>
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: isSelected ? 600 : 500,
+                      color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textPrimary,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap'
                     }}
                   >
-                    {endpoint}
-                  </div>
+                    {asset.assetName}
+                  </span>
                 </div>
-                <EnvBadge env={asset.envTier} style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }} />
+                <EnvBadge env={asset.envTier} style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px', flexShrink: 0 }} />
               </div>
             </Dropdown>
           )
@@ -883,6 +870,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           </div>
         ) : (
           <Tree<CatalogTreeDataNode>
+            className="qs-nav-tree"
             showIcon
             blockNode
             treeData={treeData}

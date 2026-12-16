@@ -150,7 +150,7 @@ export const WorkbenchPage: React.FC = () => {
           title: title || `查询 ${queryCount}`,
           assetId: resolvedAsset?.id || '',
           database: resolvedAsset?.id === selectedAsset?.id ? selectedDb : resolvedAsset?.dbName,
-          sql: initialSql ?? 'SELECT 1;'
+          sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
         };
         return [...prev, newTab];
       });

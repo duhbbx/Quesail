@@ -319,12 +319,16 @@ export const MainLayout: React.FC = () => {
           )}
 
           {offlineMode && (
-            <Tooltip title={t('common.offlineDemoBanner')}>
+            <Tooltip title="当前处于前端离线演示模式，点击退出并切换登录真实服务端以查看已导入的真实连接">
               <Tag
                 color="processing"
-                style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 6px', cursor: 'help' }}
+                style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 6px', cursor: 'pointer' }}
+                onClick={() => {
+                  logout();
+                  navigate('/login');
+                }}
               >
-                离线预览
+                离线预览 (点此切回实连)
               </Tag>
             </Tooltip>
           )}

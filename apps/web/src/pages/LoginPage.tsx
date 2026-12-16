@@ -29,6 +29,7 @@ export const LoginPage: React.FC = () => {
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
+    setOfflineMode(false);
     try {
       const res = await api.login({
         username: values.username,
