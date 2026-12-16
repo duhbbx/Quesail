@@ -12,6 +12,11 @@ on:
         description: Release tag (e.g. v0.61.0 or v0.61.0-beta.1)
         required: true
         type: string
+      reuse_run_id:
+        description: Optional completed Tagged Release run ID whose platform artifacts to reuse
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -28,14 +33,21 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       notes_path: ${{ steps.meta.outputs.notes_path }}
+      reuse_run_id: ${{ steps.meta.outputs.reuse_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: meta
         run: |
+          reuse_run_id=""
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             tag="${{ inputs.tag }}"
+            reuse_run_id="${{ inputs.reuse_run_id }}"
+            if [[ -n "$reuse_run_id" && ! "$reuse_run_id" =~ ^[0-9]+$ ]]; then
+              echo "Invalid reuse_run_id: $reuse_run_id (expected numeric GitHub Actions run ID)" >&2
+              exit 1
+            fi
           else
             tag="${{ github.ref_name }}"
           fi
@@ -73,6 +85,7 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "notes_path=$notes" >> "$GITHUB_OUTPUT"
+          echo "reuse_run_id=$reuse_run_id" >> "$GITHUB_OUTPUT"
       - name: Run secret & UI/i18n/theme checks
         run: |
           python3 scripts/check-staged-secrets.py --all
@@ -80,6 +93,7 @@ jobs:
 
   build-desktop:
     needs: verify-tag
+    if: needs.verify-tag.outputs.reuse_run_id == ''
     uses: ./.github/workflows/build.yml
     with:
       platform: all
@@ -87,6 +101,7 @@ jobs:
 
   publish-release:
     needs: [verify-tag, build-desktop]
+    if: always() && needs.verify-tag.result == 'success' && (needs.build-desktop.result == 'success' || (needs.verify-tag.outputs.reuse_run_id != '' && needs.build-desktop.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -108,7 +123,7 @@ jobs:
           CHANNEL: ${{ needs.verify-tag.outputs.channel }}
           IS_PRERELEASE: ${{ needs.verify-tag.outputs.is_prerelease }}
           NOTES_PATH: ${{ needs.verify-tag.outputs.notes_path }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ needs.verify-tag.outputs.reuse_run_id != '' && needs.verify-tag.outputs.reuse_run_id || github.run_id }}
           OSS_DRIVER_CACHE: ${{ runner.temp }}/oss-driver-cache
         run: |
           stage="$(mktemp -d)"

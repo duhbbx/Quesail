@@ -51,12 +51,35 @@ LICENSE_CATALOG: dict[str, tuple[str, str]] = {
     "neo4j": ("oss", "Apache-2.0"),
     "spanner": ("oss", "Apache-2.0"),
     "sqlserver": ("oss", "MIT"),
+    "oceanbase-oracle": ("oss", "LGPL-2.1"),
+    "firebird": ("oss", "LGPL-2.1"),
+    "ignite3": ("oss", "Apache-2.0"),
+    "iotdb": ("oss", "Apache-2.0"),
+    "h2-legacy": ("oss", "MPL-2.0 / EPL-1.0"),
+    "hsqldb": ("oss", "BSD-3-Clause"),
+    "derby": ("oss", "Apache-2.0"),
+    "databricks-sql": ("oss", "Apache-2.0"),
+    "snowflake": ("oss", "Apache-2.0"),
+    "redshift": ("oss", "Apache-2.0"),
+    "kyuubi": ("oss", "Apache-2.0"),
+    "dremio": ("oss", "Apache-2.0"),
+    "phoenix": ("oss", "Apache-2.0"),
+    "kylin": ("oss", "Apache-2.0"),
     "oracle": ("proprietary", "Oracle Free Use Terms"),
     "db2": ("proprietary", "IBM DB2 License"),
     "dameng": ("proprietary", "Dameng Vendor License"),
     "kingbase": ("proprietary", "Kingbase Vendor License"),
     "gaussdb": ("proprietary", "Huawei Cloud License"),
     "iris": ("proprietary", "InterSystems License"),
+    "yashandb": ("proprietary", "YashanDB Vendor License"),
+    "gbase8s": ("proprietary", "GBase Vendor License"),
+    "xugudb": ("proprietary", "XuguDB Vendor License"),
+    "informix": ("proprietary", "IBM Informix License"),
+    "sap-hana": ("proprietary", "SAP Developer License"),
+    "teradata": ("proprietary", "Teradata License"),
+    "vertica": ("proprietary", "OpenText Vertica License"),
+    "exasol": ("proprietary", "Exasol JDBC License"),
+    "impala": ("proprietary", "Cloudera Impala JDBC License"),
 }
 
 
@@ -70,14 +93,26 @@ class DriverSpec:
     asset: str
     sha256: str
     max_bytes: int
+    direct_url: str = ""
 
     def download_url(self, mirror: str = MAVEN_BASE) -> str:
+        if self.direct_url:
+            return self.direct_url
         base = mirror.rstrip("/") + "/"
         return base + self.rel_path.lstrip("/")
 
 
 def repo_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[1]
+
+
+def strip_cpp_comments(source: str) -> str:
+    return re.sub(
+        r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
+        lambda m: "" if m.group(0).startswith("/") else m.group(0),
+        source,
+        flags=re.DOTALL,
+    )
 
 
 def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
@@ -91,7 +126,7 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
     # 1. Extract DriverPackage enum entries if header is present so coverage drift is caught.
     enum_members: set[str] = set()
     if hpp_path.is_file():
-        hpp_text = hpp_path.read_text(encoding="utf-8")
+        hpp_text = strip_cpp_comments(hpp_path.read_text(encoding="utf-8"))
         em = re.search(r"enum\s+class\s+DriverPackage\s*\{([^}]+)\}", hpp_text)
         if em:
             enum_members = {item.strip() for item in em.group(1).split(",") if item.strip()}
@@ -106,7 +141,10 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
         raise RuntimeError("Could not locate packageKey(DriverPackage) in driver_packages.cpp")
     enum_to_key = {
         m.group(1): m.group(2)
-        for m in re.finditer(r'case\s+DriverPackage::(\w+)\s*:\s*return\s+"([^"]+)"\s*;', key_fn.group("body"))
+        for m in re.finditer(
+            r'case\s+DriverPackage::(\w+)\s*:\s*return\s+(?:QStringLiteral\s*\(\s*)?"([^"]+)"\s*\)?\s*;',
+            key_fn.group("body"),
+        )
     }
     if enum_members and set(enum_to_key) != enum_members:
         missing = sorted(enum_members - set(enum_to_key))
@@ -120,7 +158,7 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
     )
     if not dl_fn:
         raise RuntimeError("Could not locate driverDownload(DriverPackage) in driver_packages.cpp")
-    dl_body = dl_fn.group("body")
+    dl_body = strip_cpp_comments(dl_fn.group("body"))
 
     switch_m = re.search(r"switch\s*\(\s*\w+\s*\)\s*\{(?P<cases>.*)", dl_body, re.DOTALL)
     if not switch_m:
@@ -130,6 +168,16 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
     case_matches = list(re.finditer(r"case\s+DriverPackage::(\w+)\s*:", cases_text))
     specs: list[DriverSpec] = []
     seen_keys: set[str] = set()
+    non_maven_platform_packages = {
+        "Java",
+        "Redis",
+        "MongoWorker",
+        "CassandraWorker",
+        "KafkaWorker",
+        "ZooKeeperWorker",
+        "DuckDbWorker",
+        "NebulaWorker",
+    }
 
     for idx, match in enumerate(case_matches):
         enum_name = match.group(1)
@@ -138,12 +186,19 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
         block = cases_text[start:end]
 
         jar_m = re.search(
-            r'jar\(\s*"([^"]+)"\s*,\s*"([0-9a-fA-F]{64})"\s*\)',
+            r'jar\(\s*"([^"]+)"\s*,\s*"([0-9a-fA-F]{64})"(?:\s*,\s*(\d+)\s*\*\s*mib)?\s*\)',
             block,
         )
-        if not jar_m:
-            # Java & Redis are platform archives handled via GitHub Releases, not Maven JARs.
-            if enum_name not in {"Java", "Redis"}:
+        direct_m = re.search(
+            r'\{\s*(?:QStringLiteral\s*\(\s*)?"([^"]+)"\s*\)?\s*,\s*'
+            r'QUrl\s*\(\s*(?:QStringLiteral\s*\(\s*)?"(https?://[^"]+)"\s*\)?\s*\)\s*,\s*'
+            r'QByteArray::fromHex\s*\(\s*"([0-9a-fA-F]{64})"\s*\)\s*'
+            r'(?:,\s*(\d+)\s*\*\s*mib)?',
+            block,
+        )
+        if not jar_m and not direct_m:
+            # JRE, Redis and out-of-process worker components are GitHub Release platform archives.
+            if enum_name not in non_maven_platform_packages:
                 raise RuntimeError(f"Unexpected non-jar DriverPackage in driverDownload(): {enum_name}")
             continue
 
@@ -152,15 +207,30 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
             raise RuntimeError(f"No packageKey() mapping for DriverPackage::{enum_name}")
         if key not in LICENSE_CATALOG:
             raise RuntimeError(f"Driver '{key}' is missing from LICENSE_CATALOG in bundle-offline-drivers.py")
-        sha256 = jar_m.group(2).lower()
+
+        if jar_m:
+            rel_path = jar_m.group(1)
+            asset = posixpath.basename(rel_path)
+            sha256 = jar_m.group(2).lower()
+            max_mib = jar_m.group(3)
+            direct_url = ""
+        else:
+            assert direct_m is not None
+            rel_path = ""
+            asset = direct_m.group(1)
+            direct_url = direct_m.group(2)
+            sha256 = direct_m.group(3).lower()
+            max_mib = direct_m.group(4)
+
         if not re.fullmatch(r"[0-9a-f]{64}", sha256):
             raise RuntimeError(f"Invalid SHA-256 for driver '{key}': {sha256}")
 
-        max_m = re.search(r"maxBytes\s*=\s*(\d+)\s*\*\s*mib", block)
-        max_bytes = int(max_m.group(1)) * MIB if max_m else DEFAULT_MAX_BYTES
+        if max_mib:
+            max_bytes = int(max_mib) * MIB
+        else:
+            max_m = re.search(r"maxBytes\s*=\s*(\d+)\s*\*\s*mib", block)
+            max_bytes = int(max_m.group(1)) * MIB if max_m else DEFAULT_MAX_BYTES
 
-        rel_path = jar_m.group(1)
-        asset = posixpath.basename(rel_path)
         tier, license_name = LICENSE_CATALOG[key]
         specs.append(
             DriverSpec(
@@ -172,6 +242,7 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
                 asset=asset,
                 sha256=sha256,
                 max_bytes=max_bytes,
+                direct_url=direct_url,
             )
         )
         seen_keys.add(key)
@@ -343,7 +414,7 @@ def retry_delay_seconds(exc: Exception, attempt: int) -> float:
 
 
 def download_verified(spec: DriverSpec, dest_file: pathlib.Path, mirror: str, cache_dir: pathlib.Path | None) -> tuple[int, str]:
-    mirrors = resolve_mirrors(mirror)
+    mirrors = [""] if spec.direct_url else resolve_mirrors(mirror)
     if dest_file.is_file() and sha256_file(dest_file) == spec.sha256:
         return dest_file.stat().st_size, spec.download_url(mirrors[0])
 
