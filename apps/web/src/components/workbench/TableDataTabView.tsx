@@ -4,21 +4,27 @@ import {
   Alert,
   Button,
   Checkbox,
+  Drawer,
   Dropdown,
+  Empty,
   Input,
   Modal,
   Popover,
   Select,
   Space,
+  Table,
   Tag,
   Tooltip,
   Typography,
   message
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
   CheckOutlined,
   CodeOutlined,
+  CopyOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   EyeOutlined,
   FileSearchOutlined,
   FilterOutlined,
@@ -29,7 +35,9 @@ import {
   SendOutlined,
   SortAscendingOutlined,
   SortDescendingOutlined,
-  UndoOutlined
+  SwapOutlined,
+  UndoOutlined,
+  UploadOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -47,6 +55,7 @@ interface TableDataTabViewProps {
   database?: string;
   schema: string;
   table: string;
+  onOpenInQuery?: (sql: string, title?: string) => void;
 }
 
 type CellVal = string | number | boolean | null;
@@ -63,7 +72,8 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   asset,
   database,
   schema,
-  table
+  table,
+  onOpenInQuery
 }) => {
   const navigate = useNavigate();
   const { envPolicies, themeSpec } = useApp();
@@ -91,6 +101,10 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   });
   const [inspectedCell, setInspectedCell] = useState<InspectedCellPayload | null>(null);
   const [committing, setCommitting] = useState(false);
+  const [rowDrawerOpen, setRowDrawerOpen] = useState(false);
+  const [rowDrawerIdx, setRowDrawerIdx] = useState(0);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importRawText, setImportRawText] = useState('');
 
   const loadData = useCallback(async () => {
     if (!asset) return;
@@ -234,6 +248,156 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
     };
     setRows((prev) => [newRow, ...prev]);
   };
+
+  const handleDuplicateSelected = () => {
+    if (!data || selectedRowKeys.size === 0) {
+      message.warning('请先勾选至少一行再复制');
+      return;
+    }
+    const targetRows = rows.filter((r) => selectedRowKeys.has(r.rowKey));
+    const clones: DraftRow[] = targetRows.map((src, idx) => ({
+      rowKey: `dup-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      isNew: true,
+      isDeleted: false,
+      original: data.columns.map(() => null),
+      values: [...src.values]
+    }));
+    setRows((prev) => [...clones, ...prev]);
+    setSelectedRowKeys(new Set());
+    message.success(`已复制 ${clones.length} 行为新草稿行`);
+  };
+
+  const handleExportTable = (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
+    if (!data || rows.length === 0) {
+      message.warning('当前页无数据可导出');
+      return;
+    }
+    const exportRows = rows.filter((r) => !r.isDeleted);
+    const fullName = schema ? `${schema}.${table}` : table;
+    if (fmt === 'markdown') {
+      const cols = visibleColIndices.map((ci) => data.columns[ci]);
+      const head = `| ${cols.join(' | ')} |`;
+      const sep = `| ${cols.map(() => '---').join(' | ')} |`;
+      const body = exportRows.map(
+        (r) => `| ${visibleColIndices.map((ci) => String(r.values[ci] ?? 'NULL').replace(/\|/g, '\\|')).join(' | ')} |`
+      );
+      navigator.clipboard?.writeText([head, sep, ...body].join('\n'));
+      message.success('已复制 Markdown 表格到剪贴板');
+      return;
+    }
+    let content = '';
+    const ext = fmt === 'sql_insert' ? 'sql' : fmt;
+    let mime = 'text/plain;charset=utf-8';
+    if (fmt === 'json') {
+      const objs = exportRows.map((r) => {
+        const obj: Record<string, unknown> = {};
+        data.columns.forEach((col, i) => {
+          obj[col] = r.values[i];
+        });
+        return obj;
+      });
+      content = JSON.stringify(objs, null, 2);
+      mime = 'application/json';
+    } else if (fmt === 'sql_insert') {
+      const cols = data.columns.join(', ');
+      content = exportRows
+        .map((r) => {
+          const vals = r.values
+            .map((v) => {
+              if (v === null || v === undefined) return 'NULL';
+              if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+              return `'${String(v).replace(/'/g, "''")}'`;
+            })
+            .join(', ');
+          return `INSERT INTO ${fullName} (${cols}) VALUES (${vals});`;
+        })
+        .join('\n');
+    } else {
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      content = [data.columns.map(esc).join(','), ...exportRows.map((r) => r.values.map(esc).join(','))].join('\n');
+      mime = 'text/csv;charset=utf-8';
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${table}-${Date.now()}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    message.success(`已导出 ${exportRows.length} 行`);
+  };
+
+  const parsedImport = useMemo(() => {
+    const raw = importRawText.trim();
+    if (!raw || !data) return { rows: [] as CellVal[][], sql: '' };
+    const colLowerMap = new Map<string, number>();
+    data.columns.forEach((c, idx) => colLowerMap.set(c.toLowerCase(), idx));
+    const mappedRows: CellVal[][] = [];
+    try {
+      if (raw.startsWith('[')) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          for (const rec of arr.slice(0, 200)) {
+            if (!rec || typeof rec !== 'object') continue;
+            const rowVals: CellVal[] = data.columns.map(() => null);
+            Object.entries(rec as Record<string, unknown>).forEach(([k, v]) => {
+              const ci = colLowerMap.get(k.toLowerCase());
+              if (ci !== undefined) {
+                rowVals[ci] = v === undefined || v === null ? null : typeof v === 'object' ? JSON.stringify(v) : (v as CellVal);
+              }
+            });
+            mappedRows.push(rowVals);
+          }
+        }
+      } else {
+        const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
+        if (lines.length > 0) {
+          const splitCsv = (line: string) => line.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+          const firstCols = splitCsv(lines[0]);
+          const hasHeader = firstCols.some((h) => colLowerMap.has(h.toLowerCase()));
+          const startIdx = hasHeader ? 1 : 0;
+          const headerMapping = hasHeader
+            ? firstCols.map((h) => colLowerMap.get(h.toLowerCase()) ?? -1)
+            : data.columns.map((_, i) => i);
+          for (let li = startIdx; li < Math.min(lines.length, startIdx + 200); li++) {
+            const parts = splitCsv(lines[li]);
+            const rowVals: CellVal[] = data.columns.map(() => null);
+            parts.forEach((p, idx) => {
+              const targetIdx = headerMapping[idx];
+              if (targetIdx !== undefined && targetIdx >= 0 && targetIdx < rowVals.length) {
+                rowVals[targetIdx] = p === '' || p.toUpperCase() === 'NULL' ? null : p;
+              }
+            });
+            mappedRows.push(rowVals);
+          }
+        }
+      }
+    } catch {
+      return { rows: [] as CellVal[][], sql: '-- 解析失败：请检查 JSON 数组或 CSV 格式' };
+    }
+    const fullName = schema ? `${schema}.${table}` : table;
+    const cols = data.columns.join(', ');
+    const sql = mappedRows
+      .map((r) => {
+        const vals = r
+          .map((v) => {
+            if (v === null || v === undefined) return 'NULL';
+            if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+            return `'${String(v).replace(/'/g, "''")}'`;
+          })
+          .join(', ');
+        return `INSERT INTO ${fullName} (${cols}) VALUES (${vals});`;
+      })
+      .join('\n');
+    return { rows: mappedRows, sql };
+  }, [importRawText, data, schema, table]);
+
+  const exportMenuItems: MenuProps['items'] = [
+    { key: 'csv', label: '导出当前页 CSV', onClick: () => handleExportTable('csv') },
+    { key: 'json', label: '导出当前页 JSON', onClick: () => handleExportTable('json') },
+    { key: 'sql_insert', label: '导出 INSERT SQL', onClick: () => handleExportTable('sql_insert') },
+    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExportTable('markdown') }
+  ];
 
   const handleDeleteSelected = () => {
     if (selectedRowKeys.size === 0) {
@@ -434,6 +598,29 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           <Button size="small" icon={<PlusOutlined />} onClick={handleAddRow}>
             新增行
           </Button>
+          <Button size="small" icon={<CopyOutlined />} disabled={selectedRowKeys.size === 0} onClick={handleDuplicateSelected}>
+            复制行
+          </Button>
+          <Button
+            size="small"
+            icon={<SwapOutlined />}
+            disabled={rows.length === 0}
+            onClick={() => {
+              const firstSelected = rows.findIndex((r) => selectedRowKeys.has(r.rowKey));
+              setRowDrawerIdx(firstSelected >= 0 ? firstSelected : 0);
+              setRowDrawerOpen(true);
+            }}
+          >
+            行转列
+          </Button>
+          <Button size="small" icon={<UploadOutlined />} onClick={() => setImportModalOpen(true)}>
+            导入数据
+          </Button>
+          <Dropdown menu={{ items: exportMenuItems }}>
+            <Button size="small" icon={<DownloadOutlined />}>
+              导出
+            </Button>
+          </Dropdown>
           <Button size="small" danger icon={<DeleteOutlined />} onClick={handleDeleteSelected}>
             删除选中行
           </Button>
@@ -779,6 +966,170 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       </Modal>
 
       <CellInspectorDrawer cell={inspectedCell} onClose={() => setInspectedCell(null)} />
+
+      {/* Row-to-Column Vertical Drawer */}
+      <Drawer
+        title={
+          <Space>
+            <span>行转列检视 ({table})</span>
+            {rows.length > 0 && (
+              <Tag color="blue" style={{ margin: 0 }}>
+                第 {Math.min(rowDrawerIdx + 1, rows.length)} / {rows.length} 行
+              </Tag>
+            )}
+          </Space>
+        }
+        width={520}
+        open={rowDrawerOpen}
+        onClose={() => setRowDrawerOpen(false)}
+        extra={
+          rows.length > 0 && (
+            <Space size={6}>
+              <Button
+                size="small"
+                icon={<LeftOutlined />}
+                disabled={rowDrawerIdx <= 0}
+                onClick={() => setRowDrawerIdx((i) => Math.max(0, i - 1))}
+              >
+                上一行
+              </Button>
+              <Button
+                size="small"
+                icon={<RightOutlined />}
+                disabled={rowDrawerIdx >= rows.length - 1}
+                onClick={() => setRowDrawerIdx((i) => Math.min(rows.length - 1, i + 1))}
+              >
+                下一行
+              </Button>
+            </Space>
+          )
+        }
+      >
+        {data && rows.length > 0 ? (
+          <Table
+            size="small"
+            pagination={false}
+            rowKey="col"
+            dataSource={data.columns.map((col, ci) => {
+              const r = rows[Math.min(rowDrawerIdx, rows.length - 1)];
+              const val = r?.values[ci];
+              return {
+                col,
+                type: data.columnTypes[ci] || 'TEXT',
+                val: val === null || val === undefined ? 'NULL' : String(val),
+                rawVal: val
+              };
+            })}
+            onRow={(rec) => ({
+              style: { cursor: 'pointer' },
+              onClick: () =>
+                setInspectedCell({
+                  column: rec.col,
+                  columnType: rec.type,
+                  value: rec.rawVal === null || rec.rawVal === undefined ? '' : String(rec.rawVal),
+                  rowIndex: rowDrawerIdx
+                })
+            })}
+            columns={[
+              { title: '字段', dataIndex: 'col', width: 150, render: (v: string) => <span className="qs-mono">{v}</span> },
+              { title: '类型', dataIndex: 'type', width: 110, render: (v: string) => <Tag>{v}</Tag> },
+              {
+                title: '值',
+                dataIndex: 'val',
+                ellipsis: true,
+                render: (v: string, rec) =>
+                  rec.rawVal === null || rec.rawVal === undefined ? (
+                    <Tag style={{ margin: 0, opacity: 0.7 }}>NULL</Tag>
+                  ) : (
+                    <span className="qs-mono">{v}</span>
+                  )
+              }
+            ]}
+          />
+        ) : (
+          <Empty description="暂无数据行" />
+        )}
+      </Drawer>
+
+      {/* CSV / JSON Import Wizard Modal */}
+      <Modal
+        title={`导入数据到 ${schema}.${table}`}
+        open={importModalOpen}
+        width={700}
+        onCancel={() => setImportModalOpen(false)}
+        footer={[
+          <Button key="close" onClick={() => setImportModalOpen(false)}>
+            取消
+          </Button>,
+          onOpenInQuery && (
+            <Button
+              key="open-sql"
+              icon={<CodeOutlined />}
+              disabled={parsedImport.rows.length === 0}
+              onClick={() => {
+                setImportModalOpen(false);
+                onOpenInQuery(parsedImport.sql, `导入 ${table} (${parsedImport.rows.length} 行)`);
+              }}
+            >
+              在查询页打开 INSERT SQL
+            </Button>
+          ),
+          <Button
+            key="append"
+            type="primary"
+            disabled={parsedImport.rows.length === 0}
+            onClick={() => {
+              if (!data) return;
+              const appended: DraftRow[] = parsedImport.rows.map((vals, i) => ({
+                rowKey: `imp-${Date.now()}-${i}`,
+                isNew: true,
+                isDeleted: false,
+                original: data.columns.map(() => null),
+                values: vals
+              }));
+              setRows((prev) => [...appended, ...prev]);
+              setImportModalOpen(false);
+              setImportRawText('');
+              message.success(`已向草稿追加 ${appended.length} 行（可通过预览 SQL / 提交修改落库）`);
+            }}
+          >
+            追加到编辑草稿 ({parsedImport.rows.length} 行)
+          </Button>
+        ].filter(Boolean)}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Space style={{ justifyContent: 'space-between', width: '100%' }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              支持粘贴 CSV（首行含列名自动映射）或 JSON 对象数组；单次最多预览 200 行。
+            </Typography.Text>
+            <input
+              type="file"
+              accept=".csv,.json,.txt"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f) return;
+                setImportRawText(await f.text());
+              }}
+            />
+          </Space>
+          <Input.TextArea
+            rows={6}
+            className="qs-mono"
+            placeholder={data ? `${data.columns.slice(0, 4).join(',')}\nval1,val2,val3,val4` : '粘贴 CSV 或 JSON 数组'}
+            value={importRawText}
+            onChange={(e) => setImportRawText(e.target.value)}
+          />
+          <div style={{ height: 180, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <CodeMirrorEditor
+              value={parsedImport.sql || '-- 映射后的 INSERT SQL 预览将在此显示'}
+              language="sql"
+              dialect={asset?.driverKey}
+              readOnly
+            />
+          </div>
+        </Space>
+      </Modal>
     </div>
   );
 };

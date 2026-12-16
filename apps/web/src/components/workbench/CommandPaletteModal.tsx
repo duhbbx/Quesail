@@ -2,8 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Input, Modal, Space, Tag, Typography } from 'antd';
 import {
   BgColorsOutlined,
+  BookOutlined,
+  CloudServerOutlined,
   CodeOutlined,
   DatabaseOutlined,
+  DeploymentUnitOutlined,
+  DiffOutlined,
+  ExperimentOutlined,
   HistoryOutlined,
   PlusOutlined,
   SearchOutlined,
@@ -32,6 +37,8 @@ interface CommandPaletteModalProps {
   onNewQuery: () => void;
   onOpenHistory: () => void;
   onOpenObject: (node: CatalogNode) => void;
+  onOpenTool?: (tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator') => void;
+  onOpenSshOps?: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -42,7 +49,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onSelectAsset,
   onNewQuery,
   onOpenHistory,
-  onOpenObject
+  onOpenObject,
+  onOpenTool,
+  onOpenSshOps
 }) => {
   const { themeSpec, setThemeId } = useApp();
   const { lang } = useI18n();
@@ -75,6 +84,54 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: onOpenHistory
       }
     ];
+
+    if (onOpenTool) {
+      list.push(
+        {
+          id: 'tool-query-lib',
+          category: '工作台工具',
+          title: '打开查询库 (Saved Queries)',
+          subtitle: '管理与复用保存的 SQL 脚本与分析模板',
+          icon: <BookOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('query_library')
+        },
+        {
+          id: 'tool-er-diagram',
+          category: '工作台工具',
+          title: '打开 ER 模型图 (ER Diagram)',
+          subtitle: '自动逆向库表列、主外键与 Mermaid ER 导出',
+          icon: <DeploymentUnitOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('er_diagram')
+        },
+        {
+          id: 'tool-schema-compare',
+          category: '工作台工具',
+          title: '打开结构对比与同步 (Schema Compare)',
+          subtitle: '跨数据源对比表结构差异并生成同步 DDL',
+          icon: <DiffOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('schema_compare')
+        },
+        {
+          id: 'tool-data-generator',
+          category: '工作台工具',
+          title: '打开数据生成器 (Data Generator)',
+          subtitle: '按字段规则批量生成测试数据与 INSERT 脚本',
+          icon: <ExperimentOutlined style={{ color: themeSpec.colors.accent }} />,
+          run: () => onOpenTool('data_generator')
+        }
+      );
+    }
+
+    if (onOpenSshOps) {
+      list.push({
+        id: 'tool-ssh-ops',
+        category: '工作台工具',
+        title: '打开 SSH 运维终端标签页',
+        subtitle: '在工作台新建或切换 SSH / SFTP / ServerOps 标签',
+        icon: <CloudServerOutlined style={{ color: themeSpec.colors.accent }} />,
+        run: onOpenSshOps
+      });
+    }
 
     dbAssets.forEach((asset) => {
       list.push({
@@ -116,7 +173,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     });
 
     return list;
-  }, [dbAssets, catalogObjects, onNewQuery, onOpenHistory, onSelectAsset, onOpenObject, setThemeId, lang, themeSpec]);
+  }, [dbAssets, catalogObjects, onNewQuery, onOpenHistory, onSelectAsset, onOpenObject, onOpenTool, onOpenSshOps, setThemeId, lang, themeSpec]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

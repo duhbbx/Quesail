@@ -7,7 +7,11 @@ export type WorkspaceTabKind =
   | 'table_design'
   | 'object_source'
   | 'objects_list'
-  | 'ssh_ops';
+  | 'ssh_ops'
+  | 'query_library'
+  | 'er_diagram'
+  | 'schema_compare'
+  | 'data_generator';
 
 export interface WorkspaceTab {
   key: string;

@@ -3,9 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
+  Checkbox,
+  Drawer,
   Dropdown,
   Empty,
+  Input,
   Modal,
+  Popover,
   Segmented,
   Select,
   Space,
@@ -19,20 +23,32 @@ import {
 import type { MenuProps, TabsProps } from 'antd';
 import {
   ApartmentOutlined,
+  BarChartOutlined,
+  BookOutlined,
   BugOutlined,
   CaretRightOutlined,
+  CloseOutlined,
   CodeOutlined,
   ColumnHeightOutlined,
   ColumnWidthOutlined,
+  CompassOutlined,
   DatabaseOutlined,
   DownloadOutlined,
   ExpandOutlined,
+  EyeOutlined,
+  FilterOutlined,
+  FolderOpenOutlined,
   FormatPainterOutlined,
   HistoryOutlined,
+  LeftOutlined,
+  PushpinOutlined,
+  RightOutlined,
   SafetyCertificateOutlined,
+  SaveOutlined,
   SendOutlined,
   SnippetsOutlined,
-  StopOutlined
+  StopOutlined,
+  SwapOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -49,6 +65,8 @@ import type {
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
+import { ResultChartView } from './ResultChartView';
+import { saveQueryItem } from './queryLibraryStore';
 import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
 
@@ -140,6 +158,17 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [activeBottomTab, setActiveBottomTab] = useState<string>('result-0');
   const [inspectedCell, setInspectedCell] = useState<InspectedCellPayload | null>(null);
 
+  const sqlFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [saveLibOpen, setSaveLibOpen] = useState(false);
+  const [libTitle, setLibTitle] = useState('');
+  const [libDesc, setLibDesc] = useState('');
+  const [libTags, setLibTags] = useState<string[]>(['常用查询']);
+  const [resultFilter, setResultFilter] = useState('');
+  const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
+  const [pinnedResults, setPinnedResults] = useState<Array<{ id: string; title: string; set: QueryResultSet }>>([]);
+  const [rowInspectOpen, setRowInspectOpen] = useState(false);
+  const [rowInspectIdx, setRowInspectIdx] = useState(0);
+
   // Load database list for the selected connection in Row 2
   useEffect(() => {
     if (!asset) {
@@ -217,6 +246,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }, [result]);
 
   const activeResultSet = useMemo<QueryResultResponse | null>(() => {
+    if (activeBottomTab.startsWith('pinned-')) {
+      const pId = activeBottomTab.replace('pinned-', '');
+      const found = pinnedResults.find((p) => p.id === pId);
+      if (found) {
+        return {
+          ...found.set,
+          elapsedMs: found.set.elapsedMs ?? 0,
+          truncated: Boolean(found.set.truncated),
+          cellTruncated: Boolean(found.set.cellTruncated)
+        };
+      }
+    }
     if (!activeBottomTab.startsWith('result-')) {
       if (resultSets.length > 0) {
         const rs = resultSets[0];
@@ -244,7 +285,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       appliedEnvPolicy: result?.appliedEnvPolicy,
       error: rs.error
     };
-  }, [activeBottomTab, resultSets, result]);
+  }, [activeBottomTab, resultSets, result, pinnedResults]);
 
   const handleRun = useCallback(
     async (useSelection: boolean) => {
@@ -357,7 +398,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     }
   };
 
-  const handleExport = (fmt: 'csv' | 'json' | 'sql_insert') => {
+  const handleExport = (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
     const target = activeResultSet;
     if (!target || target.rows.length === 0) {
       message.warning('暂无可导出的查询结果');
@@ -374,8 +415,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return;
     }
 
+    if (fmt === 'markdown') {
+      const head = `| ${target.columns.join(' | ')} |`;
+      const sep = `| ${target.columns.map(() => '---').join(' | ')} |`;
+      const body = target.rows.map((r) => `| ${r.map((cell) => String(cell ?? 'NULL').replace(/\|/g, '\\|')).join(' | ')} |`);
+      const md = [head, sep, ...body].join('\n');
+      navigator.clipboard?.writeText(md);
+      message.success(`已复制 ${target.rows.length} 行 Markdown 表格到剪贴板`);
+      return;
+    }
+
     let content = '';
-    let ext = fmt === 'sql_insert' ? 'sql' : fmt;
+    const ext = fmt === 'sql_insert' ? 'sql' : fmt;
     let mime = 'text/plain;charset=utf-8;';
 
     if (fmt === 'json') {
@@ -420,6 +471,34 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     message.success(`已导出 ${target.rows.length} 行 (${ext.toUpperCase()})`);
   };
 
+  const handleDownloadSqlFile = () => {
+    const blob = new Blob([sql], { type: 'text/sql;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quesail-query-${Date.now()}.sql`;
+    a.click();
+    URL.revokeObjectURL(url);
+    message.success('已保存为本地 .sql 脚本');
+  };
+
+  const sqlOutline = useMemo(() => {
+    const lines = sql.split('\n');
+    const items: Array<{ line: number; keyword: string; preview: string }> = [];
+    const kwRe = /^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|EXPLAIN|SHOW)\b/i;
+    lines.forEach((ln, idx) => {
+      const m = kwRe.exec(ln);
+      if (m) {
+        items.push({
+          line: idx + 1,
+          keyword: m[1].toUpperCase(),
+          preview: ln.trim().slice(0, 72)
+        });
+      }
+    });
+    return items;
+  }, [sql]);
+
   const snippetMenuItems: MenuProps['items'] = SQL_SNIPPETS.map((sn) => ({
     key: sn.key,
     label: sn.label,
@@ -431,7 +510,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const exportMenuItems: MenuProps['items'] = [
     { key: 'csv', label: '导出 CSV', onClick: () => handleExport('csv') },
     { key: 'json', label: '导出 JSON', onClick: () => handleExport('json') },
-    { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => handleExport('sql_insert') }
+    { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => handleExport('sql_insert') },
+    { key: 'markdown', label: '复制 Markdown 表格', onClick: () => handleExport('markdown') }
   ];
 
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
@@ -439,42 +519,178 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   const flatPlanRows = useMemo(() => flattenPlanNodes(explainResult?.planTree), [explainResult]);
 
+  const handlePinResult = (rs: QueryResultSet, idx: number) => {
+    const id = `${Date.now()}-${idx}`;
+    const snap: QueryResultSet = {
+      ...rs,
+      columns: [...rs.columns],
+      columnTypes: [...rs.columnTypes],
+      rows: rs.rows.map((r) => [...r])
+    };
+    const label = `${rs.title || `结果 ${idx + 1}`} #${pinnedResults.length + 1}`;
+    setPinnedResults((prev) => [...prev, { id, title: label, set: snap }]);
+    setActiveBottomTab(`pinned-${id}`);
+    message.success(`已固定快照 "${label}"`);
+  };
+
+  const renderResultSetPane = (rs: QueryResultSet, idx: number, pinnedId?: string) => {
+    const kw = resultFilter.trim().toLowerCase();
+    const visibleColIndices = rs.columns
+      .map((_, ci) => ci)
+      .filter((ci) => !hiddenCols.has(rs.columns[ci]));
+    const filteredRows = kw
+      ? rs.rows.filter((r) => visibleColIndices.some((ci) => String(r[ci] ?? '').toLowerCase().includes(kw)))
+      : rs.rows;
+    const projectedCols = visibleColIndices.map((ci) => rs.columns[ci]);
+    const projectedTypes = visibleColIndices.map((ci) => rs.columnTypes[ci] || '');
+    const projectedRows = filteredRows.map((r) => visibleColIndices.map((ci) => r[ci]));
+
+    const columnPopover = (
+      <div style={{ width: 220, maxHeight: 280, overflow: 'auto' }}>
+        <Space direction="vertical" style={{ width: '100%' }} size={4}>
+          <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+            <Typography.Text strong style={{ fontSize: 12 }}>
+              显示字段 ({projectedCols.length}/{rs.columns.length})
+            </Typography.Text>
+            <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setHiddenCols(new Set())}>
+              全选
+            </Button>
+          </Space>
+          {rs.columns.map((col) => (
+            <Checkbox
+              key={col}
+              checked={!hiddenCols.has(col)}
+              onChange={(e) =>
+                setHiddenCols((prev) => {
+                  const next = new Set(prev);
+                  if (e.target.checked) next.delete(col);
+                  else next.add(col);
+                  return next;
+                })
+              }
+            >
+              <span className="qs-mono" style={{ fontSize: 12 }}>
+                {col}
+              </span>
+            </Checkbox>
+          ))}
+        </Space>
+      </div>
+    );
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+            padding: '4px 10px',
+            borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+            flexShrink: 0
+          }}
+        >
+          <Space size={6} wrap>
+            <Tag style={{ margin: 0 }}>
+              {t('workbench.rowsInfo', { rows: filteredRows.length, ms: rs.elapsedMs ?? result?.elapsedMs ?? 0 })}
+            </Tag>
+            {kw && filteredRows.length !== rs.rows.length && (
+              <Tag color="blue" style={{ margin: 0 }}>
+                已筛 {filteredRows.length}/{rs.rows.length}
+              </Tag>
+            )}
+            {Boolean(result?.maskedCount) && (
+              <Tag color="purple" style={{ margin: 0 }}>
+                {t('workbench.maskedInfo', { count: result?.maskedCount || 0 })}
+              </Tag>
+            )}
+            {result?.appliedEnvPolicy && (
+              <Tag color="blue" style={{ margin: 0 }}>
+                {result.appliedEnvPolicy}
+              </Tag>
+            )}
+            {rs.truncated && (
+              <Tag color="warning" style={{ margin: 0 }}>
+                结果已截断 (Bounded)
+              </Tag>
+            )}
+          </Space>
+
+          <Space size={6} wrap>
+            <Input
+              size="small"
+              prefix={<FilterOutlined style={{ color: themeSpec.colors.textMuted }} />}
+              placeholder="结果内即时筛选..."
+              value={resultFilter}
+              onChange={(e) => setResultFilter(e.target.value)}
+              style={{ width: 150 }}
+              allowClear
+            />
+            <Popover content={columnPopover} trigger="click" placement="bottomRight">
+              <Button size="small" icon={<EyeOutlined />}>
+                字段 ({projectedCols.length})
+              </Button>
+            </Popover>
+            <Button
+              size="small"
+              icon={<SwapOutlined />}
+              disabled={projectedRows.length === 0}
+              onClick={() => {
+                setRowInspectIdx(0);
+                setRowInspectOpen(true);
+              }}
+            >
+              行转列
+            </Button>
+            {pinnedId ? (
+              <Button
+                size="small"
+                icon={<CloseOutlined />}
+                onClick={() => {
+                  setPinnedResults((prev) => prev.filter((p) => p.id !== pinnedId));
+                  setActiveBottomTab('result-0');
+                }}
+              >
+                取消固定
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                icon={<PushpinOutlined />}
+                disabled={rs.rows.length === 0}
+                onClick={() => handlePinResult(rs, idx)}
+              >
+                固定结果
+              </Button>
+            )}
+          </Space>
+        </div>
+        <div style={{ flex: '1 1 0', height: 0, minHeight: 0, overflow: 'hidden' }}>
+          <VirtualResultGrid
+            result={{
+              columns: projectedCols,
+              columnTypes: projectedTypes,
+              rows: projectedRows,
+              affectedRows: rs.affectedRows,
+              elapsedMs: rs.elapsedMs ?? result?.elapsedMs ?? 0,
+              truncated: Boolean(rs.truncated),
+              cellTruncated: Boolean(rs.cellTruncated),
+              error: rs.error
+            }}
+            onInspectCell={setInspectedCell}
+          />
+        </div>
+      </div>
+    );
+  };
+
   const resultTabs = useMemo<NonNullable<TabsProps['items']>>(() => {
     const items: NonNullable<TabsProps['items']> = resultSets.map((rs, idx) => ({
       key: `result-${idx}`,
       label: rs.title || `结果 ${idx + 1}`,
-      children: (
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '4px 10px', flexShrink: 0 }}>
-            <Space size={6} wrap>
-              <Tag>{t('workbench.rowsInfo', { rows: rs.rows.length, ms: rs.elapsedMs ?? result?.elapsedMs ?? 0 })}</Tag>
-              {Boolean(result?.maskedCount) && (
-                <Tag color="purple">{t('workbench.maskedInfo', { count: result?.maskedCount || 0 })}</Tag>
-              )}
-              {result?.appliedEnvPolicy && <Tag color="blue">{result.appliedEnvPolicy}</Tag>}
-              {rs.truncated && <Tag color="warning">结果已截断 (Bounded)</Tag>}
-            </Space>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              点击任意单元格可打开 JSON / XML / YAML / Hex 检视器
-            </Typography.Text>
-          </div>
-          <div style={{ flex: '1 1 0', height: 0, minHeight: 0, overflow: 'hidden' }}>
-            <VirtualResultGrid
-              result={{
-                columns: rs.columns,
-                columnTypes: rs.columnTypes,
-                rows: rs.rows,
-                affectedRows: rs.affectedRows,
-                elapsedMs: rs.elapsedMs ?? result?.elapsedMs ?? 0,
-                truncated: Boolean(rs.truncated),
-                cellTruncated: Boolean(rs.cellTruncated),
-                error: rs.error
-              }}
-              onInspectCell={setInspectedCell}
-            />
-          </div>
-        </div>
-      )
+      children: renderResultSetPane(rs, idx)
     }));
 
     if (items.length === 0) {
@@ -488,6 +704,19 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         )
       });
     }
+
+    pinnedResults.forEach((pin) => {
+      items.push({
+        key: `pinned-${pin.id}`,
+        label: (
+          <Space size={4}>
+            <PushpinOutlined />
+            <span>{pin.title}</span>
+          </Space>
+        ),
+        children: renderResultSetPane(pin.set, 0, pin.id)
+      });
+    });
 
     items.push({
       key: 'messages',
@@ -610,8 +839,19 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       )
     });
 
+    items.push({
+      key: 'chart',
+      label: (
+        <Space size={4}>
+          <BarChartOutlined />
+          <span>图表</span>
+        </Space>
+      ),
+      children: <ResultChartView resultSet={activeResultSet} />
+    });
+
     return items;
-  }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo]);
+  }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo, pinnedResults, resultFilter, hiddenCols, activeResultSet]);
 
   const dbOptions = useMemo(() => {
     const merged = new Set<string>(databases);
@@ -623,6 +863,20 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const editorSection = (
     <div className="qs-flat-pane">
       {/* Row 1: Tool strip */}
+      <input
+        ref={sqlFileInputRef}
+        type="file"
+        accept=".sql,.txt"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          const text = await f.text();
+          onChangeSql(text);
+          message.success(`已加载脚本 "${f.name}"`);
+        }}
+      />
       <div
         style={{
           display: 'flex',
@@ -637,6 +891,23 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         }}
       >
         <Space wrap size={6}>
+          <Button size="small" icon={<FolderOpenOutlined />} onClick={() => sqlFileInputRef.current?.click()}>
+            打开 SQL
+          </Button>
+          <Button size="small" icon={<SaveOutlined />} onClick={handleDownloadSqlFile}>
+            保存 SQL
+          </Button>
+          <Button
+            size="small"
+            icon={<BookOutlined />}
+            onClick={() => {
+              setLibTitle(`查询 ${new Date().toLocaleTimeString()}`);
+              setLibDesc('');
+              setSaveLibOpen(true);
+            }}
+          >
+            保存到查询库
+          </Button>
           <Dropdown menu={{ items: snippetMenuItems }}>
             <Button size="small" icon={<SnippetsOutlined />}>
               {t('workbench.snippets')}
@@ -645,6 +916,47 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
             {t('workbench.formatSql')}
           </Button>
+          <Popover
+            trigger="click"
+            placement="bottomLeft"
+            content={
+              <div style={{ width: 320, maxHeight: 280, overflow: 'auto' }}>
+                <Typography.Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                  SQL 语句结构导航 ({sqlOutline.length})
+                </Typography.Text>
+                {sqlOutline.length === 0 ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    未识别到顶层 SQL 语句
+                  </Typography.Text>
+                ) : (
+                  sqlOutline.map((st, idx) => (
+                    <div
+                      key={`${st.line}-${idx}`}
+                      onClick={() => jumpEditorTo(st.line)}
+                      style={{
+                        padding: '4px 6px',
+                        cursor: 'pointer',
+                        borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+                      }}
+                    >
+                      <Space size={6}>
+                        <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
+                          L{st.line} · {st.keyword}
+                        </Tag>
+                        <span className="qs-mono" style={{ fontSize: 11.5 }}>
+                          {st.preview}
+                        </span>
+                      </Space>
+                    </div>
+                  ))
+                )}
+              </div>
+            }
+          >
+            <Button size="small" icon={<CompassOutlined />}>
+              结构导航
+            </Button>
+          </Popover>
           <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => void handlePolicyCheck()}>
             {t('workbench.policyCheck')}
           </Button>
@@ -866,6 +1178,127 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       )}
 
       <CellInspectorDrawer cell={inspectedCell} onClose={() => setInspectedCell(null)} />
+
+      {/* Vertical Row Inspector (Transpose / Row-to-Column) Drawer */}
+      <Drawer
+        title={
+          <Space>
+            <span>行转列单行检视</span>
+            {activeResultSet && activeResultSet.rows.length > 0 && (
+              <Tag color="blue" style={{ margin: 0 }}>
+                第 {Math.min(rowInspectIdx + 1, activeResultSet.rows.length)} / {activeResultSet.rows.length} 行
+              </Tag>
+            )}
+          </Space>
+        }
+        width={540}
+        open={rowInspectOpen}
+        onClose={() => setRowInspectOpen(false)}
+        extra={
+          activeResultSet &&
+          activeResultSet.rows.length > 0 && (
+            <Space size={6}>
+              <Button
+                size="small"
+                icon={<LeftOutlined />}
+                disabled={rowInspectIdx <= 0}
+                onClick={() => setRowInspectIdx((i) => Math.max(0, i - 1))}
+              >
+                上一行
+              </Button>
+              <Button
+                size="small"
+                icon={<RightOutlined />}
+                disabled={rowInspectIdx >= activeResultSet.rows.length - 1}
+                onClick={() => setRowInspectIdx((i) => Math.min(activeResultSet.rows.length - 1, i + 1))}
+              >
+                下一行
+              </Button>
+            </Space>
+          )
+        }
+      >
+        {activeResultSet && activeResultSet.rows.length > 0 ? (
+          <Table
+            size="small"
+            pagination={false}
+            rowKey="col"
+            dataSource={activeResultSet.columns.map((col, ci) => {
+              const row = activeResultSet.rows[Math.min(rowInspectIdx, activeResultSet.rows.length - 1)];
+              const val = row?.[ci];
+              return {
+                col,
+                type: activeResultSet.columnTypes[ci] || 'TEXT',
+                val: val === null || val === undefined ? 'NULL' : String(val),
+                rawVal: val
+              };
+            })}
+            onRow={(rec) => ({
+              style: { cursor: 'pointer' },
+              onClick: () =>
+                setInspectedCell({
+                  column: rec.col,
+                  columnType: rec.type,
+                  value: rec.rawVal === null || rec.rawVal === undefined ? '' : String(rec.rawVal),
+                  rowIndex: rowInspectIdx
+                })
+            })}
+            columns={[
+              { title: '字段', dataIndex: 'col', width: 150, render: (v: string) => <span className="qs-mono">{v}</span> },
+              { title: '类型', dataIndex: 'type', width: 110, render: (v: string) => <Tag>{v}</Tag> },
+              {
+                title: '值 (点击查看格式高亮)',
+                dataIndex: 'val',
+                ellipsis: true,
+                render: (v: string, rec) =>
+                  rec.rawVal === null || rec.rawVal === undefined ? (
+                    <Tag style={{ margin: 0, opacity: 0.7 }}>NULL</Tag>
+                  ) : (
+                    <span className="qs-mono">{v}</span>
+                  )
+              }
+            ]}
+          />
+        ) : (
+          <Empty description="当前无可用数据行" />
+        )}
+      </Drawer>
+
+      {/* Save To Query Library Modal */}
+      <Modal
+        title="保存到个人查询库"
+        open={saveLibOpen}
+        onCancel={() => setSaveLibOpen(false)}
+        onOk={() => {
+          const item = saveQueryItem({
+            title: libTitle || '未命名查询',
+            description: libDesc,
+            tags: libTags,
+            assetId: asset?.id,
+            database,
+            sql
+          });
+          setSaveLibOpen(false);
+          message.success(`已保存 "${item.title}" 到查询库`);
+        }}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Input addonBefore="名称" value={libTitle} onChange={(e) => setLibTitle(e.target.value)} />
+          <Input
+            addonBefore="备注"
+            placeholder="可选：脚本用途说明"
+            value={libDesc}
+            onChange={(e) => setLibDesc(e.target.value)}
+          />
+          <Select
+            mode="tags"
+            style={{ width: '100%' }}
+            placeholder="标签（可输入并回车创建）"
+            value={libTags}
+            onChange={setLibTags}
+          />
+        </Space>
+      </Modal>
 
       <Modal
         title="SQL 策略预检与逆向回滚预览 (sql_policy_guard)"

@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Space, Tabs } from 'antd';
+import { Button, Dropdown, Space, Tabs } from 'antd';
+import type { MenuProps } from 'antd';
 import {
+  AppstoreOutlined,
+  BookOutlined,
   CloudServerOutlined,
   CodeOutlined,
+  DeploymentUnitOutlined,
+  DiffOutlined,
+  ExperimentOutlined,
   FileTextOutlined,
   PlusOutlined,
+  SearchOutlined,
   TableOutlined,
   ToolOutlined,
   UnorderedListOutlined
@@ -21,6 +28,10 @@ import { TableDesignTabView } from '../components/workbench/TableDesignTabView';
 import { ObjectSourceTabView } from '../components/workbench/ObjectSourceTabView';
 import { ObjectsListTabView } from '../components/workbench/ObjectsListTabView';
 import { SshOpsTabView } from '../components/workbench/SshOpsTabView';
+import { QueryLibraryTabView } from '../components/workbench/QueryLibraryTabView';
+import { ErDiagramTabView } from '../components/workbench/ErDiagramTabView';
+import { SchemaCompareTabView } from '../components/workbench/SchemaCompareTabView';
+import { DataGeneratorTabView } from '../components/workbench/DataGeneratorTabView';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
 import type { WorkspaceTab, WorkspaceTabKind } from '../components/workbench/workbenchTypes';
@@ -72,6 +83,14 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <UnorderedListOutlined />;
     case 'ssh_ops':
       return <CloudServerOutlined />;
+    case 'query_library':
+      return <BookOutlined />;
+    case 'er_diagram':
+      return <DeploymentUnitOutlined />;
+    case 'schema_compare':
+      return <DiffOutlined />;
+    case 'data_generator':
+      return <ExperimentOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -191,6 +210,25 @@ export const WorkbenchPage: React.FC = () => {
     [sshAssets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
+  const handleOpenTool = useCallback(
+    (tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator') => {
+      const meta: Record<typeof tool, { key: string; title: string }> = {
+        query_library: { key: 'tool:query_library', title: '查询库' },
+        er_diagram: { key: `tool:er_diagram:${selectedAsset?.id || 'default'}`, title: `${selectedAsset?.assetName || ''} ER 模型` },
+        schema_compare: { key: 'tool:schema_compare', title: '结构对比' },
+        data_generator: { key: 'tool:data_generator', title: '数据生成' }
+      };
+      openOrFocusTab({
+        key: meta[tool].key,
+        kind: tool,
+        title: meta[tool].title.trim(),
+        assetId: selectedAsset?.id || '',
+        database: selectedDb
+      });
+    },
+    [selectedAsset, selectedDb, openOrFocusTab]
+  );
+
   // Listen for Top QuickEntryBar & Bottom StatusBar events
   useEffect(() => {
     const onNewQueryEvent = () => {
@@ -203,23 +241,34 @@ export const WorkbenchPage: React.FC = () => {
       const customEv = ev as CustomEvent<{ assetId?: string } | undefined>;
       handleOpenSshOps(undefined, customEv.detail?.assetId);
     };
+    const onOpenToolEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{
+        tool?: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator';
+      }>;
+      if (customEv.detail?.tool) {
+        handleOpenTool(customEv.detail.tool);
+      }
+    };
     window.addEventListener('quesail:new-query', onNewQueryEvent);
     window.addEventListener('quesail:open-palette', onOpenPaletteEvent);
     window.addEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
+    window.addEventListener('quesail:open-tool', onOpenToolEvent);
     return () => {
       window.removeEventListener('quesail:new-query', onNewQueryEvent);
       window.removeEventListener('quesail:open-palette', onOpenPaletteEvent);
       window.removeEventListener('quesail:open-ssh-ops', onOpenSshOpsEvent);
+      window.removeEventListener('quesail:open-tool', onOpenToolEvent);
     };
-  }, [handleNewQuery, handleOpenSshOps]);
+  }, [handleNewQuery, handleOpenSshOps, handleOpenTool]);
 
-  // Handle cross-route triggers (e.g., clicking "新建查询" / "SSH 运维" / "⌘K" from another page)
+  // Handle cross-route triggers (e.g., clicking "新建查询" / "SSH 运维" / 工具 / "⌘K" from another page)
   useEffect(() => {
     const state = location.state as {
       newQuery?: boolean;
       openPalette?: boolean;
       openSshOps?: boolean;
       sshAssetId?: string;
+      openTool?: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator';
     } | null;
     if (state?.newQuery) {
       handleNewQuery();
@@ -230,8 +279,11 @@ export const WorkbenchPage: React.FC = () => {
     } else if (state?.openSshOps) {
       handleOpenSshOps(undefined, state.sshAssetId);
       navigate('.', { replace: true, state: null });
+    } else if (state?.openTool) {
+      handleOpenTool(state.openTool);
+      navigate('.', { replace: true, state: null });
     }
-  }, [location.state, handleNewQuery, handleOpenSshOps, navigate]);
+  }, [location.state, handleNewQuery, handleOpenSshOps, handleOpenTool, navigate]);
 
   const treeActions = useMemo<CatalogTreeActions>(
     () => ({
@@ -395,6 +447,60 @@ export const WorkbenchPage: React.FC = () => {
                 size="small"
                 activeKey={activeTab?.key}
                 onChange={setActiveTabKey}
+                tabBarExtraContent={{
+                  right: (
+                    <Space size={4} style={{ paddingRight: 6 }}>
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{
+                          items: [
+                            {
+                              key: 'query_library',
+                              icon: <BookOutlined />,
+                              label: '查询库',
+                              onClick: () => handleOpenTool('query_library')
+                            },
+                            {
+                              key: 'er_diagram',
+                              icon: <DeploymentUnitOutlined />,
+                              label: 'ER 模型图',
+                              onClick: () => handleOpenTool('er_diagram')
+                            },
+                            {
+                              key: 'schema_compare',
+                              icon: <DiffOutlined />,
+                              label: '结构对比与同步',
+                              onClick: () => handleOpenTool('schema_compare')
+                            },
+                            {
+                              key: 'data_generator',
+                              icon: <ExperimentOutlined />,
+                              label: '数据生成器',
+                              onClick: () => handleOpenTool('data_generator')
+                            },
+                            { type: 'divider' },
+                            {
+                              key: 'ssh_ops',
+                              icon: <CloudServerOutlined />,
+                              label: 'SSH 运维终端',
+                              onClick: () => handleOpenSshOps()
+                            },
+                            {
+                              key: 'palette',
+                              icon: <SearchOutlined />,
+                              label: '命令面板 (⌘K)',
+                              onClick: () => setPaletteOpen(true)
+                            }
+                          ] as MenuProps['items']
+                        }}
+                      >
+                        <Button size="small" type="text" icon={<AppstoreOutlined />}>
+                          工作台工具
+                        </Button>
+                      </Dropdown>
+                    </Space>
+                  )
+                }}
                 onEdit={(targetKey, action) => {
                   if (action === 'add') {
                     handleNewQuery();
@@ -455,6 +561,7 @@ export const WorkbenchPage: React.FC = () => {
                         database={tabDb}
                         schema={tb.schema || 'public'}
                         table={tb.table || tb.title}
+                        onOpenInQuery={(sqlText, title) => handleNewQuery(sqlText, title, tabAsset?.id)}
                       />
                     );
                   } else if (tb.kind === 'table_design') {
@@ -470,6 +577,39 @@ export const WorkbenchPage: React.FC = () => {
                     content = <ObjectSourceTabView asset={tabAsset} node={tb.node} />;
                   } else if (tb.kind === 'ssh_ops') {
                     content = <SshOpsTabView initialAssetId={tb.assetId} />;
+                  } else if (tb.kind === 'query_library') {
+                    content = (
+                      <QueryLibraryTabView
+                        dbAssets={dbAssets}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
+                  } else if (tb.kind === 'er_diagram') {
+                    content = (
+                      <ErDiagramTabView
+                        asset={tabAsset}
+                        dbAssets={dbAssets}
+                        database={tabDb}
+                        onOpenTableData={treeActions.onOpenTableData}
+                        onOpenTableDesign={treeActions.onOpenTableDesign}
+                      />
+                    );
+                  } else if (tb.kind === 'schema_compare') {
+                    content = (
+                      <SchemaCompareTabView
+                        dbAssets={dbAssets}
+                        defaultSourceAssetId={tabAsset?.id}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
+                  } else if (tb.kind === 'data_generator') {
+                    content = (
+                      <DataGeneratorTabView
+                        asset={tabAsset}
+                        dbAssets={dbAssets}
+                        onOpenInQuery={(sqlText, title, assetId) => handleNewQuery(sqlText, title, assetId)}
+                      />
+                    );
                   } else if (tb.kind === 'objects_list') {
                     content = (
                       <ObjectsListTabView
@@ -517,6 +657,8 @@ export const WorkbenchPage: React.FC = () => {
         onSelectAsset={(id) => setActiveAssetId(id)}
         onNewQuery={() => handleNewQuery()}
         onOpenHistory={() => setHistoryOpen(true)}
+        onOpenTool={(tool) => handleOpenTool(tool)}
+        onOpenSshOps={() => handleOpenSshOps()}
         onOpenObject={(node) => {
           if (node.kind === 'table' || node.kind === 'view' || node.kind === 'materialized_view') {
             treeActions.onOpenTableData(node);

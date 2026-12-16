@@ -1,0 +1,340 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Empty, Input, Select, Space, Tag, Typography, message } from 'antd';
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  SaveOutlined,
+  SearchOutlined,
+  UploadOutlined
+} from '@ant-design/icons';
+import { useApp } from '../../contexts/AppContext';
+import type { AssetItem } from '../../types/api';
+import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { SplitPane } from './SplitPane';
+import {
+  deleteQueryItem,
+  exportSavedQueriesJson,
+  importSavedQueriesJson,
+  loadSavedQueries,
+  saveQueryItem,
+  type SavedQueryItem
+} from './queryLibraryStore';
+
+interface QueryLibraryTabViewProps {
+  dbAssets: AssetItem[];
+  onOpenInQuery: (sql: string, title: string, assetId?: string) => void;
+}
+
+export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAssets, onOpenInQuery }) => {
+  const { themeSpec } = useApp();
+  const c = themeSpec.colors;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [items, setItems] = useState<SavedQueryItem[]>(() => loadSavedQueries());
+  const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id || '');
+  const [keyword, setKeyword] = useState('');
+  const [tagFilter, setTagFilter] = useState<string>('ALL');
+
+  const [titleDraft, setTitleDraft] = useState('');
+  const [descDraft, setDescDraft] = useState('');
+  const [tagsDraft, setTagsDraft] = useState<string[]>([]);
+  const [assetIdDraft, setAssetIdDraft] = useState<string | undefined>(undefined);
+  const [sqlDraft, setSqlDraft] = useState('');
+
+  useEffect(() => {
+    const sync = () => {
+      const latest = loadSavedQueries();
+      setItems(latest);
+    };
+    window.addEventListener('quesail:query-library-changed', sync);
+    return () => window.removeEventListener('quesail:query-library-changed', sync);
+  }, []);
+
+  const selectedItem = useMemo(
+    () => items.find((i) => i.id === selectedId) || items[0] || null,
+    [items, selectedId]
+  );
+
+  useEffect(() => {
+    if (selectedItem) {
+      setTitleDraft(selectedItem.title);
+      setDescDraft(selectedItem.description);
+      setTagsDraft(selectedItem.tags);
+      setAssetIdDraft(selectedItem.assetId);
+      setSqlDraft(selectedItem.sql);
+    }
+  }, [selectedItem?.id]);
+
+  const allTags = useMemo(() => {
+    const s = new Set<string>();
+    items.forEach((it) => it.tags.forEach((t) => s.add(t)));
+    return Array.from(s);
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return items.filter((it) => {
+      if (tagFilter !== 'ALL' && !it.tags.includes(tagFilter)) return false;
+      if (!kw) return true;
+      return (
+        it.title.toLowerCase().includes(kw) ||
+        it.description.toLowerCase().includes(kw) ||
+        it.sql.toLowerCase().includes(kw) ||
+        it.tags.some((t) => t.toLowerCase().includes(kw))
+      );
+    });
+  }, [items, keyword, tagFilter]);
+
+  const handleCreateNew = () => {
+    const created = saveQueryItem({
+      title: `新建保存查询 ${items.length + 1}`,
+      description: '',
+      tags: ['自定义'],
+      sql: '-- 在此编写可复用的 SQL 模板\nSELECT 1;\n'
+    });
+    setItems(loadSavedQueries());
+    setSelectedId(created.id);
+    message.success('已新建查询脚本');
+  };
+
+  const handleSave = () => {
+    const saved = saveQueryItem({
+      id: selectedItem?.id,
+      title: titleDraft,
+      description: descDraft,
+      tags: tagsDraft,
+      assetId: assetIdDraft,
+      sql: sqlDraft
+    });
+    setItems(loadSavedQueries());
+    setSelectedId(saved.id);
+    message.success(`已保存查询 "${saved.title}"`);
+  };
+
+  const handleDelete = () => {
+    if (!selectedItem) return;
+    const next = deleteQueryItem(selectedItem.id);
+    setItems(next);
+    setSelectedId(next[0]?.id || '');
+    message.success('已从查询库移除');
+  };
+
+  const handleExportAll = () => {
+    const content = exportSavedQueriesJson();
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quesail-query-library-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    message.success('已导出查询库 JSON');
+  };
+
+  return (
+    <div className="qs-flat-pane">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          try {
+            const text = await f.text();
+            const count = importSavedQueriesJson(text);
+            const latest = loadSavedQueries();
+            setItems(latest);
+            if (latest[0]) setSelectedId(latest[0].id);
+            message.success(`已导入 ${count} 条保存查询`);
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '导入失败');
+          }
+        }}
+      />
+
+      <SplitPane
+        direction="horizontal"
+        storageKey="quesail_wb_query_library_split_v1"
+        defaultRatio={0.34}
+        minFirstPx={240}
+        minSecondPx={380}
+        first={
+          <div className="qs-flat-pane" style={{ borderRight: `1px solid ${c.borderSubtle}` }}>
+            <div style={{ padding: 8, borderBottom: `1px solid ${c.borderSubtle}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <Space wrap size={6}>
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={handleCreateNew}>
+                  新建脚本
+                </Button>
+                <Button size="small" icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
+                  导入
+                </Button>
+                <Button size="small" icon={<DownloadOutlined />} onClick={handleExportAll}>
+                  导出
+                </Button>
+              </Space>
+              <Input
+                size="small"
+                prefix={<SearchOutlined style={{ color: c.textMuted }} />}
+                placeholder="搜索名称、SQL 内容或标签..."
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                allowClear
+              />
+              <Select
+                size="small"
+                style={{ width: '100%' }}
+                value={tagFilter}
+                onChange={setTagFilter}
+                options={[
+                  { value: 'ALL', label: `全部标签 (${items.length})` },
+                  ...allTags.map((t) => ({ value: t, label: t }))
+                ]}
+              />
+            </div>
+
+            <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+              {filtered.length === 0 ? (
+                <Empty style={{ marginTop: 40 }} description="未找到匹配的保存查询" />
+              ) : (
+                filtered.map((item) => {
+                  const active = item.id === selectedItem?.id;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setSelectedId(item.id)}
+                      style={{
+                        padding: '8px 10px',
+                        cursor: 'pointer',
+                        borderBottom: `1px solid ${c.borderSubtle}`,
+                        background: active ? c.bgSelected : 'transparent',
+                        borderLeft: `3px solid ${active ? c.accent : 'transparent'}`
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, fontSize: 13, color: c.textPrimary }}>{item.title}</div>
+                      {item.description && (
+                        <Typography.Text type="secondary" ellipsis style={{ fontSize: 11.5, display: 'block' }}>
+                          {item.description}
+                        </Typography.Text>
+                      )}
+                      <Space size={4} wrap style={{ marginTop: 4 }}>
+                        {item.tags.map((tg) => (
+                          <Tag key={tg} style={{ margin: 0, fontSize: 10.5 }}>
+                            {tg}
+                          </Tag>
+                        ))}
+                      </Space>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        }
+        second={
+          selectedItem ? (
+            <div className="qs-flat-pane">
+              <div
+                style={{
+                  padding: '6px 10px',
+                  background: c.bgPanelHeader,
+                  borderBottom: `1px solid ${c.borderSubtle}`,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  flexShrink: 0
+                }}
+              >
+                <Space wrap size={6}>
+                  <Button size="small" type="primary" icon={<SaveOutlined />} onClick={handleSave}>
+                    保存更改
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<PlayCircleOutlined />}
+                    onClick={() => onOpenInQuery(sqlDraft, titleDraft || selectedItem.title, assetIdDraft)}
+                  >
+                    在查询页打开
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(sqlDraft);
+                      message.success('已复制 SQL');
+                    }}
+                  >
+                    复制 SQL
+                  </Button>
+                </Space>
+                <Button size="small" danger icon={<DeleteOutlined />} onClick={handleDelete}>
+                  删除
+                </Button>
+              </div>
+
+              <div style={{ padding: '8px 10px', borderBottom: `1px solid ${c.borderSubtle}`, display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Input
+                    size="small"
+                    addonBefore="名称"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    style={{ flex: 1, minWidth: 200 }}
+                  />
+                  <Select
+                    size="small"
+                    allowClear
+                    placeholder="关联数据源（可选）"
+                    value={assetIdDraft}
+                    onChange={setAssetIdDraft}
+                    style={{ width: 220 }}
+                    options={dbAssets.map((a) => ({ value: a.id, label: `${a.assetName} (${a.driverKey})` }))}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Input
+                    size="small"
+                    addonBefore="说明"
+                    value={descDraft}
+                    onChange={(e) => setDescDraft(e.target.value)}
+                    style={{ flex: 1, minWidth: 220 }}
+                  />
+                  <Select
+                    mode="tags"
+                    size="small"
+                    placeholder="标签（回车新增）"
+                    value={tagsDraft}
+                    onChange={setTagsDraft}
+                    style={{ width: 240 }}
+                    options={allTags.map((tg) => ({ value: tg, label: tg }))}
+                  />
+                </div>
+              </div>
+
+              <div style={{ flex: '1 1 0', minHeight: 120, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                <CodeMirrorEditor
+                  value={sqlDraft}
+                  onChange={setSqlDraft}
+                  language="sql"
+                  dialect={dbAssets.find((a) => a.id === assetIdDraft)?.driverKey}
+                  flat
+                />
+              </div>
+            </div>
+          ) : (
+            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Empty description="请在左侧选择或新建保存的 SQL 脚本" />
+            </div>
+          )
+        }
+      />
+    </div>
+  );
+};

@@ -14,12 +14,17 @@ import {
 import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
+  AppstoreOutlined,
   AuditOutlined,
   BgColorsOutlined,
+  BookOutlined,
   CodeOutlined,
   ConsoleSqlOutlined,
   DashboardOutlined,
   DatabaseOutlined,
+  DeploymentUnitOutlined,
+  DiffOutlined,
+  ExperimentOutlined,
   FileTextOutlined,
   GlobalOutlined,
   ImportOutlined,
@@ -112,6 +117,50 @@ export const MainLayout: React.FC = () => {
     }
   };
 
+  const handleOpenWorkbenchTool = (
+    tool: 'query_library' | 'er_diagram' | 'schema_compare' | 'data_generator'
+  ) => {
+    if (isWorkbenchRoute) {
+      window.dispatchEvent(new CustomEvent('quesail:open-tool', { detail: { tool } }));
+    } else {
+      navigate('/', { state: { openTool: tool } });
+    }
+  };
+
+  const workbenchToolsMenuItems: MenuProps['items'] = [
+    {
+      key: 'query_library',
+      icon: <BookOutlined />,
+      label: '查询库',
+      onClick: () => handleOpenWorkbenchTool('query_library')
+    },
+    {
+      key: 'er_diagram',
+      icon: <DeploymentUnitOutlined />,
+      label: 'ER 模型图',
+      onClick: () => handleOpenWorkbenchTool('er_diagram')
+    },
+    {
+      key: 'schema_compare',
+      icon: <DiffOutlined />,
+      label: '结构对比与同步',
+      onClick: () => handleOpenWorkbenchTool('schema_compare')
+    },
+    {
+      key: 'data_generator',
+      icon: <ExperimentOutlined />,
+      label: '数据生成器',
+      onClick: () => handleOpenWorkbenchTool('data_generator')
+    },
+    { type: 'divider' },
+    {
+      key: 'cmd_palette',
+      icon: <SearchOutlined />,
+      label: '命令面板 (⌘K)',
+      onClick: handleCommandPaletteClick
+    }
+  ];
+
   const connectionMenuItems: MenuProps['items'] = [
     {
       key: 'new-conn',
@@ -177,6 +226,13 @@ export const MainLayout: React.FC = () => {
             <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
             <span>新建查询</span>
           </button>
+
+          <Dropdown menu={{ items: workbenchToolsMenuItems }} trigger={['click']}>
+            <button type="button" className="qs-quick-btn">
+              <AppstoreOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+              <span>工具</span>
+            </button>
+          </Dropdown>
 
           <div
             style={{
