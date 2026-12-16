@@ -607,8 +607,8 @@ class RoutineEmitter {
           }
           for (std::size_t i = 1; i < q.expressions.size(); ++i) {
             const auto &e = q.expressions[i];
-            if (e.localSymbol && !e.oracleCollectionSubscript && e.kind != ExprKind::OracleRecordField &&
-                !e.oracleProceduralIndex && e.name.size() == 1 &&
+            if (e.localSymbol && !e.oracleOrEmpty().collectionSubscript && e.kind != ExprKind::OracleRecordField &&
+                !e.oracleOrEmpty().proceduralIndex && e.name.size() == 1 &&
                 (proceduralScope.empty() || !proceduralScope[i]))
               fail(e.origin, "column/variable ambiguity needs catalog-backed procedural "
                              "resolution; qualify variables with a block/routine label");

@@ -219,7 +219,7 @@ void validateDb2BusinessPortion(Compilation &c, const ModelStatement &query,
       checkStop(c);
       const auto &value = query.expressions.at(pending.back());
       pending.pop_back();
-      if (value.binding || value.rowBinding || value.query || value.kind == ExprKind::Star ||
+      if (value.binding || value.extraOrEmpty().rowBinding || value.query || value.kind == ExprKind::Star ||
           value.kind == ExprKind::Window || value.routineKind == RoutineKind::Aggregate ||
           value.routineKind == RoutineKind::Window || value.routineVolatility == FunctionVolatility::Volatile) {
         c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Db2 BUSINESS_TIME bounds require row-independent datetime expressions");
@@ -231,7 +231,7 @@ void validateDb2BusinessPortion(Compilation &c, const ModelStatement &query,
 }
 
 void validateDb2BusinessPortionTypes(Compilation &c) {
-  const auto validate = [&](const ModelStatement &query, const std::optional<Db2BusinessPortion> &portion) {
+  const auto validate = [&](const ModelStatement &query, const auto &portion) {
     if (!portion) return;
     for (const auto id : {portion->from, portion->to}) {
       const auto &value = query.expressions.at(id);

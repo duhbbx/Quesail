@@ -211,14 +211,14 @@ class Memo {
         ++visits > c.options.maxNodes * 4)
       return {};
     const auto &e = modelExpression(logical, ref);
-    if (e.unresolvedBooleanName) return {};
+    if (e.extraOrEmpty().unresolvedBooleanName) return {};
     if (e.kind == ExprKind::Boolean)
       return uppercase(e.value) == "TRUE" ? 1 : 0;
     if (nullConstant(e))
       return -1;
     auto scalar = [&](const ModelExpression &value)
         -> std::optional<std::pair<int, std::string>> {
-      if (value.unresolvedBooleanName) return {};
+      if (value.extraOrEmpty().unresolvedBooleanName) return {};
       if (nullConstant(value))
         return std::pair<int, std::string>{-1, {}};
       if (value.kind == ExprKind::Boolean)
@@ -296,7 +296,7 @@ class Memo {
         }
         if (dialect == Dialect::SQLServer && logical.program.sourceExtension == SqlExtension::None &&
             input.name.size() == 1 && (input.nameQuoted.empty() || !input.nameQuoted.front()) &&
-            !input.routineResolved && !input.window && !input.distinct && uppercase(input.name.front()) == "CHOOSE") {
+            !input.routineResolved && !input.extraOrEmpty().window && !input.distinct && uppercase(input.name.front()) == "CHOOSE") {
           const auto &q = query(ref.query);
           const auto position = compiler::sqlServerChoicePosition(q, input);
           if (!position || !compiler::sqlServerIntegerChoices(q, input)) return {};
@@ -481,7 +481,7 @@ class Memo {
     if (depth >= c.options.maxDepth)
       return {};
     const auto &e = modelExpression(logical, ref);
-    if (e.unresolvedBooleanName) return {};
+    if (e.extraOrEmpty().unresolvedBooleanName) return {};
     if (auto value = constantPredicate(ref))
       return {*value == 1 ? 1. : 0., *value == 0 ? 1. : 0., false};
     auto child = [&](ExprId id) { return truth({ref.query, id}, depth + 1); };
@@ -548,7 +548,7 @@ class Memo {
         return value;
       };
       if (logical.program.sourceDialect == Dialect::SQLite && nullSafe &&
-          right.kind == ExprKind::Boolean && !right.unresolvedBooleanName && a) {
+          right.kind == ExprKind::Boolean && !right.extraOrEmpty().unresolvedBooleanName && a) {
         const auto estimate = (1 - nullFraction(*a)) * .5;
         return polarity({estimate, 1 - estimate, true});
       }
@@ -642,7 +642,7 @@ class Memo {
             assumed = false;
           } else if (operand.kind == ExprKind::Number ||
                      operand.kind == ExprKind::String ||
-                     (operand.kind == ExprKind::Boolean && !operand.unresolvedBooleanName)) {
+                     (operand.kind == ExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
             fraction = 0;
             assumed = false;
           }
@@ -2736,9 +2736,9 @@ class Memo {
       if (const auto field=boundScalarColumn(logical,ref); field && grouped(*field)) continue;
       const auto &call=modelExpression(logical,ref);
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
-      if (call.kind!=ExprKind::Call || call.distinct || call.window || call.operands.size()!=1 ||
+      if (call.kind!=ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
           !op || op->kind!=RoutineKind::Aggregate || (op->name!="MIN" && op->name!="MAX") ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
           call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
         return;
       const ExpressionRef arg{owner.id,call.operands.front()};
@@ -3037,9 +3037,9 @@ class Memo {
     for (auto ref : project.keys) {
       c.stop();
       const auto &call = modelExpression(logical, ref);
-      if (ref.query != query.id || call.kind != ExprKind::Call || call.distinct || call.window ||
+      if (ref.query != query.id || call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
           call.name.empty() || call.operands.size() != 1 ||
-          (call.routineResolved && (call.routineSchema != "pg_catalog" || call.routineKind != RoutineKind::Aggregate ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" || call.routineKind != RoutineKind::Aggregate ||
                                     call.routineVolatility != FunctionVolatility::Immutable))) return;
       const auto name = uppercase(call.name.back());
       if (name != "COUNT" && name != "SUM" && name != "MIN" && name != "MAX") return;
@@ -3141,7 +3141,7 @@ class Memo {
     const auto ref=inner.keys.front();
     const auto &field=modelExpression(logical,ref);
     if (field.kind!=ExprKind::Name || !field.binding || field.binding->scope!=relation.query ||
-        field.localSymbol || field.outputColumn || !field.coalescedBindings.empty())
+        field.localSymbol || field.outputColumn || !field.extraOrEmpty().coalescedBindings.empty())
       return {};
     const auto &owner=query(relation.query);
     const auto &binding=*field.binding;
@@ -4332,7 +4332,7 @@ class Memo {
         for (const auto ref:group.functions) {
           c.stop();
           const auto &window=modelExpression(logical,ref);
-          if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore)
+          if (window.extraOrEmpty().windowNullTreatment && window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore)
             ++ignoreNulls;
           if (window.operands.empty()) continue;
           const auto *call=&modelExpression(logical,{ref.query,window.operands.front()});

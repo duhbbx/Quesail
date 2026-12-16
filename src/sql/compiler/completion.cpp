@@ -357,10 +357,10 @@ auto Completer::plainPreludeRead(const std::vector<Token> &list, std::size_t beg
           case ExprKind::Parameter: {
             const auto &read = query.expressions[id];
             const auto &locals = query.context.sqlServerScalars;
-            if (dialect != Dialect::SQLServer || !read.sqlServerScalar || !locals ||
-                *read.sqlServerScalar >= locals->size() ||
+            if (dialect != Dialect::SQLServer || !read.sqlServerOrEmpty().scalar || !locals ||
+                *read.sqlServerOrEmpty().scalar >= locals->size() ||
                 !sqlServerScalarNameEquals(query.context, read.value,
-                                           locals->at(*read.sqlServerScalar).variable.name))
+                                           locals->at(*read.sqlServerOrEmpty().scalar).variable.name))
               return false;
             boundBatchReads.emplace(read.origin.begin, read.origin.end);
             break;
@@ -1994,7 +1994,7 @@ void Completer::scopes() {
         for (const auto &q : p->queries) {
           for (const auto &access : q.expressions) {
             stop();
-            if (!access.clickHouseTupleReceiver) continue;
+            if (!access.clickHouseOrEmpty().tupleReceiver) continue;
             bool argument = false;
             if (access.kind == ExprKind::ClickHouseTupleElement && access.operands.size() >= 2) {
               const auto &key = q.expressions.at(access.operands[1]);
@@ -2002,11 +2002,11 @@ void Completer::scopes() {
               if (argument) {
                 if (key.kind != ExprKind::Name || key.name.size() != 1 || key.name.front() != identifierMarker) continue;
               } else if (key.kind != ExprKind::String || key.value != identifierMarker) continue;
-            } else if (!access.clickHouseTupleColumnParts || access.name.empty() ||
+            } else if (!access.clickHouseOrEmpty().tupleColumnParts || access.name.empty() ||
                        access.name.back() != identifierMarker) continue;
-            const auto &receiver = p->types.get(access.clickHouseTupleReceiver);
+            const auto &receiver = p->types.get(access.clickHouseOrEmpty().tupleReceiver);
             if (!receiver.structured) continue;
-            const bool mapPath = access.clickHouseTupleColumnParts &&
+            const bool mapPath = access.clickHouseOrEmpty().tupleColumnParts &&
                                  receiver.structured->kind == StructuredTypeKind::Map;
             if (!mapPath && receiver.structured->kind != StructuredTypeKind::Row) continue;
             clickHouseTupleCompletion = receiver.structured;
@@ -2051,7 +2051,7 @@ void Completer::scopes() {
             program = p;
             chosen = &q;
             oracleRecordMember = e.kind == ExprKind::OracleRecordField;
-            trinoField = e.kind == ExprKind::TrinoRowField || e.trinoRowColumnParts ? &e : nullptr;
+            trinoField = e.kind == ExprKind::TrinoRowField || e.dialectOrEmpty().trinoRowColumnParts ? &e : nullptr;
             compositeInput = (oracleRecordMember || e.kind == ExprKind::PostgresCompositeField)
                 ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
@@ -2175,7 +2175,7 @@ void Completer::scopes() {
         receiver = program->types.get(chosen->expressions.at(trinoField->operands.front()).sqlType);
       } else {
         const auto *binding = trinoField->binding ? &*trinoField->binding :
-            trinoField->coalescedBindings.empty() ? nullptr : &trinoField->coalescedBindings.front();
+            trinoField->extraOrEmpty().coalescedBindings.empty() ? nullptr : &trinoField->extraOrEmpty().coalescedBindings.front();
         if (binding) {
           const auto &table = program->at(binding->scope - 1).tables.at(binding->table).definition;
           if (table) {
@@ -2183,7 +2183,7 @@ void Completer::scopes() {
             if (column.sqlType) receiver = *column.sqlType;
           }
         }
-        for (std::size_t i = trinoField->trinoRowColumnParts; i + 1 < trinoField->name.size(); ++i) {
+        for (std::size_t i = trinoField->dialectOrEmpty().trinoRowColumnParts; i + 1 < trinoField->name.size(); ++i) {
           if (receiver.arrayDimensions || !receiver.structured ||
               receiver.structured->kind != StructuredTypeKind::Row) break;
           const auto &row = *receiver.structured;
@@ -2235,8 +2235,8 @@ void Completer::scopes() {
       };
       if (oracleRecordMember) {
         const auto &input = *compositeInput;
-        auto shape = input.oracleSubscriptReceiver ? input.oracleSubscriptReceiver->elementRecord
-            : findProceduralRecordField(input.localRecord, input.name.begin(), input.name.end()).nested;
+        auto shape = input.oracleOrEmpty().subscriptReceiver ? input.oracleOrEmpty().subscriptReceiver->elementRecord
+            : findProceduralRecordField(input.extraOrEmpty().localRecord, input.name.begin(), input.name.end()).nested;
         const auto at = program == ordinary ? localProbe : probeBegin;
         const bool bulkSelect = !chosen->oracleBulkSelectInto.empty();
         const auto &targets = bulkSelect ? chosen->oracleBulkSelectInto : chosen->returningInto;
@@ -2321,7 +2321,7 @@ void Completer::scopes() {
     }
     if (dialect == Dialect::Oracle && routineQueryContext)
       oracleCollectionIndexSite = std::any_of(chosen->expressions.begin(), chosen->expressions.end(), [&](const auto &e) {
-        if (!e.oracleCollectionSubscript) return false;
+        if (!e.oracleOrEmpty().collectionSubscript) return false;
         const auto span = chosen->expressions.at(e.operands.back()).origin;
         return span.begin <= at && at < span.end;
       });
@@ -2592,18 +2592,18 @@ auto Completer::rowFunctionArgumentClosings() -> std::size_t {
 void Completer::findOracleMacroOperand(const ModelStatement &query, std::size_t at) {
     for (const auto &call : query.expressions) {
       stop();
-      if (!call.oracleMacroExpansion || call.origin.begin>at || at>=call.origin.end) continue;
+      if (!call.oracleOrEmpty().macroExpansion || call.origin.begin>at || at>=call.origin.end) continue;
       for (const auto id : call.operands) {
         const auto &operand=oracleMacroActual(query,id);
-        if (!operand.oracleMacroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
-        oracleMacroOperand=operand.oracleMacroOperand->kind;
+        if (!operand.oracleOrEmpty().macroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
+        oracleMacroOperand=operand.oracleOrEmpty().macroOperand->kind;
         if (oracleMacroOperand==OracleMacroOperandKind::ColumnNames && operand.kind==ExprKind::Call) {
           oracleMacroColumnList=std::any_of(operand.operands.begin(),operand.operands.end(), [&](auto column) {
             const auto range=query.expressions.at(column).origin;
             return range.begin<=at && at<range.end;
           });
           for (const auto arg : call.operands) {
-            const auto &descriptor=oracleMacroActual(query,arg).oracleMacroOperand;
+            const auto &descriptor=oracleMacroActual(query,arg).oracleOrEmpty().macroOperand;
             if (descriptor && descriptor->relation) oracleMacroInputTables.push_back(descriptor->relation.get());
           }
         }

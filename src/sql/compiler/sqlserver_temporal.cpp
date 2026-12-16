@@ -160,7 +160,7 @@ SqlServerDateAddition sqlServerDateAdd(const ModelProgram &program, const ModelS
   if (program.sourceProfile(q) != DialectProfile{Dialect::SQLServer} ||
       call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "DATEADD" ||
       call.operands.size() != 3 || call.routineResolved || (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
-      call.distinct || call.aggregateInputOrder || call.window || call.withinGroup) return {};
+      call.distinct || call.extraOrEmpty().aggregateInputOrder || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup) return {};
   const auto &part = q.expressions.at(call.operands.front());
   if (part.kind != ExprKind::DatePart) return {};
   auto unit = sqlServerDatePart(part.value, "DATEADD");
@@ -230,7 +230,7 @@ std::optional<std::int64_t> sqlServerCalendarInteger(const ModelProgram &program
                                                     const ModelExpression &call) {
   if (program.sourceProfile() != DialectProfile{Dialect::SQLServer} || call.kind != ExprKind::Call ||
       call.name.size() != 1 || call.routineResolved || (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
-      call.distinct || call.aggregateInputOrder || call.window || call.withinGroup) return {};
+      call.distinct || call.extraOrEmpty().aggregateInputOrder || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup) return {};
   const auto name = asciiUpper(call.name.front());
   const bool diff = name == "DATEDIFF" || name == "DATEDIFF_BIG";
   if ((!diff && name != "DATEPART") || call.operands.size() != (diff ? 3u : 2u)) return {};

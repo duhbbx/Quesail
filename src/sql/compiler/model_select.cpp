@@ -1129,7 +1129,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         checkStop(c);
       const auto &e = c.ast.expression(id);
       ModelExpression out;
-      out.exasolLocalAlias = e.exasolLocalAlias;
+      if (e.exasolLocalAlias) out.dialectMut().exasolLocalAlias = e.exasolLocalAlias;
       out.kind = c.options.extension == SqlExtension::H2Oracle && e.kind == ExprKind::String && e.value.empty()
           ? ExprKind::Null : e.kind;
       if (e.kind == ExprKind::MySqlUserVariableAssignment) {
@@ -1155,19 +1155,19 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
               if (!out.castType->arrayDimensions && object->postgresType->enumeration && input.kind == ExprKind::String &&
                   !object->postgresType->enumValues.count(input.value))
                 c.report(DiagnosticCode::InvalidQueryShape, input.range, "value is not a label of " + object->name);
-              if (out.postgresCompositeResult && !out.postgresCompositeArray && input.kind == ExprKind::Row &&
-                  input.operands.size() != out.postgresCompositeResult->columns.size())
+              if (out.postgresOrEmpty().compositeResult && !out.postgresOrEmpty().compositeArray && input.kind == ExprKind::Row &&
+                  input.operands.size() != out.postgresOrEmpty().compositeResult->columns.size())
                 c.report(DiagnosticCode::InvalidQueryShape, input.range, "row width does not match composite type " + object->name);
           }
       }
       out.origin = e.range;
       out.value = e.value;
-      out.openGaussIncomingValue = e.openGaussIncomingValue;
-      out.h2IncomingValue = e.h2IncomingValue;
-      out.mySqlLiteralIntroducer = e.mySqlLiteralIntroducer;
-      out.firebirdLiteralCharset = e.firebirdLiteralCharset;
+      if (e.openGaussIncomingValue) out.postgresMut().openGaussIncomingValue = true;
+      if (e.h2IncomingValue) out.dialectMut().h2IncomingValue = true;
+      if (!e.mySqlLiteralIntroducer.empty()) out.mysqlMut().literalIntroducer = e.mySqlLiteralIntroducer;
+      if (e.firebirdLiteralCharset) out.dialectMut().firebirdLiteralCharset = e.firebirdLiteralCharset;
       if (e.oracleSequenceDatabaseLink)
-        out.oracleSequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
+        out.oracleMut().sequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
@@ -1176,14 +1176,14 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         auto ranges = std::make_shared<std::vector<SourceRange>>();
         ranges->reserve(e.name.size());
         for (const auto &part : e.name) ranges->push_back(part.range);
-        if (c.options.extension == SqlExtension::ClickHouse) out.clickHouseNameRanges = std::move(ranges);
-        else out.trinoNameRanges = std::move(ranges);
+        if (c.options.extension == SqlExtension::ClickHouse) out.clickHouseMut().nameRanges = std::move(ranges);
+        else out.dialectMut().trinoNameRanges = std::move(ranges);
       }
       const auto &redshift = m.context.redshiftSuperSettings;
       if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
         auto sourcePath = std::make_shared<std::vector<std::string>>();
         for (const auto &part : e.name) sourcePath->push_back(c.ast.identifier(part.identifier));
-        out.redshiftSourcePath = std::move(sourcePath);
+        out.dialectMut().redshiftSourcePath = std::move(sourcePath);
       }
       if (redshift && e.kind == ExprKind::String && e.name.size() == 1) {
         const bool preserve = e.name.front().quoted ? redshift->caseSensitiveIdentifiers : redshift->caseSensitiveAttributes;
@@ -1239,28 +1239,30 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
       if ((c.dialect == Dialect::SQLServer || c.dialect == Dialect::Oracle) && e.kind == ExprKind::String) {
         const auto raw = c.source.slice(e.range);
-        out.unicodeString =
-            !raw.empty() && (raw.front() == 'N' || raw.front() == 'n');
+        if (!raw.empty() && (raw.front() == 'N' || raw.front() == 'n'))
+          out.extraMut().unicodeString = true;
       }
       out.distinct = e.distinct;
-      out.window = e.window;
-      out.windowNullTreatment = e.windowNullTreatment;
-      out.windowValuePosition = e.windowValuePosition;
-      out.windowSource = e.windowSource;
-      out.implicitCaseElse=e.kind==ExprKind::Case && !e.explicitElse;
-      out.withinGroup = e.withinGroup;
-      out.jsonConstructor = e.jsonConstructor;
-      out.sqlServerJsonClause = e.sqlServerJsonClause;
-      out.oracleRoutineLink = e.oracleRoutineLink;
-      if (out.oracleRoutineLink) m.catalogChecked = false;
-      out.oracleListAgg = e.oracleListAgg;
-      out.mysqlGroupConcat = e.mysqlGroupConcat;
-      out.aggregateInputOrder = e.aggregateInputOrder;
-      out.mySqlJsonValue = e.mySqlJsonValue;
-      out.sqlServerFullText = e.sqlServerFullText;
-      out.sqlServerTriggerTest = e.sqlServerTriggerTest;
-      out.mySqlFullText = e.mySqlFullText;
-      out.postgresJsonPredicate = e.postgresJsonPredicate;
+      if (e.window) out.extraMut().window = e.window;
+      if (e.windowNullTreatment) out.extraMut().windowNullTreatment = e.windowNullTreatment;
+      if (e.windowValuePosition) out.extraMut().windowValuePosition = e.windowValuePosition;
+      if (e.windowSource) out.extraMut().windowSource = e.windowSource;
+      if (e.kind == ExprKind::Case && !e.explicitElse) out.extraMut().implicitCaseElse = true;
+      if (e.withinGroup) out.extraMut().withinGroup = e.withinGroup;
+      if (e.jsonConstructor) out.extraMut().jsonConstructor = e.jsonConstructor;
+      if (e.sqlServerJsonClause) out.sqlServerMut().jsonClause = e.sqlServerJsonClause;
+      if (e.oracleRoutineLink) {
+        out.oracleMut().routineLink = e.oracleRoutineLink;
+        m.catalogChecked = false;
+      }
+      if (e.oracleListAgg) out.oracleMut().listAgg = e.oracleListAgg;
+      if (e.mysqlGroupConcat) out.mysqlMut().groupConcat = e.mysqlGroupConcat;
+      if (e.aggregateInputOrder) out.extraMut().aggregateInputOrder = e.aggregateInputOrder;
+      if (e.mySqlJsonValue) out.mysqlMut().jsonValue = e.mySqlJsonValue;
+      if (e.sqlServerFullText) out.sqlServerMut().fullText = e.sqlServerFullText;
+      if (e.sqlServerTriggerTest) out.sqlServerMut().triggerTest = e.sqlServerTriggerTest;
+      if (e.mySqlFullText) out.mysqlMut().fullText = e.mySqlFullText;
+      if (e.postgresJsonPredicate) out.postgresMut().jsonPredicate = e.postgresJsonPredicate;
       if (e.postgresJson) {
         const auto &source = *e.postgresJson;
         BasicPostgresJsonCall<std::string> syntax;
@@ -1273,7 +1275,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         syntax.onError = source.onError;
         for (const auto &argument : source.passing)
           syntax.passing.push_back({identifier(c, argument.name), argument.format});
-        out.postgresJson = std::make_shared<const BasicPostgresJsonCall<std::string>>(std::move(syntax));
+        out.postgresMut().json = std::make_shared<const BasicPostgresJsonCall<std::string>>(std::move(syntax));
       }
       for (auto operand : e.operands)
         out.operands.push_back(ids.at(operand));
@@ -1285,21 +1287,24 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (e.duckDbColumns->wildcard)
           selector.wildcard = std::make_shared<const ModelProjection>(
               lowerProjection(*e.duckDbColumns->wildcard, ids));
-        out.duckDbColumns = std::make_shared<const DuckDbColumnSelection<ModelProjection>>(std::move(selector));
+        out.duckDbMut().columns = std::make_shared<const DuckDbColumnSelection<ModelProjection>>(std::move(selector));
       }
       if (e.duckDbLambda) {
         std::vector<DuckDbLambdaParameter<std::string>> parameters;
         for (const auto &parameter : *e.duckDbLambda)
           parameters.push_back({c.ast.identifier(parameter.name.identifier), parameter.symbol});
-        out.duckDbLambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
+        out.duckDbMut().lambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
       }
-      out.clickHouseSubstitution = e.clickHouseSubstitution;
-      out.duckDbLambdaSymbol = e.duckDbLambdaSymbol;
-      out.oracleAssociativeIteration = e.oracleAssociativeIteration;
-      out.oracleIteratorCursor = e.oracleIteratorCursor;
-      if (out.oracleIteratorCursor) out.oracleIteratorRow = out.oracleIteratorCursor->row;
-      out.oracleIteratorSymbol = e.oracleIteratorSymbol;
-      out.informixLocation = lowerInformixLocation(e.informixLocation);
+      if (e.clickHouseSubstitution) out.clickHouseMut().substitution = e.clickHouseSubstitution;
+      if (e.duckDbLambdaSymbol) out.duckDbMut().lambdaSymbol = e.duckDbLambdaSymbol;
+      if (e.oracleAssociativeIteration) out.oracleMut().associativeIteration = e.oracleAssociativeIteration;
+      if (e.oracleIteratorCursor) {
+        out.oracleMut().iteratorCursor = e.oracleIteratorCursor;
+        out.oracleMut().iteratorRow = e.oracleIteratorCursor->row;
+      }
+      if (e.oracleIteratorSymbol) out.oracleMut().iteratorSymbol = e.oracleIteratorSymbol;
+      if (auto location = lowerInformixLocation(e.informixLocation))
+        out.dialectMut().informixLocation = std::move(location);
       out.type = literalType(out);
       if (c.options.extension == SqlExtension::EdbAdvancedServer && s.hierarchy && s.hierarchy->connectBy &&
           out.kind == ExprKind::Name && out.name.size() == 1 && !out.nameQuoted.front() && out.name.front() == "level") {
@@ -1315,9 +1320,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (const auto newRow = mySqlTransitionRow(m.context, out)) {
         const auto &rows = *m.context.mySqlTriggerRows;
         out.localSymbol = *newRow ? rows.newSymbol : rows.oldSymbol;
-        out.localRecordMember = true;
-        out.localRecordMembers = 1;
-        out.localRecord = rows.definition;
+        out.extraMut().localRecordMember = true;
+        out.extraMut().localRecordMembers = 1;
+        out.extraMut().localRecord = rows.definition;
         if (!out.localSymbol) {
           c.report(DiagnosticCode::InvalidQueryShape, e.name.front().range,
                    *newRow ? "this trigger event has no NEW row" : "this trigger event has no OLD row");
@@ -1335,7 +1340,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                      "column not found in MySQL trigger row: " + out.name.back());
           }
         }
-      } else if (!out.clickHouseSubstitution && !out.duckDbLambdaSymbol && !out.oracleIteratorSymbol &&
+      } else if (!out.clickHouseOrEmpty().substitution && !out.duckDbOrEmpty().lambdaSymbol && !out.oracleOrEmpty().iteratorSymbol &&
                  (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
           (c.dialect == Dialect::SqlAnywhere && out.kind == ExprKind::Variable) ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
@@ -1353,7 +1358,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
             out.type = local->type;
-            out.oracleCollectionValue = local->oracleCollection;
+            out.oracleMut().collectionValue = local->oracleCollection;
           }
         if (!out.localSymbol && spelling.size() > 1 && c.dialect == Dialect::Oracle) {
           for (std::size_t base = std::min<std::size_t>(2, spelling.size() - 1); base > 0; --base) {
@@ -1363,13 +1368,13 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             const auto field = findProceduralRecordField(
                 record->recordDefinition, spelling.begin() + base, spelling.end(),
                 catalog && catalog->columnNameEquals("a", "A"));
-            out.localRecord = field.owner;
+            out.extraMut().localRecord = field.owner;
             if (!field.missing) {
               out.localSymbol = record->symbol;
-              out.localRecordMember = true;
-              out.localRecordMembers = static_cast<std::uint8_t>(spelling.size() - base);
+              out.extraMut().localRecordMember = true;
+              out.extraMut().localRecordMembers = static_cast<std::uint8_t>(spelling.size() - base);
               out.type = field.column ? field.column->type : ValueType::Unknown;
-              if (field.column) out.oracleCollectionValue = field.column->oracleCollection;
+              if (field.column) out.oracleMut().collectionValue = field.column->oracleCollection;
             }
             break;
           }
@@ -1377,8 +1382,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           const auto field = spelling.back();
           spelling.pop_back();
           if (const auto *record = localBinding(spelling, true)) {
-            out.localRecord = record->recordDefinition;
-            const auto *definition = out.localRecord.get();
+            out.extraMut().localRecord = record->recordDefinition;
+            const auto *definition = out.extraOrEmpty().localRecord.get();
             const ColumnDefinition *column = nullptr;
             if (definition && out.kind != ExprKind::Star) {
               const bool mariaDb = c.dialect == Dialect::MariaDB;
@@ -1406,14 +1411,14 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             }
             if (column || out.kind == ExprKind::Star || !definition || !definition->complete) {
               out.localSymbol = record->symbol;
-              out.localRecordMember = true;
+              out.extraMut().localRecordMember = true;
               out.type = column ? column->type : ValueType::Unknown;
             }
           }
         }
         if (damengTriggerField && !out.localSymbol)
-          c.report(DiagnosticCode::UnknownColumn, out.localRecord ? e.name.back().range : e.name.front().range,
-                   out.localRecord ? "field not found in trigger row: " + out.name.back()
+          c.report(DiagnosticCode::UnknownColumn, out.extraOrEmpty().localRecord ? e.name.back().range : e.name.front().range,
+                   out.extraOrEmpty().localRecord ? "field not found in trigger row: " + out.name.back()
                                    : "unavailable trigger row: " + out.name.front());
       }
       if (out.kind == ExprKind::Name && !out.localSymbol && out.name.size() == 1 && m.context.mySqlTriggerRows &&
@@ -1447,9 +1452,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           c.report(DiagnosticCode::InvalidQueryShape, out.origin,
                    "table variable cannot be used as a scalar expression: " + out.value);
         else
-          out.sqlServerScalar = resolveSqlServerScalar(out.value, out.origin);
+          out.sqlServerMut().scalar = resolveSqlServerScalar(out.value, out.origin);
       }
-      if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol && !out.oracleIteratorSymbol &&
+      if (c.dialect == Dialect::Oracle && out.kind == ExprKind::Name && !out.localSymbol && !out.oracleOrEmpty().iteratorSymbol &&
           c.names.environment != SemanticEnvironment::Sql &&
           std::any_of(c.names.routines.begin(), c.names.routines.end(), [&](const auto &candidate) {
             return !candidate.procedure && !candidate.oracleRecordType &&
@@ -4257,12 +4262,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
     };
     lowerAssignments(s.assignments, m.assignments);
-    const auto lowerPortion = [&](std::optional<Db2BusinessPortion> portion) {
-      if (portion) {
-        portion->from = ids.at(portion->from);
-        portion->to = ids.at(portion->to);
-      }
-      return portion;
+    const auto lowerPortion = [&](auto portion) -> std::optional<Db2BusinessPortion> {
+      if (!portion) return std::nullopt;
+      Db2BusinessPortion out = *portion;
+      out.from = ids.at(out.from);
+      out.to = ids.at(out.to);
+      return out;
     };
     m.db2BusinessPortion = lowerPortion(s.db2BusinessPortion);
     m.mergeOn = ids.at(s.mergeOn);
@@ -4934,8 +4939,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         const auto *path = &m.expressions.at(p.expression);
         while (path->kind == ExprKind::Subscript && path->value != ".")
           path = &m.expressions.at(path->operands.front());
-        if (path->redshiftSuperColumnParts || (path->kind == ExprKind::Subscript && path->value == ".")) {
-          const auto name = path->redshiftSuperColumnParts ? path->name.back() :
+        if (path->dialectOrEmpty().redshiftSuperColumnParts || (path->kind == ExprKind::Subscript && path->value == ".")) {
+          const auto name = path->dialectOrEmpty().redshiftSuperColumnParts ? path->name.back() :
               m.expressions.at(path->operands.back()).value;
           p.alias = canonicalIdentifier(c.dialect, name, m.context.redshiftSuperSettings->caseSensitiveIdentifiers);
           p.implicitAlias = true;
@@ -5115,7 +5120,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             const auto width = fields ? fields->columns.size() : 1;
             if (number <= width) {
               e.outputColumn = index;
-              e.expandedOutputField = fields ? std::uint32_t(number) : 0;
+              e.extraMut().expandedOutputField = fields ? std::uint32_t(number) : 0;
               break;
             }
             number -= width;
@@ -5224,7 +5229,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
               const auto &variable = m.expressions.at(a.sqlServerVariable);
               // A read can be an external parameter. A DML destination must
               // name a writable scalar in the current batch or procedure.
-              if (!variable.localSymbol && !variable.sqlServerScalar && !names.sqlServerScalarsComplete)
+              if (!variable.localSymbol && !variable.sqlServerOrEmpty().scalar && !names.sqlServerScalarsComplete)
                 resolveSqlServerScalar(variable.value, variable.origin, true);
               bind(m, a.sqlServerVariable, {}, false, ctes, outer, pendingQueries, {});
             }
@@ -5299,7 +5304,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                  rhsShape, std::max<std::size_t>(1, a.targets.size()));
           }
         };
-    const auto bindPortion = [&](const std::optional<Db2BusinessPortion> &portion,
+    const auto bindPortion = [&](const auto &portion,
                                  const std::vector<Assignment> &assignments, const Visible &scope,
                                  const std::shared_ptr<const Shape> &relationShape) {
       if (!portion) return;
@@ -6114,7 +6119,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                    asciiUpper(expression.name.front()) == "GEN_RANDOM_UUID")));
             if (expression.kind == ExprKind::Name || volatileCall ||
                 expression.kind == ExprKind::Parameter || expression.query ||
-                expression.kind == ExprKind::Window || expression.window ||
+                expression.kind == ExprKind::Window || expression.extraOrEmpty().window ||
                 builtinAggregate(expression, c.dialect)) {
               c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                        "DuckDB macro defaults require constant expressions");

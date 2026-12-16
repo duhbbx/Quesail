@@ -121,7 +121,7 @@ class HepPlanner {
       if(projected==ref.expression)return {};
       return columnIdentity({q.id,projected},depth+1);
     }
-    if(e.kind!=compiler::ExprKind::Name || e.localSymbol || !e.binding || !e.coalescedBindings.empty())return {};
+    if(e.kind!=compiler::ExprKind::Name || e.localSymbol || !e.binding || !e.extraOrEmpty().coalescedBindings.empty())return {};
     const auto &b=*e.binding;if(!b.scope || b.scope>plan.program.queries.size())return {};
     const auto &owner=modelQuery(plan,b.scope);
     if(b.table>=owner.tables.size() || !owner.tables[b.table].definition || b.column>=owner.tables[b.table].definition->columns.size())return {};
@@ -167,7 +167,7 @@ class HepPlanner {
       if (visited.at(exprId)) continue;
       visited[exprId] = true;
       const auto &expr = modelExpression(plan, {q.id, exprId});
-      if (expr.query || expr.window || expr.kind == ExprKind::Star) return id;
+      if (expr.query || expr.extraOrEmpty().window || expr.kind == ExprKind::Star) return id;
       if (expr.kind == ExprKind::Name || expr.outputColumn) {
         if (auto binding = columnIdentity({q.id, exprId})) used.insert(*binding);
         else if (expr.outputColumn && *expr.outputColumn < q.projections.size())
@@ -240,8 +240,8 @@ class HepPlanner {
         actions.push_back(Rewrite::Keep);
         continue;
       }
-      if (entry.kind != ExprKind::Call || entry.distinct || entry.window || entry.operands.size() != 1 ||
-          (entry.routineResolved && (entry.routineSchema != "pg_catalog" ||
+      if (entry.kind != ExprKind::Call || entry.distinct || entry.extraOrEmpty().window || entry.operands.size() != 1 ||
+          (entry.routineResolved && (entry.extraOrEmpty().routineSchema != "pg_catalog" ||
            entry.routineKind != RoutineKind::Aggregate || entry.routineVolatility != FunctionVolatility::Immutable))) return id;
       const auto builtin = builtinOperator(plan.program.sourceDialect, entry.name, entry.nameQuoted, 1);
       if (!builtin || builtin->kind != RoutineKind::Aggregate) return id;
@@ -371,8 +371,8 @@ class HepPlanner {
       c.stop();
       if(projection.query!=query.id)continue;
       const auto &call=modelExpression(plan,projection);
-      if(call.kind!=ExprKind::Call || call.distinct || call.window || call.operands.size()!=1 ||
-         (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+      if(call.kind!=ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
+         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
            call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
         continue;
       const auto native=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
@@ -426,8 +426,8 @@ class HepPlanner {
   std::string nativeUnaryAggregate(ExpressionRef ref) const {
     using namespace compiler;
     const auto &call = modelExpression(plan, ref);
-    if (call.kind != ExprKind::Call || call.distinct || call.window || call.withinGroup || call.operands.size() != 1 ||
-        (call.routineResolved && (call.routineSchema != "pg_catalog" ||
+    if (call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup || call.operands.size() != 1 ||
+        (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||
          call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
       return {};
     const auto builtin = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
@@ -507,9 +507,9 @@ class HepPlanner {
     for (const auto ref:project.keys) {
       c.stop();
       const auto &call=modelExpression(plan,ref);
-      if (ref.query!=query.id || call.kind!=ExprKind::Call || call.window || call.distinct ||
+      if (ref.query!=query.id || call.kind!=ExprKind::Call || call.extraOrEmpty().window || call.distinct ||
           call.operands.size()!=1 || (call.routineResolved &&
-          (call.routineSchema!="pg_catalog" || call.routineKind!=RoutineKind::Aggregate ||
+          (call.extraOrEmpty().routineSchema!="pg_catalog" || call.routineKind!=RoutineKind::Aggregate ||
            call.routineVolatility!=FunctionVolatility::Immutable)))
         return id;
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
@@ -641,10 +641,10 @@ class HepPlanner {
       }
       const auto &call=modelExpression(plan,ref);
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
-      if (ref.query!=outer.id || call.kind!=ExprKind::Call || call.window || call.operands.size()!=1 ||
+      if (ref.query!=outer.id || call.kind!=ExprKind::Call || call.extraOrEmpty().window || call.operands.size()!=1 ||
           !op || op->kind!=RoutineKind::Aggregate ||
           (op->name!="COUNT" && op->name!="MIN" && op->name!="MAX" && op->name!="SUM" && op->name!="AVG") ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
           call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
         return id;
       const auto arg=rebind({outer.id,call.operands.front()});
@@ -736,10 +736,10 @@ class HepPlanner {
       if (filtered && expr.operands.size() != 2) return id;
       const auto &call = filtered ? query.expressions.at(expr.operands.front()) : expr;
       const auto op = builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
-      if (call.kind!=ExprKind::Call || !call.distinct || call.window || call.operands.size()!=1 ||
+      if (call.kind!=ExprKind::Call || !call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
           !op || op->kind!=RoutineKind::Aggregate ||
           (op->name!="COUNT" && op->name!="MIN" && op->name!="MAX" && op->name!="SUM" && op->name!="AVG") ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
           call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
         return id;
       const auto column=addColumn({query.id,call.operands.front()});
@@ -1008,7 +1008,7 @@ class HepPlanner {
       if(ref.query!=parent.id)return {};
       const auto &expression=modelExpression(plan,ref);
       if(expression.kind!=ExprKind::Name || !expression.binding || expression.localSymbol ||
-         expression.outputColumn || !expression.coalescedBindings.empty() ||
+         expression.outputColumn || !expression.extraOrEmpty().coalescedBindings.empty() ||
          expression.binding->scope!=parent.id || expression.binding->table!=*derived.table ||
          expression.binding->column>=innerProject.keys.size())
         return {};
@@ -1092,11 +1092,11 @@ class HepPlanner {
       c.stop();
       const auto ref=project.keys[i];
       const auto &call=modelExpression(plan,ref);
-      if (ref.query!=q.id || call.kind!=ExprKind::Call || call.window || call.query ||
+      if (ref.query!=q.id || call.kind!=ExprKind::Call || call.extraOrEmpty().window || call.query ||
           call.operands.size()!=1) continue;
       const auto routine=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
       if (!routine || routine->kind!=RoutineKind::Aggregate ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
             call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
         continue;
       const auto &name=routine->name;
@@ -1236,8 +1236,8 @@ class HepPlanner {
         if (pos == positions.end()) return false;
         rewrite.groupColumn = pos->second;
       } else if (expr.kind == ExprKind::Call) {
-        if (expr.window || expr.query || expr.operands.empty() ||
-            (expr.routineResolved && (expr.routineSchema != "pg_catalog" ||
+        if (expr.extraOrEmpty().window || expr.query || expr.operands.empty() ||
+            (expr.routineResolved && (expr.extraOrEmpty().routineSchema != "pg_catalog" ||
                                      expr.routineVolatility != FunctionVolatility::Immutable))) return false;
         const auto builtin = builtinOperator(Dialect::PostgreSQL, expr.name, expr.nameQuoted, expr.operands.size());
         if (!builtin || (expr.routineResolved && expr.routineKind != builtin->kind)) return false;
@@ -1267,10 +1267,10 @@ class HepPlanner {
           return true; // Aggregate operands still read the original input rows.
         }
       } else {
-        if (!predicate || expr.window || expr.query || expr.outputColumn) return false;
+        if (!predicate || expr.extraOrEmpty().window || expr.query || expr.outputColumn) return false;
         const bool literal = (expr.kind == ExprKind::Number &&
                               signedIntegerBits(plan.program.types.get(expr.sqlType))) ||
-                             (expr.kind == ExprKind::Boolean && !expr.unresolvedBooleanName) ||
+                             (expr.kind == ExprKind::Boolean && !expr.extraOrEmpty().unresolvedBooleanName) ||
                              expr.kind == ExprKind::Null;
         const auto &op = expr.value;
         const bool binary = expr.kind == ExprKind::Binary && expr.operands.size() == 2 &&
@@ -1415,7 +1415,7 @@ class HepPlanner {
     }
     if(columnIdentity(ref))return true;
     if(e.kind==compiler::ExprKind::String || e.kind==compiler::ExprKind::Null ||
-       (e.kind==compiler::ExprKind::Boolean && !e.unresolvedBooleanName))return true;
+       (e.kind==compiler::ExprKind::Boolean && !e.extraOrEmpty().unresolvedBooleanName))return true;
     if(e.kind==compiler::ExprKind::Number)return !e.value.empty() && e.value.size()<=15 && e.value.find_first_not_of("0123456789")==std::string::npos;
     if(e.kind==compiler::ExprKind::Unary && (e.value=="+" || e.value=="-") && e.operands.size()==1)
       return modelExpression(plan,{q.id,e.operands[0]}).kind==compiler::ExprKind::Number && pureSortKey({q.id,e.operands[0]},depth+1);
@@ -1432,7 +1432,7 @@ class HepPlanner {
       return projected != ref.expression && fixedLiteral({q.id, projected}, depth + 1);
     }
     if (e.kind == ExprKind::Null) return true;
-    if (e.kind == ExprKind::Boolean) return !e.unresolvedBooleanName;
+    if (e.kind == ExprKind::Boolean) return !e.extraOrEmpty().unresolvedBooleanName;
     if (e.kind == ExprKind::Number)
       return !e.value.empty() && e.value.size() <= 9 && e.value.find_first_not_of("0123456789") == std::string::npos;
     if (e.kind == ExprKind::Unary && (e.value == "-" || e.value == "+") && e.operands.size() == 1) {
@@ -1500,7 +1500,7 @@ class HepPlanner {
     c.stop();
     if (depth >= c.options.maxDepth || depth >= 24) return false;
     const auto &e = modelExpression(plan, ref);
-    if (e.query || e.window || e.localSymbol || e.outputColumn) return false;
+    if (e.query || e.extraOrEmpty().window || e.localSymbol || e.outputColumn) return false;
     if (e.kind == ExprKind::Name) {
       const auto column = boundScalarColumn(plan, ref);
       return column && exactValuesType(plan.program.types.get(e.sqlType)) &&
@@ -1727,7 +1727,7 @@ class HepPlanner {
       c.stop();
       const auto ref=project.keys[i];
       const auto &old=modelExpression(plan,ref);
-      if (ref.query!=q.id || old.query || old.window || old.localSymbol) return id;
+      if (ref.query!=q.id || old.query || old.extraOrEmpty().window || old.localSymbol) return id;
       if (const auto identity=columnIdentity(ref)) {
         if (std::find(removed.begin(),removed.end(),*identity)==removed.end()) continue;
         const auto bits=signedIntegerBits(plan.program.types.get(old.sqlType));
@@ -1749,7 +1749,7 @@ class HepPlanner {
       if (old.kind!=ExprKind::Call || old.operands.size()!=1) return id;
       const auto builtin=builtinOperator(Dialect::PostgreSQL,old.name,old.nameQuoted,1);
       if (!builtin || builtin->kind!=RoutineKind::Aggregate ||
-          (old.routineResolved && (old.routineSchema!="pg_catalog" ||
+          (old.routineResolved && (old.extraOrEmpty().routineSchema!="pg_catalog" ||
             old.routineKind!=RoutineKind::Aggregate || old.routineVolatility!=FunctionVolatility::Immutable)) ||
           (builtin->name!="COUNT" && builtin->name!="MIN" && builtin->name!="MAX" && builtin->name!="SUM"))
         return id;
@@ -1852,7 +1852,7 @@ class HepPlanner {
       return column->table == nullSide;
     };
     if (expression.kind == ExprKind::Null) return Unknown;
-    if (expression.kind == ExprKind::Boolean && !expression.unresolvedBooleanName)
+    if (expression.kind == ExprKind::Boolean && !expression.extraOrEmpty().unresolvedBooleanName)
       return expression.value == "TRUE" ? True : False;
     if (expression.kind == ExprKind::Name && plan.program.types.get(expression.sqlType).family == TypeFamily::Boolean) {
       if (const auto extended = nullExtendedColumn(ref)) return *extended ? Unknown : False | Unknown | True;
@@ -2325,7 +2325,7 @@ class HepPlanner {
       const auto &call=modelExpression(plan,ref);
       if (deduplicate || call.kind!=ExprKind::Call || call.operands.size()!=1 ||
           !keptColumn({ref.query,call.operands.front()}) ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
                call.routineVolatility!=FunctionVolatility::Immutable || call.routineKind!=RoutineKind::Aggregate)))
         return id;
       const auto native=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
@@ -2402,9 +2402,9 @@ class HepPlanner {
       c.stop();
       if (keptField(ref)) continue;
       const auto &call=modelExpression(plan,ref);
-      if (!group || ref.query!=query.id || call.kind!=ExprKind::Call || call.window ||
+      if (!group || ref.query!=query.id || call.kind!=ExprKind::Call || call.extraOrEmpty().window ||
           call.operands.size()!=1 || (call.routineResolved &&
-          (call.routineSchema!="pg_catalog" || call.routineKind!=RoutineKind::Aggregate ||
+          (call.extraOrEmpty().routineSchema!="pg_catalog" || call.routineKind!=RoutineKind::Aggregate ||
            call.routineVolatility!=FunctionVolatility::Immutable)))
         return id;
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
@@ -2636,7 +2636,7 @@ class HepPlanner {
         if (++visits>65536) return id;
         const auto &value=child.expressions[i];
         if ((value.kind==ExprKind::Star && !value.name.empty()) ||
-            std::any_of(value.coalescedBindings.begin(),value.coalescedBindings.end(),[&](const auto &col) {
+            std::any_of(value.extraOrEmpty().coalescedBindings.begin(),value.extraOrEmpty().coalescedBindings.end(),[&](const auto &col) {
               return col.scope==owner.id && col.table==left.table;
             }))
           return id;
@@ -2716,9 +2716,9 @@ class HepPlanner {
       if (auto col = boundScalarColumn(plan, ref)) return isGrouped(*col);
       const auto &e = modelExpression(plan, ref);
       const bool native = !e.routineResolved ||
-          (e.routineSchema == "pg_catalog" && e.routineKind == RoutineKind::Aggregate &&
+          (e.extraOrEmpty().routineSchema == "pg_catalog" && e.routineKind == RoutineKind::Aggregate &&
            e.routineVolatility == FunctionVolatility::Immutable);
-      if (e.kind != ExprKind::Call || !native || e.window || e.distinct || e.operands.size() != 1)
+      if (e.kind != ExprKind::Call || !native || e.extraOrEmpty().window || e.distinct || e.operands.size() != 1)
         return false;
       const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
       const auto &argument = modelExpression(plan, {q.id, e.operands.front()});
@@ -2955,7 +2955,7 @@ class HepPlanner {
     };
     const auto pure=[&](ExpressionRef ref) {
       const auto &expr=modelExpression(plan,ref);
-      return !expr.localSymbol && !expr.query && !expr.window &&
+      return !expr.localSymbol && !expr.query && !expr.extraOrEmpty().window &&
           (boundScalarColumn(plan,ref).has_value() || integerLiteral(expr) || typedNull(expr,ref.query));
     };
     std::vector<bool> fixed(set.outputs.size());
@@ -3721,16 +3721,16 @@ class HepPlanner {
       c.stop();
       const auto &value=modelExpression(plan,key);
       if (value.kind!=ExprKind::Window) continue;
-      if (key.query!=scan.query || !value.window || !value.window->partitions ||
-          !value.window->frameUnit.empty() ||
-          value.operands.size()!=1+value.window->partitions+value.window->ordering.size() ||
+      if (key.query!=scan.query || !value.extraOrEmpty().window || !value.extraOrEmpty().window->partitions ||
+          !value.extraOrEmpty().window->frameUnit.empty() ||
+          value.operands.size()!=1+value.extraOrEmpty().window->partitions+value.extraOrEmpty().window->ordering.size() ||
           value.operands.size()>65)
         return {};
       const auto &call=modelExpression(plan,{key.query,value.operands.front()});
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
       if (call.kind!=ExprKind::Call || !op || op->kind!=RoutineKind::Window ||
           (op->name!="RANK" && op->name!="DENSE_RANK" && op->name!="ROW_NUMBER") ||
-          (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
                                     call.routineKind!=RoutineKind::Window)))
         return {};
       std::set<std::string> partitions;
@@ -3743,7 +3743,7 @@ class HepPlanner {
             !signedIntegerBits(plan.program.types.get(modelExpression(plan,ref).sqlType)))
           return {};
         c.charge(sizeof(ColumnRef)+column->name.size()+4*sizeof(void *));
-        if (i<=value.window->partitions) partitions.insert(column->name);
+        if (i<=value.extraOrEmpty().window->partitions) partitions.insert(column->name);
         ordered.push_back(*column);
       }
       if (op->name=="ROW_NUMBER" && !coversNonNullUniqueKey(properties(scanId),ordered))
@@ -3770,10 +3770,10 @@ class HepPlanner {
       for (const auto ref:group.functions) {
         c.stop();
         const auto &value=modelExpression(plan,ref);
-        if (ref.query!=window.query || value.kind!=ExprKind::Window || !value.window ||
+        if (ref.query!=window.query || value.kind!=ExprKind::Window || !value.extraOrEmpty().window ||
             value.operands.empty())
           continue;
-        const auto &spec=*value.window;
+        const auto &spec=*value.extraOrEmpty().window;
         if (spec.exclusion!=WindowExclusion::None && spec.exclusion!=WindowExclusion::NoOthers)
           continue;
         if (!spec.frameUnit.empty() &&
@@ -3787,7 +3787,7 @@ class HepPlanner {
         const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
         if (call.kind!=ExprKind::Call || call.distinct || call.operands.size()!=1 ||
             !op || op->name!="SUM" || op->kind!=RoutineKind::Aggregate ||
-            (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+            (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
              call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
           continue;
         const ExpressionRef arg{ref.query,call.operands.front()};

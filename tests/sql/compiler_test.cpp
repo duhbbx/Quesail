@@ -134,7 +134,7 @@ void sqlServerConditionals() {
   auto c = compile(ss, sql);
   success(*c);
   const auto &e = projection(*c);
-  CHECK(e.kind == ExprKind::Case && e.value == "searched" && !e.implicitCaseElse);
+  CHECK(e.kind == ExprKind::Case && e.value == "searched" && !e.extraOrEmpty().implicitCaseElse);
   CHECK(e.operands.size() == 3 && e.type == ValueType::Integer);
   CHECK(c->source.slice(e.origin) == "IIF(1 < 2, 10, 20)");
   const auto written = generateSql(c->model, ss);
@@ -183,12 +183,12 @@ void tableCommentAndHintRoundTrips() {
   CHECK(projection(*implicit, 1).value == "ORACLE_ROWNUM");
   CHECK(!generateSql(implicit->model, Dialect::PostgreSQL).ok());
   const auto national = roundTrip(Dialect::Oracle, "SELECT NQ'[don't; split 你好]', n'甲''乙' FROM dual");
-  CHECK(projection(*national).unicodeString && projection(*national).value == "don't; split 你好");
+  CHECK(projection(*national).extraOrEmpty().unicodeString && projection(*national).value == "don't; split 你好");
   const auto multibyte = roundTrip(Dialect::Oracle, "SELECT q'éa';bé', NQ'界你好;界', q'😀甲😀' FROM dual");
   CHECK(projection(*multibyte).value == "a';b");
-  CHECK(projection(*multibyte, 1).unicodeString && projection(*multibyte, 1).value == "你好;");
+  CHECK(projection(*multibyte, 1).extraOrEmpty().unicodeString && projection(*multibyte, 1).value == "你好;");
   CHECK(projection(*multibyte, 2).value == "甲");
-  CHECK(projection(*national, 1).unicodeString && projection(*national, 1).value == "甲'乙");
+  CHECK(projection(*national, 1).extraOrEmpty().unicodeString && projection(*national, 1).value == "甲'乙");
   const auto invalid = compile(Dialect::SQLServer, "SELECT 1 OPTION (MAXRECURSION 32768)");
   CHECK(!invalid->syntaxValid && !invalid->diagnostics.empty());
   CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "32768");
@@ -239,7 +239,7 @@ void redshiftSuperSessionSettings() {
     CHECK(projection.kind == ExprKind::Subscript && projection.value == ".");
     const auto &brackets = query.expressions.at(projection.operands.front());
     const auto &prefix = query.expressions.at(brackets.operands.front());
-    CHECK(prefix.redshiftSuperColumnParts == 1 && prefix.name[1] == attribute);
+    CHECK(prefix.dialectOrEmpty().redshiftSuperColumnParts == 1 && prefix.name[1] == attribute);
     CHECK(query.expressions.at(projection.operands.back()).value == key);
     CHECK(query.projections.front().alias == "eventtype");
   };
@@ -880,15 +880,15 @@ void couchbaseSqlDocumentScope() {
     return query.expressions.at(query.projections.at(index).expression);
   };
   CHECK(expression(0).binding && expression(0).binding->table == 0 && expression(0).type == ValueType::String);
-  CHECK(!expression(1).binding && expression(1).couchbaseName && expression(1).couchbaseName->firstField == 1);
-  CHECK(expression(2).couchbaseName && expression(2).couchbaseName->firstField == 1 &&
-        expression(2).couchbaseName->index == 1);
+  CHECK(!expression(1).binding && expression(1).dialectOrEmpty().couchbaseName && expression(1).dialectOrEmpty().couchbaseName->firstField == 1);
+  CHECK(expression(2).dialectOrEmpty().couchbaseName && expression(2).dialectOrEmpty().couchbaseName->firstField == 1 &&
+        expression(2).dialectOrEmpty().couchbaseName->index == 1);
   const auto relative = compile(Dialect::CouchbaseSql,
       "SELECT RAW P.Name FROM `probe`.`catalog`.products p;", {}, &catalog);
   success(*relative);
   const auto &single = relative->model.at(relative->model.roots.front() - 1);
   const auto &field = single.expressions.at(single.projections.front().expression);
-  CHECK(field.couchbaseName && field.couchbaseName->firstField == 0 && !field.binding);
+  CHECK(field.dialectOrEmpty().couchbaseName && field.dialectOrEmpty().couchbaseName->firstField == 0 && !field.binding);
   CHECK(dumpAST(*compiled).find("\"couchbaseSource\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"couchbaseFieldBinding\":") != std::string::npos);
 }
@@ -907,8 +907,8 @@ void couchbaseSqlGroupingScope() {
   CHECK(lexical->model.types.get(projection.sqlType).flavor == "json-array");
   const auto &nested = lexical->model.at(projection.query - 1);
   const auto &base = nested.expressions.at(nested.projections.front().expression);
-  CHECK(base.couchbaseName && base.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable);
-  CHECK(base.couchbaseName->scope == root.id && base.couchbaseName->index == 0);
+  CHECK(base.dialectOrEmpty().couchbaseName && base.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Variable);
+  CHECK(base.dialectOrEmpty().couchbaseName->scope == root.id && base.dialectOrEmpty().couchbaseName->index == 0);
   CHECK(lexical->model.types.get(base.sqlType).family == TypeFamily::Integer);
   CHECK(dumpAST(*lexical).find("\"couchbaseBindings\":") != std::string::npos);
   CHECK(dumpModel(*lexical).find("\"couchbaseVariableBinding\":") != std::string::npos);
@@ -927,8 +927,8 @@ void couchbaseSqlGroupingScope() {
   CHECK(query.couchbaseBindings[1].kind == CouchbaseBindingKind::GroupRows);
   CHECK(query.couchbaseBindings[2].kind == CouchbaseBindingKind::Letting);
   const auto &where = query.expressions.at(query.expressions.at(query.where).operands.front());
-  CHECK(where.couchbaseName && where.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
-  CHECK(where.couchbaseName->firstField == 0);
+  CHECK(where.dialectOrEmpty().couchbaseName && where.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(where.dialectOrEmpty().couchbaseName->firstField == 0);
   const auto &rows = query.expressions.at(query.projections.at(1).expression);
   CHECK(grouped->model.types.get(rows.sqlType).arrayDimensions == 1);
   CHECK(!query.expressions.at(query.orderBy.front().expression).outputColumn);
@@ -953,7 +953,7 @@ void couchbaseDocumentInserts() {
   CHECK(query.tables.at(key.binding->table).query == query.source);
   CHECK(compiled->model.types.get(key.sqlType).family == TypeFamily::String);
   const auto &readBack = query.expressions.at(query.returning.front().expression);
-  CHECK(readBack.couchbaseName && readBack.couchbaseName->index == query.targetTable);
+  CHECK(readBack.dialectOrEmpty().couchbaseName && readBack.dialectOrEmpty().couchbaseName->index == query.targetTable);
   CHECK(dumpAST(*compiled).find("\"couchbaseInsert\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"couchbaseReturning\":\"raw\"") != std::string::npos);
 }
@@ -973,13 +973,13 @@ void couchbaseDocumentUpdates() {
   CHECK(set.kind == CouchbaseUpdateKind::Set && set.iterators.size() == 2 && set.when);
   CHECK(set.iterators[0].position && set.iterators[1].within && set.iterators[1].startsGroup);
   const auto &secondInput = query.expressions.at(set.iterators[1].input);
-  CHECK(secondInput.couchbaseName && secondInput.couchbaseName->index == set.iterators[0].item);
+  CHECK(secondInput.dialectOrEmpty().couchbaseName && secondInput.dialectOrEmpty().couchbaseName->index == set.iterators[0].item);
   const auto &position = query.expressions.at(set.value);
-  CHECK(position.couchbaseName && position.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
-        position.couchbaseName->index == *set.iterators[0].position);
+  CHECK(position.dialectOrEmpty().couchbaseName && position.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+        position.dialectOrEmpty().couchbaseName->index == *set.iterators[0].position);
   CHECK(query.couchbaseUpdates.back().kind == CouchbaseUpdateKind::Unset);
   const auto &returned = query.expressions.at(query.returning.front().expression);
-  CHECK(returned.couchbaseName && returned.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(returned.dialectOrEmpty().couchbaseName && returned.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
   CHECK(dumpAST(*compiled).find("\"iterationPosition\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"iterators\":[") != std::string::npos);
 }
@@ -1052,7 +1052,7 @@ void couchbaseIndexCatalog() {
   CHECK(index.hashPartitionKeys.size() == 1 && create.ddl->predicate);
   CHECK(create.ddl->keys.front().descending);
   const auto &key = create.expressions.at(create.ddl->keys.front().expression);
-  CHECK(key.couchbaseName && key.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(key.dialectOrEmpty().couchbaseName && key.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
   const auto &build = compiled->model.at(compiled->model.roots.at(5) - 1).ddl->couchbaseIndex;
   CHECK(build->build.size() == 2 && std::holds_alternative<ExprId>(build->build.front().value));
   const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
@@ -1309,8 +1309,8 @@ void db2iRecordNumbersAndLibraryList() {
   };
   CHECK(query(0).context.db2iLibraryLookup && query(0).tables.front().definition->schema == "WEST");
   const auto &record = query(0).expressions.at(query(0).projections.front().expression);
-  CHECK(record.kind == ExprKind::Db2iRelativeRecordNumber && record.rowBinding);
-  CHECK(record.rowBinding->scope == query(0).id && record.rowBinding->table == 0);
+  CHECK(record.kind == ExprKind::Db2iRelativeRecordNumber && record.extraOrEmpty().rowBinding);
+  CHECK(record.extraOrEmpty().rowBinding->scope == query(0).id && record.extraOrEmpty().rowBinding->table == 0);
   const auto &recordType = compiled->model.types.get(record.sqlType);
   CHECK(recordType.family == TypeFamily::Decimal && recordType.precision == 15 && recordType.scale == 0);
   CHECK(recordType.nullability == Nullability::Nullable);
@@ -2029,7 +2029,7 @@ void googleSqlValueSources() {
   CHECK(table.definition->columns.size() == 3 && table.definition->columns[1].name == "b");
   CHECK(parsed->source.slice(unnest.syntax.origin) == "UNNEST([STRUCT(2 AS a, 'x' AS b)]) elem WITH OFFSET AS idx");
   const auto &record = projection(*parsed);
-  CHECK(record.rowBinding && record.rowBinding->table == 1);
+  CHECK(record.extraOrEmpty().rowBinding && record.extraOrEmpty().rowBinding->table == 1);
   const auto &types = parsed->model.types;
   const auto &row = types.get(record.sqlType);
   CHECK(row.structured && (row.structured->names == std::vector<std::string>{"a", "b"}));
@@ -2150,7 +2150,7 @@ void cloudSqlFrontends() {
       "SELECT d.payload.items, d.payload.items[0].name, JSON_SERIALIZE(d.payload) FROM documents d;", options);
   success(*document);
   const auto &field = projection(*document);
-  CHECK(field.binding && field.redshiftSuperColumnParts == 2);
+  CHECK(field.binding && field.dialectOrEmpty().redshiftSuperColumnParts == 2);
   CHECK(field.name == (std::vector<std::string>{"d", "payload", "items"}));
   CHECK(document->model.types.get(field.sqlType).flavor == "redshift-super");
   CHECK(document->model.types.get(field.sqlType).nullability == Nullability::Nullable);
@@ -3038,7 +3038,7 @@ void fabricWarehouseQueryModel() {
   CHECK(parsed->source.slice(model.fabricWarehouseOrderAll->origin) == "ORDER BY ALL DESC");
   CHECK(model.offset && model.orderBy.empty());
   CHECK(model.expressions.at(model.expressions.at(model.qualify).operands.front()).outputColumn == 1);
-  CHECK(model.expressions.at(model.projections[1].expression).window.has_value());
+  CHECK(model.expressions.at(model.projections[1].expression).extraOrEmpty().window.has_value());
   CHECK(!compile(dialect, source)->ok());
 }
 void edbCompatibilityModel() {
@@ -3484,10 +3484,10 @@ void clickHouseArrayLambdas() {
     const auto &call = projection(*parsed, 1);
     CHECK(call.argumentCount() == 2 && call.name.front() == "arrayMap");
     const auto &lambda = query.expressions.at(call.operands.front());
-    CHECK(lambda.duckDbLambda && lambda.duckDbLambda->size() == 1 && lambda.value == "->");
+    CHECK(lambda.duckDbOrEmpty().lambda && lambda.duckDbOrEmpty().lambda->size() == 1 && lambda.value == "->");
     const auto &lookup = query.expressions.at(lambda.operands.at(0));
     const auto &ref = query.expressions.at(lookup.operands.at(2));
-    CHECK(ref.duckDbLambdaSymbol && ref.duckDbLambdaSymbol == lambda.duckDbLambda->front().symbol);
+    CHECK(ref.duckDbOrEmpty().lambdaSymbol && ref.duckDbOrEmpty().lambdaSymbol == lambda.duckDbOrEmpty().lambda->front().symbol);
     CHECK(!ref.binding && source.substr(ref.origin.begin, ref.origin.end - ref.origin.begin) == "x");
     CHECK(dumpAST(*parsed).find("\"kind\":\"ClickHouseLambda\"") != std::string::npos);
     CHECK(dumpModel(*parsed).find("\"lambdaSymbol\":") != std::string::npos);
@@ -3504,11 +3504,11 @@ void clickHouseArrayLambdas() {
   const auto &input = query.expressions.at(innerCall.operands.at(1));
   const auto &sum = query.expressions.at(inner.operands.at(0));
   const auto &item = query.expressions.at(sum.operands.at(0));
-  CHECK(input.duckDbLambdaSymbol == outer.duckDbLambda->front().symbol);
-  CHECK(item.duckDbLambdaSymbol == inner.duckDbLambda->front().symbol);
-  CHECK(item.duckDbLambdaSymbol != input.duckDbLambdaSymbol);
-  CHECK(!input.clickHouseScalar.scope && !item.clickHouseScalar.scope);
-  CHECK(projection(*nested, 1).clickHouseScalar.scope && !projection(*nested, 1).duckDbLambdaSymbol);
+  CHECK(input.duckDbOrEmpty().lambdaSymbol == outer.duckDbOrEmpty().lambda->front().symbol);
+  CHECK(item.duckDbOrEmpty().lambdaSymbol == inner.duckDbOrEmpty().lambda->front().symbol);
+  CHECK(item.duckDbOrEmpty().lambdaSymbol != input.duckDbOrEmpty().lambdaSymbol);
+  CHECK(!input.clickHouseOrEmpty().scalar.scope && !item.clickHouseOrEmpty().scalar.scope);
+  CHECK(projection(*nested, 1).clickHouseOrEmpty().scalar.scope && !projection(*nested, 1).duckDbOrEmpty().lambdaSymbol);
   const auto &types = nested->model.types;
   CHECK(types.get(input.sqlType).arrayDimensions == 1 && types.get(item.sqlType).family == TypeFamily::Integer);
   CHECK(types.get(projection(*nested).sqlType).arrayDimensions == 2);
@@ -3540,12 +3540,12 @@ void clickHouseScalarScopes() {
     CHECK(root.clickHouseScalars.at(1).name == "upper_bound");
     for (unsigned i = 0; i < 2; ++i) {
       const auto &value = projection(*parsed, i);
-      CHECK(!value.binding && value.clickHouseScalar.scope == root.id);
-      CHECK(value.clickHouseScalar.expression == root.clickHouseScalars.at(i).expression);
+      CHECK(!value.binding && value.clickHouseOrEmpty().scalar.scope == root.id);
+      CHECK(value.clickHouseOrEmpty().scalar.expression == root.clickHouseScalars.at(i).expression);
     }
     CHECK(parsed->model.types.get(projection(*parsed).sqlType).family == TypeFamily::Integer);
     const auto &nested = parsed->model.at(1);
-    const auto &ref = nested.expressions.at(nested.projections.at(0).expression).clickHouseScalar;
+    const auto &ref = nested.expressions.at(nested.projections.at(0).expression).clickHouseOrEmpty().scalar;
     CHECK(ref.scope == root.id && ref.expression == root.clickHouseScalars.front().expression);
     CHECK(dumpAST(*parsed).find("\"clickHouseScalars\":") != std::string::npos);
     const auto model = dumpModel(*parsed);
@@ -3563,7 +3563,7 @@ void clickHouseScalarScopes() {
   auto shadow = compile(dialect, "WITH 1 AS x SELECT x, (WITH 2 AS x SELECT x), (SELECT x)", options);
   success(*shadow);
   for (const auto &query : shadow->model.queries) {
-    const auto &ref = query.expressions.at(query.projections.front().expression).clickHouseScalar;
+    const auto &ref = query.expressions.at(query.projections.front().expression).clickHouseOrEmpty().scalar;
     CHECK(ref.scope == (query.clickHouseScalars.empty() ? shadow->model.front().id : query.id));
   }
   MemoryCatalog catalog;
@@ -3571,7 +3571,7 @@ void clickHouseScalarScopes() {
   const auto qualified = compile(dialect, "WITH 1 AS id SELECT e.id FROM events e",
                                  options, &catalog, {"app", "app", dialect});
   success(*qualified);
-  CHECK(projection(*qualified).binding && !projection(*qualified).clickHouseScalar.scope);
+  CHECK(projection(*qualified).binding && !projection(*qualified).clickHouseOrEmpty().scalar.scope);
   auto duplicate = compile(dialect, "WITH 1 AS v, 2 AS v SELECT v", options);
   CHECK(duplicate->syntaxValid && has(*duplicate, DiagnosticCode::DuplicateAlias));
 
@@ -3589,7 +3589,7 @@ void clickHouseScalarScopes() {
     const auto &sum = q.expressions.at(q.clickHouseScalars[i].expression);
     CHECK(sum.operands.size() == 2);
     for (const auto operand : sum.operands)
-      CHECK(q.expressions.at(operand).clickHouseScalar.expression == q.clickHouseScalars[i - 1].expression);
+      CHECK(q.expressions.at(operand).clickHouseOrEmpty().scalar.expression == q.clickHouseScalars[i - 1].expression);
   }
 }
 
@@ -5746,7 +5746,7 @@ void openGaussUpsert() {
     const auto &arm = root.conflicts.front();
     const auto &incoming = root.expressions.at(arm.assignments.front().value);
     CHECK(arm.action == ConflictClause::Action::DuplicateKey && arm.where);
-    CHECK(incoming.openGaussIncomingValue && parsed->model.types.get(incoming.sqlType).family == TypeFamily::Integer);
+    CHECK(incoming.postgresOrEmpty().openGaussIncomingValue && parsed->model.types.get(incoming.sqlType).family == TypeFamily::Integer);
     CHECK(dumpAST(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
     CHECK(dumpModel(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
     const auto emitted = generateSql(parsed->model, profile);
@@ -5791,9 +5791,9 @@ void oracleSqlMacroDescriptors() {
   const auto &call = root.expressions.at(root.tables.front().oracleRowSource->syntax.value);
   const auto &columns = root.expressions.at(root.expressions.at(call.operands.at(0)).operands.front());
   const auto &relation = root.expressions.at(root.expressions.at(call.operands.at(1)).operands.front());
-  CHECK(columns.oracleMacroOperand && columns.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames);
-  CHECK(relation.oracleMacroOperand && relation.oracleMacroOperand->relation &&
-        relation.oracleMacroOperand->relation->columns.front().name == "ID");
+  CHECK(columns.oracleOrEmpty().macroOperand && columns.oracleOrEmpty().macroOperand->kind == OracleMacroOperandKind::ColumnNames);
+  CHECK(relation.oracleOrEmpty().macroOperand && relation.oracleOrEmpty().macroOperand->relation &&
+        relation.oracleOrEmpty().macroOperand->relation->columns.front().name == "ID");
   const auto generated = generateSql(cte->model, dialect);
   CHECK(generated.ok() && generated.sql.find("COLUMNS(") != std::string::npos);
   success(*run(generated.sql));
@@ -6409,7 +6409,7 @@ void cockroachNativeBuiltinProfiles() {
                                ValueType::String, RoutineKind::Scalar});
   const auto user = compile(pg, "SELECT lab.unique_rowid('user')", language, &routines, {"app", "lab", pg});
   success(*user);
-  CHECK(projection(*user).routineSchema == "lab");
+  CHECK(projection(*user).extraOrEmpty().routineSchema == "lab");
   CHECK(user->model.types.get(projection(*user).sqlType).family == TypeFamily::String);
 
   language.extension = SqlExtension::OpenGauss;
@@ -6545,9 +6545,9 @@ void sqlServerJsonConstructors() {
   success(*parsed);
   const auto &object=projection(*parsed);
   const auto &array=projection(*parsed,1);
-  CHECK(object.jsonConstructor && object.jsonConstructor->nullPolicy==JsonNullPolicy::AbsentOnNull);
+  CHECK(object.extraOrEmpty().jsonConstructor && object.extraOrEmpty().jsonConstructor->nullPolicy==JsonNullPolicy::AbsentOnNull);
   CHECK(object.operands.size()==4);
-  CHECK(array.jsonConstructor && array.jsonConstructor->nullPolicy==JsonNullPolicy::NullOnNull);
+  CHECK(array.extraOrEmpty().jsonConstructor && array.extraOrEmpty().jsonConstructor->nullPolicy==JsonNullPolicy::NullOnNull);
   CHECK(array.operands.size()==2);
   const auto &q=parsed->model.front();
   CHECK(q.expressions.at(object.operands[0]).value=="item");
@@ -6562,7 +6562,7 @@ void sqlServerJsonConstructors() {
   CHECK(emitted.ok() && emitted.sql.find(": 17")!=std::string::npos);
   const auto again=compile(Dialect::SQLServer,emitted.sql);
   success(*again);
-  CHECK(projection(*again).jsonConstructor->nullPolicy==JsonNullPolicy::AbsentOnNull);
+  CHECK(projection(*again).extraOrEmpty().jsonConstructor->nullPolicy==JsonNullPolicy::AbsentOnNull);
   const auto formatted=formatSql(Dialect::SQLServer,emitted.sql);
   CHECK(formatted.ok() && formatted.syntaxSupported);
   CHECK(formatSql(Dialect::SQLServer,formatted.sql).sql==formatted.sql);
@@ -6616,11 +6616,11 @@ void sqlServerJsonAggregates() {
                                       "FROM dbo.events", modern);
   success(*parsed);
   const auto &e = projection(*parsed);
-  CHECK(e.jsonConstructor && e.jsonConstructor->aggregate && e.jsonConstructor->ordering);
+  CHECK(e.extraOrEmpty().jsonConstructor && e.extraOrEmpty().jsonConstructor->aggregate && e.extraOrEmpty().jsonConstructor->ordering);
   CHECK(e.argumentCount() == 1 && e.operands.size() == 3);
-  CHECK(e.jsonConstructor->ordering->at(0).descending);
-  CHECK(e.jsonConstructor->ordering->at(1).explicitAscending);
-  CHECK(e.jsonConstructor->nullPolicy == JsonNullPolicy::NullOnNull && e.jsonConstructor->returningJson);
+  CHECK(e.extraOrEmpty().jsonConstructor->ordering->at(0).descending);
+  CHECK(e.extraOrEmpty().jsonConstructor->ordering->at(1).explicitAscending);
+  CHECK(e.extraOrEmpty().jsonConstructor->nullPolicy == JsonNullPolicy::NullOnNull && e.extraOrEmpty().jsonConstructor->returningJson);
   CHECK(parsed->model.types.get(e.sqlType).opaqueName == std::vector<std::string>{"json"});
   CHECK(dumpAST(*parsed).find("\"aggregate\":true") != std::string::npos);
   CHECK(dumpModel(*parsed).find("\"ordering\":[{\"descending\":true") != std::string::npos);
@@ -7604,7 +7604,7 @@ void sameNameJoinResolution() {
     if (dialect == Dialect::SQLite) {
       const auto merged = analyze("SELECT users.id FROM users FULL JOIN archive.users USING(id)");
       success(*merged);
-      CHECK(projection(*merged).coalescedBindings.size() == 2);
+      CHECK(projection(*merged).extraOrEmpty().coalescedBindings.size() == 2);
       const auto right = analyze("SELECT users.id FROM users NATURAL RIGHT JOIN archive.users");
       success(*right);
       CHECK(projection(*right).binding && projection(*right).binding->table == 1);
@@ -8331,9 +8331,9 @@ void sqlServerOrderedStringAgg() {
   const auto parsed = compile(dialect, input, language);
   success(*parsed);
   const auto &expr = projection(*parsed);
-  CHECK(expr.aggregateInputOrder && expr.argumentCount() == 2 && expr.operands.size() == 4);
-  CHECK(expr.aggregateInputOrder->placement == AggregateOrderPlacement::WithinGroup &&
-        expr.aggregateInputOrder->ordering.front().descending && expr.aggregateInputOrder->ordering.back().explicitAscending);
+  CHECK(expr.extraOrEmpty().aggregateInputOrder && expr.argumentCount() == 2 && expr.operands.size() == 4);
+  CHECK(expr.extraOrEmpty().aggregateInputOrder->placement == AggregateOrderPlacement::WithinGroup &&
+        expr.extraOrEmpty().aggregateInputOrder->ordering.front().descending && expr.extraOrEmpty().aggregateInputOrder->ordering.back().explicitAscending);
   const auto &type = parsed->model.types.get(expr.sqlType);
   CHECK(type.family == TypeFamily::VarCharacter && type.nationalCharacter == true &&
         type.lengthUnit == LengthUnit::Utf16CodeUnits && type.flavor == "max" && type.nullability == Nullability::Nullable);
@@ -8404,10 +8404,10 @@ void sqlServerExactPercentiles() {
   const auto &root = parsed->model.front();
   const auto &c = root.expressions.at(root.projections.at(0).expression);
   const auto &d = root.expressions.at(root.projections.at(1).expression);
-  CHECK(c.kind == ExprKind::Window && c.window && c.window->partitions == 1 && c.window->ordering.empty());
-  CHECK(d.kind == ExprKind::Window && d.window && d.window->partitions == 0);
+  CHECK(c.kind == ExprKind::Window && c.extraOrEmpty().window && c.extraOrEmpty().window->partitions == 1 && c.extraOrEmpty().window->ordering.empty());
+  CHECK(d.kind == ExprKind::Window && d.extraOrEmpty().window && d.extraOrEmpty().window->partitions == 0);
   const auto &call = root.expressions.at(c.operands.front());
-  CHECK(call.withinGroup && call.withinGroup->descending && call.operands.size() == 2);
+  CHECK(call.extraOrEmpty().withinGroup && call.extraOrEmpty().withinGroup->descending && call.operands.size() == 2);
   CHECK(callKind(call, ss) == RoutineKind::Window && callVolatility(call, ss) == FunctionVolatility::Volatile);
   const auto ct = parsed->model.types.get(c.sqlType);
   const auto dt = parsed->model.types.get(d.sqlType);
@@ -8470,7 +8470,7 @@ void sqlServerApproximatePercentiles() {
   const auto &root = parsed->model.front();
   const auto &continuous = root.expressions.at(root.projections.at(0).expression);
   const auto &discrete = root.expressions.at(root.projections.at(1).expression);
-  CHECK(continuous.withinGroup && continuous.withinGroup->descending && discrete.withinGroup);
+  CHECK(continuous.extraOrEmpty().withinGroup && continuous.extraOrEmpty().withinGroup->descending && discrete.extraOrEmpty().withinGroup);
   const auto &continuousType = parsed->model.types.get(continuous.sqlType);
   const auto &discreteType = parsed->model.types.get(discrete.sqlType);
   CHECK(continuousType.family == TypeFamily::Floating && continuousType.bits == 64);
@@ -9196,7 +9196,7 @@ void mySqlFullTextSearches() {
       const auto compiled = compile(dialect, sql, {}, &catalog, names);
       success(*compiled);
       const auto &search = projection(*compiled);
-      CHECK(search.mySqlFullText == mode && search.type == ValueType::Decimal);
+      CHECK(search.mysqlOrEmpty().fullText == mode && search.type == ValueType::Decimal);
       CHECK(compiled->model.types.get(search.sqlType).family == TypeFamily::Floating);
       CHECK(compiled->model.types.get(search.sqlType).bits == 64);
       CHECK(compiled->model.front().expressions.at(search.operands.front()).binding);
@@ -9206,13 +9206,13 @@ void mySqlFullTextSearches() {
       CHECK(generated.ok());
       const auto roundTrip = compile(dialect, generated.sql, {}, &catalog, names);
       success(*roundTrip);
-      CHECK(projection(*roundTrip).mySqlFullText == mode);
+      CHECK(projection(*roundTrip).mysqlOrEmpty().fullText == mode);
       const auto formatted = formatSql(dialect, sql, {});
       CHECK(formatted.ok() && formatted.syntaxSupported);
       CHECK(formatSql(dialect, formatted.sql, {}).sql == formatted.sql);
       const auto formattedParsed = compile(dialect, formatted.sql, {}, &catalog, names);
       success(*formattedParsed);
-      CHECK(projection(*formattedParsed).mySqlFullText == mode);
+      CHECK(projection(*formattedParsed).mysqlOrEmpty().fullText == mode);
       CHECK(convertSql(dialect, dialect, sql).ok());
       CHECK(!convertSql(dialect, Dialect::PostgreSQL, sql).ok());
       CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
@@ -9459,9 +9459,9 @@ void mysqlJsonValue() {
   success(*parsed);
   const auto &value = projection(*parsed);
   const auto &type = parsed->model.types.get(value.sqlType);
-  CHECK(value.mySqlJsonValue->pathIntroducer == "N");
-  CHECK(value.mySqlJsonValue->onEmpty == JsonValueResponse::Default);
-  CHECK(value.mySqlJsonValue->onError == JsonValueResponse::Error);
+  CHECK(value.mysqlOrEmpty().jsonValue->pathIntroducer == "N");
+  CHECK(value.mysqlOrEmpty().jsonValue->onEmpty == JsonValueResponse::Default);
+  CHECK(value.mysqlOrEmpty().jsonValue->onError == JsonValueResponse::Error);
   CHECK(value.argumentCount() == 2 && value.operands.size() == 3);
   CHECK(type.family == TypeFamily::Decimal && type.precision == 8 && type.scale == 2);
   CHECK(type.nullability == Nullability::Nullable);
@@ -9636,12 +9636,12 @@ void postgresSqlJsonQuery() {
       "FROM (VALUES ('{}', '$.n', 1)) v(doc, path, n)", version);
   success(*c);
   const auto &call = projection(*c);
-  CHECK(call.postgresJson);
-  CHECK(call.postgresJson->function == PostgresJsonFunction::Query);
-  CHECK(call.postgresJson->quotes == PostgresJsonQuotes::Omit);
-  CHECK(call.postgresJson->passing.size() == 2);
-  CHECK(call.postgresJson->passing[0].name == "n");
-  CHECK(call.postgresJson->passing[1].name == "Other");
+  CHECK(call.postgresOrEmpty().json);
+  CHECK(call.postgresOrEmpty().json->function == PostgresJsonFunction::Query);
+  CHECK(call.postgresOrEmpty().json->quotes == PostgresJsonQuotes::Omit);
+  CHECK(call.postgresOrEmpty().json->passing.size() == 2);
+  CHECK(call.postgresOrEmpty().json->passing[0].name == "n");
+  CHECK(call.postgresOrEmpty().json->passing[1].name == "Other");
   CHECK(call.operands.size() == 6 && call.argumentCount() == 2);
   CHECK(call.type == ValueType::String);
   CHECK(dumpAST(*c).find("\"postgresJson\":{\"function\":\"JSON_QUERY\"") != std::string::npos);
@@ -9672,10 +9672,10 @@ void postgresJsonPredicates() {
   const auto c = compile(pg, "SELECT '{\"x\":1,\"x\":2}' IS NOT JSON OBJECT WITH UNIQUE KEYS", version);
   success(*c);
   const auto &predicate = projection(*c);
-  CHECK(predicate.kind == ExprKind::PostgresJsonPredicate && predicate.postgresJsonPredicate);
-  CHECK(predicate.postgresJsonPredicate->kind == PostgresJsonPredicateKind::Object);
-  CHECK(predicate.postgresJsonPredicate->keys == PostgresJsonKeys::WithUnique);
-  CHECK(predicate.postgresJsonPredicate->negated);
+  CHECK(predicate.kind == ExprKind::PostgresJsonPredicate && predicate.postgresOrEmpty().jsonPredicate);
+  CHECK(predicate.postgresOrEmpty().jsonPredicate->kind == PostgresJsonPredicateKind::Object);
+  CHECK(predicate.postgresOrEmpty().jsonPredicate->keys == PostgresJsonKeys::WithUnique);
+  CHECK(predicate.postgresOrEmpty().jsonPredicate->negated);
   CHECK(dumpAST(*c).find("\"postgresJsonPredicate\":{\"kind\":\"OBJECT\"") != std::string::npos);
   CHECK(dumpModel(*c).find("\"keys\":\"withUnique\"") != std::string::npos);
   CHECK(c->model.types.get(predicate.sqlType).family == TypeFamily::Boolean);
@@ -9744,7 +9744,7 @@ void mySqlLiteralsAndJsonPaths() {
     const auto tagged = compile(dialect, "SELECT _utf8mb4 'a' 'b', _latin1 0x41, N'xyz'");
     success(*tagged);
     CHECK(projection(*tagged).value == (dialect == Dialect::TiDB ? "a" : "ab"));
-    CHECK(projection(*tagged).mySqlLiteralIntroducer == "_utf8mb4");
+    CHECK(projection(*tagged).mysqlOrEmpty().literalIntroducer == "_utf8mb4");
     CHECK(tagged->model.types.get(projection(*tagged).sqlType).characterSet == std::vector<std::string>{"utf8mb4"});
     CHECK(dumpModel(*tagged).find("\"mySqlLiteralIntroducer\":\"_latin1\"") != std::string::npos);
     CHECK(!generateSql(tagged->model, Dialect::PostgreSQL).ok());
@@ -10188,8 +10188,8 @@ void postgresReturningRows() {
   CHECK(after.binding && q.tables.at(after.binding->table).rowVersion == DmlRowVersion::New);
   CHECK(parsed->model.types.get(before.sqlType).nullability == Nullability::Nullable);
   CHECK(parsed->model.types.get(after.sqlType).nullability == Nullability::NotNull);
-  CHECK(q.expressions.at(q.returning.at(3).expression).rowBinding);
-  CHECK(!q.expressions.at(q.returning.at(4).expression).rowBinding);
+  CHECK(q.expressions.at(q.returning.at(3).expression).extraOrEmpty().rowBinding);
+  CHECK(!q.expressions.at(q.returning.at(4).expression).extraOrEmpty().rowBinding);
   CHECK(dumpAST(*parsed).find("\"postgresReturning\":{") != std::string::npos);
   CHECK(dumpModel(*parsed).find("\"rowVersion\":\"old\"") != std::string::npos);
   const auto generated = generateSql(parsed->model, dialect);
@@ -11205,7 +11205,7 @@ void joinTreesAndMergedColumns() {
       compile(Dialect::PostgreSQL,
               "SELECT id,a.id,b.id FROM a FULL JOIN b USING(id)", {}, &cat);
   success(*q);
-  CHECK(projection(*q).coalescedBindings.size() == 2);
+  CHECK(projection(*q).extraOrEmpty().coalescedBindings.size() == 2);
   auto star = compile(
       Dialect::PostgreSQL,
       "SELECT d.id,d.x,d.y FROM (SELECT * FROM a NATURAL JOIN b) d", {}, &cat);
@@ -11624,6 +11624,93 @@ void unifiedLexerRulesParity() {
     success(*c);
   }
 }
+void phase2IrSlimmingAndPayloads() {
+  static_assert(sizeof(ModelExpression) <= 320);
+  static_assert(sizeof(ModelStatement) <= 4096);
+  static_assert(sizeof(Statement) <= 4096);
+  static_assert(sizeof(ModelTable) <= 1024);
+
+  {
+    const auto plain = compile(Dialect::PostgreSQL, "SELECT 1 + 2, 'abc';");
+    success(*plain);
+    const auto &q = plain->model.front();
+    for (ExprId id = 1; id < q.expressions.size(); ++id) {
+      const auto &e = q.expressions[id];
+      CHECK(!e.ext && e.dialectPayloadMask() == 0 && !e.hasDialectPayload() &&
+            e.firstDialectPayloadName() == nullptr);
+      CHECK(e.argumentCount() == e.operands.size());
+    }
+    auto copied = plain->model;
+    copied.queries[0].expressions[q.projections[0].expression].extraMut().routineSchema = "custom";
+    copied.queries[0].ddl.emplace();
+    copied.queries[0].ddl->name = {"mutated"};
+    CHECK(!plain->model.queries[0].expressions[q.projections[0].expression].ext);
+    CHECK(!plain->model.queries[0].ddl);
+  }
+  {
+    const auto c = compile(Dialect::Oracle,
+        "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM (SELECT 'a' n FROM dual);");
+    success(*c);
+    const auto &call = c->model.front().expressions.at(c->model.front().projections.front().expression);
+    CHECK(call.ext && call.oracle() && call.oracle()->listAgg);
+    CHECK((call.dialectPayloadMask() & ExprDialectPayload::Oracle) != 0);
+    CHECK(!call.hasDialectPayloadOutside(ExprDialectPayload::Oracle));
+    CHECK(std::string_view(call.firstDialectPayloadName()) == "oracle");
+    CHECK(call.firstDialectPayloadName(ExprDialectPayload::Oracle) == nullptr);
+  }
+  {
+    const auto c = compile(Dialect::MySQL, "SELECT JSON_VALUE('{\"a\":1}', '$.a' RETURNING UNSIGNED);");
+    success(*c);
+    const auto &call = c->model.front().expressions.at(c->model.front().projections.front().expression);
+    CHECK((call.dialectPayloadMask() & ExprDialectPayload::MySql) != 0);
+    CHECK(!call.hasDialectPayloadOutside(ExprDialectPayload::MySql));
+  }
+  {
+    const auto c = compile(Dialect::PostgreSQL, "SELECT JSON_VALUE('{\"a\":1}', '$.a' RETURNING INT);");
+    success(*c);
+    const auto &call = c->model.front().expressions.at(c->model.front().projections.front().expression);
+    CHECK((call.dialectPayloadMask() & ExprDialectPayload::Postgres) != 0);
+  }
+  {
+    const auto c = compile(Dialect::SQLServer, "SELECT ISJSON('{\"a\": 1}', OBJECT);");
+    success(*c);
+    const auto &call = c->model.front().expressions.at(c->model.front().projections.front().expression);
+    CHECK((call.dialectPayloadMask() & ExprDialectPayload::SqlServer) != 0);
+  }
+  {
+    LanguageOptions opts;
+    opts.extension = SqlExtension::DuckDb;
+    const auto c = compile(Dialect::PostgreSQL, "SELECT list_transform([1, 2], lambda x, i: x + i);", opts);
+    success(*c);
+    const auto &q = c->model.front();
+    bool sawDuck = false;
+    for (ExprId id = 1; id < q.expressions.size(); ++id)
+      sawDuck |= (q.expressions[id].dialectPayloadMask() & ExprDialectPayload::DuckDb) != 0;
+    CHECK(sawDuck);
+  }
+  {
+    const auto c = compile(Dialect::Firebird, "SELECT _UTF8 'hi' FROM rdb$database;");
+    success(*c);
+    const auto &q = c->model.front();
+    const auto &lit = q.expressions.at(q.projections.front().expression);
+    CHECK((lit.dialectPayloadMask() & ExprDialectPayload::Firebird) != 0);
+  }
+  {
+    LanguageOptions opts;
+    opts.extension = SqlExtension::ClickHouse;
+    const auto c = compile(Dialect::MySQL, "SELECT {id:Int32};", opts);
+    success(*c);
+    const auto &q = c->model.front();
+    const auto &sub = q.expressions.at(q.projections.front().expression);
+    CHECK((sub.dialectPayloadMask() & ExprDialectPayload::ClickHouse) != 0);
+    int count = 0;
+    sub.forEachDialectPayload([&](ExprDialectPayload bit) {
+      ++count;
+      CHECK(bit == ExprDialectPayload::ClickHouse);
+    });
+    CHECK(count == 1);
+  }
+}
 void malformedInputs() {
   // Deterministic malformed editor input: recovery, progress and bounded
   // output.
@@ -11749,7 +11836,7 @@ void nullSafeAndPatternPredicates() {
   CHECK(projection(*shadowed).kind == ExprKind::Name && projection(*shadowed).binding);
   const auto uncertain = compile(sqlite, "SELECT FALSE FROM unknown_table;");
   success(*uncertain);
-  CHECK(projection(*uncertain).unresolvedBooleanName);
+  CHECK(projection(*uncertain).extraOrEmpty().unresolvedBooleanName);
 }
 void positionalAndDistinctOrderScopes() {
   for(auto call:{"pg_catalog.sum(n)","\"pg_catalog\".\"sum\"(n)","pg_catalog.count(*)"}) {
@@ -11864,8 +11951,8 @@ void postgresqlSourceStructure() {
   const auto standalone=generateExpression(owned,owned.roots[0],q.projections[0].expression,Dialect::PostgreSQL);
   CHECK(standalone.ok() && standalone.sql.find(" OVER (")!=std::string::npos);
   CHECK(standalone.sql.find("OVER \"w\"")==std::string::npos);
-  CHECK(window.windowSource && window.windowSource->bare);
-  window.window->ordering[0].descending=true;
+  CHECK(window.extraOrEmpty().windowSource && window.extraOrEmpty().windowSource->bare);
+  window.extraMut().window->ordering[0].descending=true;
   const auto changed=generateSql(owned,Dialect::PostgreSQL);
   CHECK(changed.ok() && changed.sql.find("OVER \"w\"")==std::string::npos);
   CHECK(changed.sql.find(" DESC")!=std::string::npos);
@@ -11949,9 +12036,9 @@ void sqlServerNamedWindows() {
   const auto &q = parsed->model.front();
   const auto &window = projection(*parsed);
   CHECK(q.namedWindows.size() == 2);
-  CHECK(window.window && window.window->partitions == 1 && window.window->ordering.size() == 1 &&
-        window.window->frameUnit == "ROWS" && window.window->start == WindowBound::Preceding &&
-        window.window->end == WindowBound::CurrentRow && window.operands.size() == 4);
+  CHECK(window.extraOrEmpty().window && window.extraOrEmpty().window->partitions == 1 && window.extraOrEmpty().window->ordering.size() == 1 &&
+        window.extraOrEmpty().window->frameUnit == "ROWS" && window.extraOrEmpty().window->start == WindowBound::Preceding &&
+        window.extraOrEmpty().window->end == WindowBound::CurrentRow && window.operands.size() == 4);
   CHECK(q.expressions.at(window.operands[1]).name.front() == "bucket");
   CHECK(q.expressions.at(window.operands[2]).name.front() == "id");
   CHECK(q.expressions.at(window.operands[3]).value == "2");
@@ -11964,7 +12051,7 @@ void sqlServerNamedWindows() {
   CHECK(generated.ok() && generated.sql.find("WINDOW") == std::string::npos);
   const auto inlined = compile(server, generated.sql, older);
   success(*inlined);
-  CHECK(projection(*inlined).window->partitions == 1);
+  CHECK(projection(*inlined).extraOrEmpty().window->partitions == 1);
   FormatOptions formatting;
   formatting.language = current;
   const auto formatted = formatSql(server, sql, {}, formatting);
@@ -12094,7 +12181,7 @@ void windowExclusionsAndTypedFrames() {
   for(auto dialect:{Dialect::PostgreSQL,Dialect::SQLite})for(auto mode:{"NO OTHERS","CURRENT ROW","GROUP","TIES"}) {
     auto sql=std::string("SELECT COUNT(*) OVER(ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE ")+mode+") FROM t;";
     auto c=compile(dialect,sql);success(*c);const auto &q=c->model.front();const auto &e=q.expressions[q.projections[0].expression];
-    CHECK(e.window && std::string(windowExclusionName(e.window->exclusion))==mode);
+    CHECK(e.extraOrEmpty().window && std::string(windowExclusionName(e.extraOrEmpty().window->exclusion))==mode);
     CHECK(dumpAST(*c).find("exclusion")!=std::string::npos && dumpModel(*c).find(mode)!=std::string::npos);
     auto generated=generateSql(c->model,dialect);CHECK(generated.ok());success(*compile(dialect,generated.sql));
     CHECK(generated.sql.find(std::string("EXCLUDE ")+mode)!=std::string::npos);
@@ -12106,7 +12193,7 @@ void windowExclusionsAndTypedFrames() {
   for(auto dialect:{Dialect::MySQL,Dialect::SQLServer,Dialect::Oracle})CHECK(!compile(dialect,"SELECT COUNT(*) OVER(ORDER BY x ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) FROM t;")->ok());
   for(auto sql:{"SELECT COUNT(*) OVER(EXCLUDE TIES);","SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE NO);","SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE OTHER);","SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE TIES EXCLUDE GROUP);"})CHECK(!compile(Dialect::PostgreSQL,sql)->ok());
   auto c=compile(Dialect::PostgreSQL,"SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE TIES);");success(*c);
-  CHECK(!generateSql(c->model,Dialect::MySQL).ok());auto bad=c->model;bad.queries.front().expressions.at(bad.front().projections[0].expression).window->exclusion=static_cast<WindowExclusion>(99);CHECK(!generateSql(bad,Dialect::PostgreSQL).ok());
+  CHECK(!generateSql(c->model,Dialect::MySQL).ok());auto bad=c->model;bad.queries.front().expressions.at(bad.front().projections[0].expression).extraMut().window->exclusion=static_cast<WindowExclusion>(99);CHECK(!generateSql(bad,Dialect::PostgreSQL).ok());
   for(auto dialect:{Dialect::PostgreSQL,Dialect::MySQL}) {
     const auto offset=dialect==Dialect::MySQL?"INTERVAL 1 DAY":"INTERVAL '1' DAY";
     success(*compile(dialect,std::string("SELECT COUNT(*) OVER(ORDER BY DATE '2024-01-01' RANGE ")+offset+" PRECEDING);"));
@@ -12846,10 +12933,10 @@ void dialectWindowModifiers() {
     const auto assertMode = [&](const Compilation &parsed) {
       success(parsed);
       const auto &window = projection(parsed);
-      CHECK(window.windowNullTreatment && window.windowNullTreatment->mode == example.mode);
-      CHECK(bool(window.windowValuePosition) == bool(example.position));
-      if (example.position) CHECK(window.windowValuePosition->direction == *example.position);
-      CHECK(!parsed.model.front().expressions.at(window.operands.front()).windowNullTreatment);
+      CHECK(window.extraOrEmpty().windowNullTreatment && window.extraOrEmpty().windowNullTreatment->mode == example.mode);
+      CHECK(bool(window.extraOrEmpty().windowValuePosition) == bool(example.position));
+      if (example.position) CHECK(window.extraOrEmpty().windowValuePosition->direction == *example.position);
+      CHECK(!parsed.model.front().expressions.at(window.operands.front()).extraOrEmpty().windowNullTreatment);
     };
     const auto parsed = compile(dialect, sql, language);
     assertMode(*parsed);
@@ -12907,8 +12994,8 @@ void postgresWindowNullTreatments() {
     const auto compiled = compile(postgres, sql, current);
     success(*compiled);
     const auto &window = projection(*compiled);
-    CHECK(window.kind == ExprKind::Window && window.windowNullTreatment);
-    CHECK(window.windowNullTreatment->mode == (sql.find("respect") == std::string::npos ?
+    CHECK(window.kind == ExprKind::Window && window.extraOrEmpty().windowNullTreatment);
+    CHECK(window.extraOrEmpty().windowNullTreatment->mode == (sql.find("respect") == std::string::npos ?
           WindowNullTreatment::Ignore : WindowNullTreatment::Respect));
     CHECK(dumpAST(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
     CHECK(dumpModel(*compiled).find("\"windowNullTreatment\"") != std::string::npos);
@@ -12920,19 +13007,19 @@ void postgresWindowNullTreatments() {
     CHECK(generated.ok());
     const auto regenerated = compile(postgres, generated.sql, current);
     success(*regenerated);
-    CHECK(projection(*regenerated).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    CHECK(projection(*regenerated).extraOrEmpty().windowNullTreatment->mode == window.extraOrEmpty().windowNullTreatment->mode);
     const auto formatted = formatSql(postgres, sql, {}, formatting);
     CHECK(formatted.ok() && formatted.syntaxSupported);
     CHECK(formatSql(postgres, formatted.sql, {}, formatting).sql == formatted.sql);
     const auto formattedParsed = compile(postgres, formatted.sql, current);
     success(*formattedParsed);
-    CHECK(projection(*formattedParsed).windowNullTreatment->mode == window.windowNullTreatment->mode);
+    CHECK(projection(*formattedParsed).extraOrEmpty().windowNullTreatment->mode == window.extraOrEmpty().windowNullTreatment->mode);
     ConversionOptions conversion;
     conversion.language = current;
     CHECK(convertSql(postgres, postgres, sql, conversion).ok());
     conversion.targetLanguage = older;
     const auto downgraded = convertSql(postgres, postgres, sql, conversion);
-    if (window.windowNullTreatment->mode == WindowNullTreatment::Respect) {
+    if (window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Respect) {
       CHECK(downgraded.ok() && downgraded.sql.find("RESPECT NULLS") == std::string::npos);
       CHECK(std::any_of(downgraded.changes.begin(), downgraded.changes.end(), [](const auto &change) {
         return change.kind == ConversionChangeKind::WindowNullTreatment;
@@ -13347,7 +13434,7 @@ void sqlServerFullTextPredicates() {
   success(*parsed);
   const auto &q = parsed->model.front();
   const auto &call = q.expressions.at(q.expressions.at(q.where).operands.front());
-  CHECK(call.sqlServerFullText->target == SqlServerFullTextTarget::Columns);
+  CHECK(call.sqlServerOrEmpty().fullText->target == SqlServerFullTextTarget::Columns);
   CHECK(call.type == ValueType::Boolean && call.operands.size() == 3);
   CHECK(q.expressions.at(q.expressions.at(call.operands.front()).operands.back()).binding.has_value());
   CHECK(dumpAST(*parsed).find("\"sqlServerFullText\":{\"target\":\"columns\"}") != std::string::npos);
@@ -13548,7 +13635,7 @@ void postgresCompositeFields() {
   CHECK(expanded->queryOutput && expanded->queryOutput->columns.size() == 5);
   CHECK(expanded->queryOutput->columns.front().sqlType && expanded->queryOutput->columns.front().sqlType->bits == 64);
   const auto &order = expanded->model.front().expressions.at(expanded->model.front().orderBy.front().expression);
-  CHECK(order.expandedOutputField == 1 && expanded->model.types.get(order.sqlType).bits == 64);
+  CHECK(order.extraOrEmpty().expandedOutputField == 1 && expanded->model.types.get(order.sqlType).bits == 64);
   const auto emittedExpansion = generateSql(expanded->model, DialectProfile{pg, SqlExtension::YugabyteDb});
   CHECK(emittedExpansion.ok() && emittedExpansion.sql.find(").*") != std::string::npos);
   success(*compile(pg, emittedExpansion.sql, options));
@@ -13853,12 +13940,12 @@ void duckDbListLambdas() {
   const auto &call = query.expressions.at(query.projections.front().expression);
   CHECK(call.operands.size() == 2);
   const auto &lambda = query.expressions.at(call.operands.at(1));
-  CHECK(lambda.kind == ExprKind::DuckDbLambda && lambda.duckDbLambda);
-  CHECK(lambda.duckDbLambda->size() == 2 && lambda.duckDbLambda->front().name == "X");
+  CHECK(lambda.kind == ExprKind::DuckDbLambda && lambda.duckDbOrEmpty().lambda);
+  CHECK(lambda.duckDbOrEmpty().lambda->size() == 2 && lambda.duckDbOrEmpty().lambda->front().name == "X");
   std::size_t captures = 0, parameters = 0, indices = 0;
   for (const auto &expr : query.expressions) {
     if (expr.kind != ExprKind::Name) continue;
-    if (expr.duckDbLambdaSymbol) {
+    if (expr.duckDbOrEmpty().lambdaSymbol) {
       ++parameters;
       if (expr.name == std::vector<std::string>{"i"}) {
         const auto &type = compiled->model.types.get(expr.sqlType);
@@ -13884,12 +13971,12 @@ void duckDbListLambdas() {
                                  language, &catalog, names);
   success(*qualified);
   CHECK(std::any_of(qualified->model.front().expressions.begin(), qualified->model.front().expressions.end(),
-      [](const auto &expr) { return expr.binding && !expr.duckDbLambdaSymbol && expr.name.size() == 2; }));
+      [](const auto &expr) { return expr.binding && !expr.duckDbOrEmpty().lambdaSymbol && expr.name.size() == 2; }));
   const auto aggregate = compile(pg, "SELECT list_transform([1,2], lambda x: SUM(x)) FROM orders;",
                                   language, &catalog, names);
   success(*aggregate);
   CHECK(std::any_of(aggregate->model.front().expressions.begin(), aggregate->model.front().expressions.end(),
-      [](const auto &expr) { return expr.binding && !expr.duckDbLambdaSymbol && expr.name.size() == 1; }));
+      [](const auto &expr) { return expr.binding && !expr.duckDbOrEmpty().lambdaSymbol && expr.name.size() == 1; }));
   CHECK(has(*compile(pg, "SELECT list_filter([1], lambda X,x: X=x);", language), DiagnosticCode::DuplicateAlias));
   CHECK(has(*compile(pg, "SELECT list_reduce([1,2], lambda x: x);", language), DiagnosticCode::RoutineArgumentCount));
   CHECK(has(*compile(pg, "SELECT list_transform([1], lambda x:(SELECT 1));", language), DiagnosticCode::InvalidQueryShape));
@@ -13935,7 +14022,7 @@ void duckDbColumnsSelectors() {
   CHECK(!generateSql(lambda->model, dialect).ok());
   const auto &scope = lambda->model.at(lambda->model.roots.front() - 1);
   for (const auto &expression : scope.expressions) {
-    if (!expression.duckDbLambdaSymbol) continue;
+    if (!expression.duckDbOrEmpty().lambdaSymbol) continue;
     const auto &type = lambda->model.types.get(expression.sqlType);
     if (expression.name.front() == "name") CHECK(type.family == TypeFamily::String);
     else if (expression.name.front() == "i") CHECK(type.family == TypeFamily::Integer && type.bits == 64);
@@ -14322,8 +14409,8 @@ void db2RoutinePath() {
   CHECK(!afterRollback.catalogChecked);
   CHECK(query.context.schema == "BASE" && query.context.db2RoutinePath);
   CHECK((*query.context.db2RoutinePath == std::vector<std::string>{"SALES", "MiXeD", "With,Comma", "LEGACY"}));
-  CHECK(query.expressions.at(query.projections[1].expression).routineSchema == "SALES");
-  CHECK(query.expressions.at(query.projections[2].expression).routineSchema == "SYSIBM");
+  CHECK(query.expressions.at(query.projections[1].expression).extraOrEmpty().routineSchema == "SALES");
+  CHECK(query.expressions.at(query.projections[2].expression).extraOrEmpty().routineSchema == "SYSIBM");
   const auto &packagePath = query.expressions.at(query.projections[3].expression);
   CHECK(packagePath.kind == ExprKind::Db2SpecialRegister && parsed->model.types.get(packagePath.sqlType).length == 4096);
   CHECK(dumpAST(*parsed).find("\"db2SetPath\"") != std::string::npos);
@@ -14465,8 +14552,8 @@ void exasolLocalAliasModel() {
     const auto &query = compiled->model.front();
     const auto &first = query.expressions.at(query.projections.front().expression);
     const auto &alias = query.expressions.at(first.operands.front());
-    CHECK(alias.exasolLocalAlias && alias.outputColumn == 1);
-    CHECK(compiled->source.slice(*alias.exasolLocalAlias) == "base_amount");
+    CHECK(alias.dialectOrEmpty().exasolLocalAlias && alias.outputColumn == 1);
+    CHECK(compiled->source.slice(*alias.dialectOrEmpty().exasolLocalAlias) == "base_amount");
     CHECK(!alias.binding);
     const auto &type = compiled->model.types.get(alias.sqlType);
     CHECK(type.family == TypeFamily::Decimal && type.precision == 8 && type.scale == 2);
@@ -14671,8 +14758,8 @@ void trinoRowFields() {
     success(*compiled);
     const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
     const auto &qualified = query.expressions.at(query.projections[0].expression);
-    CHECK(qualified.binding && qualified.trinoRowColumnParts == 2);
-    CHECK(compiled->source.slice(qualified.trinoNameRanges->back()) == "rating");
+    CHECK(qualified.binding && qualified.dialectOrEmpty().trinoRowColumnParts == 2);
+    CHECK(compiled->source.slice(qualified.dialectOrEmpty().trinoNameRanges->back()) == "rating");
     CHECK(compiled->model.types.get(qualified.sqlType).bits == 32);
     const auto &direct = query.expressions.at(query.projections[1].expression);
     CHECK(direct.kind == ExprKind::TrinoRowField && compiled->model.types.get(direct.sqlType).bits == 64);
@@ -14698,10 +14785,10 @@ void trinoRowFields() {
     CHECK(expandedRelation.trinoWildcardRelations.size() == 1 && expandedRelation.trinoWildcardColumns.size() == 1);
     CHECK(expandedRelation.compositeFields->columns.front().name == "ORIGINAL");
     const auto &ordinal = rowQuery.expressions.at(rowQuery.orderBy.front().expression);
-    CHECK(ordinal.outputColumn == 0 && ordinal.expandedOutputField == 2);
+    CHECK(ordinal.outputColumn == 0 && ordinal.extraOrEmpty().expandedOutputField == 2);
     CHECK(expanded->model.types.get(ordinal.sqlType).family == TypeFamily::Boolean);
     const auto &alias = rowQuery.expressions.at(rowQuery.orderBy.back().expression);
-    CHECK(alias.outputColumn == 0 && alias.expandedOutputField == 1);
+    CHECK(alias.outputColumn == 0 && alias.extraOrEmpty().expandedOutputField == 1);
     CHECK(dumpAST(*expanded).find("\"trinoWildcardAliases\"") != std::string::npos);
     CHECK(dumpModel(*expanded).find("\"trino-row-wildcard\"") != std::string::npos);
     CHECK(!generateSql(expanded->model, Dialect::PostgreSQL).ok());
@@ -14950,11 +15037,11 @@ void informixQualifiedRelations() {
   success(*qualified);
   const auto &qualifiedQuery = qualified->model.at(0);
   const auto &column = qualifiedQuery.expressions.at(qualifiedQuery.projections.front().expression);
-  CHECK(column.informixLocation && column.informixLocation->database == "archive");
+  CHECK(column.dialectOrEmpty().informixLocation && column.dialectOrEmpty().informixLocation->database == "archive");
   CHECK(column.binding && column.binding->table == 0 && column.binding->column == 1);
   CHECK(qualified->source.slice(column.origin) == "archive:finance.ledger.archived_balance");
   const auto &star = qualifiedQuery.expressions.at(qualifiedQuery.projections.back().expression);
-  CHECK(star.kind == ExprKind::Star && star.informixLocation && star.informixLocation->database == "app");
+  CHECK(star.kind == ExprKind::Star && star.dialectOrEmpty().informixLocation && star.dialectOrEmpty().informixLocation->database == "app");
 
   LanguageOptions gbase;
   gbase.extension = SqlExtension::GBase8s;
@@ -16029,6 +16116,7 @@ int main() {
       {"EDB public package types bind to external routine records and cursors", edbPublicPackageTypeBindings},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
       {"unified lexical rules parity across client and compiler lexers", unifiedLexerRulesParity},
+      {"Phase 2 IR slimming and grouped dialect payload hooks", phase2IrSlimmingAndPayloads},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

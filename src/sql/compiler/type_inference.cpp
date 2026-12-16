@@ -16,16 +16,16 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     auto child=[&](std::size_t index){return index<operands.size()?operands[index]:SqlType{};};
     if(e.outputColumn && *e.outputColumn<q.projections.size() && q.projections[*e.outputColumn].expression!=id) {
       const auto &projection = q.projections[*e.outputColumn];
-      type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
+      type = e.extraOrEmpty().expandedOutputField ? projectedComposite(q, projection, e.extraOrEmpty().expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
-    else if (e.clickHouseScalar.scope) {
-      type = expression(e.clickHouseScalar.scope, e.clickHouseScalar.expression, depth + 1);
+    else if (e.clickHouseOrEmpty().scalar.scope) {
+      type = expression(e.clickHouseOrEmpty().scalar.scope, e.clickHouseOrEmpty().scalar.expression, depth + 1);
       e.type = valueCategory(type);
     }
-    else if (e.couchbaseName && e.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+    else if (e.dialectOrEmpty().couchbaseName && e.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
              e.name.size() == 1) {
-      const auto &binding = *e.couchbaseName;
+      const auto &binding = *e.dialectOrEmpty().couchbaseName;
       const auto &declaration = c.model.queries.at(binding.scope - 1).couchbaseBindings.at(binding.index);
       if (declaration.kind == CouchbaseBindingKind::GroupRows) {
         type.flavor = "json-array";
@@ -36,12 +36,12 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type = expression(binding.scope, declaration.value, depth + 1);
       }
     }
-    else if (e.oracleSubscriptReceiver || e.kind == ExprKind::OracleRecordField) {
-      if (e.routineType) type = *e.routineType;
+    else if (e.oracleOrEmpty().subscriptReceiver || e.kind == ExprKind::OracleRecordField) {
+      if (e.extraOrEmpty().routineType) type = *e.extraOrEmpty().routineType;
     }
-    else if (e.localRecordMember) {
-      if (e.kind != ExprKind::Star && e.localRecord)
-        for (const auto &column : e.localRecord->columns)
+    else if (e.extraOrEmpty().localRecordMember) {
+      if (e.kind != ExprKind::Star && e.extraOrEmpty().localRecord)
+        for (const auto &column : e.extraOrEmpty().localRecord->columns)
           if (column.name == e.name.back() && column.sqlType) {
             type = *column.sqlType;
             type.nullability = Nullability::Unknown;
@@ -54,8 +54,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           type.nullability = Nullability::Nullable;
       }
     }
-    else if (e.oracleIteratorSymbol) {
-      if (const auto entry = oracleIteratorTypes.find(e.oracleIteratorSymbol); entry != oracleIteratorTypes.end()) {
+    else if (e.oracleOrEmpty().iteratorSymbol) {
+      if (const auto entry = oracleIteratorTypes.find(e.oracleOrEmpty().iteratorSymbol); entry != oracleIteratorTypes.end()) {
         const auto &source = entry->second;
         auto record = source.declaredRecord;
         if (source.expression) {
@@ -63,34 +63,34 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
           if (isOracleIteratorQuerySource(iterationSource)) {
             if (source.index) type = oracleCollectionIntegerIndex();
-            else if (!record && !source.declared) record = iterationSource.oracleIteratorRow;
-          } else if (const auto &collection = iterationSource.oracleCollectionValue) {
+            else if (!record && !source.declared) record = iterationSource.oracleOrEmpty().iteratorRow;
+          } else if (const auto &collection = iterationSource.oracleOrEmpty().collectionValue) {
             type = source.index ? collection->index : collection->element;
             if (!source.index) {
               if (!record) record = collection->elementRecord;
-              e.oracleCollectionValue = collection->elementCollection;
+              e.oracleMut().collectionValue = collection->elementCollection;
             }
           }
         } else {
           type = oracleCollectionIntegerIndex();
         }
         if (source.declared) type = *source.declared;
-        e.oracleIteratorRow = record;
+        e.oracleMut().iteratorRow = record;
         if (e.name.size() > 1) {
           const auto field = findProceduralRecordField(record, std::next(e.name.begin()), e.name.end());
-          e.oracleCollectionValue = field.column ? field.column->oracleCollection : nullptr;
+          e.oracleMut().collectionValue = field.column ? field.column->oracleCollection : nullptr;
           if (field.missing)
             c.report(DiagnosticCode::UnknownColumn, e.origin,
                      "field not found in Oracle iterator record: " + e.name.back());
           else if (!record && type.family != TypeFamily::Unknown)
             c.report(DiagnosticCode::InvalidQueryShape, e.origin, "the Oracle iterand does not have record fields");
-          e.oracleIteratorRow = field.nested;
+          e.oracleMut().iteratorRow = field.nested;
           type = field.column ? (field.column->sqlType ? *field.column->sqlType : categoryType(field.column->type)) : SqlType{};
         }
       }
     }
-    else if (e.duckDbLambdaSymbol) {
-      const auto binding = lambdaTypes.find(e.duckDbLambdaSymbol);
+    else if (e.duckDbOrEmpty().lambdaSymbol) {
+      const auto binding = lambdaTypes.find(e.duckDbOrEmpty().lambdaSymbol);
       if (binding != lambdaTypes.end()) {
         const auto &source = binding->second;
         if (source.index) {
@@ -106,7 +106,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           if (source.seed) type = common({type, expression(source.query, source.seed, depth + 1)});
           type.nullability = Nullability::Unknown;
         }
-        if (e.name.size() > 1 && !(e.clickHouseTupleColumnParts && type.structured)) {
+        if (e.name.size() > 1 && !(e.clickHouseOrEmpty().tupleColumnParts && type.structured)) {
           if (type.opaqueName.empty() &&
               (source.columnName || type.family == TypeFamily::Integer || type.family == TypeFamily::Floating ||
                type.family == TypeFamily::Decimal || type.family == TypeFamily::Boolean))
@@ -123,11 +123,11 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       const auto &local = q.context.localSymbols()[e.localSymbol - 1];
       if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
     }
-    else if (e.oracleCollectionMethod && e.routineType) type = *e.routineType;
+    else if (e.oracleOrEmpty().collectionMethod && e.extraOrEmpty().routineType) type = *e.extraOrEmpty().routineType;
     else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if (e.binding) {
       type = binding(*e.binding, depth + 1);
-      if (e.redshiftSuperColumnParts) {
+      if (e.dialectOrEmpty().redshiftSuperColumnParts) {
         if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "Redshift path navigation requires a SUPER column");
@@ -140,9 +140,9 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       type.family = TypeFamily::Integer;
       type.nullability = Nullability::NotNull;
     }
-    else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
-    else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber && e.kind != ExprKind::Db2OrderOf) {
-      const auto &row = *e.rowBinding;
+    else if(e.oracleOrEmpty().versionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
+    else if(e.extraOrEmpty().rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber && e.kind != ExprKind::Db2OrderOf) {
+      const auto &row = *e.extraOrEmpty().rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
       const auto &table = owner.tables.at(row.table);
       if (const auto &unnest = table.googleSqlUnnest) {
@@ -156,8 +156,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
       }
     }
-    else if(!e.coalescedBindings.empty()) {
-      std::vector<SqlType> columns;for(const auto &column:e.coalescedBindings)columns.push_back(binding(column,depth+1));
+    else if(!e.extraOrEmpty().coalescedBindings.empty()) {
+      std::vector<SqlType> columns;for(const auto &column:e.extraOrEmpty().coalescedBindings)columns.push_back(binding(column,depth+1));
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:
@@ -359,7 +359,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     }
     case ExprKind::String:
-      if (e.firebirdLiteralCharset) {
+      if (e.dialectOrEmpty().firebirdLiteralCharset) {
         type = firebirdEncodedLiteral(e);
         e.type = valueCategory(type);
         break;
@@ -392,9 +392,9 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       else if (c.dialect == Dialect::SQLServer) {
         type.family = TypeFamily::VarCharacter;
-        type.nationalCharacter = e.unicodeString;
-        type.lengthUnit = e.unicodeString ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
-        if (e.unicodeString) {
+        type.nationalCharacter = e.extraOrEmpty().unicodeString;
+        type.lengthUnit = e.extraOrEmpty().unicodeString ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+        if (e.extraOrEmpty().unicodeString) {
           std::size_t units = 0;
           for (const unsigned char byte : e.value)
             if ((byte & 0xc0) != 0x80) units += byte < 0xf0 ? 1 : 2;
@@ -425,8 +425,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       break;
     case ExprKind::Parameter:
-      if (e.clickHouseSubstitution) {
-        type = lowerClickHouseType(e.clickHouseSubstitution->type, depth + 1, [&](std::size_t level) {
+      if (e.clickHouseOrEmpty().substitution) {
+        type = lowerClickHouseType(e.clickHouseOrEmpty().substitution->type, depth + 1, [&](std::size_t level) {
           tick(level);
           if (detail::lowCompilerStack()) limit("ClickHouse parameter type nesting limit exceeded");
         });
@@ -435,7 +435,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             (q.limitBy && (id == q.limitBy->count || id == q.limitBy->offset));
         if (pagination && (type.structured || type.arrayDimensions ||
             (type.family != TypeFamily::Unknown && type.family != TypeFamily::Integer)))
-          c.report(DiagnosticCode::InvalidQueryShape, e.clickHouseSubstitution->type.origin,
+          c.report(DiagnosticCode::InvalidQueryShape, e.clickHouseOrEmpty().substitution->type.origin,
                    "ClickHouse LIMIT and OFFSET require integer parameters");
         break;
       }
@@ -450,9 +450,9 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
-      if (e.sqlServerScalar && q.context.sqlServerScalars &&
-          *e.sqlServerScalar < q.context.sqlServerScalars->size()) {
-        const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerScalar];
+      if (e.sqlServerOrEmpty().scalar && q.context.sqlServerScalars &&
+          *e.sqlServerOrEmpty().scalar < q.context.sqlServerScalars->size()) {
+        const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerOrEmpty().scalar];
         if (binding.type) {
           type = *binding.type;
           if (type.nullability == Nullability::Unknown) type.nullability = Nullability::Nullable;
@@ -526,7 +526,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       } else type.nullability=Nullability::NotNull;
       break;
     case ExprKind::Boolean:
-      if (e.unresolvedBooleanName) type = {};
+      if (e.extraOrEmpty().unresolvedBooleanName) type = {};
       else type.nullability=Nullability::NotNull;
       break;
     case ExprKind::Interval:
@@ -1575,7 +1575,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     case ExprKind::PostgresCompositeWildcard: {
       const auto record = child(0);
-      if (!e.expandsComposite)
+      if (!e.extraOrEmpty().expandsComposite)
         c.report(DiagnosticCode::UnsupportedSyntax, e.origin, "composite wildcard is only supported as a projection");
       else if (pgKnownNonJson(record) || pgJsonType(record) ||
                postgresNativeType(record, "oid") || postgresNativeType(record, "uuid"))
@@ -1583,7 +1583,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     }
     case ExprKind::TrinoRowField:
-      type = trinoRowField(child(0), e.name.front(), e.trinoNameRanges->front());
+      type = trinoRowField(child(0), e.name.front(), e.dialectOrEmpty().trinoNameRanges->front());
       break;
     case ExprKind::PostgresCompositeField: {
       const auto &input = q.expressions.at(e.operands.front());
@@ -1608,8 +1608,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         if (field == shape->columns.end()) {
           if (shape->complete)
             c.report(DiagnosticCode::UnknownColumn, e.origin, "field not found in composite value: " + name);
-        } else if (input.rowBinding) {
-          const auto &row = *input.rowBinding;
+        } else if (input.extraOrEmpty().rowBinding) {
+          const auto &row = *input.extraOrEmpty().rowBinding;
           type = binding({row.table, std::size_t(field - shape->columns.begin()), row.scope}, depth + 1);
         } else {
           type = field->sqlType ? *field->sqlType : categoryType(field->type);
@@ -1798,7 +1798,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         e.type = ValueType::Unknown;
         break;
       }
-      if (e.firebirdLiteralCharset) {
+      if (e.dialectOrEmpty().firebirdLiteralCharset) {
         type = firebirdEncodedLiteral(e);
         e.type = valueCategory(type);
         break;
@@ -1840,10 +1840,10 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     case ExprKind::OracleAssociativeChoice: type = child(1); break;
     case ExprKind::OracleAssociativeIterator: type = operands.back(); break;
     case ExprKind::OracleIteratorQuery: {
-      if (!e.oracleIteratorRow || !e.oracleIteratorRow->arityKnown || !e.query) break;
+      if (!e.oracleOrEmpty().iteratorRow || !e.oracleOrEmpty().iteratorRow->arityKnown || !e.query) break;
       const auto &input = c.model.at(e.query - 1);
-      if (input.setOperation || input.projections.size() != e.oracleIteratorRow->columns.size()) break;
-      auto row = *e.oracleIteratorRow;
+      if (input.setOperation || input.projections.size() != e.oracleOrEmpty().iteratorRow->columns.size()) break;
+      auto row = *e.oracleOrEmpty().iteratorRow;
       for (std::size_t column = 0; column < row.columns.size(); ++column) {
         tick(depth);
         auto field = projected(e.query, column, depth + 1);
@@ -1852,7 +1852,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           row.columns[column].sqlType = std::make_shared<const SqlType>(std::move(field));
         }
       }
-      e.oracleIteratorRow = std::make_shared<const TableDefinition>(std::move(row));
+      e.oracleMut().iteratorRow = std::make_shared<const TableDefinition>(std::move(row));
       break;
     }
     case ExprKind::DuckDbLambda:
@@ -1880,13 +1880,13 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       if(omitted)type.nullability=Nullability::Nullable;
     }
-    if (e.clickHouseTupleColumnParts) {
+    if (e.clickHouseOrEmpty().tupleColumnParts) {
       type = clickHouseNamedPath(e, std::move(type));
       e.type = valueCategory(type);
     }
-    if (e.trinoRowColumnParts)
-      for (std::size_t i = e.trinoRowColumnParts; i < e.name.size(); ++i)
-        type = trinoRowField(std::move(type), e.name[i], e.trinoNameRanges->at(i));
+    if (e.dialectOrEmpty().trinoRowColumnParts)
+      for (std::size_t i = e.dialectOrEmpty().trinoRowColumnParts; i < e.name.size(); ++i)
+        type = trinoRowField(std::move(type), e.name[i], e.dialectOrEmpty().trinoNameRanges->at(i));
     if (type.family != TypeFamily::Unknown || !type.opaqueName.empty() || type.structured || type.arrayDimensions)
       e.type = valueCategory(type);
     e.sqlType=intern(std::move(type));state=2;return c.model.types.get(e.sqlType);
@@ -1919,7 +1919,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
         if (column != table.columns.end() && column->sqlType) {
           auto timestamp = *column->sqlType;
           timestamp.nullability = Nullability::Unknown;
-          const auto seed = [&](const std::optional<Db2BusinessPortion> &portion) {
+          const auto seed = [&](const auto &portion) {
             if (!portion) return;
             for (auto id : {portion->from, portion->to})
               if (q.expressions.at(id).kind == ExprKind::Parameter) q.expressions.at(id).sqlType = intern(timestamp);
@@ -1969,8 +1969,8 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
       if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
         for (const auto &choice : q.expressions) {
           tick(0);
-          if (!choice.oracleAssociativeIteration) continue;
-          const auto &iteration = *choice.oracleAssociativeIteration;
+          if (!choice.oracleOrEmpty().associativeIteration) continue;
+          const auto &iteration = *choice.oracleOrEmpty().associativeIteration;
           const auto &first = iteration.controls.front();
           const auto add = [&](const auto &binding, bool index) {
             OracleIteratorTypeSource source;
@@ -1993,16 +1993,16 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           tick(0);
           if (call.kind != ExprKind::Call || call.argumentCount() < 2) continue;
           const auto &lambda = q.expressions.at(call.operands.front());
-          if (!lambda.duckDbLambda || lambda.duckDbLambda->size() + 1 != call.argumentCount()) continue;
-          for (std::size_t i = 0; i < lambda.duckDbLambda->size(); ++i)
-            lambdaTypes.emplace(lambda.duckDbLambda->at(i).symbol,
+          if (!lambda.duckDbOrEmpty().lambda || lambda.duckDbOrEmpty().lambda->size() + 1 != call.argumentCount()) continue;
+          for (std::size_t i = 0; i < lambda.duckDbOrEmpty().lambda->size(); ++i)
+            lambdaTypes.emplace(lambda.duckDbOrEmpty().lambda->at(i).symbol,
                                 LambdaTypeSource{q.id, call.operands.at(i + 1), 0, false});
         }
       if (c.options.extension == SqlExtension::DuckDb)
         for (const auto &call : q.expressions) {
           tick(0);
-          if (call.duckDbColumns && call.duckDbColumns->kind == DuckDbColumnSelectionKind::Lambda) {
-            const auto &params = *q.expressions.at(call.operands.front()).duckDbLambda;
+          if (call.duckDbOrEmpty().columns && call.duckDbOrEmpty().columns->kind == DuckDbColumnSelectionKind::Lambda) {
+            const auto &params = *q.expressions.at(call.operands.front()).duckDbOrEmpty().lambda;
             for (std::size_t index = 0; index < params.size(); ++index)
               lambdaTypes.emplace(params[index].symbol, LambdaTypeSource{q.id, 0, 0, index != 0, index == 0});
             continue;
@@ -2010,11 +2010,11 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           if (call.kind != ExprKind::Call || call.argumentCount() < 2) continue;
           const auto function = duckDbLambdaFunction(call.name);
           const auto &lambda = q.expressions.at(call.operands[1]);
-          if (!function || !lambda.duckDbLambda) continue;
+          if (!function || !lambda.duckDbOrEmpty().lambda) continue;
           const bool reduce = *function == DuckDbLambdaFunction::Reduce;
           const std::size_t inputs = reduce ? 2 : 1;
-          for (std::size_t index = 0; index < lambda.duckDbLambda->size(); ++index)
-            lambdaTypes.emplace(lambda.duckDbLambda->at(index).symbol,
+          for (std::size_t index = 0; index < lambda.duckDbOrEmpty().lambda->size(); ++index)
+            lambdaTypes.emplace(lambda.duckDbOrEmpty().lambda->at(index).symbol,
                 LambdaTypeSource{q.id, call.operands.front(),
                                  reduce && index == 0 && call.operands.size() == 3 ? call.operands[2] : ExprId{},
                                  index == inputs});
@@ -2399,7 +2399,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
     for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
       const auto &q = c.model.queries[qi];
       for(const auto &window:q.namedWindows) {
-        tick(0);ModelExpression declaration;declaration.window=window.specification;declaration.origin=window.origin;
+        tick(0);ModelExpression declaration;declaration.extraMut().window=window.specification;declaration.origin=window.origin;
         declaration.operands.push_back(0);declaration.operands.insert(declaration.operands.end(),window.keys.begin(),window.keys.end());
         windowTypes(q,declaration);
       }
@@ -2427,13 +2427,13 @@ SqlType detail::dorisProjectionType(Compilation &c, const ModelStatement &query,
       type.nullability = Nullability::Unknown; // The final pass accounts for outer joins.
       return type;
     };
-    if (!e.coalescedBindings.empty()) {
+    if (!e.extraOrEmpty().coalescedBindings.empty()) {
       // USING can expose one column from several tables. Only propagate
       // a shared shape, never a member list taken from an arbitrary side.
-      if (e.coalescedBindings.size() > remaining) return {};
+      if (e.extraOrEmpty().coalescedBindings.size() > remaining) return {};
       std::vector<SqlType> columns;
-      columns.reserve(e.coalescedBindings.size());
-      for (const auto &binding : e.coalescedBindings) {
+      columns.reserve(e.extraOrEmpty().coalescedBindings.size());
+      for (const auto &binding : e.extraOrEmpty().coalescedBindings) {
         if (!remaining) return {};
         if ((--remaining & 127u) == 0) checkStop(c);
         auto type = columnType(binding);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dialect.hpp"
+#include "ir_box.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -838,23 +839,23 @@ struct TableSource {
   RelationId lateralLeft = 0;
   RelationId lateralOuter = 0; // Earlier PostgreSQL FROM list items.
   TableInheritance inheritance = TableInheritance::Default;
-  std::optional<TableSampling> sampling = {};
-  std::optional<OracleFlashback> oracleFlashback = {};
-  std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
+  IndirectOptional<TableSampling> sampling = {};
+  IndirectOptional<OracleFlashback> oracleFlashback = {};
+  IndirectOptional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
-  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  IndirectOptional<NetezzaTimeTravel> netezzaTimeTravel;
   std::shared_ptr<const HsqlDbHistoricalRead> hsqlDbHistory;
-  std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
-  std::optional<DoltTableRevision> doltRevision;
+  IndirectOptional<SnowflakeTimeTravel> snowflakeTimeTravel;
+  IndirectOptional<DoltTableRevision> doltRevision;
   bool finalRead = false;
-  std::optional<ClickHouseSampling> clickHouseSampling = {};
+  IndirectOptional<ClickHouseSampling> clickHouseSampling = {};
   std::optional<ClickHouseMergeSource> clickHouseMerge = {};
   std::shared_ptr<const JsonTableSyntax> jsonTable;
   std::shared_ptr<const PostgresJsonTableSyntax> postgresJsonTable = {};
   std::vector<NamePart> columnAliases = {};
   std::shared_ptr<const PivotSyntax> pivot;
   std::shared_ptr<const UnpivotSyntax> unpivot;
-  std::optional<RowMatchSyntax> rowMatch = {};
+  IndirectOptional<RowMatchSyntax> rowMatch = {};
   PostgresRowFunction postgresFunction=PostgresRowFunction::None;
   std::optional<NamePart> ordinalityColumn = {};
   bool inferredFunctionAlias = false;
@@ -863,7 +864,7 @@ struct TableSource {
   std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
   std::shared_ptr<const SpannerChangeRead> spannerChangeRead;
   bool sourceLateralKeyword = false;
-  std::optional<H2RowFunctionSyntax> h2RowFunction = {};
+  IndirectOptional<H2RowFunctionSyntax> h2RowFunction = {};
   std::shared_ptr<const SnowflakeFlattenSyntax> snowflakeFlatten;
   std::shared_ptr<const BasicRedshiftSuperSource<NamePart>> redshiftSuperSource;
   std::vector<NamePart> partitionSelection;
@@ -871,18 +872,18 @@ struct TableSource {
   std::vector<BasicIndexHint<NamePart>> indexHints;
   std::shared_ptr<const BasicCockroachTableHints<NamePart>> cockroachHints = {};
   std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
-  std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
+  IndirectOptional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
-  std::optional<TrinoUnnest> trinoUnnest = {};
+  IndirectOptional<TrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
   std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
-  std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
-  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
+  IndirectOptional<BasicCouchbaseSource<NamePart>> couchbaseSource;
+  IndirectOptional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
-  std::optional<BasicYdbIndexView<NamePart>> ydbIndexView;
-  std::optional<BasicQuestDbTimestampOverride<NamePart>> questDbTimestampOverride;
+  IndirectOptional<BasicYdbIndexView<NamePart>> ydbIndexView;
+  IndirectOptional<BasicQuestDbTimestampOverride<NamePart>> questDbTimestampOverride;
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;

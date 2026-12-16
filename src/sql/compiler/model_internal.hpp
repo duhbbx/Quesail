@@ -544,10 +544,10 @@ private:
 
 
   void bindRedshiftSuperAttributes(ModelExpression &expression, std::size_t receiverParts) {
-    expression.redshiftSuperColumnParts = static_cast<std::uint8_t>(receiverParts);
-    if (!expression.redshiftSourcePath) return;
+    expression.dialectMut().redshiftSuperColumnParts = static_cast<std::uint8_t>(receiverParts);
+    if (!expression.dialectOrEmpty().redshiftSourcePath) return;
     for (auto i = receiverParts; i < expression.name.size(); ++i)
-      if (!expression.nameQuoted[i]) expression.name[i] = expression.redshiftSourcePath->at(i);
+      if (!expression.nameQuoted[i]) expression.name[i] = expression.dialectOrEmpty().redshiftSourcePath->at(i);
   }
   bool bindRedshiftSuperPath(const Frame &frame, ModelExpression &expression);
   struct DorisPath {

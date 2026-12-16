@@ -161,7 +161,7 @@ std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &plan,
   const auto &expression = modelExpression(plan, ref);
   if (expression.kind != compiler::ExprKind::Name || expression.localSymbol ||
       expression.outputColumn || !expression.binding ||
-      !expression.coalescedBindings.empty() || expression.binding->scope != scope)
+      !expression.extraOrEmpty().coalescedBindings.empty() || expression.binding->scope != scope)
     return {};
   const auto &query = modelQuery(plan, scope);
   const auto &binding = *expression.binding;
@@ -479,11 +479,11 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
   if (!table || table->kind != ObjectKind::Table || !table->complete || !table->arityKnown) return {};
   const auto key = project.keys.front();
   const auto &call = modelExpression(plan, key);
-  if (key.query != project.query || call.kind != ExprKind::Call || call.distinct || call.window ||
+  if (key.query != project.query || call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
       call.operands.size() != 1 || call.name.empty()) return {};
   const auto builtin = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, 1);
   if (!builtin || builtin->kind != RoutineKind::Aggregate ||
-      (call.routineResolved && (call.routineSchema != "pg_catalog" ||
+      (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||
        call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
     return {};
   const auto name = uppercase(call.name.back());
@@ -581,7 +581,7 @@ std::optional<ScalarNullTest> scalarNullTest(const LogicalPlan &plan, Expression
     }
     if (value.kind == ExprKind::Call && value.name.size() == 1 && uppercase(value.name.front()) == "NULLIF" &&
         (value.nameQuoted.empty() || !value.nameQuoted.front()) && !value.routineResolved && !value.distinct &&
-        !value.window && value.operands.size() == 2 && postgresOperatorsUnshadowed(plan, ref.query)) {
+        !value.extraOrEmpty().window && value.operands.size() == 2 && postgresOperatorsUnshadowed(plan, ref.query)) {
       const ExpressionRef left{ref.query, value.operands[0]}, right{ref.query, value.operands[1]};
       const auto &a = modelExpression(plan, left), &b = modelExpression(plan, right);
       // Built-in signed integer equality is strict and reflexive. Require
@@ -619,7 +619,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
   using compiler::TypeFamily;
   const auto &condition = modelExpression(plan, ref);
   if (condition.kind == ExprKind::Boolean) {
-    if (condition.unresolvedBooleanName) return {};
+    if (condition.extraOrEmpty().unresolvedBooleanName) return {};
     return std::vector<ColumnRef>{};
   }
   if (const auto test = scalarNullTest(plan, ref); test &&
@@ -748,7 +748,7 @@ bool movableExpression(PlannerContext &c, ExpressionRef ref) {
     if (seen.size() > c.options.maxNodes)
       return false;
     const auto &e = modelExpression(c.result.logical, {q.id, id});
-    if (e.localSymbol || e.query || e.window || e.unresolvedBooleanName)
+    if (e.localSymbol || e.query || e.extraOrEmpty().window || e.extraOrEmpty().unresolvedBooleanName)
       return false;
     switch (e.kind) {
     case compiler::ExprKind::Name:
@@ -1045,7 +1045,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       for (const auto &projection:output.projections) context.charge(projection.alias.size());
     }
     for (const auto &e : q.expressions) {
-      if (e.sqlServerJsonClause)
+      if (e.sqlServerOrEmpty().jsonClause)
         context.fail(e.origin, "JSON function clauses require native SQL Server evaluation");
       if (e.kind == compiler::ExprKind::Db2OrderOf)
         context.fail(e.origin, "Db2 inherited sort keys require native planning");
@@ -1055,32 +1055,32 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(e.origin, "sequence values depend on native evaluation order and session state");
       if (e.kind == compiler::ExprKind::Name && (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM"))
         context.fail(e.origin, "Oracle pseudocolumns require native row semantics");
-      if (e.oracleListAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
-      if (e.mysqlGroupConcat)
-        context.fail(e.origin, e.mysqlGroupConcat->jsonArray ? "MariaDB JSON_ARRAYAGG must use the database optimizer"
+      if (e.oracleOrEmpty().listAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
+      if (e.mysqlOrEmpty().groupConcat)
+        context.fail(e.origin, e.mysqlOrEmpty().groupConcat->jsonArray ? "MariaDB JSON_ARRAYAGG must use the database optimizer"
                                                             : "GROUP_CONCAT must use the database optimizer");
       if (e.kind == compiler::ExprKind::Db2SpecialRegister)
         context.fail(e.origin, "Db2 special registers must use the database's current session");
-      if (e.aggregateInputOrder)
+      if (e.extraOrEmpty().aggregateInputOrder)
         context.fail(e.origin, "aggregate ORDER BY must use the database optimizer");
       if (e.kind == compiler::ExprKind::NamedArgument || e.kind == compiler::ExprKind::OutputArgument)
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");
       if (e.kind == compiler::ExprKind::BinaryLiteral)
         context.fail(e.origin, "binary literals require native type and encoding semantics");
-      if (e.firebirdLiteralCharset)
-        context.fail(e.firebirdLiteralCharset->origin, "Firebird character-set literals require native encoding semantics");
+      if (e.dialectOrEmpty().firebirdLiteralCharset)
+        context.fail(e.dialectOrEmpty().firebirdLiteralCharset->origin, "Firebird character-set literals require native encoding semantics");
       std::size_t bytes =
-          e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
+          e.value.size() + e.extraOrEmpty().routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)
         bytes += sizeof(std::string) + name.size();
-      if (e.windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.window ||
-           e.operands.empty() || compiler::windowNullTreatmentName(e.windowNullTreatment->mode).empty()))
+      if (e.extraOrEmpty().windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.extraOrEmpty().window ||
+           e.operands.empty() || compiler::windowNullTreatmentName(e.extraOrEmpty().windowNullTreatment->mode).empty()))
         context.fail(e.origin, "invalid window NULL treatment in optimizer input");
-      if (e.windowValuePosition && (e.kind != compiler::ExprKind::Window || !e.window ||
-           e.operands.empty() || compiler::windowValuePositionName(e.windowValuePosition->direction).empty()))
+      if (e.extraOrEmpty().windowValuePosition && (e.kind != compiler::ExprKind::Window || !e.extraOrEmpty().window ||
+           e.operands.empty() || compiler::windowValuePositionName(e.extraOrEmpty().windowValuePosition->direction).empty()))
         context.fail(e.origin, "invalid NTH_VALUE position in optimizer input");
-      if(e.window) {
-        const auto &window=*e.window;
+      if(e.extraOrEmpty().window) {
+        const auto &window=*e.extraOrEmpty().window;
         if(window.ordering.size()>4096 || window.partitions>4096 ||
            static_cast<unsigned>(window.exclusion)>static_cast<unsigned>(compiler::WindowExclusion::Ties))
           context.fail(e.origin,"invalid or over-budget window specification in optimizer input");
@@ -1088,7 +1088,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         for(const auto &order:window.ordering)bytes+=order.nulls.size();
       }
       if(e.interval)bytes+=sizeof(compiler::IntervalSpec);
-      if(e.withinGroup)bytes+=sizeof(compiler::WindowOrdering)+e.withinGroup->nulls.size();
+      if(e.extraOrEmpty().withinGroup)bytes+=sizeof(compiler::WindowOrdering)+e.extraOrEmpty().withinGroup->nulls.size();
       if(e.castType)bytes+=compiler::typeSyntaxBytes(*e.castType);
       context.charge(bytes);
     }

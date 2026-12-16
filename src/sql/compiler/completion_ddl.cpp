@@ -191,18 +191,18 @@ auto Completer::groupingAlias(ExprId root, bool groupKey,
       const auto id = pending.back();
       pending.pop_back();
       const auto &expr = cursorQuery->expressions.at(id);
-      if (expr.query || expr.window || expr.localSymbol || expr.outputColumn) return false;
+      if (expr.query || expr.extraOrEmpty().window || expr.localSymbol || expr.outputColumn) return false;
       switch (expr.kind) {
       case ExprKind::Name:
         if (expr.binding) {
           if (expr.binding->scope != cursorQuery->id) return false;
-        } else if (!expr.coalescedBindings.empty()) {
-          if (std::any_of(expr.coalescedBindings.begin(), expr.coalescedBindings.end(),
+        } else if (!expr.extraOrEmpty().coalescedBindings.empty()) {
+          if (std::any_of(expr.extraOrEmpty().coalescedBindings.begin(), expr.extraOrEmpty().coalescedBindings.end(),
                           [&](const auto &column) { return column.scope != cursorQuery->id; })) return false;
         } else {
           // Only explicit outputs of this block are candidates while the
           // input catalog is pending. Never admit an unknown qualifier.
-          if (partialSources.empty() || expr.rowBinding || expr.name.empty() || expr.name.size() > 2 ||
+          if (partialSources.empty() || expr.extraOrEmpty().rowBinding || expr.name.empty() || expr.name.size() > 2 ||
               (expr.name.size() == 2 && !partialSources.count(relationKey(expr.name.front())))) return false;
         }
         break;
@@ -317,7 +317,7 @@ void Completer::outputAliases() {
         for (auto id : cursorQuery->groupBy) {
           stop();
           const auto &group = cursorQuery->expressions.at(id);
-          if ((group.binding || !group.coalescedBindings.empty()) && !group.name.empty())
+          if ((group.binding || !group.extraOrEmpty().coalescedBindings.empty()) && !group.name.empty())
             inputNames.insert(nameKey(group.name.back()));
         }
       // Input lookup is for precedence only. A wide join must not consume
@@ -378,7 +378,7 @@ void Completer::outputAliases() {
       // a merged USING key, an expression result or a set-operation label.
       if (nativePg && options.qualifyColumnsWithAlias && aliasClause == AliasClause::OrderBy &&
           !cursorQuery->setOperation && projection.alias.empty() && expr.kind == ExprKind::Name &&
-          expr.binding && expr.binding->scope == cursorQuery->id && expr.coalescedBindings.empty() &&
+          expr.binding && expr.binding->scope == cursorQuery->id && expr.extraOrEmpty().coalescedBindings.empty() &&
           expr.binding->table < cursorQuery->tables.size()) {
         const auto &sourceTable = cursorQuery->tables[expr.binding->table];
         if (!sourceTable.alias.empty() && !sourceTable.pseudo && !sourceTable.inferredFunctionAlias &&
@@ -3100,10 +3100,10 @@ void Completer::groupingSnippet() {
     for (const auto &projection : query.projections) {
       stop();
       const auto &expr = query.expressions.at(projection.expression);
-      if (expr.window || projection.sqlServerAssignment) return;
+      if (expr.extraOrEmpty().window || projection.sqlServerAssignment) return;
       if (callKind(expr, dialect) == RoutineKind::Aggregate) continue;
       if (expr.kind != ExprKind::Name || expr.name.empty() || expr.localSymbol ||
-          expr.outputColumn || expr.rowBinding || !expr.binding || expr.binding->scope != query.id) return;
+          expr.outputColumn || expr.extraOrEmpty().rowBinding || !expr.binding || expr.binding->scope != query.id) return;
       if (!seen.emplace(expr.binding->table, expr.binding->column).second) continue;
       if (!list.empty()) list += ", ";
       for (std::size_t i = 0; i < expr.name.size(); ++i) {

@@ -1112,7 +1112,7 @@ auto Completer::aliasClauseAtCursor() -> AliasClause {
         const auto &expr = cursorQuery->expressions.at(work.back());
         work.pop_back();
         if (isMarker(expr)) return true;
-        if (at < expr.origin.begin || at >= expr.origin.end || expr.window || expr.kind == ExprKind::Window)
+        if (at < expr.origin.begin || at >= expr.origin.end || expr.extraOrEmpty().window || expr.kind == ExprKind::Window)
           continue;
         const auto kind = callKind(expr, dialect);
         if (kind == RoutineKind::Aggregate || kind == RoutineKind::Window) continue;

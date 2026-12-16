@@ -6,7 +6,7 @@
 namespace quesail::sql::compiler {
 bool postgresCalendarCall(const ModelStatement &q, const ModelExpression &e) {
   if (e.kind != ExprKind::Call || e.name.empty() || !postgresCalendarFunction(asciiUpper(e.name.back())) ||
-      (e.routineResolved && e.routineSchema != "pg_catalog") ||
+      (e.routineResolved && e.extraOrEmpty().routineSchema != "pg_catalog") ||
       (e.name.size() == 1 && !postgresCatalogOperatorsFirst(q.context))) return false;
   const auto op = builtinOperator(Dialect::PostgreSQL, e.name, e.nameQuoted, e.argumentCount());
   return op && postgresCalendarFunction(op->name);
@@ -133,7 +133,7 @@ SqlType postgresCalendarType(Compilation &c, const ModelStatement &q, const Mode
 std::optional<std::int64_t> postgresCalendarInteger(const ModelProgram &program, const ModelStatement &q,
                                                     const ModelExpression &call) {
   if (program.sourceProfile(q) != DialectProfile{Dialect::PostgreSQL} || call.operands.size() != 2 ||
-      call.distinct || call.aggregateInputOrder || call.window || call.withinGroup ||
+      call.distinct || call.extraOrEmpty().aggregateInputOrder || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup ||
       !postgresCalendarCall(q, call) || asciiUpper(call.name.back()) != "DATE_PART") return {};
   const auto &field = q.expressions.at(call.operands[0]);
   const auto &date = q.expressions.at(call.operands[1]);

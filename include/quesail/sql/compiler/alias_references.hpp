@@ -68,10 +68,11 @@ void visitAliasReferences(const ModelProgram &model, Visit visit, Stop stop) {
     }
     for (const auto &e : query.expressions) {
       if (stop()) return;
+      const auto &ext = e.extraOrEmpty();
       if ((e.kind != ExprKind::Name && e.kind != ExprKind::Star) || !written(e.origin) ||
-          e.localSymbol || e.localRecordMember || !e.coalescedBindings.empty()) continue;
+          e.localSymbol || ext.localRecordMember || !ext.coalescedBindings.empty()) continue;
       if (e.outputColumn) {
-        if (e.kind == ExprKind::Name && !e.expandedOutputField && *e.outputColumn < query.projections.size()) {
+        if (e.kind == ExprKind::Name && !ext.expandedOutputField && *e.outputColumn < query.projections.size()) {
           const auto declaration = query.projections[*e.outputColumn].aliasOrigin;
           if (written(declaration)) visit(declaration, e.origin, AliasUse::OutputReference);
         }
@@ -82,10 +83,10 @@ void visitAliasReferences(const ModelProgram &model, Visit visit, Stop stop) {
         const auto &tables = model.queries[ref.scope - 1].tables;
         return ref.table < tables.size() ? &tables[ref.table] : nullptr;
       };
-      const auto *table = e.binding ? source(*e.binding) : e.rowBinding ? source(*e.rowBinding) : nullptr;
-      const auto declaration = table ? table->aliasOrigin : e.qualifierDeclaration;
+      const auto *table = e.binding ? source(*e.binding) : ext.rowBinding ? source(*ext.rowBinding) : nullptr;
+      const auto declaration = table ? table->aliasOrigin : ext.qualifierDeclaration;
       if (written(declaration))
-        visit(declaration, e.origin, written(e.qualifierDeclaration) || e.rowBinding
+        visit(declaration, e.origin, written(ext.qualifierDeclaration) || ext.rowBinding
             ? AliasUse::Qualifier : AliasUse::UnqualifiedField);
 
       if (!table || !e.binding || table->workingTableOf || table->pseudo || table->pivot ||

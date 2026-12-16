@@ -12,7 +12,7 @@ constexpr int powers[]{1,10,100,1000,10000,100000,1000000,10000000};
 const SqlServerConstructor *native(const ModelExpression &call) {
   if (call.kind != ExprKind::Call || call.routineResolved || call.name.size() != 1 ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct ||
-      call.aggregateInputOrder || call.window || call.withinGroup) return nullptr;
+      call.extraOrEmpty().aggregateInputOrder || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup) return nullptr;
   const auto *fn = sqlServerConstructor(asciiUpper(call.name.front()));
   return fn && call.operands.size() >= fn->minArgs && call.operands.size() <= fn->maxArgs ? fn : nullptr;
 }
@@ -210,7 +210,7 @@ std::optional<Value> sqlServerConstructedValue(const ModelProgram &program, cons
   if (e.kind != ExprKind::Call || e.routineResolved || e.operands.size() != 2 ||
       e.name.size() != 1 || asciiUpper(e.name.front()) != "DATETRUNC" ||
       (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.distinct ||
-      e.aggregateInputOrder || e.window || e.withinGroup) return {};
+      e.extraOrEmpty().aggregateInputOrder || e.extraOrEmpty().window || e.extraOrEmpty().withinGroup) return {};
   const auto &part = q.expressions.at(e.operands[0]);
   if (part.kind != ExprKind::DatePart) return {};
   const auto unit = sqlServerDatePart(part.value, "DATETRUNC");

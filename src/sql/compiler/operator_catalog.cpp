@@ -24,8 +24,8 @@ bool oracleLnnvl(DialectProfile profile, const ModelExpression &e) {
   return profile.dialect == Dialect::Oracle && profile.extension == SqlExtension::None &&
          e.kind == ExprKind::Call && e.name.size() == 1 && e.operands.size() == 1 &&
          (e.nameQuoted.empty() || !e.nameQuoted.front()) && !e.routineResolved &&
-         !e.oracleMacroExpansion && !e.oracleCollectionSubscript && !e.distinct &&
-         !e.aggregateInputOrder && !e.window && asciiUpper(e.name.front()) == "LNNVL";
+         !e.oracleOrEmpty().macroExpansion && !e.oracleOrEmpty().collectionSubscript && !e.distinct &&
+         !e.extraOrEmpty().aggregateInputOrder && !e.extraOrEmpty().window && asciiUpper(e.name.front()) == "LNNVL";
 }
 
 namespace {
@@ -766,15 +766,15 @@ bool postgresCatalogOperatorsFirst(const NameResolutionContext &names) {
 }
 const TableDefinition *postgresCompositeDefinition(const ModelProgram &program,
     const ModelExpression &expression, const LanguageOptions &options, const ModelStatement *current) {
-  if (expression.postgresCompositeResult)
-    return expression.postgresCompositeArray ? nullptr : expression.postgresCompositeResult.get();
-  if (expression.rowBinding) {
-    const auto &binding = *expression.rowBinding;
+  if (expression.postgresOrEmpty().compositeResult)
+    return expression.postgresOrEmpty().compositeArray ? nullptr : expression.postgresOrEmpty().compositeResult.get();
+  if (expression.extraOrEmpty().rowBinding) {
+    const auto &binding = *expression.extraOrEmpty().rowBinding;
     const auto &owner = current && current->id == binding.scope
         ? *current : program.queries.at(binding.scope - 1);
     return binding.table < owner.tables.size() ? owner.tables[binding.table].definition.get() : nullptr;
   }
-  if (expression.kind == ExprKind::Call && expression.routineResolved && expression.routineSchema == "pg_catalog") {
+  if (expression.kind == ExprKind::Call && expression.routineResolved && expression.extraOrEmpty().routineSchema == "pg_catalog") {
     const auto builtin = builtinOperator(program.sourceProfile(), expression.name,
                                          expression.nameQuoted, expression.argumentCount());
     if (builtin && builtin->nativeTableResult) return builtin->nativeTableResult(options);
@@ -1017,14 +1017,14 @@ bool builtinAcceptsDistinctAll(Dialect dialect,std::string_view spelling) {
 }
 RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.kind==ExprKind::AggregateFilter)return RoutineKind::Aggregate;
-  if(e.kind!=ExprKind::Call || e.oracleCollectionSubscript)return RoutineKind::Unknown;
-  if(e.postgresJson)return RoutineKind::Scalar;
+  if(e.kind!=ExprKind::Call || e.oracleOrEmpty().collectionSubscript)return RoutineKind::Unknown;
+  if(e.postgresOrEmpty().json)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
-  return op ? op->kind : e.aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
+  return op ? op->kind : e.extraOrEmpty().aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
-  if(e.oracleCollectionSubscript)return FunctionVolatility::Unknown;
+  if(e.oracleOrEmpty().collectionSubscript)return FunctionVolatility::Unknown;
   if(e.routineResolved)return e.routineVolatility;
   if (dialect == Dialect::PostgreSQL && !e.name.empty() &&
       e.routineVolatility != FunctionVolatility::Unknown && postgresCalendarFunction(asciiUpper(e.name.back())))

@@ -631,7 +631,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                  (type.family == TypeFamily::VarCharacter && type.flavor == "TEXT"));
             if ((type.family!=TypeFamily::Unknown && !exactSignedDomain(type,1) && !otherScalar) ||
                 !type.opaqueName.empty() ||
-                (call.routineResolved && (call.routineSchema!="pg_catalog" ||
+                (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
                  call.routineKind!=RoutineKind::TableFunction)))
               out->report(DiagnosticCode::UnsupportedSyntax,argument.origin,
                           "native UNNEST relation supports one signed integer, Boolean, BYTEA or TEXT array");

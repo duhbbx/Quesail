@@ -796,7 +796,7 @@ void validateCouchbaseIndex(Compilation &c, const ModelStatement &query) {
         checkStop(c);
         const auto &value = query.expressions.at(work.back());
         work.pop_back();
-        document |= value.couchbaseName && value.couchbaseName->kind == CouchbaseNameBinding::Kind::Document;
+        document |= value.dialectOrEmpty().couchbaseName && value.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document;
         const auto op = value.kind == ExprKind::Call
             ? builtinOperator(c.dialect, value.name, value.nameQuoted, value.argumentCount()) : std::nullopt;
         const bool metadata = op && op->name == "META";

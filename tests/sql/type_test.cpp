@@ -1665,7 +1665,7 @@ void postgresNumericResolution() {
     const auto &call = query.expressions.at(query.projections.at(i).expression);
     for (std::size_t j = 0; j < 2; ++j) {
       const auto &arg = query.expressions.at(call.operands.at(j));
-      check(arg.rowBinding && arg.rowBinding->scope == query.id && arg.rowBinding->table == (i ^ j),
+      check(arg.extraOrEmpty().rowBinding && arg.extraOrEmpty().rowBinding->scope == query.id && arg.extraOrEmpty().rowBinding->table == (i ^ j),
             "conditional whole-row argument lost its alias binding");
     }
   }

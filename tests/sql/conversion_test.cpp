@@ -896,9 +896,9 @@ void oracleReverseWindowPosition() {
   require(parsed->ok(), "reversed window failed target parsing");
   const auto &q = parsed->model.front();
   const auto &window = q.expressions.at(q.projections.front().expression);
-  require(window.window && window.windowNullTreatment && !window.windowValuePosition &&
-          window.windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
-  const auto &spec = *window.window;
+  require(window.extraOrEmpty().window && window.extraOrEmpty().windowNullTreatment && !window.extraOrEmpty().windowValuePosition &&
+          window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
+  const auto &spec = *window.extraOrEmpty().window;
   require(spec.ordering.size() == 2 && spec.ordering[0].descending &&
               !spec.ordering[1].descending && spec.ordering[1].nulls == "FIRST" &&
               spec.start == WindowBound::Preceding && spec.end == WindowBound::Following &&
@@ -1966,9 +1966,9 @@ int main() {
             predicate |= value.kind == ExprKind::MariaDbTriggerPredicate && value.value == "INSERTING" &&
                 type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull;
             nullableOld |= value.localSymbol == compiled.ast.mySqlTrigger->oldRow &&
-                value.localRecordMember && type.nullability == Nullability::Nullable;
+                value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
             nullableNew |= value.localSymbol == compiled.ast.mySqlTrigger->newRow &&
-                value.localRecordMember && type.nullability == Nullability::Nullable;
+                value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
           }
       require(predicate && nullableOld && nullableNew,
               "MariaDB trigger event predicates and absent row versions lost their model types");
@@ -2890,7 +2890,7 @@ int main() {
       const auto &q = bound->model.at(bound->model.roots.back() - 1);
       const auto &reference = q.expressions.at(q.projections.front().expression);
       const auto &type = bound->model.types.get(reference.sqlType);
-      require(bound->ok() && reference.sqlServerScalar && type.precision == 8 && type.scale == 2,
+      require(bound->ok() && reference.sqlServerOrEmpty().scalar && type.precision == 8 && type.scale == 2,
               "batch scalar reference lost its declared type");
       NameResolutionContext names;
       names.sqlServerScalarsComplete = true;
@@ -4785,7 +4785,7 @@ END;
       const auto &filter=query.expressions.at(query.projections.front().expression);
       const auto &call=query.expressions.at(filter.operands.front());
       const auto &type=compiled->model.types.get(call.sqlType);
-      require(call.withinGroup && call.withinGroup->descending && call.withinGroup->nulls=="FIRST" &&
+      require(call.extraOrEmpty().withinGroup && call.extraOrEmpty().withinGroup->descending && call.extraOrEmpty().withinGroup->nulls=="FIRST" &&
               call.operands.size()==1 && type.family==TypeFamily::Integer && type.bits==16 &&
               type.nullability==Nullability::Nullable,"ordered aggregate lost direction or its input type");
       const auto normalized=good(pg,pg,mode);
@@ -5828,9 +5828,9 @@ END;
       for (const auto &node : collectionMethods.model.nodes)
         for (const auto &query : node.code.queries)
           for (const auto &expression : query.expressions) {
-            if (expression.oracleCollectionMethod == OracleCollectionMethod::First)
+            if (expression.oracleOrEmpty().collectionMethod == OracleCollectionMethod::First)
               textIndex = node.code.types.get(expression.sqlType).family == TypeFamily::VarCharacter;
-            if (expression.oracleCollectionMethod == OracleCollectionMethod::Count) {
+            if (expression.oracleOrEmpty().collectionMethod == OracleCollectionMethod::Count) {
               const auto &type = node.code.types.get(expression.sqlType);
               integerCount = type.family == TypeFamily::Integer && type.bits == 32;
             }

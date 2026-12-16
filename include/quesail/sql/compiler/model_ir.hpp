@@ -24,109 +24,319 @@ struct OracleMacroOperand {
   // A descriptor names a catalog relation or CTE independently of SQL column scope.
   std::shared_ptr<const TableDefinition> relation;
 };
+struct ModelProjection;
+enum class ExprDialectPayload : std::uint32_t {
+  None = 0,
+  Oracle = 1u << 0,
+  Postgres = 1u << 1,
+  OpenGauss = 1u << 2,
+  MySql = 1u << 3,
+  SqlServer = 1u << 4,
+  ClickHouse = 1u << 5,
+  DuckDb = 1u << 6,
+  Redshift = 1u << 7,
+  Trino = 1u << 8,
+  Couchbase = 1u << 9,
+  Firebird = 1u << 10,
+  H2 = 1u << 11,
+  Informix = 1u << 12,
+  Exasol = 1u << 13,
+};
+inline constexpr std::uint32_t operator|(ExprDialectPayload a, ExprDialectPayload b) noexcept {
+  return static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b);
+}
+inline constexpr std::uint32_t operator|(std::uint32_t a, ExprDialectPayload b) noexcept {
+  return a | static_cast<std::uint32_t>(b);
+}
+inline constexpr std::uint32_t operator~(ExprDialectPayload a) noexcept {
+  return ~static_cast<std::uint32_t>(a);
+}
+inline constexpr std::uint32_t &operator|=(std::uint32_t &a, ExprDialectPayload b) noexcept {
+  return a |= static_cast<std::uint32_t>(b);
+}
+inline constexpr std::uint32_t operator&(std::uint32_t a, ExprDialectPayload b) noexcept {
+  return a & static_cast<std::uint32_t>(b);
+}
+struct OracleExprPayload {
+  std::uint32_t recordConstructor = 0;
+  std::uint32_t associativeConstructor = 0;
+  std::shared_ptr<const SqlType> associativeIndex = {};
+  bool collectionSubscript = false;
+  std::shared_ptr<const OracleCollectionBinding> subscriptReceiver = {};
+  std::shared_ptr<const OracleCollectionBinding> collectionValue = {};
+  std::shared_ptr<const TableDefinition> iteratorRow = {};
+  bool proceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
+  std::optional<OracleCollectionMethod> collectionMethod;
+  bool recordOthers = false;
+  std::optional<OracleSqlMacroKind> macroExpansion;
+  std::shared_ptr<const OracleMacroOperand> macroOperand;
+  std::shared_ptr<const OracleListAgg> listAgg = {};
+  bool versionColumn = false;
+  std::shared_ptr<const std::vector<std::string>> sequenceDatabaseLink = {};
+  std::shared_ptr<const OracleAssociativeIteration> associativeIteration = {};
+  std::shared_ptr<const OracleIteratorCursorBinding> iteratorCursor = {};
+  std::uint32_t iteratorSymbol = 0;
+  std::shared_ptr<const OracleDatabaseLinkReference> routineLink = {};
+  bool anyActive() const noexcept {
+    return recordConstructor || associativeConstructor || associativeIndex || collectionSubscript ||
+           subscriptReceiver || collectionValue || iteratorRow || proceduralIndex ||
+           collectionMethod || recordOthers || macroExpansion || macroOperand ||
+           listAgg || versionColumn || sequenceDatabaseLink || associativeIteration ||
+           iteratorCursor || iteratorSymbol || routineLink;
+  }
+};
+struct PostgresExprPayload {
+  bool compositeArray = false; // The descriptor represents an array element.
+  std::shared_ptr<const TableDefinition> compositeResult = {};
+  std::shared_ptr<const BasicPostgresJsonCall<std::string>> json = {};
+  std::optional<PostgresJsonPredicate> jsonPredicate;
+  bool openGaussIncomingValue = false;
+  bool anyPostgresActive() const noexcept {
+    return compositeArray || compositeResult || json || jsonPredicate;
+  }
+};
+struct MySqlExprPayload {
+  std::shared_ptr<const MySqlGroupConcat> groupConcat = {};
+  // MATCH columns followed by the AGAINST search expression.
+  std::optional<MySqlFullTextMode> fullText = {};
+  std::shared_ptr<const MySqlJsonValueSpec> jsonValue = {};
+  std::string literalIntroducer = {};
+  bool anyActive() const noexcept {
+    return groupConcat || fullText || jsonValue || !literalIntroducer.empty();
+  }
+};
+struct SqlServerExprPayload {
+  std::optional<std::size_t> scalar; // Index into the statement's batch scope.
+  std::shared_ptr<const SqlServerFullTextPredicate> fullText = {};
+  std::shared_ptr<const SqlServerTriggerTest> triggerTest = {};
+  std::shared_ptr<const SqlServerJsonClause> jsonClause = {};
+  bool anyActive() const noexcept {
+    return scalar || fullText || triggerTest || jsonClause;
+  }
+};
+struct ClickHouseExprPayload {
+  std::shared_ptr<const ClickHouseSubstitution> substitution = {};
+  ClickHouseScalarReference scalar;
+  std::uint8_t tupleColumnParts = 0; // Leading identifiers resolve the receiver, remaining ones select fields.
+  std::shared_ptr<const std::vector<SourceRange>> nameRanges;
+  TypeId tupleReceiver = 0; // Type before selecting the last member, including on failed lookup.
+  bool anyActive() const noexcept {
+    return substitution || scalar.scope || scalar.expression || tupleColumnParts || nameRanges || tupleReceiver;
+  }
+};
+struct DuckDbExprPayload {
+  std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> columns = {};
+  std::shared_ptr<const std::vector<DuckDbLambdaParameter<std::string>>> lambda;
+  std::uint32_t lambdaSymbol = 0;
+  bool anyActive() const noexcept { return columns || lambda || lambdaSymbol; }
+};
+struct DialectMiscExprPayload {
+  std::uint8_t redshiftSuperColumnParts = 0; // Remaining name parts access attributes of the bound SUPER column.
+  std::shared_ptr<const std::vector<std::string>> redshiftSourcePath;
+  std::uint8_t trinoRowColumnParts = 0; // Longer dotted names can start with a qualified ROW column.
+  std::shared_ptr<const std::vector<SourceRange>> trinoNameRanges;
+  std::optional<CouchbaseNameBinding> couchbaseName;
+  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
+  bool h2IncomingValue = false;
+  std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
+  std::optional<SourceRange> exasolLocalAlias;
+};
+struct ModelExpressionExt {
+  bool unicodeString = false;
+  bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
+  bool expandsComposite = false; // Native wildcard is used as a projection.
+  bool implicitCaseElse = false;
+  bool localRecordMember = false;
+  std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
+  std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
+  std::uint32_t expandedOutputField = 0; // One-based field of an expanded projection.
+  std::optional<RowBinding> rowBinding;
+  std::vector<ColumnBinding> coalescedBindings;
+  std::shared_ptr<const SqlType> routineType = {};
+  std::string routineSchema;
+  IndirectOptional<WindowSpec> window = {};
+  // Belongs to this window invocation, independently of any named window.
+  IndirectOptional<WindowNullTreatmentSyntax> windowNullTreatment = {};
+  IndirectOptional<WindowValuePositionSyntax> windowValuePosition = {};
+  IndirectOptional<WindowSource> windowSource = {};
+  std::shared_ptr<const WindowOrdering> withinGroup = {};
+  std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
+  IndirectOptional<JsonConstructorSpec> jsonConstructor = {};
+  TypeId castInputHint = 0; // Suggested binding domain, distinct from an inferred expression type.
+  // A unique written table qualifier may be known even without its column
+  // metadata. This source-only link is never evidence of a column or row.
+  SourceRange qualifierDeclaration = {};
+  CopyableBox<OracleExprPayload> oracle;
+  CopyableBox<PostgresExprPayload> postgres;
+  CopyableBox<MySqlExprPayload> mysql;
+  CopyableBox<SqlServerExprPayload> sqlServer;
+  CopyableBox<ClickHouseExprPayload> clickHouse;
+  CopyableBox<DuckDbExprPayload> duckDb;
+  CopyableBox<DialectMiscExprPayload> dialect;
+};
 struct ModelExpression {
   ExprKind kind = ExprKind::Null;
   SourceRange origin;
   std::string value;
   std::vector<std::string> name;
   std::vector<bool> nameQuoted;
-  bool unicodeString = false;
-  bool unresolvedBooleanName = false; // SQLite TRUE/FALSE may name a column.
-  bool expandsComposite = false; // Native wildcard is used as a projection.
-  bool postgresCompositeArray = false; // The descriptor represents an array element.
-  std::uint32_t localSymbol = 0;
-  std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
-  bool localRecordMember = false;
-  std::uint32_t oracleRecordConstructor = 0;
-  std::uint32_t oracleAssociativeConstructor = 0;
-  std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
-  bool oracleCollectionSubscript = false;
-  std::shared_ptr<const OracleCollectionBinding> oracleSubscriptReceiver = {};
-  std::shared_ptr<const OracleCollectionBinding> oracleCollectionValue = {};
-  std::shared_ptr<const TableDefinition> oracleIteratorRow = {};
-  bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
-  std::optional<OracleCollectionMethod> oracleCollectionMethod;
-  bool oracleRecordOthers = false;
-  std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
-  std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
-  std::shared_ptr<const TableDefinition> postgresCompositeResult = {};
-  std::optional<std::size_t> outputColumn; // Resolved SELECT output alias / positional reference.
-  std::uint32_t expandedOutputField = 0; // One-based field of an expanded projection.
   std::vector<ExprId> operands;
   ValueType type = ValueType::Unknown;
   TypeId sqlType = 0;
+  QueryId query = 0;
+  std::uint32_t localSymbol = 0;
+  bool distinct = false;
+  // Resolved source routine facts. Unknown is not synonymous with scalar.
+  bool routineResolved = false;
+  RoutineKind routineKind = RoutineKind::Unknown;
+  FunctionVolatility routineVolatility = FunctionVolatility::Unknown;
+  std::optional<ColumnBinding> binding;
+  std::optional<std::size_t> outputColumn; // Resolved SELECT output alias / positional reference.
   // Immutable source type for Cast and TypedLiteral. Shared by model copies.
   std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
-  std::optional<ColumnBinding> binding;
-  std::optional<RowBinding> rowBinding;
-  std::uint8_t redshiftSuperColumnParts = 0; // Remaining name parts access attributes of the bound SUPER column.
-  std::shared_ptr<const std::vector<std::string>> redshiftSourcePath;
-  std::uint8_t trinoRowColumnParts = 0; // Longer dotted names can start with a qualified ROW column.
-  std::shared_ptr<const std::vector<SourceRange>> trinoNameRanges;
-  std::optional<CouchbaseNameBinding> couchbaseName;
-  std::vector<ColumnBinding> coalescedBindings;
-  QueryId query = 0;
-  bool distinct = false;
-  std::optional<WindowSpec> window = {};
-  // Belongs to this window invocation, independently of any named window.
-  std::optional<WindowNullTreatmentSyntax> windowNullTreatment = {};
-  std::optional<WindowValuePositionSyntax> windowValuePosition = {};
-  // Resolved source routine facts. Unknown is not synonymous with scalar.
-  bool routineResolved = false;
-  std::optional<OracleSqlMacroKind> oracleMacroExpansion;
-  std::shared_ptr<const OracleMacroOperand> oracleMacroOperand;
-  std::shared_ptr<const SqlType> routineType = {};
-  RoutineKind routineKind = RoutineKind::Unknown;
-  FunctionVolatility routineVolatility = FunctionVolatility::Unknown;
-  std::string routineSchema;
-  std::shared_ptr<const WindowOrdering> withinGroup = {};
-  std::optional<JsonConstructorSpec> jsonConstructor = {};
-  std::optional<WindowSource> windowSource = {};
-  bool implicitCaseElse = false;
-  std::shared_ptr<const OracleListAgg> oracleListAgg = {};
-  std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
-  std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
-  std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
-  std::shared_ptr<const SqlServerTriggerTest> sqlServerTriggerTest = {};
-  // MATCH columns followed by the AGAINST search expression.
-  std::optional<MySqlFullTextMode> mySqlFullText = {};
-  std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> duckDbColumns = {};
-  std::shared_ptr<const std::vector<DuckDbLambdaParameter<std::string>>> duckDbLambda;
-  std::uint32_t duckDbLambdaSymbol = 0;
-  std::shared_ptr<const MySqlJsonValueSpec> mySqlJsonValue = {};
-  std::shared_ptr<const BasicPostgresJsonCall<std::string>> postgresJson = {};
-  std::optional<PostgresJsonPredicate> postgresJsonPredicate;
-  std::string mySqlLiteralIntroducer = {};
-  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
-  bool oracleVersionColumn = false;
-  std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
-  bool openGaussIncomingValue = false;
-  bool h2IncomingValue = false;
-  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
-  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
-  std::uint32_t oracleIteratorSymbol = 0;
-  std::size_t argumentCount() const {
-    if (mysqlGroupConcat && mysqlGroupConcat->jsonArray) return mysqlGroupConcat->arguments;
-    if (mySqlJsonValue || postgresJson) return 2;
-    if (jsonConstructor && jsonConstructor->ordering)
-      return operands.size() >= jsonConstructor->ordering->size()
-          ? operands.size() - jsonConstructor->ordering->size() : 0;
-    return aggregateInputOrder ? aggregateInputOrder->arguments : operands.size();
+  CopyableBox<ModelExpressionExt> ext;
+
+  const ModelExpressionExt *extra() const noexcept { return ext.get(); }
+  const ModelExpressionExt &extraOrEmpty() const noexcept {
+    static const ModelExpressionExt empty{};
+    return ext ? *ext : empty;
   }
-  std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
-  std::optional<SourceRange> exasolLocalAlias;
-  std::shared_ptr<const SqlServerJsonClause> sqlServerJsonClause = {};
-  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
-  std::shared_ptr<const ClickHouseSubstitution> clickHouseSubstitution = {};
-  ClickHouseScalarReference clickHouseScalar;
-  std::uint8_t clickHouseTupleColumnParts = 0; // Leading identifiers resolve the receiver, remaining ones select fields.
-  std::shared_ptr<const std::vector<SourceRange>> clickHouseNameRanges;
-  TypeId castInputHint = 0; // Suggested binding domain, distinct from an inferred expression type.
-  TypeId clickHouseTupleReceiver = 0; // Type before selecting the last member, including on failed lookup.
-  // A unique written table qualifier may be known even without its column
-  // metadata. This source-only link is never evidence of a column or row.
-  SourceRange qualifierDeclaration = {};
+  ModelExpressionExt &extraMut() { return ext.ensure(); }
+
+  const OracleExprPayload *oracle() const noexcept { return ext ? ext->oracle.get() : nullptr; }
+  const OracleExprPayload &oracleOrEmpty() const noexcept {
+    static const OracleExprPayload empty{};
+    return (ext && ext->oracle) ? *ext->oracle : empty;
+  }
+  OracleExprPayload &oracleMut() { return ext.ensure().oracle.ensure(); }
+
+  const PostgresExprPayload *postgres() const noexcept { return ext ? ext->postgres.get() : nullptr; }
+  const PostgresExprPayload &postgresOrEmpty() const noexcept {
+    static const PostgresExprPayload empty{};
+    return (ext && ext->postgres) ? *ext->postgres : empty;
+  }
+  PostgresExprPayload &postgresMut() { return ext.ensure().postgres.ensure(); }
+
+  const MySqlExprPayload *mysql() const noexcept { return ext ? ext->mysql.get() : nullptr; }
+  const MySqlExprPayload &mysqlOrEmpty() const noexcept {
+    static const MySqlExprPayload empty{};
+    return (ext && ext->mysql) ? *ext->mysql : empty;
+  }
+  MySqlExprPayload &mysqlMut() { return ext.ensure().mysql.ensure(); }
+
+  const SqlServerExprPayload *sqlServer() const noexcept { return ext ? ext->sqlServer.get() : nullptr; }
+  const SqlServerExprPayload &sqlServerOrEmpty() const noexcept {
+    static const SqlServerExprPayload empty{};
+    return (ext && ext->sqlServer) ? *ext->sqlServer : empty;
+  }
+  SqlServerExprPayload &sqlServerMut() { return ext.ensure().sqlServer.ensure(); }
+
+  const ClickHouseExprPayload *clickHouse() const noexcept { return ext ? ext->clickHouse.get() : nullptr; }
+  const ClickHouseExprPayload &clickHouseOrEmpty() const noexcept {
+    static const ClickHouseExprPayload empty{};
+    return (ext && ext->clickHouse) ? *ext->clickHouse : empty;
+  }
+  ClickHouseExprPayload &clickHouseMut() { return ext.ensure().clickHouse.ensure(); }
+
+  const DuckDbExprPayload *duckDb() const noexcept { return ext ? ext->duckDb.get() : nullptr; }
+  const DuckDbExprPayload &duckDbOrEmpty() const noexcept {
+    static const DuckDbExprPayload empty{};
+    return (ext && ext->duckDb) ? *ext->duckDb : empty;
+  }
+  DuckDbExprPayload &duckDbMut() { return ext.ensure().duckDb.ensure(); }
+
+  const DialectMiscExprPayload *dialectExt() const noexcept { return ext ? ext->dialect.get() : nullptr; }
+  const DialectMiscExprPayload &dialectOrEmpty() const noexcept {
+    static const DialectMiscExprPayload empty{};
+    return (ext && ext->dialect) ? *ext->dialect : empty;
+  }
+  DialectMiscExprPayload &dialectMut() { return ext.ensure().dialect.ensure(); }
+
+  std::size_t argumentCount() const {
+    if (!ext) return operands.size();
+    if (ext->mysql && ext->mysql->groupConcat && ext->mysql->groupConcat->jsonArray)
+      return ext->mysql->groupConcat->arguments;
+    if ((ext->mysql && ext->mysql->jsonValue) || (ext->postgres && ext->postgres->json))
+      return 2;
+    if (ext->jsonConstructor && ext->jsonConstructor->ordering)
+      return operands.size() >= ext->jsonConstructor->ordering->size()
+          ? operands.size() - ext->jsonConstructor->ordering->size() : 0;
+    return ext->aggregateInputOrder ? ext->aggregateInputOrder->arguments : operands.size();
+  }
+
+  std::uint32_t dialectPayloadMask() const noexcept {
+    if (!ext) return 0;
+    std::uint32_t mask = 0;
+    if (ext->oracle && ext->oracle->anyActive()) mask |= ExprDialectPayload::Oracle;
+    if (ext->postgres) {
+      if (ext->postgres->anyPostgresActive()) mask |= ExprDialectPayload::Postgres;
+      if (ext->postgres->openGaussIncomingValue) mask |= ExprDialectPayload::OpenGauss;
+    }
+    if (ext->mysql && ext->mysql->anyActive()) mask |= ExprDialectPayload::MySql;
+    if (ext->sqlServer && ext->sqlServer->anyActive()) mask |= ExprDialectPayload::SqlServer;
+    if (ext->clickHouse && ext->clickHouse->anyActive()) mask |= ExprDialectPayload::ClickHouse;
+    if (ext->duckDb && ext->duckDb->anyActive()) mask |= ExprDialectPayload::DuckDb;
+    if (ext->dialect) {
+      const auto &d = *ext->dialect;
+      if (d.redshiftSuperColumnParts || d.redshiftSourcePath) mask |= ExprDialectPayload::Redshift;
+      if (d.trinoRowColumnParts || d.trinoNameRanges) mask |= ExprDialectPayload::Trino;
+      if (d.couchbaseName) mask |= ExprDialectPayload::Couchbase;
+      if (d.firebirdLiteralCharset) mask |= ExprDialectPayload::Firebird;
+      if (d.h2IncomingValue) mask |= ExprDialectPayload::H2;
+      if (d.informixLocation) mask |= ExprDialectPayload::Informix;
+      if (d.exasolLocalAlias) mask |= ExprDialectPayload::Exasol;
+    }
+    return mask;
+  }
+  bool hasDialectPayload() const noexcept { return dialectPayloadMask() != 0; }
+  bool hasDialectPayloadOutside(std::uint32_t allowedMask) const noexcept {
+    return (dialectPayloadMask() & ~allowedMask) != 0;
+  }
+  bool hasDialectPayloadOutside(ExprDialectPayload allowed) const noexcept {
+    return hasDialectPayloadOutside(static_cast<std::uint32_t>(allowed));
+  }
+  static const char *dialectPayloadName(ExprDialectPayload bit) noexcept {
+    switch (bit) {
+    case ExprDialectPayload::Oracle: return "oracle";
+    case ExprDialectPayload::Postgres: return "postgres";
+    case ExprDialectPayload::OpenGauss: return "opengauss";
+    case ExprDialectPayload::MySql: return "mysql";
+    case ExprDialectPayload::SqlServer: return "sqlserver";
+    case ExprDialectPayload::ClickHouse: return "clickhouse";
+    case ExprDialectPayload::DuckDb: return "duckdb";
+    case ExprDialectPayload::Redshift: return "redshift";
+    case ExprDialectPayload::Trino: return "trino";
+    case ExprDialectPayload::Couchbase: return "couchbase";
+    case ExprDialectPayload::Firebird: return "firebird";
+    case ExprDialectPayload::H2: return "h2";
+    case ExprDialectPayload::Informix: return "informix";
+    case ExprDialectPayload::Exasol: return "exasol";
+    case ExprDialectPayload::None: return "none";
+    }
+    return "unknown";
+  }
+  const char *firstDialectPayloadName(std::uint32_t excludedMask = 0) const noexcept {
+    const std::uint32_t mask = dialectPayloadMask() & ~excludedMask;
+    if (!mask) return nullptr;
+    for (unsigned shift = 0; shift < 14; ++shift) {
+      const std::uint32_t bit = 1u << shift;
+      if (mask & bit) return dialectPayloadName(static_cast<ExprDialectPayload>(bit));
+    }
+    return nullptr;
+  }
+  const char *firstDialectPayloadName(ExprDialectPayload excluded) const noexcept {
+    return firstDialectPayloadName(static_cast<std::uint32_t>(excluded));
+  }
+  template <class Fn>
+  void forEachDialectPayload(Fn &&fn) const {
+    const std::uint32_t mask = dialectPayloadMask();
+    if (!mask) return;
+    for (unsigned shift = 0; shift < 14; ++shift) {
+      const std::uint32_t bit = 1u << shift;
+      if (mask & bit) fn(static_cast<ExprDialectPayload>(bit));
+    }
+  }
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
@@ -194,16 +404,16 @@ struct ModelTable {
   QueryId workingTableOf = 0; // Owning recursive union; query points at the seed for typing.
   CteMaterialization cteMaterialization = CteMaterialization::Default;
   TableInheritance inheritance = TableInheritance::Default;
-  std::optional<TableSampling> sampling = {};
-  std::optional<OracleFlashback> oracleFlashback = {};
-  std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
+  IndirectOptional<TableSampling> sampling = {};
+  IndirectOptional<OracleFlashback> oracleFlashback = {};
+  IndirectOptional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
-  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  IndirectOptional<NetezzaTimeTravel> netezzaTimeTravel;
   std::shared_ptr<const HsqlDbHistoricalRead> hsqlDbHistory;
-  std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
-  std::optional<DoltTableRevision> doltRevision;
+  IndirectOptional<SnowflakeTimeTravel> snowflakeTimeTravel;
+  IndirectOptional<DoltTableRevision> doltRevision;
   bool finalRead = false;
-  std::optional<ClickHouseSampling> clickHouseSampling = {};
+  IndirectOptional<ClickHouseSampling> clickHouseSampling = {};
   std::optional<ClickHouseMergeSource> clickHouseMerge = {};
   std::shared_ptr<const ModelJsonTable> jsonTable;
   std::shared_ptr<const ModelPostgresJsonTable> postgresJsonTable = {};
@@ -211,10 +421,10 @@ struct ModelTable {
   std::shared_ptr<const ModelPivot> pivot;
   std::shared_ptr<const ModelUnpivot> unpivot;
   std::shared_ptr<const TableDefinition> pivotInput, unpivotInput;
-  std::optional<ModelRowMatch> rowMatch = {};
+  IndirectOptional<ModelRowMatch> rowMatch = {};
   std::shared_ptr<const TableDefinition> matchInput = {};
   PostgresRowFunction postgresFunction=PostgresRowFunction::None;
-  std::optional<ModelIntegerSeries> integerSeries; // Explicit arguments proved portable by conversion.
+  IndirectOptional<ModelIntegerSeries> integerSeries; // Explicit arguments proved portable by conversion.
   std::optional<std::string> ordinalityColumn = {};
   SourceRange sourceNameOrigin;
   bool inferredFunctionAlias = false;
@@ -223,7 +433,7 @@ struct ModelTable {
   std::shared_ptr<const ModelPostgresTableFunction> postgresTableFunction;
   std::shared_ptr<const SpannerChangeRead> spannerChangeRead;
   bool sourceLateralKeyword = false;
-  std::optional<ModelH2RowFunction> h2RowFunction = {};
+  IndirectOptional<ModelH2RowFunction> h2RowFunction = {};
   std::shared_ptr<const ModelSnowflakeFlatten> snowflakeFlatten;
   std::shared_ptr<const ModelRedshiftSuperSource> redshiftSuperSource;
   std::optional<DmlRowVersion> rowVersion;
@@ -233,18 +443,18 @@ struct ModelTable {
   std::shared_ptr<const BasicCockroachTableHints<std::string>> cockroachHints = {};
   std::vector<BasicSqlServerTableHint<std::string>> sqlServerHints;
   OracleSynonymResolution oracleSynonym = OracleSynonymResolution::None;
-  std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
+  IndirectOptional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
   std::shared_ptr<const ModelSparkGenerator> sparkGenerator = {};
-  std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
-  std::optional<FirebirdProcedureSource> firebirdProcedure = {};
+  IndirectOptional<BasicCouchbaseSource<std::string>> couchbaseSource;
+  IndirectOptional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
-  std::optional<BasicYdbIndexView<std::string>> ydbIndexView;
-  std::optional<BasicQuestDbTimestampOverride<std::string>> questDbTimestampOverride;
+  IndirectOptional<BasicYdbIndexView<std::string>> ydbIndexView;
+  IndirectOptional<BasicQuestDbTimestampOverride<std::string>> questDbTimestampOverride;
   // Unlike implicit OUTPUT symbols these rowsets occur in the written FROM clause.
   bool sqlServerTriggerRowset = false;
   SourceRange aliasOrigin = {}; // Only an explicitly written relation alias.
@@ -305,22 +515,22 @@ struct ModelGoogleSqlValueTable {
 };
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
-  std::optional<ModelDdl> ddl;
+  IndirectOptional<ModelDdl> ddl;
   std::shared_ptr<const TableDefinition> derivedTableDefinition;
   std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences;
-  std::optional<ModelInspection> inspection;
+  IndirectOptional<ModelInspection> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
   std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;
-  std::optional<IoTDbTreeRead> iotDbRead;
+  IndirectOptional<IoTDbTreeRead> iotDbRead;
   bool iotDbAlignedWrite = false;
-  std::optional<ModelTiDbRecovery> tiDbRecovery = {};
-  std::optional<ModelPragma> pragma;
-  std::optional<ModelSqliteMaintenance> sqliteMaintenance;
-  std::optional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics;
+  IndirectOptional<ModelTiDbRecovery> tiDbRecovery = {};
+  IndirectOptional<ModelPragma> pragma;
+  IndirectOptional<ModelSqliteMaintenance> sqliteMaintenance;
+  IndirectOptional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics;
   std::shared_ptr<const ModelSqlServerPartition> sqlServerPartitionDdl;
-  std::optional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics;
+  IndirectOptional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics;
   std::vector<ModelSqlServerStatisticsTarget> sqlServerDropStatistics;
-  std::optional<ModelPostgresStatistics> postgresStatistics;
+  IndirectOptional<ModelPostgresStatistics> postgresStatistics;
   std::shared_ptr<const ModelVacuum> vacuum;
   std::shared_ptr<const ModelTableLock> tableLock;
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
@@ -330,22 +540,22 @@ struct ModelStatement {
   std::optional<SourceRange> h2Replace;
   std::optional<SqlExtension> h2ActiveMode;
   std::shared_ptr<const BasicMySqlNdbDiskCommand<std::string>> mysqlNdbDisk;
-  std::optional<Db2Explain> db2Explain;
-  std::optional<MySqlExplain> mysqlExplain = {};
-  std::optional<TiDbExplain> tiDbExplain;
-  std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
-  std::optional<BasicDamengExplain<std::string>> damengExplain;
-  std::optional<TrinoExplain> trinoExplain;
+  IndirectOptional<Db2Explain> db2Explain;
+  IndirectOptional<MySqlExplain> mysqlExplain = {};
+  IndirectOptional<TiDbExplain> tiDbExplain;
+  IndirectOptional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
+  IndirectOptional<BasicDamengExplain<std::string>> damengExplain;
+  IndirectOptional<TrinoExplain> trinoExplain;
   std::optional<SourceRange> damengReadOnly;
-  std::optional<CockroachExplain> cockroachExplain;
+  IndirectOptional<CockroachExplain> cockroachExplain;
   std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
   bool h2TableCall = false;
   std::shared_ptr<const PostgresExplain> postgresExplain;
   std::shared_ptr<const ModelPgCursor> postgresCursor;
   std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
-  std::optional<ModelCurrentOf> currentOf;
+  IndirectOptional<ModelCurrentOf> currentOf;
   std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
-  std::optional<DruidIngestion> druidIngestion;
+  IndirectOptional<DruidIngestion> druidIngestion;
   std::shared_ptr<const PinotQueryOptions> pinotOptions;
   std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions;
   std::optional<bool> pinotMultiStage;
@@ -354,15 +564,15 @@ struct ModelStatement {
   std::shared_ptr<const ModelCopy> copy;
   std::shared_ptr<const BasicFabricCopy<std::string>> fabricCopy;
   std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert;
-  std::optional<ModelTransaction> transaction;
+  IndirectOptional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const OracleDatabaseLinkReference> oracleCloseLink = {};
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
-  std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
+  IndirectOptional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
   std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
-  std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
+  IndirectOptional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const OlapNamespace> olapNamespace = {};
   std::shared_ptr<const ModelDorisIndexPolicy> dorisIndexPolicy = {};
@@ -382,7 +592,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
   std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
   std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
-  std::optional<DamengCallSyntax> damengCall = {};
+  IndirectOptional<DamengCallSyntax> damengCall = {};
   std::shared_ptr<const ModelPgForeignData> postgresForeignData = {};
   std::shared_ptr<const ModelPgEventTrigger> postgresEventTrigger = {};
   std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
@@ -401,12 +611,12 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
-  std::optional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
-  std::optional<SynapseCompatibility> synapseCompatibility;
-  std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
-  std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
-  std::optional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
-  std::optional<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> netezzaMaintenance;
+  IndirectOptional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
+  IndirectOptional<SynapseCompatibility> synapseCompatibility;
+  IndirectOptional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
+  IndirectOptional<SqlAnywhereSetting> sqlAnywhereSetting;
+  IndirectOptional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
+  IndirectOptional<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> netezzaMaintenance;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -417,34 +627,34 @@ struct ModelStatement {
   std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
-  std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
-  std::optional<BasicSqlServerTriggerMode<std::vector<std::string>>> sqlServerTriggerMode = {};
-  std::optional<ModelPrepared> prepared;
-  std::optional<RoleControl> role;
+  IndirectOptional<ModelOracleRoutineAlter> oracleRoutineAlter;
+  IndirectOptional<BasicSqlServerTriggerMode<std::vector<std::string>>> sqlServerTriggerMode = {};
+  IndirectOptional<ModelPrepared> prepared;
+  IndirectOptional<RoleControl> role;
   std::vector<std::string> routine;
-  std::optional<OracleCollectionProcedure> oracleCollectionProcedure;
-  std::optional<SqlServerExecute> sqlServerExecute;
+  IndirectOptional<OracleCollectionProcedure> oracleCollectionProcedure;
+  IndirectOptional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   // Bound target columns that cannot appear on the left of Oracle MERGE SET.
   std::vector<std::string> oracleMergeOnColumns;
   std::vector<ModelMergeClause> mergeClauses;
   std::optional<SourceRange> db2MergeElseIgnore;
-  std::optional<BasicOracleErrorLogging<std::string>> oracleErrorLogging = {};
-  std::optional<std::vector<std::string>> h2MergeKeys;
+  IndirectOptional<BasicOracleErrorLogging<std::string>> oracleErrorLogging = {};
+  IndirectOptional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
   SourceRange origin;
-  std::optional<ModelTable> target, targetReference;
+  IndirectOptional<ModelTable> target, targetReference;
   std::optional<std::size_t> targetTable;
   std::vector<std::string> columns, modifiers;
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
-  std::optional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
+  IndirectOptional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
-  std::optional<NativeUpsert> nativeUpsert;
+  IndirectOptional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
@@ -452,9 +662,9 @@ struct ModelStatement {
   std::vector<ExprId> returningInto;
   bool oracleBulkReturning = false;
   std::vector<ExprId> oracleBulkSelectInto;
-  std::optional<PostgresReturning<std::string>> postgresReturning;
+  IndirectOptional<PostgresReturning<std::string>> postgresReturning;
   std::optional<SourceRange> firebirdReturning;
-  std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
+  IndirectOptional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
   std::vector<std::vector<std::string>> deleteTargets;
   std::vector<ModelConflict> conflicts;
   std::vector<ModelRelation> relations;
@@ -465,7 +675,7 @@ struct ModelStatement {
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
   std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
   std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
-  std::optional<CouchbaseInsert> couchbaseInsert;
+  IndirectOptional<CouchbaseInsert> couchbaseInsert;
   std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
@@ -479,15 +689,15 @@ struct ModelStatement {
   std::vector<ModelProjection> projections;
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
-  std::optional<GroupedRowLimit> limitBy;
+  IndirectOptional<GroupedRowLimit> limitBy;
   ExprId verticaProjectionSegmentation = 0;
-  std::optional<CqlReadOptions> cqlRead;
-  std::optional<CqlWriteOptions> cqlWrite;
-  std::optional<QuestDbLatest> questDbLatest;
-  std::optional<QuestDbSample> questDbSample;
-  std::optional<TdengineWindow> tdengineWindow;
+  IndirectOptional<CqlReadOptions> cqlRead;
+  IndirectOptional<CqlWriteOptions> cqlWrite;
+  IndirectOptional<QuestDbLatest> questDbLatest;
+  IndirectOptional<QuestDbSample> questDbSample;
+  IndirectOptional<TdengineWindow> tdengineWindow;
   std::optional<SourceRange> fabricWarehouseFromFirst;
-  std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
+  IndirectOptional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
@@ -506,27 +716,27 @@ struct ModelStatement {
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
-  std::optional<RowNumberRange> rowNumberRange;
+  IndirectOptional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
   ExprId sqlAnywhereStartAt = 0;
-  std::optional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
-  std::optional<KsqlQuery> ksqlQuery;
+  IndirectOptional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
+  IndirectOptional<KsqlQuery> ksqlQuery;
   ExprId cubridOrderFilter = 0;
-  std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
-  std::optional<Db2ReadOptions> db2Read;
-  std::optional<BasicDerbyCursorClause<std::string>> derbyCursor;
-  std::optional<SapAseIsolation> sapAseIsolation;
-  std::optional<Db2IsolationSetting> db2WriteIsolation;
-  std::optional<Db2BusinessPortion> db2BusinessPortion;
-  std::optional<Db2IsolationSetting> db2SetIsolation;
-  std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
-  std::optional<FirebirdSessionSyntax> firebirdSession;
-  std::optional<SqlServerOutput> sqlServerOutput;
+  IndirectOptional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
+  IndirectOptional<Db2ReadOptions> db2Read;
+  IndirectOptional<BasicDerbyCursorClause<std::string>> derbyCursor;
+  IndirectOptional<SapAseIsolation> sapAseIsolation;
+  IndirectOptional<Db2IsolationSetting> db2WriteIsolation;
+  IndirectOptional<Db2BusinessPortion> db2BusinessPortion;
+  IndirectOptional<Db2IsolationSetting> db2SetIsolation;
+  IndirectOptional<Db2LockTimeoutSetting> db2SetLockTimeout;
+  IndirectOptional<FirebirdSessionSyntax> firebirdSession;
+  IndirectOptional<SqlServerOutput> sqlServerOutput;
   std::vector<SqlServerQueryHint> sqlServerQueryHints;
-  std::optional<OracleHierarchy> hierarchy;
+  IndirectOptional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::shared_ptr<const TeradataSample> teradataSample;
-  std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
+  IndirectOptional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;
   bool hasCompositeExpansion = false;
@@ -548,8 +758,8 @@ struct ModelStatement {
   bool sqlServerValueConstructor = false;
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
-  std::optional<SetOperation> setOperation;
-  std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
+  IndirectOptional<SetOperation> setOperation;
+  IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};
   // Nested scalar output names belong to this query, not to the spelling
   // of a Subquery expression. Indexed only for native PostgreSQL.
   std::map<QueryId, std::string> postgresScalarLabels = {};

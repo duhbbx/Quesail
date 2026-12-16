@@ -867,9 +867,9 @@ SqlType sqlServerJsonScalarType(Compilation &c, const ModelStatement &q, const M
   };
   if (!inputs.empty()) {
     const auto &doc = inputs.front();
-    if (e.sqlServerJsonClause && e.sqlServerJsonClause->requiresJsonInput()) {
+    if (e.sqlServerOrEmpty().jsonClause && e.sqlServerOrEmpty().jsonClause->requiresJsonInput()) {
       if (!nativeJson(doc) && (known(doc.family) || doc.structured || doc.arrayDimensions))
-        invalid(0, std::string(e.sqlServerJsonClause->keyword()) + " requires an input of SQL Server type json");
+        invalid(0, std::string(e.sqlServerOrEmpty().jsonClause->keyword()) + " requires an input of SQL Server type json");
     } else if (!nativeJson(doc) && known(doc.family) && !character(doc.family)) {
       invalid(0, std::string(fn.name) + " expects text or a json document");
     }
@@ -896,7 +896,7 @@ SqlType sqlServerJsonScalarType(Compilation &c, const ModelStatement &q, const M
   }
 
   SqlType result;
-  if (e.castType && e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning) {
+  if (e.castType && e.sqlServerOrEmpty().jsonClause && e.sqlServerOrEmpty().jsonClause->kind == SqlServerJsonClause::Kind::Returning) {
     result = resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type;
   } else if (fn.integer) {
     result.family = TypeFamily::Integer;

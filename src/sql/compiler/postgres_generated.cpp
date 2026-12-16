@@ -103,7 +103,7 @@ void validateExpression(Compilation &c, const ModelStatement &q, ExprId root, bo
                       : "PostgreSQL generation expressions require IMMUTABLE functions");
       else if (spanner && expression.name == std::vector<std::string>{"spanner", "pending_commit_timestamp"})
         error("Spanner generation expressions cannot use PENDING_COMMIT_TIMESTAMP");
-      else if (!spanner && virtualColumn && ((!expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
+      else if (!spanner && virtualColumn && ((!expression.extraOrEmpty().routineSchema.empty() && expression.extraOrEmpty().routineSchema != "pg_catalog") ||
                                   foreignType(expression.name)))
         error("PostgreSQL virtual generated columns require built-in functions");
     }

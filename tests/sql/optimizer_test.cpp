@@ -958,7 +958,7 @@ int main() {
     }
     {
       auto model=parse("SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE TIES);");
-      auto &window=*model.queries.front().expressions.at(model.front().projections.front().expression).window;
+      auto &window=*model.queries.front().expressions.at(model.front().projections.front().expression).extraMut().window;
       window.exclusion=static_cast<sc::WindowExclusion>(99);check(!opt::optimize(model).ok(),"invalid window exclusion accepted in public optimizer IR");
       window.exclusion=sc::WindowExclusion::None;window.ordering.push_back({false,std::string(65536,'x')});opt::PlannerOptions bounded;bounded.maxBytes=32768;
       check(!opt::optimize(model,nullptr,bounded).ok(),"window payload escaped optimizer byte budget");

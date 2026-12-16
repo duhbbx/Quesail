@@ -1314,7 +1314,7 @@ struct ScriptContext::Impl {
         // Expressions computed from that field do not inherit its identity.
         if (program.sourceDialect == Dialect::MySQL && e.kind == ExprKind::Name &&
             e.binding && e.binding->scope == id && e.binding->table < q.tables.size() &&
-            e.coalescedBindings.empty()) {
+            e.extraOrEmpty().coalescedBindings.empty()) {
           const auto &source = q.tables[e.binding->table].definition;
           if (source && e.binding->column < source->columns.size())
             out.columns.back().mysqlGenerated = source->columns[e.binding->column].mysqlGenerated;

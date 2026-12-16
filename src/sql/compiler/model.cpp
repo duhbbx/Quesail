@@ -580,17 +580,17 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       };
       for (const auto &value : query.expressions) {
         if ((++visited & 255u) == 0) checkStop(c);
-        if (value.oracleSubscriptReceiver)
-          checkIndexType(value.oracleSubscriptReceiver->index, value.operands.back());
-        else if (value.oracleCollectionMethod && !value.operands.empty())
+        if (value.oracleOrEmpty().subscriptReceiver)
+          checkIndexType(value.oracleOrEmpty().subscriptReceiver->index, value.operands.back());
+        else if (value.oracleOrEmpty().collectionMethod && !value.operands.empty())
           checkIndex(value.localSymbol, value.operands.front());
-        if (value.oracleAssociativeIndex)
+        if (value.oracleOrEmpty().associativeIndex)
           for (const auto choice : value.operands) {
             const auto &element = query.expressions.at(choice);
             if (element.kind == ExprKind::OracleAssociativeChoice)
-              checkIndexType(*value.oracleAssociativeIndex, element.operands.front());
-            else if (element.oracleAssociativeIteration)
-              validateOracleAssociativeIteration(c, query, element, value.oracleAssociativeIndex.get());
+              checkIndexType(*value.oracleOrEmpty().associativeIndex, element.operands.front());
+            else if (element.oracleOrEmpty().associativeIteration)
+              validateOracleAssociativeIteration(c, query, element, value.oracleOrEmpty().associativeIndex.get());
           }
       }
       if (query.oracleCollectionProcedure)

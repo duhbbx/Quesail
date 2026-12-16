@@ -566,11 +566,11 @@ public:
   }
 
   SqlType clickHouseNamedPath(ModelExpression &e, SqlType receiver) {
-    for (std::size_t part = e.clickHouseTupleColumnParts; part < e.name.size(); ++part) {
+    for (std::size_t part = e.clickHouseOrEmpty().tupleColumnParts; part < e.name.size(); ++part) {
       checkStop(c);
-      if (part + 1 == e.name.size()) e.clickHouseTupleReceiver = intern(receiver);
-      const auto range = e.clickHouseNameRanges && part < e.clickHouseNameRanges->size()
-          ? e.clickHouseNameRanges->at(part) : e.origin;
+      if (part + 1 == e.name.size()) e.clickHouseMut().tupleReceiver = intern(receiver);
+      const auto range = e.clickHouseOrEmpty().nameRanges && part < e.clickHouseOrEmpty().nameRanges->size()
+          ? e.clickHouseOrEmpty().nameRanges->at(part) : e.origin;
       if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Map &&
           (e.name[part] == "keys" || e.name[part] == "values")) {
         receiver = clickHouseMapItems(receiver, e.name[part] == "keys");
@@ -600,7 +600,7 @@ public:
     const auto &receiver = operands.front();
     const auto &key = q.expressions.at(e.operands[1]);
     const auto &indexType = operands[1];
-    e.clickHouseTupleReceiver = intern(receiver);
+    e.clickHouseMut().tupleReceiver = intern(receiver);
     const auto invalid = [&](const char *message) {
       c.report(DiagnosticCode::InvalidQueryShape, key.origin, message);
       return SqlType{};
@@ -614,7 +614,7 @@ public:
     if (indexType.arrayDimensions || indexType.structured || (!stringKey &&
         indexType.family != TypeFamily::Integer && indexType.family != TypeFamily::Unknown))
       return invalid("tupleElement requires a constant integer or string key");
-    if (key.binding && !key.clickHouseScalar.scope)
+    if (key.binding && !key.clickHouseOrEmpty().scalar.scope)
       return invalid("tupleElement cannot use a per-row column as its key");
     if (!receiver.structured) {
       // External metadata may describe Tuple, JSON or QBit as an opaque
@@ -694,8 +694,8 @@ public:
       // immediate element nullable if the substitution declared it so.
       receiver.nullability = Nullability::Unknown;
       const auto &base = q.expressions.at(e.operands.front());
-      if (base.clickHouseSubstitution) {
-        const auto &arg = base.clickHouseSubstitution->type;
+      if (base.clickHouseOrEmpty().substitution) {
+        const auto &arg = base.clickHouseOrEmpty().substitution->type;
         if (arg.text == "Array" && arg.children.size() == 1) {
           const auto &element = arg.children.front();
           const bool nullable = element.text == "Nullable" ||
@@ -732,7 +732,7 @@ public:
   SqlType clickHouseArrayType(const ModelStatement &q, const ModelExpression &call,
                              const std::vector<SqlType> &operands, ClickHouseArrayResult result) {
     const auto &lambda = q.expressions.at(call.operands.front());
-    if (lambda.duckDbLambda->size() + 1 != call.argumentCount()) {
+    if (lambda.duckDbOrEmpty().lambda->size() + 1 != call.argumentCount()) {
       c.report(DiagnosticCode::RoutineArgumentCount, lambda.origin,
                "ClickHouse array lambda needs one parameter per array");
       return {};
@@ -949,8 +949,8 @@ public:
       }
     } else if (input.kind == ExprKind::Row)
       return expression(query.id, input.operands.at(column), depth + 1);
-    if (input.rowBinding) {
-      const auto &row = *input.rowBinding;
+    if (input.extraOrEmpty().rowBinding) {
+      const auto &row = *input.extraOrEmpty().rowBinding;
       const auto *record = postgresCompositeDefinition(c.model, input, c.options);
       if (record && record->columns.size() == projection.compositeFields->columns.size())
         return binding({row.table, column, row.scope}, depth + 1);
@@ -1512,14 +1512,14 @@ public:
     }
   }
   void windowTypes(const ModelStatement &q,const ModelExpression &e) {
-    if(!e.window)return;
+    if(!e.extraOrEmpty().window)return;
     if (c.options.extension == SqlExtension::ClickHouse && !e.operands.empty()) {
       const auto &call = q.expressions.at(e.operands.front());
       if (call.kind == ExprKind::Call && call.argumentCount() &&
-          q.expressions.at(call.operands.front()).duckDbLambda)
+          q.expressions.at(call.operands.front()).duckDbOrEmpty().lambda)
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "ClickHouse array lambdas cannot use OVER");
     }
-    const auto &spec=*e.window;const auto first=1+spec.partitions+spec.ordering.size();
+    const auto &spec=*e.extraOrEmpty().window;const auto first=1+spec.partitions+spec.ordering.size();
     auto known=[&](ExprId id)->const SqlType&{return c.model.types.get(q.expressions.at(id).sqlType);};
     const auto temporal=[](TypeFamily f){return f==TypeFamily::Date || f==TypeFamily::Time || f==TypeFamily::Timestamp;};
     const auto numeric=[](TypeFamily f){return f==TypeFamily::Integer || f==TypeFamily::Decimal || f==TypeFamily::Floating || f==TypeFamily::Numeric;};
@@ -1557,12 +1557,12 @@ public:
                        const std::vector<SqlType> &operands);
   SqlType mySqlUtcCastType(const ModelStatement &query, const ModelExpression &call, const SqlType &input);
   std::string mySqlLiteralCharset(const ModelExpression &e) const {
-    auto charset = mySqlLiteralCharacterSet(e.mySqlLiteralIntroducer);
+    auto charset = mySqlLiteralCharacterSet(e.mysqlOrEmpty().literalIntroducer);
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
   }
   SqlType firebirdEncodedLiteral(const ModelExpression &literal) {
-    const auto &charset = literal.firebirdLiteralCharset->name;
+    const auto &charset = literal.dialectOrEmpty().firebirdLiteralCharset->name;
     const bool hex = literal.kind == ExprKind::BinaryLiteral;
     const auto decoded = hex ? decodeHexOctets(literal.value) : std::optional<std::string>{};
     const std::string_view bytes = decoded ? std::string_view(*decoded) : std::string_view(literal.value);
@@ -2016,11 +2016,11 @@ public:
     if (value.kind == ExprKind::Parameter && !value.localSymbol) {
       if (target.structured || target.arrayDimensions) {
         // The SQL client can pass serialized collection input to CAST.
-        value.castInputHint = intern(categoryType(ValueType::String));
+        value.extraMut().castInputHint = intern(categoryType(ValueType::String));
       } else if (target.family != TypeFamily::Unknown && target.family != TypeFamily::Null) {
         auto hint = target;
         hint.nullability = Nullability::Unknown;
-        value.castInputHint = intern(std::move(hint));
+        value.extraMut().castInputHint = intern(std::move(hint));
       }
       return;
     }
@@ -2029,7 +2029,7 @@ public:
     // returning a row has no positional relationship to its arguments.
     std::string constructor;
     if (value.kind == ExprKind::ArrayConstructor) constructor = "ARRAY";
-    else if (value.kind == ExprKind::Call && !value.routineResolved && !value.distinct && !value.window) {
+    else if (value.kind == ExprKind::Call && !value.routineResolved && !value.distinct && !value.extraOrEmpty().window) {
       const auto op = builtinOperator(c.model.sourceProfile(q), value.name, value.nameQuoted, value.argumentCount());
       if (!op || !isDorisGrammar(op->nativeProfile)) return;
       constructor = op->name;
@@ -2251,7 +2251,7 @@ public:
           } else if (e.kind==ExprKind::Call && !args.empty()) {
             const auto op = builtinOperator(c.model.sourceProfile(), e.name, e.nameQuoted, args.size());
             if (op && op->nativeParameters &&
-                (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+                (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog") &&
                 (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
               const auto &parameters = *op->nativeParameters;
               for (std::size_t i = 0; i < std::min(args.size(), parameters.size()); ++i) {
@@ -2274,7 +2274,7 @@ public:
             }
             if (c.options.extension == SqlExtension::None && op &&
                 (op->name == "RANDOM" || op->name == "RANDOM_NORMAL") &&
-                (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+                (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
               const auto &expected = c.model.types.get(e.sqlType);
               for (auto argument : args) {
                 const auto &value = q.expressions.at(argument);
@@ -2282,13 +2282,13 @@ public:
               }
             }
             if (op && op->kind==RoutineKind::Window &&
-                (!e.routineResolved || (e.routineSchema=="pg_catalog" && e.routineKind==RoutineKind::Window))) {
+                (!e.routineResolved || (e.extraOrEmpty().routineSchema=="pg_catalog" && e.routineKind==RoutineKind::Window))) {
               if (op->name=="NTILE") here(args.front(),integer);
               else if (args.size()>=2 && (op->name=="NTH_VALUE" || op->name=="LAG" || op->name=="LEAD"))
                 here(args[1],integer);
             }
-            if (e.withinGroup && op && op->requiresWithinGroup && args.size()==2 &&
-                (!e.routineResolved || e.routineSchema=="pg_catalog")) {
+            if (e.extraOrEmpty().withinGroup && op && op->requiresWithinGroup && args.size()==2 &&
+                (!e.routineResolved || e.extraOrEmpty().routineSchema=="pg_catalog")) {
               SqlType fraction;
               fraction.family=TypeFamily::Floating;
               fraction.bits=64;
@@ -2296,7 +2296,7 @@ public:
             }
             const bool series=op && op->name=="GENERATE_SERIES" &&
                 c.model.types.get(e.sqlType).family==TypeFamily::Integer &&
-                (!e.routineResolved || e.routineSchema=="pg_catalog");
+                (!e.routineResolved || e.extraOrEmpty().routineSchema=="pg_catalog");
             if (series || (op && !e.routineResolved &&
                 (op->name=="COALESCE" || extremumName(op->name))))
               for (auto id : args) {

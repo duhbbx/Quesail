@@ -400,7 +400,7 @@ void convertCast(ModelProgram &program,ModelStatement &q,ModelExpression &e,Dial
       !syntax.arrayDimensions && original.error.empty() && original.type.family == TypeFamily::Boolean &&
       original.type.opaqueName.empty() && e.operands.size() == 1) {
     const auto &input = q.expressions.at(e.operands.front());
-    if (input.kind == ExprKind::Null || (input.kind == ExprKind::Boolean && !input.unresolvedBooleanName)) {
+    if (input.kind == ExprKind::Null || (input.kind == ExprKind::Boolean && !input.extraOrEmpty().unresolvedBooleanName)) {
       syntax.name = {"BOOLEAN"};
       syntax.nameQuoted = {false};
       e.name = syntax.name;
@@ -1299,7 +1299,7 @@ static bool resolveIntegerSeries(ModelProgram &model, ModelStatement &query, Mod
     arguments = &model.at(table.query - 1);
     if (arguments->projections.size() != 1) return false;
     const auto &call = arguments->expressions.at(arguments->projections.front().expression);
-    if (call.kind != ExprKind::Call || (call.routineResolved && call.routineSchema != "pg_catalog")) return false;
+    if (call.kind != ExprKind::Call || (call.routineResolved && call.extraOrEmpty().routineSchema != "pg_catalog")) return false;
     if (call.name.size() == 1) {
       if (query.context.postgresSearchPathUnknown) return false;
       if (const auto &path = query.context.postgresSearchPath) {
@@ -1348,7 +1348,7 @@ static bool portableCountOperand(const ModelStatement &query, const SqlType &typ
                                  const ModelExpression &value) {
   if (value.kind==ExprKind::Null) return true;
   if (value.kind!=ExprKind::Name || value.name.empty() || value.localSymbol ||
-      value.outputColumn || !value.coalescedBindings.empty() ||
+      value.outputColumn || !value.extraOrEmpty().coalescedBindings.empty() ||
       type.arrayDimensions || !type.opaqueName.empty())return false;
   // A bare range variable can denote the whole composite row in PostgreSQL.
   if(!value.binding && value.name.size()==1)
@@ -1418,7 +1418,7 @@ static bool portableWindowDefault(const ModelStatement &q, ExprId value, const S
 
 static const char *windowTransferRefusal(const ModelProgram &program, const ModelStatement &q,
                                         const ModelExpression &window, Dialect target) {
-  const auto &spec = *window.window;
+  const auto &spec = *window.extraOrEmpty().window;
   const auto &call = q.expressions.at(window.operands.front());
   const auto builtin = builtinOperator(program.sourceDialect, call.name, call.nameQuoted, call.operands.size());
   const auto targetRoutine = builtin ? builtinOperator(target, {builtin->name}, {false}, call.operands.size())
@@ -1428,7 +1428,7 @@ static const char *windowTransferRefusal(const ModelProgram &program, const Mode
       !windowSupportsNullTreatment(program.sourceDialect, builtin->name) ||
       !windowSupportsNullTreatment(target, targetRoutine->name) ||
       (call.routineResolved && (program.sourceDialect != Dialect::PostgreSQL ||
-        call.routineKind != RoutineKind::Window || call.routineSchema != "pg_catalog")))
+        call.routineKind != RoutineKind::Window || call.extraOrEmpty().routineSchema != "pg_catalog")))
     return "the source routine must resolve to a navigation function available in both engines";
   if (call.operands.size() < builtin->minArguments || call.operands.size() > builtin->maxArguments)
     return "window routine argument count differs between engines";
@@ -1455,8 +1455,8 @@ static const char *windowTransferRefusal(const ModelProgram &program, const Mode
   }
   if (call.operands.size() > 1) {
     const auto distance = exactSignedIntegerLiteral(q, call.operands[1], false);
-    const auto minimum = offset && (!window.windowNullTreatment ||
-        window.windowNullTreatment->mode == WindowNullTreatment::Respect) ? 0 : 1;
+    const auto minimum = offset && (!window.extraOrEmpty().windowNullTreatment ||
+        window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Respect) ? 0 : 1;
     if (!distance || *distance < minimum || *distance > 2147483647)
       return "the offset or frame position must be an integer literal accepted by both engines";
   }
@@ -1477,7 +1477,7 @@ static bool hasTotalWindowOrder(const ModelStatement &q, const ModelExpression &
       table.definition->primaryKey.empty())
     return false;
   const auto &definition = *table.definition;
-  const auto &spec = *window.window;
+  const auto &spec = *window.extraOrEmpty().window;
   std::set<std::string_view> orderedColumns;
   for (std::size_t i = 0; i < spec.ordering.size(); ++i) {
     const auto &key = q.expressions.at(window.operands.at(1 + spec.partitions + i));
@@ -1503,7 +1503,7 @@ static WindowBound reversedWindowBound(WindowBound bound) {
 }
 
 static void reverseWindowFrame(ModelExpression &window) {
-  auto &spec = *window.window;
+  auto &spec = *window.extraMut().window;
   for (auto &key : spec.ordering) {
     key.descending = !key.descending;
     key.explicitAscending = !key.descending;
@@ -1553,7 +1553,7 @@ static bool exactNullSafeOperand(const ModelProgram &model, const ModelStatement
       type.sqliteAffinity || !type.opaqueName.empty())
     return false;
   if (e.kind == ExprKind::Name)
-    return e.binding && !e.localSymbol && !e.outputColumn && e.coalescedBindings.empty();
+    return e.binding && !e.localSymbol && !e.outputColumn && e.extraOrEmpty().coalescedBindings.empty();
   return e.kind == ExprKind::Cast && exactIntegerCast(model, q, e, type, type) &&
          (!repeatable || exactNullSafeOperand(model, q, e.operands.front(), target, true));
 }
@@ -1619,7 +1619,7 @@ static bool exactNumericPredicate(const ModelExpression &test, const ExactOperan
 static bool oracleExactNumericOperand(const ModelProgram &model, const ModelStatement &q, ExprId operand) {
   const auto &e = q.expressions.at(operand);
   if (e.kind == ExprKind::Name && e.binding && !e.localSymbol && !e.outputColumn &&
-      e.coalescedBindings.empty()) {
+      e.extraOrEmpty().coalescedBindings.empty()) {
     // Bound NUMBER(p,s) is comparable as PostgreSQL NUMERIC without
     // rounding. Do not assume a target scale for unconstrained NUMBER.
     const auto &type = model.types.get(e.sqlType);
@@ -1701,8 +1701,8 @@ static std::vector<bool> oracleNullTransfers(const ModelProgram &model, const Mo
   for (std::size_t i = 1; i < q.expressions.size(); ++i) {
     const auto &e = q.expressions[i];
     if (e.kind != ExprKind::Call || e.name.size() != 1 || e.routineResolved ||
-        (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.distinct || e.window ||
-        e.aggregateInputOrder || e.oracleMacroExpansion || e.oracleCollectionSubscript) continue;
+        (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.distinct || e.extraOrEmpty().window ||
+        e.extraOrEmpty().aggregateInputOrder || e.oracleOrEmpty().macroExpansion || e.oracleOrEmpty().collectionSubscript) continue;
     const auto name = asciiUpper(e.name.front());
     if (!oracleNullFunctionName(profile, name) || e.operands.size() < 2) continue;
     if (name == "NULLIF" && (e.operands.size() != 2 ||
@@ -1720,7 +1720,7 @@ static std::vector<bool> oracleNullTransfers(const ModelProgram &model, const Mo
       if (arg.kind == ExprKind::Call) {
         if (!dm && arg.name.size() == 1 && asciiUpper(arg.name.front()) == "COUNT" &&
             !arg.routineResolved && (arg.nameQuoted.empty() || !arg.nameQuoted.front()) &&
-            !arg.oracleMacroExpansion && !arg.oracleCollectionSubscript && !arg.window &&
+            !arg.oracleOrEmpty().macroExpansion && !arg.oracleOrEmpty().collectionSubscript && !arg.extraOrEmpty().window &&
             !arg.distinct && arg.operands.size() == 1 &&
             q.expressions.at(arg.operands.front()).kind == ExprKind::Star) return true;
         return !safe.empty() && id < i && safe[id];
@@ -1773,7 +1773,7 @@ static void lowerMySqlConditionals(const ModelProgram &model, ModelStatement &q,
   for (ExprId id = 1; id < size; ++id) {
     const auto &call = q.expressions[id];
     if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
-        (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.window) continue;
+        (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.extraOrEmpty().window) continue;
     const auto name = asciiUpper(call.name.front());
     if (model.sourceDialect == Dialect::MySQL && name == "NULLIF" && !mysqlNullIfPortable(model, q, call))
       issue(errors, call.origin, "NULLIF requires a repeatable operand and equivalent comparison, collation and result types");
@@ -1850,7 +1850,7 @@ static bool sqlServerIntegerFallback(const ModelProgram &model, const ModelState
                                      const ModelExpression &call) {
   if (call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "ISNULL" ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.routineResolved || call.distinct ||
-      call.window || call.operands.size() != 2) return false;
+      call.extraOrEmpty().window || call.operands.size() != 2) return false;
   const auto width = [&](ExprId id) -> int {
     const auto &value = q.expressions.at(id);
     if (value.kind == ExprKind::Null) return 0;
@@ -1921,7 +1921,7 @@ static void transferExtremum(const ModelProgram &model, const ModelStatement &q,
 static void lowerSqlServerChoice(const ModelProgram &model, const ModelStatement &q, ModelExpression &call,
                                  std::vector<ModelExpression> &appended, std::size_t limit,
                                  std::vector<Diagnostic> &errors, const ConversionChanges &change) {
-  if (call.operands.size() < 3 || call.window || call.distinct || call.aggregateInputOrder) {
+  if (call.operands.size() < 3 || call.extraOrEmpty().window || call.distinct || call.extraOrEmpty().aggregateInputOrder) {
     issue(errors, call.origin, "CHOOSE requires a scalar index and candidate values");
     return;
   }
@@ -2326,9 +2326,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (!errors.empty()) return false;
     for (auto &query : model.queries)
       for (auto &value : query.expressions) {
-        if (value.rowBinding) {
-          const auto &scope = model.at(value.rowBinding->scope - 1);
-          if (scope.tables.at(value.rowBinding->table).integerSeries)
+        if (value.extraOrEmpty().rowBinding) {
+          const auto &scope = model.at(value.extraOrEmpty().rowBinding->scope - 1);
+          if (scope.tables.at(value.extraOrEmpty().rowBinding->table).integerSeries)
             issue(errors, value.origin, "a whole-row series reference needs an equivalent target composite type");
         }
         if (source != Dialect::SQLServer || value.kind != ExprKind::Name || value.name.empty() || !value.binding) continue;
@@ -3704,28 +3704,28 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (postgresOracleWindow && usesCoreSqlGrammar(model.sourceExtension))
       for (std::size_t i = 1; i < q.expressions.size(); ++i) {
         auto &window = q.expressions[i];
-        if (window.kind != ExprKind::Window || !window.window || window.operands.empty() ||
-            (!window.windowNullTreatment && !window.windowValuePosition))
+        if (window.kind != ExprKind::Window || !window.extraOrEmpty().window || window.operands.empty() ||
+            (!window.extraOrEmpty().windowNullTreatment && !window.extraOrEmpty().windowValuePosition))
           continue;
         const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
-        if (window.windowNullTreatment && window.windowNullTreatment->mode == WindowNullTreatment::Ignore &&
+        if (window.extraOrEmpty().windowNullTreatment && window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore &&
             status != FeatureStatus::Available) {
           errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion :
                                                                          DiagnosticCode::UnsupportedSyntax,
-                            window.windowNullTreatment->origin,
+                            window.extraOrEmpty().windowNullTreatment->origin,
                             "target must support IGNORE NULLS to preserve the navigation result"});
         } else if (const auto reason = windowTransferRefusal(model, q, window, target)) {
           issue(errors, window.origin, std::string("cannot convert this navigation window: ") + reason);
         } else {
-          if (window.windowValuePosition && window.windowValuePosition->direction == WindowValuePosition::Last) {
-            const auto origin = window.windowValuePosition->origin;
+          if (window.extraOrEmpty().windowValuePosition && window.extraOrEmpty().windowValuePosition->direction == WindowValuePosition::Last) {
+            const auto origin = window.extraOrEmpty().windowValuePosition->origin;
             if (source != Dialect::Oracle || !hasTotalWindowOrder(q, window)) {
               issue(errors, origin, "NTH_VALUE FROM LAST requires ORDER BY to cover a verified primary key on one table");
               continue;
             }
             reverseWindowFrame(window);
             change(Change::WindowValuePosition, origin, "FROM LAST", "reversed ORDER BY and ROWS frame");
-            window.windowValuePosition.reset();
+            window.extraMut().windowValuePosition.reset();
           }
           transferredWindowCalls.insert(window.operands.front());
           transferredWindows.insert(static_cast<ExprId>(i));
@@ -3836,7 +3836,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if (nativeMySql && target == source && targetLanguage.extension == SqlExtension::None) {
-        if (e.mySqlJsonValue && !targetLanguage.mySqlAtLeast(8, 0, 21))
+        if (e.mysqlOrEmpty().jsonValue && !targetLanguage.mySqlAtLeast(8, 0, 21))
           errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "JSON_VALUE requires MySQL 8.0.21 or later"});
         if (e.kind == ExprKind::Window && !e.operands.empty() && !targetLanguage.mySqlAtLeast(8, 0, 14)) {
           const auto &call = q.expressions.at(e.operands.front());
@@ -3868,7 +3868,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
       }
-      if (e.sqlServerTriggerTest) {
+      if (e.sqlServerOrEmpty().triggerTest) {
         if (source != Dialect::SQLServer || source != target || model.sourceExtension != targetLanguage.extension ||
             !options.qualifiers.empty())
           issue(errors, e.origin, "trigger column tests require the original SQL Server trigger subject");
@@ -3884,12 +3884,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             } else if (featureStatus(target, targetLanguage, json->feature) != FeatureStatus::Available) {
               errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
                                 name + " is unavailable in the target SQL Server version"});
-            } else if (e.sqlServerJsonClause && featureStatus(target, targetLanguage,
-                           e.sqlServerJsonClause->requiresJsonInput() ? SqlFeature::SqlServerJsonPathClauses
+            } else if (e.sqlServerOrEmpty().jsonClause && featureStatus(target, targetLanguage,
+                           e.sqlServerOrEmpty().jsonClause->requiresJsonInput() ? SqlFeature::SqlServerJsonPathClauses
                                                                      : SqlFeature::SqlServerIsJsonConstraint)
                            != FeatureStatus::Available) {
-              errors.push_back({DiagnosticCode::UnsupportedVersion, e.sqlServerJsonClause->origin,
-                                e.sqlServerJsonClause->requiresJsonInput()
+              errors.push_back({DiagnosticCode::UnsupportedVersion, e.sqlServerOrEmpty().jsonClause->origin,
+                                e.sqlServerOrEmpty().jsonClause->requiresJsonInput()
                                     ? "native JSON path clauses require SQL Server 2025 or later"
                                     : "ISJSON type constraints require SQL Server 2022 or later"});
             } else if (json->pathIndex && e.operands.size() > json->pathIndex &&
@@ -4214,7 +4214,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         continue;
       }
       if (model.sourceExtension == SqlExtension::ClickHouse && targetLanguage.extension != SqlExtension::ClickHouse &&
-          (e.clickHouseTupleColumnParts || e.kind == ExprKind::ClickHouseTupleElement || e.kind == ExprKind::ClickHouseMap ||
+          (e.clickHouseOrEmpty().tupleColumnParts || e.kind == ExprKind::ClickHouseTupleElement || e.kind == ExprKind::ClickHouseMap ||
            e.kind == ExprKind::ClickHouseMapFromArrays ||
            e.kind == ExprKind::ClickHouseArrayElementOrNull || e.kind == ExprKind::ClickHouseMapProjection ||
            e.kind == ExprKind::Subscript || e.kind == ExprKind::ArrayConstructor ||
@@ -4254,17 +4254,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (e.kind == ExprKind::Subscript && source != target &&
           (source == Dialect::Firebird || target == Dialect::Firebird))
         issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
-      if (e.oracleMacroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
+      if (e.oracleOrEmpty().macroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
                                      !options.qualifiers.empty()))
         issue(errors, e.origin, "Oracle SQL macro expansion requires the original dialect and schema resolution");
-      else if (e.oracleMacroExpansion &&
-               featureStatus(target, targetLanguage, oracleMacroFeature(*e.oracleMacroExpansion)) != FeatureStatus::Available)
+      else if (e.oracleOrEmpty().macroExpansion &&
+               featureStatus(target, targetLanguage, oracleMacroFeature(*e.oracleOrEmpty().macroExpansion)) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, "target Oracle version does not support this SQL macro invocation"});
       if (e.kind == ExprKind::SqlTrim &&
           (source != target || model.sourceExtension != targetLanguage.extension)) {
         const auto asciiString = [&](ExprId id) {
           const auto &operand = q.expressions.at(id);
-          return operand.kind == ExprKind::String && operand.mySqlLiteralIntroducer.empty() &&
+          return operand.kind == ExprKind::String && operand.mysqlOrEmpty().literalIntroducer.empty() &&
               std::all_of(operand.value.begin(), operand.value.end(),
                   [](unsigned char ch) { return ch >= 0x20 && ch < 0x7f; });
         };
@@ -4318,7 +4318,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           e.name.size() == 1 && (asciiUpper(e.name.front()) == "NULLIF" || asciiUpper(e.name.front()) == "COALESCE")) {
         if (std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
               const auto &operand = q.expressions.at(id);
-              return operand.rowBinding || operand.kind == ExprKind::Row || operand.kind == ExprKind::Star;
+              return operand.extraOrEmpty().rowBinding || operand.kind == ExprKind::Row || operand.kind == ExprKind::Star;
             })) {
           issue(errors, e.origin, "conditional expressions on whole PostgreSQL rows require a composite type mapping");
           continue;
@@ -4349,7 +4349,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "Db2 " + e.value + " requires an explicit target session or clock mapping");
         continue;
       }
-      if (source != target && e.aggregateInputOrder) {
+      if (source != target && e.extraOrEmpty().aggregateInputOrder) {
         issue(errors, e.origin, "aggregate ORDER BY requires equivalent target ordering and NULL semantics");
         continue;
       }
@@ -4357,8 +4357,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "COLLATE requires equivalent target collation and coercion rules");
         continue;
       }
-      if (source != target && e.firebirdLiteralCharset) {
-        issue(errors, e.firebirdLiteralCharset->origin,
+      if (source != target && e.dialectOrEmpty().firebirdLiteralCharset) {
+        issue(errors, e.dialectOrEmpty().firebirdLiteralCharset->origin,
               "Firebird character-set introducer requires a verified target encoding and string type");
         continue;
       }
@@ -4531,23 +4531,27 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (e.name.size() > 2)
           mappedName(e.name, e.origin);
       }
-      if (e.window)
-        preserveNullOrdering(q, e.window->ordering, e.origin);
-      if (source!=target && e.withinGroup) {
+      if (e.extra() && e.extra()->window)
+        preserveNullOrdering(q, e.extraMut().window->ordering, e.origin);
+      if (source!=target && e.extraOrEmpty().withinGroup) {
         issue(errors,e.origin,"ordered-set aggregate requires an explicit target mapping");
         continue;
       }
-      if (source != target && e.oracleListAgg) {
-        issue(errors, e.origin, "Oracle LISTAGG requires equivalent overflow, byte limits, ordering and return type");
-        continue;
-      }
-      if (source != target && e.mySqlFullText) {
-        issue(errors, e.origin, "MATCH AGAINST requires a target mapping for tokenization, index coverage and relevance scores");
-        continue;
-      }
-      if (source != target && e.mysqlGroupConcat) {
-        issue(errors, e.origin, "GROUP_CONCAT requires an explicit mapping for aggregate order, separator and length limits");
-        continue;
+      if (source != target && e.hasDialectPayload()) {
+        if (const auto *o = e.oracle(); o && o->listAgg) {
+          issue(errors, e.origin, "Oracle LISTAGG requires equivalent overflow, byte limits, ordering and return type");
+          continue;
+        }
+        if (const auto *m = e.mysql()) {
+          if (m->fullText) {
+            issue(errors, e.origin, "MATCH AGAINST requires a target mapping for tokenization, index coverage and relevance scores");
+            continue;
+          }
+          if (m->groupConcat) {
+            issue(errors, e.origin, "GROUP_CONCAT requires an explicit mapping for aggregate order, separator and length limits");
+            continue;
+          }
+        }
       }
       if (source == Dialect::SQLServer && source != target && e.kind == ExprKind::Variable) {
         issue(errors, e.origin, "SQL Server system variable requires an explicit target session mapping");
@@ -4567,7 +4571,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         // Check session-sensitive reads while the source profile is intact.
         if (source != target || model.sourceExtension != targetLanguage.extension)
           issue(errors, e.origin, "sequence values require an explicit mapping of target session and allocation semantics");
-        else if (!e.oracleSequenceDatabaseLink)
+        else if (!e.oracleOrEmpty().sequenceDatabaseLink)
           mappedName(e.name, e.origin);
         continue;
       }
@@ -4632,29 +4636,30 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "named argument requires a verified mapping to the target routine signature");
         continue;
       }
-      if (e.jsonConstructor) {
+      if (e.extraOrEmpty().jsonConstructor) {
         if (source != target || model.sourceExtension != targetLanguage.extension) {
           issue(errors,e.origin,"JSON constructor requires an explicit target null policy, key syntax and result-type mapping");
           continue;
         }
         if (nativeTsql) {
-          const auto feature = e.jsonConstructor->aggregate ? SqlFeature::SqlServerJsonAggregate :
-              e.jsonConstructor->returningJson ? SqlFeature::SqlServerJsonReturning : SqlFeature::SqlServerJsonConstructor;
+          const auto feature = e.extraOrEmpty().jsonConstructor->aggregate ? SqlFeature::SqlServerJsonAggregate :
+              e.extraOrEmpty().jsonConstructor->returningJson ? SqlFeature::SqlServerJsonReturning : SqlFeature::SqlServerJsonConstructor;
           if (featureStatus(target, targetLanguage, feature) != FeatureStatus::Available)
             errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
                               "this JSON constructor syntax is unavailable in the target SQL Server version"});
         }
       }
-      if(e.window)preserveExclusion(*e.window,e.origin);
-      if (e.windowNullTreatment) {
+      if (e.extra() && e.extra()->window)
+        preserveExclusion(*e.extraMut().window, e.origin);
+      if (e.extraOrEmpty().windowNullTreatment) {
         const auto status = featureStatus(target, targetLanguage, SqlFeature::WindowNullTreatment);
-        const auto &treatment = *e.windowNullTreatment;
+        const auto &treatment = *e.extraOrEmpty().windowNullTreatment;
         const auto id = static_cast<ExprId>(&e - q.expressions.data());
         const bool nativeTarget = source == target || transferredWindows.count(id);
         if (!nativeTarget || status != FeatureStatus::Available) {
           if (treatment.mode == WindowNullTreatment::Respect) {
             change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
-            e.windowNullTreatment.reset();
+            e.extraMut().windowNullTreatment.reset();
           } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
             const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
                               DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
@@ -4662,12 +4667,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
       }
-      if (e.windowValuePosition && (source != target ||
+      if (e.extraOrEmpty().windowValuePosition && (source != target ||
           featureStatus(target, targetLanguage, SqlFeature::WindowValuePosition) != FeatureStatus::Available)) {
-        const auto &position = *e.windowValuePosition;
+        const auto &position = *e.extraOrEmpty().windowValuePosition;
         if (position.direction == WindowValuePosition::First) {
           change(Change::WindowValuePosition, position.origin, "FROM FIRST", "default NTH_VALUE direction");
-          e.windowValuePosition.reset();
+          e.extraMut().windowValuePosition.reset();
         } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
           issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
@@ -4751,7 +4756,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (e.kind == ExprKind::Call && model.sourceExtension != SqlExtension::None &&
           (model.sourceExtension != targetLanguage.extension ||
            !(options.language.nativeProductVersion == targetLanguage.nativeProductVersion)) &&
-          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+          (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
         const auto builtin = builtinOperator(model.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
         if (builtin && builtin->nativeProfile != SqlExtension::None && model.sourceExtension != targetLanguage.extension) {
           issue(errors, e.origin, builtin->name + " requires an explicit mapping for the target product");
@@ -4849,7 +4854,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin,
               "session variables/bind parameters require an explicit target "
               "binding policy");
-      if (e.unresolvedBooleanName)
+      if (e.extraOrEmpty().unresolvedBooleanName)
         issue(errors, e.origin, "SQLite TRUE/FALSE needs column metadata to distinguish a name from a literal");
       if (e.kind == ExprKind::Binary &&
           (e.value == "/" || e.value == "%" || e.value == "DIV" || e.value == "XOR" || e.value == "ILIKE" ||
@@ -4897,7 +4902,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           e.name = {n};
           e.nameQuoted = {false};
           e.routineResolved = false;
-          e.routineSchema.clear();
+          e.extraMut().routineSchema.clear();
           continue;
         }
         if ((source == Dialect::Db2 || target == Dialect::Db2) &&
@@ -4918,7 +4923,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, e.origin,
                 "character length functions differ for empty strings/trailing "
                 "spaces in this target");
-        if(e.routineResolved && portableCalls.count(n) && e.routineSchema!="pg_catalog")
+        if(e.routineResolved && portableCalls.count(n) && e.extraOrEmpty().routineSchema!="pg_catalog")
           issue(errors,e.origin,"resolved source routine cannot be assumed equivalent to a target builtin with the same name");
         if (e.name.size() != 1 || !portableCalls.count(n))
           issue(errors, e.origin,
@@ -4941,7 +4946,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
         auto call=q.expressions.at(e.operands.front());
         const auto native=builtinOperator(source,call.name,call.nameQuoted,call.operands.size());
-        const bool resolved=!call.routineResolved || (call.routineSchema=="pg_catalog" &&
+        const bool resolved=!call.routineResolved || (call.extraOrEmpty().routineSchema=="pg_catalog" &&
             call.routineKind==RoutineKind::Aggregate && call.routineVolatility==FunctionVolatility::Immutable);
         if(call.kind!=ExprKind::Call || !native || native->name!="COUNT" || !resolved ||
            call.distinct || call.operands.size()!=1) {
@@ -5827,7 +5832,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
             options.language.extension == SqlExtension::None && targetLanguage.extension == SqlExtension::None &&
             options.qualifiers.empty() && std::any_of(program.queries.begin(), program.queries.end(), [](const auto &query) {
               return std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
-                return expression.oracleMacroExpansion.has_value();
+                return expression.oracleOrEmpty().macroExpansion.has_value();
               });
             });
         if (verifyOracleMacros) targetNames = context.namesAtStatement(options.names);

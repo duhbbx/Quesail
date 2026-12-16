@@ -66,9 +66,9 @@ flowchart LR
 - **验收标准**：双份 `inferModelTypes` 逻辑归零；词法核心规则收敛单轨；`quesail-sql-*` 10/10 与全量 CTest/UI 测试通过。
 
 ### Phase 2：核心 IR 瘦身（Side-Table 方言扩展机制）
-- [ ] **2.1 提纯核心 `ModelExpression` / `Statement` 字段**：保留跨方言公共语义热字段。
-- [ ] **2.2 引入稀疏 Side-Table / `DialectPayload`**：将 Oracle 集合/宏、ClickHouse Tuple/Substitution、Redshift SUPER、Trino Row、DuckDB Lambda、Firebird Charset 等方言私有状态抽离为按需索引的分组扩展槽。
-- [ ] **2.3 同步瘦身消费者检查**：为 `dump` / `printer` / `conversion` 提供统一的扩展检查钩子，防止漏判未知方言载荷。
+- [x] **2.1 提纯核心 `ModelExpression` / `Statement` 字段**：保留跨方言公共语义热字段。
+- [x] **2.2 引入稀疏 Side-Table / `DialectPayload`**：将 Oracle 集合/宏、ClickHouse Tuple/Substitution、Redshift SUPER、Trino Row、DuckDB Lambda、Firebird Charset 等方言私有状态抽离为按需索引的分组扩展槽。
+- [x] **2.3 同步瘦身消费者检查**：为 `dump` / `printer` / `conversion` 提供统一的扩展检查钩子，防止漏判未知方言载荷。
 - **验收标准**：`ModelExpression` 结构体字段数量显著下降（目标 ≤ 20 个核心字段）；内存与回归测试全部通过。
 
 ### Phase 3：语法层容错升级与前端继承扁平化
@@ -105,3 +105,7 @@ flowchart LR
   - 统一词法规则层：新增 `include/quesail/sql/lexical_rules.hpp` + `src/sql/compiler/lexical_rules.cpp`，重构 `src/sql/lexer.cpp`（摆脱 `compiler.hpp` 依赖并复用 `lexical::*`）及 `src/sql/compiler/lexer.cpp`（复用 `scanBlockComment`）；新增客户端 `CoreTest` 与编译器 `unifiedLexerRulesParity` 校验。
   - 退役双轨类型推断与目录化：`operator_catalog.hpp` 新增 `OperatorResultRule`；删除 `semantic.cpp` / `parser.hpp` / `model_select.cpp` 中的 `inferModelTypes`，在 `type_inference.cpp` / `type_inference_calls.cpp` 中按根语句增量执行 `inferSqlTypes` 并同步视图与衍生表定义；新增 `phase1TypeCategoryParity` 校验。
   - 验证结果：`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（167.3s）；`bash scripts/check-ui-standards.sh` 8/8 通过。
+- **Phase 2（已完成）**：
+  - 核心 IR / AST 大型字段间接化：新增 `include/quesail/sql/compiler/ir_box.hpp`（`CopyableBox<T>` / `IndirectOptional<T>`，8 字节深拷贝语义），收缩 `TableSource`（1,864 B → **784 B**）、`Statement`（19,768 B → **3,032 B**）、`ModelTable`（2,000 B → **912 B**）、`ModelStatement`（22,872 B → **3,880 B**）。
+  - 稀疏方言扩展载荷与消费者收敛：提纯 `ModelExpression`（88 字段 / 1,344 B → **19 核心热字段 / 240 B**），引入惰性分组 `ModelExpressionExt`（272 B，普通 SQL 表达式 `ext == nullptr` 零分配）及 `ExprDialectPayload` 掩码与 `dialectPayloadMask()` / `hasDialectPayloadOutside()` / `firstDialectPayloadName()` / `forEachDialectPayload()` 统一钩子，收敛 `dump` / `printer` / `conversion` 检查并迁移 ~990 处冷字段调用点；新增 `phase2IrSlimmingAndPayloads` 回归校验。
+  - 验证结果：全量构建 0 错误通过；`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（167.9s）；`bash scripts/check-ui-standards.sh` 8/8 通过。

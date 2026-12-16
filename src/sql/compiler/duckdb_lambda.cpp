@@ -93,11 +93,11 @@ void validateDuckDbLambdas(Compilation &c) {
     std::vector<bool> used(query.expressions.size()), columnSelector(query.expressions.size());
     for (const auto &call : query.expressions) {
       checkStop(c);
-      if (call.duckDbColumns && call.duckDbColumns->kind == DuckDbColumnSelectionKind::Lambda) {
+      if (call.duckDbOrEmpty().columns && call.duckDbOrEmpty().columns->kind == DuckDbColumnSelectionKind::Lambda) {
         const auto id = call.operands.front();
         used[id] = columnSelector[id] = true;
         const auto &lambda = query.expressions.at(id);
-        if (lambda.duckDbLambda->size() > 2)
+        if (lambda.duckDbOrEmpty().lambda->size() > 2)
           c.report(DiagnosticCode::RoutineArgumentCount, lambda.origin,
                    "DuckDB COLUMNS lambda needs a column name and optional index");
         const auto &body = query.expressions.at(lambda.operands.front());
@@ -109,15 +109,15 @@ void validateDuckDbLambdas(Compilation &c) {
       const auto kind = duckDbLambdaFunction(call.name);
       const auto id = call.operands[1];
       const auto &lambda = query.expressions.at(id);
-      if (!kind || !lambda.duckDbLambda) continue;
+      if (!kind || !lambda.duckDbOrEmpty().lambda) continue;
       used[id] = true;
       const bool reduce = *kind == DuckDbLambdaFunction::Reduce;
       const std::size_t parameters = reduce ? 2 : 1;
-      if (lambda.duckDbLambda->size() < parameters || lambda.duckDbLambda->size() > parameters + 1)
+      if (lambda.duckDbOrEmpty().lambda->size() < parameters || lambda.duckDbOrEmpty().lambda->size() > parameters + 1)
         c.report(DiagnosticCode::RoutineArgumentCount, lambda.origin,
                  reduce ? "DuckDB reduction lambdas need accumulator, element and optional index"
                         : "DuckDB list lambdas need an element and optional index");
-      if (call.argumentCount() > (reduce ? 3u : 2u) || call.distinct || call.aggregateInputOrder)
+      if (call.argumentCount() > (reduce ? 3u : 2u) || call.distinct || call.extraOrEmpty().aggregateInputOrder)
         c.report(DiagnosticCode::RoutineArgumentCount, call.origin,
                  "invalid arguments for a DuckDB higher-order list function");
       const auto &input = query.expressions.at(call.operands.front());
@@ -146,7 +146,7 @@ void validateDuckDbLambdas(Compilation &c) {
     for (ExprId id = 1; id < query.expressions.size(); ++id) {
       checkStop(c);
       const auto &lambda = query.expressions[id];
-      if (!lambda.duckDbLambda) continue;
+      if (!lambda.duckDbOrEmpty().lambda) continue;
       if (!used[id]) {
         c.report(DiagnosticCode::UnsupportedSyntax, lambda.origin,
                  "this DuckDB lambda consumer has no local semantic model");
@@ -162,13 +162,13 @@ void validateDuckDbLambdas(Compilation &c) {
                    "DuckDB lambda expressions do not support subqueries");
           break;
         }
-        if (columnSelector[id] && ((part.kind == ExprKind::Name && !part.duckDbLambdaSymbol) ||
-                                   part.duckDbColumns || part.kind == ExprKind::Star)) {
+        if (columnSelector[id] && ((part.kind == ExprKind::Name && !part.duckDbOrEmpty().lambdaSymbol) ||
+                                   part.duckDbOrEmpty().columns || part.kind == ExprKind::Star)) {
           c.report(DiagnosticCode::InvalidQueryShape, part.origin,
                    "DuckDB COLUMNS lambda can refer to lambda parameters only");
           break;
         }
-        if (!part.duckDbLambda || columnSelector[id])
+        if (!part.duckDbOrEmpty().lambda || columnSelector[id])
           pending.insert(pending.end(), part.operands.begin(), part.operands.end());
       }
     }

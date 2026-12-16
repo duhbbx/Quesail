@@ -645,9 +645,9 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const auto collectionTypeOf = [&](const ModelExpression &value, ProceduralScopeId scope,
                                     std::size_t offset) -> OracleCollectionTypeId {
-    if (value.oracleAssociativeConstructor) return value.oracleAssociativeConstructor;
-    if (value.localSymbol && !value.localRecordMember && value.kind != ExprKind::OracleRecordField &&
-        !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
+    if (value.oracleOrEmpty().associativeConstructor) return value.oracleOrEmpty().associativeConstructor;
+    if (value.localSymbol && !value.extraOrEmpty().localRecordMember && value.kind != ExprKind::OracleRecordField &&
+        !value.oracleOrEmpty().collectionSubscript && !value.oracleOrEmpty().collectionMethod)
       return out.ast.symbols.at(value.localSymbol).oracleCollectionType;
     if (value.kind != ExprKind::Call || value.name.empty() || value.name.size() > 2) return 0;
     for (; scope; scope = out.ast.scopes.at(scope).parent) {
@@ -686,9 +686,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       -> std::shared_ptr<const OracleCollectionBinding> {
     if (value.kind != ExprKind::Name || !value.localSymbol) return {};
     const auto &symbol = out.ast.symbols.at(value.localSymbol);
-    if (value.localRecordMember) {
+    if (value.extraOrEmpty().localRecordMember) {
       const auto *field = oracleRecordField(symbol.oracleRecordType,
-          value.name.end() - value.localRecordMembers, value.name.end());
+          value.name.end() - value.extraOrEmpty().localRecordMembers, value.name.end());
       if (field && field->collectionType) return collectionTypes.at(field->collectionType);
       return oracleSystemCollection(type.opaqueName);
     }
@@ -757,7 +757,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (value.kind == ExprKind::Parameter && !value.localSymbol && !value.value.empty() && value.value.front() == ':')
         continue;
       if (!value.localSymbol || (value.kind != ExprKind::Name && value.kind != ExprKind::OracleRecordField &&
-                                 !value.oracleCollectionSubscript)) {
+                                 !value.oracleOrEmpty().collectionSubscript)) {
         report({DiagnosticCode::InvalidQueryShape, origin, clause + " requires a writable PL/SQL destination"});
         return;
       }
@@ -770,8 +770,8 @@ void lower(RoutineCompilation &out, const std::string &source,
       ProceduralWriteTarget target{symbol.id, {}, origin, origin};
       auto collection = collectionBinding(symbol);
       auto record = symbol.record ? proceduralRecordType(out, scope, symbol.id) : nullptr;
-      if (value.localRecordMember) {
-        const auto first = value.name.end() - value.localRecordMembers;
+      if (value.extraOrEmpty().localRecordMember) {
+        const auto first = value.name.end() - value.extraOrEmpty().localRecordMembers;
         target.field = *first;
         target.fieldPath.assign(std::next(first), value.name.end());
         const auto *declared = oracleRecordField(symbol.oracleRecordType, first, value.name.end());
@@ -781,19 +781,19 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       const bool postfixField = value.kind == ExprKind::OracleRecordField;
       if (postfixField) {
-        const auto field = findProceduralRecordField(value.localRecord, value.name.begin(), value.name.end());
+        const auto field = findProceduralRecordField(value.extraOrEmpty().localRecord, value.name.begin(), value.name.end());
         record = field.nested;
         collection = field.column ? field.column->oracleCollection : nullptr;
-      } else if (value.oracleCollectionSubscript) {
-        record = value.oracleSubscriptReceiver->elementRecord;
-        collection = value.oracleSubscriptReceiver->elementCollection;
+      } else if (value.oracleOrEmpty().collectionSubscript) {
+        record = value.oracleOrEmpty().subscriptReceiver->elementRecord;
+        collection = value.oracleOrEmpty().subscriptReceiver->elementCollection;
       }
       if (bulk) {
-        if ((postfixField || value.oracleCollectionSubscript) && !collection && !record) {
+        if ((postfixField || value.oracleOrEmpty().collectionSubscript) && !collection && !record) {
           report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires a collection destination"});
           return;
         }
-        if (!postfixField && !value.oracleCollectionSubscript) checkBulkTarget(scope, target);
+        if (!postfixField && !value.oracleOrEmpty().collectionSubscript) checkBulkTarget(scope, target);
         else {
           const auto check = [&](const std::shared_ptr<const OracleCollectionBinding> &field) {
             if (!field)
@@ -819,7 +819,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       report({DiagnosticCode::InvalidQueryShape, firstOrigin, clause + " output count does not match the destination"});
   };
   const auto checkBulkInputCollection = [&](const ModelExpression &value) {
-    const auto &receiver = value.oracleSubscriptReceiver;
+    const auto &receiver = value.oracleOrEmpty().subscriptReceiver;
     if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
       report({DiagnosticCode::InvalidQueryShape, value.origin, "bulk SQL requires integer collection indices"});
   };
@@ -855,7 +855,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       while (value->kind == ExprKind::OracleRecordField)
         value = &query.expressions.at(value->operands.front());
       const ModelExpression *bound = nullptr;
-      if (binding.directSubscriptSyntax && value->oracleCollectionSubscript) {
+      if (binding.directSubscriptSyntax && value->oracleOrEmpty().collectionSubscript) {
         const auto &subscript = query.expressions.at(value->operands.back());
         if (subscript.kind == ExprKind::Name && subscript.localSymbol == index) {
           bulkRead = true;
@@ -907,7 +907,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       } else if (value.query || type.family == TypeFamily::Date || type.family == TypeFamily::Timestamp ||
                  type.family == TypeFamily::Time || type.family == TypeFamily::Interval ||
                  type.family == TypeFamily::Boolean || type.family == TypeFamily::Binary ||
-                 type.family == TypeFamily::VarBinary || (value.localRecord && !value.localRecordMember) ||
+                 type.family == TypeFamily::VarBinary || (value.extraOrEmpty().localRecord && !value.extraOrEmpty().localRecordMember) ||
                  forallCollection(value, type)) {
         report({DiagnosticCode::InvalidQueryShape, input.syntax.expression,
                 "FORALL bounds must be convertible to a PL/SQL integer"});
@@ -958,7 +958,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       for (std::size_t access = 1; access < query.expressions.size(); ++access) {
         if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
         const auto &value = query.expressions[access];
-        if (!value.oracleCollectionSubscript || intermediateAccess[access]) continue;
+        if (!value.oracleOrEmpty().collectionSubscript || intermediateAccess[access]) continue;
         const auto id = value.operands.back();
         const auto &index = query.expressions.at(id);
         if (index.kind != ExprKind::Name || index.localSymbol != statement.target || destinations[id]) continue;
@@ -1537,7 +1537,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                 numeric = !type.arrayDimensions && (type.family == TypeFamily::Unknown ||
                     type.family == TypeFamily::Integer || type.family == TypeFamily::Numeric || type.family == TypeFamily::Decimal ||
                     type.family == TypeFamily::Floating);
-                if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript &&
+                if (value.localSymbol && !value.extraOrEmpty().localRecordMember && !value.oracleOrEmpty().collectionSubscript &&
                     value.kind != ExprKind::OracleRecordField) {
                   const auto &symbol = out.ast.symbols.at(value.localSymbol);
                   if (symbol.record || collectionBinding(symbol)) numeric = false;
@@ -1904,7 +1904,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                  asciiUpper(root.tables[0].name.back()) == "DUAL");
             if (scalarScope)
               for (const auto &e : root.expressions)
-                if (e.kind == ExprKind::Name && !e.localRecord &&
+                if (e.kind == ExprKind::Name && !e.extraOrEmpty().localRecord &&
                     e.origin.begin == d.range.begin &&
                     e.origin.end == d.range.end)
                   d.message = "undeclared procedural variable: " +
@@ -1969,7 +1969,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment requires one PL/SQL collection destination"});
         } else {
           const auto &target = query.expressions.at(query.projections.front().expression);
-          if (!target.localSymbol || (!target.oracleCollectionSubscript && target.kind != ExprKind::OracleRecordField))
+          if (!target.localSymbol || (!target.oracleOrEmpty().collectionSubscript && target.kind != ExprKind::OracleRecordField))
             report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment requires a writable PL/SQL collection destination"});
           else if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, out.ast.symbols.at(target.localSymbol)))
             report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment cannot write to a read-only collection"});
@@ -1992,10 +1992,10 @@ void lower(RoutineCompilation &out, const std::string &source,
             auto shape = local ? collectionTypes.at(local) : oracleSystemCollection(valueType.opaqueName);
             if (!shape && value.kind == ExprKind::Call)
               shape = oracleSystemCollection(value.name);
-            if (!shape && value.localSymbol && !value.localRecordMember &&
-                !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
+            if (!shape && value.localSymbol && !value.extraOrEmpty().localRecordMember &&
+                !value.oracleOrEmpty().collectionSubscript && !value.oracleOrEmpty().collectionMethod)
               shape = collectionBinding(out.ast.symbols.at(value.localSymbol));
-            if (selfSource || (!shape && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
+            if (selfSource || (!shape && (valueType.family != TypeFamily::Unknown || value.extraOrEmpty().localRecord))) {
               if (!completionAt)
                 report({DiagnosticCode::InvalidQueryShape, node.expression, selfSource
                     ? "a collection iteration source cannot be its own uninitialized iterand"
@@ -2094,8 +2094,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (root.projections.size() == 1) {
           const auto &value = root.expressions.at(root.projections.front().expression);
           const auto &destination = out.ast.symbols[node.target];
-          if (value.oracleRecordConstructor && destination.oracleRecordType &&
-              value.oracleRecordConstructor != destination.oracleRecordType)
+          if (value.oracleOrEmpty().recordConstructor && destination.oracleRecordType &&
+              value.oracleOrEmpty().recordConstructor != destination.oracleRecordType)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "record constructor type differs from the destination's declared type"});
           if (destination.oracleCollectionType && !node.oracleCollectionIndex)
@@ -2723,16 +2723,16 @@ void lower(RoutineCompilation &out, const std::string &source,
             e.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
           }
           e.origin = shiftRange(e.origin);
-          shiftLink(e.oracleRoutineLink);
-          if (e.sqlServerTriggerTest && e.sqlServerTriggerTest->column) {
-            auto test = std::make_shared<SqlServerTriggerTest>(*e.sqlServerTriggerTest);
+          if (e.oracle() && e.oracle()->routineLink) shiftLink(e.oracleMut().routineLink);
+          if (e.sqlServerOrEmpty().triggerTest && e.sqlServerOrEmpty().triggerTest->column) {
+            auto test = std::make_shared<SqlServerTriggerTest>(*e.sqlServerOrEmpty().triggerTest);
             test->columnOrigin = shiftRange(test->columnOrigin);
-            e.sqlServerTriggerTest = std::move(test);
+            e.sqlServerMut().triggerTest = std::move(test);
           }
-          if (e.sqlServerJsonClause) {
-            auto clause = std::make_shared<SqlServerJsonClause>(*e.sqlServerJsonClause);
+          if (e.sqlServerOrEmpty().jsonClause) {
+            auto clause = std::make_shared<SqlServerJsonClause>(*e.sqlServerOrEmpty().jsonClause);
             clause->origin = shiftRange(clause->origin);
-            e.sqlServerJsonClause = std::move(clause);
+            e.sqlServerMut().jsonClause = std::move(clause);
           }
           if (e.kind == ExprKind::OracleCursorAttribute && !completionAt) {
             if (q.id != lowered.code.roots.front()) {
@@ -2777,11 +2777,11 @@ void lower(RoutineCompilation &out, const std::string &source,
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
           const bool firebirdLocal = q.context.firebirdPsql && e.kind == ExprKind::Parameter;
           if (out.ast.dialect == Dialect::SQLServer &&
-              (!tsqlLocal || e.sqlServerScalar || sqlServerLocalTable(q.context, e.value) ||
+              (!tsqlLocal || e.sqlServerOrEmpty().scalar || sqlServerLocalTable(q.context, e.value) ||
                (out.ast.anonymousBlock && !q.context.sqlServerScalarsComplete)))
             continue;
-          if (e.binding || e.rowBinding || e.localSymbol || e.oracleIteratorSymbol ||
-              e.outputColumn || !e.coalescedBindings.empty())
+          if (e.binding || e.extraOrEmpty().rowBinding || e.localSymbol || e.oracleOrEmpty().iteratorSymbol ||
+              e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty())
             continue;
           // The SQL binder handles columns in its relation scopes. Missing
           // catalog metadata can leave those names unresolved by design.

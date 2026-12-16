@@ -10,8 +10,8 @@ using Fields = std::array<int,7>;
 
 bool roundingCall(const ModelExpression &call) {
   if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
-      call.oracleMacroExpansion || call.oracleCollectionSubscript || call.distinct ||
-      call.aggregateInputOrder || call.window || call.withinGroup ||
+      call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript || call.distinct ||
+      call.extraOrEmpty().aggregateInputOrder || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
       call.operands.empty() || call.operands.size() > 2) return false;
   return oracleRounding(asciiUpper(call.name.front()));

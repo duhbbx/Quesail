@@ -56,7 +56,7 @@ inline std::string postgresOutputLabel(const ModelStatement &query, const ModelE
       return expr->name.empty() ? std::string{} : expr->name.back();
     case ExprKind::Case:
       if (!weak) weak = expr;
-      if (expr->operands.empty() || expr->implicitCaseElse) break;
+      if (expr->operands.empty() || expr->extraOrEmpty().implicitCaseElse) break;
       expr = &query.expressions.at(expr->operands.back());
       continue;
     case ExprKind::Cast: case ExprKind::Collate: case ExprKind::Subscript:
@@ -137,8 +137,8 @@ inline bool postgresSameTarget(const ModelStatement &query, std::size_t first, s
       continue;
     }
     if (x.kind == ExprKind::Name && !x.binding && !y.binding && !x.localSymbol &&
-        query.tables.size() == 1 && query.scope.tables.size() == 1 && !x.rowBinding && !y.rowBinding &&
-        x.coalescedBindings.empty() && y.coalescedBindings.empty()) {
+        query.tables.size() == 1 && query.scope.tables.size() == 1 && !x.extraOrEmpty().rowBinding && !y.extraOrEmpty().rowBinding &&
+        x.extraOrEmpty().coalescedBindings.empty() && y.extraOrEmpty().coalescedBindings.empty()) {
       // Without a catalog a and t.a can both be unresolved. If t is the
       // only visible input, a successful resolution identifies the same slot.
       const auto &source = query.scope.tables.front().name;
@@ -156,8 +156,8 @@ inline bool postgresSameTarget(const ModelStatement &query, std::size_t first, s
     case ExprKind::IsNull: case ExprKind::TruthTest:
       break;
     case ExprKind::Call:
-      if (x.withinGroup || y.withinGroup || x.aggregateInputOrder || y.aggregateInputOrder ||
-          x.postgresJson || y.postgresJson || x.window || y.window) return false;
+      if (x.extraOrEmpty().withinGroup || y.extraOrEmpty().withinGroup || x.extraOrEmpty().aggregateInputOrder || y.extraOrEmpty().aggregateInputOrder ||
+          x.postgresOrEmpty().json || y.postgresOrEmpty().json || x.extraOrEmpty().window || y.extraOrEmpty().window) return false;
       break;
     case ExprKind::Cast: case ExprKind::TypedLiteral: {
       if (!x.castType || !y.castType) return false;
@@ -187,7 +187,7 @@ inline std::shared_ptr<const SqlType> postgresViewFieldType(const ModelStatement
   while (expr->kind == ExprKind::Collate && expr->operands.size() == 1)
     expr = &source.expressions.at(expr->operands.front());
   std::shared_ptr<const SqlType> type;
-  if (expr->kind == ExprKind::Name && expr->binding && expr->coalescedBindings.empty() &&
+  if (expr->kind == ExprKind::Name && expr->binding && expr->extraOrEmpty().coalescedBindings.empty() &&
       expr->binding->scope == source.id && expr->binding->table < source.tables.size()) {
     const auto &shape = source.tables[expr->binding->table].definition;
     if (shape && expr->binding->column < shape->columns.size())

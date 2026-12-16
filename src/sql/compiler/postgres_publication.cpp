@@ -78,7 +78,7 @@ void validateFilter(Compilation &c, const ModelStatement &scope) {
         std::find(systemColumns.begin(), systemColumns.end(), expression.name.back()) != systemColumns.end();
     if (expression.query || expression.kind == ExprKind::Parameter || expression.kind == ExprKind::Window ||
         expression.kind == ExprKind::AggregateFilter || expression.kind == ExprKind::Star || expression.kind == ExprKind::Subscript ||
-        expression.rowBinding || systemColumn || (expression.kind == ExprKind::Collate && notSystemName(expression.name)) ||
+        expression.extraOrEmpty().rowBinding || systemColumn || (expression.kind == ExprKind::Collate && notSystemName(expression.name)) ||
         (expression.castType && notSystemName(expression.castType->name))) {
       c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                "this expression is unavailable in a PostgreSQL publication row filter");
@@ -88,7 +88,7 @@ void validateFilter(Compilation &c, const ModelStatement &scope) {
       const auto kind = callKind(expression, c.dialect);
       const auto volatility = callVolatility(expression, c.dialect);
       if (notSystemName(expression.name) ||
-          (expression.routineResolved && !expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
+          (expression.routineResolved && !expression.extraOrEmpty().routineSchema.empty() && expression.extraOrEmpty().routineSchema != "pg_catalog") ||
           (kind != RoutineKind::Unknown && kind != RoutineKind::Scalar) ||
           volatility == FunctionVolatility::Stable || volatility == FunctionVolatility::Volatile)
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin,

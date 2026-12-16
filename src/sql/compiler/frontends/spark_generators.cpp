@@ -229,7 +229,7 @@ IntegerConstant sparkIntegerConstant(const ModelStatement &query, ExprId id, std
   if (depth >= 32) return {};
   const auto &entry = query.expressions.at(id);
   if (entry.kind == ExprKind::Null) return {ConstantStatus::Null};
-  if (entry.binding || entry.rowBinding || entry.query || entry.kind == ExprKind::Name ||
+  if (entry.binding || entry.extraOrEmpty().rowBinding || entry.query || entry.kind == ExprKind::Name ||
       entry.kind == ExprKind::Variable) return {ConstantStatus::NonConstant};
   if (entry.kind == ExprKind::Number) {
     std::string_view text = entry.value;

@@ -169,7 +169,7 @@ class PlanRenderer {
       pending.pop_back();
       const auto &e=modelExpression(plan,part);
       visit(e.origin);
-      if (e.localSymbol || (e.window && (!windowed || e.kind!=ExprKind::Window)) ||
+      if (e.localSymbol || (e.extraOrEmpty().window && (!windowed || e.kind!=ExprKind::Window)) ||
           (e.distinct && e.kind!=ExprKind::Call))
         fail(e.origin,"relational SQL expression contains procedural or window state");
       if (!e.query && (e.kind==ExprKind::Subquery || e.kind==ExprKind::Exists ||
@@ -198,7 +198,7 @@ class PlanRenderer {
           fail(e.origin,"relational SQL supports typed integer ROW keys in grouped expressions");
         break;
       case ExprKind::Window:
-        if (!windowed || !e.window || e.operands.empty())
+        if (!windowed || !e.extraOrEmpty().window || e.operands.empty())
           fail(e.origin,"relational SQL window expression needs a window projection");
         break;
       case ExprKind::Call: {
@@ -207,7 +207,7 @@ class PlanRenderer {
         if (grouped && !e.distinct && e.operands.size()==2 && e.name.size()==2 &&
             e.name[0]=="pg_catalog" && e.name[1]=="numeric_div") break;
         const auto routine=builtinOperator(Dialect::PostgreSQL,e.name,e.nameQuoted,e.operands.size());
-        if (!routine || (e.routineResolved && (e.routineSchema!="pg_catalog" ||
+        if (!routine || (e.routineResolved && (e.extraOrEmpty().routineSchema!="pg_catalog" ||
                 e.routineKind!=routine->kind || e.routineVolatility!=FunctionVolatility::Immutable)))
           fail(e.origin,"relational SQL needs a verified PostgreSQL aggregate call");
         const auto name=routine->name;
@@ -1025,7 +1025,7 @@ class PlanRenderer {
     const auto &expression = modelExpression(plan, ref);
     const auto &call = expression.kind == ExprKind::AggregateFilter && expression.operands.size() == 2
         ? modelExpression(plan, {ref.query, expression.operands.front()}) : expression;
-    if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct || call.window)
+    if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct || call.extraOrEmpty().window)
       return false;
     const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
     const auto &value = modelExpression(plan, {ref.query, call.operands.front()});
@@ -1180,7 +1180,7 @@ class PlanRenderer {
     element.arrayDimensions=0;
     if (!signedIntegerBits(element)) fail(argument.origin,"native array expansion requires exact integer elements");
     if (argument.kind==ExprKind::Name && argument.binding && !argument.outputColumn &&
-        !argument.localSymbol && argument.coalescedBindings.empty()) {
+        !argument.localSymbol && argument.extraOrEmpty().coalescedBindings.empty()) {
       const auto &binding=*argument.binding;
       const auto &scope=modelQuery(plan,binding.scope);
       const auto &definition=scope.tables.at(binding.table).definition;

@@ -79,7 +79,7 @@ void resolveOracleGroupingAll(Compilation &c, ModelStatement &q) {
       const auto ref = pending.back();
       pending.pop_back();
       const auto &value = q.expressions.at(ref);
-      excluded = value.query || value.window || value.kind == ExprKind::Window || value.kind == ExprKind::AggregateFilter;
+      excluded = value.query || value.extraOrEmpty().window || value.kind == ExprKind::Window || value.kind == ExprKind::AggregateFilter;
       if (value.kind == ExprKind::Call) {
         const auto kind = callKind(value, Dialect::Oracle);
         const auto native = !value.routineResolved ?

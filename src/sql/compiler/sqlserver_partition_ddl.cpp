@@ -162,7 +162,7 @@ std::optional<Diagnostic> validateSqlServerPartitionExpression(Compilation &c, c
     if (expression.query || expression.kind == ExprKind::Window)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, expression.origin,
                         "SQL Server partition expressions cannot contain a subquery or window expression"};
-    if (expression.kind == ExprKind::Name && !expression.localSymbol && !expression.sqlServerScalar)
+    if (expression.kind == ExprKind::Name && !expression.localSymbol && !expression.sqlServerOrEmpty().scalar)
       return Diagnostic{DiagnosticCode::UnknownColumn, expression.origin,
                         "SQL Server partition expressions have no row column scope"};
     pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());

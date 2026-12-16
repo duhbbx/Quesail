@@ -218,7 +218,7 @@ class Interpreter {
     return slot;
   }
   std::size_t binding(const ModelExpression &expression, const RelNode *input) const {
-    if (!input || !expression.binding || !expression.coalescedBindings.empty())
+    if (!input || !expression.binding || !expression.extraOrEmpty().coalescedBindings.empty())
       fail(expression.origin, "local evaluator requires a directly bound input column");
     const auto &column = *expression.binding;
     const auto &owner = modelQuery(plan, column.scope);
@@ -266,7 +266,7 @@ class Interpreter {
         return;
       }
     }
-    if (e.localSymbol || e.window)
+    if (e.localSymbol || e.extraOrEmpty().window)
       fail(e.origin, "expression has a procedure, subquery or unsupported window dependency");
     const bool usesOperator = (e.kind == ExprKind::Binary && e.value != "AND" && e.value != "OR") ||
         (e.kind == ExprKind::Unary && e.value != "NOT") ||
@@ -343,7 +343,7 @@ class Interpreter {
       instruction(out, {Op::Literal, e.origin});
       return;
     case ExprKind::Boolean:
-      if (e.unresolvedBooleanName)
+      if (e.extraOrEmpty().unresolvedBooleanName)
         fail(e.origin, "SQLite Boolean word needs known column names");
       if (sqlite && input) {
         step(e.origin, input->outputs.size());
@@ -458,7 +458,7 @@ class Interpreter {
     case ExprKind::Call: {
       // Native conditional expressions have different evaluation contracts.
       if (!nativePostgres(plan.program.sourceProfile()) || e.routineResolved || e.name.size() != 1 ||
-          (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.window || e.distinct || e.operands.empty()) break;
+          (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.extraOrEmpty().window || e.distinct || e.operands.empty()) break;
       const auto &result = plan.program.types.get(e.sqlType);
       const auto name = uppercase(e.name.front());
       if (!signedIntegerBits(result) && !numericType(result) && !plainBoolean(result)) {
@@ -1411,8 +1411,8 @@ class Interpreter {
     std::unique_ptr<OrderedCounts> ordered;
   };
   std::optional<OperatorInfo> nativeOperator(const ModelExpression &call, RoutineKind kind) const {
-    if (call.kind != ExprKind::Call || call.window ||
-        (call.routineResolved && (sqlite || call.routineSchema != "pg_catalog" ||
+    if (call.kind != ExprKind::Call || call.extraOrEmpty().window ||
+        (call.routineResolved && (sqlite || call.extraOrEmpty().routineSchema != "pg_catalog" ||
          call.routineKind != kind || call.routineVolatility != FunctionVolatility::Immutable)))
       return std::nullopt;
     const auto builtin = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, call.operands.size());
@@ -1472,9 +1472,9 @@ class Interpreter {
           (sqlite || (!signedIntegerBits(argumentType) && !numericType(argumentType))))
         fail(arg.origin,"local AVG requires an exact PostgreSQL integer or numeric input");
       if (kind==AggregateKind::Mode || percentile) {
-        if (!call.withinGroup || !signedIntegerBits(argumentType))
+        if (!call.extraOrEmpty().withinGroup || !signedIntegerBits(argumentType))
           fail(arg.origin,"local ordered-set aggregate requires a signed PostgreSQL integer ordering value");
-        term.descending=call.withinGroup->descending;
+        term.descending=call.extraOrEmpty().withinGroup->descending;
         if (percentile) term.fraction=literalFraction({ref.query,call.operands.front()});
       }
       if (arg.kind != ExprKind::Star) {
@@ -1539,8 +1539,8 @@ class Interpreter {
         continue;
       }
       const auto &name = builtin->name;
-      const bool mode=name=="MODE" && call.withinGroup;
-      const bool percentile=name=="PERCENTILE_DISC" && call.withinGroup;
+      const bool mode=name=="MODE" && call.extraOrEmpty().withinGroup;
+      const bool percentile=name=="PERCENTILE_DISC" && call.extraOrEmpty().withinGroup;
       const bool emptyCount=sqlite && name=="COUNT" && call.operands.empty() && !call.distinct;
       if ((!emptyCount && call.operands.size()!=(percentile?2u:1u)) ||
           (!mode && !percentile && name!="COUNT" && name!="SUM" && name!="AVG" && name!="MIN" && name!="MAX"))
@@ -2241,7 +2241,7 @@ class Interpreter {
     return scalar;
   }
   WindowFrame windowFrame(ExpressionRef ref, const ModelExpression &e, std::size_t offset) {
-    const auto &spec = *e.window;
+    const auto &spec = *e.extraOrEmpty().window;
     if (spec.frameUnit.empty() && offset == e.operands.size()) return {};
     if (spec.frameUnit != "ROWS" && spec.frameUnit != "GROUPS" && spec.frameUnit != "RANGE")
       fail(e.origin, "invalid local window frame unit", DiagnosticCode::InvalidQueryShape);
@@ -2276,15 +2276,15 @@ class Interpreter {
   }
   WindowTerm windowTerm(ExpressionRef ref, const ModelExpression &e, const RelNode &input,
                         const ComputedBindings &bindings) {
-    if (!e.window || e.operands.size() < 1 + e.window->partitions + e.window->ordering.size())
+    if (!e.extraOrEmpty().window || e.operands.size() < 1 + e.extraOrEmpty().window->partitions + e.extraOrEmpty().window->ordering.size())
       fail(e.origin, "invalid local window shape", DiagnosticCode::InvalidQueryShape);
     const auto &base = modelExpression(plan, {ref.query, e.operands.front()});
     const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
     const auto &call = filtered ? modelExpression(plan, {ref.query, base.operands.front()}) : base;
     WindowTerm term{Ranking::RowNumber, e.origin, {}, {}, {}, {}, {}};
-    term.ignoreNulls = e.windowNullTreatment && e.windowNullTreatment->mode == WindowNullTreatment::Ignore;
-    const auto frameOffset = 1 + e.window->partitions + e.window->ordering.size();
-    const bool defaultFrame = e.window->frameUnit.empty() && e.window->exclusion == WindowExclusion::None &&
+    term.ignoreNulls = e.extraOrEmpty().windowNullTreatment && e.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore;
+    const auto frameOffset = 1 + e.extraOrEmpty().window->partitions + e.extraOrEmpty().window->ordering.size();
+    const bool defaultFrame = e.extraOrEmpty().window->frameUnit.empty() && e.extraOrEmpty().window->exclusion == WindowExclusion::None &&
                               frameOffset == e.operands.size();
     const auto window = !filtered && !call.distinct ? nativeOperator(call, RoutineKind::Window) : std::nullopt;
     if (window && (window->name == "ROW_NUMBER" || window->name == "RANK" ||
@@ -2355,12 +2355,12 @@ class Interpreter {
       term.frame = windowFrame(ref, e, frameOffset);
     }
     std::vector<ExpressionRef> partitions, ordering;
-    for (std::size_t i = 0; i < e.window->partitions; ++i)
+    for (std::size_t i = 0; i < e.extraOrEmpty().window->partitions; ++i)
       partitions.push_back({ref.query, e.operands[1 + i]});
-    for (std::size_t i = 0; i < e.window->ordering.size(); ++i) {
-      ordering.push_back({ref.query, e.operands[1 + e.window->partitions + i]});
-      term.descending.push_back(e.window->ordering[i].descending);
-      term.nullOrdering.push_back(e.window->ordering[i].nulls);
+    for (std::size_t i = 0; i < e.extraOrEmpty().window->ordering.size(); ++i) {
+      ordering.push_back({ref.query, e.operands[1 + e.extraOrEmpty().window->partitions + i]});
+      term.descending.push_back(e.extraOrEmpty().window->ordering[i].descending);
+      term.nullOrdering.push_back(e.extraOrEmpty().window->ordering[i].nulls);
     }
     term.partition = compileAll(partitions, &input, false, e.origin, &bindings);
     term.order = compileAll(ordering, &input, false, e.origin, &bindings);
@@ -2924,7 +2924,7 @@ class Interpreter {
       for (const auto &e : query.expressions) {
         step(e.origin);
         if (e.binding) mark(*e.binding, e.origin);
-        for (const auto &column : e.coalescedBindings) {
+        for (const auto &column : e.extraOrEmpty().coalescedBindings) {
           step(e.origin);
           mark(column, e.origin);
         }
@@ -2948,7 +2948,7 @@ class Interpreter {
     const auto &table=*binding.definition;
     const auto &e=modelExpression(plan,ref);
     if (!table.complete || table.kind!=ObjectKind::Table || e.kind!=ExprKind::Name ||
-        !e.binding || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty() ||
+        !e.binding || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
         e.binding->scope!=scan.query || e.binding->table!=*scan.table ||
         e.binding->column>=table.columns.size()) return {};
     return e.binding->column;

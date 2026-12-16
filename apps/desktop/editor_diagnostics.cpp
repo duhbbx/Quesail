@@ -502,15 +502,16 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         }
         for (const auto &e : q.expressions) {
           if (stop()) return;
+          const auto &ext = e.extraOrEmpty();
           if (e.kind != ExprKind::Name || e.name.size() < 2 || e.localSymbol ||
-              !e.coalescedBindings.empty()) continue;
+              !ext.coalescedBindings.empty()) continue;
           const auto bind = [&](const auto &ref) {
             if (!ref.scope || ref.scope > model.queries.size()) return;
             const auto &tables = model.queries[ref.scope - 1].tables;
             if (ref.table < tables.size()) add(e.origin, rowFor(tables[ref.table]), true);
           };
           if (e.binding) bind(*e.binding);
-          else if (e.rowBinding) bind(*e.rowBinding);
+          else if (ext.rowBinding) bind(*ext.rowBinding);
         }
       }
     };

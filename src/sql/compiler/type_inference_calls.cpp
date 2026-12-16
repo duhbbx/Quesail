@@ -505,15 +505,15 @@ void TypeInferenceEngine::inferCallExpression(
     std::vector<SqlType> &operands, SqlType &type) {
   auto child = [&](std::size_t index) { return index < operands.size() ? operands[index] : SqlType{}; };
   do {
-      if (e.sqlServerTriggerTest) {
-        type.family = e.sqlServerTriggerTest->column ? TypeFamily::Boolean : TypeFamily::VarBinary;
+      if (e.sqlServerOrEmpty().triggerTest) {
+        type.family = e.sqlServerOrEmpty().triggerTest->column ? TypeFamily::Boolean : TypeFamily::VarBinary;
         break;
       }
-      if (e.h2IncomingValue) {
+      if (e.dialectOrEmpty().h2IncomingValue) {
         type = child(0);
         break;
       }
-      if (e.oracleMacroOperand) break;
+      if (e.oracleOrEmpty().macroOperand) break;
       if (c.dialect == Dialect::SparkSql)
         if (auto construct = sparkConstructedType(q, e, operands, &c)) {
           type = std::move(*construct);
@@ -609,23 +609,23 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = Nullability::NotNull;
         break;
       }
-      if (e.openGaussIncomingValue) {
+      if (e.postgresOrEmpty().openGaussIncomingValue) {
         type = child(0);
         break;
       }
-      if (e.mySqlFullText) {
+      if (e.mysqlOrEmpty().fullText) {
         type.family = TypeFamily::Floating;
         type.bits = 64;
         break;
       }
       if (c.options.extension == SqlExtension::ClickHouse && e.argumentCount() && !e.name.empty() &&
-          q.expressions.at(e.operands.front()).duckDbLambda) {
+          q.expressions.at(e.operands.front()).duckDbOrEmpty().lambda) {
         if (const auto *function = clickHouseArrayFunction(e.name.back()))
           type = clickHouseArrayType(q, e, operands, function->result);
         break;
       }
       if (c.options.extension == SqlExtension::DuckDb && e.argumentCount() >= 2 &&
-          q.expressions.at(e.operands[1]).duckDbLambda) {
+          q.expressions.at(e.operands[1]).duckDbOrEmpty().lambda) {
         if (const auto function = duckDbLambdaFunction(e.name)) {
           using Kind = DuckDbLambdaFunction;
           type = child(0);
@@ -640,13 +640,13 @@ void TypeInferenceEngine::inferCallExpression(
           break;
         }
       }
-      if (e.postgresJson) {
+      if (e.postgresOrEmpty().json) {
         if (e.castType) {
           const auto resolved = resolveDeclaredType(*e.castType, c.dialect, TypeUse::Cast);
           if (resolved.error.empty()) type = resolved.type;
           else c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, resolved.error);
         } else {
-          switch (e.postgresJson->function) {
+          switch (e.postgresOrEmpty().json->function) {
           case PostgresJsonFunction::Exists: type.family = TypeFamily::Boolean; break;
           case PostgresJsonFunction::Value: type.family = TypeFamily::String; break;
           case PostgresJsonFunction::Query: type.opaqueName = {"jsonb"}; break;
@@ -657,7 +657,7 @@ void TypeInferenceEngine::inferCallExpression(
       }
       const auto op=builtinOperator(c.model.sourceProfile(q),e.name,e.nameQuoted,e.argumentCount());
       if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::Oracle} && !e.routineResolved &&
-          !e.oracleMacroExpansion && !e.oracleCollectionSubscript &&
+          !e.oracleOrEmpty().macroExpansion && !e.oracleOrEmpty().collectionSubscript &&
           (op->name == "TO_DATE" || op->name == "TO_TIMESTAMP")) {
         type = {};
         type.family = TypeFamily::Timestamp;
@@ -668,7 +668,7 @@ void TypeInferenceEngine::inferCallExpression(
       }
       if (op && c.model.sourceProfile(q) == DialectProfile{Dialect::Oracle} &&
           (oracleRounding(op->name) || oracleMonthFunction(op->name)) &&
-          !e.routineResolved && !e.oracleMacroExpansion && !e.oracleCollectionSubscript &&
+          !e.routineResolved && !e.oracleOrEmpty().macroExpansion && !e.oracleOrEmpty().collectionSubscript &&
           operands.size() >= op->minArguments && operands.size() <= op->maxArguments) {
         type = oracleCalendarType(c, q, e, operands, op->name);
         if (type.nullability == Nullability::Unknown) type.nullability = combined(operands);
@@ -896,7 +896,7 @@ void TypeInferenceEngine::inferCallExpression(
           break;
         }
       }
-      if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
+      if (op && op->nativeResult && (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog") &&
           (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
         if (c.dialect == Dialect::Snowflake)
           validateSnowflakeSemiStructuredCall(c, q, e, op->name, operands);
@@ -944,14 +944,14 @@ void TypeInferenceEngine::inferCallExpression(
           type.nullability = Nullability::Nullable;
         break;
       }
-      if (e.mySqlJsonValue) {
+      if (e.mysqlOrEmpty().jsonValue) {
         const auto &document = q.expressions.at(e.operands.front());
         const auto &path = q.expressions.at(e.operands.at(1));
         if (document.kind == ExprKind::Row || nonJsonMySqlType(child(0).family))
           c.report(DiagnosticCode::InvalidQueryShape, document.origin, "JSON_VALUE expects a JSON document or JSON text");
         else if (document.kind == ExprKind::String && !possibleJsonLiteral(document.value, true))
           c.report(DiagnosticCode::InvalidQueryShape, document.origin, "invalid JSON_VALUE document literal");
-        if (asciiUpper(e.mySqlJsonValue->pathIntroducer) == "_BINARY" || !possibleMySqlJsonPath(path.value))
+        if (asciiUpper(e.mysqlOrEmpty().jsonValue->pathIntroducer) == "_BINARY" || !possibleMySqlJsonPath(path.value))
           c.report(DiagnosticCode::InvalidQueryShape, path.origin, "invalid MySQL JSON_VALUE path");
         if (e.castType) {
           const auto resolved = resolveDeclaredType(*e.castType, Dialect::MySQL, TypeUse::Cast);
@@ -971,7 +971,7 @@ void TypeInferenceEngine::inferCallExpression(
           type.lengthUnit = LengthUnit::Characters;
         }
         if (type.family == TypeFamily::VarCharacter && !type.nationalCharacter.value_or(false)) {
-          const auto &charset = e.mySqlJsonValue->characterSet;
+          const auto &charset = e.mysqlOrEmpty().jsonValue->characterSet;
           type.characterSet = {charset.empty() ? "utf8mb4" : charset};
           if (asciiUpper(charset) == "BINARY") {
             type.family = TypeFamily::VarBinary;
@@ -1014,7 +1014,7 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = op->name == "JSON_EXTRACT" ? Nullability::Nullable : Nullability::NotNull;
         break;
       }
-      if (e.aggregateInputOrder) operands.resize(e.argumentCount());
+      if (e.extraOrEmpty().aggregateInputOrder) operands.resize(e.argumentCount());
       if (c.dialect == Dialect::SQLServer && op && !e.routineResolved && operands.empty()) {
         const auto &name = op->name;
         if (name == "ERROR_NUMBER" || name == "ERROR_SEVERITY" ||
@@ -1044,7 +1044,7 @@ void TypeInferenceEngine::inferCallExpression(
         const auto national = [&](std::size_t index) -> std::optional<bool> {
           const auto &value = operands[index];
           const auto &expr = q.expressions.at(e.operands[index]);
-          return expr.kind == ExprKind::String ? std::optional<bool>{expr.unicodeString} : value.nationalCharacter;
+          return expr.kind == ExprKind::String ? std::optional<bool>{expr.extraOrEmpty().unicodeString} : value.nationalCharacter;
         };
         const auto &input = operands.front();
         const auto &separator = operands.back();
@@ -1082,7 +1082,7 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       if (c.dialect == Dialect::PostgreSQL && op &&
-          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+          (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
         if (usesCoreSqlGrammar(c.options.extension) && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
           type = postgresRandom(q, e, op->name, operands);
           break;
@@ -1106,8 +1106,8 @@ void TypeInferenceEngine::inferCallExpression(
           break;
         }
       }
-      if (e.mysqlGroupConcat) {
-        const auto count = e.mysqlGroupConcat->arguments;
+      if (e.mysqlOrEmpty().groupConcat) {
+        const auto count = e.mysqlOrEmpty().groupConcat->arguments;
         bool known = true, binary = false, text = false;
         for (std::size_t i = 0; i < count; ++i) {
           const auto &arg = child(i);
@@ -1123,7 +1123,7 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = Nullability::Nullable;
         break;
       }
-      if (c.dialect == Dialect::Oracle && e.oracleListAgg) {
+      if (c.dialect == Dialect::Oracle && e.oracleOrEmpty().listAgg) {
         const auto &measure = child(0);
         type = {};
         if (measure.family == TypeFamily::VarBinary && measure.flavor != "BLOB") {
@@ -1138,21 +1138,21 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       if (c.dialect == Dialect::PostgreSQL && op && op->name == "ROW_TO_JSON" &&
-          (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+          (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
         type = {};
         type.opaqueName = {"json"};
         type.nullability = combined(operands);
         break;
       }
-      if (c.dialect==Dialect::SQLServer && e.jsonConstructor) {
-        if (e.jsonConstructor->returningJson) {
+      if (c.dialect==Dialect::SQLServer && e.extraOrEmpty().jsonConstructor) {
+        if (e.extraOrEmpty().jsonConstructor->returningJson) {
           type={};
           type.opaqueName={"json"};
         } else type=catalogTypeFromText(Dialect::SQLServer,"nvarchar(max)").value_or(SqlType{});
-        type.nullability = e.jsonConstructor->aggregate ? Nullability::Unknown : Nullability::NotNull;
+        type.nullability = e.extraOrEmpty().jsonConstructor->aggregate ? Nullability::Unknown : Nullability::NotNull;
         break;
       }
-      if (c.dialect == Dialect::SQLServer && e.withinGroup && op &&
+      if (c.dialect == Dialect::SQLServer && e.extraOrEmpty().withinGroup && op &&
           (sqlServerExactPercentile(op->name) || sqlServerApproxPercentile(op->name)) && operands.size() == 2) {
         const auto &order = operands.back();
         const auto opaque = order.opaqueName.size() == 1 ? asciiUpper(order.opaqueName.front()) : std::string{};
@@ -1178,9 +1178,9 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = Nullability::Nullable;
         break;
       }
-      if (e.withinGroup && op && op->requiresWithinGroup &&
+      if (e.extraOrEmpty().withinGroup && op && op->requiresWithinGroup &&
           operands.size()==op->minArguments &&
-          (!e.routineResolved || e.routineSchema=="pg_catalog")) {
+          (!e.routineResolved || e.extraOrEmpty().routineSchema=="pg_catalog")) {
         const auto &key=operands.back();
         const bool percentile=op->name!="MODE";
         const bool continuous=op->name=="PERCENTILE_CONT";
@@ -1225,7 +1225,7 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       if (c.dialect==Dialect::PostgreSQL && op && op->name=="UNNEST" && operands.size()==1 &&
-          (!e.routineResolved || (e.routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
+          (!e.routineResolved || (e.extraOrEmpty().routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
         const auto &array=operands.front();
         if (array.arrayDimensions>0 && array.opaqueName.empty()) {
           type=array;
@@ -1236,7 +1236,7 @@ void TypeInferenceEngine::inferCallExpression(
       }
       if (c.dialect==Dialect::PostgreSQL && op && op->name=="GENERATE_SERIES" &&
           operands.size()>=2 && operands.size()<=4 &&
-          (!e.routineResolved || (e.routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
+          (!e.routineResolved || (e.extraOrEmpty().routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
         const auto exactNumeric=[](const auto &operand) {
           return !operand.arrayDimensions && operand.opaqueName.empty() &&
               (operand.family==TypeFamily::Integer || operand.family==TypeFamily::Decimal ||
@@ -1261,18 +1261,18 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       if (e.routineResolved) {
-        if (e.routineType) type = *e.routineType;
+        if (e.extraOrEmpty().routineType) type = *e.extraOrEmpty().routineType;
         // The catalog binds a family of native overloads by name and arity.
         // Infer its exact aggregate result from the bound argument instead of
         // treating the intersection of all overloads as an exact result.
-        const bool nativeAggregate = (c.dialect == Dialect::PostgreSQL && e.routineSchema == "pg_catalog") ||
-                                     (c.dialect == Dialect::Db2 && e.routineSchema == "SYSIBM");
+        const bool nativeAggregate = (c.dialect == Dialect::PostgreSQL && e.extraOrEmpty().routineSchema == "pg_catalog") ||
+                                     (c.dialect == Dialect::Db2 && e.extraOrEmpty().routineSchema == "SYSIBM");
         if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
       if (!op) break;
-      if (!e.routineResolved && !e.oracleCollectionSubscript) {
-        if (e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning) {
+      if (!e.routineResolved && !e.oracleOrEmpty().collectionSubscript) {
+        if (e.sqlServerOrEmpty().jsonClause && e.sqlServerOrEmpty().jsonClause->kind == SqlServerJsonClause::Kind::Returning) {
           if (e.castType) {
             const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Cast);
             type = resolved.error.empty() ? resolved.type : SqlType{};

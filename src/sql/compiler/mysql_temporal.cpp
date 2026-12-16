@@ -55,7 +55,7 @@ std::optional<CalendarInstant> instant(const ModelExpression &e, std::string_vie
         !e.castType->modifiers.empty() || e.castType->arrayDimensions ||
         (!e.castType->nameQuoted.empty() && e.castType->nameQuoted.front())) return {};
     if (asciiUpper(e.castType->name.front()) != (s.size() == 10 ? "DATE" : "TIMESTAMP")) return {};
-  } else if (e.kind != ExprKind::String || !e.mySqlLiteralIntroducer.empty()) return {};
+  } else if (e.kind != ExprKind::String || !e.mysqlOrEmpty().literalIntroducer.empty()) return {};
   if (s[4] != '-' || s[7] != '-' || (s.size() > 10 && (s[10] != ' ' || s[13] != ':' || s[16] != ':')) ||
       (s.size() > 19 && s[19] != '.')) return {};
   const auto digits = [&](std::size_t at, std::size_t count) {
@@ -99,7 +99,7 @@ std::optional<CalendarInstant> instant(const ModelExpression &e, std::string_vie
 bool nativeCall(const ModelProgram &program, const ModelExpression &call) {
   return program.sourceProfile() == DialectProfile{Dialect::MySQL} && call.kind == ExprKind::Call &&
          call.name.size() == 1 && !call.routineResolved && (call.nameQuoted.empty() || !call.nameQuoted.front()) &&
-         !call.distinct && !call.aggregateInputOrder && !call.window && !call.withinGroup;
+         !call.distinct && !call.extraOrEmpty().aggregateInputOrder && !call.extraOrEmpty().window && !call.extraOrEmpty().withinGroup;
 }
 } // namespace
 

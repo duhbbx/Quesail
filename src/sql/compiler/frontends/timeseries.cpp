@@ -401,7 +401,7 @@ void validateQuestDbSample(Compilation &c, const ModelStatement &query, const Qu
   for (const auto &projection : query.projections) {
     checkStop(c);
     const auto &value = query.expressions.at(projection.expression);
-    if (value.kind != ExprKind::Call || value.window || value.name.size() != 1) continue;
+    if (value.kind != ExprKind::Call || value.extraOrEmpty().window || value.name.size() != 1) continue;
     const auto routine = builtinOperator(c.dialect, value.name, value.nameQuoted, value.argumentCount());
     if (routine && routine->kind == RoutineKind::Aggregate)
       aggregateNames.insert(asciiUpper(value.name.front()));

@@ -65,9 +65,13 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         continue;
       }
       const auto &e = expression(q, action.id);
-      if (e.informixLocation) fail("Informix distributed column reference requires native name resolution");
-      if (e.clickHouseTupleColumnParts && (columns || targetExtension != SqlExtension::ClickHouse))
-        fail("ClickHouse tuple paths require their original column scope");
+      if (e.hasDialectPayload()) {
+        if (const auto *dl = e.dialectExt(); dl && dl->informixLocation)
+          fail("Informix distributed column reference requires native name resolution");
+        if (const auto *ch = e.clickHouse();
+            ch && ch->tupleColumnParts && (columns || targetExtension != SqlExtension::ClickHouse))
+          fail("ClickHouse tuple paths require their original column scope");
+      }
       if (columns && (e.kind == ExprKind::Name || e.outputColumn)) {
         const auto resolved = columns(q.id, action.id);
         if (!resolved)
@@ -90,7 +94,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         }
         if (e.localSymbol >= options.localNames.size())
           fail("unbound procedural symbol in target backend", DiagnosticCode::InvalidQueryShape);
-        if (e.oracleCollectionSubscript && (!oracle() || targetExtension != SqlExtension::None ||
+        if (e.oracleOrEmpty().collectionSubscript && (!oracle() || targetExtension != SqlExtension::None ||
                                            e.operands.size() != 1))
           fail("collection subscripts require native Oracle PL/SQL");
         const auto &local = options.localNames[e.localSymbol];
@@ -112,7 +116,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           const bool damengRow = q.context.dialect == Dialect::Oracle &&
               q.context.damengTrigger != DamengTriggerContext::None && local.name.front() == ':';
           if (damengRow) {
-            if (!e.localRecordMember || !damengTriggerAliasToken(std::string_view(local.name).substr(1)))
+            if (!e.extraOrEmpty().localRecordMember || !damengTriggerAliasToken(std::string_view(local.name).substr(1)))
               fail("invalid Dameng trigger row field", DiagnosticCode::InvalidQueryShape);
             put(local.name);
           } else {
@@ -122,8 +126,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             }
             identifier(local.name);
           }
-          if (e.localRecordMember) {
-            const auto count = std::max<std::size_t>(1, e.localRecordMembers);
+          if (e.extraOrEmpty().localRecordMember) {
+            const auto count = std::max<std::size_t>(1, e.extraOrEmpty().localRecordMembers);
             if (count > e.name.size()) fail("invalid procedural record path", DiagnosticCode::InvalidQueryShape);
             for (std::size_t i = e.name.size() - count; i < e.name.size(); ++i) {
               put(".");
@@ -132,8 +136,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             }
           }
         }
-        if (e.oracleCollectionMethod) {
-          const auto &method = nativeOracleCollectionMethod(*e.oracleCollectionMethod, false);
+        if (e.oracleOrEmpty().collectionMethod) {
+          const auto &method = nativeOracleCollectionMethod(*e.oracleOrEmpty().collectionMethod, false);
           put(".");
           put(method.name);
           if (e.kind == ExprKind::Call) {
@@ -141,18 +145,18 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             text(")");
             operands(e);
           }
-        } else if (e.oracleCollectionSubscript) {
+        } else if (e.oracleOrEmpty().collectionSubscript) {
           put("(");
           text(")");
           child(e.operands.front());
         }
         continue;
       }
-      if (e.oracleMacroExpansion && (!oracle() || program.sourceExtension != targetExtension))
+      if (e.oracleOrEmpty().macroExpansion && (!oracle() || program.sourceExtension != targetExtension))
         fail("Oracle SQL macro expansion requires its native dialect");
-      if ((e.oracleAssociativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
-           e.oracleAssociativeIteration || e.kind == ExprKind::OracleIteratorQuery ||
-           e.kind == ExprKind::OracleIteratorDynamicQuery || e.oracleIteratorCursor || e.oracleIteratorSymbol) &&
+      if ((e.oracleOrEmpty().associativeConstructor || e.kind == ExprKind::OracleAssociativeChoice ||
+           e.oracleOrEmpty().associativeIteration || e.kind == ExprKind::OracleIteratorQuery ||
+           e.kind == ExprKind::OracleIteratorDynamicQuery || e.oracleOrEmpty().iteratorCursor || e.oracleOrEmpty().iteratorSymbol) &&
           (!oracle() || program.sourceDialect != Dialect::Oracle ||
            program.sourceExtension != SqlExtension::None || targetExtension != SqlExtension::None))
         fail("associative-array qualified expressions require native Oracle PL/SQL");
@@ -225,21 +229,21 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           put(e.value == "ORACLE_ROWID" ? "ROWID" : "ROWNUM");
           break;
         }
-        if (e.exasolLocalAlias) {
+        if (e.dialectOrEmpty().exasolLocalAlias) {
           if (dialect != Dialect::Exasol || program.sourceDialect != dialect || e.name.size() != 1)
             fail("Exasol LOCAL alias references require their query scope");
           put("LOCAL.");
           identifier(e.name.front());
           break;
         }
-        if (e.trinoRowColumnParts && (!trino() || program.sourceDialect != dialect))
+        if (e.dialectOrEmpty().trinoRowColumnParts && (!trino() || program.sourceDialect != dialect))
           fail("Trino ROW field access requires a compatible row type");
-        if (e.redshiftSuperColumnParts && targetExtension != SqlExtension::Redshift)
+        if (e.dialectOrEmpty().redshiftSuperColumnParts && targetExtension != SqlExtension::Redshift)
           fail("Redshift SUPER attribute navigation requires the source dialect");
-        if (e.redshiftSuperColumnParts && q.context.redshiftSuperSettings &&
+        if (e.dialectOrEmpty().redshiftSuperColumnParts && q.context.redshiftSuperSettings &&
             q.context.redshiftSuperSettings->caseSensitiveAttributes)
           fail("case-sensitive Redshift SUPER paths require the original attribute spelling");
-        if (e.duckDbLambdaSymbol && (!pg() || program.sourceDialect != dialect))
+        if (e.duckDbOrEmpty().lambdaSymbol && (!pg() || program.sourceDialect != dialect))
           fail("DuckDB lambda bindings require the native lexical scope");
         if (!oracle() && program.sourceDialect == Dialect::Oracle && e.name.size() == 3) {
           const std::vector<std::string> qualifier{e.name[0], e.name[1]};
@@ -255,11 +259,11 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         name(e.name);
         break;
       case ExprKind::DuckDbLambda:
-        if (!pg() || program.sourceDialect != dialect || !e.duckDbLambda || e.duckDbLambda->empty() ||
+        if (!pg() || program.sourceDialect != dialect || !e.duckDbOrEmpty().lambda || e.duckDbOrEmpty().lambda->empty() ||
             e.operands.size() != 1)
           fail("DuckDB lambdas require the native higher-order expression grammar");
         put("LAMBDA ");
-        separated(*e.duckDbLambda, [&](const auto &parameter) { identifier(parameter.name); });
+        separated(*e.duckDbOrEmpty().lambda, [&](const auto &parameter) { identifier(parameter.name); });
         put(": ");
         child(e.operands.front());
         break;
@@ -342,13 +346,13 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           break;
         }
         if (mysql() && program.sourceDialect == dialect && mySqlBinaryLiteral(e.value)) {
-          mySqlLiteralPrefix(e.mySqlLiteralIntroducer, true);
+          mySqlLiteralPrefix(e.mysqlOrEmpty().literalIntroducer, true);
           put(e.value);
           break;
         }
         if ((sqlite() || trino() || firebird()) && program.sourceDialect == dialect && e.value.size() % 2 == 0 &&
             e.value.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos) {
-          firebirdLiteralPrefix(e.firebirdLiteralCharset);
+          firebirdLiteralPrefix(e.dialectOrEmpty().firebirdLiteralCharset);
           put("X'");
           put(e.value);
           put("'");
@@ -407,9 +411,9 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         type(*e.castType);put(" ");literal(e.value,false);
         break;
       case ExprKind::String:
-        mySqlLiteralPrefix(e.mySqlLiteralIntroducer, false);
-        firebirdLiteralPrefix(e.firebirdLiteralCharset);
-        literal(e.value, e.unicodeString);
+        mySqlLiteralPrefix(e.mysqlOrEmpty().literalIntroducer, false);
+        firebirdLiteralPrefix(e.dialectOrEmpty().firebirdLiteralCharset);
+        literal(e.value, e.extraOrEmpty().unicodeString);
         break;
       case ExprKind::Null:
         put("NULL");
@@ -434,7 +438,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           fail("unsupported user variable");
         [[fallthrough]];
       case ExprKind::Parameter:
-        if (e.clickHouseSubstitution) fail("ClickHouse typed substitutions require native parameter semantics");
+        if (e.clickHouseOrEmpty().substitution) fail("ClickHouse typed substitutions require native parameter semantics");
         parameter(e.value,e.kind==ExprKind::Variable);
         break;
       case ExprKind::MySqlUserVariableAssignment: {
@@ -488,13 +492,13 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::OracleRecordField:
       case ExprKind::OracleNestedCollectionElement:
         if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None ||
-            targetExtension != SqlExtension::None || (!e.localSymbol && !e.oracleSubscriptReceiver && !e.localRecord))
+            targetExtension != SqlExtension::None || (!e.localSymbol && !e.oracleOrEmpty().subscriptReceiver && !e.extraOrEmpty().localRecord))
           fail("collection and record access requires native Oracle PL/SQL");
         if (e.kind == ExprKind::OracleRecordField) {
           if (e.name.size() != 1 || e.operands.size() != 1) fail("invalid PL/SQL record field");
           text("." + quotedIdentifier(e.name.front()));
         } else {
-          if (!e.oracleCollectionSubscript || e.operands.size() != 2) fail("invalid PL/SQL collection index");
+          if (!e.oracleOrEmpty().collectionSubscript || e.operands.size() != 2) fail("invalid PL/SQL collection index");
           text(")");
           child(e.operands.back());
           text("(");
@@ -539,12 +543,12 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         break;
       case ExprKind::OracleRemoteCall:
         if (!oracle() || (targetExtension != SqlExtension::None && !dameng()) || program.sourceDialect != dialect ||
-            program.sourceExtension != targetExtension || !e.oracleRoutineLink || e.oracleRoutineLink->name.empty() ||
-            e.name.empty() || e.name.size() > 3 || e.window || e.distinct)
+            program.sourceExtension != targetExtension || !e.oracleOrEmpty().routineLink || e.oracleOrEmpty().routineLink->name.empty() ||
+            e.name.empty() || e.name.size() > 3 || e.extraOrEmpty().window || e.distinct)
           fail("remote functions require matching native database link semantics");
         name(e.name);
         put("@");
-        identifier(e.oracleRoutineLink->name);
+        identifier(e.oracleOrEmpty().routineLink->name);
         put("(");
         text(")");
         operands(e);
@@ -552,20 +556,20 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::OracleSequenceValue:
         if (!detail::oracleSequenceProfile(program.sourceProfile()) ||
             program.sourceProfile() != DialectProfile{dialect, targetExtension} ||
-            (e.oracleSequenceDatabaseLink && targetExtension != SqlExtension::None) ||
+            (e.oracleOrEmpty().sequenceDatabaseLink && targetExtension != SqlExtension::None) ||
             e.name.empty() || e.name.size() > 2 || !isOracleSequenceMember(e.value) || !e.operands.empty())
           fail("Oracle sequence values require the native sequence and session semantics");
         name(e.name);
         put("." + e.value);
-        if (e.oracleSequenceDatabaseLink) {
+        if (e.oracleOrEmpty().sequenceDatabaseLink) {
           put("@");
-          name(*e.oracleSequenceDatabaseLink);
+          name(*e.oracleOrEmpty().sequenceDatabaseLink);
         }
         break;
       case ExprKind::SequenceValue: {
         if (mssql() && program.sourceDialect == dialect && program.sourceExtension == SqlExtension::None) {
           if (e.value != "NEXT VALUE FOR" || e.name.empty() || e.name.size() > 3 ||
-              !e.operands.empty() || e.window)
+              !e.operands.empty() || e.extraOrEmpty().window)
             fail("invalid SQL Server sequence value", DiagnosticCode::InvalidQueryShape);
           put("NEXT VALUE FOR ");
           name(e.name);
@@ -657,7 +661,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           const auto &document = expression(q, e.operands[0]);
           const auto &path = expression(q, e.operands[1]);
           if ((dialect != Dialect::MySQL && dialect != Dialect::TiDB) || program.sourceDialect != dialect ||
-              document.kind != ExprKind::Name || path.kind != ExprKind::String || !path.mySqlLiteralIntroducer.empty())
+              document.kind != ExprKind::Name || path.kind != ExprKind::String || !path.mysqlOrEmpty().literalIntroducer.empty())
             fail("JSON column-path syntax requires its native dialect and operand types");
           if (!action.noOuter) { put("("); text(")"); }
           child(e.operands[1]);
@@ -747,42 +751,42 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         break;
       }
       case ExprKind::Window: {
-        if (!e.window || e.operands.empty())
+        if (!e.extraOrEmpty().window || e.operands.empty())
           fail("invalid window model", DiagnosticCode::InvalidQueryShape);
         if (expression(q, e.operands[0]).kind != ExprKind::Call &&
             expression(q, e.operands[0]).kind != ExprKind::AggregateFilter)
           fail("window requires a function", DiagnosticCode::InvalidQueryShape);
-        auto spec=*e.window;
+        auto spec=*e.extraOrEmpty().window;
         std::vector<ExprId> keys(e.operands.begin()+1,e.operands.end());
         std::string reference;bool bare=false;
-        if(allowNamedWindowReferences && pg() && program.sourceDialect==Dialect::PostgreSQL && e.windowSource &&
-           sourceWindowMatches(q,spec,keys,*e.windowSource,q.namedWindows.size())) {
-          spec=e.windowSource->specification;reference=e.windowSource->reference;bare=e.windowSource->bare;
-          keys.erase(keys.begin(),keys.end()-e.windowSource->keys);
+        if(allowNamedWindowReferences && pg() && program.sourceDialect==Dialect::PostgreSQL && e.extraOrEmpty().windowSource &&
+           sourceWindowMatches(q,spec,keys,*e.extraOrEmpty().windowSource,q.namedWindows.size())) {
+          spec=e.extraOrEmpty().windowSource->specification;reference=e.extraOrEmpty().windowSource->reference;bare=e.extraOrEmpty().windowSource->bare;
+          keys.erase(keys.begin(),keys.end()-e.extraOrEmpty().windowSource->keys);
         }
         std::vector<Action> sequence{{e.operands.front(),{}}};
-        if (e.windowValuePosition) {
+        if (e.extraOrEmpty().windowValuePosition) {
           if (program.sourceDialect != dialect ||
               !hasFeatureGrammar(program.sourceProfile(), SqlFeature::WindowValuePosition) ||
-              (e.windowValuePosition->direction == WindowValuePosition::Last && !windowSupportsLastPosition(dialect)))
+              (e.extraOrEmpty().windowValuePosition->direction == WindowValuePosition::Last && !windowSupportsLastPosition(dialect)))
             fail("target does not have verified NTH_VALUE position semantics");
-          const auto position = windowValuePositionName(e.windowValuePosition->direction);
+          const auto position = windowValuePositionName(e.extraOrEmpty().windowValuePosition->direction);
           if (position.empty()) fail("invalid NTH_VALUE position", DiagnosticCode::InvalidQueryShape);
           sequence.push_back({0, " " + std::string(position)});
         }
-        if (e.windowNullTreatment) {
+        if (e.extraOrEmpty().windowNullTreatment) {
           if (program.sourceDialect != dialect ||
               !hasFeatureGrammar(program.sourceProfile(), SqlFeature::WindowNullTreatment) ||
-              (e.windowNullTreatment->mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(dialect)))
+              (e.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(dialect)))
             fail("target does not have verified window NULL treatment semantics");
-          const auto treatment = windowNullTreatmentName(e.windowNullTreatment->mode);
+          const auto treatment = windowNullTreatmentName(e.extraOrEmpty().windowNullTreatment->mode);
           if (treatment.empty()) fail("invalid window NULL treatment", DiagnosticCode::InvalidQueryShape);
-          if (e.windowNullTreatment->db2StringArgument) {
+          if (e.extraOrEmpty().windowNullTreatment->db2StringArgument) {
             const auto &call = expression(q, e.operands.front());
             const auto native = call.name.size() == 1 ? asciiUpper(call.name.front()) : std::string{};
-            if (!db2() || e.windowValuePosition || call.kind != ExprKind::Call || call.distinct ||
-                (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.aggregateInputOrder ||
-                call.withinGroup || !db2WindowNullArgument(native, call.operands.size()))
+            if (!db2() || e.extraOrEmpty().windowValuePosition || call.kind != ExprKind::Call || call.distinct ||
+                (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.extraOrEmpty().aggregateInputOrder ||
+                call.extraOrEmpty().withinGroup || !db2WindowNullArgument(native, call.operands.size()))
               fail("invalid Db2 OLAP null treatment argument", DiagnosticCode::InvalidQueryShape);
             sequence = {{0, native + "("}};
             for (const auto argument : call.operands) {
@@ -815,7 +819,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         if (mssql() && q.sqlServerExecute && e.value == "=") {
           parameter("@" + e.name.front());
         } else if ((pg() || oracle()) && (e.value == "=>" || (pg() && e.value == ":="))) {
-          if (oracle() && e.oracleRecordOthers) put("OTHERS");
+          if (oracle() && e.oracleOrEmpty().recordOthers) put("OTHERS");
           else name(e.name);
         } else {
           fail("invalid or non-native parameter association", DiagnosticCode::InvalidQueryShape);
@@ -826,9 +830,9 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         child(e.operands.front());
         break;
       case ExprKind::OracleAssociativeIterator: {
-        if (!e.oracleAssociativeIteration || e.operands.empty() || e.oracleAssociativeIteration->controls.empty())
+        if (!e.oracleOrEmpty().associativeIteration || e.operands.empty() || e.oracleOrEmpty().associativeIteration->controls.empty())
           fail("invalid Oracle associative-array iterator", DiagnosticCode::InvalidQueryShape);
-        const auto &iteration = *e.oracleAssociativeIteration;
+        const auto &iteration = *e.oracleOrEmpty().associativeIteration;
         const auto iterand = [&](const auto &binding) {
           identifier(binding.name);
           if (binding.writable) put(*binding.writable ? " MUTABLE" : " IMMUTABLE");
@@ -944,11 +948,11 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::Call: {
         if (e.name.empty())
           fail("call has no name", DiagnosticCode::InvalidQueryShape);
-        if (e.sqlServerTriggerTest) {
-          if (!mssql() || program.sourceDialect != dialect || e.window || e.withinGroup ||
+        if (e.sqlServerOrEmpty().triggerTest) {
+          if (!mssql() || program.sourceDialect != dialect || e.extraOrEmpty().window || e.extraOrEmpty().withinGroup ||
               e.distinct || !e.operands.empty())
             fail("trigger column tests require native SQL Server DML trigger semantics");
-          if (const auto &column = e.sqlServerTriggerTest->column) {
+          if (const auto &column = e.sqlServerOrEmpty().triggerTest->column) {
             put("UPDATE(");
             name({*column});
             put(")");
@@ -956,7 +960,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           break;
         }
         if (program.sourceExtension != SqlExtension::None && program.sourceExtension != targetExtension &&
-            (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+            (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
           const auto builtin = builtinOperator(program.sourceProfile(), e.name, e.nameQuoted, e.argumentCount());
           if (builtin && builtin->nativeProfile != SqlExtension::None)
             fail(builtin->name + " requires the source product or an explicit function mapping");
@@ -967,14 +971,14 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             expression(q, e.operands.back()).kind == ExprKind::DatePart) {
           const auto &part = expression(q, e.operands.back());
           if (damengDatePart(part.value).empty() || !part.operands.empty() || !part.name.empty() ||
-              e.distinct || e.window || e.withinGroup || e.aggregateInputOrder)
+              e.distinct || e.extraOrEmpty().window || e.extraOrEmpty().withinGroup || e.extraOrEmpty().aggregateInputOrder)
             fail("invalid DM8 DATE_PART arguments", DiagnosticCode::InvalidQueryShape);
           put("DATE_PART(");
           text(", '" + part.value + "')");
           child(e.operands.front());
           break;
         }
-        if (e.oracleMacroOperand && e.oracleMacroOperand->kind == OracleMacroOperandKind::ColumnNames) {
+        if (e.oracleOrEmpty().macroOperand && e.oracleOrEmpty().macroOperand->kind == OracleMacroOperandKind::ColumnNames) {
           if (!oracle() || program.sourceDialect != Dialect::Oracle || program.sourceExtension != targetExtension ||
               e.operands.empty())
             fail("COLUMNS requires native Oracle SQL macro operand semantics");
@@ -983,7 +987,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           operands(e);
           break;
         }
-        if (e.openGaussIncomingValue) {
+        if (e.postgresOrEmpty().openGaussIncomingValue) {
           if (targetExtension != SqlExtension::OpenGauss || program.sourceExtension != targetExtension ||
               e.operands.size() != 1 || expression(q, e.operands.front()).kind != ExprKind::Name)
             fail("invalid openGauss incoming VALUES column", DiagnosticCode::InvalidQueryShape);
@@ -994,20 +998,20 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           break;
         }
         if (!pg() && program.sourceDialect == Dialect::PostgreSQL &&
-            usesCoreSqlGrammar(program.sourceExtension) && (!e.routineResolved || e.routineSchema == "pg_catalog")) {
+            usesCoreSqlGrammar(program.sourceExtension) && (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
           const auto op = builtinOperator(program.sourceDialect, e.name, e.nameQuoted, e.argumentCount());
           if (op && (op->name == "RANDOM_NORMAL" || (op->name == "RANDOM" && e.argumentCount() == 2)))
             fail("target cannot preserve PostgreSQL RANDOM distribution and bound types");
         }
-        if (e.mySqlFullText) {
+        if (e.mysqlOrEmpty().fullText) {
           if (program.sourceDialect != dialect || !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlFullTextSearch))
             fail("MATCH AGAINST requires native full-text index and parser semantics");
           if (e.name.size() != 1 || asciiUpper(e.name.front()) != "MATCH" ||
-              e.operands.size() < 2 || e.distinct || e.withinGroup || e.window)
+              e.operands.size() < 2 || e.distinct || e.extraOrEmpty().withinGroup || e.extraOrEmpty().window)
             fail("invalid MATCH AGAINST expression", DiagnosticCode::InvalidQueryShape);
           put("MATCH(");
           text(")");
-          const auto mode = mySqlFullTextModeName(*e.mySqlFullText);
+          const auto mode = mySqlFullTextModeName(*e.mysqlOrEmpty().fullText);
           if (!mode.empty()) text(" " + std::string(mode));
           child(e.operands.back());
           text(") AGAINST(");
@@ -1019,14 +1023,14 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (e.mySqlJsonValue) {
+        if (e.mysqlOrEmpty().jsonValue) {
           using Response = JsonValueResponse;
-          const auto &syntax = *e.mySqlJsonValue;
+          const auto &syntax = *e.mysqlOrEmpty().jsonValue;
           const auto expected = 2u + unsigned(syntax.onEmpty == Response::Default) +
                                 unsigned(syntax.onError == Response::Default);
           if (dialect != Dialect::MySQL || program.sourceDialect != dialect || e.name.size() != 1 ||
               asciiUpper(e.name.front()) != "JSON_VALUE" || e.operands.size() != expected ||
-              expression(q, e.operands[1]).kind != ExprKind::String || e.distinct || e.withinGroup)
+              expression(q, e.operands[1]).kind != ExprKind::String || e.distinct || e.extraOrEmpty().withinGroup)
             fail("JSON_VALUE needs native MySQL path and fallback semantics");
           if (!syntax.characterSet.empty() &&
               (!e.castType || e.castType->name.size() != 1 || asciiUpper(e.castType->name.front()) != "CHAR"))
@@ -1075,13 +1079,13 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           child(e.operands[0]);
           break;
         }
-        if (e.postgresJson) {
+        if (e.postgresOrEmpty().json) {
           using Function = PostgresJsonFunction;
           using Format = PostgresJsonFormat;
           using Wrapper = PostgresJsonWrapper;
           using Quotes = PostgresJsonQuotes;
           using Response = PostgresJsonResponse;
-          const auto &syntax = *e.postgresJson;
+          const auto &syntax = *e.postgresOrEmpty().json;
           const auto format = [](Format value) {
             return value == Format::Default ? "" :
                    value == Format::Json ? " FORMAT JSON" : " FORMAT JSON ENCODING UTF8";
@@ -1141,13 +1145,13 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           child(e.operands[0]);
           break;
         }
-        if (e.sqlServerFullText) {
+        if (e.sqlServerOrEmpty().fullText) {
           using Target = SqlServerFullTextTarget;
           const auto function = asciiUpper(e.name.front());
-          const auto &syntax = *e.sqlServerFullText;
+          const auto &syntax = *e.sqlServerOrEmpty().fullText;
           const bool property = syntax.target == Target::Property;
           if (!mssql() || program.sourceDialect != dialect || columns || e.name.size() != 1 ||
-              (function != "CONTAINS" && function != "FREETEXT") || e.distinct || e.withinGroup ||
+              (function != "CONTAINS" && function != "FREETEXT") || e.distinct || e.extraOrEmpty().withinGroup ||
               e.operands.size() < 2 || e.operands.size() > 3 || property != syntax.property.has_value())
             fail("full-text predicate requires its native SQL Server syntax");
           const auto &target = expression(q, e.operands[0]);
@@ -1188,7 +1192,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (e.duckDbColumns)
+        if (e.duckDbOrEmpty().columns)
           fail("DuckDB COLUMNS needs native column expansion; no equivalent target SQL is guaranteed");
         if ((program.sourceDialect == Dialect::MySQL || program.sourceDialect == Dialect::MariaDB) &&
             e.name.size() == 1 && !e.routineResolved && (e.nameQuoted.empty() || !e.nameQuoted.front())) {
@@ -1198,8 +1202,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
               (program.sourceDialect != dialect || targetExtension != SqlExtension::None))
             fail("JSON calls require the original document and path semantics");
           if (json && (e.operands.size() < json->minimum || e.operands.size() > json->maximum ||
-                       json->incompletePair(e.operands.size()) || e.distinct || e.window || e.withinGroup ||
-                       e.aggregateInputOrder || e.mysqlGroupConcat))
+                       json->incompletePair(e.operands.size()) || e.distinct || e.extraOrEmpty().window || e.extraOrEmpty().withinGroup ||
+                       e.extraOrEmpty().aggregateInputOrder || e.mysqlOrEmpty().groupConcat))
             fail("invalid native JSON scalar call", DiagnosticCode::InvalidQueryShape);
         }
         if (program.sourceProfile() == DialectProfile{Dialect::SQLServer} && e.name.size() == 1 &&
@@ -1208,22 +1212,22 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             if (!mssql() || targetExtension != SqlExtension::None)
               fail("SQL Server JSON scalar functions require native path and error semantics");
             if (e.operands.size() < json->minimum || e.operands.size() > json->maximum ||
-                e.distinct || e.window || e.withinGroup || e.aggregateInputOrder ||
-                (e.sqlServerJsonClause && !e.sqlServerJsonClause->appliesTo(json->name)) ||
-                (bool(e.castType) != (e.sqlServerJsonClause &&
-                     e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning)))
+                e.distinct || e.extraOrEmpty().window || e.extraOrEmpty().withinGroup || e.extraOrEmpty().aggregateInputOrder ||
+                (e.sqlServerOrEmpty().jsonClause && !e.sqlServerOrEmpty().jsonClause->appliesTo(json->name)) ||
+                (bool(e.castType) != (e.sqlServerOrEmpty().jsonClause &&
+                     e.sqlServerOrEmpty().jsonClause->kind == SqlServerJsonClause::Kind::Returning)))
               fail("invalid SQL Server JSON scalar call", DiagnosticCode::InvalidQueryShape);
             put(std::string(json->name) + "(");
             text(")");
-            if (e.sqlServerJsonClause) {
+            if (e.sqlServerOrEmpty().jsonClause) {
               if (e.castType) {
                 const auto problem = sqlServerJsonReturnTypeError(*e.castType);
                 if (!problem.empty()) fail(problem, DiagnosticCode::InvalidQueryShape);
                 work.push_back({0, {}, 0, action.id});
                 text(" RETURNING ");
               } else {
-                const auto separator = e.sqlServerJsonClause->requiresJsonInput() ? " " : ", ";
-                text(std::string(separator) + e.sqlServerJsonClause->keyword());
+                const auto separator = e.sqlServerOrEmpty().jsonClause->requiresJsonInput() ? " " : ", ";
+                text(std::string(separator) + e.sqlServerOrEmpty().jsonClause->keyword());
               }
             }
             for (auto i = e.operands.size(); i > 0; --i) {
@@ -1233,17 +1237,17 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             break;
           }
         }
-        if (e.sqlServerJsonClause)
+        if (e.sqlServerOrEmpty().jsonClause)
           fail("SQL Server JSON clause lost its native function", DiagnosticCode::InvalidQueryShape);
-        if (e.jsonConstructor) {
+        if (e.extraOrEmpty().jsonConstructor) {
           const auto function = asciiUpper(e.name.back());
-          const auto &syntax = *e.jsonConstructor;
+          const auto &syntax = *e.extraOrEmpty().jsonConstructor;
           const auto form = sqlServerJsonSyntax(function);
           const bool object = form && form->object;
           const auto count = e.argumentCount();
           if (!mssql() || e.name.size() != 1 || (!e.nameQuoted.empty() && e.nameQuoted[0]) ||
               !form || syntax.aggregate != (form->feature == SqlFeature::SqlServerJsonAggregate) ||
-              e.distinct || e.withinGroup || (object && count % 2) ||
+              e.distinct || e.extraOrEmpty().withinGroup || (object && count % 2) ||
               (syntax.aggregate && count != (object ? 2u : 1u)) ||
               (syntax.ordering && (object || !syntax.aggregate || !count || syntax.ordering->empty())))
             fail("invalid SQL Server JSON argument or ordering shape", DiagnosticCode::InvalidQueryShape);
@@ -1347,8 +1351,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
             put(e.name[i]);
           }
         }
-        if (e.mysqlGroupConcat) {
-          const auto &aggregate = *e.mysqlGroupConcat;
+        if (e.mysqlOrEmpty().groupConcat) {
+          const auto &aggregate = *e.mysqlOrEmpty().groupConcat;
           const auto separator = aggregate.arguments + aggregate.ordering.size();
           const auto limit = separator + std::size_t(aggregate.separator == GroupConcatSeparator::Text);
           const auto limitArguments = aggregate.limitOperandCount();
@@ -1398,8 +1402,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (e.oracleListAgg) {
-          const auto &list = *e.oracleListAgg;
+        if (e.oracleOrEmpty().listAgg) {
+          const auto &list = *e.oracleOrEmpty().listAgg;
           const auto keys = list.arguments + std::size_t(list.indicator);
           if (!oracle() || program.sourceDialect != Dialect::Oracle || e.name.size() != 1 ||
               asciiUpper(e.name.front()) != "LISTAGG" || list.arguments < 1 || list.arguments > 2 ||
@@ -1435,8 +1439,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (e.aggregateInputOrder) {
-          const auto &aggregate = *e.aggregateInputOrder;
+        if (e.extraOrEmpty().aggregateInputOrder) {
+          const auto &aggregate = *e.extraOrEmpty().aggregateInputOrder;
           const bool withinGroup = aggregate.placement == AggregateOrderPlacement::WithinGroup;
           if (program.sourceDialect != dialect || (withinGroup ? !mssql() : !pg()))
             fail("aggregate ORDER BY requires its native input ordering semantics");
@@ -1445,7 +1449,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
                               count != 2 || e.distinct))
             fail("invalid ordered SQL Server STRING_AGG shape", DiagnosticCode::InvalidQueryShape);
           if (!count || count > e.operands.size() || aggregate.ordering.empty() ||
-              aggregate.ordering.size() != e.operands.size() - count || e.withinGroup)
+              aggregate.ordering.size() != e.operands.size() - count || e.extraOrEmpty().withinGroup)
             fail("invalid aggregate ORDER BY shape", DiagnosticCode::InvalidQueryShape);
           put(e.distinct ? "(DISTINCT " : "(");
           text(")");
@@ -1468,14 +1472,14 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (e.withinGroup) {
+        if (e.extraOrEmpty().withinGroup) {
           const auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.operands.size());
           const bool sqlServer = mssql() && program.sourceDialect == dialect && op &&
               (sqlServerApproxPercentile(op->name) || sqlServerExactPercentile(op->name));
           if (!pg() && !sqlServer) fail("target cannot preserve this ordered-set aggregate");
           if (e.distinct || !op || !op->requiresWithinGroup || e.operands.size()!=op->minArguments)
             fail("invalid ordered-set arguments",DiagnosticCode::InvalidQueryShape);
-          const auto &order=*e.withinGroup;
+          const auto &order=*e.extraOrEmpty().withinGroup;
           if (!order.nulls.empty() && (sqlServer || (order.nulls!="FIRST" && order.nulls!="LAST")))
             fail("invalid ordered-set NULL ordering",DiagnosticCode::InvalidQueryShape);
           put("(");
@@ -1544,7 +1548,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::TypeAnnotation:
         if (dialect != Dialect::PostgreSQL || targetExtension != SqlExtension::CockroachDb ||
             program.sourceProfile() != DialectProfile{Dialect::PostgreSQL, SqlExtension::CockroachDb} ||
-            !e.castType || e.operands.size() != 1 || e.distinct || e.window)
+            !e.castType || e.operands.size() != 1 || e.distinct || e.extraOrEmpty().window)
           fail("CockroachDB 类型标注需要一个表达式和目标类型", DiagnosticCode::InvalidQueryShape);
         put("ANNOTATE_TYPE(");
         text(")");
@@ -1565,7 +1569,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         if (e.value == "CONVERT USING" || e.value == "CAST CHARACTER SET") {
           if (dialect != Dialect::MySQL || program.sourceDialect != dialect || !e.castType ||
               e.name.size() != 1 || mySqlLiteralCharacterSet("_" + e.name.front()).empty() ||
-              e.operands.size() != 1 || e.distinct || e.window ||
+              e.operands.size() != 1 || e.distinct || e.extraOrEmpty().window ||
               expression(q, e.operands.front()).kind == ExprKind::Star)
             fail("invalid MySQL character conversion", DiagnosticCode::InvalidQueryShape);
           const bool usingCharset = e.value == "CONVERT USING";
@@ -1586,7 +1590,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         if (e.value == "TRY_CAST" && isDorisGrammar(program.sourceExtension)) {
           if (dialect != Dialect::MySQL || program.sourceDialect != dialect ||
               program.sourceExtension != targetExtension || !e.castType ||
-              e.operands.size() != 1 || e.distinct || e.window ||
+              e.operands.size() != 1 || e.distinct || e.extraOrEmpty().window ||
               expression(q, e.operands.front()).kind == ExprKind::Star)
             fail("Doris TRY_CAST 需要同一方言和一个标量表达式", DiagnosticCode::InvalidQueryShape);
           const auto &target = *e.castType;
@@ -1603,7 +1607,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         }
         const bool cast=e.value=="TRY_CAST";
         if (!mssql() || !e.castType || (e.value!="CONVERT" && e.value!="TRY_CONVERT" && !cast) ||
-            e.operands.empty() || e.operands.size()>(cast?1u:2u) || e.distinct || e.window)
+            e.operands.empty() || e.operands.size()>(cast?1u:2u) || e.distinct || e.extraOrEmpty().window)
           fail("invalid SQL Server conversion shape or target",DiagnosticCode::InvalidQueryShape);
         for (const auto id:e.operands)
           if (expression(q,id).kind==ExprKind::Star)
@@ -1650,9 +1654,9 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         child(e.operands[0]);
         break;
       case ExprKind::PostgresJsonPredicate: {
-        if (!pg() || program.sourceDialect != dialect || !e.postgresJsonPredicate || e.operands.size() != 1)
+        if (!pg() || program.sourceDialect != dialect || !e.postgresOrEmpty().jsonPredicate || e.operands.size() != 1)
           fail("IS JSON requires the native PostgreSQL JSON predicate semantics");
-        const auto &predicate = *e.postgresJsonPredicate;
+        const auto &predicate = *e.postgresOrEmpty().jsonPredicate;
         std::string suffix = predicate.negated ? " IS NOT JSON" : " IS JSON";
         const auto kind = postgresJsonPredicateKindName(predicate.kind);
         if (!kind.empty()) suffix += " " + std::string(kind);
@@ -1714,8 +1718,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         child(e.operands.front());
         break;
       case ExprKind::OracleIteratorCursor:
-        if (!e.oracleIteratorCursor) fail("unbound Oracle iterator cursor", DiagnosticCode::InvalidQueryShape);
-        if (e.oracleIteratorCursor->variable) {
+        if (!e.oracleOrEmpty().iteratorCursor) fail("unbound Oracle iterator cursor", DiagnosticCode::InvalidQueryShape);
+        if (e.oracleOrEmpty().iteratorCursor->variable) {
           if (e.operands.size() != 1) fail("invalid Oracle REF CURSOR iterator", DiagnosticCode::InvalidQueryShape);
           child(e.operands.front());
         } else {
@@ -1976,7 +1980,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           sequence.push_back({e.operands[i + 1], {}});
           sequence.push_back({0, " "});
         }
-        if (!(pg() && program.sourceDialect==Dialect::PostgreSQL && e.implicitCaseElse &&
+        if (!(pg() && program.sourceDialect==Dialect::PostgreSQL && e.extraOrEmpty().implicitCaseElse &&
               expression(q,e.operands.back()).kind==ExprKind::Null)) {
           sequence.push_back({0, "ELSE "});
           sequence.push_back({e.operands.back(), {}});

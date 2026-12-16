@@ -450,7 +450,7 @@ bool oracleIterationStepIsNonPositive(const ModelStatement &query, ExprId id, co
 
 void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatement &query,
                                         const ModelExpression &choice, const SqlType *indexType) {
-  const auto &iteration = *choice.oracleAssociativeIteration;
+  const auto &iteration = *choice.oracleOrEmpty().associativeIteration;
   const auto operand = [&](std::size_t offset) -> const ModelExpression & {
     return query.expressions.at(choice.operands.at(offset));
   };
@@ -471,7 +471,7 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
     if (isOracleIteratorQuerySource(input))
       return !value && isIndex(first.source) ? oracleCollectionIntegerIndex() : SqlType{};
     if (first.source == OracleIteratorSource::Scalar) return oracleCollectionIntegerIndex();
-    const auto &collection = input.oracleCollectionValue;
+    const auto &collection = input.oracleOrEmpty().collectionValue;
     if (!collection) return {};
     return !value && isIndex(first.source) ? collection->index : collection->element;
   };
@@ -482,7 +482,7 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
   const auto declaredRecord = rowBinding->declaredType ?
       oracleIteratorDeclaredRecord(query.context, *rowBinding->declaredType) : nullptr;
   const auto inferredRecord = firstControl.source == OracleIteratorSource::Indices ? nullptr :
-      operand(firstControl.first).oracleIteratorRow;
+      operand(firstControl.first).oracleOrEmpty().iteratorRow;
   const auto checkAssignment = [&](const SqlType &target, const SqlType &source, SourceRange origin) {
     const auto temporal = [](TypeFamily family) {
       return family == TypeFamily::Date || family == TypeFamily::Time || family == TypeFamily::Timestamp ||
@@ -509,8 +509,8 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
     checkPredicate(control.stoppingPredicate);
     checkPredicate(control.filter);
     const auto &source = operand(control.first);
-    if (source.kind == ExprKind::OracleIteratorDynamicQuery || (source.oracleIteratorCursor && source.oracleIteratorCursor->weak)) {
-      if (!source.oracleIteratorCursor) {
+    if (source.kind == ExprKind::OracleIteratorDynamicQuery || (source.oracleOrEmpty().iteratorCursor && source.oracleOrEmpty().iteratorCursor->weak)) {
+      if (!source.oracleOrEmpty().iteratorCursor) {
         const auto &text = query.expressions.at(source.operands.front());
         const auto &type = compiled.model.types.get(text.sqlType);
         if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null && valueCategory(type) != ValueType::String)
@@ -531,9 +531,9 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
         compiled.report(DiagnosticCode::InvalidQueryShape, rowBinding->origin,
                         "an Oracle record cannot be an associative array index; use INDEX or SEQUENCE");
       const auto &expected = declaredRecord ? declaredRecord : inferredRecord;
-      const auto &actual = source.oracleIteratorRow;
+      const auto &actual = source.oracleOrEmpty().iteratorRow;
       if (!expected || !actual || expected == actual) continue;
-      if (source.oracleIteratorCursor && source.oracleIteratorCursor->recordType && declaredRecord &&
+      if (source.oracleOrEmpty().iteratorCursor && source.oracleOrEmpty().iteratorCursor->recordType && declaredRecord &&
           rowBinding->declaredType->anchor == TypeAnchor::None) {
         compiled.report(DiagnosticCode::InvalidQueryShape, rowBinding->origin,
                         "a strong REF CURSOR iterand must use the cursor's declared record type");
@@ -575,7 +575,7 @@ void validateOracleAssociativeIteration(Compilation &compiled, const ModelStatem
                         "the Oracle iterator step must be positive after conversion to the iterand type");
     } else if (control.source == OracleIteratorSource::Scalar) {
       checkAssignment(primaryType, typeOf(control.first), source.origin);
-    } else if (const auto &collection = source.oracleCollectionValue) {
+    } else if (const auto &collection = source.oracleOrEmpty().collectionValue) {
       const auto range = source.origin;
       checkAssignment(primaryType, isIndex(control.source) ? collection->index : collection->element, range);
       if (iteration.valueIterand) checkAssignment(secondaryType, collection->element, range);
@@ -633,8 +633,8 @@ std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compil
     for (const auto &choice : query.expressions) {
       if (compiled.options.shouldStop && compiled.options.shouldStop()) throw CompilationAborted{};
       if (diagnostics.size() >= compiled.options.limits.diagnostics) return diagnostics;
-      if (!choice.oracleAssociativeIteration) continue;
-      const auto &iterator = *choice.oracleAssociativeIteration;
+      if (!choice.oracleOrEmpty().associativeIteration) continue;
+      const auto &iterator = *choice.oracleOrEmpty().associativeIteration;
       const auto input = [&](const auto &control) -> const ModelExpression & {
         return query.expressions.at(choice.operands.at(control.first));
       };
@@ -649,8 +649,8 @@ std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compil
         const auto &first = iterator.controls.front();
         const auto &source = input(first);
         if (first.source == OracleIteratorSource::Indices) return 1;
-        if (source.oracleIteratorRow) return width(source.oracleIteratorRow);
-        if (const auto &collection = source.oracleCollectionValue) {
+        if (source.oracleOrEmpty().iteratorRow) return width(source.oracleOrEmpty().iteratorRow);
+        if (const auto &collection = source.oracleOrEmpty().collectionValue) {
           if (collection->elementRecord) return width(collection->elementRecord);
           if (!collection->elementCollection && collection->element.family != TypeFamily::Unknown) return 1;
           return {};
