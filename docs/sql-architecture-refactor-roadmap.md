@@ -1,0 +1,99 @@
+# Quesail SQL 语法 / 语义 / IR / 优化 / 转换架构重构路线图
+
+> 文档定位：记录当前 SQL 编译器、优化器、转换器与迁移 SQL 引擎的真实架构基线，定义 Phase 0 至 Phase 5 的目标终态、分阶段改造工程清单与量化验收标准。
+
+---
+
+## 一、现状诊断与基线指标
+
+基于仓库当前状态（分支起点 `main`）统计：
+
+- **代码规模**：`src/sql/` 共 **357 个文件、210,741 LOC**；`include/quesail/sql/` 共 **36 个文件、11,050 LOC**。
+- **回归安全网**：[tests/sql/syntax/](file:///Users/a9/Projects/Quesail/tests/sql/syntax) 共 **772 个语法用例**，另配有词法/类型/补全/转换/优化/解释器/元数据/迁移等 CTest 测试套。
+- **独立边界**：`src/sql/compiler` 与 `src/sql/optimizer` 严格保持纯 C++17、零 Qt 依赖（`AUTOMOC OFF`），可由 `quesail-sql` CLI 与单测独立构建验证。
+
+### 五层现状真实评估
+
+| 层次 | 主要资产 | 核心优点 | 主要结构债 |
+|---|---|---|---|
+| **语法层** | [parser.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/parser.cpp) (3,359 LOC)、[lexer.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/lexer.cpp) (2,040 LOC)、[frontends/](file:///Users/a9/Projects/Quesail/src/sql/compiler/frontends) (99 文件 / 36,423 LOC) | 覆盖 51 个 `Dialect` 与 84 个 `SqlExtension`，内置预算/栈深度/取消防爆，772 个语法测试扎实 | 1) Fail-Fast 无语句内错误恢复（仅顶层 1 处 `catch`）；2) [compiler.hpp](file:///Users/a9/Projects/Quesail/include/quesail/sql/compiler/compiler.hpp) 单头文件 **7,824 行**（434 `struct`、479 `enum class`）被 **238 个 `.cpp`** 传递包含；3) [parser.hpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/parser.hpp) 含 **125 个虚函数**且基类反向包含方言头；4) 存在两套 Lexer（`src/sql/compiler/lexer.cpp` vs [src/sql/lexer.cpp](file:///Users/a9/Projects/Quesail/src/sql/lexer.cpp)，被 88 个上层文件调用） |
+| **语义层** | [script_context.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/script_context.cpp) (8,455 LOC)、[type_inference.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/type_inference.cpp) (7,493 LOC)、[semantic.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/semantic.cpp) (3,524 LOC)、[routine_semantic.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/routine_semantic.cpp) (3,066 LOC) | 坚持「未知不臆造」原则；`TypeContext` Arena/Interning 建模完整；支持跨语句脚本状态与多种过程语言 | 1) 新旧两套类型并存：`ValueType`（全仓 64 文件 856 处引用）与 `TypeId`/`SqlType` 双轨维护推理规则；2) 核心文件过度巨型化（8,455 / 7,493 LOC），大量方言函数与提升规则散落于过程式分支 |
+| **IR 层** | Syntax AST + `ModelProgram` + `LogicalPlan`/`PhysicalPlan` + [migration_ir.hpp](file:///Users/a9/Projects/Quesail/include/quesail/migration_ir.hpp) | `ModelProgram` 与 `LogicalPlan` 采用扁平 Arena + 1-based ID，所有权清晰、可精准内存记账 | 1) 全仓存在 **4 套割裂 IR**；2) `ModelExpression`（104 行 65+ 字段）与 `Statement`（215 行）直接内嵌大量冷门方言字段；3) `RelNode` 缺少独立 `RexNode`，重写被死绑在只读 `ModelProgram`；4) [migration_ir.cpp](file:///Users/a9/Projects/Quesail/src/core/migration_ir.cpp)（2,197 LOC）内含 **147 处 `QRegularExpression`**，未接入编译器 AST |
+| **优化层** | [hep.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/hep.cpp) (5,161 LOC)、[memo.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/memo.cpp) (4,497 LOC)、[rel_metadata.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/rel_metadata.cpp) (1,741 LOC)、[interpreter.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/interpreter.cpp) (4,230 LOC)、[plan_sql.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/plan_sql.cpp) (1,720 LOC) | 类 Calcite Hep（60 条规则）+ Memo 搜索；可证明不变量与估算严格隔离；本地 27 位精确数值解释器落地实用 | 1) `plan_sql.cpp` **仅支持原生 PostgreSQL 只读 SELECT**，其它主流库拿不到重写 SQL；2) `memo.cpp` 用字符串 `digests`/`TraitKey` 做等价类与 Trait 索引；3) `rel_metadata` 与 [column_lineage.cpp](file:///Users/a9/Projects/Quesail/src/core/column_lineage.cpp) 血缘双轨；4) [materialized_view.cpp](file:///Users/a9/Projects/Quesail/src/sql/optimizer/materialized_view.cpp) 未接入桌面端 |
+| **转换层** | [conversion.cpp](file:///Users/a9/Projects/Quesail/src/sql/compiler/conversion.cpp) (5,939 LOC)、[migration_engine_sql.cpp](file:///Users/a9/Projects/Quesail/src/core/migration_engine_sql.cpp) (4,089 LOC) | `convertSql` 走「源绑定 → 语义降级 → 打印 → 目标二次 `compile()` 复验」，绝不静默吐错 | 1) `convertSql` 全有或全无过于严格且扩展覆盖有限；2) 迁移引擎仅调用 1 次 `convertSql`，其余退回 41 处 + 147 处正则；3) M×N 组合判断散落在转换与打印机中 |
+
+---
+
+## 二、目标终态架构与工程约束
+
+```mermaid
+flowchart LR
+    SQL["SQL / Script 源码"] --> Lex["统一词法层<br/>Single Core Lexer"]
+    Lex --> Parse["可恢复语法层<br/>Parser + Clause Recovery<br/>+ Dialect Hook Tables"]
+    Parse --> AST["精简语法 AST<br/>Core AST + Dialect Payload"]
+    AST --> Sem["统一语义与单一类型层<br/>Name/Scope + Single SqlType"]
+    Sem --> MIR["精简语义 IR<br/>ModelProgram + Side-Table 扩展"]
+
+    MIR --> Opt["优化层<br/>RelNode + 独立 RexNode<br/>+ TraitSet/Memo + RelMetadata"]
+    Opt --> PlanSQL["多方言反生成<br/>Multi-Dialect Plan-to-SQL"]
+    Opt --> Interp["本地执行器<br/>Interpreter / Federated"]
+
+    MIR --> Conv["统一分级转换引擎<br/>Strict / BestEffortAnnotated"]
+    Conv --> Emit["目标方言 Emitter<br/>+ 二次语法复验"]
+    Conv --> Mig["跨库迁移引擎<br/>收编原 147 处正则"]
+```
+
+### 不可违背的工程底线
+1. **绝不用 ANTLR / Bison 重写语法层**：保住手写递归下降对上下文关键字的处理和 772 个语法回归资产。
+2. **保持 `src/sql/` 纯 C++17、零 Qt 依赖**，不把桌面 UI/数据库会话逻辑引入编译器与优化器。
+3. **坚持语义诚实原则**：「未知」即 `Unknown`，`Strict` 模式绝不静默误转；`BestEffortAnnotated` 必须对每处降级/未转换输出明确 `Disposition` 与 `SourceRange`。
+4. **客户端优化器定位清晰**：聚焦逻辑改写（Hep + 多方言 `Plan-to-SQL`）、静态诊断（`Advice`）与本地执行（`Interpreter`），不在客户端离线 CBO 物理代价公式上过度内卷。
+5. **小步快跑、逐阶段独立提交**：每个 Phase 完成后全量构建并跑通 CTest，不留半成品断档。
+
+---
+
+## 三、分阶段重构规划（Phase 0 → Phase 5）
+
+### Phase 0：头文件分层拆分与巨型编译单元切片
+- [ ] **0.1 分层拆分 `compiler.hpp`**：按 `source.hpp` → `dialect.hpp` → `ast_expr.hpp` → `ast_stmt.hpp` → `catalog.hpp` → `model_ir.hpp` 拆分，精简 `compiler.hpp` 为顶部 API + umbrella；收窄只用到 `dialect.hpp` / `source.hpp` 的轻量头与源文件包含。
+- [ ] **0.2 物理切片超大 `.cpp`**：将 `script_context.cpp`（8,455 行）拆分为基础解析/查询、脚本观察（`script_context_observe.cpp`）和方言扩展观察（`script_context_dialects.cpp`）；将 `type_inference.cpp`（7,493 行）拆分为规则辅助（`type_inference_rules.cpp`）、核心推理（`type_inference.cpp`）与调用重载推理（`type_inference_calls.cpp`）。
+- **验收标准**：`compiler.hpp` 正文 < 150 行；所有新建头文件可独立编译；全量 CTest 100% 通过。
+
+### Phase 1：词法与语义单轨化（消灭双 Lexer 与 `ValueType`）
+- [ ] **1.1 统一词法层**：将 `src/sql/compiler/lexer.cpp` 下沉为无 AST 依赖的独立底层库/模块，`src/sql/lexer.cpp` 改写为薄适配层转发至统一 Lexer（保持 88 个上层调用方兼容并逐步收口）。
+- [ ] **1.2 彻底退役粗粒度 `ValueType`**：把 `inferModelTypes` 独有逻辑迁入 `type_inference`，先改为由 `SqlType` 派生，验证零回归后移除 `ModelExpression::type` 等冗余字段，全仓统一使用 `TypeId` / `SqlType`。
+- [ ] **1.3 数据驱动算子与函数目录**：扩展 `operator_catalog`，将常见内建函数返回类型、聚合/窗口分类与跨方言规范签名表化，减少散落的 `if/else`。
+- **验收标准**：词法双份逻辑归零；全仓消除 `ModelExpression::type` 旧通道；类型与语法全部测试通过。
+
+### Phase 2：核心 IR 瘦身（Side-Table 方言扩展机制）
+- [ ] **2.1 提纯核心 `ModelExpression` / `Statement` 字段**：保留跨方言公共语义热字段。
+- [ ] **2.2 引入稀疏 Side-Table / `DialectPayload`**：将 Oracle 集合/宏、ClickHouse Tuple/Substitution、Redshift SUPER、Trino Row、DuckDB Lambda、Firebird Charset 等方言私有状态抽离为按需索引的分组扩展槽。
+- [ ] **2.3 同步瘦身消费者检查**：为 `dump` / `printer` / `conversion` 提供统一的扩展检查钩子，防止漏判未知方言载荷。
+- **验收标准**：`ModelExpression` 结构体字段数量显著下降（目标 ≤ 20 个核心字段）；内存与回归测试全部通过。
+
+### Phase 3：语法层容错升级与前端继承扁平化
+- [ ] **3.1 三层错误恢复（Parser Recovery）**：在脚本语句分隔符、SELECT 子句边界（`SELECT/FROM/WHERE/GROUP/HAVING/WINDOW/QUALIFY/ORDER/LIMIT`）与括号/逗号列表引入同步恢复，输出 `ExprKind::Error` 占位节点而非整句丢弃。
+- [ ] **3.2 多诊断收集与补全联动**：允许单条语法错误语句输出多处精确红线，并让 `completion` 直接利用错误恢复后的 `FROM`/别名上下文，清理脆弱补丁。
+- [ ] **3.3 拆解 125 个虚函数的 `Parser` 基类**：抽取静态 `DialectCapabilities` 位图与特性表，将方言差异收敛为组合式小型 Parser Hook 接口（Stmt / Expr / Ddl / Type），解除 `parser.cpp` 对具体方言头的反向依赖。
+- **验收标准**：错误恢复与补全测试新增覆盖坏语法场景；`Parser` 虚函数数量大幅压降（目标 < 35）；772+ 语法回归全绿。
+
+### Phase 4：打通分级转换与迁移引擎（终结 147 处正则双轨）
+- [ ] **4.1 引入转换双模式与节点 Disposition**：`convertSql` 支持 `Strict`（现有全校验等价模式）与 `BestEffortAnnotated`（单句/单子句无法等价时保留锚点注释与诊断继续产出，绝不整脚本返回空）。
+- [ ] **4.2 建立 M → Canonical → N 两段转换**：标准表达（`CASE`/`COALESCE`/`LimitOffset`/标识符/类型）统一归一化，再按目标方言能力表适配发射。
+- [ ] **4.3 分批收编 `migration_ir.cpp` 正则解析**：先用 `compile()`/`ddl` AST 替换 View / Index / Sequence 解析（干掉过半正则），再用 `compileRoutine()` 替换 Trigger / Routine Header & Body，最后复用类型系统替换 Default 表达式映射。
+- **验收标准**：`migration_ir.cpp` 实质性正则解析逻辑迁入编译器前端；`BestEffortAnnotated` 与全套迁移测试（`quesail-migration-v2` / `quesail-migration-agent`）通过。
+
+### Phase 5：优化器 `RexNode` 化、多方言回写与产品闭环
+- [ ] **5.1 引入独立 `RexNode` 表达式 Arena**：使 `LogicalPlan` 可自由构造/化简/折叠表达式，不再受限于只读 `ModelProgram`。
+- [ ] **5.2 抽象 `OptimizerDialectPolicy` 解除 PG 硬编码**：覆盖 PostgreSQL、MySQL/MariaDB、Oracle、SQL Server、SQLite 五大主力方言语义。
+- [ ] **5.3 升级 `plan_sql.cpp` 支持多方言 SQL 反生成**：让 Hep 逻辑改写成果在五大主力方言上都能产出可执行/可审阅的等价改写 SQL，并在桌面端闭环使用。
+- [ ] **5.4 结构化 Memo（`RelDigest` + 强类型 `TraitSet`/Enforcer）与孤岛收敛**：替代字符串 digest；将 `src/core/column_lineage.cpp` 对齐至 `RelMetadataQuery::columnOrigins`；明确集成或归位 `materialized_view.cpp`。
+- **验收标准**：新增多方言 `plan_sql` 与 `RexNode` 测试全绿，桌面端优化与血缘链路打通。
+
+---
+
+## 四、各阶段实测推进记录
+
+> 本节在每个 Phase 完成后补充真实可验证的文件变化、代码行数据与 CTest 通过结果。
+
+- **起点基线（分支 `refactor/sql-compiler-stack`）**：待 Phase 0 提交后回填第一组实测对比数据。
