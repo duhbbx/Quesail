@@ -81,8 +81,8 @@ type QueryParams struct {
 	Limits       QueryLimits `json:"limits"`
 }
 
-// QueryResult is returned by worker.query.
-type QueryResult struct {
+// QueryResultSet captures a single result set inside a multi-statement query response.
+type QueryResultSet struct {
 	Columns       []string `json:"columns"`
 	ColumnTypes   []string `json:"columnTypes"`
 	Rows          [][]any  `json:"rows"`
@@ -91,6 +91,19 @@ type QueryResult struct {
 	Truncated     bool     `json:"truncated"`
 	CellTruncated bool     `json:"cellTruncated"`
 	Error         string   `json:"error,omitempty"`
+}
+
+// QueryResult is returned by worker.query.
+type QueryResult struct {
+	Columns       []string         `json:"columns"`
+	ColumnTypes   []string         `json:"columnTypes"`
+	Rows          [][]any          `json:"rows"`
+	ResultSets    []QueryResultSet `json:"resultSets,omitempty"`
+	AffectedRows  int64            `json:"affectedRows"`
+	ElapsedMs     int64            `json:"elapsedMs"`
+	Truncated     bool             `json:"truncated"`
+	CellTruncated bool             `json:"cellTruncated"`
+	Error         string           `json:"error,omitempty"`
 }
 
 // SchemaParams configures worker.schema.
@@ -275,11 +288,220 @@ type ServerOpsParseResult struct {
 	Diagnostics json.RawMessage `json:"diagnostics"`
 }
 
+// CatalogNode mirrors quesail::CatalogNode in C++ core.
+type CatalogNode struct {
+	Kind            string         `json:"kind"`
+	Name            string         `json:"name"`
+	Database        string         `json:"database,omitempty"`
+	Schema          string         `json:"schema,omitempty"`
+	Object          string         `json:"object,omitempty"`
+	Key             string         `json:"key,omitempty"`
+	Detail          string         `json:"detail,omitempty"`
+	Comment         string         `json:"comment,omitempty"`
+	Expandable      bool           `json:"expandable"`
+	Health          string         `json:"health,omitempty"`
+	TableProperties map[string]any `json:"tableProperties,omitempty"`
+}
+
+// CatalogParams configures worker.catalog.
+type CatalogParams struct {
+	RequestID    string       `json:"requestId"`
+	TenantUserID string       `json:"tenantUserId"`
+	Profile      Profile      `json:"profile"`
+	Node         *CatalogNode `json:"node,omitempty"`
+}
+
+// CatalogResult is returned by worker.catalog.
+type CatalogResult struct {
+	ServerVersion string        `json:"serverVersion"`
+	Truncated     bool          `json:"truncated"`
+	Nodes         []CatalogNode `json:"nodes"`
+}
+
+// TableDetailParams configures worker.table_detail.
+type TableDetailParams struct {
+	RequestID    string  `json:"requestId"`
+	TenantUserID string  `json:"tenantUserId"`
+	Profile      Profile `json:"profile"`
+	Database     string  `json:"database"`
+	Schema       string  `json:"schema"`
+	Table        string  `json:"table"`
+	Kind         string  `json:"kind,omitempty"`
+}
+
+// TableDetailResult is returned by worker.table_detail.
+type TableDetailResult struct {
+	Definition     json.RawMessage `json:"definition"`
+	DDL            string          `json:"ddl"`
+	Columns        json.RawMessage `json:"columns"`
+	Objects        json.RawMessage `json:"objects"`
+	Partitions     json.RawMessage `json:"partitions"`
+	Comment        string          `json:"comment"`
+	Engine         string          `json:"engine"`
+	Charset        string          `json:"charset"`
+	Collation      string          `json:"collation"`
+	Tablespace     string          `json:"tablespace"`
+	PrimaryKeyName string          `json:"primaryKeyName"`
+	Exists         bool            `json:"exists"`
+}
+
+// TableDDLPreviewParams configures worker.table_ddl_preview.
+type TableDDLPreviewParams struct {
+	Profile Profile         `json:"profile"`
+	Before  json.RawMessage `json:"before"`
+	After   json.RawMessage `json:"after"`
+}
+
+// TableDDLPreviewResult is returned by worker.table_ddl_preview.
+type TableDDLPreviewResult struct {
+	Statements []string `json:"statements"`
+	PreviewSQL string   `json:"previewSql"`
+}
+
+// ObjectSourceParams configures worker.object_source.
+type ObjectSourceParams struct {
+	RequestID    string      `json:"requestId"`
+	TenantUserID string      `json:"tenantUserId"`
+	Profile      Profile     `json:"profile"`
+	Node         CatalogNode `json:"node"`
+}
+
+// ObjectSourceResult is returned by worker.object_source.
+type ObjectSourceResult struct {
+	Exists     bool            `json:"exists"`
+	Kind       string          `json:"kind"`
+	Name       string          `json:"name"`
+	Schema     string          `json:"schema"`
+	Database   string          `json:"database"`
+	SQL        string          `json:"sql"`
+	SQLMode    string          `json:"sqlMode"`
+	Parameters json.RawMessage `json:"parameters,omitempty"`
+}
+
+// TableDataParams configures worker.table_data.
+type TableDataParams struct {
+	RequestID        string          `json:"requestId"`
+	TenantUserID     string          `json:"tenantUserId"`
+	Profile          Profile         `json:"profile"`
+	Database         string          `json:"database"`
+	Schema           string          `json:"schema"`
+	Table            string          `json:"table"`
+	Kind             string          `json:"kind,omitempty"`
+	PageSize         int             `json:"pageSize"`
+	Offset           int             `json:"offset"`
+	FilterExpression string          `json:"filterExpression,omitempty"`
+	Filters          json.RawMessage `json:"filters,omitempty"`
+	Order            json.RawMessage `json:"order,omitempty"`
+}
+
+// TableDataResult is returned by worker.table_data.
+type TableDataResult struct {
+	Columns           []string `json:"columns"`
+	ColumnTypes       []string `json:"columnTypes"`
+	Rows              [][]any  `json:"rows"`
+	HasMore           bool     `json:"hasMore"`
+	Editable          bool     `json:"editable"`
+	ReadOnlyReason    string   `json:"readOnlyReason"`
+	PrimaryKeyColumns []string `json:"primaryKeyColumns"`
+	Versions          []string `json:"versions,omitempty"`
+	ElapsedMs         int64    `json:"elapsedMs"`
+	Truncated         bool     `json:"truncated"`
+	CellTruncated     bool     `json:"cellTruncated"`
+	Error             string   `json:"error,omitempty"`
+}
+
+// DataCommitParams configures worker.data_commit.
+type DataCommitParams struct {
+	RequestID    string          `json:"requestId"`
+	TenantUserID string          `json:"tenantUserId"`
+	Profile      Profile         `json:"profile"`
+	Database     string          `json:"database"`
+	Schema       string          `json:"schema"`
+	Table        string          `json:"table"`
+	Kind         string          `json:"kind,omitempty"`
+	PreviewOnly  bool            `json:"previewOnly"`
+	Changes      json.RawMessage `json:"changes"`
+}
+
+// DataCommitResult is returned by worker.data_commit.
+type DataCommitResult struct {
+	Inserted   int      `json:"inserted"`
+	Updated    int      `json:"updated"`
+	Deleted    int      `json:"deleted"`
+	RolledBack bool     `json:"rolledBack"`
+	PreviewSQL string   `json:"previewSql"`
+	Statements []string `json:"statements"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// ExplainParams configures worker.explain.
+type ExplainParams struct {
+	RequestID    string  `json:"requestId"`
+	TenantUserID string  `json:"tenantUserId"`
+	Profile      Profile `json:"profile"`
+	Database     string  `json:"database"`
+	Schema       string  `json:"schema"`
+	SQL          string  `json:"sql"`
+	Analyze      bool    `json:"analyze"`
+}
+
+// ExplainResult is returned by worker.explain.
+type ExplainResult struct {
+	Columns     []string `json:"columns"`
+	ColumnTypes []string `json:"columnTypes"`
+	Rows        [][]any  `json:"rows"`
+	PlanText    string   `json:"planText"`
+	ElapsedMs   int64    `json:"elapsedMs"`
+	Error       string   `json:"error,omitempty"`
+}
+
+// DiagnoseSQLParams configures worker.diagnose_sql.
+type DiagnoseSQLParams struct {
+	Driver   string `json:"driver"`
+	Database string `json:"database"`
+	Schema   string `json:"schema"`
+	SQL      string `json:"sql"`
+}
+
+// SQLDiagnostic describes one lexical/syntax diagnostic item.
+type SQLDiagnostic struct {
+	Severity  string `json:"severity"`
+	Line      int    `json:"line"`
+	Column    int    `json:"column"`
+	EndLine   int    `json:"endLine"`
+	EndColumn int    `json:"endColumn"`
+	Message   string `json:"message"`
+	Code      string `json:"code"`
+}
+
+// SQLStatementSummary summarizes one parsed SQL statement.
+type SQLStatementSummary struct {
+	Index   int      `json:"index"`
+	Line    int      `json:"line"`
+	Kind    string   `json:"kind"`
+	State   string   `json:"state"`
+	Objects []string `json:"objects"`
+}
+
+// DiagnoseSQLResult is returned by worker.diagnose_sql.
+type DiagnoseSQLResult struct {
+	Diagnostics []SQLDiagnostic       `json:"diagnostics"`
+	Statements  []SQLStatementSummary `json:"statements"`
+}
+
 // Client defines the RPC interface to C++ quesail-worker (implemented by UDSClient and test mocks).
 type Client interface {
 	Ping(ctx context.Context) (PingResult, error)
 	Query(ctx context.Context, p QueryParams) (QueryResult, error)
 	Schema(ctx context.Context, p SchemaParams) (SchemaResult, error)
+	Catalog(ctx context.Context, p CatalogParams) (CatalogResult, error)
+	TableDetail(ctx context.Context, p TableDetailParams) (TableDetailResult, error)
+	TableDDLPreview(ctx context.Context, p TableDDLPreviewParams) (TableDDLPreviewResult, error)
+	ObjectSource(ctx context.Context, p ObjectSourceParams) (ObjectSourceResult, error)
+	TableData(ctx context.Context, p TableDataParams) (TableDataResult, error)
+	DataCommit(ctx context.Context, p DataCommitParams) (DataCommitResult, error)
+	Explain(ctx context.Context, p ExplainParams) (ExplainResult, error)
+	DiagnoseSQL(ctx context.Context, p DiagnoseSQLParams) (DiagnoseSQLResult, error)
 	PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlan(ctx context.Context, p RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQL(ctx context.Context, p FormatSQLParams) (FormatSQLResult, error)

@@ -45,6 +45,10 @@ func TestUDSClientFramingAndRPCErrors(t *testing.T) {
 				switch req.Method {
 				case "worker.ping":
 					resp.Result = json.RawMessage(`{"status":"ok","version":"0.61.0-dev","fastWorkers":8,"queryWorkers":32,"pooledConnections":2}`)
+				case "worker.catalog":
+					resp.Result = json.RawMessage(`{"serverVersion":"8.0.36","truncated":false,"nodes":[{"kind":"table","name":"users","database":"app","schema":"app","object":"users","expandable":true,"health":"normal"}]}`)
+				case "worker.diagnose_sql":
+					resp.Result = json.RawMessage(`{"diagnostics":[{"severity":"info","line":1,"column":1,"endLine":1,"endColumn":6,"message":"ok","code":"QS001"}],"statements":[{"index":0,"line":1,"kind":"SELECT","state":"complete","objects":["users"]}]}`)
 				case "worker.query":
 					resp.Error = &RPCError{Code: ErrCodeReadOnlyViolation, Message: "read-only mode rejects DML"}
 				default:
@@ -63,6 +67,16 @@ func TestUDSClientFramingAndRPCErrors(t *testing.T) {
 	ping, err := client.Ping(ctx)
 	if err != nil || ping.Status != "ok" || ping.FastWorkers != 8 {
 		t.Fatalf("Ping failed: %+v err=%v", ping, err)
+	}
+
+	cat, err := client.Catalog(ctx, CatalogParams{RequestID: "c1", Profile: Profile{Driver: "mysql"}})
+	if err != nil || cat.ServerVersion != "8.0.36" || len(cat.Nodes) != 1 || cat.Nodes[0].Name != "users" {
+		t.Fatalf("Catalog failed: %+v err=%v", cat, err)
+	}
+
+	diag, err := client.DiagnoseSQL(ctx, DiagnoseSQLParams{Driver: "mysql", SQL: "SELECT * FROM users;"})
+	if err != nil || len(diag.Diagnostics) != 1 || len(diag.Statements) != 1 {
+		t.Fatalf("DiagnoseSQL failed: %+v err=%v", diag, err)
 	}
 
 	_, err = client.Query(ctx, QueryParams{RequestID: "r1", SQL: "DELETE FROM t"})

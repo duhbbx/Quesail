@@ -2,12 +2,18 @@ import type {
   AssetItem,
   AuditLogItem,
   AuthUser,
+  CatalogNode,
+  CatalogResponse,
   DbMonitorSnapshot,
+  DiagnoseSqlResponse,
   EnvPolicyItem,
+  ExplainResponse,
   HealthResponse,
   InspectionReport,
   InspectionSchedule,
+  ObjectSourceResponse,
   ProjectItem,
+  QueryHistoryItem,
   QueryResultResponse,
   RoleItem,
   SchemaResponse,
@@ -15,9 +21,17 @@ import type {
   ServerOpsResponse,
   SftpEntry,
   SlowSqlEntry,
+  SqlDiagnosticItem,
   SshCmdRule,
   SshPresetsResponse,
   SshRecordingItem,
+  TableDataCommitPayload,
+  TableDataCommitResponse,
+  TableDataQueryPayload,
+  TableDataResponse,
+  TableDdlPreviewPayload,
+  TableDdlPreviewResponse,
+  TableDetailResponse,
   TicketItem,
   UserItem,
   WorkflowTemplate
@@ -1239,3 +1253,1030 @@ export const DEMO_ASCIICAST = [
   JSON.stringify([4.6, 'o', '2026-12-16T10:14:58Z INFO  fast_lane=8 query_lane=32 pooled_conns=6\r\n2026-12-16T10:15:01Z WARN  slow_query asset=prod-orders-pg16 elapsed=232ms\r\n2026-12-16T10:15:02Z INFO  health_ping ok\r\n']),
   JSON.stringify([6.2, 'o', '\x1b[36mopsadmin@prod-gateway-01\x1b[0m:~$ exit\r\nSession closed cleanly.\r\n'])
 ].join('\n');
+
+const DEMO_TABLE_DETAILS: Record<string, TableDetailResponse> = {
+  'public.orders': {
+    database: 'orders_prod',
+    schema: 'public',
+    table: 'orders',
+    comment: '主订单表',
+    engine: 'heap',
+    charset: 'UTF8',
+    columns: [
+      { name: 'id', originalName: 'id', type: 'bigint', nullable: false, primaryKey: true, autoIncrement: true, comment: '主键 ID' },
+      { name: 'order_no', originalName: 'order_no', type: 'varchar(32)', length: 32, nullable: false, primaryKey: false, comment: '业务订单号' },
+      { name: 'user_id', originalName: 'user_id', type: 'bigint', nullable: false, primaryKey: false, comment: '下单用户 ID' },
+      { name: 'customer_phone', originalName: 'customer_phone', type: 'varchar(24)', length: 24, nullable: true, primaryKey: false, comment: '脱敏手机号' },
+      { name: 'email', originalName: 'email', type: 'varchar(128)', length: 128, nullable: true, primaryKey: false, comment: '联系邮箱' },
+      { name: 'status', originalName: 'status', type: 'varchar(24)', length: 24, nullable: false, primaryKey: false, defaultValue: "'PENDING'", comment: '订单状态' },
+      { name: 'amount_cents', originalName: 'amount_cents', type: 'bigint', nullable: false, primaryKey: false, defaultValue: '0', comment: '金额(分)' },
+      { name: 'meta_json', originalName: 'meta_json', type: 'jsonb', nullable: true, primaryKey: false, comment: '扩展 JSON 元数据' },
+      { name: 'created_at', originalName: 'created_at', type: 'timestamptz', nullable: false, primaryKey: false, defaultValue: 'now()', comment: '创建时间' }
+    ],
+    indexes: [
+      { name: 'pk_orders', originalName: 'pk_orders', unique: true, method: 'btree', columns: ['id'] },
+      { name: 'uk_orders_order_no', originalName: 'uk_orders_order_no', unique: true, method: 'btree', columns: ['order_no'] },
+      { name: 'idx_orders_status_created', originalName: 'idx_orders_status_created', unique: false, method: 'btree', columns: ['status', 'created_at'], predicate: "status <> 'CANCELLED'" }
+    ],
+    foreignKeys: [
+      { name: 'fk_orders_customer', columns: ['user_id'], refSchema: 'public', refTable: 'customers', refColumns: ['id'], onDelete: 'RESTRICT', onUpdate: 'CASCADE' }
+    ],
+    constraints: [
+      { name: 'chk_orders_amount_nonneg', kind: 'check', definition: 'CHECK (amount_cents >= 0)', enabled: true }
+    ],
+    triggers: [
+      { name: 'trg_orders_audit', kind: 'trigger', definition: 'AFTER INSERT OR UPDATE OR DELETE ON public.orders FOR EACH ROW EXECUTE FUNCTION audit.fn_write_audit()', enabled: true }
+    ],
+    partitions: [
+      { name: 'orders_2026_q3', method: 'RANGE', expression: 'created_at', boundSpec: "FOR VALUES FROM ('2026-07-01') TO ('2026-10-01')", rowsEstimate: 1420000 },
+      { name: 'orders_2026_q4', method: 'RANGE', expression: 'created_at', boundSpec: "FOR VALUES FROM ('2026-10-01') TO ('2027-01-01')", rowsEstimate: 1890000 }
+    ]
+  },
+  'public.customers': {
+    database: 'orders_prod',
+    schema: 'public',
+    table: 'customers',
+    comment: '客户档案表',
+    engine: 'heap',
+    charset: 'UTF8',
+    columns: [
+      { name: 'id', originalName: 'id', type: 'bigint', nullable: false, primaryKey: true, autoIncrement: true, comment: '客户 ID' },
+      { name: 'full_name', originalName: 'full_name', type: 'varchar(64)', length: 64, nullable: false, primaryKey: false, comment: '姓名' },
+      { name: 'phone', originalName: 'phone', type: 'varchar(24)', length: 24, nullable: true, primaryKey: false, comment: '手机号' },
+      { name: 'email', originalName: 'email', type: 'varchar(128)', length: 128, nullable: true, primaryKey: false, comment: '邮箱' },
+      { name: 'ext_yaml', originalName: 'ext_yaml', type: 'text', nullable: true, primaryKey: false, comment: 'YAML 配置扩展' }
+    ],
+    indexes: [
+      { name: 'pk_customers', originalName: 'pk_customers', unique: true, method: 'btree', columns: ['id'] },
+      { name: 'idx_customers_phone', originalName: 'idx_customers_phone', unique: false, method: 'btree', columns: ['phone'] }
+    ],
+    foreignKeys: [],
+    constraints: [],
+    triggers: [],
+    partitions: []
+  }
+};
+
+const DEMO_TABLE_DATA_ROWS: Record<string, { columns: string[]; columnTypes: string[]; pk: string[]; rows: Array<Array<string | number | boolean | null>> }> = {
+  'public.orders': {
+    columns: ['id', 'order_no', 'customer_phone', 'email', 'status', 'amount_cents', 'meta_json', 'body_xml', 'ext_yaml', 'raw_payload'],
+    columnTypes: ['INT8', 'VARCHAR', 'VARCHAR', 'VARCHAR', 'VARCHAR', 'INT8', 'JSONB', 'XML', 'TEXT', 'BYTEA'],
+    pk: ['id'],
+    rows: JSON.parse(JSON.stringify(DEMO_QUERY_RESULT.rows))
+  },
+  'public.customers': {
+    columns: ['id', 'full_name', 'phone', 'email', 'ext_yaml'],
+    columnTypes: ['INT8', 'VARCHAR', 'VARCHAR', 'VARCHAR', 'TEXT'],
+    pk: ['id'],
+    rows: [
+      [1, '张明', '138****8812', 'z***@quesail.io', 'tier: enterprise\nregion: cn-hangzhou'],
+      [2, '李华', '139****4401', 'l***@example.com', 'tier: standard\nregion: cn-shanghai'],
+      [3, '王芳', '186****9930', 'm***@corp.net', 'tier: vip\nregion: ap-southeast-1']
+    ]
+  },
+  'audit.payment_xml_events': {
+    columns: ['event_id', 'channel', 'body_xml'],
+    columnTypes: ['UUID', 'VARCHAR', 'XML'],
+    pk: ['event_id'],
+    rows: [
+      ['01941000-1111-7000-8000-000000000101', 'alipay', '<notify><tradeStatus>SUCCESS</tradeStatus><amount>299.00</amount></notify>'],
+      ['01941000-1111-7000-8000-000000000102', 'wechat', '<notify><tradeStatus>WAIT_PAY</tradeStatus><amount>85.00</amount></notify>']
+    ]
+  }
+};
+
+export const DEMO_QUERY_HISTORY: QueryHistoryItem[] = [
+  {
+    id: 'hist-1',
+    assetId: 'asset-pg-prod',
+    database: 'orders_prod',
+    sql: 'SELECT id, order_no, customer_phone, email, status, amount_cents\nFROM public.orders\nORDER BY id DESC\nLIMIT 100;',
+    elapsedMs: 18,
+    rowCount: 3,
+    affectedRows: 3,
+    status: 'succeeded',
+    executedMs: Date.now() - 180000
+  },
+  {
+    id: 'hist-2',
+    assetId: 'asset-pg-prod',
+    database: 'orders_prod',
+    sql: "SELECT status, COUNT(*) AS cnt, SUM(amount_cents) AS gmv_cents\nFROM public.orders\nGROUP BY status;",
+    elapsedMs: 24,
+    rowCount: 3,
+    affectedRows: 3,
+    status: 'succeeded',
+    executedMs: Date.now() - 920000
+  },
+  {
+    id: 'hist-3',
+    assetId: 'asset-mysql-test',
+    database: 'users_test',
+    sql: 'DELETE FROM public.orders;',
+    elapsedMs: 4,
+    status: 'failed',
+    error: '策略护栏阻断: 禁止无 WHERE 条件的整表 DELETE 语句',
+    executedMs: Date.now() - 2400000
+  }
+];
+
+export function getDemoWorkbenchCatalog(asset: AssetItem | undefined, node?: CatalogNode): CatalogResponse {
+  const defaultDb = asset?.dbName || 'orders_prod';
+  const databases = asset?.driverKey === 'postgresql' ? [defaultDb, 'analytics_dw'] : [defaultDb];
+
+  if (!node || node.kind === 'connection') {
+    return {
+      databases,
+      currentDatabase: defaultDb,
+      nodes: databases.map((dbName) => ({
+        id: `db:${dbName}`,
+        name: dbName,
+        kind: 'database',
+        database: dbName,
+        hasChildren: true
+      }))
+    };
+  }
+
+  if (node.kind === 'database') {
+    const dbName = node.database || node.name;
+    const schemas = asset?.driverKey === 'mysql' ? [dbName] : ['public', 'audit'];
+    return {
+      databases,
+      currentDatabase: dbName,
+      nodes: schemas.map((sc) => ({
+        id: `schema:${dbName}.${sc}`,
+        name: sc,
+        kind: 'schema',
+        database: dbName,
+        schema: sc,
+        hasChildren: true
+      }))
+    };
+  }
+
+  if (node.kind === 'schema') {
+    const dbName = node.database || defaultDb;
+    const sc = node.schema || node.name;
+    const folders: Array<{ fk: string; label: string }> = [
+      { fk: 'tables', label: '表 (Tables)' },
+      { fk: 'views', label: '视图 (Views)' },
+      { fk: 'materializedViews', label: '物化视图 (Materialized Views)' },
+      { fk: 'functions', label: '函数 (Functions)' },
+      { fk: 'procedures', label: '存储过程 (Procedures)' },
+      { fk: 'packages', label: '程序包 (Packages)' },
+      { fk: 'triggers', label: '触发器 (Triggers)' },
+      { fk: 'sequences', label: '序列 (Sequences)' },
+      { fk: 'events', label: '事件 (Events)' },
+      { fk: 'users', label: '用户 / 角色 (Users)' }
+    ];
+    return {
+      databases,
+      currentDatabase: dbName,
+      nodes: folders.map((f) => ({
+        id: `folder:${dbName}.${sc}.${f.fk}`,
+        name: f.label,
+        kind: 'folder',
+        folderKind: f.fk,
+        database: dbName,
+        schema: sc,
+        hasChildren: true
+      }))
+    };
+  }
+
+  if (node.kind === 'folder') {
+    const dbName = node.database || defaultDb;
+    const sc = node.schema || 'public';
+    const fk = node.folderKind || '';
+
+    if (fk === 'tables') {
+      const tbls =
+        sc === 'audit'
+          ? [{ name: 'audit_events', comment: '审计事件明细表' }]
+          : [
+              { name: 'orders', comment: '主订单表' },
+              { name: 'customers', comment: '客户档案表' },
+              { name: 'order_items', comment: '订单商品明细表' }
+            ];
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: tbls.map((t) => ({
+          id: `table:${dbName}.${sc}.${t.name}`,
+          name: t.name,
+          kind: 'table',
+          database: dbName,
+          schema: sc,
+          table: t.name,
+          comment: t.comment,
+          hasChildren: true
+        }))
+      };
+    }
+
+    if (fk === 'views') {
+      const views: CatalogNode[] =
+        sc === 'audit'
+          ? [
+              {
+                id: `view:${dbName}.${sc}.payment_xml_events`,
+                name: 'payment_xml_events',
+                kind: 'view',
+                database: dbName,
+                schema: sc,
+                table: 'payment_xml_events',
+                comment: '渠道回调 XML 视图',
+                health: 'healthy',
+                hasChildren: true
+              }
+            ]
+          : [
+              {
+                id: `view:${dbName}.${sc}.v_active_orders`,
+                name: 'v_active_orders',
+                kind: 'view',
+                database: dbName,
+                schema: sc,
+                table: 'v_active_orders',
+                comment: '近 30 天有效订单视图',
+                health: 'healthy',
+                hasChildren: true
+              },
+              {
+                id: `view:${dbName}.${sc}.v_broken_settlement`,
+                name: 'v_broken_settlement',
+                kind: 'view',
+                database: dbName,
+                schema: sc,
+                table: 'v_broken_settlement',
+                comment: '引用已下线字段 settlement_v1 (失效)',
+                health: 'invalid',
+                hasChildren: true
+              }
+            ];
+      return { databases, currentDatabase: dbName, nodes: views };
+    }
+
+    if (fk === 'materializedViews') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `mv:${dbName}.${sc}.mv_daily_gmv`,
+            name: 'mv_daily_gmv',
+            kind: 'materialized_view',
+            database: dbName,
+            schema: sc,
+            table: 'mv_daily_gmv',
+            comment: '日成交额汇总物化视图',
+            health: 'healthy',
+            hasChildren: true
+          }
+        ]
+      };
+    }
+
+    if (fk === 'functions') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `fn:${dbName}.${sc}.fn_calc_fee`,
+            name: 'fn_calc_fee',
+            kind: 'function',
+            database: dbName,
+            schema: sc,
+            typeInfo: 'numeric(12,2)',
+            comment: '渠道手续费计算函数',
+            health: 'healthy',
+            editable: true,
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'procedures') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `sp:${dbName}.${sc}.sp_reconcile_orders`,
+            name: 'sp_reconcile_orders',
+            kind: 'procedure',
+            database: dbName,
+            schema: sc,
+            comment: '订单日终对账存储过程',
+            health: 'healthy',
+            editable: true,
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'packages') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `pkg:${dbName}.${sc}.pkg_billing`,
+            name: 'pkg_billing',
+            kind: 'package',
+            database: dbName,
+            schema: sc,
+            comment: '结算程序包 (需重新编译)',
+            health: 'warning',
+            editable: true,
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'triggers') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `trg:${dbName}.${sc}.trg_orders_audit`,
+            name: 'trg_orders_audit',
+            kind: 'trigger',
+            database: dbName,
+            schema: sc,
+            table: 'orders',
+            comment: '订单变更审计触发器',
+            health: 'healthy',
+            editable: true,
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'sequences') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `seq:${dbName}.${sc}.seq_order_no`,
+            name: 'seq_order_no',
+            kind: 'sequence',
+            database: dbName,
+            schema: sc,
+            typeInfo: 'INCREMENT BY 1',
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'events') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          {
+            id: `evt:${dbName}.${sc}.evt_archive_orders`,
+            name: 'evt_archive_orders',
+            kind: 'event',
+            database: dbName,
+            schema: sc,
+            typeInfo: 'EVERY 1 DAY',
+            hasChildren: false
+          }
+        ]
+      };
+    }
+
+    if (fk === 'users') {
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: [
+          { id: `usr:${dbName}.${sc}.quesail_ro`, name: 'quesail_ro', kind: 'user', database: dbName, schema: sc, typeInfo: 'READONLY', hasChildren: false },
+          { id: `usr:${dbName}.${sc}.app_rw`, name: 'app_rw', kind: 'user', database: dbName, schema: sc, typeInfo: 'READWRITE', hasChildren: false }
+        ]
+      };
+    }
+
+    if (fk === 'columns' || fk === 'indexes' || fk === 'foreignKeys') {
+      const detail = getDemoTableDetail(asset, sc, node.table || 'orders');
+      if (fk === 'columns') {
+        return {
+          databases,
+          currentDatabase: dbName,
+          nodes: detail.columns.map((c) => ({
+            id: `col:${dbName}.${sc}.${detail.table}.${c.name}`,
+            name: c.name,
+            kind: 'column',
+            database: dbName,
+            schema: sc,
+            table: detail.table,
+            typeInfo: c.type,
+            nullable: c.nullable,
+            primaryKey: c.primaryKey,
+            comment: c.comment,
+            hasChildren: false
+          }))
+        };
+      }
+      if (fk === 'indexes') {
+        return {
+          databases,
+          currentDatabase: dbName,
+          nodes: detail.indexes.map((ix) => ({
+            id: `idx:${dbName}.${sc}.${detail.table}.${ix.name}`,
+            name: ix.name,
+            kind: 'index',
+            database: dbName,
+            schema: sc,
+            table: detail.table,
+            typeInfo: `${ix.unique ? 'UNIQUE ' : ''}${ix.method || 'btree'} (${ix.columns.join(', ')})`,
+            hasChildren: false
+          }))
+        };
+      }
+      return {
+        databases,
+        currentDatabase: dbName,
+        nodes: detail.foreignKeys.map((fkItem) => ({
+          id: `fk:${dbName}.${sc}.${detail.table}.${fkItem.name}`,
+          name: fkItem.name,
+          kind: 'foreign_key',
+          database: dbName,
+          schema: sc,
+          table: detail.table,
+          typeInfo: `(${fkItem.columns.join(', ')}) -> ${fkItem.refTable}(${fkItem.refColumns.join(', ')})`,
+          hasChildren: false
+        }))
+      };
+    }
+  }
+
+  if (node.kind === 'table' || node.kind === 'view' || node.kind === 'materialized_view') {
+    const dbName = node.database || defaultDb;
+    const sc = node.schema || 'public';
+    const tbl = node.table || node.name;
+    const subFolders = [
+      { fk: 'columns', label: '列 (Columns)' },
+      ...(node.kind === 'table'
+        ? [
+            { fk: 'indexes', label: '索引 (Indexes)' },
+            { fk: 'foreignKeys', label: '外键 (Foreign Keys)' }
+          ]
+        : [])
+    ];
+    return {
+      databases,
+      currentDatabase: dbName,
+      nodes: subFolders.map((f) => ({
+        id: `folder:${dbName}.${sc}.${tbl}.${f.fk}`,
+        name: f.label,
+        kind: 'folder',
+        folderKind: f.fk,
+        database: dbName,
+        schema: sc,
+        table: tbl,
+        hasChildren: true
+      }))
+    };
+  }
+
+  return { databases, currentDatabase: defaultDb, nodes: [] };
+}
+
+export function getDemoTableDetail(asset: AssetItem | undefined, schema: string, table: string): TableDetailResponse {
+  const key = `${schema}.${table}`;
+  if (DEMO_TABLE_DETAILS[key]) {
+    return JSON.parse(JSON.stringify(DEMO_TABLE_DETAILS[key])) as TableDetailResponse;
+  }
+  const base: TableDetailResponse = {
+    database: asset?.dbName || 'orders_prod',
+    schema,
+    table,
+    comment: `${table} 数据表`,
+    engine: asset?.driverKey === 'mysql' ? 'InnoDB' : 'heap',
+    charset: 'UTF8',
+    columns: [
+      { name: 'id', originalName: 'id', type: 'bigint', nullable: false, primaryKey: true, autoIncrement: true, comment: '主键 ID' },
+      { name: 'name', originalName: 'name', type: 'varchar(128)', length: 128, nullable: false, primaryKey: false, comment: '名称' },
+      { name: 'created_at', originalName: 'created_at', type: 'timestamptz', nullable: false, primaryKey: false, defaultValue: 'now()', comment: '创建时间' }
+    ],
+    indexes: [{ name: `pk_${table}`, originalName: `pk_${table}`, unique: true, method: 'btree', columns: ['id'] }],
+    foreignKeys: [],
+    constraints: [],
+    triggers: [],
+    partitions: []
+  };
+  return base;
+}
+
+export function previewDemoTableDdl(payload: TableDdlPreviewPayload): TableDdlPreviewResponse {
+  const { schema, table, original, draft } = payload;
+  const fullName = schema ? `${schema}.${table}` : table;
+  const statements: string[] = [];
+  const warnings: string[] = [];
+  let isDestructive = false;
+
+  if (!original) {
+    const colLines = draft.columns.map((c) => {
+      const parts = [`  ${c.name} ${c.type}`];
+      if (!c.nullable) parts.push('NOT NULL');
+      if (c.defaultValue) parts.push(`DEFAULT ${c.defaultValue}`);
+      return parts.join(' ');
+    });
+    const pks = draft.columns.filter((c) => c.primaryKey).map((c) => c.name);
+    if (pks.length > 0) {
+      colLines.push(`  PRIMARY KEY (${pks.join(', ')})`);
+    }
+    statements.push(`CREATE TABLE ${fullName} (\n${colLines.join(',\n')}\n);`);
+  } else {
+    const origMap = new Map(original.columns.map((c) => [c.originalName || c.name, c]));
+    const draftNames = new Set(draft.columns.map((c) => c.originalName || c.name));
+
+    for (const oc of original.columns) {
+      const k = oc.originalName || oc.name;
+      if (!draftNames.has(k)) {
+        statements.push(`ALTER TABLE ${fullName} DROP COLUMN ${oc.name};`);
+        warnings.push(`删除列 "${oc.name}" 将永久丢失该列数据`);
+        isDestructive = true;
+      }
+    }
+    for (const dc of draft.columns) {
+      const k = dc.originalName || dc.name;
+      const prev = origMap.get(k);
+      if (!prev) {
+        const def = dc.defaultValue ? ` DEFAULT ${dc.defaultValue}` : '';
+        const nn = dc.nullable ? '' : ' NOT NULL';
+        statements.push(`ALTER TABLE ${fullName} ADD COLUMN ${dc.name} ${dc.type}${nn}${def};`);
+      } else {
+        if (prev.name !== dc.name) {
+          statements.push(`ALTER TABLE ${fullName} RENAME COLUMN ${prev.name} TO ${dc.name};`);
+        }
+        if (prev.type !== dc.type) {
+          statements.push(`ALTER TABLE ${fullName} ALTER COLUMN ${dc.name} TYPE ${dc.type};`);
+        }
+        if (prev.nullable !== dc.nullable) {
+          statements.push(
+            `ALTER TABLE ${fullName} ALTER COLUMN ${dc.name} ${dc.nullable ? 'DROP NOT NULL' : 'SET NOT NULL'};`
+          );
+        }
+        if ((prev.defaultValue || '') !== (dc.defaultValue || '')) {
+          statements.push(
+            dc.defaultValue
+              ? `ALTER TABLE ${fullName} ALTER COLUMN ${dc.name} SET DEFAULT ${dc.defaultValue};`
+              : `ALTER TABLE ${fullName} ALTER COLUMN ${dc.name} DROP DEFAULT;`
+          );
+        }
+      }
+    }
+
+    const origIdxNames = new Set(original.indexes.map((i) => i.originalName || i.name));
+    const draftIdxNames = new Set(draft.indexes.map((i) => i.originalName || i.name));
+    for (const oi of original.indexes) {
+      if (!draftIdxNames.has(oi.originalName || oi.name)) {
+        statements.push(`DROP INDEX IF EXISTS ${schema ? `${schema}.` : ''}${oi.name};`);
+      }
+    }
+    for (const di of draft.indexes) {
+      if (!origIdxNames.has(di.originalName || di.name)) {
+        const uniq = di.unique ? 'UNIQUE ' : '';
+        const pred = di.predicate ? ` WHERE ${di.predicate}` : '';
+        statements.push(
+          `CREATE ${uniq}INDEX ${di.name} ON ${fullName} USING ${di.method || 'btree'} (${di.columns.join(', ')})${pred};`
+        );
+      }
+    }
+
+    if ((original.comment || '') !== (draft.comment || '')) {
+      statements.push(`COMMENT ON TABLE ${fullName} IS '${(draft.comment || '').replace(/'/g, "''")}';`);
+    }
+  }
+
+  if (statements.length === 0) {
+    statements.push(`-- ${fullName} 结构暂无待应用变更`);
+  }
+  return {
+    ddl: statements.join('\n'),
+    statements,
+    warnings,
+    isDestructive
+  };
+}
+
+export function getDemoObjectSource(asset: AssetItem | undefined, node: CatalogNode): ObjectSourceResponse {
+  const sc = node.schema || 'public';
+  const name = node.table || node.name;
+  const fullName = `${sc}.${name}`;
+  const kind = node.kind;
+
+  if (kind === 'table') {
+    const detail = getDemoTableDetail(asset, sc, name);
+    const preview = previewDemoTableDdl({ schema: sc, table: name, draft: detail });
+    return {
+      kind,
+      database: node.database || asset?.dbName,
+      schema: sc,
+      name,
+      language: 'sql',
+      editable: false,
+      sourceSql: preview.ddl,
+      ddl: preview.ddl,
+      health: 'healthy'
+    };
+  }
+
+  if (kind === 'view') {
+    const sql =
+      name === 'v_broken_settlement'
+        ? `CREATE OR REPLACE VIEW ${fullName} AS\nSELECT id, order_no, settlement_v1\nFROM public.orders\nWHERE status = 'PAID';`
+        : `CREATE OR REPLACE VIEW ${fullName} AS\nSELECT id, order_no, status, amount_cents, created_at\nFROM public.orders\nWHERE created_at >= now() - INTERVAL '30 days';`;
+    return {
+      kind,
+      database: node.database || asset?.dbName,
+      schema: sc,
+      name,
+      language: 'sql',
+      editable: true,
+      sourceSql: sql,
+      ddl: sql,
+      health: node.health || 'healthy',
+      statusMessage: node.health === 'invalid' ? '列 "settlement_v1" 在基表 public.orders 中不存在' : undefined
+    };
+  }
+
+  if (kind === 'materialized_view') {
+    const sql = `CREATE MATERIALIZED VIEW ${fullName} AS\nSELECT date_trunc('day', created_at) AS stat_day,\n       COUNT(*) AS order_cnt,\n       SUM(amount_cents) AS total_cents\nFROM public.orders\nGROUP BY 1;`;
+    return { kind, database: node.database, schema: sc, name, language: 'sql', editable: true, sourceSql: sql, ddl: sql, health: 'healthy' };
+  }
+
+  if (kind === 'function') {
+    const sql = `CREATE OR REPLACE FUNCTION ${fullName}(p_amount bigint, p_rate numeric DEFAULT 0.006)\nRETURNS numeric\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  RETURN ROUND(p_amount * p_rate / 100.0, 2);\nEND;\n$$;`;
+    return { kind, database: node.database, schema: sc, name, language: 'sql', editable: true, sourceSql: sql, ddl: sql, health: 'healthy' };
+  }
+
+  if (kind === 'procedure') {
+    const sql = `CREATE OR REPLACE PROCEDURE ${fullName}(p_biz_date date)\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  UPDATE public.orders\n  SET status = 'RECONCILED'\n  WHERE created_at::date = p_biz_date AND status = 'PAID';\nEND;\n$$;`;
+    return { kind, database: node.database, schema: sc, name, language: 'sql', editable: true, sourceSql: sql, ddl: sql, health: 'healthy' };
+  }
+
+  if (kind === 'package') {
+    const sql = `CREATE OR REPLACE PACKAGE ${fullName} AS\n  PROCEDURE settle_daily(p_day DATE);\n  FUNCTION get_fee_rate(p_channel VARCHAR2) RETURN NUMBER;\nEND ${name};`;
+    return {
+      kind,
+      database: node.database,
+      schema: sc,
+      name,
+      language: 'sql',
+      editable: true,
+      sourceSql: sql,
+      ddl: sql,
+      health: node.health || 'warning',
+      statusMessage: '程序包主体版本与规范存在告警，建议复核后编译'
+    };
+  }
+
+  if (kind === 'trigger') {
+    const sql = `CREATE TRIGGER ${name}\nAFTER INSERT OR UPDATE OR DELETE ON ${sc}.orders\nFOR EACH ROW\nEXECUTE FUNCTION audit.fn_write_audit();`;
+    return { kind, database: node.database, schema: sc, name, language: 'sql', editable: true, sourceSql: sql, ddl: sql, health: 'healthy' };
+  }
+
+  if (kind === 'sequence') {
+    const sql = `CREATE SEQUENCE ${fullName}\n  INCREMENT BY 1\n  MINVALUE 1\n  START WITH 100500\n  CACHE 20;`;
+    return { kind, database: node.database, schema: sc, name, language: 'sql', editable: false, sourceSql: sql, ddl: sql, health: 'healthy' };
+  }
+
+  const fallbackSql = `-- ${kind.toUpperCase()} ${fullName}\nSHOW CREATE ${kind.toUpperCase()} ${fullName};`;
+  return { kind, database: node.database, schema: sc, name, language: 'sql', editable: false, sourceSql: fallbackSql, ddl: fallbackSql, health: 'healthy' };
+}
+
+export function getDemoTableData(asset: AssetItem | undefined, payload: TableDataQueryPayload): TableDataResponse {
+  const key = `${payload.schema}.${payload.table}`;
+  const store = DEMO_TABLE_DATA_ROWS[key] || {
+    columns: ['id', 'name', 'created_at'],
+    columnTypes: ['INT8', 'VARCHAR', 'TIMESTAMPTZ'],
+    pk: ['id'],
+    rows: [
+      [1, `${payload.table}_sample_01`, '2026-12-16T08:00:00Z'],
+      [2, `${payload.table}_sample_02`, '2026-12-16T09:15:00Z']
+    ]
+  };
+
+  let filteredRows = [...store.rows];
+  if (payload.whereClause && payload.whereClause.trim()) {
+    const w = payload.whereClause.trim();
+    const eqMatch = /^([a-zA-Z0-9_]+)\s*=\s*'?([^']+)'?$/i.exec(w);
+    if (eqMatch) {
+      const colIdx = store.columns.findIndex((c) => c.toLowerCase() === eqMatch[1].toLowerCase());
+      if (colIdx >= 0) {
+        filteredRows = filteredRows.filter((r) => String(r[colIdx] ?? '').toLowerCase() === eqMatch[2].toLowerCase());
+      }
+    } else {
+      const needle = w.toLowerCase();
+      filteredRows = filteredRows.filter((r) => r.some((cell) => String(cell ?? '').toLowerCase().includes(needle)));
+    }
+  }
+
+  if (payload.orderBy) {
+    const sortIdx = store.columns.indexOf(payload.orderBy);
+    if (sortIdx >= 0) {
+      const dir = payload.orderDir === 'DESC' ? -1 : 1;
+      filteredRows.sort((a, b) => {
+        const va = a[sortIdx];
+        const vb = b[sortIdx];
+        if (va === vb) return 0;
+        if (va === null) return -1 * dir;
+        if (vb === null) return 1 * dir;
+        return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir;
+      });
+    }
+  }
+
+  const page = Math.max(1, payload.page || 1);
+  const pageSize = Math.max(1, payload.pageSize || 50);
+  const start = (page - 1) * pageSize;
+  const paged = filteredRows.slice(start, start + pageSize);
+  const readOnly = Boolean(asset?.readOnly || asset?.envTier === 'prod');
+
+  return {
+    database: payload.database || asset?.dbName || 'orders_prod',
+    schema: payload.schema,
+    table: payload.table,
+    columns: store.columns,
+    columnTypes: store.columnTypes,
+    primaryKeyColumns: store.pk,
+    rows: paged,
+    page,
+    pageSize,
+    totalRows: filteredRows.length,
+    hasMore: start + pageSize < filteredRows.length,
+    elapsedMs: 11,
+    editable: !readOnly,
+    readOnlyReason: readOnly ? '当前为生产或只读资产，数据修改需生成 SQL 并通过变更工单审批执行' : undefined,
+    maskedCount: key === 'public.orders' || key === 'public.customers' ? 4 : 0
+  };
+}
+
+function sqlLit(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+
+export function commitDemoTableData(
+  asset: AssetItem | undefined,
+  payload: TableDataCommitPayload,
+  envPolicies: EnvPolicyItem[]
+): TableDataCommitResponse {
+  const fullName = payload.schema ? `${payload.schema}.${payload.table}` : payload.table;
+  const statements: string[] = [];
+
+  for (const ch of payload.changes) {
+    if (ch.op === 'insert' && ch.values) {
+      const keys = Object.keys(ch.values);
+      const vals = keys.map((k) => sqlLit(ch.values![k]));
+      statements.push(`INSERT INTO ${fullName} (${keys.join(', ')}) VALUES (${vals.join(', ')});`);
+    } else if (ch.op === 'update' && ch.values) {
+      const sets = Object.entries(ch.values).map(([k, v]) => `${k} = ${sqlLit(v)}`);
+      const whereParts = Object.entries(ch.primaryKey || {}).map(([k, v]) => `${k} = ${sqlLit(v)}`);
+      const where = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+      statements.push(`UPDATE ${fullName} SET ${sets.join(', ')}${where};`);
+    } else if (ch.op === 'delete') {
+      const whereParts = Object.entries(ch.primaryKey || {}).map(([k, v]) => `${k} = ${sqlLit(v)}`);
+      const where = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+      statements.push(`DELETE FROM ${fullName}${where};`);
+    }
+  }
+
+  const previewSql = statements.join('\n');
+  if (payload.dryRun) {
+    return {
+      previewSql,
+      statements,
+      committed: false,
+      affectedRows: payload.changes.length,
+      elapsedMs: 4
+    };
+  }
+
+  const pol = envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier));
+  if (asset?.readOnly || asset?.envTier === 'prod' || pol?.requireTicket) {
+    return {
+      previewSql,
+      statements,
+      committed: false,
+      affectedRows: 0,
+      elapsedMs: 5,
+      requiresTicket: true,
+      reason: '当前环境/资产策略禁止直接写入数据，请转为 SQL 变更工单审批后执行'
+    };
+  }
+
+  const key = `${payload.schema}.${payload.table}`;
+  const store = DEMO_TABLE_DATA_ROWS[key];
+  if (store) {
+    for (const ch of payload.changes) {
+      if (ch.op === 'insert' && ch.values) {
+        const newRow = store.columns.map((c) => (ch.values![c] !== undefined ? ch.values![c] : null));
+        store.rows.unshift(newRow);
+      } else if (ch.op === 'update' && ch.primaryKey && ch.values) {
+        const pkCol = store.pk[0];
+        const pkIdx = store.columns.indexOf(pkCol);
+        const row = store.rows.find((r) => String(r[pkIdx]) === String(ch.primaryKey![pkCol]));
+        if (row) {
+          for (const [col, val] of Object.entries(ch.values)) {
+            const ci = store.columns.indexOf(col);
+            if (ci >= 0) row[ci] = val;
+          }
+        }
+      } else if (ch.op === 'delete' && ch.primaryKey) {
+        const pkCol = store.pk[0];
+        const pkIdx = store.columns.indexOf(pkCol);
+        store.rows = store.rows.filter((r) => String(r[pkIdx]) !== String(ch.primaryKey![pkCol]));
+      }
+    }
+  }
+
+  return {
+    previewSql,
+    statements,
+    committed: true,
+    affectedRows: payload.changes.length,
+    elapsedMs: 14
+  };
+}
+
+export function getDemoExplainSql(sqlText: string): ExplainResponse {
+  const rawPlan = [
+    'Limit  (cost=0.43..42.18 rows=100 width=148) (actual time=0.041..0.582 rows=3 loops=1)',
+    '  ->  Index Scan Backward using pk_orders on public.orders  (cost=0.43..18420.50 rows=44012 width=148) (actual time=0.039..0.574 rows=3 loops=1)',
+    '        Buffers: shared hit=6',
+    'Planning Time: 0.194 ms',
+    'Execution Time: 0.640 ms'
+  ].join('\n');
+
+  return {
+    sql: sqlText,
+    summary: '索引逆序扫描命中主键 pk_orders，预估成本 42.18，无全表顺序扫描。',
+    rawPlan,
+    elapsedMs: 9,
+    warnings: /\bSELECT\s+\*/i.test(sqlText) ? ['检测到 SELECT *，建议按需显式列出查询字段以减少网络与脱敏开销'] : [],
+    planTree: [
+      {
+        id: 'node-1',
+        operation: 'Limit',
+        cost: '0.43..42.18',
+        rows: 100,
+        width: 148,
+        actualTimeMs: 0.58,
+        children: [
+          {
+            id: 'node-2',
+            operation: 'Index Scan Backward',
+            object: 'public.orders (pk_orders)',
+            cost: '0.43..18420.50',
+            rows: 44012,
+            width: 148,
+            actualTimeMs: 0.57,
+            detail: 'Buffers: shared hit=6'
+          }
+        ]
+      }
+    ]
+  };
+}
+
+export function formatDemoSql(sqlText: string): string {
+  const keywords = [
+    'SELECT',
+    'FROM',
+    'WHERE',
+    'GROUP BY',
+    'ORDER BY',
+    'HAVING',
+    'LIMIT',
+    'OFFSET',
+    'LEFT JOIN',
+    'RIGHT JOIN',
+    'INNER JOIN',
+    'JOIN',
+    'ON',
+    'AND',
+    'OR',
+    'INSERT INTO',
+    'VALUES',
+    'UPDATE',
+    'SET',
+    'DELETE FROM',
+    'CREATE TABLE',
+    'CREATE OR REPLACE VIEW',
+    'CREATE INDEX',
+    'ALTER TABLE'
+  ];
+  let formatted = sqlText.replace(/\s+/g, ' ').trim();
+  for (const kw of keywords) {
+    const re = new RegExp(`\\b${kw}\\b`, 'gi');
+    formatted = formatted.replace(re, `\n${kw}`);
+  }
+  return formatted
+    .replace(/^\n+/, '')
+    .split('\n')
+    .map((line) => (line.startsWith('AND ') || line.startsWith('OR ') ? `  ${line}` : line))
+    .join('\n');
+}
+
+export function diagnoseDemoSql(sqlText: string): DiagnoseSqlResponse {
+  const diagnostics: SqlDiagnosticItem[] = [];
+  const lines = sqlText.split('\n');
+
+  lines.forEach((rawLine, idx) => {
+    const lineNum = idx + 1;
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('--')) return;
+
+    if (/\bSELECT\s+\*/i.test(trimmed)) {
+      diagnostics.push({
+        line: lineNum,
+        severity: 'warning',
+        code: 'QS_LINT_SELECT_STAR',
+        message: '建议避免使用 SELECT *，显式指定列名有助于索引覆盖与字段脱敏审计'
+      });
+    }
+    if (/^\s*(DELETE\s+FROM|UPDATE)\b/i.test(trimmed) && !/\bWHERE\b/i.test(sqlText)) {
+      diagnostics.push({
+        line: lineNum,
+        severity: 'error',
+        code: 'QS_GUARD_NO_WHERE',
+        message: '检测到无 WHERE 条件的 DELETE/UPDATE 语句，将被策略护栏阻断'
+      });
+    }
+    if (/\b(DROP\s+TABLE|TRUNCATE\s+TABLE)\b/i.test(trimmed)) {
+      diagnostics.push({
+        line: lineNum,
+        severity: 'warning',
+        code: 'QS_GUARD_DESTRUCTIVE_DDL',
+        message: '高危破坏性 DDL 语句，生产环境必须通过审批工单执行'
+      });
+    }
+  });
+
+  // Check unbalanced single quotes or parentheses
+  let parens = 0;
+  let inSingle = false;
+  let lastQuoteLine = 1;
+  for (let li = 0; li < lines.length; li++) {
+    const s = lines[li];
+    for (let ci = 0; ci < s.length; ci++) {
+      const ch = s[ci];
+      if (!inSingle && ch === '-' && s[ci + 1] === '-') break;
+      if (ch === "'") {
+        if (inSingle && s[ci + 1] === "'") {
+          ci++;
+        } else {
+          inSingle = !inSingle;
+          lastQuoteLine = li + 1;
+        }
+      } else if (!inSingle) {
+        if (ch === '(') parens++;
+        else if (ch === ')') {
+          parens--;
+          if (parens < 0) {
+            diagnostics.push({
+              line: li + 1,
+              severity: 'error',
+              code: 'QS_SYNTAX_PAREN',
+              message: '发现多余的右括号 ")"'
+            });
+            parens = 0;
+          }
+        }
+      }
+    }
+  }
+  if (inSingle) {
+    diagnostics.push({
+      line: lastQuoteLine,
+      severity: 'error',
+      code: 'QS_SYNTAX_UNCLOSED_QUOTE',
+      message: '字符串字面量单引号未闭合'
+    });
+  }
+  if (parens > 0) {
+    diagnostics.push({
+      line: lines.length,
+      severity: 'error',
+      code: 'QS_SYNTAX_UNCLOSED_PAREN',
+      message: `存在 ${parens} 个未闭合的左括号 "("`
+    });
+  }
+
+  return { diagnostics };
+}

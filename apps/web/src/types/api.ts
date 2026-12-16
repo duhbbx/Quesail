@@ -19,6 +19,8 @@ export interface HealthResponse {
   dbDriver: 'sqlite' | 'mysql' | 'postgresql' | 'oracle' | string;
   sqliteSingleNodeWarning?: boolean;
   bootstrapRequired?: boolean;
+  needsBootstrap?: boolean;
+  workerStatus?: string;
 }
 
 export interface AuthUser {
@@ -29,7 +31,9 @@ export interface AuthUser {
   authSource: 'local' | 'ldap' | 'oidc';
   isActive: boolean;
   mustResetPw?: boolean;
+  isSuperAdmin?: boolean;
   roles: string[];
+  rawCapabilities?: string[];
   permissions: RolePermissionMatrix;
 }
 
@@ -44,9 +48,11 @@ export interface RolePermissionMatrix {
   }>;
   capabilities: {
     canQuery: boolean;
+    canWriteDirect?: boolean;
     canExport: boolean;
     maxExportRows: number;
     canSubmitTicket: boolean;
+    canApproveTicket?: boolean;
     canExecuteTicket: boolean;
     canUseSsh: boolean;
     canSftpRead: boolean;
@@ -166,7 +172,21 @@ export interface SchemaResponse {
   tables: SchemaTable[];
 }
 
+export interface QueryResultSet {
+  title?: string;
+  columns: string[];
+  columnTypes: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+  affectedRows: number;
+  elapsedMs?: number;
+  truncated?: boolean;
+  cellTruncated?: boolean;
+  sqlPreview?: string;
+  error?: string;
+}
+
 export interface QueryResultResponse {
+  requestId?: string;
   columns: string[];
   columnTypes: string[];
   rows: Array<Array<string | number | boolean | null>>;
@@ -176,7 +196,258 @@ export interface QueryResultResponse {
   cellTruncated: boolean;
   maskedCount?: number;
   appliedEnvPolicy?: string;
+  messages?: string[];
+  resultSets?: QueryResultSet[];
   error?: string;
+}
+
+export type CatalogNodeKind =
+  | 'connection'
+  | 'database'
+  | 'schema'
+  | 'folder'
+  | 'table'
+  | 'view'
+  | 'materialized_view'
+  | 'function'
+  | 'procedure'
+  | 'package'
+  | 'trigger'
+  | 'sequence'
+  | 'event'
+  | 'user'
+  | 'column'
+  | 'index'
+  | 'foreign_key';
+
+export interface CatalogNode {
+  id: string;
+  name: string;
+  kind: CatalogNodeKind;
+  folderKind?: string;
+  database?: string;
+  schema?: string;
+  table?: string;
+  comment?: string;
+  typeInfo?: string;
+  nullable?: boolean;
+  primaryKey?: boolean;
+  health?: 'healthy' | 'warning' | 'invalid' | string;
+  hasChildren?: boolean;
+  editable?: boolean;
+  ddl?: string;
+  children?: CatalogNode[];
+}
+
+export interface CatalogResponse {
+  databases?: string[];
+  currentDatabase?: string;
+  nodes: CatalogNode[];
+}
+
+export interface TableColumnDef {
+  id?: string;
+  name: string;
+  originalName?: string;
+  type: string;
+  length?: number;
+  scale?: number;
+  nullable: boolean;
+  primaryKey: boolean;
+  autoIncrement?: boolean;
+  defaultValue?: string;
+  comment?: string;
+}
+
+export interface TableIndexDef {
+  id?: string;
+  name: string;
+  originalName?: string;
+  unique: boolean;
+  method?: string;
+  columns: string[];
+  predicate?: string;
+  comment?: string;
+}
+
+export interface TableForeignKeyDef {
+  id?: string;
+  name: string;
+  columns: string[];
+  refSchema?: string;
+  refTable: string;
+  refColumns: string[];
+  onDelete?: string;
+  onUpdate?: string;
+}
+
+export interface TableConstraintDef {
+  id?: string;
+  name: string;
+  kind: string;
+  definition: string;
+  enabled?: boolean;
+}
+
+export interface TablePartitionDef {
+  id?: string;
+  name: string;
+  method?: string;
+  expression?: string;
+  boundSpec?: string;
+  rowsEstimate?: number;
+}
+
+export interface TableDetailResponse {
+  database?: string;
+  schema: string;
+  table: string;
+  comment?: string;
+  engine?: string;
+  charset?: string;
+  columns: TableColumnDef[];
+  indexes: TableIndexDef[];
+  foreignKeys: TableForeignKeyDef[];
+  constraints: TableConstraintDef[];
+  triggers?: TableConstraintDef[];
+  partitions: TablePartitionDef[];
+  ddl?: string;
+}
+
+export interface TableDdlPreviewPayload {
+  database?: string;
+  schema: string;
+  table: string;
+  comment?: string;
+  original?: TableDetailResponse;
+  draft: TableDetailResponse;
+}
+
+export interface TableDdlPreviewResponse {
+  ddl: string;
+  statements?: string[];
+  warnings?: string[];
+  isDestructive?: boolean;
+}
+
+export interface ObjectSourceResponse {
+  kind: CatalogNodeKind | string;
+  database?: string;
+  schema?: string;
+  name: string;
+  language?: string;
+  editable?: boolean;
+  sourceSql: string;
+  ddl?: string;
+  health?: 'healthy' | 'warning' | 'invalid' | string;
+  statusMessage?: string;
+}
+
+export interface TableDataQueryPayload {
+  database?: string;
+  schema: string;
+  table: string;
+  page?: number;
+  pageSize?: number;
+  whereClause?: string;
+  orderBy?: string;
+  orderDir?: 'ASC' | 'DESC';
+  visibleColumns?: string[];
+}
+
+export interface TableDataResponse {
+  database?: string;
+  schema: string;
+  table: string;
+  columns: string[];
+  columnTypes: string[];
+  primaryKeyColumns: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+  page: number;
+  pageSize: number;
+  totalRows?: number;
+  hasMore?: boolean;
+  elapsedMs: number;
+  editable: boolean;
+  readOnlyReason?: string;
+  maskedCount?: number;
+}
+
+export interface TableDataChangeOp {
+  op: 'insert' | 'update' | 'delete';
+  primaryKey?: Record<string, string | number | boolean | null>;
+  values?: Record<string, string | number | boolean | null>;
+  originalRow?: Record<string, string | number | boolean | null>;
+}
+
+export interface TableDataCommitPayload {
+  database?: string;
+  schema: string;
+  table: string;
+  dryRun?: boolean;
+  changes: TableDataChangeOp[];
+}
+
+export interface TableDataCommitResponse {
+  previewSql?: string;
+  statements?: string[];
+  committed: boolean;
+  affectedRows: number;
+  elapsedMs: number;
+  requiresTicket?: boolean;
+  reason?: string;
+}
+
+export interface ExplainPlanNode {
+  id: string;
+  operation: string;
+  object?: string;
+  cost?: string;
+  rows?: number;
+  width?: number;
+  actualTimeMs?: number;
+  detail?: string;
+  children?: ExplainPlanNode[];
+}
+
+export interface ExplainResponse {
+  sql: string;
+  summary?: string;
+  rawPlan: string;
+  planTree?: ExplainPlanNode[];
+  warnings?: string[];
+  elapsedMs?: number;
+}
+
+export interface FormatSqlResponse {
+  formattedSql: string;
+}
+
+export interface SqlDiagnosticItem {
+  line: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  severity: 'error' | 'warning' | 'info';
+  code?: string;
+  message: string;
+}
+
+export interface DiagnoseSqlResponse {
+  diagnostics: SqlDiagnosticItem[];
+}
+
+export interface QueryHistoryItem {
+  id: string;
+  assetId: string;
+  database?: string;
+  sql: string;
+  elapsedMs: number;
+  rowCount?: number;
+  affectedRows?: number;
+  status: 'succeeded' | 'failed' | 'cancelled';
+  error?: string;
+  executedMs: number;
 }
 
 export interface PolicyViolation {

@@ -2,12 +2,18 @@
 
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/health_inspection.hpp"
+#include "quesail/query_plan.hpp"
 #include "quesail/server_tools.hpp"
+#include "quesail/source_design.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql_policy_guard.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/version.hpp"
@@ -218,6 +224,11 @@ QJsonObject serializeBlockingNode(const DbBlockingNode &node) {
 bool isFastLaneMethod(const QString &method) {
     return method == QLatin1String("worker.ping") ||
            method == QLatin1String("worker.schema") ||
+           method == QLatin1String("worker.catalog") ||
+           method == QLatin1String("worker.table_detail") ||
+           method == QLatin1String("worker.table_ddl_preview") ||
+           method == QLatin1String("worker.object_source") ||
+           method == QLatin1String("worker.diagnose_sql") ||
            method == QLatin1String("worker.policy_check") ||
            method == QLatin1String("worker.rollback_plan") ||
            method == QLatin1String("worker.format_sql") ||
@@ -227,10 +238,404 @@ bool isFastLaneMethod(const QString &method) {
 
 bool isQueryLaneMethod(const QString &method) {
     return method == QLatin1String("worker.query") ||
+           method == QLatin1String("worker.table_data") ||
+           method == QLatin1String("worker.data_commit") ||
+           method == QLatin1String("worker.explain") ||
            method == QLatin1String("worker.health_inspect") ||
            method == QLatin1String("worker.slow_sql") ||
            method == QLatin1String("worker.db_monitor") ||
            method == QLatin1String("worker.kill_session");
+}
+
+QString catalogObjectHealthKey(CatalogObjectHealth health) {
+    switch (health) {
+    case CatalogObjectHealth::Normal:
+        return QStringLiteral("normal");
+    case CatalogObjectHealth::Warning:
+        return QStringLiteral("warning");
+    case CatalogObjectHealth::Invalid:
+        return QStringLiteral("invalid");
+    }
+    return QStringLiteral("normal");
+}
+
+CatalogNode catalogNodeFromJson(const QJsonObject &obj,
+                                const QString &defaultKind = QStringLiteral("connection")) {
+    CatalogNode node;
+    const QString kind = obj.value(QStringLiteral("kind")).toString().trimmed();
+    node.kind = kind.isEmpty() ? defaultKind : kind;
+    node.name = obj.value(QStringLiteral("name")).toString();
+    node.database = obj.value(QStringLiteral("database")).toString();
+    node.schema = obj.value(QStringLiteral("schema")).toString();
+    node.object = obj.value(QStringLiteral("object")).toString();
+    node.key = obj.value(QStringLiteral("key")).toString();
+    node.detail = obj.value(QStringLiteral("detail")).toString();
+    node.comment = obj.value(QStringLiteral("comment")).toString();
+    node.expandable = obj.value(QStringLiteral("expandable")).toBool(true);
+    if (obj.value(QStringLiteral("tableProperties")).isObject()) {
+        node.tableProperties = obj.value(QStringLiteral("tableProperties")).toObject().toVariantMap();
+    }
+    return node;
+}
+
+QJsonObject catalogNodeToJson(const CatalogNode &n) {
+    return QJsonObject{
+        {QStringLiteral("kind"), n.kind},
+        {QStringLiteral("name"), n.name},
+        {QStringLiteral("database"), n.database},
+        {QStringLiteral("schema"), n.schema},
+        {QStringLiteral("object"), n.object},
+        {QStringLiteral("key"), n.key},
+        {QStringLiteral("detail"), n.detail},
+        {QStringLiteral("comment"), n.comment},
+        {QStringLiteral("expandable"), n.expandable},
+        {QStringLiteral("health"), catalogObjectHealthKey(catalogObjectHealth(n))},
+        {QStringLiteral("tableProperties"), QJsonObject::fromVariantMap(n.tableProperties)},
+    };
+}
+
+QJsonArray tablePartitionsToJson(const QVector<TablePartitionInfo> &partitions) {
+    QJsonArray arr;
+    for (const auto &p : partitions) {
+        arr.append(QJsonObject{
+            {QStringLiteral("name"), p.name},
+            {QStringLiteral("partitioningType"), p.partitioningType},
+            {QStringLiteral("subpartitioningType"), p.subpartitioningType},
+            {QStringLiteral("highValue"), p.highValue},
+            {QStringLiteral("tablespace"), p.tablespace},
+            {QStringLiteral("numRows"), static_cast<qint64>(p.numRows)},
+            {QStringLiteral("position"), p.position},
+        });
+    }
+    return arr;
+}
+
+TableDefinition parseWorkerTableDefinition(const QJsonObject &obj,
+                                           const ConnectionProfile &profile,
+                                           const QJsonObject &fallbackParams,
+                                           bool isBefore) {
+    TableDefinition def = tableDefinitionFromJson(obj);
+    if (obj.contains(QStringLiteral("exists"))) {
+        def.exists = obj.value(QStringLiteral("exists")).toBool();
+    } else if (isBefore) {
+        def.exists = !def.columns.isEmpty();
+    }
+
+    if (obj.value(QStringLiteral("node")).isObject()) {
+        def.node = catalogNodeFromJson(obj.value(QStringLiteral("node")).toObject(), QStringLiteral("table"));
+    }
+
+    if (def.node.kind.isEmpty())
+        def.node.kind = QStringLiteral("table");
+    if (obj.contains(QStringLiteral("kind")) && !obj.value(QStringLiteral("kind")).toString().trimmed().isEmpty()) {
+        def.node.kind = obj.value(QStringLiteral("kind")).toString().trimmed();
+    } else if (def.node.kind == QLatin1String("table") &&
+               !fallbackParams.value(QStringLiteral("kind")).toString().trimmed().isEmpty()) {
+        def.node.kind = fallbackParams.value(QStringLiteral("kind")).toString().trimmed();
+    }
+
+    if (def.node.database.isEmpty()) {
+        def.node.database = obj.value(QStringLiteral("database")).toString();
+        if (def.node.database.isEmpty())
+            def.node.database = fallbackParams.value(QStringLiteral("database")).toString();
+        if (def.node.database.isEmpty())
+            def.node.database = profile.database;
+    }
+    if (def.node.schema.isEmpty()) {
+        def.node.schema = obj.value(QStringLiteral("schema")).toString().trimmed();
+        if (def.node.schema.isEmpty())
+            def.node.schema = fallbackParams.value(QStringLiteral("schema")).toString().trimmed();
+    }
+    if (def.node.object.isEmpty()) {
+        def.node.object = obj.value(QStringLiteral("object")).toString().trimmed();
+        if (def.node.object.isEmpty())
+            def.node.object = obj.value(QStringLiteral("table")).toString().trimmed();
+        if (def.node.object.isEmpty())
+            def.node.object = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (def.node.object.isEmpty())
+            def.node.object = fallbackParams.value(QStringLiteral("table")).toString().trimmed();
+    }
+    if (def.node.name.isEmpty())
+        def.node.name = def.node.object;
+    if (def.node.object.isEmpty())
+        def.node.object = def.node.name;
+
+    if (obj.value(QStringLiteral("partitions")).isArray()) {
+        for (const auto &pv : obj.value(QStringLiteral("partitions")).toArray()) {
+            const QJsonObject po = pv.toObject();
+            TablePartitionInfo pi;
+            pi.name = po.value(QStringLiteral("name")).toString();
+            pi.partitioningType = po.value(QStringLiteral("partitioningType")).toString();
+            pi.subpartitioningType = po.value(QStringLiteral("subpartitioningType")).toString();
+            pi.highValue = po.value(QStringLiteral("highValue")).toString();
+            pi.tablespace = po.value(QStringLiteral("tablespace")).toString();
+            pi.numRows = static_cast<qint64>(po.value(QStringLiteral("numRows")).toDouble(-1.0));
+            pi.position = po.value(QStringLiteral("position")).toInt(0);
+            def.partitions.append(pi);
+        }
+    }
+    return def;
+}
+
+QPair<QStringList, QString> formatSqlStatementsAndPreview(const QStringList &rawStatements) {
+    QStringList cleaned;
+    QStringList previewParts;
+    for (const QString &raw : rawStatements) {
+        QString s = raw.trimmed();
+        if (s.isEmpty())
+            continue;
+        cleaned.append(s);
+        while (s.endsWith(QLatin1Char(';')))
+            s.chop(1);
+        s = s.trimmed();
+        if (!s.isEmpty())
+            previewParts.append(s + QLatin1Char(';'));
+    }
+    return {cleaned, previewParts.join(QLatin1Char('\n'))};
+}
+
+void serializeQueryRowsAndTypes(const QueryResult &res, QStringList &alignedTypesOut, QJsonArray &jsonRowsOut) {
+    alignedTypesOut = res.columnTypes;
+    while (alignedTypesOut.size() < res.columns.size())
+        alignedTypesOut.append(QString());
+
+    jsonRowsOut = QJsonArray();
+    for (const auto &row : res.rows) {
+        QJsonArray cells;
+        for (const auto &cell : row)
+            cells.append(cellToJson(cell));
+        jsonRowsOut.append(cells);
+    }
+}
+
+struct Utf8LineIndex {
+    QByteArray bytes;
+    std::vector<std::size_t> lineStarts{0};
+
+    explicit Utf8LineIndex(QByteArray utf8) : bytes(std::move(utf8)) {
+        const std::size_t n = static_cast<std::size_t>(bytes.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            if (bytes.at(static_cast<int>(i)) == '\r') {
+                if (i + 1 < n && bytes.at(static_cast<int>(i + 1)) == '\n')
+                    ++i;
+                lineStarts.push_back(i + 1);
+            } else if (bytes.at(static_cast<int>(i)) == '\n') {
+                lineStarts.push_back(i + 1);
+            }
+        }
+    }
+
+    QPair<int, int> lineAndColumn(std::size_t offset) const {
+        const std::size_t n = static_cast<std::size_t>(bytes.size());
+        offset = std::min(offset, n);
+        const auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
+        const int line = static_cast<int>(it - lineStarts.begin());
+        const std::size_t lineStart = lineStarts[static_cast<std::size_t>(line - 1)];
+        const int utf16Col = 1 + QString::fromUtf8(
+            bytes.constData() + lineStart,
+            static_cast<int>(offset - lineStart)).size();
+        return {line, utf16Col};
+    }
+};
+
+QString compilerDiagnosticCodeKey(sql::compiler::DiagnosticCode code) {
+    using DC = sql::compiler::DiagnosticCode;
+    switch (code) {
+    case DC::InvalidEncoding: return QStringLiteral("invalid_encoding");
+    case DC::LexicalError: return QStringLiteral("lexical_error");
+    case DC::ExpectedToken: return QStringLiteral("expected_token");
+    case DC::UnsupportedSyntax: return QStringLiteral("unsupported_syntax");
+    case DC::ResourceLimit: return QStringLiteral("resource_limit");
+    case DC::DuplicateAlias: return QStringLiteral("duplicate_alias");
+    case DC::UnknownTable: return QStringLiteral("unknown_table");
+    case DC::UnknownColumn: return QStringLiteral("unknown_column");
+    case DC::AmbiguousColumn: return QStringLiteral("ambiguous_column");
+    case DC::InvalidQueryShape: return QStringLiteral("invalid_query_shape");
+    case DC::Stopped: return QStringLiteral("stopped");
+    case DC::UnknownRoutine: return QStringLiteral("unknown_routine");
+    case DC::RoutineArgumentCount: return QStringLiteral("routine_argument_count");
+    case DC::RoutineArgumentName: return QStringLiteral("routine_argument_name");
+    case DC::CursorRuntime: return QStringLiteral("cursor_runtime");
+    case DC::PreparedRuntime: return QStringLiteral("prepared_runtime");
+    case DC::UnsupportedVersion: return QStringLiteral("unsupported_version");
+    case DC::DynamicSqlRuntime: return QStringLiteral("dynamic_sql_runtime");
+    case DC::UnknownParameter: return QStringLiteral("unknown_parameter");
+    }
+    return QStringLiteral("diagnostic");
+}
+
+QString compilerDiagnosticSeverityKey(sql::compiler::DiagnosticCode code) {
+    using DC = sql::compiler::DiagnosticCode;
+    switch (code) {
+    case DC::UnsupportedSyntax:
+    case DC::ResourceLimit:
+    case DC::Stopped:
+    case DC::CursorRuntime:
+    case DC::PreparedRuntime:
+    case DC::DynamicSqlRuntime:
+        return QStringLiteral("warning");
+    default:
+        return QStringLiteral("error");
+    }
+}
+
+bool parseDataFilterOp(const QString &raw, DataFilter &out) {
+    const QString key = raw.trimmed().toLower();
+    if (key == QLatin1String("=") || key == QLatin1String("eq") ||
+        key == QLatin1String("equal") || key == QLatin1String("equals")) {
+        out = DataFilter::Equal;
+        return true;
+    }
+    if (key == QLatin1String("<>") || key == QLatin1String("!=") ||
+        key == QLatin1String("ne") || key == QLatin1String("neq") ||
+        key == QLatin1String("not_equal") || key == QLatin1String("notequal")) {
+        out = DataFilter::NotEqual;
+        return true;
+    }
+    if (key == QLatin1String("contains") || key == QLatin1String("like")) {
+        out = DataFilter::Contains;
+        return true;
+    }
+    if (key == QLatin1String("starts_with") || key == QLatin1String("startswith")) {
+        out = DataFilter::StartsWith;
+        return true;
+    }
+    if (key == QLatin1String("<") || key == QLatin1String("lt") || key == QLatin1String("less")) {
+        out = DataFilter::Less;
+        return true;
+    }
+    if (key == QLatin1String(">") || key == QLatin1String("gt") || key == QLatin1String("greater")) {
+        out = DataFilter::Greater;
+        return true;
+    }
+    if (key == QLatin1String("<=") || key == QLatin1String("le") || key == QLatin1String("lte") ||
+        key == QLatin1String("at_most") || key == QLatin1String("atmost")) {
+        out = DataFilter::AtMost;
+        return true;
+    }
+    if (key == QLatin1String(">=") || key == QLatin1String("ge") || key == QLatin1String("gte") ||
+        key == QLatin1String("at_least") || key == QLatin1String("atleast")) {
+        out = DataFilter::AtLeast;
+        return true;
+    }
+    if (key == QLatin1String("is_null") || key == QLatin1String("isnull") || key == QLatin1String("null")) {
+        out = DataFilter::IsNull;
+        return true;
+    }
+    if (key == QLatin1String("is_not_null") || key == QLatin1String("isnotnull") ||
+        key == QLatin1String("not_null") || key == QLatin1String("notnull")) {
+        out = DataFilter::IsNotNull;
+        return true;
+    }
+    return false;
+}
+
+int resolveTableColumnIndex(const TableDefinition &def, const QString &name) {
+    for (int i = 0; i < def.columns.size(); ++i) {
+        if (def.columns.at(i).name == name)
+            return i;
+    }
+    for (int i = 0; i < def.columns.size(); ++i) {
+        if (def.columns.at(i).name.compare(name, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+QString formatCellLiteralSql(DatabaseKind kind, const QVariant &value) {
+    if (!value.isValid() || value.isNull())
+        return QStringLiteral("NULL");
+    if (value.userType() == QMetaType::QByteArray)
+        return formatBinarySqlLiteral(value.toByteArray(), kind);
+    return formatDataEditCellRhsSql(kind, CellEditValueSpec{value, false});
+}
+
+QString buildPreviewWhereClause(const ConnectionProfile &profile,
+                                const TableDefinition &tableDef,
+                                const QVector<QVariant> &original) {
+    const DatabaseKind kind = profile.driver;
+    QVector<int> keyIndices = primaryKeyColumns(tableDef);
+    if (keyIndices.isEmpty()) {
+        for (int i = 0; i < tableDef.columns.size(); ++i)
+            keyIndices.append(i);
+    }
+    QStringList predicates;
+    for (int idx : keyIndices) {
+        if (idx < 0 || idx >= tableDef.columns.size())
+            continue;
+        const QString colSql = quoteIdentifier(tableDef.columns.at(idx).name, kind);
+        const QVariant val = idx < original.size() ? original.at(idx) : QVariant();
+        if (!val.isValid() || val.isNull()) {
+            predicates.append(colSql + QStringLiteral(" IS NULL"));
+        } else {
+            predicates.append(colSql + QStringLiteral(" = ") + formatCellLiteralSql(kind, val));
+        }
+    }
+    return predicates.join(QStringLiteral(" AND "));
+}
+
+QStringList buildDataCommitPreviewStatements(const ConnectionProfile &profile,
+                                             const TableDefinition &tableDef,
+                                             const QVector<DataRowChange> &changes) {
+    const DatabaseKind kind = profile.driver;
+    const QString qualifiedTable = tableQualifiedName(profile, tableDef.node);
+    QStringList out;
+
+    for (const auto &change : changes) {
+        if (change.state == DataRowState::Clean)
+            continue;
+
+        QList<int> touched = change.touched.values();
+        std::sort(touched.begin(), touched.end());
+
+        if (change.state == DataRowState::Inserted) {
+            QStringList cols;
+            QStringList vals;
+            for (int idx : touched) {
+                if (idx < 0 || idx >= tableDef.columns.size())
+                    continue;
+                cols.append(quoteIdentifier(tableDef.columns.at(idx).name, kind));
+                const QVariant val = idx < change.values.size() ? change.values.at(idx) : QVariant();
+                vals.append(formatCellLiteralSql(kind, val));
+            }
+            if (cols.isEmpty()) {
+                out.append(QStringLiteral("INSERT INTO ") + qualifiedTable +
+                           (isMySqlFamily(kind) ? QStringLiteral(" () VALUES ()") : QStringLiteral(" DEFAULT VALUES")));
+            } else {
+                out.append(QStringLiteral("INSERT INTO ") + qualifiedTable + QStringLiteral(" (") +
+                           cols.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (") +
+                           vals.join(QStringLiteral(", ")) + QStringLiteral(")"));
+            }
+        } else if (change.state == DataRowState::Modified) {
+            QStringList assignments;
+            for (int idx : touched) {
+                if (idx < 0 || idx >= tableDef.columns.size())
+                    continue;
+                const QString colSql = quoteIdentifier(tableDef.columns.at(idx).name, kind);
+                if (change.defaulted.contains(idx)) {
+                    assignments.append(colSql + QStringLiteral(" = DEFAULT"));
+                } else {
+                    const QVariant val = idx < change.values.size() ? change.values.at(idx) : QVariant();
+                    assignments.append(colSql + QStringLiteral(" = ") + formatCellLiteralSql(kind, val));
+                }
+            }
+            if (assignments.isEmpty())
+                continue;
+            const QString whereSql = buildPreviewWhereClause(profile, tableDef, change.original);
+            QString stmt = QStringLiteral("UPDATE ") + qualifiedTable + QStringLiteral(" SET ") +
+                           assignments.join(QStringLiteral(", "));
+            if (!whereSql.isEmpty())
+                stmt += QStringLiteral(" WHERE ") + whereSql;
+            out.append(stmt);
+        } else if (change.state == DataRowState::Deleted) {
+            const QString whereSql = buildPreviewWhereClause(profile, tableDef, change.original);
+            QString stmt = QStringLiteral("DELETE FROM ") + qualifiedTable;
+            if (!whereSql.isEmpty())
+                stmt += QStringLiteral(" WHERE ") + whereSql;
+            out.append(stmt);
+        }
+    }
+    return out;
 }
 
 QByteArray computeProfileFingerprint(const ConnectionProfile &profile) {
@@ -800,6 +1205,14 @@ struct WorkerRpcServer::Impl {
     QJsonObject handlePing(const QJsonValue &id);
     QJsonObject handleQuery(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleSchema(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleCatalog(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleTableDetail(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleTableDdlPreview(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleObjectSource(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleTableData(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleDataCommit(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleExplain(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handlePolicyCheck(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleRollbackPlan(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleFormatSql(const QJsonValue &id, const QJsonObject &params);
@@ -1226,6 +1639,22 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleQuery(id, params, cancel);
     if (method == QLatin1String("worker.schema"))
         return handleSchema(id, params, cancel);
+    if (method == QLatin1String("worker.catalog"))
+        return handleCatalog(id, params, cancel);
+    if (method == QLatin1String("worker.table_detail"))
+        return handleTableDetail(id, params, cancel);
+    if (method == QLatin1String("worker.table_ddl_preview"))
+        return handleTableDdlPreview(id, params);
+    if (method == QLatin1String("worker.object_source"))
+        return handleObjectSource(id, params, cancel);
+    if (method == QLatin1String("worker.diagnose_sql"))
+        return handleDiagnoseSql(id, params);
+    if (method == QLatin1String("worker.table_data"))
+        return handleTableData(id, params, cancel);
+    if (method == QLatin1String("worker.data_commit"))
+        return handleDataCommit(id, params, cancel);
+    if (method == QLatin1String("worker.explain"))
+        return handleExplain(id, params, cancel);
     if (method == QLatin1String("worker.policy_check"))
         return handlePolicyCheck(id, params);
     if (method == QLatin1String("worker.rollback_plan"))
@@ -1397,23 +1826,67 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
 
     QueryResult lastResult;
     qint64 totalAffectedRows = 0;
+    QJsonArray resultSetsJson;
+
+    const auto appendResultSet = [&](int stmtIndex,
+                                     const QString &stmtText,
+                                     const QueryResult &stmtResult,
+                                     qint64 stmtElapsedMs) {
+        QStringList stmtTypes;
+        QJsonArray stmtRows;
+        serializeQueryRowsAndTypes(stmtResult, stmtTypes, stmtRows);
+        resultSetsJson.append(QJsonObject{
+            {QStringLiteral("statementIndex"), stmtIndex},
+            {QStringLiteral("statementPreview"), stmtText.simplified().left(160)},
+            {QStringLiteral("columns"), QJsonArray::fromStringList(stmtResult.columns)},
+            {QStringLiteral("columnTypes"), QJsonArray::fromStringList(stmtTypes)},
+            {QStringLiteral("rows"), stmtRows},
+            {QStringLiteral("affectedRows"), static_cast<qint64>(stmtResult.affectedRows)},
+            {QStringLiteral("elapsedMs"), stmtElapsedMs},
+            {QStringLiteral("truncated"), stmtResult.truncated},
+            {QStringLiteral("cellTruncated"), stmtResult.cellTruncated},
+            {QStringLiteral("error"), scrubWorkerSecret(stmtResult.error, profile.password)},
+        });
+    };
 
     try {
         if (isCommandDatabase(profile.driver)) {
-            lastResult = lease->execute(sql, limits, cancel);
+            QElapsedTimer stmtTimer;
+            stmtTimer.start();
+            try {
+                lastResult = lease->execute(sql, limits, cancel);
+            } catch (const std::exception &ex) {
+                lastResult.error = QString::fromUtf8(ex.what());
+                lease.invalidate();
+            }
             totalAffectedRows = lastResult.affectedRows;
+            if (!lastResult.cancelled)
+                appendResultSet(0, sql, lastResult, static_cast<qint64>(stmtTimer.elapsed()));
         } else {
-            for (const auto &entry : std::as_const(statements)) {
+            for (int i = 0; i < statements.size(); ++i) {
                 if (cancel && cancel->load()) {
                     lease.invalidate();
                     return makeRpcErrorObject(id,
                                               static_cast<int>(WorkerRpcErrorCode::Cancelled),
                                               QStringLiteral("request cancelled"));
                 }
-                lastResult = entry.second
-                    ? lease->executeDefinition(entry.first, limits, cancel)
-                    : lease->execute(entry.first, limits, cancel);
+                const auto &entry = statements.at(i);
+                QElapsedTimer stmtTimer;
+                stmtTimer.start();
+                try {
+                    lastResult = entry.second
+                        ? lease->executeDefinition(entry.first, limits, cancel)
+                        : lease->execute(entry.first, limits, cancel);
+                } catch (const std::exception &ex) {
+                    lastResult = QueryResult{};
+                    lastResult.error = QString::fromUtf8(ex.what());
+                    lastResult.cancelled = cancel && cancel->load();
+                    lease.invalidate();
+                }
+                const qint64 stmtElapsedMs = static_cast<qint64>(stmtTimer.elapsed());
                 totalAffectedRows += lastResult.affectedRows;
+                if (!lastResult.cancelled)
+                    appendResultSet(i, entry.first, lastResult, stmtElapsedMs);
                 if (!lastResult.error.isEmpty() || lastResult.cancelled)
                     break;
             }
@@ -1423,7 +1896,8 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
         return makeRpcErrorObject(
             id,
             static_cast<int>(WorkerRpcErrorCode::ExecutionError),
-            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password),
+            QJsonObject{{QStringLiteral("resultSets"), resultSetsJson}});
     }
 
     if (lastResult.cancelled || (cancel && cancel->load())) {
@@ -1441,20 +1915,13 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
         return makeRpcErrorObject(
             id,
             static_cast<int>(WorkerRpcErrorCode::ExecutionError),
-            scrubWorkerSecret(lastResult.error, profile.password));
+            scrubWorkerSecret(lastResult.error, profile.password),
+            QJsonObject{{QStringLiteral("resultSets"), resultSetsJson}});
     }
 
-    QStringList alignedTypes = lastResult.columnTypes;
-    while (alignedTypes.size() < lastResult.columns.size())
-        alignedTypes.append(QString());
-
+    QStringList alignedTypes;
     QJsonArray jsonRows;
-    for (const auto &row : std::as_const(lastResult.rows)) {
-        QJsonArray cells;
-        for (const auto &cell : row)
-            cells.append(cellToJson(cell));
-        jsonRows.append(cells);
-    }
+    serializeQueryRowsAndTypes(lastResult, alignedTypes, jsonRows);
 
     return makeRpcSuccessObject(
         id,
@@ -1462,6 +1929,7 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
             {QStringLiteral("columns"), QJsonArray::fromStringList(lastResult.columns)},
             {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)},
             {QStringLiteral("rows"), jsonRows},
+            {QStringLiteral("resultSets"), resultSetsJson},
             {QStringLiteral("affectedRows"), static_cast<qint64>(totalAffectedRows)},
             {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
             {QStringLiteral("truncated"), lastResult.truncated},
@@ -2331,6 +2799,1347 @@ QJsonObject WorkerRpcServer::Impl::handleCancel(const QJsonValue &id, const QJso
         id,
         QJsonObject{
             {QStringLiteral("cancelled"), cancelled},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleCatalog(const QJsonValue &id,
+                                                 const QJsonObject &params,
+                                                 const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    if (params.contains(QStringLiteral("node")) &&
+        !params.value(QStringLiteral("node")).isNull() &&
+        !params.value(QStringLiteral("node")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("node must be an object"));
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    const CatalogNode parentNode = params.value(QStringLiteral("node")).isObject()
+        ? catalogNodeFromJson(params.value(QStringLiteral("node")).toObject(), QStringLiteral("connection"))
+        : CatalogNode{};
+
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const SessionPoolKey poolKey{
+        tenantUserId,
+        profile.id,
+        profile.database,
+        profile.readOnly,
+    };
+
+    DatabaseSessionPool::Lease lease;
+    try {
+        lease = sessionPool->acquire(poolKey, profile, false);
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ConnectionFailed),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    CatalogResult cat;
+    try {
+        cat = loadCatalog(*lease, profile, parentNode, cancel);
+    } catch (const std::exception &ex) {
+        lease.invalidate();
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    if (cat.cancelled || (cancel && cancel->load())) {
+        lease.invalidate();
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+    if (!cat.error.isEmpty()) {
+        if (isTransientDisconnectError(cat.error) ||
+            requiresSessionReconnectBeforeRetry(cat.error)) {
+            lease.invalidate();
+        }
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(cat.error, profile.password));
+    }
+
+    QJsonArray nodesJson;
+    for (const auto &n : std::as_const(cat.nodes))
+        nodesJson.append(catalogNodeToJson(n));
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("serverVersion"), cat.serverVersion},
+            {QStringLiteral("truncated"), cat.truncated},
+            {QStringLiteral("nodes"), nodesJson},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleTableDetail(const QJsonValue &id,
+                                                     const QJsonObject &params,
+                                                     const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    const QString table = params.value(QStringLiteral("table")).toString().trimmed();
+    if (table.isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing table name"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString kind = params.value(QStringLiteral("kind")).toString().trimmed();
+
+    CatalogNode node;
+    node.kind = kind.isEmpty() ? QStringLiteral("table") : kind;
+    node.name = table;
+    node.database = profile.database;
+    node.schema = schema;
+    node.object = table;
+
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const SessionPoolKey poolKey{
+        tenantUserId,
+        profile.id,
+        profile.database,
+        profile.readOnly,
+    };
+
+    DatabaseSessionPool::Lease lease;
+    try {
+        lease = sessionPool->acquire(poolKey, profile, false);
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ConnectionFailed),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    TableDefinition def;
+    QString ddl;
+    try {
+        def = readTableDefinition(*lease, profile, node, cancel, true);
+        if (cancel && cancel->load()) {
+            lease.invalidate();
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                      QStringLiteral("request cancelled"));
+        }
+        if (def.exists)
+            ddl = createTableSql(profile, def);
+    } catch (const std::exception &ex) {
+        if (cancel && cancel->load()) {
+            lease.invalidate();
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                      QStringLiteral("request cancelled"));
+        }
+        const QString errMsg = QString::fromUtf8(ex.what());
+        if (isTransientDisconnectError(errMsg) ||
+            requiresSessionReconnectBeforeRetry(errMsg)) {
+            lease.invalidate();
+        }
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(errMsg, profile.password));
+    }
+
+    QJsonObject defJson = tableDefinitionJson(def);
+    const QJsonArray partitionsJson = tablePartitionsToJson(def.partitions);
+    defJson.insert(QStringLiteral("partitions"), partitionsJson);
+    defJson.insert(QStringLiteral("exists"), def.exists);
+    defJson.insert(QStringLiteral("node"), catalogNodeToJson(def.node));
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("definition"), defJson},
+            {QStringLiteral("ddl"), ddl},
+            {QStringLiteral("columns"), defJson.value(QStringLiteral("columns")).toArray()},
+            {QStringLiteral("objects"), defJson.value(QStringLiteral("objects")).toArray()},
+            {QStringLiteral("partitions"), partitionsJson},
+            {QStringLiteral("comment"), def.comment},
+            {QStringLiteral("engine"), def.engine},
+            {QStringLiteral("charset"), def.charset},
+            {QStringLiteral("collation"), def.collation},
+            {QStringLiteral("tablespace"), def.tablespace},
+            {QStringLiteral("primaryKeyName"), def.primaryKeyName},
+            {QStringLiteral("exists"), def.exists},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleTableDdlPreview(const QJsonValue &id, const QJsonObject &params) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+    if (!params.value(QStringLiteral("after")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing after table definition"));
+    }
+    if (params.contains(QStringLiteral("before")) &&
+        !params.value(QStringLiteral("before")).isNull() &&
+        !params.value(QStringLiteral("before")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("before must be an object"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    const TableDefinition beforeDef = params.value(QStringLiteral("before")).isObject()
+        ? parseWorkerTableDefinition(params.value(QStringLiteral("before")).toObject(), profile, params, true)
+        : TableDefinition{};
+    const TableDefinition afterDef = parseWorkerTableDefinition(
+        params.value(QStringLiteral("after")).toObject(), profile, params, false);
+
+    if (afterDef.node.object.trimmed().isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing table name in after definition"));
+    }
+
+    QStringList rawStatements;
+    try {
+        rawStatements = beforeDef.exists
+            ? tableChangeSql(profile, beforeDef, afterDef)
+            : QStringList{createTableSql(profile, afterDef)};
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    const auto [statements, previewSql] = formatSqlStatementsAndPreview(rawStatements);
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("statements"), QJsonArray::fromStringList(statements)},
+            {QStringLiteral("previewSql"), previewSql},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleObjectSource(const QJsonValue &id,
+                                                      const QJsonObject &params,
+                                                      const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+    if (!params.value(QStringLiteral("node")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing node object"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    CatalogNode node = catalogNodeFromJson(params.value(QStringLiteral("node")).toObject(), QStringLiteral("view"));
+    if (node.object.isEmpty())
+        node.object = node.name;
+    if (node.name.isEmpty())
+        node.name = node.object;
+    if (node.database.isEmpty())
+        node.database = profile.database;
+    if (node.object.trimmed().isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing object name in node"));
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const SessionPoolKey poolKey{
+        tenantUserId,
+        profile.id,
+        profile.database,
+        profile.readOnly,
+    };
+
+    DatabaseSessionPool::Lease lease;
+    try {
+        lease = sessionPool->acquire(poolKey, profile, false);
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ConnectionFailed),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    try {
+        if (node.kind == QLatin1String("table")) {
+            const TableDefinition def = readTableDefinition(*lease, profile, node, cancel, true);
+            if (cancel && cancel->load()) {
+                lease.invalidate();
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                          QStringLiteral("request cancelled"));
+            }
+            const QString ddl = def.exists ? createTableSql(profile, def) : QString{};
+            return makeRpcSuccessObject(
+                id,
+                QJsonObject{
+                    {QStringLiteral("exists"), def.exists},
+                    {QStringLiteral("kind"), def.node.kind.isEmpty() ? node.kind : def.node.kind},
+                    {QStringLiteral("name"), def.node.name.isEmpty() ? node.name : def.node.name},
+                    {QStringLiteral("schema"), def.node.schema.isEmpty() ? node.schema : def.node.schema},
+                    {QStringLiteral("database"), def.node.database.isEmpty() ? node.database : def.node.database},
+                    {QStringLiteral("sql"), ddl},
+                    {QStringLiteral("sqlMode"), def.sqlMode},
+                    {QStringLiteral("parameters"), QJsonArray{}},
+                });
+        }
+
+        const SourceDefinition src = readSourceDefinition(*lease, profile, node, cancel);
+        if (cancel && cancel->load()) {
+            lease.invalidate();
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                      QStringLiteral("request cancelled"));
+        }
+
+        QJsonArray paramsJson;
+        for (const auto &p : src.parameters) {
+            paramsJson.append(QJsonObject{
+                {QStringLiteral("name"), p.name},
+                {QStringLiteral("detail"), p.detail},
+            });
+        }
+
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("exists"), src.exists},
+                {QStringLiteral("kind"), src.node.kind.isEmpty() ? node.kind : src.node.kind},
+                {QStringLiteral("name"), src.node.name.isEmpty() ? node.name : src.node.name},
+                {QStringLiteral("schema"), src.node.schema.isEmpty() ? node.schema : src.node.schema},
+                {QStringLiteral("database"), src.node.database.isEmpty() ? node.database : src.node.database},
+                {QStringLiteral("sql"), src.sql},
+                {QStringLiteral("sqlMode"), src.sqlMode},
+                {QStringLiteral("parameters"), paramsJson},
+            });
+    } catch (const std::exception &ex) {
+        if (cancel && cancel->load()) {
+            lease.invalidate();
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                      QStringLiteral("request cancelled"));
+        }
+        const QString errMsg = QString::fromUtf8(ex.what());
+        if (isTransientDisconnectError(errMsg) ||
+            requiresSessionReconnectBeforeRetry(errMsg)) {
+            lease.invalidate();
+        }
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(errMsg, profile.password));
+    }
+}
+
+QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params) {
+    const DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
+    if (kind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported or missing driver"));
+    }
+    if (!params.value(QStringLiteral("sql")).isString()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql must be a string"));
+    }
+
+    const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    if (sqlText.trimmed().isEmpty()) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("diagnostics"), QJsonArray{}},
+                {QStringLiteral("statements"), QJsonArray{}},
+            });
+    }
+
+    ConnectionProfile profile;
+    profile.driver = kind;
+    profile.database = params.value(QStringLiteral("database")).toString();
+    const QString schema = params.value(QStringLiteral("schema")).toString();
+
+    const auto versions = compilerServerVersions(profile);
+    const auto frontend = compilerProfileFor(kind, versions);
+    if (!frontend) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("diagnostics"), QJsonArray{}},
+                {QStringLiteral("statements"), QJsonArray{}},
+            });
+    }
+
+    const QByteArray sqlBytes = sqlText.toUtf8();
+    constexpr std::size_t kMaxDiagnoseTotalBytes = 2 * 1024 * 1024;
+    constexpr std::size_t kMaxDiagnoseStatementBytes = 1024 * 1024;
+    if (static_cast<std::size_t>(sqlBytes.size()) > kMaxDiagnoseTotalBytes) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql exceeds 2 MiB diagnostic limit"));
+    }
+
+    const std::string_view source(sqlBytes.constData(), static_cast<std::size_t>(sqlBytes.size()));
+    const sql::Dialect splitDialect = scriptDialect(kind);
+    const auto spans = sql::splitStatements(
+        source,
+        splitDialect,
+        {kMaxDiagnoseTotalBytes, static_cast<std::size_t>(kMaxScriptStatements)});
+
+    const auto dialect = frontend->dialect;
+    const auto makeNames = [&] {
+        sql::compiler::NameResolutionContext ctx;
+        ctx.database = profile.database.toStdString();
+        ctx.schema = schema.toStdString();
+        ctx.dialect = dialect;
+        return ctx;
+    };
+    std::unique_ptr<sql::compiler::ScriptContext> declarations;
+    try {
+        declarations = std::make_unique<sql::compiler::ScriptContext>(
+            dialect, nullptr, makeNames());
+    } catch (const std::exception &) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("diagnostics"), QJsonArray{}},
+                {QStringLiteral("statements"), QJsonArray{}},
+            });
+    }
+
+    const Utf8LineIndex lineIndex(sqlBytes);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    QElapsedTimer timer;
+    timer.start();
+
+    QJsonArray diagnosticsJson;
+    QJsonArray statementsJson;
+
+    const auto appendDiagnostic = [&](const sql::compiler::Diagnostic &diag, std::size_t baseOffset) {
+        const std::size_t startOff = baseOffset + diag.range.begin;
+        const std::size_t endOff = baseOffset + std::max(diag.range.begin, diag.range.end);
+        const auto [startLine, startCol] = lineIndex.lineAndColumn(startOff);
+        const auto [endLine, endCol] = lineIndex.lineAndColumn(endOff);
+        diagnosticsJson.append(QJsonObject{
+            {QStringLiteral("severity"), compilerDiagnosticSeverityKey(diag.code)},
+            {QStringLiteral("line"), startLine},
+            {QStringLiteral("column"), startCol},
+            {QStringLiteral("endLine"), endLine},
+            {QStringLiteral("endColumn"), endCol},
+            {QStringLiteral("message"), QString::fromStdString(diag.message)},
+            {QStringLiteral("code"), compilerDiagnosticCodeKey(diag.code)},
+        });
+    };
+
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        if (i >= 64 || timer.elapsed() >= 250)
+            break;
+
+        const auto span = spans[i];
+        if (span.begin > span.end || span.end > source.size())
+            break;
+
+        std::size_t stmtOffset = span.begin;
+        while (stmtOffset < span.end) {
+            const char ch = source[stmtOffset];
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n')
+                break;
+            ++stmtOffset;
+        }
+        const auto [stmtLine, stmtCol] = lineIndex.lineAndColumn(stmtOffset);
+        Q_UNUSED(stmtCol);
+
+        QString stmtKind;
+        QString stmtState = QStringLiteral("not_covered");
+        QStringList stmtObjects;
+
+        if (span.end - span.begin > kMaxDiagnoseStatementBytes) {
+            stmtState = QStringLiteral("limit_reached");
+            statementsJson.append(QJsonObject{
+                {QStringLiteral("index"), static_cast<int>(i)},
+                {QStringLiteral("line"), stmtLine},
+                {QStringLiteral("kind"), QStringLiteral("SQL")},
+                {QStringLiteral("state"), stmtState},
+                {QStringLiteral("objects"), QJsonArray{}},
+            });
+            continue;
+        }
+
+        try {
+            sql::compiler::LanguageOptions options;
+            options.extension = frontend->extension;
+            if (dialect == sql::compiler::Dialect::SQLServer)
+                options.sqlServerResultAnalysis = sql::compiler::SqlServerResultAnalysis::EmbeddedBatches;
+            if (kind == DatabaseKind::SQLite)
+                configureSqliteCompiler(options);
+            options.setServerVersions(versions);
+            options.limits.sourceBytes = kMaxDiagnoseStatementBytes;
+            options.limits.tokens = 40000;
+            options.limits.nodes = 20000;
+            options.limits.nesting = 64;
+            options.limits.diagnostics = 20;
+            options.shouldStop = [deadline] {
+                return std::chrono::steady_clock::now() >= deadline;
+            };
+
+            sql::compiler::NameResolutionContext names = makeNames();
+            if (dialect == sql::compiler::Dialect::SQLServer || sql::compiler::isMySqlDialect(dialect)) {
+                names = declarations->namesAtStatement(std::move(names));
+                declarations->applyLanguageOptions(options);
+            }
+
+            const auto original = sql::statementSource(source, span, splitDialect);
+            const bool mysqlTrigger = span.compound && isMySqlFamily(kind) &&
+                sql::isCreateTrigger(original, sql::Dialect::MySQL);
+            const bool nativeMySqlTrigger = mysqlTrigger && dialect == sql::compiler::Dialect::MySQL &&
+                options.extension == sql::compiler::SqlExtension::None;
+            const bool postgresTrigger = span.compound && dialect == sql::compiler::Dialect::PostgreSQL &&
+                sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
+            const bool oraclePackage = span.compound && (usesOracleSql(kind) || kind == DatabaseKind::HighGo) &&
+                sql::isPackageSpecification(original, sql::Dialect::Oracle);
+
+            if (span.compound && kind != DatabaseKind::SQLite &&
+                (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
+                const bool sqlServerControl = dialect == sql::compiler::Dialect::SQLServer &&
+                    !sql::isCompoundDefinition(original, sql::Dialect::SQLServer);
+                auto routine = sqlServerControl
+                    ? sql::compiler::compileSqlServerBatch(std::string(original), options, declarations.get(), names)
+                    : sql::compiler::compileRoutine(dialect, std::string(original), options, declarations.get(), names);
+                stmtKind = sqlServerControl ? QStringLiteral("T-SQL BATCH")
+                    : routine.ast.oraclePackageBody ? QStringLiteral("PACKAGE BODY")
+                    : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? QStringLiteral("EXECUTE BLOCK")
+                        : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? QStringLiteral("DO")
+                        : QStringLiteral("PL/SQL BLOCK"))
+                    : (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) ? QStringLiteral("TRIGGER")
+                    : routine.ast.mysqlEvent ? QStringLiteral("EVENT")
+                    : routine.ast.function ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE");
+
+                if (routine.ok() && !sqlServerControl) {
+                    if (auto error = declarations->observe(routine))
+                        routine.diagnostics.push_back(*error);
+                }
+
+                if (routine.ok()) {
+                    stmtState = QStringLiteral("parsed");
+                    QStringList routineName;
+                    for (const auto &part : routine.ast.name)
+                        routineName << QString::fromStdString(part);
+                    if (!routineName.isEmpty())
+                        stmtObjects << routineName.join(QLatin1Char('.')).left(256);
+                    for (const auto &node : routine.model.nodes) {
+                        for (const auto &query : node.code.queries) {
+                            for (const auto &table : query.tables) {
+                                if (!table.query && !table.pseudo && !table.name.empty() && stmtObjects.size() < 32) {
+                                    QStringList parts;
+                                    for (const auto &part : table.name)
+                                        parts << QString::fromStdString(part);
+                                    const QString name = parts.join(QLatin1Char('.')).left(256);
+                                    if (!stmtObjects.contains(name))
+                                        stmtObjects << name;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    stmtState = QStringLiteral("not_covered");
+                    for (const auto &diag : routine.diagnostics) {
+                        if (diag.code == sql::compiler::DiagnosticCode::ResourceLimit ||
+                            diag.code == sql::compiler::DiagnosticCode::Stopped) {
+                            stmtState = QStringLiteral("limit_reached");
+                        }
+                        appendDiagnostic(diag, span.begin);
+                    }
+                }
+            } else {
+                auto result = sql::compiler::compile(
+                    dialect, std::string(original), options, declarations.get(), std::move(names));
+                if (result->ok()) {
+                    for (auto root : result->model.roots) {
+                        if (auto error = declarations->observe(result->model, root))
+                            result->diagnostics.push_back(*error);
+                    }
+                }
+                if (!result->ok()) {
+                    for (const auto &token : result->tokens) {
+                        if (token.kind == sql::compiler::TokenKind::Word) {
+                            const QString word = QString::fromStdString(token.value).toUpper();
+                            if (QStringList{QStringLiteral("SET"), QStringLiteral("USE"), QStringLiteral("BEGIN"),
+                                            QStringLiteral("START"), QStringLiteral("COMMIT"), QStringLiteral("ROLLBACK"),
+                                            QStringLiteral("DISCARD"), QStringLiteral("DO")}.contains(word)) {
+                                declarations->invalidate();
+                            }
+                            break;
+                        }
+                    }
+                }
+                for (const auto &token : result->tokens) {
+                    if (token.kind == sql::compiler::TokenKind::Word) {
+                        stmtKind = QString::fromStdString(token.value).toUpper();
+                        break;
+                    }
+                }
+
+                if (result->ok()) {
+                    stmtState = QStringLiteral("parsed");
+                    const auto &statement = result->model[result->model.roots.front() - 1];
+                    stmtKind = QString::fromLatin1(statement.sqliteMaintenance
+                        ? sql::compiler::sqliteMaintenanceName(statement.sqliteMaintenance->action)
+                        : statement.sqlServerExecute ? "EXEC"
+                        : statement.sqlServerBulkInsert ? "BULK INSERT"
+                        : statement.tiDbRecovery ? sql::compiler::tiDbRecoveryName(statement.tiDbRecovery->action)
+                        : sql::compiler::statementKindName(statement.kind));
+
+                    for (const auto &query : result->model) {
+                        if (query.ddl && stmtObjects.size() < 32) {
+                            QStringList parts;
+                            for (const auto &name : query.ddl->name)
+                                parts << QString::fromStdString(name);
+                            const QString joined = parts.join(QLatin1Char('.')).left(256);
+                            if (!joined.isEmpty() && !stmtObjects.contains(joined))
+                                stmtObjects << joined;
+                        }
+                        for (const auto &table : query.tables) {
+                            if (!table.query && !table.pseudo && !table.name.empty() && stmtObjects.size() < 32) {
+                                QStringList parts;
+                                for (const auto &name : table.name)
+                                    parts << QString::fromStdString(name);
+                                const QString joined = parts.join(QLatin1Char('.')).left(256);
+                                if (!stmtObjects.contains(joined))
+                                    stmtObjects << joined;
+                            }
+                        }
+                    }
+                } else {
+                    stmtState = QStringLiteral("not_covered");
+                    for (const auto &diag : result->diagnostics) {
+                        if (diag.code == sql::compiler::DiagnosticCode::ResourceLimit ||
+                            diag.code == sql::compiler::DiagnosticCode::Stopped) {
+                            stmtState = QStringLiteral("limit_reached");
+                        }
+                        appendDiagnostic(diag, span.begin);
+                    }
+                }
+            }
+        } catch (const std::exception &ex) {
+            stmtState = QStringLiteral("not_covered");
+            diagnosticsJson.append(QJsonObject{
+                {QStringLiteral("severity"), QStringLiteral("warning")},
+                {QStringLiteral("line"), stmtLine},
+                {QStringLiteral("column"), 1},
+                {QStringLiteral("endLine"), stmtLine},
+                {QStringLiteral("endColumn"), 1},
+                {QStringLiteral("message"), QString::fromUtf8(ex.what())},
+                {QStringLiteral("code"), QStringLiteral("internal_error")},
+            });
+        }
+
+        statementsJson.append(QJsonObject{
+            {QStringLiteral("index"), static_cast<int>(i)},
+            {QStringLiteral("line"), stmtLine},
+            {QStringLiteral("kind"), stmtKind.isEmpty() ? QStringLiteral("SQL") : stmtKind},
+            {QStringLiteral("state"), stmtState},
+            {QStringLiteral("objects"), QJsonArray::fromStringList(stmtObjects)},
+        });
+    }
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("diagnostics"), diagnosticsJson},
+            {QStringLiteral("statements"), statementsJson},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleTableData(const QJsonValue &id,
+                                                   const QJsonObject &params,
+                                                   const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    const QString table = params.value(QStringLiteral("table")).toString().trimmed();
+    if (table.isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing table name"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    DataPageRequest req;
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString kind = params.value(QStringLiteral("kind")).toString().trimmed();
+    req.node.kind = kind.isEmpty() ? QStringLiteral("table") : kind;
+    req.node.name = table;
+    req.node.object = table;
+    req.node.schema = schema;
+    req.node.database = profile.database;
+
+    req.pageSize = 100;
+    if (params.contains(QStringLiteral("pageSize")) && !params.value(QStringLiteral("pageSize")).isNull()) {
+        const int ps = params.value(QStringLiteral("pageSize")).toInt(-1);
+        if (ps <= 0) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("invalid pageSize"));
+        }
+        req.pageSize = std::clamp(ps, 1, 500);
+    }
+
+    req.offset = 0;
+    if (params.contains(QStringLiteral("offset")) && !params.value(QStringLiteral("offset")).isNull()) {
+        const qint64 off = static_cast<qint64>(params.value(QStringLiteral("offset")).toDouble(-1.0));
+        if (off < 0 || off > 1000000000) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("invalid offset"));
+        }
+        req.offset = off;
+    }
+
+    req.filterExpression = params.value(QStringLiteral("filterExpression")).toString().trimmed();
+    req.matchAny = params.value(QStringLiteral("matchAny")).toBool(false);
+
+    if (params.contains(QStringLiteral("filters")) && !params.value(QStringLiteral("filters")).isNull()) {
+        if (!params.value(QStringLiteral("filters")).isArray()) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("filters must be an array"));
+        }
+        const QJsonArray arr = params.value(QStringLiteral("filters")).toArray();
+        if (arr.size() > maxDataFilterTerms) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("too many filter terms"));
+        }
+        for (const auto &v : arr) {
+            if (!v.isObject()) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("filter term must be an object"));
+            }
+            const QJsonObject fo = v.toObject();
+            const QString col = fo.value(QStringLiteral("column")).toString().trimmed();
+            if (col.isEmpty()) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("filter term missing column"));
+            }
+            const QString opRaw = fo.contains(QStringLiteral("operation"))
+                ? fo.value(QStringLiteral("operation")).toString()
+                : fo.value(QStringLiteral("op")).toString();
+            DataFilter op = DataFilter::Equal;
+            if (!parseDataFilterOp(opRaw, op)) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("unsupported filter operation: %1").arg(opRaw));
+            }
+            req.filters.append(DataFilterTerm{col, op, fo.value(QStringLiteral("value")).toVariant()});
+        }
+    }
+
+    if (params.contains(QStringLiteral("order")) && !params.value(QStringLiteral("order")).isNull()) {
+        if (!params.value(QStringLiteral("order")).isArray()) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("order must be an array"));
+        }
+        const QJsonArray arr = params.value(QStringLiteral("order")).toArray();
+        if (arr.size() > maxDataSortTerms) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("too many sort terms"));
+        }
+        for (const auto &v : arr) {
+            if (!v.isObject()) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("sort term must be an object"));
+            }
+            const QJsonObject so = v.toObject();
+            const QString col = so.value(QStringLiteral("column")).toString().trimmed();
+            if (col.isEmpty()) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("sort term missing column"));
+            }
+            bool descending = so.value(QStringLiteral("descending")).toBool(
+                so.value(QStringLiteral("desc")).toBool(false));
+            if (so.contains(QStringLiteral("direction"))) {
+                descending = so.value(QStringLiteral("direction")).toString().trimmed().compare(
+                    QStringLiteral("desc"), Qt::CaseInsensitive) == 0;
+            }
+            req.order.append(DataSortTerm{col, descending});
+        }
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+
+    DataPageResult res;
+    try {
+        res = readDataPage(profile, req, cancel);
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    if (res.cancelled || res.result.cancelled || (cancel && cancel->load())) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    const QString pageErr = !res.error.isEmpty() ? res.error : res.result.error;
+    if (!pageErr.isEmpty()) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(pageErr, profile.password));
+    }
+
+    QStringList alignedTypes;
+    QJsonArray jsonRows;
+    serializeQueryRowsAndTypes(res.result, alignedTypes, jsonRows);
+
+    QStringList pkNames;
+    const QVector<int> pkIndices = primaryKeyColumns(res.schema);
+    pkNames.reserve(pkIndices.size());
+    for (int idx : pkIndices) {
+        if (idx >= 0 && idx < res.schema.columns.size())
+            pkNames.append(res.schema.columns.at(idx).name);
+    }
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("columns"), QJsonArray::fromStringList(res.result.columns)},
+            {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)},
+            {QStringLiteral("rows"), jsonRows},
+            {QStringLiteral("hasMore"), res.hasMore},
+            {QStringLiteral("editable"), res.editable},
+            {QStringLiteral("readOnlyReason"), res.readOnlyReason},
+            {QStringLiteral("primaryKeyColumns"), QJsonArray::fromStringList(pkNames)},
+            {QStringLiteral("versions"), QJsonArray::fromStringList(res.versions)},
+            {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
+            {QStringLiteral("truncated"), res.result.truncated},
+            {QStringLiteral("cellTruncated"), res.result.cellTruncated},
+            {QStringLiteral("error"), QString()},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleDataCommit(const QJsonValue &id,
+                                                    const QJsonObject &params,
+                                                    const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    const QString table = params.value(QStringLiteral("table")).toString().trimmed();
+    if (table.isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing table name"));
+    }
+    if (!params.value(QStringLiteral("changes")).isArray()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("changes must be an array"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    const bool previewOnly = params.value(QStringLiteral("previewOnly")).toBool(false);
+    if (!previewOnly && profile.readOnly) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::ReadOnlyViolation),
+                                  QStringLiteral("read-only mode rejects data modifications"));
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    const QJsonArray changesArr = params.value(QStringLiteral("changes")).toArray();
+    if (changesArr.isEmpty()) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("inserted"), 0},
+                {QStringLiteral("updated"), 0},
+                {QStringLiteral("deleted"), 0},
+                {QStringLiteral("rolledBack"), false},
+                {QStringLiteral("previewSql"), QString()},
+                {QStringLiteral("statements"), QJsonArray{}},
+                {QStringLiteral("error"), QString()},
+            });
+    }
+    if (changesArr.size() > 1000) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("changes exceeds maximum of 1000 rows"));
+    }
+
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString kind = params.value(QStringLiteral("kind")).toString().trimmed();
+
+    CatalogNode node;
+    node.kind = kind.isEmpty() ? QStringLiteral("table") : kind;
+    node.name = table;
+    node.object = table;
+    node.schema = schema;
+    node.database = profile.database;
+
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const SessionPoolKey poolKey{
+        tenantUserId,
+        profile.id,
+        profile.database,
+        profile.readOnly,
+    };
+
+    TableDefinition tableDef;
+    {
+        DatabaseSessionPool::Lease lease;
+        try {
+            lease = sessionPool->acquire(poolKey, profile, false);
+            tableDef = readTableDefinition(*lease, profile, node, cancel, false);
+        } catch (const std::exception &ex) {
+            if (cancel && cancel->load()) {
+                lease.invalidate();
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                          QStringLiteral("request cancelled"));
+            }
+            const QString errMsg = QString::fromUtf8(ex.what());
+            if (isTransientDisconnectError(errMsg) ||
+                requiresSessionReconnectBeforeRetry(errMsg)) {
+                lease.invalidate();
+            }
+            return makeRpcErrorObject(
+                id,
+                static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+                scrubWorkerSecret(errMsg, profile.password));
+        }
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    if (tableDef.columns.isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+                                  QStringLiteral("target table not found or has no columns"));
+    }
+
+    QVector<DataRowChange> rowChanges;
+    rowChanges.reserve(changesArr.size());
+
+    for (const auto &v : changesArr) {
+        if (!v.isObject()) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                      QStringLiteral("change entry must be an object"));
+        }
+        const QJsonObject co = v.toObject();
+        DataRowChange change;
+
+        if (co.value(QStringLiteral("state")).isDouble()) {
+            const int st = co.value(QStringLiteral("state")).toInt(-1);
+            if (st == static_cast<int>(DataRowState::Clean)) change.state = DataRowState::Clean;
+            else if (st == static_cast<int>(DataRowState::Inserted)) change.state = DataRowState::Inserted;
+            else if (st == static_cast<int>(DataRowState::Modified)) change.state = DataRowState::Modified;
+            else if (st == static_cast<int>(DataRowState::Deleted)) change.state = DataRowState::Deleted;
+            else {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("invalid change state"));
+            }
+        } else {
+            const QString st = co.value(QStringLiteral("state")).toString().trimmed().toLower();
+            if (st == QLatin1String("clean")) change.state = DataRowState::Clean;
+            else if (st == QLatin1String("inserted") || st == QLatin1String("insert")) change.state = DataRowState::Inserted;
+            else if (st == QLatin1String("modified") || st == QLatin1String("updated") || st == QLatin1String("update")) change.state = DataRowState::Modified;
+            else if (st == QLatin1String("deleted") || st == QLatin1String("delete")) change.state = DataRowState::Deleted;
+            else {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("invalid change state: %1").arg(st));
+            }
+        }
+
+        if (co.value(QStringLiteral("original")).isArray()) {
+            for (const auto &ov : co.value(QStringLiteral("original")).toArray())
+                change.original.append(ov.toVariant());
+        } else if (co.value(QStringLiteral("original")).isObject()) {
+            change.original.resize(tableDef.columns.size());
+            const QJsonObject origObj = co.value(QStringLiteral("original")).toObject();
+            for (auto it = origObj.constBegin(); it != origObj.constEnd(); ++it) {
+                const int idx = resolveTableColumnIndex(tableDef, it.key());
+                if (idx >= 0)
+                    change.original[idx] = it.value().toVariant();
+            }
+        }
+
+        const bool valuesWereObject = co.value(QStringLiteral("values")).isObject();
+        if (co.value(QStringLiteral("values")).isArray()) {
+            for (const auto &vv : co.value(QStringLiteral("values")).toArray())
+                change.values.append(vv.toVariant());
+        } else if (valuesWereObject) {
+            change.values = change.original;
+            change.values.resize(tableDef.columns.size());
+            const QJsonObject valsObj = co.value(QStringLiteral("values")).toObject();
+            for (auto it = valsObj.constBegin(); it != valsObj.constEnd(); ++it) {
+                const int idx = resolveTableColumnIndex(tableDef, it.key());
+                if (idx >= 0) {
+                    change.values[idx] = it.value().toVariant();
+                    change.touched.insert(idx);
+                }
+            }
+        } else if (change.state == DataRowState::Deleted && !change.original.isEmpty()) {
+            change.values = change.original;
+        }
+
+        if (change.values.size() < tableDef.columns.size() &&
+            (change.state == DataRowState::Inserted || change.state == DataRowState::Deleted)) {
+            change.values.resize(tableDef.columns.size());
+        }
+
+        if (co.contains(QStringLiteral("touched"))) {
+            if (!co.value(QStringLiteral("touched")).isArray()) {
+                return makeRpcErrorObject(id,
+                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                          QStringLiteral("touched must be an array"));
+            }
+            change.touched.clear();
+            for (const auto &tv : co.value(QStringLiteral("touched")).toArray()) {
+                if (tv.isDouble()) {
+                    const int idx = tv.toInt(-1);
+                    if (idx < 0 || idx >= tableDef.columns.size()) {
+                        return makeRpcErrorObject(id,
+                                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                                  QStringLiteral("touched index out of range"));
+                    }
+                    change.touched.insert(idx);
+                } else if (tv.isString()) {
+                    const int idx = resolveTableColumnIndex(tableDef, tv.toString());
+                    if (idx < 0) {
+                        return makeRpcErrorObject(id,
+                                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                                  QStringLiteral("unknown touched column: %1").arg(tv.toString()));
+                    }
+                    change.touched.insert(idx);
+                } else {
+                    return makeRpcErrorObject(id,
+                                              static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                              QStringLiteral("invalid touched entry"));
+                }
+            }
+        } else if (!valuesWereObject) {
+            if (change.state == DataRowState::Inserted) {
+                for (int i = 0; i < change.values.size() && i < tableDef.columns.size(); ++i) {
+                    if (change.values.at(i).isValid() && !change.values.at(i).isNull())
+                        change.touched.insert(i);
+                }
+            } else if (change.state == DataRowState::Modified) {
+                const int n = std::min<int>(change.values.size(), change.original.size());
+                for (int i = 0; i < n; ++i) {
+                    if (change.values.at(i) != change.original.at(i))
+                        change.touched.insert(i);
+                }
+            }
+        }
+
+        if (co.value(QStringLiteral("defaulted")).isArray()) {
+            for (const auto &dv : co.value(QStringLiteral("defaulted")).toArray()) {
+                if (dv.isDouble()) {
+                    const int idx = dv.toInt(-1);
+                    if (idx >= 0 && idx < tableDef.columns.size())
+                        change.defaulted.insert(idx);
+                } else if (dv.isString()) {
+                    const int idx = resolveTableColumnIndex(tableDef, dv.toString());
+                    if (idx >= 0)
+                        change.defaulted.insert(idx);
+                }
+            }
+        }
+
+        change.version = co.value(QStringLiteral("version")).toString();
+        rowChanges.append(std::move(change));
+    }
+
+    QStringList rawStatements;
+    try {
+        rawStatements = buildDataCommitPreviewStatements(profile, tableDef, rowChanges);
+    } catch (const std::exception &ex) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+    const auto [statements, previewSql] = formatSqlStatementsAndPreview(rawStatements);
+
+    if (previewOnly) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("inserted"), 0},
+                {QStringLiteral("updated"), 0},
+                {QStringLiteral("deleted"), 0},
+                {QStringLiteral("rolledBack"), false},
+                {QStringLiteral("previewSql"), previewSql},
+                {QStringLiteral("statements"), QJsonArray::fromStringList(statements)},
+                {QStringLiteral("error"), QString()},
+            });
+    }
+
+    const DataCommitResult res = commitDataChanges(profile, tableDef, rowChanges, cancel);
+    if (res.cancelled || (cancel && cancel->load())) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+    if (!res.error.isEmpty()) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(res.error, profile.password));
+    }
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("inserted"), res.inserted},
+            {QStringLiteral("updated"), res.updated},
+            {QStringLiteral("deleted"), res.deleted},
+            {QStringLiteral("rolledBack"), res.rolledBack},
+            {QStringLiteral("previewSql"), previewSql},
+            {QStringLiteral("statements"), QJsonArray::fromStringList(statements)},
+            {QStringLiteral("error"), QString()},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleExplain(const QJsonValue &id,
+                                                 const QJsonObject &params,
+                                                 const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    const QString sql = params.value(QStringLiteral("sql")).toString();
+    if (sql.trimmed().isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("empty sql statement"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+
+    QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    if ((profile.driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(profile.driver)) &&
+        schema.compare(QStringLiteral("main"), Qt::CaseInsensitive) == 0) {
+        schema.clear();
+    } else if (isMySqlFamily(profile.driver) && !schema.isEmpty() && schema == profile.database) {
+        schema.clear();
+    }
+    QueryLimits limits;
+    limits.maxRows = 1000;
+    limits.maxBytes = 4 * 1024 * 1024;
+    limits.maxCellBytes = 1024 * 1024;
+
+    QElapsedTimer timer;
+    timer.start();
+
+    QueryResult res;
+    try {
+        res = readQueryPlan(profile, sql, limits, cancel, {}, schema);
+    } catch (const std::exception &ex) {
+        if (cancel && cancel->load()) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                      QStringLiteral("request cancelled"));
+        }
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password));
+    }
+
+    if (res.cancelled || (cancel && cancel->load())) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+    if (!res.error.isEmpty()) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+            scrubWorkerSecret(res.error, profile.password));
+    }
+
+    QStringList alignedTypes;
+    QJsonArray jsonRows;
+    serializeQueryRowsAndTypes(res, alignedTypes, jsonRows);
+
+    QStringList planLines;
+    if (res.columns.size() == 1) {
+        for (const auto &row : std::as_const(res.rows)) {
+            if (!row.isEmpty())
+                planLines.append(row.at(0).toString());
+        }
+    } else if (!res.rows.isEmpty()) {
+        if (!res.columns.isEmpty())
+            planLines.append(res.columns.join(QStringLiteral(" | ")));
+        for (const auto &row : std::as_const(res.rows)) {
+            QStringList cells;
+            cells.reserve(row.size());
+            for (const auto &cell : row) {
+                cells.append((!cell.isValid() || cell.isNull()) ? QStringLiteral("NULL") : cell.toString());
+            }
+            planLines.append(cells.join(QStringLiteral(" | ")));
+        }
+    }
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("columns"), QJsonArray::fromStringList(res.columns)},
+            {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)},
+            {QStringLiteral("rows"), jsonRows},
+            {QStringLiteral("planText"), planLines.join(QLatin1Char('\n'))},
+            {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
+            {QStringLiteral("error"), QString()},
         });
 }
 

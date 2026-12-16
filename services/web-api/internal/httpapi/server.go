@@ -113,8 +113,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Workbench
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/schema", s.rbac.Middleware("query:read", s.handleWorkbenchSchema))
-	mux.HandleFunc("POST /api/v1/workbench/{assetId}/query", s.rbac.Middleware("query:read", s.handleWorkbenchQuery))
-	mux.HandleFunc("POST /api/v1/workbench/{assetId}/policy-check", s.rbac.Middleware("query:read", s.handleWorkbenchPolicyCheck))
+	mux.HandleFunc("GET /api/v1/workbench/{assetId}/history", s.rbac.Middleware("query:read", s.handleWorkbenchHistory))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
 
 	// Workflows & Tickets
 	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))
@@ -240,6 +241,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"dbDriver":                string(s.store.Dialect()),
 		"sqliteSingleNodeWarning": s.store.Dialect() == db.DialectSQLite,
 		"needsBootstrap":          userCount == 0,
+		"bootstrapRequired":       userCount == 0,
 		"workerStatus":            workerStatus,
 		"worker":                  workerPing,
 	})
@@ -265,8 +267,22 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bootstrap_failed", err.Error())
 		return
 	}
+	pair, err := s.auth.Login(r.Context(), auth.LoginRequest{
+		Mode:     "local",
+		Username: req.Username,
+		Password: req.Password,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "bootstrap_login_failed", err.Error())
+		return
+	}
+	s.auth.SetRefreshCookie(w, pair.RefreshToken, s.cfg.CookieSecure)
 	_ = s.audit.Record(r.Context(), u.ID, u.Username, "", "", "login", "bootstrap_super_admin", "medium", clientIP(r), nil)
-	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"user":         pair.User,
+		"accessToken":  pair.AccessToken,
+		"expiresInSec": pair.ExpiresInSec,
+	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

@@ -2,15 +2,23 @@ import type {
   AssetItem,
   AuditLogItem,
   AuthUser,
+  CatalogNode,
+  CatalogResponse,
   DbMonitorSnapshot,
+  DiagnoseSqlResponse,
   EnvPolicyItem,
+  ExplainResponse,
+  FormatSqlResponse,
   HealthResponse,
   InspectionReport,
   InspectionSchedule,
+  ObjectSourceResponse,
   PolicyCheckResponse,
   ProjectItem,
+  QueryHistoryItem,
   QueryResultResponse,
   RoleItem,
+  RolePermissionMatrix,
   SchemaResponse,
   ServerOpsKind,
   ServerOpsResponse,
@@ -20,6 +28,13 @@ import type {
   SshCommandCheckResponse,
   SshPresetsResponse,
   SshRecordingItem,
+  TableDataCommitPayload,
+  TableDataCommitResponse,
+  TableDataQueryPayload,
+  TableDataResponse,
+  TableDdlPreviewPayload,
+  TableDdlPreviewResponse,
+  TableDetailResponse,
   TicketItem,
   TicketKind,
   UserItem,
@@ -36,6 +51,7 @@ import {
   DEMO_INSPECTION_REPORTS,
   DEMO_MONITOR,
   DEMO_PROJECTS,
+  DEMO_QUERY_HISTORY,
   DEMO_QUERY_RESULT,
   DEMO_RECORDINGS,
   DEMO_ROLES,
@@ -49,7 +65,16 @@ import {
   DEMO_USER,
   DEMO_USERS,
   DEMO_WORKFLOWS,
-  getDemoServerOps
+  commitDemoTableData,
+  diagnoseDemoSql,
+  formatDemoSql,
+  getDemoExplainSql,
+  getDemoObjectSource,
+  getDemoServerOps,
+  getDemoTableData,
+  getDemoTableDetail,
+  getDemoWorkbenchCatalog,
+  previewDemoTableDdl
 } from './demoData';
 
 const TOKEN_KEY = 'quesail_access_token';
@@ -202,33 +227,275 @@ const previewStore = {
   schedules: clone(DEMO_SCHEDULES),
   auditLogs: clone(DEMO_AUDIT_LOGS),
   recordings: clone(DEMO_RECORDINGS),
-  monitor: clone(DEMO_MONITOR)
+  monitor: clone(DEMO_MONITOR),
+  queryHistory: clone(DEMO_QUERY_HISTORY)
 };
 
-export const api = {
-  health: () => request<HealthResponse>('/health', { method: 'GET' }, () => DEMO_HEALTH),
+type RawRecord = Record<string, any>;
 
-  bootstrap: (payload: { username: string; displayName: string; email?: string; password: string }) =>
-    request<{ accessToken: string; user: AuthUser }>(
+function mapMaskStrategy(kind?: string): RolePermissionMatrix['maskingRules'][number]['strategy'] {
+  switch (kind) {
+    case 'mobile_phone':
+    case 'phone':
+      return 'phone';
+    case 'id_card':
+      return 'id_card';
+    case 'email':
+      return 'email';
+    case 'bank_card':
+      return 'bank_card';
+    case 'secret_token':
+    case 'secret':
+      return 'secret';
+    default:
+      return 'full_mask';
+  }
+}
+
+function normalizeMaskingRules(rawRules: unknown): RolePermissionMatrix['maskingRules'] {
+  if (!Array.isArray(rawRules)) return [];
+  return rawRules.map((r: RawRecord) => ({
+    fieldPattern: String(r.fieldPattern ?? r.columnNamePattern ?? '*'),
+    strategy: mapMaskStrategy(r.strategy ?? r.kind)
+  }));
+}
+
+function normalizeMenus(rawMenus: unknown, isSuperAdmin: boolean): string[] {
+  const base = Array.isArray(rawMenus) ? rawMenus.map((m) => String(m)) : [];
+  const set = new Set(base);
+  if (set.has('ssh') || set.has('sftp') || set.has('server_ops')) {
+    set.add('ops');
+  }
+  if (set.has('assets') || set.has('projects') || set.has('users') || set.has('roles') || set.has('policies') || set.has('settings')) {
+    set.add('admin');
+  }
+  if (set.has('inspections')) {
+    set.add('diagnostics');
+  }
+  if (isSuperAdmin) {
+    ['workbench', 'tickets', 'workflows', 'diagnostics', 'ops', 'audit', 'admin'].forEach((m) => set.add(m));
+  }
+  return Array.from(set);
+}
+
+function normalizeCapabilities(rawCaps: unknown, isSuperAdmin: boolean): RolePermissionMatrix['capabilities'] {
+  if (rawCaps && !Array.isArray(rawCaps) && typeof rawCaps === 'object') {
+    const obj = rawCaps as RawRecord;
+    return {
+      canQuery: isSuperAdmin || Boolean(obj.canQuery),
+      canWriteDirect: isSuperAdmin || Boolean(obj.canWriteDirect),
+      canExport: isSuperAdmin || Boolean(obj.canExport),
+      maxExportRows: typeof obj.maxExportRows === 'number' ? obj.maxExportRows : isSuperAdmin ? 50000 : 10000,
+      canSubmitTicket: isSuperAdmin || Boolean(obj.canSubmitTicket),
+      canApproveTicket: isSuperAdmin || Boolean(obj.canApproveTicket),
+      canExecuteTicket: isSuperAdmin || Boolean(obj.canExecuteTicket),
+      canUseSsh: isSuperAdmin || Boolean(obj.canUseSsh),
+      canSftpRead: isSuperAdmin || Boolean(obj.canSftpRead),
+      canSftpWrite: isSuperAdmin || Boolean(obj.canSftpWrite),
+      canServerOps: isSuperAdmin || Boolean(obj.canServerOps),
+      canKillSession: isSuperAdmin || Boolean(obj.canKillSession),
+      canManageUsers: isSuperAdmin || Boolean(obj.canManageUsers),
+      canManageRoles: isSuperAdmin || Boolean(obj.canManageRoles),
+      canManageAssets: isSuperAdmin || Boolean(obj.canManageAssets),
+      canManageWorkflows: isSuperAdmin || Boolean(obj.canManageWorkflows),
+      canViewAudit: isSuperAdmin || Boolean(obj.canViewAudit)
+    };
+  }
+
+  const capList = Array.isArray(rawCaps) ? rawCaps.map((c) => String(c)) : [];
+  const has = (key: string) => isSuperAdmin || capList.includes(key);
+
+  return {
+    canQuery: has('query:read'),
+    canWriteDirect: has('query:write_direct'),
+    canExport: has('export:direct'),
+    maxExportRows: isSuperAdmin ? 50000 : 10000,
+    canSubmitTicket: has('ticket:submit_sql') || has('ticket:submit_export') || has('ticket:submit_perm'),
+    canApproveTicket: has('ticket:approve'),
+    canExecuteTicket: has('ticket:execute'),
+    canUseSsh: has('ssh:connect'),
+    canSftpRead: has('sftp:read'),
+    canSftpWrite: has('sftp:write') || has('sftp:delete'),
+    canServerOps: has('server_ops:read') || has('server_ops:control'),
+    canKillSession: has('diagnostics:kill_session'),
+    canManageUsers: has('users:manage'),
+    canManageRoles: has('roles:manage'),
+    canManageAssets: has('assets:manage'),
+    canManageWorkflows: has('workflows:manage'),
+    canViewAudit: has('audit:read')
+  };
+}
+
+function normalizeRolePermissions(rawPerms: RawRecord | undefined, isSuperAdmin = false): RolePermissionMatrix {
+  const p = rawPerms || {};
+  return {
+    menus: normalizeMenus(p.menus, isSuperAdmin),
+    assetScopes: Array.isArray(p.assetScopes) ? p.assetScopes : [],
+    capabilities: normalizeCapabilities(p.capabilities, isSuperAdmin),
+    maskingRules: normalizeMaskingRules(p.maskingRules)
+  };
+}
+
+function normalizeRoleItem(raw: RawRecord): RoleItem {
+  const isSuper = raw.roleCode === 'super_admin';
+  return {
+    id: String(raw.id || ''),
+    roleCode: String(raw.roleCode || ''),
+    roleName: String(raw.roleName || ''),
+    isBuiltin: Boolean(raw.isBuiltin),
+    perms: normalizeRolePermissions(raw.perms, isSuper),
+    createdMs: Number(raw.createdMs || 0),
+    updatedMs: Number(raw.updatedMs || 0)
+  };
+}
+
+export function normalizeAuthUser(rawInput: unknown): AuthUser {
+  const raw = (rawInput || {}) as RawRecord;
+  const baseUser = (raw.user && typeof raw.user === 'object' ? raw.user : raw) as RawRecord;
+
+  const rawRoles = Array.isArray(raw.roles)
+    ? raw.roles
+    : Array.isArray(baseUser.roles)
+    ? baseUser.roles
+    : [];
+
+  const roleCodes = rawRoles
+    .map((r: unknown) => {
+      if (typeof r === 'string') return r;
+      if (r && typeof r === 'object') {
+        const ro = r as RawRecord;
+        return String(ro.roleCode ?? ro.code ?? '');
+      }
+      return '';
+    })
+    .filter(Boolean);
+
+  const isSuperAdmin = Boolean(raw.isSuperAdmin || baseUser.isSuperAdmin || roleCodes.includes('super_admin'));
+  if (isSuperAdmin && !roleCodes.includes('super_admin')) {
+    roleCodes.unshift('super_admin');
+  }
+
+  const rawCapList: string[] = Array.isArray(raw.capabilities)
+    ? raw.capabilities.map(String)
+    : Array.isArray(raw.permissions?.capabilities)
+    ? raw.permissions.capabilities.map(String)
+    : [];
+
+  const permissions: RolePermissionMatrix = raw.permissions && !Array.isArray(raw.permissions.capabilities)
+    ? {
+        menus: normalizeMenus(raw.permissions.menus, isSuperAdmin),
+        assetScopes: Array.isArray(raw.permissions.assetScopes) ? raw.permissions.assetScopes : [],
+        capabilities: normalizeCapabilities(raw.permissions.capabilities, isSuperAdmin),
+        maskingRules: normalizeMaskingRules(raw.permissions.maskingRules)
+      }
+    : {
+        menus: normalizeMenus(raw.menus ?? raw.permissions?.menus, isSuperAdmin),
+        assetScopes: Array.isArray(raw.assetScopes) ? raw.assetScopes : [],
+        capabilities: normalizeCapabilities(raw.capabilities ?? raw.permissions?.capabilities, isSuperAdmin),
+        maskingRules: normalizeMaskingRules(raw.maskingRules ?? raw.permissions?.maskingRules)
+      };
+
+  return {
+    id: String(baseUser.id || ''),
+    username: String(baseUser.username || ''),
+    displayName: String(baseUser.displayName || baseUser.username || ''),
+    email: baseUser.email ? String(baseUser.email) : undefined,
+    authSource: (baseUser.authSource || 'local') as AuthUser['authSource'],
+    isActive: baseUser.isActive !== undefined ? Boolean(baseUser.isActive) : true,
+    mustResetPw: Boolean(baseUser.mustResetPw),
+    isSuperAdmin,
+    roles: roleCodes,
+    rawCapabilities: rawCapList,
+    permissions
+  };
+}
+
+export const api = {
+  health: async (): Promise<HealthResponse> => {
+    const raw = await request<HealthResponse>('/health', { method: 'GET' }, () => DEMO_HEALTH);
+    return {
+      ...raw,
+      bootstrapRequired: Boolean(raw.bootstrapRequired ?? raw.needsBootstrap)
+    };
+  },
+
+  bootstrap: async (payload: {
+    username: string;
+    displayName: string;
+    email?: string;
+    password: string;
+    authSource?: 'local' | 'ldap' | 'oidc';
+  }): Promise<{ accessToken: string; user: AuthUser }> => {
+    const mode = payload.authSource || 'local';
+    const raw = await request<RawRecord>(
       '/auth/bootstrap',
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body: JSON.stringify({ ...payload, mode, authSource: mode }) },
       () => ({
         accessToken: 'preview-token',
         user: { ...DEMO_USER, username: payload.username, displayName: payload.displayName, email: payload.email }
       })
-    ),
+    );
+    let accessToken = String(raw.accessToken || '');
+    if (!accessToken && !isOfflineMode) {
+      try {
+        const loginRaw = await request<RawRecord>('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username: payload.username, password: payload.password, mode: 'local', authSource: 'local' })
+        });
+        accessToken = String(loginRaw.accessToken || '');
+      } catch {
+        // ignore if auto-login fails
+      }
+    }
+    if (accessToken) {
+      setAccessToken(accessToken);
+    }
+    const rawUser = raw.user ?? raw;
+    let normalized = normalizeAuthUser(rawUser);
+    if (!rawUser?.permissions && accessToken && !isOfflineMode) {
+      try {
+        normalized = await api.me();
+      } catch {
+        // fallback to normalized bootstrap user
+      }
+    }
+    return { accessToken, user: normalized };
+  },
 
-  login: (payload: { username: string; password: string; authSource?: 'local' | 'ldap' | 'oidc' }) =>
-    request<{ accessToken: string; user: AuthUser }>(
+  login: async (payload: {
+    username: string;
+    password: string;
+    authSource?: 'local' | 'ldap' | 'oidc';
+  }): Promise<{ accessToken: string; user: AuthUser }> => {
+    const mode = payload.authSource || 'local';
+    const raw = await request<RawRecord>(
       '/auth/login',
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body: JSON.stringify({ ...payload, mode, authSource: mode }) },
       () => ({
         accessToken: 'preview-token',
         user: { ...DEMO_USER, username: payload.username || 'admin' }
       })
-    ),
+    );
+    const accessToken = String(raw.accessToken || '');
+    if (accessToken) {
+      setAccessToken(accessToken);
+    }
+    const rawUser = raw.user ?? raw;
+    if (!rawUser?.permissions && accessToken && !isOfflineMode) {
+      try {
+        const me = await api.me();
+        return { accessToken, user: me };
+      } catch {
+        // fallback to normalizing login payload user
+      }
+    }
+    return { accessToken, user: normalizeAuthUser(rawUser) };
+  },
 
-  me: () => request<AuthUser>('/auth/me', { method: 'GET' }, () => DEMO_USER),
+  me: async (): Promise<AuthUser> => {
+    const raw = await request<unknown>('/auth/me', { method: 'GET' }, () => DEMO_USER);
+    return normalizeAuthUser(raw);
+  },
 
   // Users & Roles & Projects
   listUsers: (q?: string) =>
@@ -240,8 +507,8 @@ export const api = {
       })
     ),
 
-  createUser: (payload: Partial<UserItem> & { password?: string }) =>
-    request<UserItem>('/users', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  createUser: async (payload: Partial<UserItem> & { password?: string }): Promise<UserItem> => {
+    const raw = await request<RawRecord>('/users', { method: 'POST', body: JSON.stringify(payload) }, () => {
       const item: UserItem = {
         id: `user-${Date.now()}`,
         username: payload.username || 'new_user',
@@ -256,23 +523,31 @@ export const api = {
       };
       previewStore.users.unshift(item);
       return item;
-    }),
+    });
+    return (raw.user ?? raw) as UserItem;
+  },
 
-  updateUser: (userId: string, payload: Partial<UserItem> & { password?: string }) =>
-    request<UserItem>(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
+  updateUser: async (userId: string, payload: Partial<UserItem> & { password?: string }): Promise<UserItem> => {
+    const raw = await request<RawRecord>(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
       const idx = previewStore.users.findIndex((u) => u.id === userId);
       if (idx >= 0) {
         previewStore.users[idx] = { ...previewStore.users[idx], ...payload, updatedMs: Date.now() };
         return previewStore.users[idx];
       }
       return previewStore.users[0];
-    }),
+    });
+    return (raw.user ?? raw) as UserItem;
+  },
 
-  listRoles: () =>
-    request<{ items: RoleItem[] }>('/roles', { method: 'GET' }, () => ({ items: previewStore.roles })),
+  listRoles: async (): Promise<{ items: RoleItem[] }> => {
+    const raw = await request<{ items: RawRecord[] }>('/roles', { method: 'GET' }, () => ({ items: previewStore.roles }));
+    return {
+      items: (raw.items || []).map((r) => normalizeRoleItem(r))
+    };
+  },
 
-  createRole: (payload: Partial<RoleItem>) =>
-    request<RoleItem>('/roles', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  createRole: async (payload: Partial<RoleItem>): Promise<RoleItem> => {
+    const raw = await request<RawRecord>('/roles', { method: 'POST', body: JSON.stringify(payload) }, () => {
       const item: RoleItem = {
         id: `role-${Date.now()}`,
         roleCode: payload.roleCode || `custom_${Date.now()}`,
@@ -284,23 +559,27 @@ export const api = {
       };
       previewStore.roles.push(item);
       return item;
-    }),
+    });
+    return normalizeRoleItem(raw.role ?? raw);
+  },
 
-  updateRole: (roleId: string, payload: Partial<RoleItem>) =>
-    request<RoleItem>(`/roles/${roleId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
+  updateRole: async (roleId: string, payload: Partial<RoleItem>): Promise<RoleItem> => {
+    const raw = await request<RawRecord>(`/roles/${roleId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
       const idx = previewStore.roles.findIndex((r) => r.id === roleId);
       if (idx >= 0) {
         previewStore.roles[idx] = { ...previewStore.roles[idx], ...payload, updatedMs: Date.now() };
         return previewStore.roles[idx];
       }
       return previewStore.roles[0];
-    }),
+    });
+    return normalizeRoleItem(raw.role ?? raw);
+  },
 
   listProjects: () =>
     request<{ items: ProjectItem[] }>('/projects', { method: 'GET' }, () => ({ items: previewStore.projects })),
 
-  createProject: (payload: Partial<ProjectItem>) =>
-    request<ProjectItem>('/projects', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  createProject: async (payload: Partial<ProjectItem>): Promise<ProjectItem> => {
+    const raw = await request<RawRecord>('/projects', { method: 'POST', body: JSON.stringify(payload) }, () => {
       const item: ProjectItem = {
         id: `proj-${Date.now()}`,
         projCode: payload.projCode || `proj_${Date.now()}`,
@@ -311,7 +590,9 @@ export const api = {
       };
       previewStore.projects.push(item);
       return item;
-    }),
+    });
+    return (raw.project ?? raw) as ProjectItem;
+  },
 
   // Env policies & SSH high-risk rules
   listEnvPolicies: () =>
@@ -319,8 +600,8 @@ export const api = {
       items: previewStore.envPolicies
     })),
 
-  updateEnvPolicy: (payload: EnvPolicyItem) =>
-    request<EnvPolicyItem>('/env-policies', { method: 'PUT', body: JSON.stringify(payload) }, () => {
+  updateEnvPolicy: async (payload: EnvPolicyItem): Promise<EnvPolicyItem> => {
+    const raw = await request<RawRecord>('/env-policies', { method: 'PUT', body: JSON.stringify(payload) }, () => {
       const idx = previewStore.envPolicies.findIndex((p) => p.envTier === payload.envTier);
       if (idx >= 0) {
         previewStore.envPolicies[idx] = { ...payload, updatedMs: Date.now() };
@@ -328,13 +609,15 @@ export const api = {
       }
       previewStore.envPolicies.push(payload);
       return payload;
-    }),
+    });
+    return (raw.policy ?? raw) as EnvPolicyItem;
+  },
 
   listSshCmdRules: () =>
     request<{ items: SshCmdRule[] }>('/ssh-cmd-rules', { method: 'GET' }, () => ({ items: previewStore.sshRules })),
 
-  saveSshCmdRule: (payload: Partial<SshCmdRule>) =>
-    request<SshCmdRule>('/ssh-cmd-rules', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  saveSshCmdRule: async (payload: Partial<SshCmdRule>): Promise<SshCmdRule> => {
+    const raw = await request<RawRecord>('/ssh-cmd-rules', { method: 'POST', body: JSON.stringify(payload) }, () => {
       if (payload.id) {
         const idx = previewStore.sshRules.findIndex((r) => r.id === payload.id);
         if (idx >= 0) {
@@ -353,14 +636,16 @@ export const api = {
       };
       previewStore.sshRules.unshift(created);
       return created;
-    }),
+    });
+    return (raw.rule ?? raw) as SshCmdRule;
+  },
 
   // Assets
   listAssets: () =>
     request<{ items: AssetItem[] }>('/assets', { method: 'GET' }, () => ({ items: previewStore.assets })),
 
-  createAsset: (payload: Partial<AssetItem> & { secretPassword?: string; privateKey?: string }) =>
-    request<AssetItem>('/assets', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  createAsset: async (payload: Partial<AssetItem> & { secretPassword?: string; privateKey?: string }): Promise<AssetItem> => {
+    const raw = await request<RawRecord>('/assets', { method: 'POST', body: JSON.stringify(payload) }, () => {
       const created: AssetItem = {
         id: `asset-${Date.now()}`,
         projectId: payload.projectId || 'proj-core',
@@ -380,17 +665,21 @@ export const api = {
       };
       previewStore.assets.push(created);
       return created;
-    }),
+    });
+    return (raw.asset ?? raw) as AssetItem;
+  },
 
-  updateAsset: (assetId: string, payload: Partial<AssetItem> & { secretPassword?: string }) =>
-    request<AssetItem>(`/assets/${assetId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
+  updateAsset: async (assetId: string, payload: Partial<AssetItem> & { secretPassword?: string }): Promise<AssetItem> => {
+    const raw = await request<RawRecord>(`/assets/${assetId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
       const idx = previewStore.assets.findIndex((a) => a.id === assetId);
       if (idx >= 0) {
         previewStore.assets[idx] = { ...previewStore.assets[idx], ...payload, updatedMs: Date.now() };
         return previewStore.assets[idx];
       }
       return previewStore.assets[0];
-    }),
+    });
+    return (raw.asset ?? raw) as AssetItem;
+  },
 
   deleteAsset: (assetId: string) =>
     request<void>(`/assets/${assetId}`, { method: 'DELETE' }, () => {
@@ -405,18 +694,71 @@ export const api = {
     ),
 
   // Workbench
-  getWorkbenchSchema: (assetId: string) =>
-    request<SchemaResponse>(`/workbench/${assetId}/schema`, { method: 'GET' }, () => DEMO_SCHEMA),
-
-  runWorkbenchQuery: (assetId: string, payload: { database?: string; sql: string; maxRows?: number }) =>
-    request<QueryResultResponse>(
-      `/workbench/${assetId}/query`,
-      { method: 'POST', body: JSON.stringify(payload) },
-      () => DEMO_QUERY_RESULT
+  getWorkbenchSchema: (assetId: string, database?: string) =>
+    request<SchemaResponse>(
+      `/workbench/${assetId}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+      { method: 'GET' },
+      () => DEMO_SCHEMA
     ),
 
-  policyCheck: (assetId: string, payload: { database?: string; sql: string }) =>
-    request<PolicyCheckResponse>(
+  runWorkbenchQuery: async (
+    assetId: string,
+    payload: { requestId?: string; database?: string; sql: string; maxRows?: number }
+  ): Promise<QueryResultResponse> => {
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/query`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const stmts = payload.sql
+          .split(';')
+          .map((s) => s.trim())
+          .filter((s) => s && !s.startsWith('--'));
+        const res = clone(DEMO_QUERY_RESULT);
+        if (stmts.length > 1) {
+          res.resultSets = stmts.map((st, idx) => ({
+            title: `结果 ${idx + 1}`,
+            columns: idx === 0 ? res.columns : ['status', 'total_count', 'sum_amount_cents'],
+            columnTypes: idx === 0 ? res.columnTypes : ['VARCHAR', 'INT8', 'INT8'],
+            rows:
+              idx === 0
+                ? res.rows
+                : [
+                    ['PAID', 1, 29900],
+                    ['PENDING', 1, 8500],
+                    ['REFUNDED', 1, 15900]
+                  ],
+            affectedRows: 3,
+            elapsedMs: 12 + idx * 5,
+            sqlPreview: st.slice(0, 80)
+          }));
+        }
+        previewStore.queryHistory.unshift({
+          id: `hist-${Date.now()}`,
+          assetId,
+          database: payload.database,
+          sql: payload.sql,
+          elapsedMs: res.elapsedMs,
+          rowCount: res.rows.length,
+          affectedRows: res.affectedRows,
+          status: 'succeeded',
+          executedMs: Date.now()
+        });
+        return res;
+      }
+    );
+    if (raw.result) {
+      return {
+        ...raw.result,
+        requestId: raw.requestId ?? raw.result.requestId,
+        maskedCount: raw.maskCount ?? raw.result.maskedCount,
+        appliedEnvPolicy: raw.envPolicy?.envTier ?? raw.result.appliedEnvPolicy
+      } as QueryResultResponse;
+    }
+    return raw as QueryResultResponse;
+  },
+
+  policyCheck: async (assetId: string, payload: { database?: string; sql: string }): Promise<PolicyCheckResponse> => {
+    const raw = await request<RawRecord>(
       `/workbench/${assetId}/policy-check`,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
@@ -482,7 +824,343 @@ export const api = {
           }
         };
       }
+    );
+    if (raw.policy) {
+      return {
+        ...raw.policy,
+        rollbackPlan: raw.rollbackPlan ?? raw.policy.rollbackPlan
+      } as PolicyCheckResponse;
+    }
+    return raw as PolicyCheckResponse;
+  },
+
+  getWorkbenchCatalog: async (assetId: string, node?: CatalogNode): Promise<CatalogResponse> => {
+    const goNode = node
+      ? {
+          kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+          name: node.name,
+          database: node.database,
+          schema: node.schema,
+          object: node.table,
+          key: node.id,
+          detail: node.typeInfo,
+          comment: node.comment,
+          expandable: node.hasChildren ?? true
+        }
+      : null;
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/catalog`,
+      { method: 'POST', body: JSON.stringify({ database: node?.database, node: goNode }) },
+      () => getDemoWorkbenchCatalog(previewStore.assets.find((a) => a.id === assetId), node)
+    );
+    const nodes: CatalogNode[] = (raw.nodes || []).map((n: RawRecord) => {
+      const normKind = (n.kind === 'materializedView' ? 'materialized_view' : n.kind) as CatalogNode['kind'];
+      return {
+        id: String(n.id || n.key || `${normKind}:${n.database || ''}:${n.schema || ''}:${n.object || n.table || ''}:${n.name}`),
+        name: String(n.name || ''),
+        kind: normKind,
+        folderKind: n.folderKind ?? (normKind === 'folder' ? String(n.key || n.name) : undefined),
+        database: n.database,
+        schema: n.schema,
+        table: n.table ?? n.object,
+        comment: n.comment,
+        typeInfo: n.typeInfo ?? n.detail,
+        nullable: n.nullable,
+        primaryKey: n.primaryKey,
+        health: n.health,
+        hasChildren: n.hasChildren ?? n.expandable,
+        editable: n.editable,
+        ddl: n.ddl,
+        children: n.children
+      };
+    });
+    return {
+      databases: raw.databases,
+      currentDatabase: raw.currentDatabase,
+      nodes
+    };
+  },
+
+  getTableDetail: async (
+    assetId: string,
+    payload: { database?: string; schema: string; table: string }
+  ): Promise<TableDetailResponse> => {
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/table-detail`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => getDemoTableDetail(previewStore.assets.find((a) => a.id === assetId), payload.schema, payload.table)
+    );
+    const def = (raw.definition && typeof raw.definition === 'object' ? raw.definition : {}) as RawRecord;
+    const objects = (raw.objects && typeof raw.objects === 'object' ? raw.objects : {}) as RawRecord;
+    const columns = Array.isArray(raw.columns)
+      ? raw.columns
+      : Array.isArray(def.columns)
+      ? def.columns
+      : [];
+    const indexes = Array.isArray(raw.indexes)
+      ? raw.indexes
+      : Array.isArray(objects.indexes)
+      ? objects.indexes
+      : [];
+    const foreignKeys = Array.isArray(raw.foreignKeys)
+      ? raw.foreignKeys
+      : Array.isArray(objects.foreignKeys)
+      ? objects.foreignKeys
+      : [];
+    const constraints = Array.isArray(raw.constraints)
+      ? raw.constraints
+      : Array.isArray(objects.constraints)
+      ? objects.constraints
+      : [];
+    const triggers = Array.isArray(raw.triggers)
+      ? raw.triggers
+      : Array.isArray(objects.triggers)
+      ? objects.triggers
+      : [];
+    const partitions = Array.isArray(raw.partitions)
+      ? raw.partitions
+      : Array.isArray(def.partitions)
+      ? def.partitions
+      : [];
+    return {
+      database: raw.database ?? payload.database,
+      schema: raw.schema ?? payload.schema,
+      table: raw.table ?? payload.table,
+      comment: raw.comment ?? def.comment,
+      engine: raw.engine ?? def.engine,
+      charset: raw.charset ?? def.charset,
+      columns,
+      indexes,
+      foreignKeys,
+      constraints,
+      triggers,
+      partitions,
+      ddl: raw.ddl
+    };
+  },
+
+  previewTableDdl: async (assetId: string, payload: TableDdlPreviewPayload): Promise<TableDdlPreviewResponse> => {
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/table-ddl-preview`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          database: payload.database,
+          before: payload.original ?? null,
+          after: payload.draft
+        })
+      },
+      () => previewDemoTableDdl(payload)
+    );
+    const statements = Array.isArray(raw.statements) ? raw.statements.map(String) : undefined;
+    return {
+      ddl: String(raw.ddl ?? raw.previewSql ?? (statements ? statements.join('\n') : '')),
+      statements,
+      warnings: Array.isArray(raw.warnings) ? raw.warnings.map(String) : undefined,
+      isDestructive: Boolean(raw.isDestructive)
+    };
+  },
+
+  getObjectSource: async (assetId: string, node: CatalogNode): Promise<ObjectSourceResponse> => {
+    const goNode = {
+      kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
+      name: node.name,
+      database: node.database,
+      schema: node.schema,
+      object: node.table,
+      key: node.id
+    };
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/object-source`,
+      { method: 'POST', body: JSON.stringify({ database: node.database, node: goNode }) },
+      () => getDemoObjectSource(previewStore.assets.find((a) => a.id === assetId), node)
+    );
+    const sqlText = String(raw.sourceSql ?? raw.sql ?? raw.ddl ?? '');
+    return {
+      kind: String(raw.kind ?? node.kind),
+      database: raw.database ?? node.database,
+      schema: raw.schema ?? node.schema,
+      name: String(raw.name ?? node.name),
+      language: raw.language ?? 'sql',
+      editable: raw.editable ?? true,
+      sourceSql: sqlText,
+      ddl: raw.ddl ?? sqlText,
+      health: raw.health ?? node.health,
+      statusMessage: raw.statusMessage
+    };
+  },
+
+  getTableData: async (assetId: string, payload: TableDataQueryPayload): Promise<TableDataResponse> => {
+    const page = payload.page || 1;
+    const pageSize = payload.pageSize || 50;
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/table-data`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          database: payload.database,
+          schema: payload.schema,
+          table: payload.table,
+          pageSize,
+          offset: (page - 1) * pageSize,
+          filterExpression: payload.whereClause || undefined,
+          order: payload.orderBy ? [{ column: payload.orderBy, direction: payload.orderDir || 'ASC' }] : undefined
+        })
+      },
+      () => getDemoTableData(previewStore.assets.find((a) => a.id === assetId), payload)
+    );
+    return {
+      database: raw.database ?? payload.database,
+      schema: raw.schema ?? payload.schema,
+      table: raw.table ?? payload.table,
+      columns: Array.isArray(raw.columns) ? raw.columns : [],
+      columnTypes: Array.isArray(raw.columnTypes) ? raw.columnTypes : [],
+      primaryKeyColumns: Array.isArray(raw.primaryKeyColumns) ? raw.primaryKeyColumns : [],
+      rows: Array.isArray(raw.rows) ? raw.rows : [],
+      page: raw.page ?? page,
+      pageSize: raw.pageSize ?? pageSize,
+      totalRows: raw.totalRows,
+      hasMore: Boolean(raw.hasMore),
+      elapsedMs: Number(raw.elapsedMs || 0),
+      editable: raw.editable !== undefined ? Boolean(raw.editable) : true,
+      readOnlyReason: raw.readOnlyReason,
+      maskedCount: raw.maskedCount
+    };
+  },
+
+  commitTableData: async (assetId: string, payload: TableDataCommitPayload): Promise<TableDataCommitResponse> => {
+    try {
+      const raw = await request<RawRecord>(
+        `/workbench/${assetId}/table-data/commit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            database: payload.database,
+            schema: payload.schema,
+            table: payload.table,
+            previewOnly: Boolean(payload.dryRun),
+            changes: payload.changes
+          })
+        },
+        () => commitDemoTableData(previewStore.assets.find((a) => a.id === assetId), payload, previewStore.envPolicies)
+      );
+      const affected =
+        raw.affectedRows ??
+        Number(raw.inserted || 0) + Number(raw.updated || 0) + Number(raw.deleted || 0);
+      return {
+        previewSql: raw.previewSql,
+        statements: raw.statements,
+        committed:
+          raw.committed !== undefined
+            ? Boolean(raw.committed)
+            : !payload.dryRun && !raw.rolledBack && !raw.error,
+        affectedRows: affected,
+        elapsedMs: Number(raw.elapsedMs || 0),
+        requiresTicket: Boolean(raw.requiresTicket),
+        reason: raw.reason ?? raw.error
+      };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && !payload.dryRun) {
+        let previewSql = '';
+        let statements: string[] | undefined;
+        try {
+          const preview = await api.commitTableData(assetId, { ...payload, dryRun: true });
+          previewSql = preview.previewSql || '';
+          statements = preview.statements;
+        } catch {
+          // ignore preview error
+        }
+        return {
+          previewSql,
+          statements,
+          committed: false,
+          affectedRows: 0,
+          elapsedMs: 0,
+          requiresTicket: true,
+          reason: err.message
+        };
+      }
+      throw err;
+    }
+  },
+
+  explainSql: async (assetId: string, payload: { database?: string; sql: string }): Promise<ExplainResponse> => {
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/explain`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => getDemoExplainSql(payload.sql)
+    );
+    return {
+      sql: String(raw.sql ?? payload.sql),
+      summary: raw.summary,
+      rawPlan: String(raw.rawPlan ?? raw.planText ?? ''),
+      planTree: raw.planTree,
+      warnings: raw.warnings,
+      elapsedMs: raw.elapsedMs
+    };
+  },
+
+  formatSql: (assetId: string, payload: { driver?: string; sql: string }) =>
+    request<FormatSqlResponse>(
+      `/workbench/${assetId}/format-sql`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => ({ formattedSql: formatDemoSql(payload.sql) })
     ),
+
+  diagnoseSql: async (
+    assetId: string,
+    payload: { driver?: string; database?: string; sql: string }
+  ): Promise<DiagnoseSqlResponse> => {
+    const raw = await request<RawRecord>(
+      `/workbench/${assetId}/diagnose-sql`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => diagnoseDemoSql(payload.sql)
+    );
+    const list = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
+    return {
+      diagnostics: list.map((d: RawRecord) => ({
+        line: Number(d.line || 1),
+        column: d.column,
+        endLine: d.endLine,
+        endColumn: d.endColumn,
+        severity: (String(d.severity || 'info').toLowerCase() as 'error' | 'warning' | 'info'),
+        code: d.code,
+        message: String(d.message || '')
+      }))
+    };
+  },
+
+  cancelQuery: (requestId: string) =>
+    request<{ cancelled: boolean }>(
+      `/workbench/cancel/${encodeURIComponent(requestId)}`,
+      { method: 'POST' },
+      () => ({ cancelled: true })
+    ),
+
+  listQueryHistory: async (assetId: string): Promise<{ items: QueryHistoryItem[] }> => {
+    const raw = await request<{ items: RawRecord[] }>(
+      `/workbench/${assetId}/history`,
+      { method: 'GET' },
+      () => ({
+        items: previewStore.queryHistory.filter(
+          (h) => !assetId || h.assetId === assetId || previewStore.queryHistory.length <= 3
+        )
+      })
+    );
+    const items: QueryHistoryItem[] = (raw.items || []).map((it) => ({
+      id: String(it.id || ''),
+      assetId: String(it.assetId || assetId),
+      database: it.database ?? it.detailJson?.database,
+      sql: String(it.sql ?? it.detailJson?.sql ?? ''),
+      elapsedMs: Number(it.elapsedMs ?? it.detailJson?.elapsedMs ?? 0),
+      rowCount: it.rowCount,
+      affectedRows: it.affectedRows,
+      status: (it.status || 'succeeded') as QueryHistoryItem['status'],
+      error: it.error,
+      executedMs: Number(it.executedMs ?? it.createdMs ?? Date.now())
+    }));
+    return { items };
+  },
 
   // Workflows
   listWorkflows: () =>
@@ -737,8 +1415,8 @@ export const api = {
       items: previewStore.schedules
     })),
 
-  saveInspectionSchedule: (payload: Partial<InspectionSchedule>) =>
-    request<InspectionSchedule>('/inspections/schedules', { method: 'POST', body: JSON.stringify(payload) }, () => {
+  saveInspectionSchedule: async (payload: Partial<InspectionSchedule>): Promise<InspectionSchedule> => {
+    const raw = await request<RawRecord>('/inspections/schedules', { method: 'POST', body: JSON.stringify(payload) }, () => {
       const s: InspectionSchedule = {
         id: payload.id || `sched-${Date.now()}`,
         assetId: payload.assetId || 'asset-pg-prod',
@@ -750,10 +1428,12 @@ export const api = {
       };
       previewStore.schedules.unshift(s);
       return s;
-    }),
+    });
+    return (raw.schedule ?? raw) as InspectionSchedule;
+  },
 
-  runInspection: (assetId: string) =>
-    request<InspectionReport>(`/inspections/${assetId}/run`, { method: 'POST' }, () => {
+  runInspection: async (assetId: string): Promise<InspectionReport> => {
+    const raw = await request<RawRecord>(`/inspections/${assetId}/run`, { method: 'POST' }, () => {
       const asset = previewStore.assets.find((a) => a.id === assetId);
       const rep: InspectionReport = {
         ...clone(DEMO_INSPECTION_REPORTS[0]),
@@ -766,7 +1446,9 @@ export const api = {
       };
       previewStore.reports.unshift(rep);
       return rep;
-    }),
+    });
+    return (raw.report ?? raw) as InspectionReport;
+  },
 
   listInspectionReports: () =>
     request<{ items: InspectionReport[] }>('/inspections/reports', { method: 'GET' }, () => ({

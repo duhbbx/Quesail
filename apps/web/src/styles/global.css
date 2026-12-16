@@ -136,3 +136,91 @@ body,
 .qs-vgrid-resizer:hover {
   background: var(--qs-accent);
 }
+
+/* CodeMirror 6 diagnostic line highlights (theme-aware via tokens.ts CSS vars) */
+.qs-cm-diag-error-line {
+  background-color: var(--qs-ed-errorBg);
+  border-left: 3px solid var(--qs-danger);
+  text-decoration: wavy underline var(--qs-ed-errorUnderline);
+  text-underline-offset: 3px;
+}
+
+.qs-cm-diag-warning-line {
+  background-color: var(--qs-ed-warningBg);
+  border-left: 3px solid var(--qs-warning);
+  text-decoration: wavy underline var(--qs-ed-warningUnderline);
+  text-underline-offset: 3px;
+}
+
+.qs-cm-diag-info-line {
+  background-color: var(--qs-accentSoft);
+  border-left: 3px solid var(--qs-accent);
+}
+
+/* Workbench SplitPane resizers */
+.qs-split-resizer {
+  flex-shrink: 0;
+  background: var(--qs-borderSubtle);
+  transition: background-color 0.15s ease;
+  z-index: 5;
+}
+
+.qs-split-resizer:hover,
+.qs-split-resizer[data-dragging='true'] {
+  background: var(--qs-accent);
+}
+
+/* Workbench editable grid cell states */
+.qs-cell-dirty {
+  box-shadow: inset 0 0 0 1.5px var(--qs-accent);
+  background: var(--qs-accentSoft);
+}
+
+.qs-cell-row-deleted {
+  background: var(--qs-ed-errorBg);
+  opacity: 0.72;
+  text-decoration: line-through;
+}
+
+/* Tree node row full-width right click target */
+.qs-tree-node-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Full-height AntD Tabs inside Workbench workspace & result pane */
+.qs-workbench-tabs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.qs-workbench-tabs > .ant-tabs-nav {
+  margin-bottom: 6px !important;
+  flex-shrink: 0;
+}
+
+.qs-workbench-tabs > .ant-tabs-content-holder {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
+.qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}

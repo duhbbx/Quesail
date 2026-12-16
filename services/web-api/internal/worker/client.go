@@ -161,6 +161,54 @@ func (c *UDSClient) Schema(ctx context.Context, p SchemaParams) (SchemaResult, e
 	return res, err
 }
 
+func (c *UDSClient) Catalog(ctx context.Context, p CatalogParams) (CatalogResult, error) {
+	var res CatalogResult
+	err := c.call(ctx, "worker.catalog", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) TableDetail(ctx context.Context, p TableDetailParams) (TableDetailResult, error) {
+	var res TableDetailResult
+	err := c.call(ctx, "worker.table_detail", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) TableDDLPreview(ctx context.Context, p TableDDLPreviewParams) (TableDDLPreviewResult, error) {
+	var res TableDDLPreviewResult
+	err := c.call(ctx, "worker.table_ddl_preview", p, &res, "")
+	return res, err
+}
+
+func (c *UDSClient) ObjectSource(ctx context.Context, p ObjectSourceParams) (ObjectSourceResult, error) {
+	var res ObjectSourceResult
+	err := c.call(ctx, "worker.object_source", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) TableData(ctx context.Context, p TableDataParams) (TableDataResult, error) {
+	var res TableDataResult
+	err := c.call(ctx, "worker.table_data", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) DataCommit(ctx context.Context, p DataCommitParams) (DataCommitResult, error) {
+	var res DataCommitResult
+	err := c.call(ctx, "worker.data_commit", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) Explain(ctx context.Context, p ExplainParams) (ExplainResult, error) {
+	var res ExplainResult
+	err := c.call(ctx, "worker.explain", p, &res, p.RequestID)
+	return res, err
+}
+
+func (c *UDSClient) DiagnoseSQL(ctx context.Context, p DiagnoseSQLParams) (DiagnoseSQLResult, error) {
+	var res DiagnoseSQLResult
+	err := c.call(ctx, "worker.diagnose_sql", p, &res, "")
+	return res, err
+}
+
 func (c *UDSClient) PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error) {
 	var res PolicyCheckResult
 	err := c.call(ctx, "worker.policy_check", p, &res, "")

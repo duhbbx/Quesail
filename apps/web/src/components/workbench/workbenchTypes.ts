@@ -1,0 +1,43 @@
+import type { CatalogNode, CatalogNodeKind } from '../../types/api';
+import type { CodeLanguage } from '../CodeMirrorEditor';
+
+export type WorkspaceTabKind =
+  | 'query'
+  | 'table_data'
+  | 'table_design'
+  | 'object_source'
+  | 'objects_list';
+
+export interface WorkspaceTab {
+  key: string;
+  kind: WorkspaceTabKind;
+  title: string;
+  assetId: string;
+  database?: string;
+  schema?: string;
+  table?: string;
+  objectName?: string;
+  objectKind?: CatalogNodeKind;
+  folderKind?: string;
+  sql?: string;
+  node?: CatalogNode;
+  objects?: CatalogNode[];
+}
+
+export interface InspectedCellPayload {
+  column: string;
+  columnType: string;
+  value: string;
+  rowIndex: number;
+}
+
+export function detectCellLang(colName: string, colType: string, value: string): CodeLanguage | 'hex' {
+  const t = colType.toLowerCase();
+  const n = colName.toLowerCase();
+  const v = value.trim();
+  if (t.includes('byte') || t.includes('blob') || t.includes('binary') || /^0x[0-9a-f]+$/i.test(v)) return 'hex';
+  if (t.includes('json') || n.includes('json') || v.startsWith('{') || v.startsWith('[')) return 'json';
+  if (t.includes('xml') || n.includes('xml') || v.startsWith('<')) return 'xml';
+  if (n.includes('yaml') || n.includes('yml') || (v.includes(':') && v.includes('\n'))) return 'yaml';
+  return 'text';
+}

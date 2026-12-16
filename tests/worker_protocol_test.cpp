@@ -80,6 +80,21 @@ bool createSampleSqliteDb(const QString &dbPath) {
     return sqlite3_exec(db.get(), ddl, nullptr, nullptr, nullptr) == SQLITE_OK;
 }
 
+bool createWorkbenchSqliteDb(const QString &dbPath) {
+    if (!createSampleSqliteDb(dbPath))
+        return false;
+    sqlite3 *raw = nullptr;
+    if (sqlite3_open(dbPath.toUtf8().constData(), &raw) != SQLITE_OK) {
+        if (raw)
+            sqlite3_close(raw);
+        return false;
+    }
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
+    const char *viewDdl =
+        "CREATE VIEW active_users AS SELECT id, email FROM users WHERE role IS NOT NULL;";
+    return sqlite3_exec(db.get(), viewDdl, nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+
 QJsonObject sqliteProfileJson(const QString &dbPath, bool readOnly = true) {
     return QJsonObject{
         {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
@@ -492,6 +507,437 @@ private slots:
                             QString::fromUtf8(QJsonDocument(queryResp).toJson(QJsonDocument::Compact))));
         QCOMPARE(queryResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
                  static_cast<int>(WorkerRpcErrorCode::Cancelled));
+
+        server.stop();
+    }
+
+    void workbenchRpcMethodsRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("workbench.sqlite"));
+        QVERIFY(createWorkbenchSqliteDb(dbPath));
+
+        WorkerServerConfig cfg;
+        cfg.socketPath = dir.filePath(QStringLiteral("wb.sock"));
+        cfg.fastWorkers = 4;
+        cfg.queryWorkers = 4;
+        cfg.poolIdleSeconds = 60;
+
+        WorkerRpcServer server(cfg);
+        QString startErr;
+        QVERIFY2(server.start(&startErr), qPrintable(startErr));
+
+        QLocalSocket client;
+        client.connectToServer(cfg.socketPath);
+        QVERIFY(client.waitForConnected(3000));
+
+        const auto callRpc = [&](const QString &id, const QString &method, const QJsonObject &params) {
+            return sendRpcOverSocket(client, QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), id},
+                {QStringLiteral("method"), method},
+                {QStringLiteral("params"), params},
+            });
+        };
+
+        // 1. Multi-statement worker.query with resultSets
+        const QJsonObject multiResp = callRpc(
+            QStringLiteral("mq1"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-mq-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users ORDER BY id; SELECT COUNT(*) AS total FROM users;")},
+            });
+        QVERIFY2(!multiResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(multiResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject multiRes = multiResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(multiRes.value(QStringLiteral("columns")).toArray(), QJsonArray{QStringLiteral("total")});
+        QCOMPARE(multiRes.value(QStringLiteral("rows")).toArray().at(0).toArray().at(0).toInt(), 2);
+        const QJsonArray resultSets = multiRes.value(QStringLiteral("resultSets")).toArray();
+        QCOMPARE(resultSets.size(), 2);
+        QCOMPARE(resultSets.at(0).toObject().value(QStringLiteral("statementIndex")).toInt(), 0);
+        QCOMPARE(resultSets.at(0).toObject().value(QStringLiteral("rows")).toArray().size(), 2);
+        QVERIFY(resultSets.at(0).toObject().value(QStringLiteral("statementPreview")).toString().contains(QStringLiteral("SELECT id, email")));
+        QCOMPARE(resultSets.at(1).toObject().value(QStringLiteral("statementIndex")).toInt(), 1);
+        QCOMPARE(resultSets.at(1).toObject().value(QStringLiteral("rows")).toArray().at(0).toArray().at(0).toInt(), 2);
+
+        // Multi-statement partial failure still records executed statements in error.data.resultSets
+        const QJsonObject multiErrResp = callRpc(
+            QStringLiteral("mq2"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-mq-2")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users ORDER BY id; SELECT * FROM missing_table;")},
+            });
+        QCOMPARE(multiErrResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+                 static_cast<int>(WorkerRpcErrorCode::ExecutionError));
+        const QJsonArray errSets = multiErrResp.value(QStringLiteral("error")).toObject()
+            .value(QStringLiteral("data")).toObject().value(QStringLiteral("resultSets")).toArray();
+        QCOMPARE(errSets.size(), 2);
+        QCOMPARE(errSets.at(0).toObject().value(QStringLiteral("rows")).toArray().size(), 2);
+        QVERIFY(!errSets.at(1).toObject().value(QStringLiteral("error")).toString().isEmpty());
+
+        // 2. worker.catalog (root -> database -> tables)
+        const QJsonObject catRootResp = callRpc(
+            QStringLiteral("cat1"),
+            QStringLiteral("worker.catalog"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-cat-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+            });
+        QVERIFY2(!catRootResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(catRootResp).toJson(QJsonDocument::Compact))));
+        const QJsonArray rootNodes = catRootResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("nodes")).toArray();
+        QVERIFY(!rootNodes.isEmpty());
+        QJsonObject mainDbNode;
+        for (const auto &v : rootNodes) {
+            const QJsonObject n = v.toObject();
+            if (n.value(QStringLiteral("kind")).toString() == QLatin1String("database")) {
+                mainDbNode = n;
+                break;
+            }
+        }
+        QVERIFY(!mainDbNode.isEmpty());
+
+        const QJsonObject catTablesResp = callRpc(
+            QStringLiteral("cat2"),
+            QStringLiteral("worker.catalog"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-cat-2")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("node"), QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("tables")},
+                    {QStringLiteral("name"), QStringLiteral("tables")},
+                    {QStringLiteral("database"), mainDbNode.value(QStringLiteral("database")).toString()},
+                    {QStringLiteral("schema"), QStringLiteral("main")},
+                }},
+            });
+        const QJsonArray tableNodes = catTablesResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("nodes")).toArray();
+        QCOMPARE(tableNodes.size(), 1);
+        QCOMPARE(tableNodes.at(0).toObject().value(QStringLiteral("name")).toString(), QStringLiteral("users"));
+        QCOMPARE(tableNodes.at(0).toObject().value(QStringLiteral("health")).toString(), QStringLiteral("normal"));
+
+        // 3. worker.table_detail
+        const QJsonObject detailResp = callRpc(
+            QStringLiteral("td1"),
+            QStringLiteral("worker.table_detail"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-td-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), QStringLiteral("main")},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+            });
+        QVERIFY2(!detailResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(detailResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject detailRes = detailResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(detailRes.value(QStringLiteral("exists")).toBool(), true);
+        QCOMPARE(detailRes.value(QStringLiteral("columns")).toArray().size(), 3);
+        QVERIFY(detailRes.value(QStringLiteral("ddl")).toString().contains(QStringLiteral("CREATE TABLE"), Qt::CaseInsensitive));
+        QVERIFY(detailRes.value(QStringLiteral("partitions")).isArray());
+
+        // 4. worker.table_ddl_preview (CREATE and ALTER)
+        const QJsonObject createDdlResp = callRpc(
+            QStringLiteral("ddl1"),
+            QStringLiteral("worker.table_ddl_preview"),
+            QJsonObject{
+                {QStringLiteral("profile"), QJsonObject{
+                    {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                    {QStringLiteral("database"), dbPath},
+                }},
+                {QStringLiteral("before"), QJsonObject{{QStringLiteral("exists"), false}}},
+                {QStringLiteral("after"), QJsonObject{
+                    {QStringLiteral("table"), QStringLiteral("orders")},
+                    {QStringLiteral("schema"), QStringLiteral("main")},
+                    {QStringLiteral("columns"), QJsonArray{
+                        QJsonObject{
+                            {QStringLiteral("name"), QStringLiteral("id")},
+                            {QStringLiteral("type"), QStringLiteral("INTEGER")},
+                            {QStringLiteral("primaryKey"), 1},
+                            {QStringLiteral("nullable"), false},
+                        },
+                        QJsonObject{
+                            {QStringLiteral("name"), QStringLiteral("amount")},
+                            {QStringLiteral("type"), QStringLiteral("REAL")},
+                            {QStringLiteral("nullable"), false},
+                        },
+                    }},
+                }},
+            });
+        QVERIFY2(!createDdlResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(createDdlResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject createDdlRes = createDdlResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(createDdlRes.value(QStringLiteral("statements")).toArray().size(), 1);
+        QVERIFY(createDdlRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral("CREATE TABLE")));
+        QVERIFY(!createDdlRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral(";;")));
+
+        QJsonObject beforeDef = detailRes.value(QStringLiteral("definition")).toObject();
+        QJsonObject afterDef = beforeDef;
+        QJsonArray afterCols = afterDef.value(QStringLiteral("columns")).toArray();
+        afterCols.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("status")},
+            {QStringLiteral("type"), QStringLiteral("TEXT")},
+            {QStringLiteral("nullable"), true},
+        });
+        afterDef.insert(QStringLiteral("columns"), afterCols);
+
+        const QJsonObject alterDdlResp = callRpc(
+            QStringLiteral("ddl2"),
+            QStringLiteral("worker.table_ddl_preview"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("before"), beforeDef},
+                {QStringLiteral("after"), afterDef},
+            });
+        QVERIFY2(!alterDdlResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(alterDdlResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject alterDdlRes = alterDdlResp.value(QStringLiteral("result")).toObject();
+        QVERIFY(!alterDdlRes.value(QStringLiteral("statements")).toArray().isEmpty());
+        QVERIFY(alterDdlRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral("ALTER TABLE")));
+
+        // 5. worker.object_source (table + view)
+        const QJsonObject tblSrcResp = callRpc(
+            QStringLiteral("src1"),
+            QStringLiteral("worker.object_source"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-src-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("node"), QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("table")},
+                    {QStringLiteral("name"), QStringLiteral("users")},
+                    {QStringLiteral("object"), QStringLiteral("users")},
+                    {QStringLiteral("schema"), QStringLiteral("main")},
+                }},
+            });
+        QVERIFY2(!tblSrcResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(tblSrcResp).toJson(QJsonDocument::Compact))));
+        QCOMPARE(tblSrcResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("exists")).toBool(), true);
+        QVERIFY(tblSrcResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sql")).toString().contains(QStringLiteral("CREATE TABLE")));
+
+        const QJsonObject viewSrcResp = callRpc(
+            QStringLiteral("src2"),
+            QStringLiteral("worker.object_source"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-src-2")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("node"), QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("view")},
+                    {QStringLiteral("name"), QStringLiteral("active_users")},
+                    {QStringLiteral("object"), QStringLiteral("active_users")},
+                    {QStringLiteral("schema"), QStringLiteral("main")},
+                }},
+            });
+        QVERIFY2(!viewSrcResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(viewSrcResp).toJson(QJsonDocument::Compact))));
+        QCOMPARE(viewSrcResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("exists")).toBool(), true);
+        QVERIFY(viewSrcResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sql")).toString().contains(QStringLiteral("active_users")));
+
+        // 6. worker.diagnose_sql (valid + syntax error)
+        const QJsonObject diagOkResp = callRpc(
+            QStringLiteral("diag1"),
+            QStringLiteral("worker.diagnose_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("postgresql")},
+                {QStringLiteral("database"), QStringLiteral("app")},
+                {QStringLiteral("schema"), QStringLiteral("public")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users;\nINSERT INTO users (id, email) VALUES (3, 'c@example.com');")},
+            });
+        QVERIFY2(!diagOkResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(diagOkResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject diagOkRes = diagOkResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(diagOkRes.value(QStringLiteral("diagnostics")).toArray().size(), 0);
+        const QJsonArray diagStmts = diagOkRes.value(QStringLiteral("statements")).toArray();
+        QCOMPARE(diagStmts.size(), 2);
+        QCOMPARE(diagStmts.at(0).toObject().value(QStringLiteral("line")).toInt(), 1);
+        QCOMPARE(diagStmts.at(0).toObject().value(QStringLiteral("state")).toString(), QStringLiteral("parsed"));
+        QCOMPARE(diagStmts.at(1).toObject().value(QStringLiteral("line")).toInt(), 2);
+        QCOMPARE(diagStmts.at(1).toObject().value(QStringLiteral("kind")).toString(), QStringLiteral("INSERT"));
+
+        const QJsonObject diagErrResp = callRpc(
+            QStringLiteral("diag2"),
+            QStringLiteral("worker.diagnose_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users;\nSELECT * FROM WHERE")},
+            });
+        const QJsonArray diags = diagErrResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("diagnostics")).toArray();
+        QVERIFY(!diags.isEmpty());
+        QCOMPARE(diags.at(0).toObject().value(QStringLiteral("severity")).toString(), QStringLiteral("error"));
+        QCOMPARE(diags.at(0).toObject().value(QStringLiteral("line")).toInt(), 2);
+        QVERIFY(diags.at(0).toObject().value(QStringLiteral("column")).toInt() >= 1);
+        QVERIFY(!diags.at(0).toObject().value(QStringLiteral("message")).toString().isEmpty());
+        QVERIFY(!diags.at(0).toObject().value(QStringLiteral("code")).toString().isEmpty());
+
+        // 7. worker.table_data (pagination, ordering, filtering, editability)
+        const QJsonObject pageResp = callRpc(
+            QStringLiteral("tdat1"),
+            QStringLiteral("worker.table_data"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-tdat-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+                {QStringLiteral("pageSize"), 1},
+                {QStringLiteral("offset"), 0},
+                {QStringLiteral("order"), QJsonArray{
+                    QJsonObject{{QStringLiteral("column"), QStringLiteral("id")}, {QStringLiteral("descending"), false}},
+                }},
+            });
+        QVERIFY2(!pageResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(pageResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject pageRes = pageResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(pageRes.value(QStringLiteral("columns")).toArray().size(), 3);
+        QCOMPARE(pageRes.value(QStringLiteral("rows")).toArray().size(), 1);
+        QCOMPARE(pageRes.value(QStringLiteral("hasMore")).toBool(), true);
+        QCOMPARE(pageRes.value(QStringLiteral("editable")).toBool(), true);
+        QCOMPARE(pageRes.value(QStringLiteral("primaryKeyColumns")).toArray(), QJsonArray{QStringLiteral("id")});
+
+        const QJsonObject filterPageResp = callRpc(
+            QStringLiteral("tdat2"),
+            QStringLiteral("worker.table_data"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-tdat-2")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+                {QStringLiteral("filters"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("column"), QStringLiteral("role")},
+                        {QStringLiteral("operation"), QStringLiteral("eq")},
+                        {QStringLiteral("value"), QStringLiteral("viewer")},
+                    },
+                }},
+            });
+        QVERIFY2(!filterPageResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(filterPageResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject filterPageRes = filterPageResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(filterPageRes.value(QStringLiteral("editable")).toBool(), false);
+        QCOMPARE(filterPageRes.value(QStringLiteral("hasMore")).toBool(), false);
+        QCOMPARE(filterPageRes.value(QStringLiteral("rows")).toArray().size(), 1);
+        QCOMPARE(filterPageRes.value(QStringLiteral("rows")).toArray().at(0).toArray().at(1).toString(), QStringLiteral("bob@example.com"));
+
+        // 8. worker.data_commit (previewOnly, readOnly violation, and actual commit)
+        const QJsonArray changesPayload{
+            QJsonObject{
+                {QStringLiteral("state"), QStringLiteral("inserted")},
+                {QStringLiteral("original"), QJsonArray{}},
+                {QStringLiteral("values"), QJsonArray{3, QStringLiteral("carol@example.com"), QStringLiteral("ops")}},
+                {QStringLiteral("touched"), QJsonArray{0, 1, 2}},
+            },
+            QJsonObject{
+                {QStringLiteral("state"), QStringLiteral("modified")},
+                {QStringLiteral("original"), QJsonArray{2, QStringLiteral("bob@example.com"), QStringLiteral("viewer")}},
+                {QStringLiteral("values"), QJsonArray{2, QStringLiteral("bob@example.com"), QStringLiteral("editor")}},
+                {QStringLiteral("touched"), QJsonArray{2}},
+            },
+            QJsonObject{
+                {QStringLiteral("state"), QStringLiteral("deleted")},
+                {QStringLiteral("original"), QJsonArray{1, QStringLiteral("alice@example.com"), QStringLiteral("admin")}},
+                {QStringLiteral("values"), QJsonArray{1, QStringLiteral("alice@example.com"), QStringLiteral("admin")}},
+                {QStringLiteral("touched"), QJsonArray{}},
+            },
+        };
+
+        const QJsonObject previewCommitResp = callRpc(
+            QStringLiteral("dc1"),
+            QStringLiteral("worker.data_commit"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-dc-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+                {QStringLiteral("previewOnly"), true},
+                {QStringLiteral("changes"), changesPayload},
+            });
+        QVERIFY2(!previewCommitResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(previewCommitResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject previewCommitRes = previewCommitResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(previewCommitRes.value(QStringLiteral("inserted")).toInt(), 0);
+        QCOMPARE(previewCommitRes.value(QStringLiteral("statements")).toArray().size(), 3);
+        QVERIFY(previewCommitRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral("INSERT INTO")));
+        QVERIFY(previewCommitRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral("UPDATE")));
+        QVERIFY(previewCommitRes.value(QStringLiteral("previewSql")).toString().contains(QStringLiteral("DELETE FROM")));
+
+        const QJsonObject roCommitResp = callRpc(
+            QStringLiteral("dc2"),
+            QStringLiteral("worker.data_commit"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-dc-2")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+                {QStringLiteral("previewOnly"), false},
+                {QStringLiteral("changes"), changesPayload},
+            });
+        QCOMPARE(roCommitResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+                 static_cast<int>(WorkerRpcErrorCode::ReadOnlyViolation));
+
+        const QJsonObject realCommitResp = callRpc(
+            QStringLiteral("dc3"),
+            QStringLiteral("worker.data_commit"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-dc-3")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("table"), QStringLiteral("users")},
+                {QStringLiteral("previewOnly"), false},
+                {QStringLiteral("changes"), changesPayload},
+            });
+        QVERIFY2(!realCommitResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(realCommitResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject realCommitRes = realCommitResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(realCommitRes.value(QStringLiteral("inserted")).toInt(), 1);
+        QCOMPARE(realCommitRes.value(QStringLiteral("updated")).toInt(), 1);
+        QCOMPARE(realCommitRes.value(QStringLiteral("deleted")).toInt(), 1);
+        QCOMPARE(realCommitRes.value(QStringLiteral("rolledBack")).toBool(), false);
+
+        const QJsonObject verifyResp = callRpc(
+            QStringLiteral("dc-verify"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email, role FROM users ORDER BY id;")},
+            });
+        const QJsonArray verifyRows = verifyResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("rows")).toArray();
+        QCOMPARE(verifyRows.size(), 2);
+        QCOMPARE(verifyRows.at(0).toArray().at(0).toInt(), 2);
+        QCOMPARE(verifyRows.at(0).toArray().at(2).toString(), QStringLiteral("editor"));
+        QCOMPARE(verifyRows.at(1).toArray().at(0).toInt(), 3);
+        QCOMPARE(verifyRows.at(1).toArray().at(1).toString(), QStringLiteral("carol@example.com"));
+
+        // 9. worker.explain
+        const QJsonObject explainResp = callRpc(
+            QStringLiteral("exp1"),
+            QStringLiteral("worker.explain"),
+            QJsonObject{
+                {QStringLiteral("requestId"), QStringLiteral("req-exp-1")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("schema"), QStringLiteral("main")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users WHERE id = 2;")},
+            });
+        QVERIFY2(!explainResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(explainResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject explainRes = explainResp.value(QStringLiteral("result")).toObject();
+        QVERIFY(!explainRes.value(QStringLiteral("columns")).toArray().isEmpty());
+        QVERIFY(!explainRes.value(QStringLiteral("rows")).toArray().isEmpty());
+        QVERIFY(!explainRes.value(QStringLiteral("planText")).toString().isEmpty());
+        QCOMPARE(explainRes.value(QStringLiteral("error")).toString(), QString());
 
         server.stop();
     }

@@ -37,6 +37,7 @@ type Claims struct {
 // LoginRequest covers local password, LDAP, and OIDC code callback logins.
 type LoginRequest struct {
 	Mode        string `json:"mode"` // local | ldap | oidc
+	AuthSource  string `json:"authSource"`
 	Username    string `json:"username"`
 	Password    string `json:"password"`
 	Code        string `json:"code"`
@@ -124,6 +125,9 @@ func (s *Service) BootstrapSuperAdmin(ctx context.Context, username, displayName
 
 // Login authenticates local, LDAP, or OIDC users and issues access + refresh tokens.
 func (s *Service) Login(ctx context.Context, req LoginRequest) (TokenPair, error) {
+	if strings.TrimSpace(req.Mode) == "" && strings.TrimSpace(req.AuthSource) != "" {
+		req.Mode = req.AuthSource
+	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "local"

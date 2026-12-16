@@ -25,7 +25,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/workflow"
 )
 
-func setupTestServer(t *testing.T) (*httptest.Server, *db.Store, recording.RecordingStorage) {
+func setupTestServerWithMock(t *testing.T, mockW *worker.MockClient) (*httptest.Server, *db.Store, recording.RecordingStorage) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -37,24 +37,26 @@ func setupTestServer(t *testing.T) (*httptest.Server, *db.Store, recording.Recor
 
 	vault, _ := crypto.NewVault(bytes.Repeat([]byte{0x42}, 32))
 	recStore, _ := recording.NewLocalFSStorage(filepath.Join(tmp, "recs"))
-	mockW := &worker.MockClient{
-		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
-			if p.TicketExec {
-				return worker.QueryResult{AffectedRows: 1, ElapsedMs: 4}, nil
-			}
-			return worker.QueryResult{
-				Columns:     []string{"id", "mobile_phone"},
-				ColumnTypes: []string{"INT8", "VARCHAR"},
-				Rows:        [][]any{{1, "13812345678"}},
-				ElapsedMs:   7,
-			}, nil
-		},
-		PolicyCheckFn: func(_ context.Context, _ worker.PolicyCheckParams) (worker.PolicyCheckResult, error) {
-			return worker.PolicyCheckResult{Allowed: true, RequiresRollbackPlan: true, EffectiveAction: "require_rollback_plan"}, nil
-		},
-		RollbackPlanFn: func(_ context.Context, _ worker.RollbackPlanParams) (worker.RollbackPlanResult, error) {
-			return worker.RollbackPlanResult{Supported: true, Reversible: true, RollbackSQL: "DELETE FROM t WHERE id = 1;"}, nil
-		},
+	if mockW == nil {
+		mockW = &worker.MockClient{
+			QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+				if p.TicketExec {
+					return worker.QueryResult{AffectedRows: 1, ElapsedMs: 4}, nil
+				}
+				return worker.QueryResult{
+					Columns:     []string{"id", "mobile_phone"},
+					ColumnTypes: []string{"INT8", "VARCHAR"},
+					Rows:        [][]any{{1, "13812345678"}},
+					ElapsedMs:   7,
+				}, nil
+			},
+			PolicyCheckFn: func(_ context.Context, _ worker.PolicyCheckParams) (worker.PolicyCheckResult, error) {
+				return worker.PolicyCheckResult{Allowed: true, RequiresRollbackPlan: true, EffectiveAction: "require_rollback_plan"}, nil
+			},
+			RollbackPlanFn: func(_ context.Context, _ worker.RollbackPlanParams) (worker.RollbackPlanResult, error) {
+				return worker.RollbackPlanResult{Supported: true, Reversible: true, RollbackSQL: "DELETE FROM t WHERE id = 1;"}, nil
+			},
+		}
 	}
 
 	cfg := config.Default()
@@ -81,6 +83,10 @@ func setupTestServer(t *testing.T) (*httptest.Server, *db.Store, recording.Recor
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, recStore
+}
+
+func setupTestServer(t *testing.T) (*httptest.Server, *db.Store, recording.RecordingStorage) {
+	return setupTestServerWithMock(t, nil)
 }
 
 func doJSON(t *testing.T, client *http.Client, method, url, token string, body any) (*http.Response, []byte) {
@@ -115,7 +121,7 @@ func TestEndToEndHTTPWorkflowWorkbenchAndGovernance(t *testing.T) {
 
 	// 1. Health check.
 	resp, raw := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/health", "", nil)
-	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"sqliteSingleNodeWarning":true`) {
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"sqliteSingleNodeWarning":true`) || !strings.Contains(string(raw), `"bootstrapRequired":true`) {
 		t.Fatalf("unexpected health response (%d): %s", resp.StatusCode, string(raw))
 	}
 
@@ -125,6 +131,18 @@ func TestEndToEndHTTPWorkflowWorkbenchAndGovernance(t *testing.T) {
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var bootOut struct {
+		AccessToken  string  `json:"accessToken"`
+		ExpiresInSec int64   `json:"expiresInSec"`
+		User         db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &bootOut)
+	if bootOut.AccessToken == "" || bootOut.ExpiresInSec <= 0 || bootOut.User.Username != "admin" {
+		t.Fatalf("expected bootstrap token & user, got %s", string(raw))
+	}
+	if len(resp.Cookies()) == 0 {
+		t.Fatalf("expected HttpOnly refresh cookie from bootstrap")
 	}
 
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
@@ -300,5 +318,351 @@ func TestEndToEndHTTPWorkflowWorkbenchAndGovernance(t *testing.T) {
 	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/audit/logs", loginOut.AccessToken, nil)
 	if resp.StatusCode != 200 || !strings.Contains(string(raw), "workbench_query") {
 		t.Fatalf("audit logs failed (%d): %s", resp.StatusCode, string(raw))
+	}
+}
+
+func TestWorkbenchEndpointsAndGuards(t *testing.T) {
+	var committedProfiles []worker.Profile
+	mockW := &worker.MockClient{
+		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{
+				Columns:     []string{"id", "mobile_phone"},
+				ColumnTypes: []string{"INT8", "VARCHAR"},
+				Rows:        [][]any{{1, "13812345678"}},
+				ResultSets: []worker.QueryResultSet{
+					{
+						Columns:     []string{"email"},
+						ColumnTypes: []string{"VARCHAR"},
+						Rows:        [][]any{{"alice@example.com"}},
+						ElapsedMs:   2,
+					},
+				},
+				ElapsedMs: 9,
+			}, nil
+		},
+		CatalogFn: func(_ context.Context, p worker.CatalogParams) (worker.CatalogResult, error) {
+			return worker.CatalogResult{
+				ServerVersion: "16.2",
+				Nodes: []worker.CatalogNode{
+					{Kind: "schema", Name: "public", Database: "appdb", Expandable: true},
+					{Kind: "table", Name: "users", Database: "appdb", Schema: "public", Object: "users", Expandable: true},
+					{Kind: "view", Name: "secret_view", Database: "appdb", Schema: "public", Object: "secret_view", Expandable: false},
+					{Kind: "materializedView", Name: "mv_stats", Database: "appdb", Schema: "public", Object: "mv_stats", Expandable: false},
+				},
+			}, nil
+		},
+		TableDetailFn: func(_ context.Context, p worker.TableDetailParams) (worker.TableDetailResult, error) {
+			return worker.TableDetailResult{
+				Definition:     json.RawMessage(`{"name":"users","engine":"PostgreSQL"}`),
+				DDL:            "CREATE TABLE public.users (id BIGINT PRIMARY KEY, mobile_phone VARCHAR(32));",
+				Columns:        json.RawMessage(`[{"name":"id","type":"BIGINT","primaryKey":1,"nullable":false}]`),
+				Objects:        json.RawMessage(`[]`),
+				Partitions:     json.RawMessage(`[]`),
+				Comment:        "用户表",
+				PrimaryKeyName: "users_pkey",
+				Exists:         true,
+			}, nil
+		},
+		TableDDLPreviewFn: func(_ context.Context, p worker.TableDDLPreviewParams) (worker.TableDDLPreviewResult, error) {
+			return worker.TableDDLPreviewResult{
+				Statements: []string{"ALTER TABLE public.users ADD COLUMN nickname VARCHAR(64);"},
+				PreviewSQL: "ALTER TABLE public.users ADD COLUMN nickname VARCHAR(64);",
+			}, nil
+		},
+		ObjectSourceFn: func(_ context.Context, p worker.ObjectSourceParams) (worker.ObjectSourceResult, error) {
+			return worker.ObjectSourceResult{
+				Exists:   true,
+				Kind:     p.Node.Kind,
+				Name:     p.Node.Name,
+				Schema:   p.Node.Schema,
+				Database: p.Node.Database,
+				SQL:      "CREATE FUNCTION public.fn_calc() RETURNS INT AS $$ SELECT 1 $$ LANGUAGE SQL;",
+			}, nil
+		},
+		TableDataFn: func(_ context.Context, p worker.TableDataParams) (worker.TableDataResult, error) {
+			return worker.TableDataResult{
+				Columns:           []string{"id", "mobile_phone"},
+				ColumnTypes:       []string{"INT8", "VARCHAR"},
+				Rows:              [][]any{{1, "13812345678"}},
+				Editable:          true,
+				PrimaryKeyColumns: []string{"id"},
+				ElapsedMs:         5,
+			}, nil
+		},
+		DataCommitFn: func(_ context.Context, p worker.DataCommitParams) (worker.DataCommitResult, error) {
+			committedProfiles = append(committedProfiles, p.Profile)
+			if p.PreviewOnly {
+				return worker.DataCommitResult{
+					PreviewSQL: "UPDATE public.users SET name = 'bob' WHERE id = 1;",
+					Statements: []string{"UPDATE public.users SET name = 'bob' WHERE id = 1;"},
+				}, nil
+			}
+			return worker.DataCommitResult{
+				Updated:    1,
+				Statements: []string{"UPDATE public.users SET name = 'bob' WHERE id = 1;"},
+			}, nil
+		},
+		ExplainFn: func(_ context.Context, p worker.ExplainParams) (worker.ExplainResult, error) {
+			return worker.ExplainResult{
+				Columns:     []string{"QUERY PLAN"},
+				ColumnTypes: []string{"TEXT"},
+				Rows:        [][]any{{"Index Scan using users_pkey on users"}},
+				PlanText:    "Index Scan using users_pkey on users",
+				ElapsedMs:   3,
+			}, nil
+		},
+		FormatSQLFn: func(_ context.Context, p worker.FormatSQLParams) (worker.FormatSQLResult, error) {
+			return worker.FormatSQLResult{FormattedSQL: "SELECT\n  id\nFROM\n  users;"}, nil
+		},
+		DiagnoseSQLFn: func(_ context.Context, p worker.DiagnoseSQLParams) (worker.DiagnoseSQLResult, error) {
+			return worker.DiagnoseSQLResult{
+				Diagnostics: []worker.SQLDiagnostic{
+					{Severity: "warning", Line: 1, Column: 1, EndLine: 1, EndColumn: 10, Message: "SELECT * 不建议在生产使用", Code: "QS100"},
+				},
+				Statements: []worker.SQLStatementSummary{
+					{Index: 0, Line: 1, Kind: "SELECT", State: "complete", Objects: []string{"users"}},
+				},
+			}, nil
+		},
+		CancelFn: func(_ context.Context, requestID string) (bool, error) {
+			return requestID == "req-cancel-1", nil
+		},
+	}
+
+	ts, st, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	// Bootstrap returns token and flips health.bootstrapRequired to false.
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "root", "displayName": "Root", "password": "RootPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+	if boot.AccessToken == "" {
+		t.Fatalf("expected bootstrap accessToken")
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/health", "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"bootstrapRequired":false`) {
+		t.Fatalf("expected bootstrapRequired:false after bootstrap (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Create developer user and project with table scope restricting non-superadmin to "users".
+	roles, _ := st.ListRoles(context.Background())
+	var devRoleID string
+	for _, r := range roles {
+		if r.RoleCode == "developer" {
+			devRoleID = r.ID
+		}
+	}
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev2", "displayName": "Dev 2", "password": "DevPass123!", "roleIds": []string{devRoleID},
+	})
+	var devUser struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &devUser)
+
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "core", "projName": "Core",
+		"members": []map[string]any{{
+			"userId":  devUser.User.ID,
+			"isOwner": false,
+			"scope":   map[string]any{"tables": []string{"users"}},
+		}},
+	})
+	var proj struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &proj)
+
+	// Login via authSource fallback (no mode field).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"authSource": "local", "username": "dev2", "password": "DevPass123!",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login with authSource failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devTok)
+
+	// Create PROD and DEV assets.
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.Project.ID, "assetName": "app-prod", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "prod", "host": "10.0.0.1", "port": 5432,
+		"dbName": "appdb", "username": "app", "password": "pw",
+	})
+	var prodAsset struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &prodAsset)
+
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.Project.ID, "assetName": "app-dev", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "dev", "host": "10.0.0.2", "port": 5432,
+		"dbName": "appdb", "username": "app", "password": "pw",
+	})
+	var devAsset struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &devAsset)
+
+	// Query with custom requestId + ResultSets PII masking.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/query", devTok.AccessToken, map[string]any{
+		"requestId": "req-q-1",
+		"sql":       "SELECT id, mobile_phone FROM users; SELECT email FROM users;",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"requestId":"req-q-1"`) || !strings.Contains(string(raw), `"maskCount":2`) || !strings.Contains(string(raw), "al***@example.com") {
+		t.Fatalf("expected requestId and masked resultSets (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Superadmin also runs a query on prodAsset for history visibility testing.
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/query", boot.AccessToken, map[string]any{
+		"sql": "SELECT 1;",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("superadmin query failed: %d", resp.StatusCode)
+	}
+
+	// Catalog filtering: dev2 sees schema + users table, but secret_view and mv_stats are filtered out.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/catalog", devTok.AccessToken, map[string]any{})
+	if resp.StatusCode != 200 {
+		t.Fatalf("catalog failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var catOut worker.CatalogResult
+	_ = json.Unmarshal(raw, &catOut)
+	if len(catOut.Nodes) != 2 {
+		t.Fatalf("expected 2 filtered catalog nodes for dev2, got %+v", catOut.Nodes)
+	}
+	// Superadmin sees all 4 catalog nodes.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/catalog", boot.AccessToken, map[string]any{})
+	_ = json.Unmarshal(raw, &catOut)
+	if len(catOut.Nodes) != 4 {
+		t.Fatalf("expected 4 catalog nodes for superadmin, got %+v", catOut.Nodes)
+	}
+
+	// Table detail, DDL preview, and object source.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/table-detail", devTok.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "kind": "table",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "users_pkey") {
+		t.Fatalf("table-detail failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/table-ddl-preview", devTok.AccessToken, map[string]any{
+		"before": map[string]any{"name": "users"},
+		"after":  map[string]any{"name": "users", "columns": []any{}},
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "ALTER TABLE public.users") {
+		t.Fatalf("table-ddl-preview failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/object-source", devTok.AccessToken, map[string]any{
+		"node": map[string]any{"kind": "function", "name": "fn_calc", "schema": "public", "database": "appdb"},
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "fn_calc") {
+		t.Fatalf("object-source failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// TableData: dev2 gets masked rows -> forced read-only!
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+devAsset.Asset.ID+"/table-data", devTok.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "pageSize": 50, "offset": 0,
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "138****5678") || !strings.Contains(string(raw), `"maskedCount":1`) || !strings.Contains(string(raw), `"editable":false`) || !strings.Contains(string(raw), "当前角色存在字段脱敏策略，禁止直接行内编辑") {
+		t.Fatalf("expected masked table-data forced read-only (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// TableData: superadmin gets unmasked rows and editable:true.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+devAsset.Asset.ID+"/table-data", boot.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "13812345678") || !strings.Contains(string(raw), `"maskedCount":0`) || !strings.Contains(string(raw), `"editable":true`) {
+		t.Fatalf("expected unmasked editable table-data for superadmin (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// TableData commit: previewOnly works on prod; commit on prod blocked; dev by developer blocked; dev by superadmin succeeds with ReadOnly=false.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/table-data/commit", devTok.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "previewOnly": true, "changes": map[string]any{"updates": []any{}},
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "UPDATE public.users") {
+		t.Fatalf("table-data/commit previewOnly failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/table-data/commit", boot.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "previewOnly": false, "changes": map[string]any{"updates": []any{}},
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on prod table-data/commit, got %d", resp.StatusCode)
+	}
+
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+devAsset.Asset.ID+"/table-data/commit", devTok.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "previewOnly": false, "changes": map[string]any{"updates": []any{}},
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on dev table-data/commit without query:write_direct, got %d", resp.StatusCode)
+	}
+
+	committedProfiles = nil
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+devAsset.Asset.ID+"/table-data/commit", boot.AccessToken, map[string]any{
+		"database": "appdb", "schema": "public", "table": "users", "previewOnly": false, "changes": map[string]any{"updates": []any{}},
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"updated":1`) {
+		t.Fatalf("expected dev table-data/commit success (%d): %s", resp.StatusCode, string(raw))
+	}
+	if len(committedProfiles) != 1 || committedProfiles[0].ReadOnly {
+		t.Fatalf("expected worker DataCommit called with ReadOnly=false, got %+v", committedProfiles)
+	}
+
+	// Explain, FormatSQL, DiagnoseSQL, Cancel.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/explain", devTok.AccessToken, map[string]any{
+		"sql": "SELECT * FROM users WHERE id = 1;", "analyze": false,
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "Index Scan") {
+		t.Fatalf("explain failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/format-sql", devTok.AccessToken, map[string]any{
+		"sql": "select id from users;",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "formattedSql") {
+		t.Fatalf("format-sql failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/diagnose-sql", devTok.AccessToken, map[string]any{
+		"sql": "SELECT * FROM users;",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "QS100") {
+		t.Fatalf("diagnose-sql failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/cancel/req-cancel-1", devTok.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"cancelled":true`) {
+		t.Fatalf("cancel failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// History: dev2 sees only their 1 query on prodAsset; superadmin sees both queries on prodAsset.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/history", devTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("dev history failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var histOut struct {
+		Items []db.AuditLog `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &histOut)
+	if len(histOut.Items) != 1 || histOut.Items[0].UserID != devUser.User.ID {
+		t.Fatalf("expected 1 own history item for dev2, got %+v", histOut.Items)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/"+prodAsset.Asset.ID+"/history", boot.AccessToken, nil)
+	_ = json.Unmarshal(raw, &histOut)
+	if len(histOut.Items) != 2 {
+		t.Fatalf("expected 2 history items for superadmin, got %+v", histOut.Items)
 	}
 }
