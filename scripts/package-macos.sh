@@ -63,18 +63,39 @@ fi
 quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
 other_binaries=("-executable=$quesail_cli")
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
+frameworks_dir="$stage_dir/Contents/Frameworks"
+mkdir -p "$frameworks_dir"
+shared_core_libs=()
+for core_lib_name in libquesail_core.dylib libquesail_sql_frontend.dylib libquesail_sql_optimizer.dylib; do
+  if [[ -f "$build_dir/$core_lib_name" ]]; then
+    ditto "$build_dir/$core_lib_name" "$frameworks_dir/$core_lib_name"
+    install_name_tool -id "@rpath/$core_lib_name" "$frameworks_dir/$core_lib_name"
+    other_binaries+=("-executable=$frameworks_dir/$core_lib_name")
+    shared_core_libs+=("$frameworks_dir/$core_lib_name")
+  fi
+done
 if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
-   otool -L "$quesail_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
-  ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
-  build_rpath="$(cd "$build_dir" && pwd -P)"
-  for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
-    for binary in "$quesail_binary" "$quesail_cli"; do
-      if otool -l "$binary" | grep -F "path $rpath " >/dev/null; then
-        install_name_tool -delete_rpath "$rpath" "$binary"
-      fi
+   otool -L "$quesail_binary" "$frameworks_dir"/libquesail_*.dylib 2>/dev/null | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
+  ditto "$build_dir/firebird" "$frameworks_dir/firebird"
+fi
+build_rpath="$(cd "$build_dir" && pwd -P)"
+for rpath in "$build_rpath" "$build_dir" "$build_rpath/firebird/lib"; do
+  for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+    while otool -l "$binary" | grep -F "path $rpath " >/dev/null; do
+      install_name_tool -delete_rpath "$rpath" "$binary"
     done
   done
-fi
+done
+for binary in "$quesail_binary" "$quesail_cli"; do
+  if ! otool -l "$binary" | grep -F "path @executable_path/../Frameworks " >/dev/null; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$binary"
+  fi
+done
+for shared_lib in ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+  if ! otool -l "$shared_lib" | grep -F "path @loader_path " >/dev/null; then
+    install_name_tool -add_rpath "@loader_path" "$shared_lib"
+  fi
+done
 obclient="$stage_dir/Contents/Frameworks/libquesail-obclient.dylib"
 if [[ -f "$obclient" ]]; then
   install_name_tool -id "@loader_path/libquesail-obclient.dylib" "$obclient"
@@ -86,6 +107,13 @@ macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_bin
   "-executable=$stage_dir/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
   "${deploy_args[@]}"
+for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+  if otool -L "$binary" | grep -F "$build_rpath" >/dev/null; then
+    echo "ERROR: $binary still references build path $build_rpath" >&2
+    otool -L "$binary" >&2
+    exit 1
+  fi
+done
 if grep -q '^QUESAIL_WITH_JDBC:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
   mkdir -p "$jdbc_bundle"
   ditto "$build_dir/jdbc/quesail-jdbc-bridge.jar" "$jdbc_bundle/quesail-jdbc-bridge.jar"

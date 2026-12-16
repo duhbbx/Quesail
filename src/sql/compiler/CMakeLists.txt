@@ -1,5 +1,9 @@
 # Can also be built without Qt/drivers through QUESAIL_COMPILER_ONLY.
-add_library(quesail_sql_frontend STATIC
+set(_quesail_sql_frontend_type STATIC)
+if(QUESAIL_SHARED_CORE)
+    set(_quesail_sql_frontend_type SHARED)
+endif()
+add_library(quesail_sql_frontend ${_quesail_sql_frontend_type}
     time_zone_expression.cpp
     temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp conversion.cpp outline.cpp routine.cpp routine_blocks.cpp routine_semantic.cpp routine_emit.cpp routine_printer.cpp
     format_style.cpp formatter.cpp context.cpp dialect_features.cpp lexer.cpp parser.cpp stack_budget.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_select.cpp model_dml_ddl.cpp model_expr.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp printer_expr.cpp printer_query.cpp printer_ddl.cpp
@@ -30,6 +34,17 @@ find_package(Threads REQUIRED)
 target_link_libraries(quesail_sql_frontend PRIVATE Threads::Threads)
 target_compile_features(quesail_sql_frontend PUBLIC cxx_std_17)
 set_target_properties(quesail_sql_frontend PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
+if(QUESAIL_SHARED_CORE)
+    set_target_properties(quesail_sql_frontend PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(APPLE)
+        set_target_properties(quesail_sql_frontend PROPERTIES
+            MACOSX_RPATH ON
+            INSTALL_NAME_DIR "@rpath"
+            INSTALL_RPATH "@loader_path")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(quesail_sql_frontend PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
+endif()
 if(MSVC)
     target_compile_options(quesail_sql_frontend PRIVATE /W4 /utf-8 /bigobj)
 else()

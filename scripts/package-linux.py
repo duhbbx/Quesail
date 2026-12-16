@@ -117,8 +117,17 @@ def arch_package(build_dir, package_dir, version):
     with TemporaryDirectory(prefix="quesail-arch-") as work:
         stage = Path(work)
         subprocess.run(["cmake", "--install", build_dir, "--strip", "--prefix", stage / "root/usr"], check=True)
-        depends = sorted({checked_output("pacman", "-Qqo", str(path.resolve()))
-                          for path in linked_libraries(build_dir / "quesail")})
+        build_resolved = build_dir.resolve()
+        depends = set()
+        for path in linked_libraries(build_dir / "quesail"):
+            resolved = path.resolve()
+            try:
+                resolved.relative_to(build_resolved)
+                continue
+            except ValueError:
+                pass
+            depends.add(checked_output("pacman", "-Qqo", str(resolved)))
+        depends = sorted(depends)
         total_size = sum(p.stat().st_size for p in (stage / "root/usr").rglob("*") if p.is_file())
         metadata = [
             "pkgname = quesail", "pkgbase = quesail", f"pkgver = {version}-1",
