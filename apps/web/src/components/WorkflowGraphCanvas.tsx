@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -128,6 +128,7 @@ interface WorkflowGraphCanvasProps {
   nodes: WorkflowGraphNode[];
   edges: WorkflowGraphEdge[];
   readOnly?: boolean;
+  showMiniMap?: boolean;
   runtimeStatusMap?: Record<string, RuntimeNodeStatus>;
   onChange?: (nextNodes: WorkflowGraphNode[], nextEdges: WorkflowGraphEdge[]) => void;
   onSelectNode?: (nodeId: string | null) => void;
@@ -139,6 +140,7 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   nodes,
   edges,
   readOnly = false,
+  showMiniMap = !readOnly,
   runtimeStatusMap,
   onChange,
   onSelectNode,
@@ -147,11 +149,26 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
 }) => {
   const { themeSpec } = useApp();
   const rfInstanceRef = useRef<ReactFlowInstance<Node<QuesailNodeData>, Edge> | null>(null);
+  const initialFittedRef = useRef(false);
   const [dragOver, setDragOver] = useState(false);
   const [nodeMeta, setNodeMeta] = useState<
     Record<string, Pick<Node<QuesailNodeData>, 'measured' | 'selected' | 'dragging'>>
   >({});
   const [edgeMeta, setEdgeMeta] = useState<Record<string, { selected?: boolean }>>({});
+
+  useEffect(() => {
+    if (
+      nodes.length > 0 &&
+      !initialFittedRef.current &&
+      rfInstanceRef.current &&
+      nodes.every((n) => Boolean(nodeMeta[n.id]?.measured?.width))
+    ) {
+      initialFittedRef.current = true;
+      requestAnimationFrame(() => {
+        rfInstanceRef.current?.fitView({ padding: 0.16, maxZoom: 1 });
+      });
+    }
+  }, [nodes, nodeMeta]);
 
   const rfNodes = useMemo<Node<QuesailNodeData>[]>(
     () =>
@@ -365,16 +382,26 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         elementsSelectable={!readOnly}
-        fitViewOptions={{ padding: 0.2 }}
+        fitViewOptions={{ padding: 0.16, maxZoom: 1 }}
         className={themeSpec.isDark ? 'dark' : 'light'}
       >
         <Background color={themeSpec.colors.borderSubtle} gap={18} />
         <Controls showInteractive={!readOnly} />
-        <MiniMap
-          pannable
-          zoomable
-          style={{ background: themeSpec.colors.bgSurface, border: `1px solid ${themeSpec.colors.border}` }}
-        />
+        {showMiniMap && (
+          <MiniMap
+            pannable
+            zoomable
+            nodeColor={themeSpec.colors.accentBorder}
+            maskColor={themeSpec.colors.accentSoft}
+            style={{
+              width: 120,
+              height: 74,
+              background: themeSpec.colors.bgSurface,
+              border: `1px solid ${themeSpec.colors.borderSubtle}`,
+              borderRadius: 4
+            }}
+          />
+        )}
       </ReactFlow>
     </div>
   );
