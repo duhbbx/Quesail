@@ -7,6 +7,7 @@ import {
   Empty,
   Modal,
   Segmented,
+  Select,
   Space,
   Table,
   Tabs,
@@ -23,7 +24,9 @@ import {
   CodeOutlined,
   ColumnHeightOutlined,
   ColumnWidthOutlined,
+  DatabaseOutlined,
   DownloadOutlined,
+  ExpandOutlined,
   FormatPainterOutlined,
   HistoryOutlined,
   SafetyCertificateOutlined,
@@ -52,9 +55,12 @@ import type { InspectedCellPayload } from './workbenchTypes';
 interface QueryTabViewProps {
   tabKey: string;
   asset: AssetItem | null;
+  dbAssets: AssetItem[];
   database?: string;
   sql: string;
   onChangeSql: (sql: string) => void;
+  onChangeAsset: (assetId: string) => void;
+  onChangeDatabase: (db: string) => void;
   schemaCompletionMap: Record<string, string[]>;
   onOpenHistory: () => void;
 }
@@ -102,9 +108,12 @@ function flattenPlanNodes(nodes: ExplainPlanNode[] | undefined, depth = 0): Arra
 export const QueryTabView: React.FC<QueryTabViewProps> = ({
   tabKey,
   asset,
+  dbAssets,
   database,
   sql,
   onChangeSql,
+  onChangeAsset,
+  onChangeDatabase,
   schemaCompletionMap,
   onOpenHistory
 }) => {
@@ -125,9 +134,40 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
 
-  const [resultOrientation, setResultOrientation] = useState<'vertical' | 'horizontal'>('vertical');
+  const [resultLayout, setResultLayout] = useState<'vertical' | 'horizontal' | 'editor_only'>('vertical');
+  const [maxRows, setMaxRows] = useState<number>(1000);
+  const [databases, setDatabases] = useState<string[]>([]);
   const [activeBottomTab, setActiveBottomTab] = useState<string>('result-0');
   const [inspectedCell, setInspectedCell] = useState<InspectedCellPayload | null>(null);
+
+  // Load database list for the selected connection in Row 2
+  useEffect(() => {
+    if (!asset) {
+      setDatabases([]);
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const res = await api.getWorkbenchSchema(asset.id, asset.dbName);
+        if (!active) return;
+        const list =
+          res.databases && res.databases.length > 0
+            ? res.databases
+            : asset.dbName
+            ? [asset.dbName]
+            : [];
+        setDatabases(list);
+      } catch {
+        if (active) {
+          setDatabases(asset.dbName ? [asset.dbName] : []);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [asset]);
 
   // Debounced live C++ SQL diagnostics
   useEffect(() => {
@@ -223,7 +263,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           requestId: reqId,
           database,
           sql: sqlToRun,
-          maxRows: 1000
+          maxRows
         });
         if (cancelledRef.current) return;
         if (res.requestId) setActiveRequestId(res.requestId);
@@ -255,7 +295,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, database, selectedSql, sql]
+    [asset, database, maxRows, selectedSql, sql]
   );
 
   const handleStop = async () => {
@@ -521,7 +561,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               ]}
             />
           )}
-          <div style={{ height: 180, flexShrink: 0 }}>
+          <div style={{ height: 180, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             <CodeMirrorEditor value={explainResult.rawPlan} language="text" readOnly />
           </div>
         </div>
@@ -573,57 +613,55 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     return items;
   }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo]);
 
+  const dbOptions = useMemo(() => {
+    const merged = new Set<string>(databases);
+    if (database) merged.add(database);
+    if (asset?.dbName) merged.add(asset.dbName);
+    return Array.from(merged).filter(Boolean);
+  }, [databases, database, asset?.dbName]);
+
   const editorSection = (
     <div
       className="qs-panel-card"
       style={{
-        padding: 10,
+        padding: 8,
         display: 'flex',
         flexDirection: 'column',
-        gap: 8,
+        gap: 6,
         height: '100%',
-        minHeight: 0
+        minHeight: 0,
+        minWidth: 0
       }}
     >
-      {/* Toolbar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+      {/* Row 1: Tool strip */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 6,
+          paddingBottom: 4,
+          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+        }}
+      >
         <Space wrap size={6}>
-          <Tooltip title="执行 SQL (⌘/Ctrl + Enter)">
-            <Button
-              size="small"
-              type="primary"
-              icon={<CaretRightOutlined />}
-              loading={running}
-              onClick={() => void handleRun(false)}
-            >
-              {t('workbench.runSql')}
+          <Dropdown menu={{ items: snippetMenuItems }}>
+            <Button size="small" icon={<SnippetsOutlined />}>
+              {t('workbench.snippets')}
             </Button>
-          </Tooltip>
-          <Button
-            size="small"
-            icon={<CodeOutlined />}
-            disabled={!selectedSql.trim() || running}
-            onClick={() => void handleRun(true)}
-          >
-            {t('workbench.runSelected')}
-          </Button>
-          <Button
-            size="small"
-            danger
-            icon={<StopOutlined />}
-            disabled={!running}
-            onClick={() => void handleStop()}
-          >
-            {t('workbench.stopSql')}
-          </Button>
+          </Dropdown>
           <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
-            格式化 (C++)
-          </Button>
-          <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
-            {t('workbench.explainSql')}
+            {t('workbench.formatSql')}
           </Button>
           <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => void handlePolicyCheck()}>
             {t('workbench.policyCheck')}
+          </Button>
+          <Button size="small" icon={<ApartmentOutlined />} onClick={() => void handleExplain()}>
+            EXPLAIN
+          </Button>
+          <Button size="small" icon={<HistoryOutlined />} onClick={onOpenHistory}>
+            {t('workbench.history')}
           </Button>
           <Button
             size="small"
@@ -638,24 +676,86 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           </Button>
         </Space>
 
+        <Segmented
+          size="small"
+          value={resultLayout}
+          onChange={(val) => setResultLayout(val as 'vertical' | 'horizontal' | 'editor_only')}
+          options={[
+            { value: 'vertical', icon: <ColumnHeightOutlined />, label: '下方' },
+            { value: 'horizontal', icon: <ColumnWidthOutlined />, label: '右侧' },
+            { value: 'editor_only', icon: <ExpandOutlined />, label: '专注编辑' }
+          ]}
+        />
+      </div>
+
+      {/* Row 2: Context & Execute strip */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
         <Space wrap size={6}>
-          <Button size="small" icon={<HistoryOutlined />} onClick={onOpenHistory}>
-            {t('workbench.history')}
-          </Button>
-          <Dropdown menu={{ items: snippetMenuItems }}>
-            <Button size="small" icon={<SnippetsOutlined />}>
-              {t('workbench.snippets')}
-            </Button>
-          </Dropdown>
-          <Segmented
+          <Select
             size="small"
-            value={resultOrientation}
-            onChange={(val) => setResultOrientation(val as 'vertical' | 'horizontal')}
-            options={[
-              { value: 'vertical', icon: <ColumnHeightOutlined />, label: '下方' },
-              { value: 'horizontal', icon: <ColumnWidthOutlined />, label: '右侧' }
-            ]}
+            style={{ minWidth: 185, maxWidth: 260 }}
+            value={asset?.id}
+            onChange={(nextAssetId) => onChangeAsset(nextAssetId)}
+            placeholder="选择数据库连接"
+            options={dbAssets.map((a) => ({
+              value: a.id,
+              label: `${a.assetName} (${a.driverKey})`
+            }))}
           />
+          {dbOptions.length > 0 && (
+            <Select
+              size="small"
+              style={{ minWidth: 125, maxWidth: 190 }}
+              value={database || dbOptions[0]}
+              onChange={(nextDb) => onChangeDatabase(nextDb)}
+              prefix={<DatabaseOutlined />}
+              options={dbOptions.map((d) => ({ value: d, label: d }))}
+            />
+          )}
+          <Tooltip title="运行 SQL (⌘/Ctrl + Enter)">
+            <Button
+              size="small"
+              type="primary"
+              icon={<CaretRightOutlined />}
+              loading={running}
+              disabled={!asset}
+              onClick={() => void handleRun(false)}
+            >
+              运行
+            </Button>
+          </Tooltip>
+          <Button
+            size="small"
+            icon={<CodeOutlined />}
+            disabled={!asset || !selectedSql.trim() || running}
+            onClick={() => void handleRun(true)}
+          >
+            运行选中
+          </Button>
+          <Button
+            size="small"
+            danger
+            icon={<StopOutlined />}
+            disabled={!running}
+            onClick={() => void handleStop()}
+          >
+            停止
+          </Button>
+        </Space>
+
+        <Space size={6}>
+          <Space size={4}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              缓存上限
+            </Typography.Text>
+            <Select
+              size="small"
+              value={maxRows}
+              onChange={(val) => setMaxRows(Number(val))}
+              style={{ width: 82 }}
+              options={[100, 500, 1000, 5000].map((n) => ({ value: n, label: String(n) }))}
+            />
+          </Space>
           <Dropdown menu={{ items: exportMenuItems }}>
             <Button size="small" icon={<DownloadOutlined />}>
               {t('common.export')}
@@ -665,7 +765,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       </div>
 
       {/* Editor */}
-      <div style={{ flex: 1, minHeight: 110 }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 140,
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden'
+        }}
+      >
         <CodeMirrorEditor
           value={sql}
           onChange={onChangeSql}
@@ -747,16 +856,20 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <SplitPane
-        direction={resultOrientation}
-        storageKey={`quesail_wb_query_split_${tabKey}_${resultOrientation}`}
-        defaultRatio={resultOrientation === 'vertical' ? 0.46 : 0.5}
-        minFirstPx={160}
-        minSecondPx={160}
-        first={editorSection}
-        second={resultSection}
-      />
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0 }}>
+      {resultLayout === 'editor_only' ? (
+        editorSection
+      ) : (
+        <SplitPane
+          direction={resultLayout}
+          storageKey={`quesail_wb_query_split_${tabKey}_${resultLayout}`}
+          defaultRatio={resultLayout === 'vertical' ? 0.46 : 0.5}
+          minFirstPx={160}
+          minSecondPx={160}
+          first={editorSection}
+          second={resultSection}
+        />
+      )}
 
       <CellInspectorDrawer cell={inspectedCell} onClose={() => setInspectedCell(null)} />
 
@@ -819,7 +932,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             {policyReport.rollbackPlan && (
               <div>
                 <Typography.Text strong>PreChangeRollbackPlan 逆向回滚脚本预览：</Typography.Text>
-                <div style={{ height: 150, marginTop: 6 }}>
+                <div style={{ height: 150, marginTop: 6, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                   <CodeMirrorEditor value={policyReport.rollbackPlan.rollbackSql} language="sql" readOnly />
                 </div>
               </div>

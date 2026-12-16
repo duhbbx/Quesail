@@ -705,3 +705,170 @@ func TestEmptyListsSerializeAsJSONArray(t *testing.T) {
 		}
 	}
 }
+
+func TestImportQuesailConnections(t *testing.T) {
+	ts, st, _ := setupTestServerWithMock(t, nil)
+	client := ts.Client()
+	ctx := context.Background()
+
+	// Bootstrap superadmin.
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "root", "displayName": "Root", "password": "RootPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// Developer without assets:manage must get 403.
+	roles, _ := st.ListRoles(ctx)
+	var devRoleID string
+	for _, r := range roles {
+		if r.RoleCode == "developer" {
+			devRoleID = r.ID
+		}
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev_imp", "displayName": "Dev Imp", "password": "DevPass123!", "roleIds": []string{devRoleID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create dev user failed: %d", resp.StatusCode)
+	}
+	_, devLoginRaw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "dev_imp", "password": "DevPass123!",
+	})
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(devLoginRaw, &devTok)
+
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/import-quesail", devTok.AccessToken, QuesailImportRequest{})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for developer importing quesail connections, got %d", resp.StatusCode)
+	}
+
+	// First import: creates group project + fallback "default" project, rewrites loopback hosts,
+	// sets ssh vs database kind, normalizes postgres->postgresql, and ignores any password field.
+	payload := map[string]any{
+		"groups": []map[string]any{
+			{"id": "grp-prod", "name": "核心生产"},
+		},
+		"connections": []map[string]any{
+			{
+				"id":          "c1",
+				"name":        "pg-local",
+				"driver":      "postgres",
+				"host":        "localhost",
+				"port":        5432,
+				"database":    "orders",
+				"user":        "app",
+				"password":    "ShouldNeverBeStored!",
+				"groupId":     "grp-prod",
+				"environment": "PROD",
+				"readOnly":    true,
+			},
+			{
+				"id":          "c2",
+				"name":        "bastion-ssh",
+				"driver":      "ssh",
+				"host":        "127.0.0.1",
+				"port":        22,
+				"user":        "ops",
+				"groupId":     "grp-prod",
+				"environment": "unknown-tier",
+			},
+			{
+				"id":          "c3",
+				"name":        "dm-ungrouped",
+				"driver":      "dameng",
+				"host":        "::1",
+				"port":        5236,
+				"database":    "SYSDBA",
+				"user":        "SYSDBA",
+				"groupId":     "",
+				"environment": "test",
+			},
+			{
+				"id":   "c-empty",
+				"name": "   ",
+			},
+		},
+		"rewriteLocalhostToDockerHost": true,
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/import-quesail", boot.AccessToken, payload)
+	if resp.StatusCode != 200 {
+		t.Fatalf("import-quesail failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var res QuesailImportResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if res.ImportedProjects != 2 || res.ImportedAssets != 3 || res.SkippedAssets != 0 || res.TotalInput != 4 {
+		t.Fatalf("unexpected import result: %+v", res)
+	}
+
+	// Verify projects created.
+	projects, err := st.ListProjects(ctx, "", 0)
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	projByCode := map[string]db.Project{}
+	for _, p := range projects {
+		projByCode[p.ProjCode] = p
+	}
+	if projByCode["grp-prod"].ProjName != "核心生产" {
+		t.Fatalf("expected grp-prod project, got %+v", projByCode)
+	}
+	if projByCode["default"].ProjName != "默认分组" {
+		t.Fatalf("expected default fallback project, got %+v", projByCode)
+	}
+
+	// Verify assets, kinds, drivers, rewritten hosts, and empty SecretBlob/HasSecret.
+	assets, err := st.ListAssets(ctx, nil, "")
+	if err != nil {
+		t.Fatalf("ListAssets: %v", err)
+	}
+	if len(assets) != 3 {
+		t.Fatalf("expected 3 assets, got %d", len(assets))
+	}
+	byName := map[string]db.Asset{}
+	for _, a := range assets {
+		byName[a.AssetName] = a
+		if a.SecretBlob != "" || a.HasSecret {
+			t.Fatalf("expected zero secret on imported asset %s, got HasSecret=%v SecretBlob=%q", a.AssetName, a.HasSecret, a.SecretBlob)
+		}
+		if a.Host != "host.docker.internal" {
+			t.Fatalf("expected rewritten host.docker.internal for %s, got %q", a.AssetName, a.Host)
+		}
+	}
+	if a := byName["pg-local"]; a.AssetKind != "database" || a.DriverKey != "postgresql" || a.EnvTier != "prod" || !a.ReadOnly || a.ProjectID != projByCode["grp-prod"].ID {
+		t.Fatalf("unexpected pg-local asset: %+v", a)
+	}
+	if a := byName["bastion-ssh"]; a.AssetKind != "ssh" || a.DriverKey != "ssh" || a.EnvTier != "dev" || a.ProjectID != projByCode["grp-prod"].ID {
+		t.Fatalf("unexpected bastion-ssh asset: %+v", a)
+	}
+	if a := byName["dm-ungrouped"]; a.AssetKind != "database" || a.DriverKey != "dameng" || a.EnvTier != "test" || a.ProjectID != projByCode["default"].ID {
+		t.Fatalf("unexpected dm-ungrouped asset: %+v", a)
+	}
+
+	// Repeat import must be idempotent (0 projects, 0 assets, 3 skipped).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/import-quesail", boot.AccessToken, payload)
+	if resp.StatusCode != 200 {
+		t.Fatalf("repeat import failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var repeatRes QuesailImportResult
+	_ = json.Unmarshal(raw, &repeatRes)
+	if repeatRes.ImportedProjects != 0 || repeatRes.ImportedAssets != 0 || repeatRes.SkippedAssets != 3 || repeatRes.TotalInput != 4 {
+		t.Fatalf("expected idempotent repeat result, got %+v", repeatRes)
+	}
+
+	// Verify audit trail recorded.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/audit/logs?action=import_quesail_connections", boot.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "import_quesail_connections") {
+		t.Fatalf("expected audit log entry (%d): %s", resp.StatusCode, string(raw))
+	}
+}

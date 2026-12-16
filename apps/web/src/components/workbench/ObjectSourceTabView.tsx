@@ -202,7 +202,16 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
         />
       )}
 
-      <div style={{ flex: 1, minHeight: 160 }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 140,
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden'
+        }}
+      >
         <CodeMirrorEditor
           value={sql}
           onChange={setSql}

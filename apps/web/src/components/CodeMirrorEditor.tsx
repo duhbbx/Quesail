@@ -166,10 +166,15 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         '&': {
           backgroundColor: ed.background,
           color: ed.foreground,
-          height: '100%'
+          height: '100%',
+          width: '100%'
+        },
+        '.cm-scroller': {
+          overflow: 'auto'
         },
         '.cm-content': {
-          caretColor: themeSpec.colors.accent
+          caretColor: themeSpec.colors.accent,
+          minHeight: '100%'
         },
         '.cm-cursor, .cm-dropCursor': {
           borderLeftColor: themeSpec.colors.accent
@@ -324,5 +329,16 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     });
   }, [readOnly]);
 
-  return <div ref={hostRef} className="qs-cm-wrapper" style={{ height }} />;
+  return (
+    <div
+      ref={hostRef}
+      className="qs-cm-wrapper"
+      style={{
+        height,
+        flex: height === '100%' ? 1 : undefined,
+        minHeight: 0,
+        minWidth: 0
+      }}
+    />
+  );
 };

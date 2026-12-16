@@ -11,6 +11,7 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background: var(--qs-bgCanvas, #f8fafc);
   color: var(--qs-textPrimary, #253548);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
@@ -43,8 +44,13 @@ body,
 
 /* CodeMirror 6 layout inside flex containers */
 .qs-cm-wrapper {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   border: 1px solid var(--qs-border);
   border-radius: 6px;
   overflow: hidden;
@@ -52,13 +58,88 @@ body,
 }
 
 .qs-cm-wrapper .cm-editor {
+  flex: 1;
+  width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   font-size: 13px;
 }
 
 .qs-cm-wrapper .cm-scroller {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   font-family: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+}
+
+.qs-cm-wrapper .cm-gutters {
+  min-height: 100%;
+}
+
+/* Desktop Qt-style QuickEntryBar & StatusBar */
+.qs-quick-bar {
+  height: 56px;
+  min-width: 0;
+  width: 100%;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--qs-bgToolbar);
+  border-bottom: 1px solid var(--qs-borderToolbar);
+  flex-shrink: 0;
+}
+
+.qs-quick-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 44px;
+  min-width: 54px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--qs-textPrimary);
+  font-size: 11.5px;
+  line-height: 1.15;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.qs-quick-btn:hover {
+  background: var(--qs-bgHover);
+  border-color: var(--qs-borderSubtle);
+}
+
+.qs-quick-btn[data-active='true'] {
+  background: var(--qs-accentSoft);
+  border-color: var(--qs-accentBorder);
+  color: var(--qs-accentText);
+  font-weight: 600;
+}
+
+.qs-status-bar {
+  height: 26px;
+  min-width: 0;
+  width: 100%;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--qs-bgToolbar);
+  border-top: 1px solid var(--qs-borderToolbar);
+  color: var(--qs-textSecondary);
+  font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 /* React Flow styling alignment */

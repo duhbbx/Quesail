@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +41,13 @@ func main() {
 		log.Fatalf("metadata store open failed: %v", err)
 	}
 	defer store.Close()
+
+	if cfg.ImportQuesail != "" {
+		if err := runImportQuesail(rootCtx, store, cfg.ImportQuesail, os.Stdin, os.Stdout); err != nil {
+			log.Fatalf("import-quesail failed: %v", err)
+		}
+		return
+	}
 
 	vault, err := crypto.NewVault(cfg.MasterKey, cfg.PrevMasterKey)
 	if err != nil {
@@ -112,4 +122,29 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func runImportQuesail(ctx context.Context, store *db.Store, source string, stdin io.Reader, stdout io.Writer) error {
+	if err := store.Ping(ctx); err != nil {
+		return fmt.Errorf("metadata store ping failed: %w", err)
+	}
+	var raw []byte
+	var err error
+	if source == "-" {
+		raw, err = io.ReadAll(io.LimitReader(stdin, 16*1024*1024))
+	} else {
+		raw, err = os.ReadFile(source)
+	}
+	if err != nil {
+		return fmt.Errorf("read import payload: %w", err)
+	}
+	var req httpapi.QuesailImportRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return fmt.Errorf("parse import json: %w", err)
+	}
+	res, err := httpapi.ImportQuesailConnections(ctx, store, req)
+	if err != nil {
+		return fmt.Errorf("import connections: %w", err)
+	}
+	return json.NewEncoder(stdout).Encode(res)
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -17,7 +18,7 @@ import {
   Typography,
   message
 } from 'antd';
-import { ApiOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
+import { ApiOutlined, EditOutlined, ImportOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
@@ -43,9 +44,19 @@ const ALL_MENUS = [
 ];
 
 export const AdminPage: React.FC = () => {
-  const { refreshAssets, refreshEnvPolicies } = useApp();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {
+    assets: appAssets,
+    projects: appProjects,
+    refreshAssets,
+    refreshProjects,
+    refreshEnvPolicies,
+    setImportModalOpen
+  } = useApp();
   const { t } = useI18n();
 
+  const [activeTab, setActiveTab] = useState<string>('users');
   const [users, setUsers] = useState<UserItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -60,6 +71,7 @@ export const AdminPage: React.FC = () => {
   const [projModalOpen, setProjModalOpen] = useState(false);
   const [projForm] = Form.useForm();
   const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [editingAsset, setEditingAsset] = useState<AssetItem | null>(null);
   const [assetForm] = Form.useForm();
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleForm] = Form.useForm();
@@ -85,6 +97,70 @@ export const AdminPage: React.FC = () => {
     void loadAll();
   }, []);
 
+  // Keep AdminPage lists synced when assets/projects change via ImportQuesailModal
+  useEffect(() => {
+    if (appAssets.length > 0) setAssets(appAssets);
+  }, [appAssets]);
+
+  useEffect(() => {
+    if (appProjects.length > 0) setProjects(appProjects);
+  }, [appProjects]);
+
+  const openCreateAssetModal = () => {
+    setEditingAsset(null);
+    assetForm.resetFields();
+    assetForm.setFieldsValue({
+      projectId: projects[0]?.id,
+      assetKind: 'database',
+      driverKey: 'postgresql',
+      envTier: 'test',
+      port: 5432,
+      recEnabled: -1
+    });
+    setAssetModalOpen(true);
+  };
+
+  const openEditAssetModal = (asset: AssetItem) => {
+    setEditingAsset(asset);
+    assetForm.resetFields();
+    assetForm.setFieldsValue({
+      projectId: asset.projectId,
+      assetName: asset.assetName,
+      assetKind: asset.assetKind,
+      driverKey: asset.driverKey,
+      envTier: asset.envTier,
+      host: asset.host,
+      port: asset.port,
+      dbName: asset.dbName,
+      username: asset.username,
+      readOnly: asset.readOnly,
+      recEnabled: asset.recEnabled
+    });
+    setAssetModalOpen(true);
+  };
+
+  // Support navigation state from QuickEntryBar or CatalogTreePane
+  useEffect(() => {
+    const state = location.state as { tab?: string; openCreateAsset?: boolean; editAssetId?: string } | null;
+    if (!state) return;
+    if (state.tab) {
+      setActiveTab(state.tab);
+    }
+    if (state.openCreateAsset) {
+      setActiveTab('assets');
+      openCreateAssetModal();
+      navigate('.', { replace: true, state: null });
+    } else if (state.editAssetId) {
+      const target = assets.find((a) => a.id === state.editAssetId) || appAssets.find((a) => a.id === state.editAssetId);
+      if (target) {
+        setActiveTab('assets');
+        openEditAssetModal(target);
+        navigate('.', { replace: true, state: null });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state, assets, appAssets]);
+
   const saveRoleMatrix = async () => {
     if (!editingRole) return;
     await api.updateRole(editingRole.id, { roleName: editingRole.roleName, perms: editingRole.perms });
@@ -102,6 +178,8 @@ export const AdminPage: React.FC = () => {
       </Card>
 
       <Tabs
+        activeKey={activeTab}
+        onChange={setActiveTab}
         items={[
           {
             key: 'users',
@@ -233,9 +311,14 @@ export const AdminPage: React.FC = () => {
               <Card
                 size="small"
                 extra={
-                  <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setAssetModalOpen(true)}>
-                    注册数据库 / SSH 资产
-                  </Button>
+                  <Space size={8}>
+                    <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                      导入 Quesail 连接
+                    </Button>
+                    <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreateAssetModal}>
+                      新增资产
+                    </Button>
+                  </Space>
                 }
               >
                 <Table
@@ -277,10 +360,21 @@ export const AdminPage: React.FC = () => {
                         <Space>
                           <Button
                             size="small"
+                            icon={<EditOutlined />}
+                            onClick={() => openEditAssetModal(a)}
+                          >
+                            {t('common.edit')}
+                          </Button>
+                          <Button
+                            size="small"
                             icon={<ApiOutlined />}
                             onClick={async () => {
                               const res = await api.testAsset(a.id);
-                              message.success(`${a.assetName}: ${res.message} (${res.latencyMs}ms)`);
+                              if (res.ok) {
+                                message.success(`${a.assetName}: ${res.message}${res.latencyMs ? ` (${res.latencyMs}ms)` : ''}`);
+                              } else {
+                                message.warning(`${a.assetName}: ${res.message}`);
+                              }
                             }}
                           >
                             {t('common.test')}
@@ -654,7 +748,7 @@ export const AdminPage: React.FC = () => {
           await api.createProject(vals);
           projForm.resetFields();
           setProjModalOpen(false);
-          await loadAll();
+          await Promise.all([loadAll(), refreshProjects()]);
         }}
       >
         <Form form={projForm} layout="vertical">
@@ -670,20 +764,45 @@ export const AdminPage: React.FC = () => {
         </Form>
       </Modal>
 
-      {/* Create Asset Modal */}
+      {/* Create / Edit Asset Modal */}
       <Modal
-        title="注册数据源 / SSH 资产（凭据将由 AES-256-GCM 加密落盘）"
+        title={
+          editingAsset
+            ? `编辑连接 / 填写密码 · ${editingAsset.assetName}`
+            : '新增资产（凭据将由 AES-256-GCM 加密落盘）'
+        }
         open={assetModalOpen}
-        onCancel={() => setAssetModalOpen(false)}
+        onCancel={() => {
+          setAssetModalOpen(false);
+          setEditingAsset(null);
+        }}
         onOk={async () => {
           const vals = await assetForm.validateFields();
-          await api.createAsset(vals);
+          if (editingAsset) {
+            await api.updateAsset(editingAsset.id, vals);
+            message.success(`已更新资产 ${vals.assetName || editingAsset.assetName}`);
+          } else {
+            await api.createAsset(vals);
+            message.success(`已新增资产 ${vals.assetName}`);
+          }
           assetForm.resetFields();
           setAssetModalOpen(false);
+          setEditingAsset(null);
           await Promise.all([loadAll(), refreshAssets()]);
         }}
       >
-        <Form form={assetForm} layout="vertical" initialValues={{ assetKind: 'database', driverKey: 'postgresql', envTier: 'test', port: 5432, recEnabled: -1 }}>
+        <Form
+          form={assetForm}
+          layout="vertical"
+          initialValues={{ assetKind: 'database', driverKey: 'postgresql', envTier: 'test', port: 5432, recEnabled: -1 }}
+        >
+          <Form.Item name="projectId" label="所属项目分组">
+            <Select
+              allowClear
+              placeholder="选择项目分组"
+              options={projects.map((p) => ({ value: p.id, label: p.projName }))}
+            />
+          </Form.Item>
           <Form.Item name="assetName" label="资产名称" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
@@ -707,6 +826,7 @@ export const AdminPage: React.FC = () => {
                 options={[
                   { value: 'dev', label: '开发 (Dev)' },
                   { value: 'test', label: '测试 (Test)' },
+                  { value: 'staging', label: '预发 (Staging)' },
                   { value: 'prod', label: '生产 (Prod)' }
                 ]}
               />
@@ -720,11 +840,19 @@ export const AdminPage: React.FC = () => {
               <InputNumber style={{ width: '100%' }} />
             </Form.Item>
           </Space>
-          <Form.Item name="username" label="用户名">
-            <Input />
-          </Form.Item>
-          <Form.Item name="secretPassword" label="密码（AES-256-GCM 加密存储）">
-            <Input.Password />
+          <Space style={{ width: '100%' }}>
+            <Form.Item name="dbName" label="默认数据库 / 文件路径" style={{ width: 210 }}>
+              <Input placeholder="postgres / app.db" />
+            </Form.Item>
+            <Form.Item name="username" label="用户名" style={{ width: 210 }}>
+              <Input />
+            </Form.Item>
+          </Space>
+          <Form.Item
+            name="password"
+            label={editingAsset ? '新密码（留空则保持原密码不变）' : '密码（AES-256-GCM 加密存储）'}
+          >
+            <Input.Password placeholder={editingAsset ? '留空不修改' : '输入连接密码'} />
           </Form.Item>
           <Form.Item name="recEnabled" label="SSH 录屏覆盖设置">
             <Select

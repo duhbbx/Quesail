@@ -128,6 +128,37 @@ export interface AssetItem {
   updatedMs: number;
 }
 
+export interface QuesailImportGroupInput {
+  id: string;
+  name: string;
+}
+
+export interface QuesailImportConnectionInput {
+  id?: string;
+  groupId?: string;
+  name: string;
+  driver: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  user?: string;
+  environment?: string;
+  readOnly?: boolean;
+}
+
+export interface QuesailImportPayload {
+  groups?: QuesailImportGroupInput[];
+  connections: QuesailImportConnectionInput[];
+  rewriteLocalhostToDockerHost?: boolean;
+}
+
+export interface QuesailImportResult {
+  importedProjects: number;
+  importedAssets: number;
+  skippedAssets: number;
+  totalInput: number;
+}
+
 export interface EnvPolicyItem {
   id: string;
   envTier: 'dev' | 'test' | 'prod';

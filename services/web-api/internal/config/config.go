@@ -34,6 +34,7 @@ type Config struct {
 	CookieSecure     bool
 	MaxFailedLogins  int
 	LockoutDuration  time.Duration
+	ImportQuesail    string
 }
 
 // Default returns a Config populated from environment variables and sensible defaults.
@@ -81,6 +82,7 @@ func ParseFlags(args []string) (Config, error) {
 	fs.StringVar(&cfg.WebDir, "web-dir", cfg.WebDir, "Directory containing built SPA static files")
 	fs.BoolVar(&cfg.EmbedUI, "embed-ui", cfg.EmbedUI, "Serve embedded SPA static files (requires embed_ui build tag)")
 	fs.BoolVar(&cfg.CookieSecure, "cookie-secure", cfg.CookieSecure, "Set Secure flag on refresh cookies")
+	fs.StringVar(&cfg.ImportQuesail, "import-quesail", "", "Import sanitized Quesail connections JSON file ('-' for stdin) and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err

@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	// Assets
 	mux.HandleFunc("GET /api/v1/assets", s.rbac.Middleware("", s.handleListAssets))
 	mux.HandleFunc("POST /api/v1/assets", s.rbac.Middleware("assets:manage", s.handleCreateAsset))
+	mux.HandleFunc("POST /api/v1/assets/import-quesail", s.rbac.Middleware("assets:manage", s.handleImportQuesailConnections))
 	mux.HandleFunc("PATCH /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleUpdateAsset))
 	mux.HandleFunc("DELETE /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleDeleteAsset))
 	mux.HandleFunc("POST /api/v1/assets/{assetId}/test", s.rbac.Middleware("", s.handleTestAsset))

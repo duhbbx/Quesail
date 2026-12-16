@@ -1,16 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApartmentOutlined,
+  ApiOutlined,
+  CloudServerOutlined,
   CodeOutlined,
+  CopyOutlined,
   DatabaseOutlined,
   EditOutlined,
   EyeOutlined,
   FieldNumberOutlined,
   FileTextOutlined,
+  FolderOutlined,
   FolderOpenOutlined,
   FunctionOutlined,
+  ImportOutlined,
   KeyOutlined,
+  MinusSquareOutlined,
   NumberOutlined,
+  PlusOutlined,
   ReloadOutlined,
   ScheduleOutlined,
   SearchOutlined,
@@ -20,31 +27,31 @@ import {
   ToolOutlined,
   UnorderedListOutlined,
   UserOutlined,
-  WarningOutlined,
-  CopyOutlined,
-  PlusOutlined
+  WarningOutlined
 } from '@ant-design/icons';
-import { Badge, Button, Dropdown, Input, Select, Space, Spin, Tag, Tooltip, Tree, Typography, message } from 'antd';
+import { Badge, Button, Dropdown, Empty, Input, Space, Spin, Tag, Tooltip, Tree, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import type { DataNode, EventDataNode } from 'antd/es/tree';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
-import { useI18n } from '../../i18n';
-import type { AssetItem, CatalogNode, CatalogNodeKind } from '../../types/api';
+import type { AssetItem, CatalogNode, CatalogNodeKind, ProjectItem } from '../../types/api';
 import { EnvBadge } from '../EnvBadge';
 
 export interface CatalogTreeActions {
-  onOpenTableData: (node: CatalogNode) => void;
-  onOpenTableDesign: (node: CatalogNode) => void;
-  onOpenObjectSource: (node: CatalogNode) => void;
-  onOpenObjectsList: (node: CatalogNode, objects: CatalogNode[]) => void;
-  onNewQuery: (sql?: string, title?: string) => void;
-  onGenerateSelect: (node: CatalogNode) => void;
-  onSubmitTicket: (sql: string, title?: string) => void;
+  onOpenTableData: (node: CatalogNode, asset?: AssetItem) => void;
+  onOpenTableDesign: (node: CatalogNode, asset?: AssetItem) => void;
+  onOpenObjectSource: (node: CatalogNode, asset?: AssetItem) => void;
+  onOpenObjectsList: (node: CatalogNode, objects: CatalogNode[], asset?: AssetItem) => void;
+  onNewQuery: (sql?: string, title?: string, assetId?: string) => void;
+  onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void;
+  onSubmitTicket: (sql: string, title?: string, assetId?: string) => void;
+  onOpenSshOps?: (asset: AssetItem) => void;
+  onEditAsset?: (asset: AssetItem) => void;
 }
 
 interface CatalogTreePaneProps {
   assets: AssetItem[];
+  projects: ProjectItem[];
   selectedAsset: AssetItem | null;
   onSelectAsset: (assetId: string) => void;
   selectedDb?: string;
@@ -54,9 +61,17 @@ interface CatalogTreePaneProps {
   onCatalogObjectsChange?: (nodes: CatalogNode[]) => void;
 }
 
+type TreeNodeType = 'group' | 'connection' | 'catalog';
+
 interface CatalogTreeDataNode extends DataNode {
-  rawNode: CatalogNode;
+  nodeType: TreeNodeType;
+  asset?: AssetItem;
+  rawNode?: CatalogNode;
   children?: CatalogTreeDataNode[];
+}
+
+function catNodeKey(assetId: string, nodeId: string): string {
+  return `cat:${assetId}::${nodeId}`;
 }
 
 function updateNodeChildren(
@@ -95,19 +110,22 @@ function collectLoadedObjects(nodes: CatalogNode[], acc: CatalogNode[] = []): Ca
   return acc;
 }
 
-function findNodeById(nodes: CatalogNode[], id: string): CatalogNode | null {
-  for (const n of nodes) {
-    if (n.id === id) return n;
-    if (n.children) {
-      const hit = findNodeById(n.children, id);
-      if (hit) return hit;
-    }
-  }
-  return null;
+function driverShortLabel(driverKey: string): string {
+  const k = (driverKey || '').toLowerCase();
+  if (k.includes('postgres')) return 'PG';
+  if (k.includes('mysql')) return 'MySQL';
+  if (k.includes('mariadb')) return 'Maria';
+  if (k.includes('oracle')) return 'Oracle';
+  if (k.includes('sqlite')) return 'SQLite';
+  if (k.includes('mssql') || k.includes('sqlserver')) return 'MSSQL';
+  if (k.includes('clickhouse')) return 'CH';
+  if (k.includes('ssh')) return 'SSH';
+  return driverKey.toUpperCase().slice(0, 6) || 'DB';
 }
 
 export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   assets,
+  projects,
   selectedAsset,
   onSelectAsset,
   selectedDb,
@@ -116,17 +134,59 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   onSchemaMapChange,
   onCatalogObjectsChange
 }) => {
-  const { themeSpec } = useApp();
-  const { t } = useI18n();
+  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen } = useApp();
 
-  const [databases, setDatabases] = useState<string[]>([]);
-  const [rootNodes, setRootNodes] = useState<CatalogNode[]>([]);
+  const [catalogByAsset, setCatalogByAsset] = useState<Record<string, CatalogNode[]>>({});
+  const [loadingAssetIds, setLoadingAssetIds] = useState<Record<string, boolean>>({});
   const [loadedKeys, setLoadedKeys] = useState<string[]>([]);
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
-  const [loadingRoot, setLoadingRoot] = useState(false);
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [treeSearch, setTreeSearch] = useState('');
 
   const schemaMapRef = useRef<Record<string, string[]>>({});
+  const groupsInitializedRef = useRef(false);
+
+  // Build project groups + fallback "默认分组"
+  const groupedSections = useMemo(() => {
+    const projectIds = new Set(projects.map((p) => p.id));
+    const map = new Map<string, { id: string; name: string; items: AssetItem[] }>();
+
+    for (const p of projects) {
+      map.set(p.id, { id: p.id, name: p.projName, items: [] });
+    }
+
+    const defaultItems: AssetItem[] = [];
+    for (const a of assets) {
+      if (a.projectId && projectIds.has(a.projectId)) {
+        map.get(a.projectId)!.items.push(a);
+      } else {
+        defaultItems.push(a);
+      }
+    }
+
+    const result = Array.from(map.values());
+    if (defaultItems.length > 0 || result.length === 0) {
+      result.push({ id: '__default__', name: '默认分组', items: defaultItems });
+    }
+    return result;
+  }, [assets, projects]);
+
+  // Expand top-level groups once when projects/assets first load
+  useEffect(() => {
+    if (!groupsInitializedRef.current && groupedSections.length > 0) {
+      groupsInitializedRef.current = true;
+      setExpandedKeys(groupedSections.map((g) => `group:${g.id}`));
+    }
+  }, [groupedSections]);
+
+  // Aggregate loaded objects for CommandPalette
+  useEffect(() => {
+    const allObjs: CatalogNode[] = [];
+    Object.values(catalogByAsset).forEach((nodes) => {
+      collectLoadedObjects(nodes, allObjs);
+    });
+    onCatalogObjectsChange?.(allObjs);
+  }, [catalogByAsset, onCatalogObjectsChange]);
 
   const iconForNode = useCallback(
     (kind: CatalogNodeKind, folderKind?: string) => {
@@ -176,127 +236,101 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     [themeSpec]
   );
 
-  const loadRootCatalog = useCallback(async () => {
-    if (!selectedAsset) return;
-    setLoadingRoot(true);
-    try {
-      const connNode: CatalogNode = {
-        id: `conn:${selectedAsset.id}`,
-        name: selectedAsset.assetName,
-        kind: 'connection',
-        database: selectedDb || selectedAsset.dbName
-      };
-      const res = await api.getWorkbenchCatalog(selectedAsset.id, connNode);
-      const dbList = res.databases && res.databases.length > 0 ? res.databases : selectedAsset.dbName ? [selectedAsset.dbName] : [];
-      setDatabases(dbList);
+  const loadConnectionCatalog = useCallback(
+    async (asset: AssetItem, force = false) => {
+      if (asset.assetKind !== 'database') return;
+      if (!force && catalogByAsset[asset.id]) return;
 
-      const activeDb = selectedDb && dbList.includes(selectedDb) ? selectedDb : res.currentDatabase || dbList[0];
-      if (activeDb && activeDb !== selectedDb) {
-        onSelectDb(activeDb);
-      }
-
-      // If backend returned databases at root, auto-expand the active database's schemas for crisp desktop UX
-      let nodes = res.nodes || [];
-      const initialExpanded: string[] = [];
-      const initialLoaded: string[] = [];
-
-      const dbNode = nodes.find((n) => n.kind === 'database' && (!activeDb || n.name === activeDb || n.database === activeDb));
-      if (dbNode) {
-        try {
-          const scRes = await api.getWorkbenchCatalog(selectedAsset.id, dbNode);
-          nodes = updateNodeChildren(nodes, dbNode.id, scRes.nodes);
-          initialLoaded.push(dbNode.id);
-          initialExpanded.push(dbNode.id);
-          const firstSchema = scRes.nodes.find((s) => s.kind === 'schema');
-          if (firstSchema) {
-            const folderRes = await api.getWorkbenchCatalog(selectedAsset.id, firstSchema);
-            nodes = updateNodeChildren(nodes, firstSchema.id, folderRes.nodes);
-            initialLoaded.push(firstSchema.id);
-            initialExpanded.push(firstSchema.id);
-            const tablesFolder = folderRes.nodes.find((f) => f.kind === 'folder' && f.folderKind === 'tables');
-            if (tablesFolder) {
-              const tblRes = await api.getWorkbenchCatalog(selectedAsset.id, tablesFolder);
-              nodes = updateNodeChildren(nodes, tablesFolder.id, tblRes.nodes);
-              initialLoaded.push(tablesFolder.id);
-              initialExpanded.push(tablesFolder.id);
-            }
-          }
-        } catch {
-          // ignore lazy auto-expand failure
-        }
-      }
-
-      setRootNodes(nodes);
-      setLoadedKeys(initialLoaded);
-      setExpandedKeys(initialExpanded);
-
-      // Seed schema completion map via schema endpoint as well
+      setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: true }));
       try {
-        const sc = await api.getWorkbenchSchema(selectedAsset.id, activeDb);
-        const map: Record<string, string[]> = {};
-        sc.tables.forEach((tb) => {
-          const cols = tb.columns.map((c) => c.name);
-          map[`${tb.schema}.${tb.name}`] = cols;
-          map[tb.name] = cols;
-        });
-        schemaMapRef.current = map;
-        onSchemaMapChange?.(map);
-      } catch {
-        // ignore optional completion seed
+        const connNode: CatalogNode = {
+          id: `conn:${asset.id}`,
+          name: asset.assetName,
+          kind: 'connection',
+          database: asset.dbName
+        };
+        const res = await api.getWorkbenchCatalog(asset.id, connNode);
+        const nodes = res.nodes || [];
+        setCatalogByAsset((prev) => ({ ...prev, [asset.id]: nodes }));
+        const connKey = `conn:${asset.id}`;
+        setLoadedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
+
+        const activeDb = res.currentDatabase || asset.dbName;
+        if (activeDb && selectedAsset?.id === asset.id && activeDb !== selectedDb) {
+          onSelectDb(activeDb);
+        }
+
+        // Seed schema completion map in background
+        try {
+          const sc = await api.getWorkbenchSchema(asset.id, activeDb);
+          const nextMap = { ...schemaMapRef.current };
+          sc.tables.forEach((tb) => {
+            const cols = tb.columns.map((c) => c.name);
+            nextMap[`${tb.schema}.${tb.name}`] = cols;
+            nextMap[tb.name] = cols;
+          });
+          schemaMapRef.current = nextMap;
+          onSchemaMapChange?.(nextMap);
+        } catch {
+          // ignore optional completion error
+        }
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : `加载 ${asset.assetName} 目录失败`);
+      } finally {
+        setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
       }
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载对象目录失败');
-    } finally {
-      setLoadingRoot(false);
-    }
-  }, [selectedAsset, selectedDb, onSelectDb, onSchemaMapChange]);
-
-  useEffect(() => {
-    void loadRootCatalog();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAsset?.id]);
-
-  useEffect(() => {
-    onCatalogObjectsChange?.(collectLoadedObjects(rootNodes));
-  }, [rootNodes, onCatalogObjectsChange]);
+    },
+    [catalogByAsset, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
+  );
 
   const handleLoadData = async (treeNode: EventDataNode<CatalogTreeDataNode>) => {
-    if (!selectedAsset) return;
-    const rawNode = treeNode.rawNode;
-    if (rawNode.children && rawNode.children.length > 0) return;
-    try {
-      const res = await api.getWorkbenchCatalog(selectedAsset.id, rawNode);
-      const children = res.nodes || [];
-      setRootNodes((prev) => updateNodeChildren(prev, rawNode.id, children));
-      setLoadedKeys((prev) => (prev.includes(rawNode.id) ? prev : [...prev, rawNode.id]));
+    if (treeNode.nodeType === 'group') return;
 
-      if (rawNode.kind === 'folder' && rawNode.folderKind === 'columns' && rawNode.table) {
-        const colNames = children.map((c) => c.name);
-        const nextMap = { ...schemaMapRef.current };
-        if (rawNode.schema) {
-          nextMap[`${rawNode.schema}.${rawNode.table}`] = colNames;
+    if (treeNode.nodeType === 'connection' && treeNode.asset) {
+      await loadConnectionCatalog(treeNode.asset, false);
+      return;
+    }
+
+    if (treeNode.nodeType === 'catalog' && treeNode.asset && treeNode.rawNode) {
+      const { asset, rawNode } = treeNode;
+      if (rawNode.children && rawNode.children.length > 0) return;
+      try {
+        const res = await api.getWorkbenchCatalog(asset.id, rawNode);
+        const children = res.nodes || [];
+        setCatalogByAsset((prev) => ({
+          ...prev,
+          [asset.id]: updateNodeChildren(prev[asset.id] || [], rawNode.id, children)
+        }));
+        const k = catNodeKey(asset.id, rawNode.id);
+        setLoadedKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
+
+        if (rawNode.kind === 'folder' && rawNode.folderKind === 'columns' && rawNode.table) {
+          const colNames = children.map((c) => c.name);
+          const nextMap = { ...schemaMapRef.current };
+          if (rawNode.schema) {
+            nextMap[`${rawNode.schema}.${rawNode.table}`] = colNames;
+          }
+          nextMap[rawNode.table] = colNames;
+          schemaMapRef.current = nextMap;
+          onSchemaMapChange?.(nextMap);
         }
-        nextMap[rawNode.table] = colNames;
-        schemaMapRef.current = nextMap;
-        onSchemaMapChange?.(nextMap);
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '加载子节点失败');
       }
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载子节点失败');
     }
   };
 
   const handleCopyDdl = useCallback(
-    async (node: CatalogNode) => {
-      if (!selectedAsset) return;
+    async (asset: AssetItem, node: CatalogNode) => {
       try {
         if (node.kind === 'table') {
-          const detail = await api.getTableDetail(selectedAsset.id, {
-            database: node.database || selectedDb,
+          const detail = await api.getTableDetail(asset.id, {
+            database: node.database || asset.dbName,
             schema: node.schema || 'public',
             table: node.table || node.name
           });
-          const preview = await api.previewTableDdl(selectedAsset.id, {
-            database: node.database || selectedDb,
+          const preview = await api.previewTableDdl(asset.id, {
+            database: node.database || asset.dbName,
             schema: node.schema || 'public',
             table: node.table || node.name,
             draft: detail
@@ -305,30 +339,31 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           message.success(`已复制 ${node.name} DDL`);
           return;
         }
-        const src = await api.getObjectSource(selectedAsset.id, node);
+        const src = await api.getObjectSource(asset.id, node);
         await navigator.clipboard?.writeText(src.ddl || src.sourceSql);
         message.success(`已复制 ${node.name} DDL`);
       } catch (err) {
         message.error(err instanceof Error ? err.message : '获取 DDL 失败');
       }
     },
-    [selectedAsset, selectedDb]
+    []
   );
 
   const handleOpenObjectsList = useCallback(
-    async (node: CatalogNode) => {
-      if (!selectedAsset) return;
+    async (asset: AssetItem, node: CatalogNode) => {
       let objects = node.children || [];
       if (objects.length === 0) {
         try {
-          const res = await api.getWorkbenchCatalog(selectedAsset.id, node);
+          const res = await api.getWorkbenchCatalog(asset.id, node);
           objects = res.nodes || [];
-          setRootNodes((prev) => updateNodeChildren(prev, node.id, objects));
+          setCatalogByAsset((prev) => ({
+            ...prev,
+            [asset.id]: updateNodeChildren(prev[asset.id] || [], node.id, objects)
+          }));
         } catch {
           objects = [];
         }
       }
-      // Flatten if schema node (collect objects from its folders or direct children)
       if (node.kind === 'schema') {
         const collected: CatalogNode[] = [];
         for (const ch of objects) {
@@ -337,7 +372,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               collected.push(...ch.children);
             } else {
               try {
-                const subRes = await api.getWorkbenchCatalog(selectedAsset.id, ch);
+                const subRes = await api.getWorkbenchCatalog(asset.id, ch);
                 collected.push(...(subRes.nodes || []));
               } catch {
                 // ignore
@@ -347,16 +382,85 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             collected.push(ch);
           }
         }
-        actions.onOpenObjectsList(node, collected);
+        actions.onOpenObjectsList(node, collected, asset);
         return;
       }
-      actions.onOpenObjectsList(node, objects);
+      actions.onOpenObjectsList(node, objects, asset);
     },
-    [selectedAsset, actions]
+    [actions]
   );
 
-  const buildContextMenuItems = useCallback(
-    (node: CatalogNode): MenuProps['items'] => {
+  const buildConnectionContextMenu = useCallback(
+    (asset: AssetItem): MenuProps['items'] => {
+      const items: MenuProps['items'] = [];
+
+      if (asset.assetKind === 'database') {
+        items.push({
+          key: 'conn_new_query',
+          icon: <PlusOutlined />,
+          label: '新建查询',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onNewQuery(undefined, undefined, asset.id);
+          }
+        });
+        items.push({
+          key: 'conn_refresh',
+          icon: <ReloadOutlined />,
+          label: '刷新目录',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            const connKey = `conn:${asset.id}`;
+            setExpandedKeys((prev) => (prev.includes(connKey) ? prev : [...prev, connKey]));
+            void loadConnectionCatalog(asset, true);
+          }
+        });
+      }
+
+      if (asset.assetKind === 'ssh') {
+        items.push({
+          key: 'conn_open_ssh',
+          icon: <CodeOutlined />,
+          label: '打开 SSH 终端',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenSshOps?.(asset);
+          }
+        });
+      }
+
+      items.push({
+        key: 'conn_edit',
+        icon: <EditOutlined />,
+        label: '编辑连接 / 填写密码',
+        onClick: () => actions.onEditAsset?.(asset)
+      });
+
+      items.push({
+        key: 'conn_test',
+        icon: <ApiOutlined />,
+        label: '测试连通性',
+        onClick: async () => {
+          try {
+            const res = await api.testAsset(asset.id);
+            if (res.ok) {
+              message.success(`${asset.assetName}: ${res.message}${res.latencyMs ? ` (${res.latencyMs}ms)` : ''}`);
+            } else {
+              message.warning(`${asset.assetName}: ${res.message}`);
+            }
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '连通性测试失败');
+          }
+        }
+      });
+
+      return items;
+    },
+    [actions, loadConnectionCatalog, onSelectAsset]
+  );
+
+  const buildObjectContextMenu = useCallback(
+    (asset: AssetItem, node: CatalogNode): MenuProps['items'] => {
       const fullName = node.schema ? `${node.schema}.${node.table || node.name}` : node.table || node.name;
       const isDataObj = node.kind === 'table' || node.kind === 'view' || node.kind === 'materialized_view';
       const isTable = node.kind === 'table';
@@ -377,7 +481,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           key: 'open_data',
           icon: <TableOutlined />,
           label: '打开表数据',
-          onClick: () => actions.onOpenTableData(node)
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenTableData(node, asset);
+          }
         });
       }
       if (isTable) {
@@ -385,7 +492,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           key: 'design_table',
           icon: <ToolOutlined />,
           label: '设计表 / 查看结构',
-          onClick: () => actions.onOpenTableDesign(node)
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenTableDesign(node, asset);
+          }
         });
       }
       if (isContainer) {
@@ -393,7 +503,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           key: 'objects_list',
           icon: <UnorderedListOutlined />,
           label: '查看对象列表',
-          onClick: () => void handleOpenObjectsList(node)
+          onClick: () => {
+            onSelectAsset(asset.id);
+            void handleOpenObjectsList(asset, node);
+          }
         });
       }
       if (isSourceObj) {
@@ -401,13 +514,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           key: 'view_source',
           icon: <EditOutlined />,
           label: '查看源码 / DDL',
-          onClick: () => actions.onOpenObjectSource(node)
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenObjectSource(node, asset);
+          }
         });
         items.push({
           key: 'copy_ddl',
           icon: <CopyOutlined />,
           label: '复制 DDL',
-          onClick: () => void handleCopyDdl(node)
+          onClick: () => void handleCopyDdl(asset, node)
         });
       }
 
@@ -419,7 +535,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         key: 'new_query',
         icon: <PlusOutlined />,
         label: '新建查询',
-        onClick: () => actions.onNewQuery()
+        onClick: () => {
+          onSelectAsset(asset.id);
+          actions.onNewQuery(undefined, undefined, asset.id);
+        }
       });
 
       if (isDataObj) {
@@ -427,7 +546,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           key: 'gen_select',
           icon: <CodeOutlined />,
           label: '生成 SELECT 语句',
-          onClick: () => actions.onGenerateSelect(node)
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onGenerateSelect(node, asset);
+          }
         });
       }
 
@@ -438,27 +560,29 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         onClick: () =>
           actions.onSubmitTicket(
             isDataObj ? `-- 针对 ${fullName} 的变更 SQL\nALTER TABLE ${fullName} ...;` : `-- 变更 ${fullName}`,
-            `变更对象 ${fullName}`
+            `变更对象 ${fullName}`,
+            asset.id
           )
       });
 
       return items;
     },
-    [actions, handleCopyDdl, handleOpenObjectsList]
+    [actions, handleCopyDdl, handleOpenObjectsList, onSelectAsset]
   );
 
-  const filteredTreeData = useMemo<CatalogTreeDataNode[]>(() => {
+  const treeData = useMemo<CatalogTreeDataNode[]>(() => {
     const q = treeSearch.trim().toLowerCase();
 
-    const convert = (nodes: CatalogNode[]): CatalogTreeDataNode[] => {
+    const convertCatalog = (asset: AssetItem, nodes: CatalogNode[], forceShowAll: boolean): CatalogTreeDataNode[] => {
       const out: CatalogTreeDataNode[] = [];
       for (const node of nodes) {
-        const mappedChildren = node.children ? convert(node.children) : undefined;
         const selfMatch =
           !q ||
+          forceShowAll ||
           node.name.toLowerCase().includes(q) ||
           (node.comment || '').toLowerCase().includes(q) ||
           (node.typeInfo || '').toLowerCase().includes(q);
+        const mappedChildren = node.children ? convertCatalog(asset, node.children, forceShowAll || selfMatch) : undefined;
         const childMatch = Boolean(mappedChildren && mappedChildren.length > 0);
         if (q && !selfMatch && !childMatch) {
           continue;
@@ -501,13 +625,15 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           ) : null;
 
         out.push({
-          key: node.id,
+          key: catNodeKey(asset.id, node.id),
+          nodeType: 'catalog',
+          asset,
           rawNode: node,
           isLeaf,
           icon: iconForNode(node.kind, node.folderKind),
           children: mappedChildren,
           title: (
-            <Dropdown menu={{ items: buildContextMenuItems(node) }} trigger={['contextMenu']}>
+            <Dropdown menu={{ items: buildObjectContextMenu(asset, node) }} trigger={['contextMenu']}>
               <div className="qs-tree-node-wrap">
                 <Space size={5} style={{ minWidth: 0, overflow: 'hidden' }}>
                   <span
@@ -554,13 +680,157 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       return out;
     };
 
-    return convert(rootNodes);
-  }, [rootNodes, treeSearch, iconForNode, buildContextMenuItems, themeSpec]);
+    const result: CatalogTreeDataNode[] = [];
+    for (const grp of groupedSections) {
+      const groupMatch = !q || grp.name.toLowerCase().includes(q);
+      const connNodes: CatalogTreeDataNode[] = [];
+
+      for (const asset of grp.items) {
+        const endpoint = asset.host
+          ? asset.port > 0
+            ? `${asset.host}:${asset.port}`
+            : asset.host
+          : asset.dbName || 'local';
+        const connSelfMatch =
+          groupMatch ||
+          asset.assetName.toLowerCase().includes(q) ||
+          asset.driverKey.toLowerCase().includes(q) ||
+          endpoint.toLowerCase().includes(q);
+
+        const loadedCatalog = catalogByAsset[asset.id];
+        const childTree = loadedCatalog ? convertCatalog(asset, loadedCatalog, connSelfMatch) : undefined;
+        const hasChildMatch = Boolean(childTree && childTree.length > 0);
+
+        if (q && !connSelfMatch && !hasChildMatch) {
+          continue;
+        }
+
+        const isSelected = selectedAsset?.id === asset.id;
+        const isLoading = Boolean(loadingAssetIds[asset.id]);
+        const isSsh = asset.assetKind === 'ssh';
+
+        connNodes.push({
+          key: `conn:${asset.id}`,
+          nodeType: 'connection',
+          asset,
+          isLeaf: isSsh,
+          icon: isLoading ? (
+            <Spin size="small" />
+          ) : isSsh ? (
+            <CloudServerOutlined style={{ color: themeSpec.colors.warning }} />
+          ) : (
+            <DatabaseOutlined style={{ color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textSecondary }} />
+          ),
+          children: isSsh ? undefined : childTree,
+          title: (
+            <Dropdown menu={{ items: buildConnectionContextMenu(asset) }} trigger={['contextMenu']}>
+              <div className="qs-tree-node-wrap">
+                <div style={{ minWidth: 0, overflow: 'hidden', flex: 1 }}>
+                  <Space size={5} style={{ minWidth: 0, width: '100%' }}>
+                    <Tag
+                      style={{
+                        margin: 0,
+                        fontSize: 10,
+                        lineHeight: '14px',
+                        padding: '0 4px',
+                        backgroundColor: isSsh ? themeSpec.colors.bgSubtle : themeSpec.colors.accentSoft,
+                        color: isSsh ? themeSpec.colors.textSecondary : themeSpec.colors.accentText,
+                        borderColor: isSsh ? themeSpec.colors.border : themeSpec.colors.accentBorder
+                      }}
+                    >
+                      {driverShortLabel(asset.driverKey)}
+                    </Tag>
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: isSelected ? 600 : 500,
+                        color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textPrimary,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {asset.assetName}
+                    </span>
+                  </Space>
+                  <div
+                    className="qs-mono"
+                    style={{
+                      fontSize: 10.5,
+                      color: themeSpec.colors.textMuted,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {endpoint}
+                  </div>
+                </div>
+                <EnvBadge env={asset.envTier} style={{ fontSize: 10, lineHeight: '14px', padding: '0 4px' }} />
+              </div>
+            </Dropdown>
+          )
+        });
+      }
+
+      if (q && connNodes.length === 0 && !groupMatch) {
+        continue;
+      }
+
+      result.push({
+        key: `group:${grp.id}`,
+        nodeType: 'group',
+        isLeaf: connNodes.length === 0,
+        icon: <FolderOutlined style={{ color: themeSpec.colors.accent }} />,
+        children: connNodes,
+        title: (
+          <div className="qs-tree-node-wrap">
+            <span style={{ fontWeight: 600, fontSize: 12.5, color: themeSpec.colors.textPrimary }}>
+              {grp.name} ({grp.items.length})
+            </span>
+          </div>
+        )
+      });
+    }
+
+    return result;
+  }, [
+    treeSearch,
+    groupedSections,
+    catalogByAsset,
+    selectedAsset?.id,
+    loadingAssetIds,
+    themeSpec,
+    iconForNode,
+    buildObjectContextMenu,
+    buildConnectionContextMenu
+  ]);
 
   const invalidCount = useMemo(() => {
-    const objs = collectLoadedObjects(rootNodes);
-    return objs.filter((o) => o.health === 'invalid' || o.health === 'warning').length;
-  }, [rootNodes]);
+    let count = 0;
+    Object.values(catalogByAsset).forEach((nodes) => {
+      const objs = collectLoadedObjects(nodes);
+      count += objs.filter((o) => o.health === 'invalid' || o.health === 'warning').length;
+    });
+    return count;
+  }, [catalogByAsset]);
+
+  const handleRefreshAll = async () => {
+    setRefreshingAll(true);
+    try {
+      await Promise.all([refreshAssets(), refreshProjects()]);
+      const loadedAssetIds = Object.keys(catalogByAsset);
+      await Promise.all(
+        loadedAssetIds.map((id) => {
+          const asset = assets.find((a) => a.id === id);
+          return asset ? loadConnectionCatalog(asset, true) : Promise.resolve();
+        })
+      );
+      message.success('已刷新连接与目录');
+    } finally {
+      setRefreshingAll(false);
+    }
+  };
 
   return (
     <div
@@ -569,109 +839,166 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        padding: 10,
         minHeight: 0,
         overflow: 'hidden'
       }}
     >
-      <Space direction="vertical" style={{ width: '100%', marginBottom: 8 }} size={6}>
-        <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space size={6}>
-            <Typography.Text strong>{t('workbench.schemaTree')}</Typography.Text>
-            {invalidCount > 0 && (
-              <Tooltip title={`已加载对象中存在 ${invalidCount} 个失效/告警对象`}>
-                <Badge count={invalidCount} size="small" color={themeSpec.colors.warning} />
-              </Tooltip>
-            )}
-          </Space>
-          <Space size={6}>
-            {selectedAsset && <EnvBadge env={selectedAsset.envTier} />}
-            <Tooltip title="刷新对象目录">
-              <Button
-                size="small"
-                type="text"
-                icon={<ReloadOutlined spin={loadingRoot} />}
-                onClick={() => void loadRootCatalog()}
-              />
+      {/* Compact Qt-style Panel Header */}
+      <div
+        style={{
+          height: 30,
+          padding: '0 10px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          background: themeSpec.colors.bgPanelHeader,
+          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+          flexShrink: 0
+        }}
+      >
+        <Space size={6}>
+          <Typography.Text strong style={{ fontSize: 12 }}>
+            连接与对象导航
+          </Typography.Text>
+          {invalidCount > 0 && (
+            <Tooltip title={`已加载对象中存在 ${invalidCount} 个失效/告警对象`}>
+              <Badge count={invalidCount} size="small" color={themeSpec.colors.warning} />
             </Tooltip>
-          </Space>
+          )}
         </Space>
+        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+          {assets.length} 个连接
+        </Typography.Text>
+      </div>
 
-        <Select
-          size="small"
-          style={{ width: '100%' }}
-          value={selectedAsset?.id}
-          onChange={onSelectAsset}
-          placeholder="选择数据库资产"
-          options={assets.map((a) => ({
-            value: a.id,
-            label: `${a.assetName} (${a.driverKey})`
-          }))}
-        />
-
-        {databases.length > 0 && (
-          <Select
-            size="small"
-            style={{ width: '100%' }}
-            value={selectedDb}
-            onChange={(db) => {
-              onSelectDb(db);
-              const target = findNodeById(rootNodes, `db:${db}`);
-              if (target && !expandedKeys.includes(target.id)) {
-                setExpandedKeys((prev) => [...prev, target.id]);
-              }
-            }}
-            prefix={<DatabaseOutlined />}
-            options={databases.map((d) => ({ value: d, label: d }))}
-          />
-        )}
-
-        <Input
-          size="small"
-          prefix={<SearchOutlined style={{ color: themeSpec.colors.textMuted }} />}
-          placeholder="过滤对象、表或列名"
-          value={treeSearch}
-          onChange={(e) => setTreeSearch(e.target.value)}
-          allowClear
-        />
-      </Space>
-
-      <div style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
-        {loadingRoot && rootNodes.length === 0 ? (
-          <div style={{ padding: 28, textAlign: 'center' }}>
-            <Spin size="small" />
+      {/* Multi-Connection Grouped Tree */}
+      <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
+        {assets.length === 0 ? (
+          <div style={{ padding: 24, textAlign: 'center' }}>
+            <Empty description="暂无连接资产" image={Empty.PRESENTED_IMAGE_SIMPLE}>
+              <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                导入本地 Quesail 连接
+              </Button>
+            </Empty>
           </div>
         ) : (
           <Tree<CatalogTreeDataNode>
             showIcon
             blockNode
-            treeData={filteredTreeData}
+            treeData={treeData}
             loadedKeys={loadedKeys}
             expandedKeys={expandedKeys}
+            selectedKeys={selectedAsset ? [`conn:${selectedAsset.id}`] : []}
             onExpand={(keys) => setExpandedKeys(keys)}
             loadData={handleLoadData}
+            onSelect={(_, info) => {
+              const node = info.node as unknown as CatalogTreeDataNode;
+              if (node.asset) {
+                onSelectAsset(node.asset.id);
+              }
+              if (node.rawNode?.kind === 'database') {
+                onSelectDb(node.rawNode.database || node.rawNode.name);
+              }
+            }}
             onDoubleClick={(_, treeNode) => {
-              const raw = treeNode.rawNode;
-              if (raw.kind === 'table' || raw.kind === 'view' || raw.kind === 'materialized_view') {
-                actions.onOpenTableData(raw);
-              } else if (
-                raw.kind === 'function' ||
-                raw.kind === 'procedure' ||
-                raw.kind === 'package' ||
-                raw.kind === 'trigger' ||
-                raw.kind === 'sequence' ||
-                raw.kind === 'event'
-              ) {
-                actions.onOpenObjectSource(raw);
-              } else if (raw.kind === 'schema' || raw.kind === 'folder') {
-                const k = raw.id;
+              if (treeNode.nodeType === 'group') {
+                const k = String(treeNode.key);
                 setExpandedKeys((prev) =>
                   prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
                 );
+                return;
+              }
+              if (treeNode.nodeType === 'connection' && treeNode.asset) {
+                const asset = treeNode.asset;
+                onSelectAsset(asset.id);
+                if (asset.assetKind === 'ssh') {
+                  actions.onOpenSshOps?.(asset);
+                  return;
+                }
+                const k = `conn:${asset.id}`;
+                const isExpanded = expandedKeys.includes(k);
+                setExpandedKeys((prev) => (isExpanded ? prev.filter((x) => x !== k) : [...prev, k]));
+                if (!isExpanded && !catalogByAsset[asset.id]) {
+                  void loadConnectionCatalog(asset, false);
+                }
+                return;
+              }
+              if (treeNode.nodeType === 'catalog' && treeNode.rawNode && treeNode.asset) {
+                const raw = treeNode.rawNode;
+                const asset = treeNode.asset;
+                onSelectAsset(asset.id);
+                if (raw.kind === 'table' || raw.kind === 'view' || raw.kind === 'materialized_view') {
+                  actions.onOpenTableData(raw, asset);
+                } else if (
+                  raw.kind === 'function' ||
+                  raw.kind === 'procedure' ||
+                  raw.kind === 'package' ||
+                  raw.kind === 'trigger' ||
+                  raw.kind === 'sequence' ||
+                  raw.kind === 'event'
+                ) {
+                  actions.onOpenObjectSource(raw, asset);
+                } else if (
+                  raw.kind === 'database' ||
+                  raw.kind === 'schema' ||
+                  raw.kind === 'folder'
+                ) {
+                  const k = catNodeKey(asset.id, raw.id);
+                  setExpandedKeys((prev) =>
+                    prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
+                  );
+                }
               }
             }}
           />
         )}
+      </div>
+
+      {/* Compact Qt-style Bottom Bar (Search + Refresh + Collapse All + Import) */}
+      <div
+        style={{
+          padding: '6px 8px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          background: themeSpec.colors.bgPanelHeader,
+          borderTop: `1px solid ${themeSpec.colors.borderSubtle}`,
+          flexShrink: 0
+        }}
+      >
+        <Input
+          size="small"
+          prefix={<SearchOutlined style={{ color: themeSpec.colors.textMuted }} />}
+          placeholder="搜索连接、表或对象"
+          value={treeSearch}
+          onChange={(e) => setTreeSearch(e.target.value)}
+          allowClear
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        <Tooltip title="刷新连接与目录">
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined spin={refreshingAll} />}
+            onClick={() => void handleRefreshAll()}
+          />
+        </Tooltip>
+        <Tooltip title="全部折叠">
+          <Button
+            size="small"
+            type="text"
+            icon={<MinusSquareOutlined />}
+            onClick={() => setExpandedKeys([])}
+          />
+        </Tooltip>
+        <Tooltip title="导入本地 Quesail 连接">
+          <Button
+            size="small"
+            type="text"
+            icon={<ImportOutlined />}
+            onClick={() => setImportModalOpen(true)}
+          />
+        </Tooltip>
       </div>
     </div>
   );

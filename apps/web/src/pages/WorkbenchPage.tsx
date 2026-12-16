@@ -1,21 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Space, Tabs, Tag, Typography } from 'antd';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Space, Tabs } from 'antd';
 import {
   CodeOutlined,
   FileTextOutlined,
-  HistoryOutlined,
   PlusOutlined,
-  SearchOutlined,
   TableOutlined,
   ToolOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons';
 import { useApp } from '../contexts/AppContext';
-import { useI18n } from '../i18n';
-import type { CatalogNode } from '../types/api';
+import type { AssetItem, CatalogNode } from '../types/api';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
-import { EnvBadge } from '../components/EnvBadge';
 import { SplitPane } from '../components/workbench/SplitPane';
 import { CatalogTreePane, type CatalogTreeActions } from '../components/workbench/CatalogTreePane';
 import { QueryTabView } from '../components/workbench/QueryTabView';
@@ -79,8 +75,8 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
 
 export const WorkbenchPage: React.FC = () => {
   const navigate = useNavigate();
-  const { assets, activeAssetId, setActiveAssetId, themeSpec } = useApp();
-  const { t } = useI18n();
+  const location = useLocation();
+  const { assets, projects, activeAssetId, setActiveAssetId } = useApp();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
   const selectedAsset = useMemo(
@@ -142,67 +138,102 @@ export const WorkbenchPage: React.FC = () => {
   }, []);
 
   const handleNewQuery = useCallback(
-    (initialSql?: string, title?: string) => {
-      const queryCount = tabs.filter((tb) => tb.kind === 'query').length + 1;
-      const nextKey = `query-${Date.now()}`;
-      const newTab: WorkspaceTab = {
-        key: nextKey,
-        kind: 'query',
-        title: title || `查询 ${queryCount}`,
-        assetId: selectedAsset?.id || '',
-        database: selectedDb,
-        sql: initialSql ?? 'SELECT 1;'
-      };
-      setTabs((prev) => [...prev, newTab]);
+    (initialSql?: string, title?: string, targetAssetId?: string) => {
+      const resolvedAsset =
+        (targetAssetId ? dbAssets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
+      const nextKey = `query-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      setTabs((prev) => {
+        const queryCount = prev.filter((tb) => tb.kind === 'query').length + 1;
+        const newTab: WorkspaceTab = {
+          key: nextKey,
+          kind: 'query',
+          title: title || `查询 ${queryCount}`,
+          assetId: resolvedAsset?.id || '',
+          database: resolvedAsset?.id === selectedAsset?.id ? selectedDb : resolvedAsset?.dbName,
+          sql: initialSql ?? 'SELECT 1;'
+        };
+        return [...prev, newTab];
+      });
       setActiveTabKey(nextKey);
     },
-    [tabs, selectedAsset, selectedDb]
+    [dbAssets, selectedAsset, selectedDb]
   );
+
+  // Listen for Top QuickEntryBar & Bottom StatusBar events
+  useEffect(() => {
+    const onNewQueryEvent = () => {
+      handleNewQuery();
+    };
+    const onOpenPaletteEvent = () => {
+      setPaletteOpen(true);
+    };
+    window.addEventListener('quesail:new-query', onNewQueryEvent);
+    window.addEventListener('quesail:open-palette', onOpenPaletteEvent);
+    return () => {
+      window.removeEventListener('quesail:new-query', onNewQueryEvent);
+      window.removeEventListener('quesail:open-palette', onOpenPaletteEvent);
+    };
+  }, [handleNewQuery]);
+
+  // Handle cross-route triggers (e.g., clicking "新建查询" or "⌘K" from another page)
+  useEffect(() => {
+    const state = location.state as { newQuery?: boolean; openPalette?: boolean } | null;
+    if (state?.newQuery) {
+      handleNewQuery();
+      navigate('.', { replace: true, state: null });
+    } else if (state?.openPalette) {
+      setPaletteOpen(true);
+      navigate('.', { replace: true, state: null });
+    }
+  }, [location.state, handleNewQuery, navigate]);
 
   const treeActions = useMemo<CatalogTreeActions>(
     () => ({
-      onOpenTableData: (node) => {
-        if (!selectedAsset) return;
+      onOpenTableData: (node, assetOverride) => {
+        const targetAsset = assetOverride || selectedAsset;
+        if (!targetAsset) return;
         const sc = node.schema || 'public';
         const tbl = node.table || node.name;
-        const db = node.database || selectedDb;
+        const db = node.database || (targetAsset.id === selectedAsset?.id ? selectedDb : targetAsset.dbName);
         openOrFocusTab({
-          key: `data:${selectedAsset.id}:${db || ''}:${sc}.${tbl}`,
+          key: `data:${targetAsset.id}:${db || ''}:${sc}.${tbl}`,
           kind: 'table_data',
           title: `${sc}.${tbl} [数据]`,
-          assetId: selectedAsset.id,
+          assetId: targetAsset.id,
           database: db,
           schema: sc,
           table: tbl,
           node
         });
       },
-      onOpenTableDesign: (node) => {
-        if (!selectedAsset) return;
+      onOpenTableDesign: (node, assetOverride) => {
+        const targetAsset = assetOverride || selectedAsset;
+        if (!targetAsset) return;
         const sc = node.schema || 'public';
         const tbl = node.table || node.name;
-        const db = node.database || selectedDb;
+        const db = node.database || (targetAsset.id === selectedAsset?.id ? selectedDb : targetAsset.dbName);
         openOrFocusTab({
-          key: `design:${selectedAsset.id}:${db || ''}:${sc}.${tbl}`,
+          key: `design:${targetAsset.id}:${db || ''}:${sc}.${tbl}`,
           kind: 'table_design',
           title: `${sc}.${tbl} [结构]`,
-          assetId: selectedAsset.id,
+          assetId: targetAsset.id,
           database: db,
           schema: sc,
           table: tbl,
           node
         });
       },
-      onOpenObjectSource: (node) => {
-        if (!selectedAsset) return;
+      onOpenObjectSource: (node, assetOverride) => {
+        const targetAsset = assetOverride || selectedAsset;
+        if (!targetAsset) return;
         const sc = node.schema || 'public';
         const name = node.table || node.name;
-        const db = node.database || selectedDb;
+        const db = node.database || (targetAsset.id === selectedAsset?.id ? selectedDb : targetAsset.dbName);
         openOrFocusTab({
-          key: `source:${selectedAsset.id}:${db || ''}:${node.kind}:${sc}.${name}`,
+          key: `source:${targetAsset.id}:${db || ''}:${node.kind}:${sc}.${name}`,
           kind: 'object_source',
           title: `${name} [源码]`,
-          assetId: selectedAsset.id,
+          assetId: targetAsset.id,
           database: db,
           schema: sc,
           objectName: name,
@@ -210,15 +241,16 @@ export const WorkbenchPage: React.FC = () => {
           node
         });
       },
-      onOpenObjectsList: (node, objects) => {
-        if (!selectedAsset) return;
-        const db = node.database || selectedDb;
+      onOpenObjectsList: (node, objects, assetOverride) => {
+        const targetAsset = assetOverride || selectedAsset;
+        if (!targetAsset) return;
+        const db = node.database || (targetAsset.id === selectedAsset?.id ? selectedDb : targetAsset.dbName);
         const label = node.schema ? `${node.schema} · ${node.name}` : node.name;
         openOrFocusTab({
-          key: `list:${selectedAsset.id}:${node.id}`,
+          key: `list:${targetAsset.id}:${node.id}`,
           kind: 'objects_list',
           title: `${label} [对象]`,
-          assetId: selectedAsset.id,
+          assetId: targetAsset.id,
           database: db,
           schema: node.schema,
           folderKind: node.folderKind,
@@ -226,35 +258,52 @@ export const WorkbenchPage: React.FC = () => {
           objects
         });
       },
-      onNewQuery: (sql, title) => handleNewQuery(sql, title),
-      onGenerateSelect: (node) => {
+      onNewQuery: (sql, title, assetId) => handleNewQuery(sql, title, assetId),
+      onGenerateSelect: (node, assetOverride) => {
         const fullName = node.schema ? `${node.schema}.${node.table || node.name}` : node.table || node.name;
         const stmt = `SELECT *\nFROM ${fullName}\nLIMIT 100;`;
         if (activeTab && activeTab.kind === 'query') {
           setTabs((prev) =>
             prev.map((tb) =>
               tb.key === activeTab.key
-                ? { ...tb, sql: tb.sql?.trim() ? `${tb.sql.trimEnd()}\n\n${stmt}` : stmt }
+                ? {
+                    ...tb,
+                    assetId: assetOverride?.id || tb.assetId,
+                    database: node.database || tb.database,
+                    sql: tb.sql?.trim() ? `${tb.sql.trimEnd()}\n\n${stmt}` : stmt
+                  }
                 : tb
             )
           );
           setActiveTabKey(activeTab.key);
         } else {
-          handleNewQuery(stmt, `SELECT ${node.name}`);
+          handleNewQuery(stmt, `SELECT ${node.name}`, assetOverride?.id);
         }
       },
-      onSubmitTicket: (sql, title) => {
+      onSubmitTicket: (sql, title, assetId) => {
         navigate('/tickets', {
           state: {
             prefillSql: sql,
-            assetId: selectedAsset?.id,
+            assetId: assetId || selectedAsset?.id,
             kind: 'sql_change',
             title
           }
         });
+      },
+      onOpenSshOps: (sshAsset: AssetItem) => {
+        setActiveAssetId(sshAsset.id);
+        navigate('/ops');
+      },
+      onEditAsset: (targetAsset: AssetItem) => {
+        navigate('/admin', {
+          state: {
+            tab: 'assets',
+            editAssetId: targetAsset.id
+          }
+        });
       }
     }),
-    [selectedAsset, selectedDb, openOrFocusTab, handleNewQuery, activeTab, navigate]
+    [selectedAsset, selectedDb, openOrFocusTab, handleNewQuery, activeTab, navigate, setActiveAssetId]
   );
 
   const insertHistorySql = (sqlText: string) => {
@@ -273,177 +322,136 @@ export const WorkbenchPage: React.FC = () => {
 
   return (
     <ProdWatermarkGuard asset={selectedAsset}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0, height: '100%' }}>
-        {/* Compact Top Workspace Strip */}
-        <div
-          className="qs-panel-card"
-          style={{
-            padding: '6px 10px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-            flexShrink: 0
-          }}
-        >
-          <Space wrap size={8}>
-            {selectedAsset && <EnvBadge env={selectedAsset.envTier} />}
-            <Typography.Text strong>{selectedAsset?.assetName || '未选择数据库资产'}</Typography.Text>
-            {selectedAsset && (
-              <Tag className="qs-mono" style={{ margin: 0 }}>
-                {selectedAsset.driverKey} · {selectedAsset.host}:{selectedAsset.port}
-              </Tag>
-            )}
-            {selectedDb && (
-              <Tag color="blue" style={{ margin: 0 }}>
-                DB: {selectedDb}
-              </Tag>
-            )}
-            {selectedAsset && (selectedAsset.readOnly || selectedAsset.envTier === 'prod') && (
-              <Alert
-                type="info"
-                showIcon
-                message={t('workbench.readOnlyNotice')}
-                style={{ padding: '2px 10px', fontSize: 12 }}
-              />
-            )}
-          </Space>
-
-          <Space size={6}>
-            <Button size="small" icon={<PlusOutlined />} onClick={() => handleNewQuery()}>
-              {t('workbench.newTab')}
-            </Button>
-            <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
-              {t('workbench.history')}
-            </Button>
-            <Button
-              size="small"
-              icon={<SearchOutlined />}
-              onClick={() => setPaletteOpen(true)}
-              style={{
-                borderColor: themeSpec.colors.accentBorder,
-                color: themeSpec.colors.accentText
-              }}
-            >
-              {t('workbench.commandPalette')} (⌘K)
-            </Button>
-          </Space>
-        </div>
-
-        {/* Main SplitPane: Left CatalogTreePane / Right Multi-Type Workspace Tabs */}
-        <div style={{ flex: 1, minHeight: 0 }}>
-          <SplitPane
-            direction="horizontal"
-            storageKey="quesail_wb_main_split_v1"
-            defaultRatio={0.23}
-            minFirstPx={220}
-            minSecondPx={420}
-            first={
-              <CatalogTreePane
-                assets={dbAssets}
-                selectedAsset={selectedAsset}
-                onSelectAsset={(id) => setActiveAssetId(id)}
-                selectedDb={selectedDb}
-                onSelectDb={setSelectedDb}
-                actions={treeActions}
-                onSchemaMapChange={setSchemaCompletionMap}
-                onCatalogObjectsChange={setCatalogObjects}
-              />
-            }
-            second={
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%' }}>
-                <Tabs
-                  className="qs-workbench-tabs"
-                  type="editable-card"
-                  size="small"
-                  activeKey={activeTab?.key}
-                  onChange={setActiveTabKey}
-                  onEdit={(targetKey, action) => {
-                    if (action === 'add') {
-                      handleNewQuery();
-                    } else if (action === 'remove' && tabs.length > 1) {
-                      const idx = tabs.findIndex((tb) => tb.key === targetKey);
-                      const next = tabs.filter((tb) => tb.key !== targetKey);
-                      setTabs(next);
-                      if (activeTabKey === targetKey) {
-                        const fallback = next[Math.max(0, idx - 1)] || next[0];
-                        if (fallback) setActiveTabKey(fallback.key);
-                      }
+      <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}>
+        <SplitPane
+          direction="horizontal"
+          storageKey="quesail_wb_main_split_v1"
+          defaultRatio={0.21}
+          minFirstPx={220}
+          minSecondPx={460}
+          first={
+            <CatalogTreePane
+              assets={assets}
+              projects={projects}
+              selectedAsset={assets.find((a) => a.id === activeAssetId) || selectedAsset}
+              onSelectAsset={(id) => setActiveAssetId(id)}
+              selectedDb={selectedDb}
+              onSelectDb={setSelectedDb}
+              actions={treeActions}
+              onSchemaMapChange={setSchemaCompletionMap}
+              onCatalogObjectsChange={setCatalogObjects}
+            />
+          }
+          second={
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%' }}>
+              <Tabs
+                className="qs-workbench-tabs"
+                type="editable-card"
+                size="small"
+                activeKey={activeTab?.key}
+                onChange={setActiveTabKey}
+                onEdit={(targetKey, action) => {
+                  if (action === 'add') {
+                    handleNewQuery();
+                  } else if (action === 'remove' && tabs.length > 1) {
+                    const idx = tabs.findIndex((tb) => tb.key === targetKey);
+                    const next = tabs.filter((tb) => tb.key !== targetKey);
+                    setTabs(next);
+                    if (activeTabKey === targetKey) {
+                      const fallback = next[Math.max(0, idx - 1)] || next[0];
+                      if (fallback) setActiveTabKey(fallback.key);
                     }
-                  }}
-                  addIcon={<PlusOutlined />}
-                  items={tabs.map((tb) => {
-                    const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
-                    const tabDb = tb.database || selectedDb;
-                    let content: React.ReactNode = null;
+                  }
+                }}
+                addIcon={<PlusOutlined />}
+                items={tabs.map((tb) => {
+                  const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
+                  const tabDb = tb.database || (tabAsset?.id === selectedAsset?.id ? selectedDb : tabAsset?.dbName);
+                  let content: React.ReactNode = null;
 
-                    if (tb.kind === 'query') {
-                      content = (
-                        <QueryTabView
-                          tabKey={tb.key}
-                          asset={tabAsset}
-                          database={tabDb}
-                          sql={tb.sql || ''}
-                          onChangeSql={(nextSql) =>
-                            setTabs((prev) =>
-                              prev.map((item) => (item.key === tb.key ? { ...item, sql: nextSql } : item))
+                  if (tb.kind === 'query') {
+                    content = (
+                      <QueryTabView
+                        tabKey={tb.key}
+                        asset={tabAsset}
+                        dbAssets={dbAssets}
+                        database={tabDb}
+                        sql={tb.sql || ''}
+                        onChangeSql={(nextSql) =>
+                          setTabs((prev) =>
+                            prev.map((item) => (item.key === tb.key ? { ...item, sql: nextSql } : item))
+                          )
+                        }
+                        onChangeAsset={(nextAssetId) => {
+                          const nextAsset = dbAssets.find((a) => a.id === nextAssetId);
+                          setActiveAssetId(nextAssetId);
+                          setTabs((prev) =>
+                            prev.map((item) =>
+                              item.key === tb.key
+                                ? { ...item, assetId: nextAssetId, database: nextAsset?.dbName }
+                                : item
                             )
-                          }
-                          schemaCompletionMap={schemaCompletionMap}
-                          onOpenHistory={() => setHistoryOpen(true)}
-                        />
-                      );
-                    } else if (tb.kind === 'table_data') {
-                      content = (
-                        <TableDataTabView
-                          asset={tabAsset}
-                          database={tabDb}
-                          schema={tb.schema || 'public'}
-                          table={tb.table || tb.title}
-                        />
-                      );
-                    } else if (tb.kind === 'table_design') {
-                      content = (
-                        <TableDesignTabView
-                          asset={tabAsset}
-                          database={tabDb}
-                          schema={tb.schema || 'public'}
-                          table={tb.table || tb.title}
-                        />
-                      );
-                    } else if (tb.kind === 'object_source' && tb.node) {
-                      content = <ObjectSourceTabView asset={tabAsset} node={tb.node} />;
-                    } else if (tb.kind === 'objects_list') {
-                      content = (
-                        <ObjectsListTabView
-                          title={tb.title}
-                          objects={tb.objects || []}
-                          onOpenTableData={treeActions.onOpenTableData}
-                          onOpenTableDesign={treeActions.onOpenTableDesign}
-                          onOpenObjectSource={treeActions.onOpenObjectSource}
-                          onSubmitTicket={treeActions.onSubmitTicket}
-                        />
-                      );
-                    }
+                          );
+                        }}
+                        onChangeDatabase={(nextDb) => {
+                          setSelectedDb(nextDb);
+                          setTabs((prev) =>
+                            prev.map((item) => (item.key === tb.key ? { ...item, database: nextDb } : item))
+                          );
+                        }}
+                        schemaCompletionMap={schemaCompletionMap}
+                        onOpenHistory={() => setHistoryOpen(true)}
+                      />
+                    );
+                  } else if (tb.kind === 'table_data') {
+                    content = (
+                      <TableDataTabView
+                        asset={tabAsset}
+                        database={tabDb}
+                        schema={tb.schema || 'public'}
+                        table={tb.table || tb.title}
+                      />
+                    );
+                  } else if (tb.kind === 'table_design') {
+                    content = (
+                      <TableDesignTabView
+                        asset={tabAsset}
+                        database={tabDb}
+                        schema={tb.schema || 'public'}
+                        table={tb.table || tb.title}
+                      />
+                    );
+                  } else if (tb.kind === 'object_source' && tb.node) {
+                    content = <ObjectSourceTabView asset={tabAsset} node={tb.node} />;
+                  } else if (tb.kind === 'objects_list') {
+                    content = (
+                      <ObjectsListTabView
+                        title={tb.title}
+                        objects={tb.objects || []}
+                        onOpenTableData={treeActions.onOpenTableData}
+                        onOpenTableDesign={treeActions.onOpenTableDesign}
+                        onOpenObjectSource={treeActions.onOpenObjectSource}
+                        onSubmitTicket={treeActions.onSubmitTicket}
+                      />
+                    );
+                  }
 
-                    return {
-                      key: tb.key,
-                      label: (
-                        <Space size={5}>
-                          {tabIcon(tb.kind)}
-                          <span>{tb.title}</span>
-                        </Space>
-                      ),
-                      closable: tabs.length > 1,
-                      children: content
-                    };
-                  })}
-                />
-              </div>
-            }
-          />
-        </div>
+                  return {
+                    key: tb.key,
+                    label: (
+                      <Space size={5}>
+                        {tabIcon(tb.kind)}
+                        <span>{tb.title}</span>
+                      </Space>
+                    ),
+                    closable: tabs.length > 1,
+                    children: content
+                  };
+                })}
+              />
+            </div>
+          }
+        />
       </div>
 
       <SqlHistoryDrawer

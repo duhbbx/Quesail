@@ -7,7 +7,7 @@ import {
   setOfflineMode,
   subscribeOfflineMode
 } from '../api/client';
-import type { AssetItem, AuthUser, EnvPolicyItem, HealthResponse } from '../types/api';
+import type { AssetItem, AuthUser, EnvPolicyItem, HealthResponse, ProjectItem } from '../types/api';
 import {
   QUESAIL_THEMES,
   applyThemeCssVariables,
@@ -28,11 +28,16 @@ interface AppContextValue {
   setThemeId: (id: QuesailThemeId) => void;
   assets: AssetItem[];
   refreshAssets: () => Promise<void>;
+  projects: ProjectItem[];
+  refreshProjects: () => Promise<void>;
   activeAssetId: string | null;
   setActiveAssetId: (id: string | null) => void;
   activeAsset: AssetItem | null;
   envPolicies: EnvPolicyItem[];
   refreshEnvPolicies: () => Promise<void>;
+  importModalOpen: boolean;
+  setImportModalOpen: (open: boolean) => void;
+  triggerNewQuery: () => void;
   logout: () => void;
 }
 
@@ -44,8 +49,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offlineMode, setOfflineState] = useState<boolean>(getOfflineMode());
   const [assets, setAssets] = useState<AssetItem[]>([]);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const [themeId, setThemeIdState] = useState<QuesailThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as QuesailThemeId | null;
@@ -79,6 +86,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshProjects = useCallback(async () => {
+    try {
+      const res = await api.listProjects();
+      setProjects(Array.isArray(res?.items) ? res.items : []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const refreshEnvPolicies = useCallback(async () => {
     try {
       const res = await api.listEnvPolicies();
@@ -86,6 +102,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore
     }
+  }, []);
+
+  const triggerNewQuery = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('quesail:new-query'));
   }, []);
 
   useEffect(() => {
@@ -103,7 +123,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const me = await api.me();
           if (active) {
             setUser(me);
-            await Promise.all([refreshAssets(), refreshEnvPolicies()]);
+            await Promise.all([refreshAssets(), refreshProjects(), refreshEnvPolicies()]);
           }
         } catch {
           setAccessToken(null);
@@ -114,14 +134,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshEnvPolicies]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies]);
 
   useEffect(() => {
     if (user) {
       void refreshAssets();
+      void refreshProjects();
       void refreshEnvPolicies();
     }
-  }, [user, refreshAssets, refreshEnvPolicies]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies]);
 
   const logout = useCallback(() => {
     setAccessToken(null);
@@ -146,11 +167,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setThemeId,
       assets,
       refreshAssets,
+      projects,
+      refreshProjects,
       activeAssetId,
       setActiveAssetId,
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      importModalOpen,
+      setImportModalOpen,
+      triggerNewQuery,
       logout
     }),
     [
@@ -163,10 +189,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setThemeId,
       assets,
       refreshAssets,
+      projects,
+      refreshProjects,
       activeAssetId,
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      importModalOpen,
+      triggerNewQuery,
       logout
     ]
   );

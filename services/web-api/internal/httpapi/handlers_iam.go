@@ -419,6 +419,22 @@ func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"asset": asset})
 }
 
+func (s *Server) handleImportQuesailConnections(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req QuesailImportRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := ImportQuesailConnections(r.Context(), s.store, req)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "import_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "asset", "import_quesail_connections", "medium", clientIP(r), res)
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
 	assetID := r.PathValue("assetId")

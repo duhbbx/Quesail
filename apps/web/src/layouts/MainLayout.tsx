@@ -1,25 +1,32 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Alert,
   Avatar,
+  Button,
   Dropdown,
   Layout,
-  Menu,
   Select,
   Space,
   Tag,
+  Tooltip,
   Typography
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
+  ApiOutlined,
   AuditOutlined,
   BgColorsOutlined,
   CodeOutlined,
+  ConsoleSqlOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   FileTextOutlined,
   GlobalOutlined,
+  ImportOutlined,
+  LinkOutlined,
   LogoutOutlined,
+  PlusOutlined,
+  SearchOutlined,
   SettingOutlined,
   ShareAltOutlined,
   UserOutlined
@@ -28,11 +35,11 @@ import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
 import { EnvBadge } from '../components/EnvBadge';
+import { ImportQuesailModal } from '../components/workbench/ImportQuesailModal';
 
-const { Header, Sider, Content } = Layout;
+const { Content } = Layout;
 
 export const MainLayout: React.FC = () => {
-  const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const {
@@ -43,9 +50,9 @@ export const MainLayout: React.FC = () => {
     setThemeId,
     themeSpec,
     assets,
-    activeAssetId,
-    setActiveAssetId,
     activeAsset,
+    setImportModalOpen,
+    triggerNewQuery,
     logout
   } = useApp();
   const { lang, setLang, t } = useI18n();
@@ -60,183 +67,301 @@ export const MainLayout: React.FC = () => {
     'admin'
   ];
 
-  const menuItems = useMemo(() => {
+  const navItems = useMemo(() => {
     const all = [
-      { key: '/', menuId: 'workbench', icon: <DatabaseOutlined />, label: t('nav.workbench') },
-      { key: '/tickets', menuId: 'tickets', icon: <FileTextOutlined />, label: t('nav.tickets') },
-      { key: '/workflows', menuId: 'workflows', icon: <ShareAltOutlined />, label: t('nav.workflows') },
-      { key: '/diagnostics', menuId: 'diagnostics', icon: <DashboardOutlined />, label: t('nav.diagnostics') },
-      { key: '/ops', menuId: 'ops', icon: <CodeOutlined />, label: t('nav.ops') },
-      { key: '/audit', menuId: 'audit', icon: <AuditOutlined />, label: t('nav.audit') },
-      { key: '/admin', menuId: 'admin', icon: <SettingOutlined />, label: t('nav.admin') }
+      { key: '/', menuId: 'workbench', icon: <DatabaseOutlined style={{ fontSize: 15 }} />, label: '工作台' },
+      { key: '/tickets', menuId: 'tickets', icon: <FileTextOutlined style={{ fontSize: 15 }} />, label: '工单审批' },
+      { key: '/workflows', menuId: 'workflows', icon: <ShareAltOutlined style={{ fontSize: 15 }} />, label: '审批流' },
+      { key: '/diagnostics', menuId: 'diagnostics', icon: <DashboardOutlined style={{ fontSize: 15 }} />, label: '巡检监控' },
+      { key: '/ops', menuId: 'ops', icon: <CodeOutlined style={{ fontSize: 15 }} />, label: 'SSH 运维' },
+      { key: '/audit', menuId: 'audit', icon: <AuditOutlined style={{ fontSize: 15 }} />, label: '审计' },
+      { key: '/admin', menuId: 'admin', icon: <SettingOutlined style={{ fontSize: 15 }} />, label: '后台管理' }
     ];
-    return all
-      .filter((item) => allowedMenus.includes(item.menuId) || user?.roles.includes('super_admin'))
-      .map(({ key, icon, label }) => ({ key, icon, label }));
-  }, [allowedMenus, t, user]);
+    return all.filter((item) => allowedMenus.includes(item.menuId) || user?.roles.includes('super_admin'));
+  }, [allowedMenus, user]);
 
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/admin')) return '/admin';
-    const found = menuItems.find((m) => m.key !== '/' && location.pathname.startsWith(m.key));
+    const found = navItems.find((m) => m.key !== '/' && location.pathname.startsWith(m.key));
     return found ? found.key : '/';
-  }, [location.pathname, menuItems]);
+  }, [location.pathname, navItems]);
+
+  const isWorkbenchRoute = location.pathname === '/';
+
+  const handleNewQueryClick = () => {
+    if (isWorkbenchRoute) {
+      triggerNewQuery();
+    } else {
+      navigate('/', { state: { newQuery: true } });
+    }
+  };
+
+  const handleCommandPaletteClick = () => {
+    if (isWorkbenchRoute) {
+      window.dispatchEvent(new CustomEvent('quesail:open-palette'));
+    } else {
+      navigate('/', { state: { openPalette: true } });
+    }
+  };
+
+  const connectionMenuItems: MenuProps['items'] = [
+    {
+      key: 'new-conn',
+      icon: <PlusOutlined />,
+      label: '新建连接',
+      onClick: () => navigate('/admin', { state: { tab: 'assets', openCreateAsset: true } })
+    },
+    {
+      key: 'import-quesail',
+      icon: <ImportOutlined />,
+      label: '导入本地 Quesail 连接',
+      onClick: () => setImportModalOpen(true)
+    },
+    { type: 'divider' },
+    {
+      key: 'manage-conn',
+      icon: <SettingOutlined />,
+      label: '管理连接',
+      onClick: () => navigate('/admin', { state: { tab: 'assets' } })
+    }
+  ];
+
+  const isSqlite = health?.sqliteSingleNodeWarning || health?.dbDriver === 'sqlite';
 
   return (
-    <Layout style={{ height: '100vh', overflow: 'hidden' }}>
-      <Sider
-        collapsible
-        collapsed={collapsed}
-        onCollapse={setCollapsed}
-        width={220}
-        theme={themeSpec.isDark ? 'dark' : 'light'}
-        style={{ borderRight: `1px solid ${themeSpec.colors.borderSubtle}` }}
-      >
+    <Layout style={{ height: '100vh', width: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+      {/* Top QuickEntryBar (Desktop Quesail Qt Ribbon Style) */}
+      <header className="qs-quick-bar">
         <div
           style={{
-            height: 52,
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
-            padding: collapsed ? '0 20px' : '0 16px',
-            borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+            gap: 4,
+            minWidth: 0,
+            flex: 1,
+            overflowX: 'auto',
+            overflowY: 'hidden'
           }}
         >
-          <img src="/quesail-logo.svg" alt="Quesail" style={{ width: 28, height: 28, flexShrink: 0 }} />
-          {!collapsed && (
-            <Typography.Text strong style={{ fontSize: 15, whiteSpace: 'nowrap' }}>
-              Quesail Platform
-            </Typography.Text>
-          )}
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[selectedKey]}
-          items={menuItems}
-          onClick={({ key }) => navigate(key)}
-          style={{ borderInlineEnd: 0, paddingTop: 6 }}
-        />
-      </Sider>
+          <div
+            onClick={() => navigate('/')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '0 6px',
+              cursor: 'pointer',
+              flexShrink: 0
+            }}
+            title="Quesail Platform"
+          >
+            <img src="/quesail-logo.svg" alt="Quesail" style={{ width: 24, height: 24, flexShrink: 0 }} />
+          </div>
 
-      <Layout style={{ minWidth: 0, overflow: 'hidden' }}>
-        <Header
-          style={{
-            height: 52,
-            lineHeight: '52px',
-            padding: '0 16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
-          }}
-        >
-          <Space size={10}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {t('header.activeAsset')}:
-            </Typography.Text>
+          <Dropdown menu={{ items: connectionMenuItems }} trigger={['click']}>
+            <button type="button" className="qs-quick-btn">
+              <LinkOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+              <span>连接</span>
+            </button>
+          </Dropdown>
+
+          <button type="button" className="qs-quick-btn" onClick={handleNewQueryClick}>
+            <ConsoleSqlOutlined style={{ fontSize: 15, color: themeSpec.colors.accent }} />
+            <span>新建查询</span>
+          </button>
+
+          <div
+            style={{
+              width: 1,
+              height: 28,
+              background: themeSpec.colors.borderSubtle,
+              margin: '0 4px',
+              flexShrink: 0
+            }}
+          />
+
+          {navItems.map((item) => {
+            const active = selectedKey === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className="qs-quick-btn"
+                data-active={active ? 'true' : 'false'}
+                onClick={() => navigate(item.key)}
+                style={
+                  active
+                    ? {
+                        backgroundColor: themeSpec.colors.accentSoft,
+                        borderColor: themeSpec.colors.accentBorder,
+                        color: themeSpec.colors.accent
+                      }
+                    : undefined
+                }
+              >
+                <span style={{ color: active ? themeSpec.colors.accent : themeSpec.colors.textSecondary, lineHeight: 1 }}>
+                  {item.icon}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <Space size={8} style={{ flexShrink: 0 }}>
+          <Space size={4}>
+            <BgColorsOutlined style={{ color: themeSpec.colors.textSecondary, fontSize: 13 }} />
             <Select
               size="small"
-              style={{ width: 250 }}
-              value={activeAssetId || undefined}
-              onChange={(val) => setActiveAssetId(val)}
-              options={assets.map((a) => ({
-                value: a.id,
-                label: (
-                  <Space size={6}>
-                    <EnvBadge env={a.envTier} />
-                    <span>{a.assetName}</span>
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                      ({a.driverKey})
-                    </Typography.Text>
-                  </Space>
-                )
+              value={themeId}
+              onChange={(val) => setThemeId(val as QuesailThemeId)}
+              style={{ width: 118 }}
+              options={Object.values(QUESAIL_THEMES).map((th) => ({
+                value: th.id,
+                label: lang === 'en_US' ? th.nameEn : th.nameZh
               }))}
             />
-            {activeAsset && <EnvBadge env={activeAsset.envTier} />}
-            {health?.dbDriver && (
-              <Tag style={{ marginInlineEnd: 0 }}>
+          </Space>
+
+          <Space size={4}>
+            <GlobalOutlined style={{ color: themeSpec.colors.textSecondary, fontSize: 13 }} />
+            <Select
+              size="small"
+              value={lang}
+              onChange={(val) => setLang(val as AppLanguage)}
+              style={{ width: 92 }}
+              options={[
+                { value: 'zh_CN', label: '简体中文' },
+                { value: 'en_US', label: 'English' }
+              ]}
+            />
+          </Space>
+
+          <Dropdown
+            menu={{
+              items: [
+                {
+                  key: 'logout',
+                  icon: <LogoutOutlined />,
+                  label: t('header.logout'),
+                  onClick: () => {
+                    logout();
+                    navigate('/login');
+                  }
+                }
+              ]
+            }}
+          >
+            <Space size={6} style={{ cursor: 'pointer', padding: '2px 4px', borderRadius: 6 }}>
+              <Avatar
+                size={24}
+                icon={<UserOutlined />}
+                style={{ backgroundColor: themeSpec.colors.accent }}
+              />
+              <Typography.Text style={{ fontSize: 12.5, maxWidth: 110 }} ellipsis>
+                {user?.displayName || user?.username}
+              </Typography.Text>
+            </Space>
+          </Dropdown>
+        </Space>
+      </header>
+
+      {/* Center Content */}
+      <Content
+        style={
+          isWorkbenchRoute
+            ? {
+                padding: '4px 6px',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0
+              }
+            : {
+                padding: 12,
+                overflow: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0
+              }
+        }
+      >
+        <Outlet />
+      </Content>
+
+      {/* Bottom StatusBar */}
+      <footer className="qs-status-bar">
+        <Space size={8} style={{ minWidth: 0, overflow: 'hidden' }}>
+          <Space size={5} style={{ minWidth: 0 }}>
+            <ApiOutlined style={{ color: activeAsset ? themeSpec.colors.success : themeSpec.colors.textMuted }} />
+            <Typography.Text style={{ fontSize: 11.5 }} ellipsis>
+              {activeAsset
+                ? `${activeAsset.assetName} · ${activeAsset.driverKey} · ${
+                    activeAsset.host ? `${activeAsset.host}:${activeAsset.port}` : activeAsset.dbName || 'local'
+                  }`
+                : '未选择连接'}
+            </Typography.Text>
+          </Space>
+
+          {health?.dbDriver && (
+            <Tooltip title={isSqlite ? t('common.sqliteWarning') : `MetaDB: ${health.dbDriver}`}>
+              <Tag
+                color={isSqlite ? 'warning' : 'default'}
+                style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 6px', cursor: 'help' }}
+              >
                 MetaDB: {health.dbDriver.toUpperCase()}
               </Tag>
-            )}
-          </Space>
+            </Tooltip>
+          )}
 
-          <Space size={12}>
-            <Space size={4}>
-              <BgColorsOutlined style={{ color: themeSpec.colors.textSecondary }} />
-              <Select
-                size="small"
-                value={themeId}
-                onChange={(val) => setThemeId(val as QuesailThemeId)}
-                style={{ width: 128 }}
-                options={Object.values(QUESAIL_THEMES).map((th) => ({
-                  value: th.id,
-                  label: lang === 'en_US' ? th.nameEn : th.nameZh
-                }))}
-              />
-            </Space>
+          {offlineMode && (
+            <Tooltip title={t('common.offlineDemoBanner')}>
+              <Tag
+                color="processing"
+                style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 6px', cursor: 'help' }}
+              >
+                离线预览
+              </Tag>
+            </Tooltip>
+          )}
 
-            <Space size={4}>
-              <GlobalOutlined style={{ color: themeSpec.colors.textSecondary }} />
-              <Select
-                size="small"
-                value={lang}
-                onChange={(val) => setLang(val as AppLanguage)}
-                style={{ width: 98 }}
-                options={[
-                  { value: 'zh_CN', label: '简体中文' },
-                  { value: 'en_US', label: 'English' }
-                ]}
-              />
-            </Space>
+          <Tag
+            color={health?.workerStatus && health.workerStatus !== 'ok' ? 'warning' : 'success'}
+            style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 6px' }}
+          >
+            {health?.workerStatus ? `Worker: ${health.workerStatus}` : 'Worker OK'}
+          </Tag>
+        </Space>
 
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: 'logout',
-                    icon: <LogoutOutlined />,
-                    label: t('header.logout'),
-                    onClick: () => {
-                      logout();
-                      navigate('/login');
-                    }
-                  }
-                ]
-              }}
-            >
-              <Space style={{ cursor: 'pointer' }}>
-                <Avatar size="small" icon={<UserOutlined />} style={{ backgroundColor: themeSpec.colors.accent }} />
-                <Typography.Text style={{ fontSize: 13 }}>
-                  {user?.displayName || user?.username}
-                </Typography.Text>
-              </Space>
-            </Dropdown>
-          </Space>
-        </Header>
+        <Space size={8} style={{ flexShrink: 0 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+            共 {assets.length} 个连接
+          </Typography.Text>
+          {activeAsset && <EnvBadge env={activeAsset.envTier} style={{ fontSize: 11, lineHeight: '16px', padding: '0 6px' }} />}
+          <Button
+            size="small"
+            type="text"
+            icon={<SearchOutlined style={{ fontSize: 11 }} />}
+            onClick={handleCommandPaletteClick}
+            style={{
+              height: 20,
+              padding: '0 6px',
+              fontSize: 11,
+              color: themeSpec.colors.accentText,
+              backgroundColor: themeSpec.colors.accentSoft,
+              border: `1px solid ${themeSpec.colors.accentBorder}`
+            }}
+          >
+            ⌘K
+          </Button>
+        </Space>
+      </footer>
 
-        {(offlineMode || health?.sqliteSingleNodeWarning || health?.dbDriver === 'sqlite') && (
-          <div style={{ padding: '6px 14px 0', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {offlineMode && (
-              <Alert type="info" showIcon banner message={t('common.offlineDemoBanner')} />
-            )}
-            {(health?.sqliteSingleNodeWarning || health?.dbDriver === 'sqlite') && (
-              <Alert type="warning" showIcon banner message={t('common.sqliteWarning')} />
-            )}
-          </div>
-        )}
-
-        <Content
-          style={{
-            padding: 14,
-            overflow: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            flex: 1,
-            minHeight: 0
-          }}
-        >
-          <Outlet />
-        </Content>
-      </Layout>
+      <ImportQuesailModal />
     </Layout>
   );
 };

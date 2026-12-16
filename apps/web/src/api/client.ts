@@ -15,6 +15,8 @@ import type {
   ObjectSourceResponse,
   PolicyCheckResponse,
   ProjectItem,
+  QuesailImportPayload,
+  QuesailImportResult,
   QueryHistoryItem,
   QueryResultResponse,
   RoleItem,
@@ -705,6 +707,126 @@ export const api = {
       `/assets/${assetId}/test`,
       { method: 'POST' },
       () => ({ ok: true, latencyMs: 12, message: 'TCP + 协议握手测试成功' })
+    ),
+
+  importQuesailConnections: (payload: QuesailImportPayload): Promise<QuesailImportResult> =>
+    request<QuesailImportResult>(
+      '/assets/import-quesail',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          groups: payload.groups || [],
+          connections: payload.connections || [],
+          rewriteLocalhostToDockerHost: Boolean(payload.rewriteLocalhostToDockerHost)
+        })
+      },
+      () => {
+        const groups = payload.groups || [];
+        const connections = payload.connections || [];
+        let importedProjects = 0;
+        let importedAssets = 0;
+        let skippedAssets = 0;
+
+        const groupMap = new Map<string, string>();
+        for (const g of groups) {
+          const gid = (g.id || '').trim();
+          const gname = (g.name || gid).trim();
+          if (!gid && !gname) continue;
+          const existing = previewStore.projects.find(
+            (p) => (gid && p.projCode === gid) || p.projName === gname
+          );
+          if (existing) {
+            if (gid) groupMap.set(gid, existing.id);
+          } else {
+            const created: ProjectItem = {
+              id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              projCode: gid || `grp-${Date.now()}`,
+              projName: gname,
+              remark: 'Imported from Quesail Desktop',
+              memberCount: 1,
+              createdMs: Date.now()
+            };
+            previewStore.projects.push(created);
+            if (gid) groupMap.set(gid, created.id);
+            importedProjects += 1;
+          }
+        }
+
+        const ensureDefaultProject = (): ProjectItem => {
+          const existing = previewStore.projects.find(
+            (p) => p.projCode === 'default' || p.projName === '默认分组'
+          );
+          if (existing) return existing;
+          const created: ProjectItem = {
+            id: `proj-default-${Date.now()}`,
+            projCode: 'default',
+            projName: '默认分组',
+            remark: 'Imported from Quesail Desktop',
+            memberCount: 1,
+            createdMs: Date.now()
+          };
+          previewStore.projects.push(created);
+          importedProjects += 1;
+          return created;
+        };
+
+        for (const c of connections) {
+          const name = (c.name || '').trim();
+          if (!name) continue;
+          let projectId = c.groupId ? groupMap.get(c.groupId) : undefined;
+          if (!projectId) {
+            projectId = ensureDefaultProject().id;
+          }
+          const dup = previewStore.assets.some(
+            (a) => a.projectId === projectId && a.assetName === name
+          );
+          if (dup) {
+            skippedAssets += 1;
+            continue;
+          }
+          let driverKey = (c.driver || 'postgresql').trim().toLowerCase();
+          if (driverKey === 'postgres') driverKey = 'postgresql';
+          const assetKind = driverKey === 'ssh' ? 'ssh' : 'database';
+          const envRaw = (c.environment || '').trim().toLowerCase();
+          const envTier =
+            envRaw === 'prod' || envRaw === 'staging' || envRaw === 'test' || envRaw === 'dev'
+              ? envRaw
+              : 'dev';
+          let host = (c.host || '').trim();
+          if (
+            payload.rewriteLocalhostToDockerHost &&
+            (host === '127.0.0.1' || host.toLowerCase() === 'localhost' || host === '::1')
+          ) {
+            host = 'host.docker.internal';
+          }
+          const proj = previewStore.projects.find((p) => p.id === projectId);
+          previewStore.assets.push({
+            id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId,
+            projectName: proj?.projName,
+            assetName: name,
+            assetKind,
+            driverKey,
+            envTier,
+            host,
+            port: Number(c.port || 0),
+            dbName: c.database || undefined,
+            username: c.user || undefined,
+            readOnly: Boolean(c.readOnly),
+            recEnabled: -1,
+            createdMs: Date.now(),
+            updatedMs: Date.now()
+          });
+          importedAssets += 1;
+        }
+
+        return {
+          importedProjects,
+          importedAssets,
+          skippedAssets,
+          totalInput: connections.length
+        };
+      }
     ),
 
   // Workbench
