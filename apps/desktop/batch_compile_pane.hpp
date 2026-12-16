@@ -77,6 +77,7 @@ private:
     void copyDiagnostics();
     void openSelectedCompileSql();
     void updateTypeFilterOptions();
+    void applyNamespaceVisibility(const std::optional<quesail::ConnectionProfile> &profileOpt);
     void updateSummaryAndActions();
     void applyThemeStyling();
 
@@ -97,7 +98,9 @@ private:
 
     QFrame *topCard_ = nullptr;
     quesail::ui::Select *connectionSelect_ = nullptr;
+    QLabel *dbLabel_ = nullptr;
     quesail::ui::Select *databaseSelect_ = nullptr;
+    QLabel *schemaLabel_ = nullptr;
     quesail::ui::Select *schemaSelect_ = nullptr;
     quesail::ui::CheckBox *includeSystemCheck_ = nullptr;
     quesail::ui::Button *refreshScopeButton_ = nullptr;

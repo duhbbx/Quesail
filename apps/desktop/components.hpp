@@ -45,6 +45,7 @@
 #include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QHeaderView>
 #include <QTableView>
 #include <QTimer>
 #include <QToolButton>
@@ -452,17 +453,17 @@ inline QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
             ? optLight
             : optDark;
 
-    const QPointF center(24.5, 24.5);
-    constexpr qreal radius = 6.2;
-    painter.setPen(QPen(haloColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const QPointF center(22.5, 22.5);
+    constexpr qreal radius = 8.4;
+    painter.setPen(QPen(haloColor, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(badgeFill);
     painter.drawEllipse(center, radius, radius);
 
-    painter.setPen(QPen(glyphColor, 2.0, Qt::SolidLine, Qt::RoundCap));
-    painter.drawLine(QPointF(center.x(), center.y() - 3.6), QPointF(center.x(), center.y() + 0.5));
+    painter.setPen(QPen(glyphColor, 2.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(center.x(), center.y() - 4.7), QPointF(center.x(), center.y() + 0.9));
     painter.setPen(Qt::NoPen);
     painter.setBrush(glyphColor);
-    painter.drawEllipse(QPointF(center.x(), center.y() + 2.9), 1.15, 1.15);
+    painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), 1.55, 1.55);
     return QIcon(canvas);
 }
 #ifdef Q_OS_MACOS
@@ -1636,7 +1637,10 @@ using ObjectList = DeferredItemView<QListView>;
 
 class ObjectGrid : public DeferredItemView<QTableView> {
 public:
-    using DeferredItemView<QTableView>::DeferredItemView;
+    explicit ObjectGrid(QWidget *parent = nullptr) : DeferredItemView<QTableView>(parent) {
+        if (auto *header = horizontalHeader())
+            header->setHighlightSections(false);
+    }
     bool isEditingCell() const { return state() == QAbstractItemView::EditingState; }
 
 protected:
@@ -2026,7 +2030,8 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTableView::item:selected:!active, QTableWidget::item:selected:!active { background:%13; color:%20; }
         QHeaderView { background:%35; color:%8; border:0; }
         QHeaderView::section { background:%35; color:%8; border:0; border-right:1px solid %17; border-bottom:1px solid %6; padding:4px 7px; }
-        QHeaderView::section:checked { background:%33; color:%34; font-weight:600; }
+        QHeaderView::section:horizontal:checked { background:%35; color:%8; font-weight:normal; }
+        QHeaderView::section:vertical:checked { background:%33; color:%34; font-weight:600; }
         QTableView QTableCornerButton::section, QTableWidget QTableCornerButton::section { background:%35; border:0; border-right:1px solid %17; border-bottom:1px solid %6; }
         QAbstractScrollArea::corner { background:%36; border:0; }
         QToolTip { background:%3; color:%7; border:1px solid %6; padding:4px 7px; border-radius:4px; }

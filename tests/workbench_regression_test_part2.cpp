@@ -2688,25 +2688,30 @@ void WorkbenchRegressionTest::testSprintQFeatures() {
                  QStringLiteral("prod-db"));
     }
 
-    // Q2 (#7026): Stronger whole-row & header selection contrast + header highlightSections
+    // Q2 (#7026): Stronger whole-row & vertical header selection contrast without highlighting horizontal headers
     {
         for (const auto &id : {"light", "dark", "light-yellow", "light-green"}) {
             const auto theme = quesail::themeSpecById(QString::fromLatin1(id));
             QWidget dummy;
             quesail::ui::applyTheme(&dummy, theme);
+            const auto &c = theme.colors;
             const auto &ed = theme.editor;
             QVERIFY(!ed.selectionBg.isEmpty() && !ed.selectionFg.isEmpty());
             QVERIFY(dummy.styleSheet().contains(
-                QStringLiteral("QHeaderView::section:checked { background:%1; color:%2;")
+                QStringLiteral("QHeaderView::section:horizontal:checked { background:%1; color:%2; font-weight:normal; }")
+                    .arg(c.bgPanelHeader, c.textSecondary)));
+            QVERIFY(dummy.styleSheet().contains(
+                QStringLiteral("QHeaderView::section:vertical:checked { background:%1; color:%2; font-weight:600; }")
                     .arg(ed.selectionBg, ed.selectionFg)));
         }
 
         quesail::ui::ObjectGrid grid;
+        QVERIFY(!grid.horizontalHeader()->highlightSections());
         ResultModel model;
         grid.setModel(&model);
         configureResultGrid(&grid);
         QVERIFY(grid.verticalHeader()->highlightSections());
-        QVERIFY(grid.horizontalHeader()->highlightSections());
+        QVERIFY(!grid.horizontalHeader()->highlightSections());
     }
 
     // Q3 (#2101): DataPane table SELECT query generation across dialects and filter expressions

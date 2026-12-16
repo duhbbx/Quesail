@@ -1134,6 +1134,7 @@
     "数据库  %1": "Datenbank  %1",
     "数据库  %1 / %2": "Datenbank  %1 / %2",
     "数据库 / ID": "Datenbank / ID",
+    "数据库: %1": "Datenbank: %1",
     "数据库命令行": "Datenbank-CLI",
     "数据库属性已更新": "Datenbankeigenschaften aktualisiert",
     "数据库监控": "Datenbank-Monitor",
@@ -2045,5 +2046,6 @@
     "（操作已手动停止）": "(Vorgang vom Benutzer gestoppt)",
     "（空值）": "(Leer)",
     "（结果已按上限截断）": "(Ergebnisse am Limit abgeschnitten)"
-  }
+  },
+  "数据库: %1": "Datenbank: %1"
 }

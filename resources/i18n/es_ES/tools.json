@@ -1134,6 +1134,7 @@
     "数据库  %1": "Base de datos  %1",
     "数据库  %1 / %2": "Base de datos  %1 / %2",
     "数据库 / ID": "Base de datos / ID",
+    "数据库: %1": "Base de datos: %1",
     "数据库命令行": "CLI de base de datos",
     "数据库属性已更新": "Propiedades de la base de datos actualizadas",
     "数据库监控": "Monitor de base de datos",
@@ -2045,5 +2046,6 @@
     "（操作已手动停止）": "(Operación detenida por el usuario)",
     "（空值）": "(Vacío)",
     "（结果已按上限截断）": "(Resultados truncados según el límite)"
-  }
+  },
+  "数据库: %1": "Base de datos: %1"
 }

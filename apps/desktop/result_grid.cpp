@@ -888,7 +888,7 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
     verticalHeader->setMinimumSectionSize(kMinResultRowHeight);
     verticalHeader->setMinimumWidth(38);
     verticalHeader->setHighlightSections(true);
-    auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);header->setHighlightSections(true);
+    auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);header->setHighlightSections(false);
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
     auto* inspect=new QShortcut(QKeySequence(Qt::Key_F2),grid);inspect->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(inspect,&QShortcut::activated,grid,[grid]{inspectCell(grid,grid->currentIndex());});
     QObject::connect(grid,&QTableView::doubleClicked,grid,[grid](const QModelIndex& index) {
