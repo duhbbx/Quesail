@@ -1036,3 +1036,171 @@ func TestWorkbenchExtensionsAIMultimodalAndMigration(t *testing.T) {
 		t.Fatalf("expected 403 for prod FLUSHALL, got (%d): %s", resp.StatusCode, string(raw))
 	}
 }
+
+func TestWorkbenchMetadataWarmCompleteAndSemanticDiagnose(t *testing.T) {
+	ctx := context.Background()
+	var warmCalls, completeCalls, invalidateCalls int
+	var lastDiagConnID string
+	var lastDiagHasProfile bool
+
+	mk := &worker.MockClient{
+		WarmMetadataFn: func(_ context.Context, p worker.WarmMetadataParams) (worker.WarmMetadataResult, error) {
+			warmCalls++
+			return worker.WarmMetadataResult{
+				Ready:       true,
+				FromCache:   false,
+				Database:    p.Database,
+				ObjectCount: 3,
+				TableCount:  2,
+				Tables: map[string][]string{
+					"public.orders":     {"id", "status"},
+					"orders":            {"id", "status"},
+					"public.secret_log": {"id", "token"},
+					"secret_log":        {"id", "token"},
+				},
+			}, nil
+		},
+		CompleteSQLFn: func(_ context.Context, p worker.CompleteSQLParams) (worker.CompleteSQLResult, error) {
+			completeCalls++
+			return worker.CompleteSQLResult{
+				From:          p.Cursor,
+				To:            p.Cursor,
+				MetadataFresh: true,
+				Items: []worker.CompletionItem{
+					{Label: "orders", InsertText: "orders", Kind: "table", Priority: 90, From: p.Cursor, To: p.Cursor},
+					{Label: "secret_log", InsertText: "secret_log", Kind: "table", Priority: 80, From: p.Cursor, To: p.Cursor},
+				},
+			}, nil
+		},
+		DiagnoseSQLFn: func(_ context.Context, p worker.DiagnoseSQLParams) (worker.DiagnoseSQLResult, error) {
+			lastDiagConnID = p.ConnectionID
+			lastDiagHasProfile = p.Profile != nil
+			return worker.DiagnoseSQLResult{
+				Diagnostics:        []worker.SQLDiagnostic{},
+				Statements:         []worker.SQLStatementSummary{},
+				MetadataFresh:      true,
+				CatalogObjectCount: 3,
+			}, nil
+		},
+		InvalidateMetadataFn: func(_ context.Context, p worker.InvalidateMetadataParams) (worker.InvalidateMetadataResult, error) {
+			invalidateCalls++
+			return worker.InvalidateMetadataResult{Invalidated: 2}, nil
+		},
+	}
+
+	ts, st, _ := setupTestServerWithMock(t, mk)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "root", "displayName": "Root", "password": "RootPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// Non-superadmin user restricted to orders* tables
+	roles, _ := st.ListRoles(ctx)
+	var devRoleID string
+	for _, r := range roles {
+		if r.RoleCode == "developer" {
+			devRoleID = r.ID
+			break
+		}
+	}
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "devmeta", "displayName": "Dev Meta", "password": "DevMeta#123456", "roleIds": []string{devRoleID},
+	})
+	var devUser struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &devUser)
+
+	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "wb-meta", "projName": "Workbench Meta",
+		"members": []map[string]any{{
+			"userId":  devUser.User.ID,
+			"isOwner": false,
+			"scope":   map[string]any{"tables": []string{"orders*"}},
+		}},
+	})
+	var proj struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &proj)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": proj.Project.ID,
+		"assetName": "dev-pg",
+		"assetKind": "database",
+		"driverKey": "postgresql",
+		"envTier":   "dev",
+		"host":      "127.0.0.1",
+		"port":      5432,
+		"dbName":    "appdb",
+		"username":  "dev",
+		"password":  "pw",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var assetResp struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &assetResp)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"authSource": "local", "username": "devmeta", "password": "DevMeta#123456",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devTok struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devTok)
+
+	// 1. warm-metadata filters restricted tables for non-superadmin
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+assetResp.Asset.ID+"/warm-metadata", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("warm-metadata failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"orders"`) || strings.Contains(string(raw), `"secret_log"`) {
+		t.Fatalf("expected RBAC filtered warm tables (only orders, no secret_log), got: %s", string(raw))
+	}
+
+	// 2. complete-sql forwards cursor & filters restricted tables for non-superadmin
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+assetResp.Asset.ID+"/complete-sql", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      "SELECT * FROM ",
+		"cursor":   14,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("complete-sql failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"orders"`) || strings.Contains(string(raw), `"secret_log"`) {
+		t.Fatalf("expected RBAC filtered completion items, got: %s", string(raw))
+	}
+
+	// 3. diagnose-sql forwards connectionId & profile
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+assetResp.Asset.ID+"/diagnose-sql", boot.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      "SELECT * FROM orders;",
+	})
+	if resp.StatusCode != 200 || lastDiagConnID != assetResp.Asset.ID || !lastDiagHasProfile {
+		t.Fatalf("diagnose-sql failed to forward connID/profile (status=%d conn=%s hasProf=%v): %s", resp.StatusCode, lastDiagConnID, lastDiagHasProfile, string(raw))
+	}
+
+	// 4. invalidate-metadata hits worker
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+assetResp.Asset.ID+"/invalidate-metadata", boot.AccessToken, map[string]any{
+		"database": "appdb",
+	})
+	if resp.StatusCode != 200 || invalidateCalls != 1 || warmCalls != 1 || completeCalls != 1 {
+		t.Fatalf("expected invalidate=1 warm=1 complete=1, got status=%d inv=%d warm=%d comp=%d raw=%s", resp.StatusCode, invalidateCalls, warmCalls, completeCalls, string(raw))
+	}
+}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Dropdown, Space, Tabs } from 'antd';
 import type { MenuProps } from 'antd';
@@ -22,6 +22,7 @@ import {
   ToolOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons';
+import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import type { AssetItem, CatalogNode } from '../types/api';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
@@ -59,6 +60,70 @@ export type WorkbenchToolId =
   | 'migration';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
+const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
+const META_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type ScopedSchemaMap = Record<string, Record<string, string[]>>;
+type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean }>;
+
+function makeScopeKey(assetId?: string, database?: string): string {
+  return `${assetId || ''}::${database || ''}`;
+}
+
+function isSqlMetadataAsset(asset?: AssetItem | null): boolean {
+  if (!asset || asset.assetKind !== 'database') return false;
+  const drv = (asset.driverKey || '').toLowerCase();
+  return !['redis', 'elastic', 'opensearch', 'nacos', 'consul', 'kafka', 'mongo', 'influx', 'mqtt'].some((k) =>
+    drv.includes(k)
+  );
+}
+
+function loadStoredMetaCache(): { schemas: ScopedSchemaMap; status: ScopedMetaStatus } {
+  const schemas: ScopedSchemaMap = {};
+  const status: ScopedMetaStatus = {};
+  try {
+    const raw = sessionStorage.getItem(META_CACHE_STORAGE_KEY);
+    if (!raw) return { schemas, status };
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      { savedAt?: number; objectCount?: number; tables?: Record<string, string[]> }
+    >;
+    const now = Date.now();
+    for (const [k, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.savedAt === 'number' && now - entry.savedAt < META_CACHE_TTL_MS && entry.tables) {
+        schemas[k] = entry.tables;
+        status[k] = {
+          ready: true,
+          objectCount: Number(entry.objectCount || Object.keys(entry.tables).length),
+          loading: false
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt session cache
+  }
+  return { schemas, status };
+}
+
+function persistMetaCacheEntry(scopeKey: string, tables: Record<string, string[]>, objectCount: number): void {
+  try {
+    const raw = sessionStorage.getItem(META_CACHE_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const next: Record<string, unknown> = {
+      ...parsed,
+      [scopeKey]: { savedAt: Date.now(), objectCount, tables }
+    };
+    const keys = Object.keys(next);
+    if (keys.length > 24) {
+      keys.slice(0, keys.length - 24).forEach((oldKey) => {
+        delete next[oldKey];
+      });
+    }
+    sessionStorage.setItem(META_CACHE_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 const DEFAULT_SQL =
   "-- Quesail Web SQL Workbench\nSELECT id, order_no, customer_phone, email, status, amount_cents, meta_json, body_xml, ext_yaml, raw_payload\nFROM public.orders\nORDER BY id DESC\nLIMIT 100;";
@@ -141,7 +206,13 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const [selectedDb, setSelectedDb] = useState<string | undefined>(selectedAsset?.dbName);
-  const [schemaCompletionMap, setSchemaCompletionMap] = useState<Record<string, string[]>>({});
+  const initialMetaRef = useRef<{ schemas: ScopedSchemaMap; status: ScopedMetaStatus } | null>(null);
+  if (!initialMetaRef.current) {
+    initialMetaRef.current = loadStoredMetaCache();
+  }
+  const [schemaMapByScope, setSchemaMapByScope] = useState<ScopedSchemaMap>(initialMetaRef.current.schemas);
+  const [metadataStatusByScope, setMetadataStatusByScope] = useState<ScopedMetaStatus>(initialMetaRef.current.status);
+  const warmAttemptRef = useRef<Record<string, number>>({});
   const [catalogObjects, setCatalogObjects] = useState<CatalogNode[]>([]);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => loadInitialTabs(selectedAsset?.id || ''));
@@ -151,18 +222,100 @@ export const WorkbenchPage: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
 
+  const activeTab = useMemo(
+    () => tabs.find((x) => x.key === activeTabKey) || tabs[0],
+    [tabs, activeTabKey]
+  );
+
+  const activeScopeKey = useMemo(
+    () => makeScopeKey(selectedAsset?.id, activeTab?.database || selectedDb || selectedAsset?.dbName),
+    [selectedAsset, activeTab?.database, selectedDb]
+  );
+
   const schemaSummary = useMemo(() => {
-    const entries = Object.entries(schemaCompletionMap).slice(0, 30);
+    const activeMap = schemaMapByScope[activeScopeKey] || {};
+    const entries = Object.entries(activeMap).slice(0, 30);
     if (entries.length === 0) return '';
     return entries.map(([tbl, cols]) => `${tbl}(${cols.slice(0, 12).join(', ')})`).join('\n');
-  }, [schemaCompletionMap]);
+  }, [schemaMapByScope, activeScopeKey]);
 
-  // Sync default database when active asset changes
+  const warmScopeMetadata = useCallback(
+    async (assetId: string, database?: string, forceRefresh = false) => {
+      const targetAsset = assets.find((a) => a.id === assetId);
+      if (!isSqlMetadataAsset(targetAsset)) return;
+      const dbName = database || targetAsset?.dbName || '';
+      const scopeKey = makeScopeKey(assetId, dbName);
+      if (!forceRefresh) {
+        const lastAttempt = warmAttemptRef.current[scopeKey] || 0;
+        if (metadataStatusByScope[scopeKey]?.ready && schemaMapByScope[scopeKey]) return;
+        if (Date.now() - lastAttempt < 30000) return;
+      }
+      warmAttemptRef.current[scopeKey] = Date.now();
+      setMetadataStatusByScope((prev) => ({
+        ...prev,
+        [scopeKey]: {
+          ready: prev[scopeKey]?.ready ?? false,
+          objectCount: prev[scopeKey]?.objectCount ?? 0,
+          loading: true
+        }
+      }));
+      try {
+        const res = await api.warmMetadata(assetId, { database: dbName, forceRefresh });
+        const tables = res.tables || {};
+        const count = Number(res.objectCount || Object.keys(tables).length);
+        setSchemaMapByScope((prev) => ({
+          ...prev,
+          [scopeKey]: { ...(forceRefresh ? {} : prev[scopeKey] || {}), ...tables }
+        }));
+        setMetadataStatusByScope((prev) => ({
+          ...prev,
+          [scopeKey]: { ready: Boolean(res.ready), objectCount: count, loading: false }
+        }));
+        persistMetaCacheEntry(scopeKey, tables, count);
+      } catch {
+        setMetadataStatusByScope((prev) => ({
+          ...prev,
+          [scopeKey]: {
+            ready: prev[scopeKey]?.ready ?? false,
+            objectCount: prev[scopeKey]?.objectCount ?? 0,
+            loading: false
+          }
+        }));
+      }
+    },
+    [assets, metadataStatusByScope, schemaMapByScope]
+  );
+
+  const handleCatalogSchemaChange = useCallback(
+    (assetId: string, database: string, map: Record<string, string[]>) => {
+      const scopeKey = makeScopeKey(assetId, database);
+      const count = Object.keys(map).length;
+      setSchemaMapByScope((prev) => {
+        const merged = { ...(prev[scopeKey] || {}), ...map };
+        persistMetaCacheEntry(scopeKey, merged, count);
+        return { ...prev, [scopeKey]: merged };
+      });
+      setMetadataStatusByScope((prev) => ({
+        ...prev,
+        [scopeKey]: {
+          ready: true,
+          objectCount: Math.max(prev[scopeKey]?.objectCount || 0, count),
+          loading: false
+        }
+      }));
+    },
+    []
+  );
+
+  // Sync default database & auto-warm metadata when active asset changes
   useEffect(() => {
     if (selectedAsset) {
       setSelectedDb(selectedAsset.dbName);
+      if (isSqlMetadataAsset(selectedAsset)) {
+        void warmScopeMetadata(selectedAsset.id, selectedAsset.dbName, false);
+      }
     }
-  }, [selectedAsset]);
+  }, [selectedAsset, warmScopeMetadata]);
 
   // Persist query tab drafts cleanly
   useEffect(() => {
@@ -185,11 +338,6 @@ export const WorkbenchPage: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-
-  const activeTab = useMemo(
-    () => tabs.find((x) => x.key === activeTabKey) || tabs[0],
-    [tabs, activeTabKey]
-  );
 
   const openOrFocusTab = useCallback((nextTab: WorkspaceTab) => {
     setTabs((prev) => {
@@ -578,7 +726,7 @@ export const WorkbenchPage: React.FC = () => {
               selectedDb={selectedDb}
               onSelectDb={setSelectedDb}
               actions={treeActions}
-              onSchemaMapChange={setSchemaCompletionMap}
+              onSchemaMapChange={handleCatalogSchemaChange}
               onCatalogObjectsChange={setCatalogObjects}
             />
           }
@@ -699,6 +847,7 @@ export const WorkbenchPage: React.FC = () => {
                 items={tabs.map((tb) => {
                   const tabAsset = dbAssets.find((a) => a.id === tb.assetId) || selectedAsset;
                   const tabDb = tb.database || (tabAsset?.id === selectedAsset?.id ? selectedDb : tabAsset?.dbName);
+                  const tabScopeKey = makeScopeKey(tabAsset?.id, tabDb || tabAsset?.dbName);
                   let content: React.ReactNode = null;
 
                   if (tb.kind === 'query') {
@@ -724,14 +873,24 @@ export const WorkbenchPage: React.FC = () => {
                                 : item
                             )
                           );
+                          if (nextAsset) {
+                            void warmScopeMetadata(nextAsset.id, nextAsset.dbName, false);
+                          }
                         }}
                         onChangeDatabase={(nextDb) => {
                           setSelectedDb(nextDb);
                           setTabs((prev) =>
                             prev.map((item) => (item.key === tb.key ? { ...item, database: nextDb } : item))
                           );
+                          if (tabAsset) {
+                            void warmScopeMetadata(tabAsset.id, nextDb, false);
+                          }
                         }}
-                        schemaCompletionMap={schemaCompletionMap}
+                        schemaCompletionMap={schemaMapByScope[tabScopeKey] || {}}
+                        metadataStatus={metadataStatusByScope[tabScopeKey]}
+                        onRefreshMetadata={(force) =>
+                          tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined
+                        }
                         onOpenHistory={() => setHistoryOpen(true)}
                       />
                     );

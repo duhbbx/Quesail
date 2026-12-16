@@ -466,6 +466,41 @@ export interface SqlDiagnosticItem {
 
 export interface DiagnoseSqlResponse {
   diagnostics: SqlDiagnosticItem[];
+  metadataFresh?: boolean;
+  catalogObjectCount?: number;
+}
+
+export interface SqlCompletionItem {
+  label: string;
+  insertText: string;
+  detail?: string;
+  kind: string;
+  comment?: string;
+  priority?: number;
+  from?: number;
+  to?: number;
+}
+
+export interface CompleteSqlResponse {
+  from: number;
+  to: number;
+  metadataFresh: boolean;
+  parsedScope: boolean;
+  suppressed: boolean;
+  items: SqlCompletionItem[];
+}
+
+export interface WarmMetadataResponse {
+  ready: boolean;
+  fromCache: boolean;
+  database: string;
+  schema: string;
+  serverVersion?: string;
+  objectCount: number;
+  tableCount: number;
+  routineCount: number;
+  refreshedAtMs: number;
+  tables: Record<string, string[]>;
 }
 
 export interface QueryHistoryItem {

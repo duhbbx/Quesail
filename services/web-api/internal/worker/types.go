@@ -112,6 +112,7 @@ type SchemaParams struct {
 	TenantUserID string  `json:"tenantUserId"`
 	Profile      Profile `json:"profile"`
 	Database     string  `json:"database"`
+	ForceRefresh bool    `json:"forceRefresh,omitempty"`
 }
 
 // SchemaColumn describes a column in worker.schema output.
@@ -136,6 +137,7 @@ type SchemaResult struct {
 	Databases []string      `json:"databases"`
 	Schemas   []string      `json:"schemas"`
 	Tables    []SchemaTable `json:"tables"`
+	Cached    bool          `json:"cached,omitempty"`
 }
 
 // PolicyCheckParams configures worker.policy_check.
@@ -309,6 +311,7 @@ type CatalogParams struct {
 	TenantUserID string       `json:"tenantUserId"`
 	Profile      Profile      `json:"profile"`
 	Node         *CatalogNode `json:"node,omitempty"`
+	ForceRefresh bool         `json:"forceRefresh,omitempty"`
 }
 
 // CatalogResult is returned by worker.catalog.
@@ -316,6 +319,7 @@ type CatalogResult struct {
 	ServerVersion string        `json:"serverVersion"`
 	Truncated     bool          `json:"truncated"`
 	Nodes         []CatalogNode `json:"nodes"`
+	Cached        bool          `json:"cached,omitempty"`
 }
 
 // TableDetailParams configures worker.table_detail.
@@ -457,10 +461,14 @@ type ExplainResult struct {
 
 // DiagnoseSQLParams configures worker.diagnose_sql.
 type DiagnoseSQLParams struct {
-	Driver   string `json:"driver"`
-	Database string `json:"database"`
-	Schema   string `json:"schema"`
-	SQL      string `json:"sql"`
+	Driver           string   `json:"driver"`
+	Database         string   `json:"database"`
+	Schema           string   `json:"schema"`
+	SQL              string   `json:"sql"`
+	TenantUserID     string   `json:"tenantUserId,omitempty"`
+	ConnectionID     string   `json:"connectionId,omitempty"`
+	Profile          *Profile `json:"profile,omitempty"`
+	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
 }
 
 // SQLDiagnostic describes one lexical/syntax diagnostic item.
@@ -485,8 +493,82 @@ type SQLStatementSummary struct {
 
 // DiagnoseSQLResult is returned by worker.diagnose_sql.
 type DiagnoseSQLResult struct {
-	Diagnostics []SQLDiagnostic       `json:"diagnostics"`
-	Statements  []SQLStatementSummary `json:"statements"`
+	Diagnostics        []SQLDiagnostic       `json:"diagnostics"`
+	Statements         []SQLStatementSummary `json:"statements"`
+	MetadataFresh      bool                  `json:"metadataFresh"`
+	CatalogObjectCount int                   `json:"catalogObjectCount"`
+}
+
+// CompleteSQLParams configures worker.complete_sql.
+type CompleteSQLParams struct {
+	Driver           string   `json:"driver"`
+	Database         string   `json:"database"`
+	Schema           string   `json:"schema"`
+	SQL              string   `json:"sql"`
+	Cursor           int      `json:"cursor"`
+	MaxItems         int      `json:"maxItems,omitempty"`
+	Automatic        bool     `json:"automatic,omitempty"`
+	TenantUserID     string   `json:"tenantUserId,omitempty"`
+	ConnectionID     string   `json:"connectionId,omitempty"`
+	Profile          *Profile `json:"profile,omitempty"`
+	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
+}
+
+// CompletionItem represents a single compiler-backed SQL completion candidate.
+type CompletionItem struct {
+	Label      string `json:"label"`
+	InsertText string `json:"insertText"`
+	Detail     string `json:"detail"`
+	Kind       string `json:"kind"`
+	Comment    string `json:"comment,omitempty"`
+	Priority   int    `json:"priority"`
+	From       int    `json:"from"`
+	To         int    `json:"to"`
+}
+
+// CompleteSQLResult is returned by worker.complete_sql.
+type CompleteSQLResult struct {
+	From          int              `json:"from"`
+	To            int              `json:"to"`
+	MetadataFresh bool             `json:"metadataFresh"`
+	ParsedScope   bool             `json:"parsedScope"`
+	Suppressed    bool             `json:"suppressed"`
+	Items         []CompletionItem `json:"items"`
+}
+
+// WarmMetadataParams configures worker.warm_metadata.
+type WarmMetadataParams struct {
+	TenantUserID string  `json:"tenantUserId"`
+	Profile      Profile `json:"profile"`
+	Database     string  `json:"database"`
+	Schema       string  `json:"schema,omitempty"`
+	ForceRefresh bool    `json:"forceRefresh,omitempty"`
+}
+
+// WarmMetadataResult is returned by worker.warm_metadata.
+type WarmMetadataResult struct {
+	Ready         bool                `json:"ready"`
+	FromCache     bool                `json:"fromCache"`
+	Database      string              `json:"database"`
+	Schema        string              `json:"schema"`
+	ServerVersion string              `json:"serverVersion"`
+	ObjectCount   int                 `json:"objectCount"`
+	TableCount    int                 `json:"tableCount"`
+	RoutineCount  int                 `json:"routineCount"`
+	RefreshedAtMs int64               `json:"refreshedAtMs"`
+	Tables        map[string][]string `json:"tables"`
+}
+
+// InvalidateMetadataParams configures worker.invalidate_metadata.
+type InvalidateMetadataParams struct {
+	TenantUserID string `json:"tenantUserId,omitempty"`
+	ConnectionID string `json:"connectionId"`
+	Database     string `json:"database,omitempty"`
+}
+
+// InvalidateMetadataResult is returned by worker.invalidate_metadata.
+type InvalidateMetadataResult struct {
+	Invalidated int `json:"invalidated"`
 }
 
 // Client defines the RPC interface to C++ quesail-worker (implemented by UDSClient and test mocks).
@@ -502,6 +584,9 @@ type Client interface {
 	DataCommit(ctx context.Context, p DataCommitParams) (DataCommitResult, error)
 	Explain(ctx context.Context, p ExplainParams) (ExplainResult, error)
 	DiagnoseSQL(ctx context.Context, p DiagnoseSQLParams) (DiagnoseSQLResult, error)
+	CompleteSQL(ctx context.Context, p CompleteSQLParams) (CompleteSQLResult, error)
+	WarmMetadata(ctx context.Context, p WarmMetadataParams) (WarmMetadataResult, error)
+	InvalidateMetadata(ctx context.Context, p InvalidateMetadataParams) (InvalidateMetadataResult, error)
 	PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlan(ctx context.Context, p RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQL(ctx context.Context, p FormatSQLParams) (FormatSQLResult, error)

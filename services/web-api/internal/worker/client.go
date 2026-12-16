@@ -209,6 +209,24 @@ func (c *UDSClient) DiagnoseSQL(ctx context.Context, p DiagnoseSQLParams) (Diagn
 	return res, err
 }
 
+func (c *UDSClient) CompleteSQL(ctx context.Context, p CompleteSQLParams) (CompleteSQLResult, error) {
+	var res CompleteSQLResult
+	err := c.call(ctx, "worker.complete_sql", p, &res, "")
+	return res, err
+}
+
+func (c *UDSClient) WarmMetadata(ctx context.Context, p WarmMetadataParams) (WarmMetadataResult, error) {
+	var res WarmMetadataResult
+	err := c.call(ctx, "worker.warm_metadata", p, &res, "")
+	return res, err
+}
+
+func (c *UDSClient) InvalidateMetadata(ctx context.Context, p InvalidateMetadataParams) (InvalidateMetadataResult, error) {
+	var res InvalidateMetadataResult
+	err := c.call(ctx, "worker.invalidate_metadata", p, &res, "")
+	return res, err
+}
+
 func (c *UDSClient) PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error) {
 	var res PolicyCheckResult
 	err := c.call(ctx, "worker.policy_check", p, &res, "")

@@ -7,11 +7,13 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/health_inspection.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/server_tools.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql_policy_guard.hpp"
@@ -63,6 +65,9 @@ constexpr int kMaxSchemaNamespaces = 50;
 constexpr int kMaxSchemaTables = 200;
 constexpr int kMaxSlowSqlLimit = 500;
 constexpr int kMaxConcurrentClients = 128;
+constexpr int kMaxMetadataCacheEntries = 128;
+constexpr int kMaxCatalogCacheEntries = 256;
+constexpr int kMaxWarmTablesPayload = 400;
 
 QJsonObject makeRpcErrorObject(const QJsonValue &id,
                                int code,
@@ -229,6 +234,9 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.table_ddl_preview") ||
            method == QLatin1String("worker.object_source") ||
            method == QLatin1String("worker.diagnose_sql") ||
+           method == QLatin1String("worker.complete_sql") ||
+           method == QLatin1String("worker.warm_metadata") ||
+           method == QLatin1String("worker.invalidate_metadata") ||
            method == QLatin1String("worker.policy_check") ||
            method == QLatin1String("worker.rollback_plan") ||
            method == QLatin1String("worker.format_sql") ||
@@ -437,6 +445,61 @@ struct Utf8LineIndex {
         return {line, utf16Col};
     }
 };
+
+int utf8OffsetToUtf16(const QByteArray &utf8, std::size_t offset) {
+    const std::size_t clamped = std::min<std::size_t>(offset, static_cast<std::size_t>(utf8.size()));
+    return static_cast<int>(
+        QString::fromUtf8(utf8.constData(), static_cast<int>(clamped)).size());
+}
+
+bool containsDdlKeyword(const QString &sqlText) {
+    const QString up = QLatin1Char(' ') + sqlText.simplified().toUpper() + QLatin1Char(' ');
+    return up.contains(QLatin1String(" CREATE ")) ||
+           up.contains(QLatin1String(" ALTER ")) ||
+           up.contains(QLatin1String(" DROP ")) ||
+           up.contains(QLatin1String(" TRUNCATE ")) ||
+           up.contains(QLatin1String(" RENAME "));
+}
+
+QJsonObject buildMetadataTablesSummary(const MetadataSnapshot &snapshot,
+                                       int *tableCountOut = nullptr,
+                                       int *routineCountOut = nullptr) {
+    QJsonObject tablesJson;
+    int tables = 0;
+    int routines = 0;
+    for (const auto &obj : snapshot.objects) {
+        const QString kind = obj.kind.trimmed().toLower();
+        if (kind == QLatin1String("function") ||
+            kind == QLatin1String("procedure") ||
+            kind == QLatin1String("package")) {
+            ++routines;
+            continue;
+        }
+        if (kind != QLatin1String("table") &&
+            kind != QLatin1String("view") &&
+            kind != QLatin1String("materializedview") &&
+            kind != QLatin1String("materialized_view")) {
+            continue;
+        }
+        ++tables;
+        if (tables > kMaxWarmTablesPayload || obj.name.isEmpty())
+            continue;
+        QJsonArray colsJson;
+        for (const auto &col : obj.columns) {
+            if (!col.name.isEmpty())
+                colsJson.append(col.name);
+        }
+        if (!obj.schema.isEmpty())
+            tablesJson.insert(obj.schema + QLatin1Char('.') + obj.name, colsJson);
+        if (!tablesJson.contains(obj.name) || colsJson.size() > tablesJson.value(obj.name).toArray().size())
+            tablesJson.insert(obj.name, colsJson);
+    }
+    if (tableCountOut)
+        *tableCountOut = tables;
+    if (routineCountOut)
+        *routineCountOut = routines;
+    return tablesJson;
+}
 
 QString compilerDiagnosticCodeKey(sql::compiler::DiagnosticCode code) {
     using DC = sql::compiler::DiagnosticCode;
@@ -1169,6 +1232,35 @@ QString scrubWorkerSecret(const QString &text, const QString &password) {
     return sanitized;
 }
 
+struct CachedMetadataEntry {
+    QString tenantUserId;
+    QString connectionId;
+    QString database;
+    QString schema;
+    MetadataSnapshotPtr snapshot;
+    qint64 storedMs = 0;
+};
+
+struct CachedJsonEntry {
+    QString tenantUserId;
+    QString connectionId;
+    QString database;
+    QJsonObject payload;
+    qint64 storedMs = 0;
+};
+
+template <typename MapT>
+void trimOldestCacheEntry(MapT &cache, int maxEntries) {
+    while (cache.size() >= maxEntries && !cache.isEmpty()) {
+        auto oldestIt = cache.begin();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            if (it.value().storedMs < oldestIt.value().storedMs)
+                oldestIt = it;
+        }
+        cache.erase(oldestIt);
+    }
+}
+
 struct WorkerRpcServer::Impl {
     WorkerRpcServer *owner = nullptr;
     WorkerServerConfig config;
@@ -1177,6 +1269,193 @@ struct WorkerRpcServer::Impl {
     std::unique_ptr<LanePool> fastPool;
     std::unique_ptr<LanePool> queryPool;
     std::unique_ptr<DatabaseSessionPool> sessionPool;
+
+    std::mutex metadataCacheMutex;
+    QHash<QString, CachedMetadataEntry> metadataCache;
+    QHash<QString, CachedJsonEntry> schemaResultCache;
+    QHash<QString, CachedJsonEntry> catalogResultCache;
+
+    MetadataSnapshotPtr lookupCachedMetadata(const QString &tenantUserId,
+                                             const QString &connectionId,
+                                             const QString &database,
+                                             const QString &schema = {}) {
+        const QString connId = connectionId.trimmed();
+        if (connId.isEmpty())
+            return {};
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+
+        const auto makeKey = [&](const QString &db, const QString &sch) {
+            return tenantUserId.trimmed() + QLatin1Char('\n') + connId +
+                   QLatin1Char('\n') + db + QLatin1Char('\n') + sch;
+        };
+
+        const auto tryKey = [&](const QString &key) -> MetadataSnapshotPtr {
+            const auto it = metadataCache.find(key);
+            if (it == metadataCache.end())
+                return {};
+            if (it->snapshot && it->snapshot->usable(now))
+                return it->snapshot;
+            metadataCache.erase(it);
+            return {};
+        };
+
+        if (auto exact = tryKey(makeKey(database, schema)))
+            return exact;
+        if (!schema.isEmpty()) {
+            if (auto dbWide = tryKey(makeKey(database, QString())))
+                return dbWide;
+        }
+
+        // Handle file databases where callers might pass "" or "main" instead of file path.
+        MetadataSnapshotPtr bestFallback;
+        for (auto it = metadataCache.begin(); it != metadataCache.end();) {
+            if (!it->snapshot || !it->snapshot->usable(now)) {
+                it = metadataCache.erase(it);
+                continue;
+            }
+            const bool sameConn = it->tenantUserId == tenantUserId.trimmed() &&
+                                  it->connectionId == connId;
+            if (sameConn &&
+                (database.isEmpty() ||
+                 (database == QLatin1String("main") && isFileDatabase(it->snapshot->driver)) ||
+                 it->database == database)) {
+                if (!bestFallback || it->snapshot->refreshedMs > bestFallback->refreshedMs)
+                    bestFallback = it->snapshot;
+            }
+            ++it;
+        }
+        return bestFallback;
+    }
+
+    MetadataSnapshotPtr ensureMetadataSnapshot(const QString &tenantUserId,
+                                               const ConnectionProfile &profileIn,
+                                               const QString &schema,
+                                               const Cancellation &cancel,
+                                               bool forceRefresh,
+                                               bool *fromCacheOut,
+                                               QString *errorOut,
+                                               bool *connectionErrOut) {
+        if (fromCacheOut)
+            *fromCacheOut = false;
+        if (errorOut)
+            errorOut->clear();
+        if (connectionErrOut)
+            *connectionErrOut = false;
+
+        ConnectionProfile profile = profileIn;
+        const QString canonicalDb = metadataDatabase(profile, profile.database);
+        profile.database = canonicalDb;
+
+        if (!forceRefresh) {
+            if (auto cached = lookupCachedMetadata(tenantUserId, profile.id, canonicalDb, schema)) {
+                if (fromCacheOut)
+                    *fromCacheOut = true;
+                return cached;
+            }
+        }
+
+        if (cancel && cancel->load()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("request cancelled");
+            return {};
+        }
+
+        const QString trimmedTenant = tenantUserId.trimmed();
+        const SessionPoolKey poolKey{
+            trimmedTenant,
+            profile.id,
+            profile.database,
+            profile.readOnly,
+        };
+
+        DatabaseSessionPool::Lease lease;
+        try {
+            lease = sessionPool->acquire(poolKey, profile, false);
+        } catch (const std::exception &ex) {
+            if (connectionErrOut)
+                *connectionErrOut = true;
+            if (errorOut)
+                *errorOut = scrubWorkerSecret(QString::fromUtf8(ex.what()), profile.password);
+            return {};
+        }
+
+        try {
+            MetadataSnapshot collected = collectMetadata(*lease, profile, schema, cancel);
+            if (cancel && cancel->load()) {
+                lease.invalidate();
+                if (errorOut)
+                    *errorOut = QStringLiteral("request cancelled");
+                return {};
+            }
+            if (collected.refreshedMs <= 0)
+                collected.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            if (!collected.invalidated)
+                collected.verified = true;
+            collected.profileId = profile.id;
+            if (collected.database.isEmpty())
+                collected.database = canonicalDb;
+
+            auto snapshotPtr = std::make_shared<const MetadataSnapshot>(std::move(collected));
+            if (!profile.id.trimmed().isEmpty()) {
+                const QString cacheKey = trimmedTenant + QLatin1Char('\n') + profile.id.trimmed() +
+                                         QLatin1Char('\n') + snapshotPtr->database +
+                                         QLatin1Char('\n') + schema.trimmed();
+                std::lock_guard<std::mutex> lock(metadataCacheMutex);
+                trimOldestCacheEntry(metadataCache, kMaxMetadataCacheEntries);
+                metadataCache.insert(cacheKey, CachedMetadataEntry{
+                    trimmedTenant,
+                    profile.id.trimmed(),
+                    snapshotPtr->database,
+                    schema.trimmed(),
+                    snapshotPtr,
+                    QDateTime::currentMSecsSinceEpoch(),
+                });
+            }
+            return snapshotPtr;
+        } catch (const std::exception &ex) {
+            const QString msg = QString::fromUtf8(ex.what());
+            if (isTransientDisconnectError(msg) || requiresSessionReconnectBeforeRetry(msg))
+                lease.invalidate();
+            if (errorOut)
+                *errorOut = scrubWorkerSecret(msg, profile.password);
+            return {};
+        }
+    }
+
+    int invalidateMetadataCaches(const QString &tenantUserId,
+                                 const QString &connectionId,
+                                 const QString &database = {}) {
+        const QString connId = connectionId.trimmed();
+        if (connId.isEmpty())
+            return 0;
+        const QString trimmedTenant = tenantUserId.trimmed();
+        const QString trimmedDb = database.trimmed();
+        int removed = 0;
+
+        auto eraseMatching = [&](auto &cache) {
+            for (auto it = cache.begin(); it != cache.end();) {
+                const bool matchTenant = trimmedTenant.isEmpty() || it->tenantUserId == trimmedTenant;
+                const bool matchConn = it->connectionId == connId;
+                const bool matchDb = trimmedDb.isEmpty() ||
+                                     it->database.isEmpty() ||
+                                     it->database == trimmedDb ||
+                                     trimmedDb == QLatin1String("main");
+                if (matchTenant && matchConn && matchDb) {
+                    it = cache.erase(it);
+                    ++removed;
+                } else {
+                    ++it;
+                }
+            }
+        };
+
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+        eraseMatching(metadataCache);
+        eraseMatching(schemaResultCache);
+        eraseMatching(catalogResultCache);
+        return removed;
+    }
 
     QSet<QLocalSocket *> openSockets;
     std::mutex cancelMapMutex;
@@ -1209,7 +1488,10 @@ struct WorkerRpcServer::Impl {
     QJsonObject handleTableDetail(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleTableDdlPreview(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleObjectSource(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
-    QJsonObject handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleCompleteSql(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleWarmMetadata(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
+    QJsonObject handleInvalidateMetadata(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleTableData(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleDataCommit(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
     QJsonObject handleExplain(const QJsonValue &id, const QJsonObject &params, const Cancellation &cancel);
@@ -1648,7 +1930,13 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
     if (method == QLatin1String("worker.object_source"))
         return handleObjectSource(id, params, cancel);
     if (method == QLatin1String("worker.diagnose_sql"))
-        return handleDiagnoseSql(id, params);
+        return handleDiagnoseSql(id, params, cancel);
+    if (method == QLatin1String("worker.complete_sql"))
+        return handleCompleteSql(id, params, cancel);
+    if (method == QLatin1String("worker.warm_metadata"))
+        return handleWarmMetadata(id, params, cancel);
+    if (method == QLatin1String("worker.invalidate_metadata"))
+        return handleInvalidateMetadata(id, params);
     if (method == QLatin1String("worker.table_data"))
         return handleTableData(id, params, cancel);
     if (method == QLatin1String("worker.data_commit"))
@@ -1919,6 +2207,10 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
             QJsonObject{{QStringLiteral("resultSets"), resultSetsJson}});
     }
 
+    if (!profile.readOnly && containsDdlKeyword(sql) && !profile.id.trimmed().isEmpty()) {
+        invalidateMetadataCaches(tenantUserId, profile.id, profile.database);
+    }
+
     QStringList alignedTypes;
     QJsonArray jsonRows;
     serializeQueryRowsAndTypes(lastResult, alignedTypes, jsonRows);
@@ -1965,6 +2257,23 @@ QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
     }
 
     const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const bool forceRefresh = params.value(QStringLiteral("forceRefresh")).toBool(false);
+    const QString schemaCacheKey = tenantUserId + QLatin1Char('\n') + profile.id.trimmed() +
+                                   QLatin1Char('\n') + profile.database;
+    if (!forceRefresh && !profile.id.trimmed().isEmpty()) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+        const auto it = schemaResultCache.find(schemaCacheKey);
+        if (it != schemaResultCache.end()) {
+            if (now - it->storedMs < MetadataSnapshot::ttlMs) {
+                QJsonObject cachedObj = it->payload;
+                cachedObj.insert(QStringLiteral("cached"), true);
+                return makeRpcSuccessObject(id, cachedObj);
+            }
+            schemaResultCache.erase(it);
+        }
+    }
+
     const SessionPoolKey poolKey{
         tenantUserId,
         profile.id,
@@ -2174,13 +2483,25 @@ QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
                                   QStringLiteral("request cancelled"));
     }
 
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("databases"), QJsonArray::fromStringList(databases)},
-            {QStringLiteral("schemas"), QJsonArray::fromStringList(schemas)},
-            {QStringLiteral("tables"), tablesJson},
+    QJsonObject schemaPayload{
+        {QStringLiteral("databases"), QJsonArray::fromStringList(databases)},
+        {QStringLiteral("schemas"), QJsonArray::fromStringList(schemas)},
+        {QStringLiteral("tables"), tablesJson},
+        {QStringLiteral("cached"), false},
+    };
+    if (!profile.id.trimmed().isEmpty()) {
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+        trimOldestCacheEntry(schemaResultCache, kMaxMetadataCacheEntries);
+        schemaResultCache.insert(schemaCacheKey, CachedJsonEntry{
+            tenantUserId,
+            profile.id.trimmed(),
+            profile.database,
+            schemaPayload,
+            QDateTime::currentMSecsSinceEpoch(),
         });
+    }
+
+    return makeRpcSuccessObject(id, schemaPayload);
 }
 
 QJsonObject WorkerRpcServer::Impl::handlePolicyCheck(const QJsonValue &id, const QJsonObject &params) {
@@ -2841,6 +3162,26 @@ QJsonObject WorkerRpcServer::Impl::handleCatalog(const QJsonValue &id,
         : CatalogNode{};
 
     const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const bool forceRefresh = params.value(QStringLiteral("forceRefresh")).toBool(false);
+    const QString catalogCacheKey = tenantUserId + QLatin1Char('\n') + profile.id.trimmed() +
+                                    QLatin1Char('\n') + profile.database + QLatin1Char('\n') +
+                                    parentNode.kind + QLatin1Char('\n') + parentNode.key + QLatin1Char('\n') +
+                                    parentNode.name + QLatin1Char('\n') + parentNode.database + QLatin1Char('\n') +
+                                    parentNode.schema + QLatin1Char('\n') + parentNode.object;
+    if (!forceRefresh && !profile.id.trimmed().isEmpty()) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+        const auto it = catalogResultCache.find(catalogCacheKey);
+        if (it != catalogResultCache.end()) {
+            if (now - it->storedMs < MetadataSnapshot::ttlMs) {
+                QJsonObject cachedObj = it->payload;
+                cachedObj.insert(QStringLiteral("cached"), true);
+                return makeRpcSuccessObject(id, cachedObj);
+            }
+            catalogResultCache.erase(it);
+        }
+    }
+
     const SessionPoolKey poolKey{
         tenantUserId,
         profile.id,
@@ -2890,13 +3231,25 @@ QJsonObject WorkerRpcServer::Impl::handleCatalog(const QJsonValue &id,
     for (const auto &n : std::as_const(cat.nodes))
         nodesJson.append(catalogNodeToJson(n));
 
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("serverVersion"), cat.serverVersion},
-            {QStringLiteral("truncated"), cat.truncated},
-            {QStringLiteral("nodes"), nodesJson},
+    QJsonObject catalogPayload{
+        {QStringLiteral("serverVersion"), cat.serverVersion},
+        {QStringLiteral("truncated"), cat.truncated},
+        {QStringLiteral("nodes"), nodesJson},
+        {QStringLiteral("cached"), false},
+    };
+    if (!profile.id.trimmed().isEmpty() && !cat.truncated) {
+        std::lock_guard<std::mutex> lock(metadataCacheMutex);
+        trimOldestCacheEntry(catalogResultCache, kMaxCatalogCacheEntries);
+        catalogResultCache.insert(catalogCacheKey, CachedJsonEntry{
+            tenantUserId,
+            profile.id.trimmed(),
+            profile.database,
+            catalogPayload,
+            QDateTime::currentMSecsSinceEpoch(),
         });
+    }
+
+    return makeRpcSuccessObject(id, catalogPayload);
 }
 
 QJsonObject WorkerRpcServer::Impl::handleTableDetail(const QJsonValue &id,
@@ -3210,8 +3563,24 @@ QJsonObject WorkerRpcServer::Impl::handleObjectSource(const QJsonValue &id,
     }
 }
 
-QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const QJsonObject &params) {
-    const DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
+QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
+                                                       const QJsonObject &params,
+                                                       const Cancellation &cancel) {
+    ConnectionProfile profile;
+    bool hasParsedProfile = false;
+    if (params.value(QStringLiteral("profile")).isObject()) {
+        QString profileErr;
+        if (parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                         params.value(QStringLiteral("database")).toString(),
+                                         profile,
+                                         &profileErr)) {
+            hasParsedProfile = true;
+        }
+    }
+
+    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
+    if (kind == DatabaseKind::Unknown && hasParsedProfile)
+        kind = profile.driver;
     if (kind == DatabaseKind::Unknown) {
         return makeRpcErrorObject(id,
                                   static_cast<int>(WorkerRpcErrorCode::InvalidParams),
@@ -3224,21 +3593,42 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const
     }
 
     const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    if (connectionId.isEmpty() && hasParsedProfile)
+        connectionId = profile.id.trimmed();
+    if (!hasParsedProfile) {
+        profile.id = connectionId;
+        profile.driver = kind;
+        profile.database = params.value(QStringLiteral("database")).toString();
+    } else if (profile.id.isEmpty()) {
+        profile.id = connectionId;
+    }
+
+    const QString lookupDb = metadataDatabase(profile, params.value(QStringLiteral("database")).toString());
+    const bool collectIfMissing = params.value(QStringLiteral("collectIfMissing")).toBool(false);
+    MetadataSnapshotPtr snapshot = lookupCachedMetadata(tenantUserId, connectionId, lookupDb, schema);
+    if (!snapshot && collectIfMissing && hasParsedProfile) {
+        snapshot = ensureMetadataSnapshot(
+            tenantUserId, profile, schema, cancel, false, nullptr, nullptr, nullptr);
+    }
+    const bool hasCatalog = snapshot && snapshot->usable();
+
     if (sqlText.trimmed().isEmpty()) {
         return makeRpcSuccessObject(
             id,
             QJsonObject{
                 {QStringLiteral("diagnostics"), QJsonArray{}},
                 {QStringLiteral("statements"), QJsonArray{}},
+                {QStringLiteral("metadataFresh"), hasCatalog},
+                {QStringLiteral("catalogObjectCount"), hasCatalog ? snapshot->objects.size() : 0},
             });
     }
 
-    ConnectionProfile profile;
-    profile.driver = kind;
-    profile.database = params.value(QStringLiteral("database")).toString();
-    const QString schema = params.value(QStringLiteral("schema")).toString();
-
-    const auto versions = compilerServerVersions(profile);
+    auto versions = compilerServerVersions(profile);
+    if (hasCatalog)
+        versions = compilerVersionsWithMetadata(versions, kind, lookupDb, snapshot);
     const auto frontend = compilerProfileFor(kind, versions);
     if (!frontend) {
         return makeRpcSuccessObject(
@@ -3246,6 +3636,8 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const
             QJsonObject{
                 {QStringLiteral("diagnostics"), QJsonArray{}},
                 {QStringLiteral("statements"), QJsonArray{}},
+                {QStringLiteral("metadataFresh"), hasCatalog},
+                {QStringLiteral("catalogObjectCount"), hasCatalog ? snapshot->objects.size() : 0},
             });
     }
 
@@ -3266,23 +3658,32 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const
         {kMaxDiagnoseTotalBytes, static_cast<std::size_t>(kMaxScriptStatements)});
 
     const auto dialect = frontend->dialect;
+    std::unique_ptr<MetadataCatalog> catalog;
+    if (hasCatalog)
+        catalog = std::make_unique<MetadataCatalog>(snapshot);
+
     const auto makeNames = [&] {
         sql::compiler::NameResolutionContext ctx;
-        ctx.database = profile.database.toStdString();
-        ctx.schema = schema.toStdString();
+        ctx.database = (hasCatalog && !snapshot->database.isEmpty())
+            ? snapshot->database.toStdString()
+            : lookupDb.toStdString();
+        ctx.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
         ctx.dialect = dialect;
+        ctx.sqlServerScalarsComplete = (dialect == sql::compiler::Dialect::SQLServer);
         return ctx;
     };
     std::unique_ptr<sql::compiler::ScriptContext> declarations;
     try {
         declarations = std::make_unique<sql::compiler::ScriptContext>(
-            dialect, nullptr, makeNames());
+            dialect, catalog.get(), makeNames());
     } catch (const std::exception &) {
         return makeRpcSuccessObject(
             id,
             QJsonObject{
                 {QStringLiteral("diagnostics"), QJsonArray{}},
                 {QStringLiteral("statements"), QJsonArray{}},
+                {QStringLiteral("metadataFresh"), hasCatalog},
+                {QStringLiteral("catalogObjectCount"), hasCatalog ? snapshot->objects.size() : 0},
             });
     }
 
@@ -3526,6 +3927,239 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id, const
         QJsonObject{
             {QStringLiteral("diagnostics"), diagnosticsJson},
             {QStringLiteral("statements"), statementsJson},
+            {QStringLiteral("metadataFresh"), hasCatalog},
+            {QStringLiteral("catalogObjectCount"), hasCatalog ? snapshot->objects.size() : 0},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleWarmMetadata(const QJsonValue &id,
+                                                      const QJsonObject &params,
+                                                      const Cancellation &cancel) {
+    if (!params.value(QStringLiteral("profile")).isObject()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing profile object"));
+    }
+
+    ConnectionProfile profile;
+    QString profileErr;
+    if (!parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                      params.value(QStringLiteral("database")).toString(),
+                                      profile,
+                                      &profileErr)) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  profileErr);
+    }
+
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const bool forceRefresh = params.value(QStringLiteral("forceRefresh")).toBool(false);
+
+    if (forceRefresh && !profile.id.trimmed().isEmpty()) {
+        invalidateMetadataCaches(tenantUserId, profile.id, profile.database);
+    }
+
+    bool fromCache = false;
+    QString metaErr;
+    bool connErr = false;
+    const MetadataSnapshotPtr snapshot = ensureMetadataSnapshot(
+        tenantUserId, profile, schema, cancel, forceRefresh, &fromCache, &metaErr, &connErr);
+
+    if (cancel && cancel->load()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::Cancelled),
+                                  QStringLiteral("request cancelled"));
+    }
+    if (!snapshot) {
+        return makeRpcErrorObject(
+            id,
+            static_cast<int>(connErr ? WorkerRpcErrorCode::ConnectionFailed : WorkerRpcErrorCode::ExecutionError),
+            metaErr.isEmpty() ? QStringLiteral("failed to collect metadata") : metaErr);
+    }
+
+    int tableCount = 0;
+    int routineCount = 0;
+    const QJsonObject tablesJson = buildMetadataTablesSummary(*snapshot, &tableCount, &routineCount);
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("ready"), true},
+            {QStringLiteral("fromCache"), fromCache},
+            {QStringLiteral("database"), snapshot->database},
+            {QStringLiteral("schema"), snapshot->schema},
+            {QStringLiteral("serverVersion"), snapshot->serverVersion},
+            {QStringLiteral("objectCount"), snapshot->objects.size()},
+            {QStringLiteral("tableCount"), tableCount},
+            {QStringLiteral("routineCount"), routineCount},
+            {QStringLiteral("refreshedAtMs"), static_cast<qint64>(snapshot->refreshedMs)},
+            {QStringLiteral("tables"), tablesJson},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleInvalidateMetadata(const QJsonValue &id,
+                                                            const QJsonObject &params) {
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    const QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    const QString database = params.value(QStringLiteral("database")).toString().trimmed();
+    if (connectionId.isEmpty()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("missing connectionId"));
+    }
+    const int invalidated = invalidateMetadataCaches(tenantUserId, connectionId, database);
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("invalidated"), invalidated},
+        });
+}
+
+QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
+                                                     const QJsonObject &params,
+                                                     const Cancellation &cancel) {
+    ConnectionProfile profile;
+    bool hasParsedProfile = false;
+    if (params.value(QStringLiteral("profile")).isObject()) {
+        QString profileErr;
+        if (parseWorkerConnectionProfile(params.value(QStringLiteral("profile")).toObject(),
+                                         params.value(QStringLiteral("database")).toString(),
+                                         profile,
+                                         &profileErr)) {
+            hasParsedProfile = true;
+        }
+    }
+
+    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
+    if (kind == DatabaseKind::Unknown && hasParsedProfile)
+        kind = profile.driver;
+    if (kind == DatabaseKind::Unknown) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("unsupported or missing driver"));
+    }
+    if (!params.value(QStringLiteral("sql")).isString()) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql must be a string"));
+    }
+
+    const QString sqlText = params.value(QStringLiteral("sql")).toString();
+    const int cursorUtf16 = std::clamp(params.value(QStringLiteral("cursor")).toInt(sqlText.size()), 0, static_cast<int>(sqlText.size()));
+    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
+    const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
+    QString connectionId = params.value(QStringLiteral("connectionId")).toString().trimmed();
+    if (connectionId.isEmpty() && hasParsedProfile)
+        connectionId = profile.id.trimmed();
+    if (!hasParsedProfile) {
+        profile.id = connectionId;
+        profile.driver = kind;
+        profile.database = params.value(QStringLiteral("database")).toString();
+    } else if (profile.id.isEmpty()) {
+        profile.id = connectionId;
+    }
+
+    const QString lookupDb = metadataDatabase(profile, params.value(QStringLiteral("database")).toString());
+    const bool collectIfMissing = params.value(QStringLiteral("collectIfMissing")).toBool(false);
+    MetadataSnapshotPtr snapshot = lookupCachedMetadata(tenantUserId, connectionId, lookupDb, schema);
+    if (!snapshot && collectIfMissing && hasParsedProfile) {
+        snapshot = ensureMetadataSnapshot(
+            tenantUserId, profile, schema, cancel, false, nullptr, nullptr, nullptr);
+    }
+    const bool hasCatalog = snapshot && snapshot->usable();
+
+    auto versions = compilerServerVersions(profile);
+    if (hasCatalog)
+        versions = compilerVersionsWithMetadata(versions, kind, lookupDb, snapshot);
+    const auto frontend = compilerProfileFor(kind, versions);
+    if (!frontend) {
+        return makeRpcSuccessObject(
+            id,
+            QJsonObject{
+                {QStringLiteral("from"), cursorUtf16},
+                {QStringLiteral("to"), cursorUtf16},
+                {QStringLiteral("metadataFresh"), hasCatalog},
+                {QStringLiteral("parsedScope"), false},
+                {QStringLiteral("suppressed"), false},
+                {QStringLiteral("items"), QJsonArray{}},
+            });
+    }
+
+    const QByteArray sqlBytes = sqlText.toUtf8();
+    constexpr std::size_t kMaxCompleteSqlBytes = 512 * 1024;
+    if (static_cast<std::size_t>(sqlBytes.size()) > kMaxCompleteSqlBytes) {
+        return makeRpcErrorObject(id,
+                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                  QStringLiteral("sql exceeds 512 KiB completion limit"));
+    }
+
+    const std::size_t utf8Cursor = static_cast<std::size_t>(sqlText.left(cursorUtf16).toUtf8().size());
+
+    sql::compiler::CompletionOptions options;
+    options.language.extension = frontend->extension;
+    if (kind == DatabaseKind::SQLite)
+        configureSqliteCompiler(options.language);
+    options.language.setServerVersions(versions);
+    options.language.limits.sourceBytes = kMaxCompleteSqlBytes;
+    options.language.limits.tokens = 40000;
+    options.language.limits.nodes = 20000;
+    options.language.limits.nesting = 64;
+    options.language.limits.diagnostics = 20;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    options.language.shouldStop = [deadline, &cancel] {
+        return (cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline;
+    };
+    options.maxItems = static_cast<std::size_t>(std::clamp(params.value(QStringLiteral("maxItems")).toInt(64), 8, 128));
+    options.automatic = params.value(QStringLiteral("automatic")).toBool(false);
+    options.snippets = true;
+    options.suggestSequenceNames = true;
+
+    std::unique_ptr<MetadataCatalog> catalog;
+    if (hasCatalog)
+        catalog = std::make_unique<MetadataCatalog>(snapshot);
+
+    sql::compiler::NameResolutionContext names;
+    names.database = (hasCatalog && !snapshot->database.isEmpty())
+        ? snapshot->database.toStdString()
+        : lookupDb.toStdString();
+    names.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
+    names.dialect = frontend->dialect;
+    names.sqlServerScalarsComplete = (frontend->dialect == sql::compiler::Dialect::SQLServer);
+
+    sql::compiler::CompletionResult completed = sql::compiler::completeSql(
+        frontend->dialect,
+        sqlBytes.toStdString(),
+        utf8Cursor,
+        catalog.get(),
+        std::move(names),
+        std::move(options));
+
+    QJsonArray itemsJson;
+    for (const auto &item : completed.items) {
+        const int itemFrom = utf8OffsetToUtf16(sqlBytes, item.replacement.begin);
+        const int itemTo = utf8OffsetToUtf16(sqlBytes, item.replacement.end);
+        itemsJson.append(QJsonObject{
+            {QStringLiteral("label"), QString::fromStdString(item.label)},
+            {QStringLiteral("insertText"), QString::fromStdString(item.insertText)},
+            {QStringLiteral("detail"), QString::fromStdString(item.detail)},
+            {QStringLiteral("kind"), QString::fromLatin1(sql::compiler::completionKindName(item.kind))},
+            {QStringLiteral("comment"), QString::fromStdString(item.comment)},
+            {QStringLiteral("priority"), item.priority},
+            {QStringLiteral("from"), itemFrom},
+            {QStringLiteral("to"), itemTo},
+        });
+    }
+
+    return makeRpcSuccessObject(
+        id,
+        QJsonObject{
+            {QStringLiteral("from"), utf8OffsetToUtf16(sqlBytes, completed.replacement.begin)},
+            {QStringLiteral("to"), utf8OffsetToUtf16(sqlBytes, completed.replacement.end)},
+            {QStringLiteral("metadataFresh"), hasCatalog || completed.metadataFresh},
+            {QStringLiteral("parsedScope"), completed.parsedScope},
+            {QStringLiteral("suppressed"), completed.suppressed},
+            {QStringLiteral("items"), itemsJson},
         });
 }
 

@@ -72,7 +72,7 @@ interface CatalogTreePaneProps {
   selectedDb?: string;
   onSelectDb: (db: string) => void;
   actions: CatalogTreeActions;
-  onSchemaMapChange?: (map: Record<string, string[]>) => void;
+  onSchemaMapChange?: (assetId: string, database: string, map: Record<string, string[]>) => void;
   onCatalogObjectsChange?: (nodes: CatalogNode[]) => void;
 }
 
@@ -158,7 +158,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [treeSearch, setTreeSearch] = useState('');
 
-  const schemaMapRef = useRef<Record<string, string[]>>({});
+  const schemaMapByScopeRef = useRef<Record<string, Record<string, string[]>>>({});
   const groupsInitializedRef = useRef(false);
 
   // Build project groups + fallback "默认分组"
@@ -264,7 +264,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           kind: 'connection',
           database: asset.dbName
         };
-        const res = await api.getWorkbenchCatalog(asset.id, connNode);
+        const res = await api.getWorkbenchCatalog(asset.id, connNode, force);
         const nodes = res.nodes || [];
         setCatalogByAsset((prev) => ({ ...prev, [asset.id]: nodes }));
         const connKey = `conn:${asset.id}`;
@@ -275,17 +275,19 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           onSelectDb(activeDb);
         }
 
-        // Seed schema completion map in background
+        // Seed schema completion map in background scoped by (assetId, database)
         try {
-          const sc = await api.getWorkbenchSchema(asset.id, activeDb);
-          const nextMap = { ...schemaMapRef.current };
+          const scopeDb = activeDb || asset.dbName || '';
+          const scopeKey = `${asset.id}::${scopeDb}`;
+          const sc = await api.getWorkbenchSchema(asset.id, activeDb, force);
+          const nextMap = { ...(schemaMapByScopeRef.current[scopeKey] || {}) };
           sc.tables.forEach((tb) => {
             const cols = tb.columns.map((c) => c.name);
             nextMap[`${tb.schema}.${tb.name}`] = cols;
             nextMap[tb.name] = cols;
           });
-          schemaMapRef.current = nextMap;
-          onSchemaMapChange?.(nextMap);
+          schemaMapByScopeRef.current[scopeKey] = nextMap;
+          onSchemaMapChange?.(asset.id, scopeDb, nextMap);
         } catch {
           // ignore optional completion error
         }
@@ -320,14 +322,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         setLoadedKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
 
         if (rawNode.kind === 'folder' && rawNode.folderKind === 'columns' && rawNode.table) {
+          const scopeDb = rawNode.database || asset.dbName || '';
+          const scopeKey = `${asset.id}::${scopeDb}`;
           const colNames = children.map((c) => c.name);
-          const nextMap = { ...schemaMapRef.current };
+          const nextMap = { ...(schemaMapByScopeRef.current[scopeKey] || {}) };
           if (rawNode.schema) {
             nextMap[`${rawNode.schema}.${rawNode.table}`] = colNames;
           }
           nextMap[rawNode.table] = colNames;
-          schemaMapRef.current = nextMap;
-          onSchemaMapChange?.(nextMap);
+          schemaMapByScopeRef.current[scopeKey] = nextMap;
+          onSchemaMapChange?.(asset.id, scopeDb, nextMap);
         }
       } catch (err) {
         message.error(err instanceof Error ? err.message : '加载子节点失败');

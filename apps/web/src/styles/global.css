@@ -265,6 +265,20 @@ body,
   border-left: 3px solid var(--qs-accent);
 }
 
+.qs-cm-diag-error-mark {
+  text-decoration: wavy underline var(--qs-ed-errorUnderline);
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, var(--qs-ed-errorBg) 65%, transparent);
+  border-radius: 2px;
+}
+
+.qs-cm-diag-warning-mark {
+  text-decoration: wavy underline var(--qs-ed-warningUnderline);
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, var(--qs-ed-warningBg) 55%, transparent);
+  border-radius: 2px;
+}
+
 /* Workbench SplitPane resizers (1px hairline inside 5px hit target) */
 .qs-split-resizer {
   flex-shrink: 0;

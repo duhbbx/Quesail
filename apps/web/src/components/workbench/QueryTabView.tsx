@@ -48,7 +48,8 @@ import {
   SendOutlined,
   SnippetsOutlined,
   StopOutlined,
-  SwapOutlined
+  SwapOutlined,
+  SyncOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -80,6 +81,8 @@ interface QueryTabViewProps {
   onChangeAsset: (assetId: string) => void;
   onChangeDatabase: (db: string) => void;
   schemaCompletionMap: Record<string, string[]>;
+  metadataStatus?: { ready: boolean; objectCount: number; loading: boolean };
+  onRefreshMetadata?: (force?: boolean) => Promise<void> | void;
   onOpenHistory: () => void;
 }
 
@@ -133,6 +136,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onChangeAsset,
   onChangeDatabase,
   schemaCompletionMap,
+  metadataStatus,
+  onRefreshMetadata,
   onOpenHistory
 }) => {
   const navigate = useNavigate();
@@ -148,6 +153,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [result, setResult] = useState<QueryResultResponse | null>(null);
   const [explainResult, setExplainResult] = useState<ExplainResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<SqlDiagnosticItem[]>([]);
+  const [diagMetaInfo, setDiagMetaInfo] = useState<{ fresh: boolean; objectCount: number }>({
+    fresh: false,
+    objectCount: 0
+  });
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
@@ -200,11 +209,19 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     };
   }, [asset]);
 
-  // Debounced live C++ SQL diagnostics
+  // Ensure metadata cache is warmed when a query tab opens or changes asset/database
+  useEffect(() => {
+    if (asset && !metadataStatus?.ready && !metadataStatus?.loading) {
+      void onRefreshMetadata?.(false);
+    }
+  }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, onRefreshMetadata]);
+
+  // Debounced live C++ SQL diagnostics (with catalog metadata awareness)
   useEffect(() => {
     if (!asset) return;
     if (!sql.trim()) {
       setDiagnostics([]);
+      setDiagMetaInfo({ fresh: false, objectCount: 0 });
       return;
     }
     const timer = window.setTimeout(async () => {
@@ -215,12 +232,45 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           sql
         });
         setDiagnostics(res.diagnostics || []);
+        setDiagMetaInfo({
+          fresh: Boolean(res.metadataFresh),
+          objectCount: Number(res.catalogObjectCount || 0)
+        });
       } catch {
         // silent for background lint
       }
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [asset, database, sql]);
+  }, [asset, database, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
+
+  const handleRequestCompletions = useCallback(
+    async ({
+      sql: docSql,
+      cursor,
+      explicit,
+      signal
+    }: {
+      sql: string;
+      cursor: number;
+      explicit: boolean;
+      signal?: AbortSignal;
+    }) => {
+      if (!asset) return null;
+      return api.completeSql(
+        asset.id,
+        {
+          driver: asset.driverKey,
+          database,
+          sql: docSql,
+          cursor,
+          maxItems: 64,
+          automatic: !explicit
+        },
+        signal
+      );
+    },
+    [asset, database]
+  );
 
   const jumpEditorTo = useCallback((line: number) => {
     setJumpToLine({ line, nonce: Date.now() });
@@ -379,6 +429,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         } else {
           setActiveBottomTab('messages');
         }
+        if (!res.error && /(^|;)\s*(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(sqlToRun)) {
+          void onRefreshMetadata?.(true);
+        }
       } catch (err) {
         if (!cancelledRef.current) {
           const msg = err instanceof Error ? err.message : '查询执行失败';
@@ -401,7 +454,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, cursorOffset, database, maxRows, selectedSql, sql]
+    [asset, cursorOffset, database, maxRows, onRefreshMetadata, selectedSql, sql]
   );
 
   const handleStop = async () => {
@@ -1170,6 +1223,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           onSelectionChange={setSelectedSql}
           onCursorChange={(pos) => setCursorOffset(pos.offset)}
           onRunShortcut={() => void handleRun(selectedSql.trim() ? 'selection' : 'all')}
+          onRequestCompletions={handleRequestCompletions}
           diagnostics={diagnostics}
           jumpToLine={jumpToLine}
           language="sql"
@@ -1218,9 +1272,27 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             </Button>
           )}
         </Space>
-        <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
-          {database || asset?.dbName || '-'} · {asset?.driverKey || 'sql'}
-        </Typography.Text>
+        <Space size={6} style={{ flexShrink: 0 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+            {database || asset?.dbName || '-'} · {asset?.driverKey || 'sql'}
+            {metadataStatus?.loading
+              ? ' · 元数据预热中'
+              : diagMetaInfo.fresh || metadataStatus?.ready
+              ? ` · 已关联元数据 (${diagMetaInfo.objectCount || metadataStatus?.objectCount || Object.keys(schemaCompletionMap).length})`
+              : ''}
+          </Typography.Text>
+          {asset && (
+            <Tooltip title="刷新后端元数据缓存并重新语义诊断">
+              <Button
+                size="small"
+                type="text"
+                icon={<SyncOutlined spin={Boolean(metadataStatus?.loading)} />}
+                style={{ padding: '0 4px', height: 20 }}
+                onClick={() => void onRefreshMetadata?.(true)}
+              />
+            </Tooltip>
+          )}
+        </Space>
       </div>
     </div>
   );

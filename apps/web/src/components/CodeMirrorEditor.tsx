@@ -3,15 +3,40 @@ import { basicSetup } from 'codemirror';
 import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, indentWithTab } from '@codemirror/commands';
-import { sql, PostgreSQL, MySQL } from '@codemirror/lang-sql';
+import {
+  sql,
+  Cassandra,
+  MariaSQL,
+  MSSQL,
+  MySQL,
+  PLSQL,
+  PostgreSQL,
+  SQLite,
+  StandardSQL
+} from '@codemirror/lang-sql';
 import { json } from '@codemirror/lang-json';
 import { xml } from '@codemirror/lang-xml';
 import { yaml } from '@codemirror/lang-yaml';
 import { foldGutter, bracketMatching } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
-import type { SqlDiagnosticItem } from '../types/api';
+import type { CompleteSqlResponse, SqlDiagnosticItem } from '../types/api';
 
 export type CodeLanguage = 'sql' | 'json' | 'xml' | 'yaml' | 'text';
+
+export interface CompletionRequest {
+  sql: string;
+  cursor: number;
+  explicit: boolean;
+  signal?: AbortSignal;
+}
+
+interface CmCompletionContext {
+  pos: number;
+  explicit: boolean;
+  aborted?: boolean;
+  state: EditorState;
+  matchBefore: (expr: RegExp) => { from: number; to: number; text: string } | null;
+}
 
 interface CodeMirrorEditorProps {
   value: string;
@@ -19,6 +44,7 @@ interface CodeMirrorEditorProps {
   onSelectionChange?: (selectedText: string) => void;
   onCursorChange?: (pos: { line: number; offset: number }) => void;
   onRunShortcut?: () => void;
+  onRequestCompletions?: (req: CompletionRequest) => Promise<CompleteSqlResponse | null>;
   diagnostics?: SqlDiagnosticItem[];
   jumpToLine?: { line: number; nonce: number } | null;
   language?: CodeLanguage;
@@ -40,16 +66,37 @@ const SEVERITY_RANK: Record<SqlDiagnosticItem['severity'], number> = {
 function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlDiagnosticItem[]): DecorationSet {
   if (!items || items.length === 0 || doc.lines === 0) return Decoration.none;
   const perLine = new Map<number, SqlDiagnosticItem['severity']>();
+  const decoEntries: Array<{ from: number; to: number; side: number; deco: Decoration }> = [];
+
   for (const item of items) {
-    const lineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
-    const existing = perLine.get(lineNum);
+    const startLineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
+    const endLineNum = Math.max(startLineNum, Math.min(item.endLine || startLineNum, doc.lines));
+    const existing = perLine.get(startLineNum);
     if (!existing || SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing]) {
-      perLine.set(lineNum, item.severity);
+      perLine.set(startLineNum, item.severity);
+    }
+    if (item.column && item.column >= 1 && (item.severity === 'error' || item.severity === 'warning')) {
+      const startLine = doc.line(startLineNum);
+      const endLine = doc.line(endLineNum);
+      const startPos = Math.min(startLine.from + item.column - 1, startLine.to);
+      const rawEndCol = item.endColumn && item.endColumn >= 1 ? item.endColumn : item.column + 1;
+      let endPos = Math.min(endLine.from + Math.max(0, rawEndCol - 1), endLine.to);
+      if (endPos <= startPos && startPos < startLine.to) {
+        endPos = Math.min(startLine.to, startPos + 1);
+      }
+      if (endPos > startPos) {
+        const cls = item.severity === 'error' ? 'qs-cm-diag-error-mark' : 'qs-cm-diag-warning-mark';
+        decoEntries.push({
+          from: startPos,
+          to: endPos,
+          side: 1,
+          deco: Decoration.mark({ class: cls })
+        });
+      }
     }
   }
-  const sortedLines = Array.from(perLine.entries()).sort((a, b) => a[0] - b[0]);
-  const builder = new RangeSetBuilder<Decoration>();
-  for (const [lineNum, sev] of sortedLines) {
+
+  for (const [lineNum, sev] of perLine.entries()) {
     const line = doc.line(lineNum);
     const cls =
       sev === 'error'
@@ -57,7 +104,18 @@ function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlDiagnost
         : sev === 'warning'
         ? 'qs-cm-diag-warning-line'
         : 'qs-cm-diag-info-line';
-    builder.add(line.from, line.from, Decoration.line({ class: cls }));
+    decoEntries.push({
+      from: line.from,
+      to: line.from,
+      side: -1,
+      deco: Decoration.line({ class: cls })
+    });
+  }
+
+  decoEntries.sort((a, b) => a.from - b.from || a.side - b.side || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const entry of decoEntries) {
+    builder.add(entry.from, entry.to, entry.deco);
   }
   return builder.finish();
 }
@@ -82,10 +140,52 @@ const diagnosticsField = StateField.define<DecorationSet>({
 
 function resolveSqlDialect(dialect?: string) {
   const d = (dialect || '').toLowerCase();
-  if (['mysql', 'mariadb', 'tidb', 'oceanbase'].some((k) => d.includes(k))) {
+  if (d.includes('sqlite')) return SQLite;
+  if (d.includes('mariadb')) return MariaSQL;
+  if (['mysql', 'tidb', 'doris', 'starrocks', 'greatsql', 'polardb_mysql', 'oceanbase'].some((k) => d.includes(k))) {
     return MySQL;
   }
-  return PostgreSQL;
+  if (['mssql', 'sqlserver', 'sql_server', 'sybase'].some((k) => d.includes(k))) {
+    return MSSQL;
+  }
+  if (['oracle', 'dameng', 'dm', 'oceanbase_oracle', 'db2', 'yashan'].some((k) => d.includes(k))) {
+    return PLSQL;
+  }
+  if (d.includes('cassandra') || d.includes('scylla')) {
+    return Cassandra;
+  }
+  if (['postgres', 'pg', 'opengauss', 'kingbase', 'mogdb', 'greenplum', 'cockroach', 'duckdb', 'clickhouse', 'trino', 'presto'].some((k) => d.includes(k))) {
+    return PostgreSQL;
+  }
+  return StandardSQL;
+}
+
+function mapCompletionKind(kind: string): string {
+  switch (kind) {
+    case 'table':
+    case 'view':
+    case 'materializedView':
+      return 'class';
+    case 'column':
+      return 'property';
+    case 'function':
+    case 'procedure':
+    case 'package':
+      return 'function';
+    case 'keyword':
+      return 'keyword';
+    case 'schema':
+    case 'database':
+      return 'namespace';
+    case 'alias':
+    case 'variable':
+    case 'parameter':
+      return 'variable';
+    case 'type':
+      return 'type';
+    default:
+      return 'text';
+  }
 }
 
 export function formatSqlQuick(input: string): string {
@@ -140,6 +240,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   onSelectionChange,
   onCursorChange,
   onRunShortcut,
+  onRequestCompletions,
   diagnostics,
   jumpToLine,
   language = 'sql',
@@ -154,14 +255,17 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const themeComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
+  const completionAbortRef = useRef<AbortController | null>(null);
   const onChangeRef = useRef(onChange);
   const onSelectionRef = useRef(onSelectionChange);
   const onCursorChangeRef = useRef(onCursorChange);
   const onRunShortcutRef = useRef(onRunShortcut);
+  const onRequestCompletionsRef = useRef(onRequestCompletions);
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
   onCursorChangeRef.current = onCursorChange;
   onRunShortcutRef.current = onRunShortcut;
+  onRequestCompletionsRef.current = onRequestCompletions;
 
   const { themeSpec } = useApp();
 
@@ -232,7 +336,57 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (language === 'yaml') return yaml();
     if (language === 'text') return [];
     const sqlDialect = resolveSqlDialect(dialect);
-    return sql({ dialect: sqlDialect, schema: schemaTables });
+    const backendCompletionExt = EditorState.languageData.of(() => [
+      {
+        autocomplete: async (context: CmCompletionContext) => {
+          const requester = onRequestCompletionsRef.current;
+          if (!requester) return null;
+
+          const word = context.matchBefore(/[\w$]+/);
+          const dotMatch = context.matchBefore(/\.[\w$]*$/);
+          if (!context.explicit && !word && !dotMatch) return null;
+
+          if (completionAbortRef.current) {
+            completionAbortRef.current.abort();
+          }
+          const controller = new AbortController();
+          completionAbortRef.current = controller;
+
+          if (!context.explicit && !dotMatch) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+            if (controller.signal.aborted || context.aborted) return null;
+          }
+
+          const res = await requester({
+            sql: context.state.doc.toString(),
+            cursor: context.pos,
+            explicit: context.explicit,
+            signal: controller.signal
+          });
+          if (!res || res.suppressed || controller.signal.aborted || !res.items || res.items.length === 0) {
+            return null;
+          }
+
+          const fallbackFrom = word ? word.from : context.pos;
+          const from = typeof res.from === 'number' && res.from >= 0 ? res.from : fallbackFrom;
+          const to = typeof res.to === 'number' && res.to >= from ? res.to : context.pos;
+          return {
+            from,
+            to,
+            options: res.items.map((item) => ({
+              label: item.label,
+              apply: item.insertText || item.label,
+              type: mapCompletionKind(item.kind),
+              detail: item.detail || undefined,
+              info: item.comment || undefined,
+              boost: 25 + Math.min(Math.max(item.priority || 0, 0), 70)
+            })),
+            validFor: /^[\w$]*$/
+          };
+        }
+      }
+    ]);
+    return [sql({ dialect: sqlDialect, schema: schemaTables }), backendCompletionExt];
   };
 
   useEffect(() => {
@@ -286,6 +440,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       view.dispatch({ effects: setDiagnosticsEffect.of(diagnostics) });
     }
     return () => {
+      completionAbortRef.current?.abort();
       view.destroy();
       viewRef.current = null;
     };

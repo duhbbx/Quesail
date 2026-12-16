@@ -939,6 +939,160 @@ private slots:
         QVERIFY(!explainRes.value(QStringLiteral("planText")).toString().isEmpty());
         QCOMPARE(explainRes.value(QStringLiteral("error")).toString(), QString());
 
+        // 10. worker.warm_metadata & cache reuse
+        const QJsonObject warm1 = callRpc(
+            QStringLiteral("warm1"),
+            QStringLiteral("worker.warm_metadata"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("forceRefresh"), false},
+            });
+        QVERIFY2(!warm1.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(warm1).toJson(QJsonDocument::Compact))));
+        const QJsonObject warm1Res = warm1.value(QStringLiteral("result")).toObject();
+        QCOMPARE(warm1Res.value(QStringLiteral("ready")).toBool(), true);
+        QCOMPARE(warm1Res.value(QStringLiteral("fromCache")).toBool(), false);
+        QVERIFY(warm1Res.value(QStringLiteral("objectCount")).toInt() >= 1);
+        const QJsonArray usersCols = warm1Res.value(QStringLiteral("tables")).toObject().value(QStringLiteral("users")).toArray();
+        QVERIFY(usersCols.contains(QStringLiteral("id")));
+        QVERIFY(usersCols.contains(QStringLiteral("email")));
+
+        const QJsonObject warm2 = callRpc(
+            QStringLiteral("warm2"),
+            QStringLiteral("worker.warm_metadata"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("forceRefresh"), false},
+            });
+        QCOMPARE(warm2.value(QStringLiteral("result")).toObject().value(QStringLiteral("fromCache")).toBool(), true);
+
+        // 11. worker.diagnose_sql uses cached MetadataCatalog for semantic checks
+        const QJsonObject semOk = callRpc(
+            QStringLiteral("sem-ok"),
+            QStringLiteral("worker.diagnose_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users;")},
+            });
+        const QJsonObject semOkRes = semOk.value(QStringLiteral("result")).toObject();
+        QCOMPARE(semOkRes.value(QStringLiteral("metadataFresh")).toBool(), true);
+        QCOMPARE(semOkRes.value(QStringLiteral("diagnostics")).toArray().size(), 0);
+
+        const QJsonObject semBad = callRpc(
+            QStringLiteral("sem-bad"),
+            QStringLiteral("worker.diagnose_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT no_such_col FROM users;\nSELECT * FROM no_such_table;")},
+            });
+        const QJsonArray semBadDiags = semBad.value(QStringLiteral("result")).toObject().value(QStringLiteral("diagnostics")).toArray();
+        QVERIFY2(semBadDiags.size() >= 2,
+                 qPrintable(QString::fromUtf8(QJsonDocument(semBad).toJson(QJsonDocument::Compact))));
+        bool sawUnknownCol = false;
+        bool sawUnknownTable = false;
+        for (const auto &v : semBadDiags) {
+            const QString code = v.toObject().value(QStringLiteral("code")).toString();
+            if (code == QLatin1String("unknown_column"))
+                sawUnknownCol = true;
+            if (code == QLatin1String("unknown_table"))
+                sawUnknownTable = true;
+        }
+        QVERIFY(sawUnknownCol);
+        QVERIFY(sawUnknownTable);
+
+        // 12. worker.complete_sql with alias column resolution + table suggestions
+        const QString aliasSql = QStringLiteral("SELECT u. FROM users u;");
+        const int dotCursor = aliasSql.indexOf(QLatin1Char('.')) + 1;
+        const QJsonObject compAlias = callRpc(
+            QStringLiteral("comp-alias"),
+            QStringLiteral("worker.complete_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), aliasSql},
+                {QStringLiteral("cursor"), dotCursor},
+            });
+        QVERIFY2(!compAlias.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(compAlias).toJson(QJsonDocument::Compact))));
+        const QJsonObject compAliasRes = compAlias.value(QStringLiteral("result")).toObject();
+        QCOMPARE(compAliasRes.value(QStringLiteral("metadataFresh")).toBool(), true);
+        const QJsonArray compItems = compAliasRes.value(QStringLiteral("items")).toArray();
+        bool sawEmailCol = false;
+        for (const auto &v : compItems) {
+            const QJsonObject item = v.toObject();
+            if (item.value(QStringLiteral("label")).toString() == QLatin1String("email") &&
+                item.value(QStringLiteral("kind")).toString() == QLatin1String("column")) {
+                sawEmailCol = true;
+                break;
+            }
+        }
+        QVERIFY2(sawEmailCol,
+                 qPrintable(QString::fromUtf8(QJsonDocument(compAlias).toJson(QJsonDocument::Compact))));
+
+        // 13. Schema caching + DDL auto-invalidation + manual invalidate
+        const QJsonObject schema1 = callRpc(
+            QStringLiteral("sch1"),
+            QStringLiteral("worker.schema"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+            });
+        QCOMPARE(schema1.value(QStringLiteral("result")).toObject().value(QStringLiteral("cached")).toBool(), false);
+        const QJsonObject schema2 = callRpc(
+            QStringLiteral("sch2"),
+            QStringLiteral("worker.schema"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+            });
+        QCOMPARE(schema2.value(QStringLiteral("result")).toObject().value(QStringLiteral("cached")).toBool(), true);
+
+        const QJsonObject ddlResp = callRpc(
+            QStringLiteral("ddl1"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("sql"), QStringLiteral("CREATE TABLE orders_new (oid INTEGER PRIMARY KEY, total REAL);")},
+            });
+        QVERIFY2(!ddlResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(ddlResp).toJson(QJsonDocument::Compact))));
+
+        const QJsonObject warmAfterDdl = callRpc(
+            QStringLiteral("warm3"),
+            QStringLiteral("worker.warm_metadata"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("forceRefresh"), false},
+            });
+        const QJsonObject warmAfterDdlRes = warmAfterDdl.value(QStringLiteral("result")).toObject();
+        QCOMPARE(warmAfterDdlRes.value(QStringLiteral("fromCache")).toBool(), false);
+        QVERIFY(warmAfterDdlRes.value(QStringLiteral("tables")).toObject().contains(QStringLiteral("orders_new")));
+
+        const QJsonObject invResp = callRpc(
+            QStringLiteral("inv1"),
+            QStringLiteral("worker.invalidate_metadata"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+            });
+        QVERIFY(invResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("invalidated")).toInt() >= 1);
+
         server.stop();
     }
 };

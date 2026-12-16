@@ -11,6 +11,8 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/audit"
 	"github.com/quesail/quesail/services/web-api/internal/auth"
@@ -39,8 +41,10 @@ type Server struct {
 	ssh        *sshproxy.Service
 	recStorage recording.RecordingStorage
 	audit      *audit.Service
-	spa        http.Handler
-	migHub     *migrationHub
+	spa          http.Handler
+	migHub       *migrationHub
+	warmMu       sync.Mutex
+	warmInFlight map[string]time.Time
 }
 
 // Deps bundles dependencies required to construct the HTTP Server.
@@ -72,8 +76,9 @@ func NewServer(d Deps) *Server {
 		ssh:        d.SSH,
 		recStorage: d.RecStorage,
 		audit:      d.Audit,
-		spa:        ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
-		migHub:     newMigrationHub(),
+		spa:          ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
+		migHub:       newMigrationHub(),
+		warmInFlight: make(map[string]time.Time),
 	}
 }
 

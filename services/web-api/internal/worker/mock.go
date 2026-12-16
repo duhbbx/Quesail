@@ -16,9 +16,12 @@ type MockClient struct {
 	ObjectSourceFn    func(context.Context, ObjectSourceParams) (ObjectSourceResult, error)
 	TableDataFn       func(context.Context, TableDataParams) (TableDataResult, error)
 	DataCommitFn      func(context.Context, DataCommitParams) (DataCommitResult, error)
-	ExplainFn         func(context.Context, ExplainParams) (ExplainResult, error)
-	DiagnoseSQLFn     func(context.Context, DiagnoseSQLParams) (DiagnoseSQLResult, error)
-	PolicyCheckFn     func(context.Context, PolicyCheckParams) (PolicyCheckResult, error)
+	ExplainFn            func(context.Context, ExplainParams) (ExplainResult, error)
+	DiagnoseSQLFn        func(context.Context, DiagnoseSQLParams) (DiagnoseSQLResult, error)
+	CompleteSQLFn        func(context.Context, CompleteSQLParams) (CompleteSQLResult, error)
+	WarmMetadataFn       func(context.Context, WarmMetadataParams) (WarmMetadataResult, error)
+	InvalidateMetadataFn func(context.Context, InvalidateMetadataParams) (InvalidateMetadataResult, error)
+	PolicyCheckFn        func(context.Context, PolicyCheckParams) (PolicyCheckResult, error)
 	RollbackPlanFn    func(context.Context, RollbackPlanParams) (RollbackPlanResult, error)
 	FormatSQLFn       func(context.Context, FormatSQLParams) (FormatSQLResult, error)
 	HealthInspectFn   func(context.Context, HealthInspectParams) (HealthInspectResult, error)
@@ -130,6 +133,36 @@ func (m *MockClient) DiagnoseSQL(ctx context.Context, p DiagnoseSQLParams) (Diag
 		Diagnostics: []SQLDiagnostic{},
 		Statements:  []SQLStatementSummary{},
 	}, nil
+}
+
+func (m *MockClient) CompleteSQL(ctx context.Context, p CompleteSQLParams) (CompleteSQLResult, error) {
+	if m.CompleteSQLFn != nil {
+		return m.CompleteSQLFn(ctx, p)
+	}
+	return CompleteSQLResult{
+		From:  p.Cursor,
+		To:    p.Cursor,
+		Items: []CompletionItem{},
+	}, nil
+}
+
+func (m *MockClient) WarmMetadata(ctx context.Context, p WarmMetadataParams) (WarmMetadataResult, error) {
+	if m.WarmMetadataFn != nil {
+		return m.WarmMetadataFn(ctx, p)
+	}
+	return WarmMetadataResult{
+		Ready:    true,
+		Database: p.Database,
+		Schema:   p.Schema,
+		Tables:   map[string][]string{},
+	}, nil
+}
+
+func (m *MockClient) InvalidateMetadata(ctx context.Context, p InvalidateMetadataParams) (InvalidateMetadataResult, error) {
+	if m.InvalidateMetadataFn != nil {
+		return m.InvalidateMetadataFn(ctx, p)
+	}
+	return InvalidateMetadataResult{Invalidated: 0}, nil
 }
 
 func (m *MockClient) PolicyCheck(ctx context.Context, p PolicyCheckParams) (PolicyCheckResult, error) {

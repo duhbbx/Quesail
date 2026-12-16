@@ -9,6 +9,7 @@ import type {
   CatalogResponse,
   CreateMigrationPayload,
   DbMonitorSnapshot,
+  CompleteSqlResponse,
   DiagnoseSqlResponse,
   EnvPolicyItem,
   ExplainResponse,
@@ -52,6 +53,7 @@ import type {
   TicketItem,
   TicketKind,
   UserItem,
+  WarmMetadataResponse,
   WorkflowTemplate,
   WorkflowValidationResponse,
   WorkflowVersion
@@ -214,6 +216,8 @@ async function request<T>(
     }
     return (await res.text()) as unknown as T;
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
     if (err instanceof ApiError) throw err;
     if (fallback) {
       setOfflineMode(true);
@@ -842,9 +846,17 @@ export const api = {
     ),
 
   // Workbench
-  getWorkbenchSchema: async (assetId: string, database?: string): Promise<SchemaResponse> => {
+  getWorkbenchSchema: async (
+    assetId: string,
+    database?: string,
+    forceRefresh = false
+  ): Promise<SchemaResponse> => {
+    const qs = new URLSearchParams();
+    if (database) qs.set('database', database);
+    if (forceRefresh) qs.set('forceRefresh', 'true');
+    const qStr = qs.toString();
     const raw = await request<Partial<SchemaResponse>>(
-      `/workbench/${assetId}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+      `/workbench/${assetId}/schema${qStr ? `?${qStr}` : ''}`,
       { method: 'GET' },
       () => DEMO_SCHEMA
     );
@@ -988,7 +1000,11 @@ export const api = {
     return raw as PolicyCheckResponse;
   },
 
-  getWorkbenchCatalog: async (assetId: string, node?: CatalogNode): Promise<CatalogResponse> => {
+  getWorkbenchCatalog: async (
+    assetId: string,
+    node?: CatalogNode,
+    forceRefresh = false
+  ): Promise<CatalogResponse> => {
     const goNode = node
       ? {
           kind: node.kind === 'materialized_view' ? 'materializedView' : node.kind,
@@ -1004,7 +1020,10 @@ export const api = {
       : null;
     const raw = await request<RawRecord>(
       `/workbench/${assetId}/catalog`,
-      { method: 'POST', body: JSON.stringify({ database: node?.database, node: goNode }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ database: node?.database, node: goNode, forceRefresh })
+      },
       () => getDemoWorkbenchCatalog(previewStore.assets.find((a) => a.id === assetId), node)
     );
     const nodes: CatalogNode[] = (raw.nodes || []).map((n: RawRecord) => {
@@ -1263,7 +1282,7 @@ export const api = {
 
   diagnoseSql: async (
     assetId: string,
-    payload: { driver?: string; database?: string; sql: string }
+    payload: { driver?: string; database?: string; schema?: string; sql: string }
   ): Promise<DiagnoseSqlResponse> => {
     const raw = await request<RawRecord>(
       `/workbench/${assetId}/diagnose-sql`,
@@ -1272,6 +1291,8 @@ export const api = {
     );
     const list = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
     return {
+      metadataFresh: Boolean(raw.metadataFresh),
+      catalogObjectCount: Number(raw.catalogObjectCount || 0),
       diagnostics: list.map((d: RawRecord) => ({
         line: Number(d.line || 1),
         column: d.column,
@@ -1282,6 +1303,79 @@ export const api = {
         message: String(d.message || '')
       }))
     };
+  },
+
+  completeSql: async (
+    assetId: string,
+    payload: {
+      driver?: string;
+      database?: string;
+      schema?: string;
+      sql: string;
+      cursor: number;
+      maxItems?: number;
+      automatic?: boolean;
+    },
+    signal?: AbortSignal
+  ): Promise<CompleteSqlResponse | null> => {
+    try {
+      const raw = await request<CompleteSqlResponse>(
+        `/workbench/${assetId}/complete-sql`,
+        { method: 'POST', body: JSON.stringify(payload), signal },
+        () => ({
+          from: payload.cursor,
+          to: payload.cursor,
+          metadataFresh: true,
+          parsedScope: true,
+          suppressed: false,
+          items: []
+        })
+      );
+      return raw;
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return null;
+      return null;
+    }
+  },
+
+  warmMetadata: async (
+    assetId: string,
+    payload?: { database?: string; schema?: string; forceRefresh?: boolean }
+  ): Promise<WarmMetadataResponse> => {
+    return request<WarmMetadataResponse>(
+      `/workbench/${assetId}/warm-metadata`,
+      { method: 'POST', body: JSON.stringify(payload || {}) },
+      () => {
+        const tables: Record<string, string[]> = {};
+        DEMO_SCHEMA.tables.forEach((tb) => {
+          const cols = tb.columns.map((c) => c.name);
+          tables[`${tb.schema}.${tb.name}`] = cols;
+          tables[tb.name] = cols;
+        });
+        return {
+          ready: true,
+          fromCache: true,
+          database: payload?.database || DEMO_SCHEMA.databases[0] || '',
+          schema: payload?.schema || 'public',
+          objectCount: DEMO_SCHEMA.tables.length,
+          tableCount: DEMO_SCHEMA.tables.length,
+          routineCount: 0,
+          refreshedAtMs: Date.now(),
+          tables
+        };
+      }
+    );
+  },
+
+  invalidateMetadata: async (
+    assetId: string,
+    database?: string
+  ): Promise<{ invalidated: number }> => {
+    return request<{ invalidated: number }>(
+      `/workbench/${assetId}/invalidate-metadata`,
+      { method: 'POST', body: JSON.stringify({ database: database || '' }) },
+      () => ({ invalidated: 0 })
+    );
   },
 
   cancelQuery: (requestId: string) =>

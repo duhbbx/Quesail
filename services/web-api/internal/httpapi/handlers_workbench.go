@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
@@ -24,11 +26,13 @@ func (s *Server) handleWorkbenchSchema(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
 		return
 	}
+	forceRefresh := r.URL.Query().Get("forceRefresh") == "true" || r.URL.Query().Get("refresh") == "true"
 	schemaRes, err := s.worker.Schema(r.Context(), worker.SchemaParams{
 		RequestID:    db.NewUUIDv7(),
 		TenantUserID: p.User.ID,
 		Profile:      prof,
 		Database:     firstString(database, asset.DBName),
+		ForceRefresh: forceRefresh,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_schema_failed", err.Error())
@@ -51,9 +55,10 @@ func (s *Server) handleWorkbenchSchema(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	var req struct {
-		RequestID string              `json:"requestId"`
-		Database  string              `json:"database"`
-		Node      *worker.CatalogNode `json:"node"`
+		RequestID    string              `json:"requestId"`
+		Database     string              `json:"database"`
+		Node         *worker.CatalogNode `json:"node"`
+		ForceRefresh bool                `json:"forceRefresh"`
 	}
 	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -81,6 +86,7 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		TenantUserID: p.User.ID,
 		Profile:      prof,
 		Node:         req.Node,
+		ForceRefresh: req.ForceRefresh,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_catalog_failed", err.Error())
@@ -440,7 +446,65 @@ func (s *Server) handleWorkbenchFormatSQL(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) triggerAsyncMetadataWarm(userID string, asset db.Asset, database, schema string) {
+	if asset.AssetKind != "database" {
+		return
+	}
+	drv := strings.ToLower(asset.DriverKey)
+	for _, skip := range []string{"redis", "elastic", "opensearch", "nacos", "consul", "kafka", "mongo", "influx", "mqtt"} {
+		if strings.Contains(drv, skip) {
+			return
+		}
+	}
+	targetDB := firstString(strings.TrimSpace(database), asset.DBName)
+	key := strings.TrimSpace(userID) + "|" + asset.ID + "|" + targetDB + "|" + strings.TrimSpace(schema)
+	now := time.Now()
+
+	s.warmMu.Lock()
+	if s.warmInFlight == nil {
+		s.warmInFlight = make(map[string]time.Time)
+	}
+	if prev, ok := s.warmInFlight[key]; ok && now.Sub(prev) < 30*time.Second {
+		s.warmMu.Unlock()
+		return
+	}
+	s.warmInFlight[key] = now
+	s.warmMu.Unlock()
+
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		return
+	}
+	prof.ReadOnly = true
+	if targetDB != "" {
+		prof.Database = targetDB
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.worker.WarmMetadata(ctx, worker.WarmMetadataParams{
+			TenantUserID: userID,
+			Profile:      prof,
+			Database:     targetDB,
+			Schema:       strings.TrimSpace(schema),
+		})
+	}()
+}
+
+func (s *Server) clearWarmThrottle(assetID string) {
+	needle := "|" + assetID + "|"
+	s.warmMu.Lock()
+	for k := range s.warmInFlight {
+		if strings.Contains(k, needle) {
+			delete(s.warmInFlight, k)
+		}
+	}
+	s.warmMu.Unlock()
+}
+
 func (s *Server) handleWorkbenchDiagnoseSQL(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
 	var req struct {
 		Database string `json:"database"`
 		Schema   string `json:"schema"`
@@ -454,14 +518,187 @@ func (s *Server) handleWorkbenchDiagnoseSQL(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	targetDB := firstString(req.Database, asset.DBName)
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	prof.ReadOnly = true
+	if targetDB != "" {
+		prof.Database = targetDB
+	}
 	res, err := s.worker.DiagnoseSQL(r.Context(), worker.DiagnoseSQLParams{
-		Driver:   asset.DriverKey,
-		Database: firstString(req.Database, asset.DBName),
-		Schema:   req.Schema,
-		SQL:      req.SQL,
+		Driver:       asset.DriverKey,
+		Database:     targetDB,
+		Schema:       req.Schema,
+		SQL:          req.SQL,
+		TenantUserID: p.User.ID,
+		ConnectionID: asset.ID,
+		Profile:      &prof,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_diagnose_sql_failed", err.Error())
+		return
+	}
+	if !res.MetadataFresh {
+		s.triggerAsyncMetadataWarm(p.User.ID, asset, targetDB, req.Schema)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchCompleteSQL(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		Database  string `json:"database"`
+		Schema    string `json:"schema"`
+		SQL       string `json:"sql"`
+		Cursor    int    `json:"cursor"`
+		MaxItems  int    `json:"maxItems"`
+		Automatic bool   `json:"automatic"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	if !ok {
+		return
+	}
+	targetDB := firstString(req.Database, asset.DBName)
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	prof.ReadOnly = true
+	if targetDB != "" {
+		prof.Database = targetDB
+	}
+	res, err := s.worker.CompleteSQL(r.Context(), worker.CompleteSQLParams{
+		Driver:       asset.DriverKey,
+		Database:     targetDB,
+		Schema:       req.Schema,
+		SQL:          req.SQL,
+		Cursor:       req.Cursor,
+		MaxItems:     req.MaxItems,
+		Automatic:    req.Automatic,
+		TenantUserID: p.User.ID,
+		ConnectionID: asset.ID,
+		Profile:      &prof,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_complete_sql_failed", err.Error())
+		return
+	}
+	if !p.IsSuperAdmin && len(res.Items) > 0 {
+		filtered := make([]worker.CompletionItem, 0, len(res.Items))
+		for _, item := range res.Items {
+			if item.Kind == "table" || item.Kind == "view" || item.Kind == "materializedView" {
+				objName := item.Label
+				if idx := strings.LastIndex(objName, "."); idx >= 0 && idx+1 < len(objName) {
+					objName = objName[idx+1:]
+				}
+				allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, targetDB, objName)
+				if !allowed {
+					continue
+				}
+			}
+			filtered = append(filtered, item)
+		}
+		res.Items = filtered
+	}
+	if !res.MetadataFresh {
+		s.triggerAsyncMetadataWarm(p.User.ID, asset, targetDB, req.Schema)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchWarmMetadata(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		Database     string `json:"database"`
+		Schema       string `json:"schema"`
+		ForceRefresh bool   `json:"forceRefresh"`
+	}
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	if !ok {
+		return
+	}
+	targetDB := firstString(req.Database, asset.DBName)
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	prof.ReadOnly = true
+	if targetDB != "" {
+		prof.Database = targetDB
+	}
+	if req.ForceRefresh {
+		s.clearWarmThrottle(asset.ID)
+	}
+	res, err := s.worker.WarmMetadata(r.Context(), worker.WarmMetadataParams{
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     targetDB,
+		Schema:       strings.TrimSpace(req.Schema),
+		ForceRefresh: req.ForceRefresh,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_warm_metadata_failed", err.Error())
+		return
+	}
+	if !p.IsSuperAdmin && len(res.Tables) > 0 {
+		filtered := make(map[string][]string, len(res.Tables))
+		for k, cols := range res.Tables {
+			objName := k
+			if idx := strings.LastIndex(objName, "."); idx >= 0 && idx+1 < len(objName) {
+				objName = objName[idx+1:]
+			}
+			allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, targetDB, objName)
+			if allowed {
+				filtered[k] = cols
+			}
+		}
+		res.Tables = filtered
+	}
+	key := strings.TrimSpace(p.User.ID) + "|" + asset.ID + "|" + targetDB + "|" + strings.TrimSpace(req.Schema)
+	s.warmMu.Lock()
+	if s.warmInFlight == nil {
+		s.warmInFlight = make(map[string]time.Time)
+	}
+	s.warmInFlight[key] = time.Now()
+	s.warmMu.Unlock()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkbenchInvalidateMetadata(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		Database string `json:"database"`
+	}
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	if !ok {
+		return
+	}
+	targetDB := firstString(req.Database, asset.DBName)
+	s.clearWarmThrottle(asset.ID)
+	res, err := s.worker.InvalidateMetadata(r.Context(), worker.InvalidateMetadataParams{
+		TenantUserID: p.User.ID,
+		ConnectionID: asset.ID,
+		Database:     targetDB,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_invalidate_metadata_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -491,6 +728,12 @@ func (s *Server) handleWorkbenchPostAction(w http.ResponseWriter, r *http.Reques
 		s.handleWorkbenchFormatSQL(w, r)
 	case "diagnose-sql":
 		s.handleWorkbenchDiagnoseSQL(w, r)
+	case "complete-sql":
+		s.handleWorkbenchCompleteSQL(w, r)
+	case "warm-metadata":
+		s.handleWorkbenchWarmMetadata(w, r)
+	case "invalidate-metadata":
+		s.handleWorkbenchInvalidateMetadata(w, r)
 	case "query":
 		s.handleWorkbenchQuery(w, r)
 	case "policy-check":
@@ -611,6 +854,9 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_query_failed", err.Error())
 		return
+	}
+	if isWrite && isDDLStatement(req.SQL) {
+		s.clearWarmThrottle(asset.ID)
 	}
 
 	// Layer 4 dynamic PII masking across primary result and multi-statement resultSets.
