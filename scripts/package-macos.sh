@@ -226,6 +226,12 @@ if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt"
   ditto "$redis_source/COPYING" "$stage_dir/Contents/Resources/licenses/hiredis-COPYING"
   codesign --force --sign - "$redis_bundle/libquesail-hiredis.dylib"
 fi
+for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
+                    "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
+  if [[ -f "$strip_target" ]]; then
+    strip -x "$strip_target"
+  fi
+done
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
 if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then

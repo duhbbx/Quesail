@@ -12,6 +12,15 @@ def checked_output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def strip_binary(path: Path) -> None:
+    strip_exe = shutil.which("strip")
+    if not strip_exe or not path.is_file():
+        return
+    res = subprocess.run([strip_exe, "--strip-unneeded", str(path)], check=False)
+    if res.returncode != 0:
+        subprocess.run([strip_exe, "--strip-debug", str(path)], check=False)
+
+
 def linked_libraries(binary):
     for line in checked_output("ldd", binary).splitlines():
         if "=> not found" in line:
@@ -38,11 +47,14 @@ def portable(build_dir, package_dir, label):
         shutil.copy2(source_root / "resources/branding/quesail-256.png", app / "quesail.png")
         executable = build_dir / "quesail"
         shutil.copy2(executable, app / "bin/quesail")
+        strip_binary(app / "bin/quesail")
         cli = build_dir / "quesail-cli"
         shutil.copy2(cli, app / "bin/quesail-cli")
+        strip_binary(app / "bin/quesail-cli")
         service_bus_worker = build_dir / "quesail-servicebus-worker"
         if service_bus_worker.is_file():
             shutil.copy2(service_bus_worker, app / "bin" / service_bus_worker.name)
+            strip_binary(app / "bin" / service_bus_worker.name)
         jdbc = build_dir / "jdbc"
         if "QUESAIL_WITH_JDBC:BOOL=ON" in (build_dir / "CMakeCache.txt").read_text():
             target = app / "lib/quesail/jdbc"
@@ -54,11 +66,14 @@ def portable(build_dir, package_dir, label):
             if plugin.is_file():
                 shutil.copy2(plugin, app / "plugins/platforms")
                 libraries.update(linked_libraries(plugin))
+        allowed_imageformats = {"libqico.so", "libqjpeg.so", "libqsvg.so", "libqgif.so"}
         for category in ("imageformats", "tls", "xcbglintegrations", "wayland-graphics-integration-client", "platforminputcontexts"):
             directory = qt_plugins / category
             if directory.is_dir():
                 (app / "plugins" / category).mkdir()
                 for plugin in directory.glob("*.so"):
+                    if category == "imageformats" and plugin.name not in allowed_imageformats:
+                        continue
                     shutil.copy2(plugin, app / "plugins" / category)
                     libraries.update(linked_libraries(plugin))
         if (qt_translations / "qtbase_zh_CN.qm").exists():
@@ -70,7 +85,10 @@ def portable(build_dir, package_dir, label):
         for library in libraries:
             # The portable archive uses the distribution's system loader and glibc.
             if not re.match(r"^(?:ld-linux|ld64|lib(?:c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[^.]*)\.so)", library.name):
-                shutil.copy2(library, app / "lib" / library.name)
+                dest = app / "lib" / library.name
+                shutil.copy2(library, dest)
+                if library.name.startswith("libquesail"):
+                    strip_binary(dest)
         (app / "bin/qt.conf").write_text("[Paths]\nPrefix=..\n")
         for name, binary in (("Quesail", "quesail"), ("quesail-cli", "quesail-cli")):
             launcher = app / name
@@ -87,20 +105,25 @@ def portable(build_dir, package_dir, label):
             )
             launcher.chmod(0o755)
             subprocess.run([launcher, "--version"], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True)
-        subprocess.run(["tar", "-czf", package_dir / f"Quesail-{label}-Portable.tar.gz", "-C", work, "Quesail"], check=True)
+        subprocess.run(
+            ["tar", "-czf", package_dir / f"Quesail-{label}-Portable.tar.gz", "-C", work, "Quesail"],
+            env=dict(os.environ, GZIP="-9"),
+            check=True,
+        )
 
 
 def arch_package(build_dir, package_dir, version):
     arch = checked_output("uname", "-m")
     with TemporaryDirectory(prefix="quesail-arch-") as work:
         stage = Path(work)
-        subprocess.run(["cmake", "--install", build_dir, "--prefix", stage / "root/usr"], check=True)
+        subprocess.run(["cmake", "--install", build_dir, "--strip", "--prefix", stage / "root/usr"], check=True)
         depends = sorted({checked_output("pacman", "-Qqo", str(path.resolve()))
                           for path in linked_libraries(build_dir / "quesail")})
+        total_size = sum(p.stat().st_size for p in (stage / "root/usr").rglob("*") if p.is_file())
         metadata = [
             "pkgname = quesail", "pkgbase = quesail", f"pkgver = {version}-1",
             "pkgdesc = Database workbench", f"arch = {arch}",
-            "packager = Quesail", "license = Apache-2.0", f"size = {(stage / 'root/usr/bin/quesail').stat().st_size}",
+            "packager = Quesail", "license = Apache-2.0", f"size = {total_size}",
         ]
         metadata.extend(f"depend = {package}" for package in depends)
         (stage / "root/.PKGINFO").write_text("\n".join(metadata) + "\n")

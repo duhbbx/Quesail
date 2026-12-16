@@ -14,6 +14,10 @@ if stage.exists():shutil.rmtree(stage)
 stage.mkdir(parents=True)
 shutil.copy2(binary,stage/'quesail.exe')
 shutil.copy2(binary.with_name('quesail-cli.exe'),stage/'quesail-cli.exe')
+strip_exe = mingw/'bin'/'strip.exe' if (mingw/'bin'/'strip.exe').is_file() else shutil.which('x86_64-w64-mingw32-strip')
+if strip_exe:
+    for exe in (stage/'quesail.exe', stage/'quesail-cli.exe'):
+        subprocess.run([str(strip_exe), '--strip-unneeded', str(exe)], check=True)
 for name in ['Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll','Qt5Network.dll']:
     shutil.copy2(qt/'bin'/name,stage/name)
 for name in ['libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll']:
@@ -61,7 +65,7 @@ for path in stage.rglob('*'):
 (stage/'dependency-audit.json').write_text(json.dumps(audit,indent=2))
 (stage/'README.txt').write_text(f'Quesail {version} - Windows {windows} x64 compatibility build\n\nExtract the entire ZIP to a folder, then run quesail.exe. Do not copy only the EXE.\nBuilt with Qt 5.15.2 and the legacy MSVCRT runtime; no UCRT package is required by its imports.\nJDBC database drivers use the bundled quesail-jdbc-bridge.jar together with on-demand JRE 17 or a local Java 17+ runtime.\nNote: Running Java 17 on bare Windows 7 SP1 requires Microsoft Update KB2999226 (Universal C Runtime).\nRun this build on the target Windows version before deploying it. Windows 7 requires SP1.\nUse the included sample database first. Query and table/data editing use the same native UI.\nSource/build instructions: BUILDING.md in the project.\n')
 output=root/'dist'/f'Quesail-{version}-{platform}-Portable.zip'
-with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for path in stage.rglob('*'):
         if path.is_file():z.write(path,path.relative_to(stage.parent))
 digest=hashlib.sha256(output.read_bytes()).hexdigest();output.with_suffix('.zip.sha256').write_text(digest+'  '+output.name+'\n')
