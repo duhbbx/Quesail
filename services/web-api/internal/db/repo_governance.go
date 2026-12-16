@@ -88,7 +88,7 @@ func (s *Store) ListAssets(ctx context.Context, projectIDs []string, envTier str
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Asset
+	out := make([]Asset, 0)
 	for rows.Next() {
 		a, err := scanAsset(rows)
 		if err != nil {
@@ -139,7 +139,7 @@ func (s *Store) ListEnvPolicies(ctx context.Context) ([]EnvPolicy, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []EnvPolicy
+	out := make([]EnvPolicy, 0)
 	for rows.Next() {
 		p, err := scanEnvPolicy(rows)
 		if err != nil {
@@ -224,7 +224,7 @@ func (s *Store) ListSSHCmdRules(ctx context.Context) ([]SSHCmdRule, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []SSHCmdRule
+	out := make([]SSHCmdRule, 0)
 	for rows.Next() {
 		var r SSHCmdRule
 		var enabled int
@@ -381,7 +381,7 @@ func (s *Store) ListWorkflowTemplates(ctx context.Context) ([]WorkflowTemplate, 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []WorkflowTemplate
+	out := make([]WorkflowTemplate, 0)
 	for rows.Next() {
 		var t WorkflowTemplate
 		var projID, activeVer sql.NullString
@@ -561,7 +561,7 @@ func (s *Store) ListTickets(ctx context.Context, f TicketFilter) ([]Ticket, erro
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Ticket
+	out := make([]Ticket, 0)
 	for rows.Next() {
 		t, err := scanTicket(rows)
 		if err != nil {
@@ -612,7 +612,7 @@ func (s *Store) ListTicketApprovals(ctx context.Context, ticketID string) ([]Tic
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TicketApproval
+	out := make([]TicketApproval, 0)
 	for rows.Next() {
 		var a TicketApproval
 		var remark sql.NullString

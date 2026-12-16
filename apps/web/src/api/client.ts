@@ -213,6 +213,10 @@ function clone<T>(val: T): T {
   return JSON.parse(JSON.stringify(val)) as T;
 }
 
+function ensureItems<T>(res: { items?: T[] | null } | null | undefined): { items: T[] } {
+  return { items: Array.isArray(res?.items) ? res.items : [] };
+}
+
 // Local mutable store for seamless offline preview interactions
 const previewStore = {
   users: clone(DEMO_USERS),
@@ -498,14 +502,16 @@ export const api = {
   },
 
   // Users & Roles & Projects
-  listUsers: (q?: string) =>
-    request<{ items: UserItem[] }>(
+  listUsers: async (q?: string): Promise<{ items: UserItem[] }> => {
+    const raw = await request<{ items?: UserItem[] | null }>(
       `/users${q ? `?q=${encodeURIComponent(q)}` : ''}`,
       { method: 'GET' },
       () => ({
         items: previewStore.users.filter((u) => !q || u.username.includes(q) || u.displayName.includes(q))
       })
-    ),
+    );
+    return ensureItems(raw);
+  },
 
   createUser: async (payload: Partial<UserItem> & { password?: string }): Promise<UserItem> => {
     const raw = await request<RawRecord>('/users', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -540,9 +546,9 @@ export const api = {
   },
 
   listRoles: async (): Promise<{ items: RoleItem[] }> => {
-    const raw = await request<{ items: RawRecord[] }>('/roles', { method: 'GET' }, () => ({ items: previewStore.roles }));
+    const raw = await request<{ items?: RawRecord[] | null }>('/roles', { method: 'GET' }, () => ({ items: previewStore.roles }));
     return {
-      items: (raw.items || []).map((r) => normalizeRoleItem(r))
+      items: (Array.isArray(raw?.items) ? raw.items : []).map((r) => normalizeRoleItem(r))
     };
   },
 
@@ -575,8 +581,10 @@ export const api = {
     return normalizeRoleItem(raw.role ?? raw);
   },
 
-  listProjects: () =>
-    request<{ items: ProjectItem[] }>('/projects', { method: 'GET' }, () => ({ items: previewStore.projects })),
+  listProjects: async (): Promise<{ items: ProjectItem[] }> =>
+    ensureItems(
+      await request<{ items?: ProjectItem[] | null }>('/projects', { method: 'GET' }, () => ({ items: previewStore.projects }))
+    ),
 
   createProject: async (payload: Partial<ProjectItem>): Promise<ProjectItem> => {
     const raw = await request<RawRecord>('/projects', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -595,10 +603,12 @@ export const api = {
   },
 
   // Env policies & SSH high-risk rules
-  listEnvPolicies: () =>
-    request<{ items: EnvPolicyItem[] }>('/env-policies', { method: 'GET' }, () => ({
-      items: previewStore.envPolicies
-    })),
+  listEnvPolicies: async (): Promise<{ items: EnvPolicyItem[] }> =>
+    ensureItems(
+      await request<{ items?: EnvPolicyItem[] | null }>('/env-policies', { method: 'GET' }, () => ({
+        items: previewStore.envPolicies
+      }))
+    ),
 
   updateEnvPolicy: async (payload: EnvPolicyItem): Promise<EnvPolicyItem> => {
     const raw = await request<RawRecord>('/env-policies', { method: 'PUT', body: JSON.stringify(payload) }, () => {
@@ -613,8 +623,10 @@ export const api = {
     return (raw.policy ?? raw) as EnvPolicyItem;
   },
 
-  listSshCmdRules: () =>
-    request<{ items: SshCmdRule[] }>('/ssh-cmd-rules', { method: 'GET' }, () => ({ items: previewStore.sshRules })),
+  listSshCmdRules: async (): Promise<{ items: SshCmdRule[] }> =>
+    ensureItems(
+      await request<{ items?: SshCmdRule[] | null }>('/ssh-cmd-rules', { method: 'GET' }, () => ({ items: previewStore.sshRules }))
+    ),
 
   saveSshCmdRule: async (payload: Partial<SshCmdRule>): Promise<SshCmdRule> => {
     const raw = await request<RawRecord>('/ssh-cmd-rules', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -641,8 +653,10 @@ export const api = {
   },
 
   // Assets
-  listAssets: () =>
-    request<{ items: AssetItem[] }>('/assets', { method: 'GET' }, () => ({ items: previewStore.assets })),
+  listAssets: async (): Promise<{ items: AssetItem[] }> =>
+    ensureItems(
+      await request<{ items?: AssetItem[] | null }>('/assets', { method: 'GET' }, () => ({ items: previewStore.assets }))
+    ),
 
   createAsset: async (payload: Partial<AssetItem> & { secretPassword?: string; privateKey?: string }): Promise<AssetItem> => {
     const raw = await request<RawRecord>('/assets', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -694,12 +708,18 @@ export const api = {
     ),
 
   // Workbench
-  getWorkbenchSchema: (assetId: string, database?: string) =>
-    request<SchemaResponse>(
+  getWorkbenchSchema: async (assetId: string, database?: string): Promise<SchemaResponse> => {
+    const raw = await request<Partial<SchemaResponse>>(
       `/workbench/${assetId}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
       { method: 'GET' },
       () => DEMO_SCHEMA
-    ),
+    );
+    return {
+      databases: Array.isArray(raw?.databases) ? raw.databases : [],
+      schemas: Array.isArray(raw?.schemas) ? raw.schemas : [],
+      tables: Array.isArray(raw?.tables) ? raw.tables : []
+    };
+  },
 
   runWorkbenchQuery: async (
     assetId: string,
@@ -1163,10 +1183,12 @@ export const api = {
   },
 
   // Workflows
-  listWorkflows: () =>
-    request<{ items: WorkflowTemplate[] }>('/workflows', { method: 'GET' }, () => ({
-      items: previewStore.workflows
-    })),
+  listWorkflows: async (): Promise<{ items: WorkflowTemplate[] }> =>
+    ensureItems(
+      await request<{ items?: WorkflowTemplate[] | null }>('/workflows', { method: 'GET' }, () => ({
+        items: previewStore.workflows
+      }))
+    ),
 
   saveWorkflowDraft: (payload: Partial<WorkflowTemplate>) =>
     request<WorkflowTemplate>('/workflows', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -1277,23 +1299,25 @@ export const api = {
     ),
 
   // Tickets
-  listTickets: (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }) =>
-    request<{ items: TicketItem[] }>(
-      `/tickets?${new URLSearchParams(
-        Object.entries(filters || {})
-          .filter(([, v]) => v !== undefined && v !== '')
-          .map(([k, v]) => [k, String(v)])
-      ).toString()}`,
-      { method: 'GET' },
-      () => ({
-        items: previewStore.tickets.filter((t) => {
-          if (filters?.state && t.ticketState !== filters.state) return false;
-          if (filters?.kind && t.ticketKind !== filters.kind) return false;
-          if (filters?.env && t.envTier !== filters.env) return false;
-          if (filters?.pendingMe && t.ticketState !== 'pending') return false;
-          return true;
+  listTickets: async (filters?: { state?: string; kind?: string; env?: string; pendingMe?: boolean }): Promise<{ items: TicketItem[] }> =>
+    ensureItems(
+      await request<{ items?: TicketItem[] | null }>(
+        `/tickets?${new URLSearchParams(
+          Object.entries(filters || {})
+            .filter(([, v]) => v !== undefined && v !== '')
+            .map(([k, v]) => [k, String(v)])
+        ).toString()}`,
+        { method: 'GET' },
+        () => ({
+          items: previewStore.tickets.filter((t) => {
+            if (filters?.state && t.ticketState !== filters.state) return false;
+            if (filters?.kind && t.ticketKind !== filters.kind) return false;
+            if (filters?.env && t.envTier !== filters.env) return false;
+            if (filters?.pendingMe && t.ticketState !== 'pending') return false;
+            return true;
+          })
         })
-      })
+      )
     ),
 
   getTicket: (ticketId: string) =>
@@ -1410,10 +1434,12 @@ export const api = {
     }),
 
   // Inspections & Diagnostics
-  listInspectionSchedules: () =>
-    request<{ items: InspectionSchedule[] }>('/inspections/schedules', { method: 'GET' }, () => ({
-      items: previewStore.schedules
-    })),
+  listInspectionSchedules: async (): Promise<{ items: InspectionSchedule[] }> =>
+    ensureItems(
+      await request<{ items?: InspectionSchedule[] | null }>('/inspections/schedules', { method: 'GET' }, () => ({
+        items: previewStore.schedules
+      }))
+    ),
 
   saveInspectionSchedule: async (payload: Partial<InspectionSchedule>): Promise<InspectionSchedule> => {
     const raw = await request<RawRecord>('/inspections/schedules', { method: 'POST', body: JSON.stringify(payload) }, () => {
@@ -1450,10 +1476,12 @@ export const api = {
     return (raw.report ?? raw) as InspectionReport;
   },
 
-  listInspectionReports: () =>
-    request<{ items: InspectionReport[] }>('/inspections/reports', { method: 'GET' }, () => ({
-      items: previewStore.reports
-    })),
+  listInspectionReports: async (): Promise<{ items: InspectionReport[] }> =>
+    ensureItems(
+      await request<{ items?: InspectionReport[] | null }>('/inspections/reports', { method: 'GET' }, () => ({
+        items: previewStore.reports
+      }))
+    ),
 
   listSlowSql: (assetId: string) =>
     request<{ entries: SlowSqlEntry[] }>(`/diagnostics/${assetId}/slow-sql`, { method: 'GET' }, () => ({
@@ -1502,12 +1530,17 @@ export const api = {
       }
     ),
 
-  sftpList: (assetId: string, path: string) =>
-    request<{ path: string; entries: SftpEntry[] }>(
+  sftpList: async (assetId: string, path: string): Promise<{ path: string; entries: SftpEntry[] }> => {
+    const raw = await request<{ path?: string; entries?: SftpEntry[] | null }>(
       `/sftp/${assetId}/list?path=${encodeURIComponent(path)}`,
       { method: 'GET' },
       () => ({ path, entries: DEMO_SFTP_ENTRIES })
-    ),
+    );
+    return {
+      path: raw?.path ?? path,
+      entries: Array.isArray(raw?.entries) ? raw.entries : []
+    };
+  },
 
   sftpUpload: async (assetId: string, path: string, file: File): Promise<{ ok: boolean }> => {
     const form = new FormData();
@@ -1528,28 +1561,32 @@ export const api = {
     ),
 
   // Audit & Recordings
-  listAuditLogs: (params?: { opKind?: string; riskLevel?: string; q?: string }) =>
-    request<{ items: AuditLogItem[] }>(
-      `/audit/logs?${new URLSearchParams(
-        Object.entries(params || {})
-          .filter(([, v]) => Boolean(v))
-          .map(([k, v]) => [k, String(v)])
-      ).toString()}`,
-      { method: 'GET' },
-      () => ({
-        items: previewStore.auditLogs.filter((l) => {
-          if (params?.opKind && l.opKind !== params.opKind) return false;
-          if (params?.riskLevel && l.riskLevel !== params.riskLevel) return false;
-          if (params?.q && !JSON.stringify(l).toLowerCase().includes(params.q.toLowerCase())) return false;
-          return true;
+  listAuditLogs: async (params?: { opKind?: string; riskLevel?: string; q?: string }): Promise<{ items: AuditLogItem[] }> =>
+    ensureItems(
+      await request<{ items?: AuditLogItem[] | null }>(
+        `/audit/logs?${new URLSearchParams(
+          Object.entries(params || {})
+            .filter(([, v]) => Boolean(v))
+            .map(([k, v]) => [k, String(v)])
+        ).toString()}`,
+        { method: 'GET' },
+        () => ({
+          items: previewStore.auditLogs.filter((l) => {
+            if (params?.opKind && l.opKind !== params.opKind) return false;
+            if (params?.riskLevel && l.riskLevel !== params.riskLevel) return false;
+            if (params?.q && !JSON.stringify(l).toLowerCase().includes(params.q.toLowerCase())) return false;
+            return true;
+          })
         })
-      })
+      )
     ),
 
-  listRecordings: () =>
-    request<{ items: SshRecordingItem[] }>('/recordings', { method: 'GET' }, () => ({
-      items: previewStore.recordings
-    })),
+  listRecordings: async (): Promise<{ items: SshRecordingItem[] }> =>
+    ensureItems(
+      await request<{ items?: SshRecordingItem[] | null }>('/recordings', { method: 'GET' }, () => ({
+        items: previewStore.recordings
+      }))
+    ),
 
   getRecordingCast: (recordingId: string) =>
     request<string>(`/recordings/${recordingId}/cast`, { method: 'GET' }, () => DEMO_ASCIICAST)

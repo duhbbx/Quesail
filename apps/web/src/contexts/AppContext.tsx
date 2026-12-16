@@ -68,10 +68,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshAssets = useCallback(async () => {
     try {
       const res = await api.listAssets();
-      setAssets(res.items);
+      const items = Array.isArray(res?.items) ? res.items : [];
+      setAssets(items);
       setActiveAssetId((prev) => {
-        if (prev && res.items.some((a) => a.id === prev)) return prev;
-        return res.items[0]?.id ?? null;
+        if (prev && items.some((a) => a.id === prev)) return prev;
+        return items[0]?.id ?? null;
       });
     } catch {
       // handled gracefully
@@ -81,7 +82,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshEnvPolicies = useCallback(async () => {
     try {
       const res = await api.listEnvPolicies();
-      setEnvPolicies(res.items);
+      setEnvPolicies(Array.isArray(res?.items) ? res.items : []);
     } catch {
       // ignore
     }

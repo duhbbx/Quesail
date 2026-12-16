@@ -666,3 +666,42 @@ func TestWorkbenchEndpointsAndGuards(t *testing.T) {
 		t.Fatalf("expected 2 history items for superadmin, got %+v", histOut.Items)
 	}
 }
+
+func TestEmptyListsSerializeAsJSONArray(t *testing.T) {
+	ts, _, _ := setupTestServerWithMock(t, nil)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "root", "displayName": "Root", "password": "RootPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	endpoints := []string{
+		"/api/v1/assets",
+		"/api/v1/workflows",
+		"/api/v1/tickets",
+		"/api/v1/inspections/schedules",
+		"/api/v1/inspections/reports",
+		"/api/v1/recordings",
+		"/api/v1/ssh-cmd-rules",
+		"/api/v1/projects",
+	}
+	for _, ep := range endpoints {
+		resp, raw = doJSON(t, client, http.MethodGet, ts.URL+ep, boot.AccessToken, nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET %s returned %d: %s", ep, resp.StatusCode, string(raw))
+		}
+		if strings.Contains(string(raw), `"items":null`) {
+			t.Fatalf("GET %s serialized nil slice as items:null (%s)", ep, string(raw))
+		}
+		if !strings.Contains(string(raw), `"items":[`) {
+			t.Fatalf("GET %s missing items array in %s", ep, string(raw))
+		}
+	}
+}

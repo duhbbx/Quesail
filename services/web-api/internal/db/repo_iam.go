@@ -181,7 +181,7 @@ func (s *Store) ListUsers(ctx context.Context, usernameFilter string, activeFilt
 		return nil, err
 	}
 	defer rows.Close()
-	var out []User
+	out := make([]User, 0)
 	for rows.Next() {
 		u, err := scanUser(rows)
 		if err != nil {
@@ -259,7 +259,7 @@ func (s *Store) ListRoles(ctx context.Context) ([]Role, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Role
+	out := make([]Role, 0)
 	for rows.Next() {
 		r, err := scanRole(rows)
 		if err != nil {
@@ -355,7 +355,7 @@ func (s *Store) ListUserRoles(ctx context.Context, userID string) ([]Role, error
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Role
+	out := make([]Role, 0)
 	for rows.Next() {
 		r, err := scanRole(rows)
 		if err != nil {
@@ -380,7 +380,7 @@ func (s *Store) ListUserIDsByRoleCode(ctx context.Context, roleCode, projectID s
 	}
 	defer rows.Close()
 	seen := map[string]bool{}
-	var ids []string
+	ids := make([]string, 0)
 	for rows.Next() {
 		var uid string
 		if err := rows.Scan(&uid); err != nil {
@@ -447,7 +447,7 @@ func (s *Store) ListProjects(ctx context.Context, userID string, nowMs int64) ([
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Project
+	out := make([]Project, 0)
 	for rows.Next() {
 		var p Project
 		var remark sql.NullString
@@ -519,7 +519,7 @@ func (s *Store) ListProjectOwners(ctx context.Context, projectID string) ([]stri
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []string
+	ids := make([]string, 0)
 	for rows.Next() {
 		var uid string
 		if err := rows.Scan(&uid); err != nil {

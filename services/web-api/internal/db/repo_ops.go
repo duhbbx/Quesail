@@ -59,7 +59,7 @@ func (s *Store) ListInspectSchedules(ctx context.Context, enabledOnly bool) ([]I
 		return nil, err
 	}
 	defer rows.Close()
-	var out []InspectSchedule
+	out := make([]InspectSchedule, 0)
 	for rows.Next() {
 		var sc InspectSchedule
 		var enabled int
@@ -104,7 +104,7 @@ func (s *Store) ListInspectReports(ctx context.Context, assetID string, limit, o
 		return nil, err
 	}
 	defer rows.Close()
-	var out []InspectReport
+	out := make([]InspectReport, 0)
 	for rows.Next() {
 		var r InspectReport
 		var schedID sql.NullString
@@ -200,7 +200,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, f AuditFilter) ([]AuditLog, e
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AuditLog
+	out := make([]AuditLog, 0)
 	for rows.Next() {
 		var a AuditLog
 		var userID, assetID, envTier, clientIP sql.NullString
@@ -263,7 +263,7 @@ func (s *Store) ListSSHRecordings(ctx context.Context, assetID string, limit, of
 		return nil, err
 	}
 	defer rows.Close()
-	var out []SSHRecording
+	out := make([]SSHRecording, 0)
 	for rows.Next() {
 		var r SSHRecording
 		var trunc int

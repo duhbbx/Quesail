@@ -32,7 +32,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssh2-1-dev libssl-dev ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY . .
+COPY CMakeLists.txt LICENSE NOTICE ./
+COPY cmake/ cmake/
+COPY include/ include/
+COPY src/ src/
+COPY resources/ resources/
+COPY skills/ skills/
+COPY scripts/ scripts/
+COPY packaging/ packaging/
+COPY apps/desktop/ apps/desktop/
+COPY apps/tools/ apps/tools/
+COPY apps/sql/ apps/sql/
 RUN cmake -S . -B /tmp/build-worker -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DQUESAIL_BUILD_TESTS=OFF \

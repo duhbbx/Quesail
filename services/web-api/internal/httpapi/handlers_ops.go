@@ -156,6 +156,10 @@ func (s *Server) handleSFTPList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "sftp_list_failed", err.Error())
 		return
 	}
+	if len(entries) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
