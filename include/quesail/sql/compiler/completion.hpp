@@ -1,5 +1,5 @@
 #pragma once
-#include "compiler.hpp"
+#include "catalog.hpp"
 #include "formatter.hpp"
 namespace quesail::sql::compiler {
 enum class CompletionKind {

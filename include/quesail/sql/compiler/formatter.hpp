@@ -1,5 +1,5 @@
 #pragma once
-#include "compiler.hpp"
+#include "dialect.hpp"
 namespace quesail::sql::compiler {
 enum class KeywordCase { Preserve, Upper, Lower };
 enum class ListLayout { Inline, Fit, Vertical };

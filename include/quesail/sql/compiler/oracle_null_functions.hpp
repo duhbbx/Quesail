@@ -1,5 +1,5 @@
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/model_ir.hpp"
 
 namespace quesail::sql::compiler {
 inline bool oracleNullFunctionName(DialectProfile profile, std::string_view name) {

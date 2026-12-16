@@ -1,5 +1,5 @@
 #pragma once
-#include "compiler.hpp"
+#include "model_ir.hpp"
 
 namespace quesail::sql::compiler {
 // Immutable, dialect-aware builtin signatures. This is intentionally separate

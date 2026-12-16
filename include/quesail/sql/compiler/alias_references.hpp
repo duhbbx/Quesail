@@ -1,6 +1,6 @@
 #pragma once
 
-#include "compiler.hpp"
+#include "model_ir.hpp"
 
 namespace quesail::sql::compiler {
 

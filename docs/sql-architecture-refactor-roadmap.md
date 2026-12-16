@@ -55,8 +55,8 @@ flowchart LR
 ## 三、分阶段重构规划（Phase 0 → Phase 5）
 
 ### Phase 0：头文件分层拆分与巨型编译单元切片
-- [ ] **0.1 分层拆分 `compiler.hpp`**：按 `source.hpp` → `dialect.hpp` → `ast_expr.hpp` → `ast_stmt.hpp` → `catalog.hpp` → `model_ir.hpp` 拆分，精简 `compiler.hpp` 为顶部 API + umbrella；收窄只用到 `dialect.hpp` / `source.hpp` 的轻量头与源文件包含。
-- [ ] **0.2 物理切片超大 `.cpp`**：将 `script_context.cpp`（8,455 行）拆分为基础解析/查询、脚本观察（`script_context_observe.cpp`）和方言扩展观察（`script_context_dialects.cpp`）；将 `type_inference.cpp`（7,493 行）拆分为规则辅助（`type_inference_rules.cpp`）、核心推理（`type_inference.cpp`）与调用重载推理（`type_inference_calls.cpp`）。
+- [x] **0.1 分层拆分 `compiler.hpp`**：按 `source.hpp` → `dialect.hpp` → `ast_expr.hpp` → `ast_stmt.hpp` → `catalog.hpp` → `model_ir.hpp` 拆分，精简 `compiler.hpp` 为顶部 API + umbrella；收窄只用到 `dialect.hpp` / `source.hpp` 的轻量头与源文件包含。
+- [x] **0.2 物理切片超大 `.cpp`**：将 `script_context.cpp`（8,455 行）拆分为基础解析/查询、脚本观察（`script_context_observe.cpp`）和方言扩展观察（`script_context_dialects.cpp`）；将 `type_inference.cpp`（7,493 行）拆分为规则辅助（`type_inference_rules.cpp`）、核心推理（`type_inference.cpp`）与调用重载推理（`type_inference_calls.cpp`）。
 - **验收标准**：`compiler.hpp` 正文 < 150 行；所有新建头文件可独立编译；全量 CTest 100% 通过。
 
 ### Phase 1：词法与语义单轨化（消灭双 Lexer 与 `ValueType`）
@@ -96,4 +96,8 @@ flowchart LR
 
 > 本节在每个 Phase 完成后补充真实可验证的文件变化、代码行数据与 CTest 通过结果。
 
-- **起点基线（分支 `refactor/sql-compiler-stack`）**：待 Phase 0 提交后回填第一组实测对比数据。
+- **起点基线（分支 `refactor/sql-compiler-stack`）**：`src/sql/` 357 文件 / 210,741 LOC；`compiler.hpp` 7,824 LOC；`script_context.cpp` 8,455 LOC；`type_inference.cpp` 7,493 LOC。
+- **Phase 0（已完成）**：
+  - 头文件拆分：`compiler.hpp`（7,824 → **90 LOC**），拆出 `source.hpp`（94）、`dialect.hpp`（375）、`ast_expr.hpp`（1,254）、`ast_stmt.hpp`（4,915）、`catalog.hpp`（558）、`model_ir.hpp`（597），全部支持独立编译；收窄 `dialect_features.hpp`、`operator_catalog.hpp`、`literal_facts.hpp`、`extremum.hpp`、`oracle_null_functions.hpp`、`formatter.hpp`、`outline.hpp`、`script_context.hpp`、`alias_references.hpp` 等 9 处轻量头包含（并同步更新 `scripts/audit-sql-grammar-candidates.py` 读取 `source.hpp`）。
+  - 巨型 TU 切片：`script_context.cpp`（8,455 → `script_context_internal.hpp` 1,329 + `script_context.cpp` 2,391 + `script_context_observe.cpp` 4,069 + `script_context_dialects.cpp` 706）；`type_inference.cpp`（7,493 → `type_inference_internal.hpp` 2,564 + `type_inference_rules.cpp` 918 + `type_inference_calls.cpp` 1,670 + `type_inference.cpp` 2,457）。
+  - 验证结果：全量构建（1041/1041）0 错误通过；除 `quesail-ui` 因 CTest 硬 240s 超时（独立执行 `quesail-ui-tests` 共 328 passed, 0 failed, 14 skipped, 237.4s）外，70/70 CTest 全部通过；`bash scripts/check-ui-standards.sh` 8/8 通过。
