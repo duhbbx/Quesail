@@ -771,8 +771,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       <div
         style={{
           flex: '1 1 0',
-          height: 0,
-          minHeight: 0,
+          minHeight: 96,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden'
@@ -851,7 +850,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
       {resultLayout === 'editor_only' ? (
         editorSection
       ) : (
@@ -859,7 +858,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           direction={resultLayout}
           storageKey={`quesail_wb_query_split_${tabKey}_${resultLayout}`}
           defaultRatio={resultLayout === 'vertical' ? 0.45 : 0.5}
-          minFirstPx={140}
+          minFirstPx={190}
           minSecondPx={180}
           first={editorSection}
           second={resultSection}
