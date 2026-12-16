@@ -1,0 +1,314 @@
+openapi: 3.1.0
+info:
+  title: Quesail Self-Hosted Web Workbench & Governance API
+  version: 1.0.0
+  description: >
+    Frozen Wave 0 REST + SSE + WebSocket contract for Quesail Web SPA (`apps/web`)
+    and Go Control Plane (`services/web-api`).
+
+servers:
+  - url: /api/v1
+
+paths:
+  /health:
+    get:
+      summary: Service & metadata store health check
+      responses:
+        '200':
+          description: Healthy (includes dbDriver and sqliteSingleNodeWarning flag)
+
+  /auth/bootstrap:
+    post:
+      summary: Create initial super-admin if no users exist yet
+      responses:
+        '201':
+          description: Super admin created
+
+  /auth/login:
+    post:
+      summary: Authenticate via local password, LDAP, or OIDC callback
+      responses:
+        '200':
+          description: Returns JWT access token + sets HttpOnly refresh cookie
+
+  /auth/refresh:
+    post:
+      summary: Rotate access token from HttpOnly refresh cookie
+      responses:
+        '200':
+          description: New access token
+
+  /auth/me:
+    get:
+      summary: Current user profile, effective RBAC permissions, and active UI preferences
+      responses:
+        '200':
+          description: User profile + permission matrix
+
+  /users:
+    get:
+      summary: List users (paginated, filtered by username/status)
+      responses:
+        '200': { description: Users list }
+    post:
+      summary: Create user and assign roles
+      responses:
+        '201': { description: Created }
+
+  /users/{userId}:
+    patch:
+      summary: Update user status, displayName, roles, or reset password
+      responses:
+        '200': { description: Updated }
+
+  /roles:
+    get:
+      summary: List built-in & custom RBAC roles
+      responses:
+        '200': { description: Roles list }
+    post:
+      summary: Create custom RBAC role
+      responses:
+        '201': { description: Created }
+
+  /roles/{roleId}:
+    patch:
+      summary: Update custom role permission matrix
+      responses:
+        '200': { description: Updated }
+
+  /projects:
+    get:
+      summary: List accessible projects/workspaces
+      responses:
+        '200': { description: Projects list }
+    post:
+      summary: Create project and assign members
+      responses:
+        '201': { description: Created }
+
+  /env-policies:
+    get:
+      summary: Get environment tier policies (dev, test, prod) including watermark and recording defaults
+      responses:
+        '200': { description: Policy list }
+    put:
+      summary: Update policies for an environment tier
+      responses:
+        '200': { description: Updated }
+
+  /ssh-cmd-rules:
+    get:
+      summary: List SSH high-risk command interception rules
+      responses:
+        '200': { description: Rules list }
+    post:
+      summary: Create or update SSH high-risk rule
+      responses:
+        '201': { description: Saved }
+
+  /assets:
+    get:
+      summary: List RBAC-filtered database, SSH, K8s, and object storage assets (secrets redacted)
+      responses:
+        '200': { description: Assets list }
+    post:
+      summary: Register asset (encrypts secret_blob with AES-256-GCM)
+      responses:
+        '201': { description: Created }
+
+  /assets/{assetId}:
+    patch:
+      summary: Update asset metadata, environment tier, or rotate credentials
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete asset
+      responses:
+        '204': { description: Deleted }
+
+  /assets/{assetId}/test:
+    post:
+      summary: Test connectivity via C++ quesail-worker or Go SSH dialer
+      responses:
+        '200': { description: Test result }
+
+  /workbench/{assetId}/schema:
+    get:
+      summary: Load databases/schemas/tables/columns via worker.schema
+      responses:
+        '200': { description: Metadata tree }
+
+  /workbench/{assetId}/query:
+    post:
+      summary: Execute SQL statement subject to RBAC, env policy, and masking rules
+      responses:
+        '200': { description: Bounded result grid payload + applied env policy & mask count }
+
+  /workbench/{assetId}/policy-check:
+    post:
+      summary: Evaluate SQL risk & generate rollback preview before execution or ticket submit
+      responses:
+        '200': { description: Policy evaluation + PreChangeRollbackPlan }
+
+  /workflows:
+    get:
+      summary: List visual React Flow approval workflow templates
+      responses:
+        '200': { description: Workflow list }
+    post:
+      summary: Save draft workflow graph
+      responses:
+        '201': { description: Saved draft }
+
+  /workflows/{workflowId}/validate:
+    post:
+      summary: Validate React Flow DAG (acyclic, reachable end nodes, default branch on gateways)
+      responses:
+        '200': { description: Validation result }
+
+  /workflows/{workflowId}/publish:
+    post:
+      summary: Validate DAG and publish immutable workflow_ver snapshot
+      responses:
+        '200': { description: Published version metadata }
+
+  /tickets:
+    get:
+      summary: List tickets (filter by state, kind, env, applicant, pending-my-approval)
+      responses:
+        '200': { description: Tickets list }
+    post:
+      summary: Create SQL change, data export, or permission grant ticket (pins workflow_ver)
+      responses:
+        '201': { description: Ticket created }
+
+  /tickets/{ticketId}:
+    get:
+      summary: Get ticket detail with bound workflow graph snapshot & approval timeline
+      responses:
+        '200': { description: Ticket detail }
+
+  /tickets/{ticketId}/approve:
+    post:
+      summary: Approve, reject, transfer, or comment on current ticket approval node
+      responses:
+        '200': { description: Updated ticket state }
+
+  /tickets/{ticketId}/execute:
+    post:
+      summary: Execute approved ticket via isolated non-pooled C++ worker connection
+      responses:
+        '200': { description: Execution outcome }
+
+  /tickets/{ticketId}/events:
+    get:
+      summary: SSE stream of live ticket statement execution progress
+      responses:
+        '200': { description: text/event-stream }
+
+  /tickets/{ticketId}/rollback:
+    post:
+      summary: Create a linked rollback ticket pre-filled with rollbackSql
+      responses:
+        '201': { description: Rollback ticket created }
+
+  /inspections/schedules:
+    get:
+      summary: List cron health inspection schedules
+      responses:
+        '200': { description: Schedules }
+    post:
+      summary: Create or update health inspection cron schedule
+      responses:
+        '201': { description: Saved }
+
+  /inspections/{assetId}/run:
+    post:
+      summary: Trigger immediate database health inspection via worker.health_inspect
+      responses:
+        '200': { description: HealthInspectionReport }
+
+  /inspections/reports:
+    get:
+      summary: List historical inspection scores & reports
+      responses:
+        '200': { description: Reports list }
+
+  /diagnostics/{assetId}/slow-sql:
+    get:
+      summary: Query aggregated slow SQL digests via worker.slow_sql
+      responses:
+        '200': { description: Slow SQL digests }
+
+  /diagnostics/{assetId}/monitor:
+    get:
+      summary: Live database metrics, sessions & blocking tree via worker.db_monitor
+      responses:
+        '200': { description: DbMonitorSnapshot }
+
+  /diagnostics/{assetId}/sessions/{sessionId}/kill:
+    post:
+      summary: Terminate blocking database session (DBA confirmation required)
+      responses:
+        '200': { description: Session terminated }
+
+  /ssh/presets:
+    get:
+      summary: Built-in 8+ terminal color themes and 4+ semantic output highlight regex presets
+      responses:
+        '200': { description: Themes & highlight rule presets }
+
+  /ssh/{assetId}/terminal:
+    get:
+      summary: WebSocket SSH PTY bridge with resize, high-risk command guard, and output-only asciinema recording
+      responses:
+        '101': { description: Switching Protocols }
+
+  /ssh/{assetId}/command-check:
+    post:
+      summary: Check candidate command or multi-line paste against active env high-risk SSH rules
+      responses:
+        '200': { description: Decision (allow | warn | confirm | block) and matched rule }
+
+  /sftp/{assetId}/list:
+    get:
+      summary: List remote directory entries over pooled SFTP session
+      responses:
+        '200': { description: Directory entries }
+
+  /sftp/{assetId}/download:
+    get:
+      summary: Stream download file over SFTP
+      responses:
+        '200': { description: Binary file stream }
+
+  /sftp/{assetId}/upload:
+    post:
+      summary: Stream upload file over SFTP (permission checked)
+      responses:
+        '200': { description: Uploaded }
+
+  /server-ops/{assetId}/inspect:
+    get:
+      summary: Run structured ServerOps probe (processes/systemd/docker/nginx/frp/dns/firewall/python) parsed via C++ worker
+      responses:
+        '200': { description: Structured server_tools result }
+
+  /recordings:
+    get:
+      summary: List asciinema SSH session recordings
+      responses:
+        '200': { description: Recordings index }
+
+  /recordings/{recordingId}/cast:
+    get:
+      summary: Stream asciinema v2 (.cast) payload for inline player replay
+      responses:
+        '200': { description: application/x-asciicast }
+
+  /audit/logs:
+    get:
+      summary: Search full-chain immutable audit logs
+      responses:
+        '200': { description: Paginated audit events }
