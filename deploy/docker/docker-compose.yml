@@ -1,0 +1,123 @@
+name: quesail-platform
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Default Single-Node SQLite Quickstart (Zero external DB required)
+  #    Usage: docker compose up -d
+  # ---------------------------------------------------------------------------
+  quesail-web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.slim
+    image: quesail/web:${QUESAIL_TAG:-v1.0.0-slim}
+    container_name: quesail-web
+    restart: unless-stopped
+    ports:
+      - "${QUESAIL_HTTP_PORT:-8080}:8080"
+    environment:
+      QUESAIL_LISTEN_ADDR: ":8080"
+      QUESAIL_DB_DRIVER: "${QUESAIL_DB_DRIVER:-sqlite}"
+      QUESAIL_DB_DSN: "${QUESAIL_DB_DSN:-/var/lib/quesail/data/quesail.db}"
+      QUESAIL_MASTER_KEY: "${QUESAIL_MASTER_KEY:-replace-with-32byte-hex-secret-key-0123456789abcdef}"
+      QUESAIL_JWT_SECRET: "${QUESAIL_JWT_SECRET:-replace-with-random-jwt-signing-secret}"
+      QUESAIL_WORKER_SOCKET: "/run/quesail/worker.sock"
+      QUESAIL_RECORDINGS_DIR: "/var/lib/quesail/recordings"
+      QUESAIL_RECORDING_MAX_BYTES: "${QUESAIL_RECORDING_MAX_BYTES:-52428800}"
+    volumes:
+      - quesail_data:/var/lib/quesail/data
+      - quesail_recordings:/var/lib/quesail/recordings
+      - quesail_drivers:/var/lib/quesail/drivers
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - quesail-net
+
+  # ---------------------------------------------------------------------------
+  # 2. Optional Caddy Automatic HTTPS Reverse Proxy (Profile: tls)
+  #    Usage: docker compose --profile tls up -d
+  # ---------------------------------------------------------------------------
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: quesail-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      - quesail-web
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      QUESAIL_DOMAIN: "${QUESAIL_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - quesail-net
+
+  # ---------------------------------------------------------------------------
+  # 3. Optional PostgreSQL 16 Business Metadata DB (Profile: postgres)
+  #    Usage: QUESAIL_DB_DRIVER=postgresql QUESAIL_DB_DSN="postgres://<user>:<password>@postgres:5432/quesail?sslmode=disable" docker compose --profile postgres up -d
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: quesail-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-quesail}"
+      POSTGRES_USER: "${POSTGRES_USER:-quesail}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-change_me_pg_password}"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quesail}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quesail-net
+
+  # ---------------------------------------------------------------------------
+  # 4. Optional MySQL 8.0 Business Metadata DB (Profile: mysql)
+  #    Usage: QUESAIL_DB_DRIVER=mysql QUESAIL_DB_DSN="quesail:change_me_mysql@tcp(mysql:3306)/quesail?charset=utf8mb4&parseTime=true" docker compose --profile mysql up -d
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: quesail-mysql
+    profiles: ["mysql"]
+    restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-quesail}"
+      MYSQL_USER: "${MYSQL_USER:-quesail}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me_mysql}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-change_me_mysql_root}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quesail-net
+
+  # ---------------------------------------------------------------------------
+  # 5. Optional External Oracle 19c+ Metadata Wiring Reference (Profile: oracle-external)
+  #    Note: Uses pure-Go go-ora/v2 EasyConnect DSN (host:port/service_name), no Instant Client required.
+  #    Example: QUESAIL_DB_DRIVER=oracle QUESAIL_DB_DSN="oracle://quesail:password@oracle-host:1521/ORCLPDB1"
+  # ---------------------------------------------------------------------------
+
+volumes:
+  quesail_data:
+  quesail_recordings:
+  quesail_drivers:
+  pg_data:
+  mysql_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  quesail-net:
+    driver: bridge

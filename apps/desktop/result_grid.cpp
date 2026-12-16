@@ -4,9 +4,11 @@
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "database_action_form.hpp"
+#include "hex_viewer.hpp"
 #include "json_code_view.hpp"
 #include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
+#include "structured_code_view.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/result_export.hpp"
@@ -531,15 +533,39 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
         ? (isNull ? QString{} : index.data(Qt::EditRole).toString())
         : (binary ? QString::fromLatin1(value.toByteArray().toHex(' ')) : valueText(value));
     QJsonDocument parsedJson;
-    const bool textLooksJson = !isNull && !binary && quesail::ui::looksLikeJsonText(value.toString(), &parsedJson);
-    auto* mainEditor = new quesail::ui::JsonCodeEdit;
+    const QString rawStringValue = (!isNull && !binary) ? value.toString() : QString();
+    const bool textLooksJson = !isNull && !binary && quesail::ui::looksLikeJsonText(rawStringValue, &parsedJson);
+    QString formattedXml;
+    const bool textLooksXml = !isNull && !binary && !textLooksJson &&
+                              quesail::ui::looksLikeXmlText(rawStringValue, &formattedXml);
+    const bool textLooksToml = !isNull && !binary && !textLooksJson && !textLooksXml &&
+                               quesail::ui::looksLikeTomlText(rawStringValue);
+    const bool textLooksYaml = !isNull && !binary && !textLooksJson && !textLooksXml && !textLooksToml &&
+                               quesail::ui::looksLikeYamlText(rawStringValue);
+
+    auto* mainEditor = new quesail::ui::StructuredCodeEdit;
     mainEditor->setObjectName("resultCellText");
     mainEditor->setReadOnly(!editable);
-    mainEditor->setJsonFeaturesEnabled(textLooksJson);
+    if (textLooksJson)
+        mainEditor->setFormat(quesail::ui::StructuredCodeFormat::Json);
+    else if (textLooksXml)
+        mainEditor->setFormat(quesail::ui::StructuredCodeFormat::Xml);
+    else if (textLooksToml)
+        mainEditor->setFormat(quesail::ui::StructuredCodeFormat::Toml);
+    else if (textLooksYaml)
+        mainEditor->setFormat(quesail::ui::StructuredCodeFormat::Yaml);
+    else
+        mainEditor->setFormat(quesail::ui::StructuredCodeFormat::Plain);
     mainEditor->setPlainText(initialEditorText);
     tabs->addTab(mainEditor, binary ? QStringLiteral("十六进制") : QStringLiteral("文本"));
     if (editable && isNull)
         mainEditor->setPlaceholderText(QStringLiteral("NULL"));
+    if (binary) {
+        auto* hexViewer = new quesail::ui::HexViewerWidget;
+        hexViewer->setObjectName(QStringLiteral("resultCellHex"));
+        hexViewer->setData(value.toByteArray());
+        tabs->addTab(hexViewer, QStringLiteral("Hex 三栏"));
+    }
     if (textLooksJson) {
         auto* jsonViewer = new quesail::ui::JsonViewerWidget;
         jsonViewer->setEditorObjectName(QStringLiteral("resultCellJson"));
@@ -547,6 +573,27 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
         jsonViewer->setJsonFeaturesEnabled(true);
         jsonViewer->setPlainText(QString::fromUtf8(parsedJson.toJson(QJsonDocument::Indented)));
         tabs->addTab(jsonViewer, QStringLiteral("JSON"));
+    } else if (textLooksXml) {
+        auto* xmlViewer = new quesail::ui::StructuredCodeViewerWidget;
+        xmlViewer->setEditorObjectName(QStringLiteral("resultCellXml"));
+        xmlViewer->setFormat(quesail::ui::StructuredCodeFormat::Xml);
+        xmlViewer->setReadOnly(true);
+        xmlViewer->setPlainText(formattedXml);
+        tabs->addTab(xmlViewer, QStringLiteral("XML"));
+    } else if (textLooksYaml) {
+        auto* yamlViewer = new quesail::ui::StructuredCodeViewerWidget;
+        yamlViewer->setEditorObjectName(QStringLiteral("resultCellYaml"));
+        yamlViewer->setFormat(quesail::ui::StructuredCodeFormat::Yaml);
+        yamlViewer->setReadOnly(true);
+        yamlViewer->setPlainText(rawStringValue);
+        tabs->addTab(yamlViewer, QStringLiteral("YAML"));
+    } else if (textLooksToml) {
+        auto* tomlViewer = new quesail::ui::StructuredCodeViewerWidget;
+        tomlViewer->setEditorObjectName(QStringLiteral("resultCellToml"));
+        tomlViewer->setFormat(quesail::ui::StructuredCodeFormat::Toml);
+        tomlViewer->setReadOnly(true);
+        tomlViewer->setPlainText(rawStringValue);
+        tabs->addTab(tomlViewer, QStringLiteral("TOML"));
     }
     auto* feedback = databaseActionForm::message({});
     feedback->hide();
@@ -1365,13 +1412,16 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     splitter->addWidget(table);
 
     auto* previewBox = new QStackedWidget(splitter);
-    auto* plainView = new quesail::ui::JsonCodeEdit(&dialog);
+    auto* plainView = new quesail::ui::StructuredCodeEdit(&dialog);
     plainView->setReadOnly(true);
-    plainView->setJsonFeaturesEnabled(false);
+    plainView->setFormat(quesail::ui::StructuredCodeFormat::Plain);
     auto* htmlView = new QTextBrowser(&dialog);
     htmlView->setOpenExternalLinks(false);
+    auto* hexView = new quesail::ui::HexViewerWidget(&dialog);
+    hexView->setObjectName(QStringLiteral("recordFormHexViewer"));
     previewBox->addWidget(plainView);
     previewBox->addWidget(htmlView);
+    previewBox->addWidget(hexView);
     splitter->addWidget(previewBox);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
@@ -1382,31 +1432,51 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     bool initializedWidths = false;
     const auto updatePreview = [&](int fieldRow) {
         if (fieldRow < 0 || fieldRow >= activeFields.size()) {
-            plainView->setJsonFeaturesEnabled(false);
+            plainView->setFormat(quesail::ui::StructuredCodeFormat::Plain);
             plainView->clear();
             htmlView->clear();
+            hexView->clear();
             previewBox->setCurrentWidget(plainView);
             return;
         }
         const auto& f = activeFields.at(fieldRow);
+        const QVariant rawVal = model->data(model->index(currentRow, fieldRow), Qt::UserRole);
         if (f.isNull) {
-            plainView->setJsonFeaturesEnabled(false);
+            plainView->setFormat(quesail::ui::StructuredCodeFormat::Plain);
             plainView->setPlainText(QStringLiteral("<NULL>"));
             previewBox->setCurrentWidget(plainView);
+        } else if (rawVal.userType() == QMetaType::QByteArray) {
+            hexView->setData(rawVal.toByteArray());
+            previewBox->setCurrentWidget(hexView);
         } else if (f.isHtml && richToggle->isChecked()) {
             htmlView->setHtml(f.rawText);
             previewBox->setCurrentWidget(htmlView);
         } else {
             const QString fullText = f.rawText.isEmpty() ? f.displayValue : f.rawText;
             QJsonDocument parsedDoc;
-            const bool isJson = fullText.size() <= 1024 * 1024
-                && quesail::ui::looksLikeJsonText(fullText, &parsedDoc);
-            const QString formattedText = isJson
-                ? QString::fromUtf8(parsedDoc.toJson(QJsonDocument::Indented))
-                : fullText;
+            QString formattedXml;
+            quesail::ui::StructuredCodeFormat fmt = quesail::ui::StructuredCodeFormat::Plain;
+            QString formattedText = fullText;
+            if (fullText.size() <= 1024 * 1024) {
+                if (f.isJson || quesail::ui::looksLikeJsonText(fullText, &parsedDoc)) {
+                    fmt = quesail::ui::StructuredCodeFormat::Json;
+                    if (!parsedDoc.isNull())
+                        formattedText = QString::fromUtf8(parsedDoc.toJson(QJsonDocument::Indented));
+                } else if (quesail::ui::looksLikeXmlText(fullText, &formattedXml)) {
+                    fmt = quesail::ui::StructuredCodeFormat::Xml;
+                    formattedText = formattedXml;
+                } else if (quesail::ui::looksLikeTomlText(fullText)) {
+                    fmt = quesail::ui::StructuredCodeFormat::Toml;
+                } else if (quesail::ui::looksLikeYamlText(fullText)) {
+                    fmt = quesail::ui::StructuredCodeFormat::Yaml;
+                } else if (quesail::ui::looksLikePropertiesText(fullText)) {
+                    fmt = quesail::ui::StructuredCodeFormat::Properties;
+                }
+            }
+            const bool isPlain = (fmt == quesail::ui::StructuredCodeFormat::Plain);
             const auto previewPlan = CellInspectorDrawer::prepareBoundedTextPreview(
-                formattedText, !isJson);
-            plainView->setJsonFeaturesEnabled(isJson || f.isJson);
+                formattedText, isPlain);
+            plainView->setFormat(fmt);
             plainView->setLineWrapMode(
                 previewPlan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
             plainView->setPlainText(previewPlan.displayText);

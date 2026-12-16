@@ -11,6 +11,7 @@ class QFrame;
 class QLabel;
 class QPlainTextEdit;
 class QSplitter;
+class QTabWidget;
 class QTableView;
 class QThread;
 
@@ -38,6 +39,44 @@ public:
     void setTargetSelection(const QString &profileId, const QString &schema = {});
     static bool defaultCheckedForDiff(quesail::SchemaDiffKind kind);
 
+    struct SyncRollbackPlan {
+        QStringList rollbackStatements;
+        QStringList preChangeBackupStatements;
+        QStringList dataRestoreStatements;
+        QString rollbackScript;
+        QStringList riskWarnings;
+        bool hasIrreversibleDrops = false;
+    };
+
+    struct ChangeReviewReportInput {
+        QString sourceLabel;
+        QString targetLabel;
+        QString sourceSchema;
+        QString targetSchema;
+        quesail::DatabaseKind sourceDriver = quesail::DatabaseKind::Unknown;
+        quesail::DatabaseKind targetDriver = quesail::DatabaseKind::Unknown;
+        quesail::ConnectionEnvironment targetEnvironment = quesail::ConnectionEnvironment::Unspecified;
+        bool reverseDirection = false;
+        int totalObjects = 0;
+        int onlyInSourceCount = 0;
+        int onlyInTargetCount = 0;
+        int modifiedCount = 0;
+        int identicalCount = 0;
+        int selectedCount = 0;
+        QStringList forwardStatements;
+        SyncRollbackPlan rollbackPlan;
+        QString generatedAtIso;
+    };
+
+    static SyncRollbackPlan buildRollbackPlan(const quesail::ConnectionProfile &destProfile,
+                                              const quesail::SchemaCompareResult &result,
+                                              const QStringList &selectedObjects,
+                                              const QStringList &forwardStatements,
+                                              bool reverseDirection = false,
+                                              const QString &destSchemaOverride = {});
+    static QString formatChangeReviewMarkdown(const ChangeReviewReportInput &input);
+    static QString formatChangeReviewHtml(const ChangeReviewReportInput &input);
+
 private:
     class ObjectDiffModel;
     class PropertyDiffModel;
@@ -55,8 +94,12 @@ private:
     void generateSyncSql();
     void copySql();
     void exportSql();
+    void copyRollbackSql();
+    void exportRollbackSql();
+    void exportChangeReport();
     void executeSyncSql();
     void togglePreviewCollapsed();
+    void applyThemeStyles();
     void updateFilterControls();
     void updateActionStates();
 
@@ -104,14 +147,20 @@ private:
     PropertyDiffModel *propertyModel_ = nullptr;
 
     QFrame *previewCard_ = nullptr;
+    QLabel *previewTitle_ = nullptr;
     quesail::ui::CheckBox *reverseDirectionCheck_ = nullptr;
     quesail::ui::CheckBox *continueOnErrorCheck_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;
     quesail::ui::Button *copySqlButton_ = nullptr;
     quesail::ui::Button *exportSqlButton_ = nullptr;
+    quesail::ui::Button *copyRollbackButton_ = nullptr;
+    quesail::ui::Button *exportRollbackButton_ = nullptr;
+    quesail::ui::Button *exportReportButton_ = nullptr;
     quesail::ui::PushButton *applySyncButton_ = nullptr;
     quesail::ui::Button *togglePreviewButton_ = nullptr;
+    QTabWidget *previewTabs_ = nullptr;
     QPlainTextEdit *sqlPreview_ = nullptr;
+    QPlainTextEdit *rollbackPreview_ = nullptr;
     QLabel *statusLabel_ = nullptr;
 
     bool previewCollapsed_ = false;
@@ -129,5 +178,6 @@ private:
     QString lastSourceSchema_;
     QString lastTargetSchema_;
     QStringList generatedStatements_;
+    SyncRollbackPlan generatedRollback_;
     DiffFilter currentFilter_ = DiffFilter::All;
 };

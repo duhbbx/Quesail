@@ -4,6 +4,10 @@
 #include "workspace_pane.hpp"
 #include <functional>
 
+namespace quesail::ui {
+class EnvWatermarkOverlay;
+}
+
 class QSplitter;
 enum class SshCursorStyle;
 
@@ -35,6 +39,8 @@ public:
     void closeSplit();
     bool usesProfile(const QString &id) const;
     void showTab(int index);
+
+    quesail::ui::EnvWatermarkOverlay *watermarkOverlay() const;
 
 private:
     class State;

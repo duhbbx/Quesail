@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Quesail.Quesail
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: Quesail
+PublisherUrl: https://github.com/{{REPO}}
+PublisherSupportUrl: https://github.com/{{REPO}}/issues
+PackageName: Quesail
+PackageUrl: https://github.com/{{REPO}}
+License: Apache-2.0
+LicenseUrl: https://github.com/{{REPO}}/blob/main/LICENSE
+ShortDescription: Cross-platform database and infrastructure workbench
+Description: >-
+  Quesail is a native C++20 and Qt Widgets database and infrastructure workbench
+  supporting relational, analytical, NoSQL, graph, vector, time-series, streaming,
+  SSH, and object-storage connections alongside a built-in AI assistant and local
+  MCP server (quesail-cli).
+Moniker: quesail
+Tags:
+  - database
+  - sql
+  - workbench
+  - mcp
+  - postgresql
+  - mysql
+  - sqlite
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    Scope: user
+    InstallerUrl: https://github.com/{{REPO}}/releases/download/{{TAG}}/{{WIN_SETUP_ASSET}}
+    InstallerSha256: {{WIN_SETUP_SHA256_UPPER}}
+    Commands:
+      - quesail
+      - quesail-cli
+ManifestType: singleton
+ManifestVersion: 1.6.0

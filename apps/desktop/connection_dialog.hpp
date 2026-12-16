@@ -59,6 +59,9 @@ private:
     QTabWidget* tabs_;
     QFormLayout *general_, *credentials_;
     quesail::ui::Select *sshEnvironment_=nullptr;
+    QWidget *environmentField_ = nullptr;
+    quesail::ui::Button *envDevBtn_ = nullptr, *envTestBtn_ = nullptr, *envProdBtn_ = nullptr;
+    QLabel *environmentPolicyHint_ = nullptr;
     quesail::ui::PushButton *editSshRoute_=nullptr,*cloudSecretButton_=nullptr;
     QLabel *cloudSecretStatus_=nullptr,*oceanBaseTenantHint_=nullptr;
     QWidget *cloudSecretRow_=nullptr;
@@ -100,6 +103,8 @@ private:
     void editSshForwardRule(int index);
     void editSshRoute();
     void updateSshRouteLabel();
+    void updateEnvironmentPolicyHint();
+    void selectEnvironmentTier(quesail::ConnectionEnvironment env);
     void updateCloudSecretSummary();
     void updateCredentialInputStates();
     void buildPicker();

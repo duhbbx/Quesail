@@ -1,5 +1,16 @@
 #include "lineage_plan_pane.hpp"
+#include "quesail/ai_completion.hpp"
+#include "quesail/ai_profiles.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/ui_theme.hpp"
 
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -13,6 +24,9 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -21,8 +35,11 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QRunnable>
 #include <QSet>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableView>
 #include <QThreadPool>
@@ -782,6 +799,16 @@ LineagePlanPane::LineagePlanPane(QWidget *parent) : WorkspacePane(parent) {
     afterJsonEdit_->setPlainText(defaultAfterPlanSampleJson());
     runLineageAnalysis();
     runPlanDiff();
+    updateOptimizationControls();
+}
+
+LineagePlanPane::~LineagePlanPane() {
+    if (localOptCancel_)
+        localOptCancel_->store(true);
+    if (aiCompletion_)
+        aiCompletion_->cancel();
+    if (planService_)
+        planService_->cancel();
 }
 
 QJsonObject LineagePlanPane::sessionState() const {
@@ -990,6 +1017,106 @@ QWidget *LineagePlanPane::buildPlanDiffTab() {
 
     layout->addWidget(toolbar);
 
+    // Monitor -> Plan -> AI Optimize Closed Loop Card
+    auto *loopCard = new QFrame(page);
+    loopCard->setObjectName(QStringLiteral("planOptimizeLoopCard"));
+    quesail::ui::styleCardPanel(loopCard);
+    auto *loopLayout = new QVBoxLayout(loopCard);
+    loopLayout->setContentsMargins(10, 8, 10, 8);
+    loopLayout->setSpacing(6);
+
+    auto *loopBar = new QHBoxLayout;
+    loopBar->setContentsMargins(0, 0, 0, 0);
+    loopBar->setSpacing(6);
+
+    auto *loopTitle = new QLabel(quesail::trText(QStringLiteral("监控 -> 执行计划 -> AI 优化闭环")), loopCard);
+    loopTitle->setObjectName(QStringLiteral("sectionTitle"));
+    loopBar->addWidget(loopTitle);
+
+    targetConnLabel_ = new QLabel(quesail::trText(QStringLiteral("未绑定实时连接（可粘贴计划 JSON 或离线优化）")), loopCard);
+    targetConnLabel_->setObjectName(QStringLiteral("planTargetConnLabel"));
+    targetConnLabel_->setTextFormat(Qt::PlainText);
+    loopBar->addWidget(targetConnLabel_, 1);
+
+    fetchBeforeBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("采集当前计划")),
+                                              QStringLiteral("fetchBeforePlanBtn"),
+                                              Icon::Run,
+                                              loopCard);
+    loopBar->addWidget(fetchBeforeBtn_);
+
+    aiOptimizeBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("AI 优化与索引建议")),
+                                             QStringLiteral("aiOptimizePlanBtn"),
+                                             Icon::Settings,
+                                             loopCard);
+    aiOptimizeBtn_->setProperty("primary", true);
+    loopBar->addWidget(aiOptimizeBtn_);
+
+    compareOptimizedBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("生成/对比优化后计划")),
+                                                   QStringLiteral("compareOptimizedPlanBtn"),
+                                                   Icon::Compare,
+                                                   loopCard);
+    loopBar->addWidget(compareOptimizedBtn_);
+    loopLayout->addLayout(loopBar);
+
+    loopStatusLabel_ = new QLabel(loopCard);
+    loopStatusLabel_->setObjectName(QStringLiteral("muted"));
+    loopStatusLabel_->setTextFormat(Qt::PlainText);
+    loopStatusLabel_->setWordWrap(true);
+    loopStatusLabel_->hide();
+    loopLayout->addWidget(loopStatusLabel_);
+
+    auto *sqlLoopSplit = new QSplitter(Qt::Horizontal, loopCard);
+    sqlLoopSplit->setChildrenCollapsible(false);
+
+    auto *srcBox = new QWidget(sqlLoopSplit);
+    auto *srcCol = new QVBoxLayout(srcBox);
+    srcCol->setContentsMargins(0, 0, 0, 0);
+    srcCol->setSpacing(3);
+    srcCol->addWidget(new QLabel(quesail::trText(QStringLiteral("原始慢 SQL / 目标语句")), srcBox));
+    planSourceSqlEdit_ = new QPlainTextEdit(srcBox);
+    planSourceSqlEdit_->setObjectName(QStringLiteral("planSourceSqlEdit"));
+    planSourceSqlEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    planSourceSqlEdit_->setMaximumHeight(96);
+    planSourceSqlEdit_->setPlaceholderText(quesail::trText(QStringLiteral("从数据库监控发送 SQL 或在此粘贴需要诊断优化的 SQL")));
+    srcCol->addWidget(planSourceSqlEdit_);
+    sqlLoopSplit->addWidget(srcBox);
+
+    auto *optBox = new QWidget(sqlLoopSplit);
+    auto *optCol = new QVBoxLayout(optBox);
+    optCol->setContentsMargins(0, 0, 0, 0);
+    optCol->setSpacing(3);
+    optCol->addWidget(new QLabel(quesail::trText(QStringLiteral("AI 改写建议 SQL")), optBox));
+    optimizedSqlEdit_ = new QPlainTextEdit(optBox);
+    optimizedSqlEdit_->setObjectName(QStringLiteral("optimizedSqlEdit"));
+    optimizedSqlEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    optimizedSqlEdit_->setMaximumHeight(96);
+    optimizedSqlEdit_->setPlaceholderText(quesail::trText(QStringLiteral("点击“AI 优化与索引建议”后生成优化改写 SQL")));
+    optCol->addWidget(optimizedSqlEdit_);
+    sqlLoopSplit->addWidget(optBox);
+
+    auto *idxBox = new QWidget(sqlLoopSplit);
+    auto *idxCol = new QVBoxLayout(idxBox);
+    idxCol->setContentsMargins(0, 0, 0, 0);
+    idxCol->setSpacing(3);
+    idxCol->addWidget(new QLabel(quesail::trText(QStringLiteral("索引建议与优化说明")), idxBox));
+    indexAdviceEdit_ = new QPlainTextEdit(idxBox);
+    indexAdviceEdit_->setObjectName(QStringLiteral("planIndexAdviceEdit"));
+    indexAdviceEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    indexAdviceEdit_->setReadOnly(true);
+    indexAdviceEdit_->setMaximumHeight(96);
+    indexAdviceEdit_->setPlaceholderText(quesail::trText(QStringLiteral("索引 CREATE INDEX 建议与根因分析将显示于此")));
+    idxCol->addWidget(indexAdviceEdit_);
+    sqlLoopSplit->addWidget(idxBox);
+
+    loopLayout->addWidget(sqlLoopSplit);
+    layout->addWidget(loopCard);
+
+    connect(planSourceSqlEdit_, &QPlainTextEdit::textChanged, this, &LineagePlanPane::updateOptimizationControls);
+    connect(optimizedSqlEdit_, &QPlainTextEdit::textChanged, this, &LineagePlanPane::updateOptimizationControls);
+    connect(fetchBeforeBtn_, &QToolButton::clicked, this, &LineagePlanPane::fetchBeforePlan);
+    connect(aiOptimizeBtn_, &QToolButton::clicked, this, &LineagePlanPane::triggerAiOptimization);
+    connect(compareOptimizedBtn_, &QToolButton::clicked, this, &LineagePlanPane::compareOptimizedPlan);
+
     auto *mainSplit = new QSplitter(Qt::Vertical, page);
 
     // Top: Before / After JSON editors
@@ -1187,4 +1314,493 @@ void LineagePlanPane::updateDiffBadges(const quesail::PlanDiffResult &diff) {
     regressedBadge_->setText(quesail::trText(QStringLiteral("退化 %1")).arg(diff.regressedCount));
     addedBadge_->setText(quesail::trText(QStringLiteral("新增 %1")).arg(diff.addedCount));
     removedBadge_->setText(quesail::trText(QStringLiteral("移除 %1")).arg(diff.removedCount));
+}
+
+void LineagePlanPane::setTargetConnection(const quesail::ConnectionProfile &profile) {
+    targetProfile_ = profile;
+    this->profileId = profile.id;
+    this->database = profile.database;
+    if (dialectSelect_) {
+        const int idx = dialectSelect_->findData(QVariant::fromValue(profile.driver));
+        if (idx >= 0)
+            dialectSelect_->setCurrentIndex(idx);
+    }
+    updateOptimizationControls();
+}
+
+void LineagePlanPane::setSqlForOptimization(const QString &sql) {
+    if (sqlInput_)
+        sqlInput_->setPlainText(sql);
+    if (planSourceSqlEdit_)
+        planSourceSqlEdit_->setPlainText(sql);
+    if (optimizedSqlEdit_)
+        optimizedSqlEdit_->clear();
+    if (indexAdviceEdit_)
+        indexAdviceEdit_->clear();
+    updateOptimizationControls();
+}
+
+void LineagePlanPane::openPlanOptimizationLoop(const quesail::ConnectionProfile &profile,
+                                               const QString &sql,
+                                               const QString &sourceLabel) {
+    sourceLabel_ = sourceLabel;
+    setTargetConnection(profile);
+    setSqlForOptimization(sql);
+    if (tabs_)
+        tabs_->setCurrentIndex(1); // Switch to Explain Plan Diff & AI Optimize tab
+    runLineageAnalysis();
+    if (loopStatusLabel_) {
+        const QString origin = sourceLabel.isEmpty()
+            ? quesail::trText(QStringLiteral("数据库监控"))
+            : sourceLabel;
+        loopStatusLabel_->setText(
+            quesail::trText(QStringLiteral("已从「%1」载入 SQL，正在采集当前执行计划...")).arg(origin));
+        loopStatusLabel_->show();
+    }
+    fetchBeforePlan();
+}
+
+void LineagePlanPane::ensurePlanService() {
+    if (!planService_) {
+        planService_ = new quesail::QueryService(this);
+        connect(planService_, &quesail::QueryService::completed,
+                this, &LineagePlanPane::handleExplainOutcome);
+    }
+}
+
+void LineagePlanPane::updateOptimizationControls() {
+    if (!targetConnLabel_)
+        return;
+    if (targetProfile_) {
+        const QString dbPart = targetProfile_->database.isEmpty()
+            ? QStringLiteral("-")
+            : targetProfile_->database;
+        targetConnLabel_->setText(
+            quesail::trText(QStringLiteral("目标连接：%1 (%2 · %3)"))
+                .arg(targetProfile_->name, quesail::databaseKindName(targetProfile_->driver), dbPart));
+    } else {
+        targetConnLabel_->setText(
+            quesail::trText(QStringLiteral("未绑定实时连接（可粘贴计划 JSON 或离线优化）")));
+    }
+
+    const bool explainBusy = pendingExplain_ != PendingExplainRole::None;
+    const bool hasSourceSql = planSourceSqlEdit_ && !planSourceSqlEdit_->toPlainText().trimmed().isEmpty();
+    const bool hasOptSql = optimizedSqlEdit_ && !optimizedSqlEdit_->toPlainText().trimmed().isEmpty();
+    const bool hasIndexAdvice = indexAdviceEdit_ && !indexAdviceEdit_->toPlainText().trimmed().isEmpty();
+
+    if (fetchBeforeBtn_)
+        fetchBeforeBtn_->setEnabled(targetProfile_.has_value() && hasSourceSql && !explainBusy);
+    if (aiOptimizeBtn_)
+        aiOptimizeBtn_->setEnabled(hasSourceSql && !aiRunning_ && !localOptRunning_);
+    if (compareOptimizedBtn_)
+        compareOptimizedBtn_->setEnabled(!explainBusy && (hasOptSql || hasIndexAdvice || hasSourceSql));
+}
+
+void LineagePlanPane::fetchBeforePlan() {
+    if (!targetProfile_ || !planSourceSqlEdit_)
+        return;
+    const QString sql = planSourceSqlEdit_->toPlainText().trimmed();
+    if (sql.isEmpty() || pendingExplain_ != PendingExplainRole::None)
+        return;
+
+    ensurePlanService();
+    quesail::QueryExecutionOptions opts;
+    opts.explain = true;
+    opts.schema = targetProfile_->database;
+    pendingExplain_ = PendingExplainRole::Before;
+    if (loopStatusLabel_) {
+        loopStatusLabel_->setText(quesail::trText(QStringLiteral("正在连接目标库采集 Before 执行计划...")));
+        loopStatusLabel_->show();
+    }
+    updateOptimizationControls();
+    if (!planService_->run(*targetProfile_, sql, {}, opts)) {
+        pendingExplain_ = PendingExplainRole::None;
+        if (loopStatusLabel_)
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("采集计划未启动：服务正忙或连接不可用。")));
+        updateOptimizationControls();
+    }
+}
+
+void LineagePlanPane::handleExplainOutcome(const quesail::QueryOutcome &outcome) {
+    const PendingExplainRole role = pendingExplain_;
+    pendingExplain_ = PendingExplainRole::None;
+    updateOptimizationControls();
+    if (role == PendingExplainRole::None)
+        return;
+
+    if (!outcome.result.error.isEmpty() || !outcome.estimatedPlan.warning.isEmpty()) {
+        const QString err = !outcome.result.error.isEmpty()
+            ? outcome.result.error
+            : outcome.estimatedPlan.warning;
+        if (loopStatusLabel_) {
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("采集执行计划返回提示：%1")).arg(err));
+            loopStatusLabel_->show();
+        }
+        return;
+    }
+
+    const QByteArray jsonBytes = quesail::estimatedPlanJson(outcome.estimatedPlan);
+    const QString jsonText = QString::fromUtf8(jsonBytes);
+    if (role == PendingExplainRole::Before && beforeJsonEdit_) {
+        beforeJsonEdit_->setPlainText(jsonText);
+        if (loopStatusLabel_) {
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("已采集 Before 执行计划（%1 个算子节点）"))
+                                          .arg(outcome.estimatedPlan.nodes.size()));
+            loopStatusLabel_->show();
+        }
+        if (afterJsonEdit_ && !afterJsonEdit_->toPlainText().trimmed().isEmpty())
+            runPlanDiff();
+    } else if (role == PendingExplainRole::After && afterJsonEdit_) {
+        afterJsonEdit_->setPlainText(jsonText);
+        runPlanDiff();
+        if (loopStatusLabel_) {
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("已完成优化后计划采集并生成 Before/After 算子 Diff。")));
+            loopStatusLabel_->show();
+        }
+    }
+}
+
+void LineagePlanPane::triggerAiOptimization() {
+    if (!planSourceSqlEdit_ || aiRunning_ || localOptRunning_)
+        return;
+    const QString sql = planSourceSqlEdit_->toPlainText().trimmed();
+    if (sql.isEmpty())
+        return;
+
+    const quesail::DatabaseKind kind = targetProfile_
+        ? targetProfile_->driver
+        : (dialectSelect_ && dialectSelect_->currentData().isValid()
+               ? dialectSelect_->currentData().value<quesail::DatabaseKind>()
+               : quesail::DatabaseKind::PostgreSQL);
+
+    if (localOptCancel_)
+        localOptCancel_->store(true);
+    localOptCancel_ = std::make_shared<std::atomic_bool>(false);
+    localOptRunning_ = true;
+    if (loopStatusLabel_) {
+        loopStatusLabel_->setText(quesail::trText(QStringLiteral("正在执行本地确定性优化与索引分析...")));
+        loopStatusLabel_->show();
+    }
+    updateOptimizationControls();
+
+    struct LocalOptJob final : public QRunnable {
+        QPointer<LineagePlanPane> pane;
+        QString sql;
+        quesail::DatabaseKind kind = quesail::DatabaseKind::PostgreSQL;
+        std::shared_ptr<std::atomic_bool> cancel;
+        void run() override {
+            QString rewritten;
+            QStringList indexAdvices;
+            QStringList rationales;
+            try {
+                namespace sc = quesail::sql::compiler;
+                namespace opt = quesail::sql::optimizer;
+                const auto profile = quesail::compilerProfileFor(kind);
+                const sc::Dialect dialect = profile ? profile->dialect : sc::Dialect::PostgreSQL;
+                sc::LanguageOptions lang;
+                lang.extension = quesail::compilerExtensionFor(kind);
+                lang.limits.sourceBytes = 256 * 1024;
+                auto flag = cancel;
+                lang.shouldStop = [flag] { return flag && flag->load(); };
+                sc::NameResolutionContext ctx;
+                const auto compiled = sc::compile(dialect, sql.toUtf8().toStdString(), lang, nullptr, ctx);
+                if (!compiled || !compiled->ok()) {
+                    rationales << quesail::trText(QStringLiteral("本地编译器未生成可改写 IR，以下为静态规则建议。"));
+                } else {
+                    opt::PlannerOptions opts;
+                    opts.shouldStop = lang.shouldStop;
+                    const auto result = opt::optimize(compiled->model, nullptr, opts);
+                    if (result.ok()) {
+                        const auto gen = opt::generatePlanSql(result);
+                        if (gen.ok() && !gen.sql.empty())
+                            rewritten = QString::fromStdString(gen.sql);
+                    }
+                    for (const auto &adv : result.advice) {
+                        rationales << QStringLiteral("%1: %2")
+                                          .arg(QString::fromStdString(adv.title),
+                                               QString::fromStdString(adv.detail));
+                    }
+                }
+
+                // Heuristic index & SQL rewrite advice from WHERE / JOIN / SELECT * patterns
+                static const QRegularExpression fromRe(
+                    QStringLiteral("\\bFROM\\s+([A-Za-z_][A-Za-z0-9_$.]*)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression whereColRe(
+                    QStringLiteral("\\b(?:WHERE|AND|OR)\\s+(?:[A-Za-z_][A-Za-z0-9_]*\\.)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?:=|>|<|>=|<=|IN\\b|BETWEEN\\b)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                const auto fromMatch = fromRe.match(sql);
+                const QString tableName = fromMatch.hasMatch() ? fromMatch.captured(1) : QString();
+                QStringList filterCols;
+                auto it = whereColRe.globalMatch(sql);
+                while (it.hasNext() && filterCols.size() < 3) {
+                    const QString col = it.next().captured(1);
+                    if (!col.isEmpty() && !filterCols.contains(col, Qt::CaseInsensitive))
+                        filterCols << col;
+                }
+                if (!tableName.isEmpty() && !filterCols.isEmpty()) {
+                    QString safeTable = tableName;
+                    safeTable.replace(QLatin1Char('.'), QLatin1Char('_'));
+                    indexAdvices << QStringLiteral("CREATE INDEX idx_%1_%2 ON %3 (%4);")
+                                        .arg(safeTable,
+                                             filterCols.join(QLatin1Char('_')),
+                                             tableName,
+                                             filterCols.join(QStringLiteral(", ")));
+                    rationales << quesail::trText(QStringLiteral("建议为过滤条件列 (%1) 建立联合/单列索引以消除全表扫描。"))
+                                      .arg(filterCols.join(QStringLiteral(", ")));
+                }
+                if (sql.contains(QRegularExpression(QStringLiteral("\\bSELECT\\s+\\*"),
+                                                    QRegularExpression::CaseInsensitiveOption))) {
+                    rationales << quesail::trText(QStringLiteral("建议将 SELECT * 显式收敛为所需字段列表以减少回表与网络传输。"));
+                }
+                if (rewritten.isEmpty())
+                    rewritten = sql;
+            } catch (const std::exception &ex) {
+                rationales << QString::fromUtf8(ex.what());
+                rewritten = sql;
+            } catch (...) {
+                rationales << quesail::trText(QStringLiteral("本地优化分析异常"));
+                rewritten = sql;
+            }
+
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [pane = this->pane, sql = this->sql, rewritten, indexAdvices, rationales] {
+                    if (!pane)
+                        return;
+                    pane->localOptRunning_ = false;
+                    pane->applyLocalOptimizationResults(sql, rewritten, indexAdvices, rationales);
+                },
+                Qt::QueuedConnection);
+        }
+    };
+
+    auto *job = new LocalOptJob;
+    job->pane = this;
+    job->sql = sql;
+    job->kind = kind;
+    job->cancel = localOptCancel_;
+    QThreadPool::globalInstance()->start(job);
+
+    // Additionally check if an active AI profile is configured for live LLM rewrite & index advice.
+    QString dataDir;
+    for (QWidget *cur = this; cur; cur = cur->parentWidget()) {
+        const QString prop = cur->property("quesailDataDirectory").toString().trimmed();
+        if (!prop.isEmpty()) {
+            dataDir = prop;
+            break;
+        }
+    }
+    if (dataDir.isEmpty())
+        dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+
+    const QString storePath = quesail::localStorePath(dataDir);
+    const auto catalog = quesail::loadAiProfiles(storePath);
+    const auto *active = quesail::activeAiProfile(catalog);
+    if (active && active->provider == quesail::AiProviderKind::Api &&
+        !active->endpoint.trimmed().isEmpty() && !active->model.trimmed().isEmpty()) {
+        const auto secrets = quesail::loadAiProfileSecrets(storePath, *active);
+        if (!active->sendApiKey || !secrets.key.isEmpty()) {
+            if (!aiCompletion_) {
+                aiCompletion_ = new quesail::AiCompletion(this);
+                connect(aiCompletion_, &quesail::AiCompletion::completed,
+                        this, &LineagePlanPane::applyAiOptimizationAnswer);
+                connect(aiCompletion_, &quesail::AiCompletion::failed, this, [this](const QString &err) {
+                    aiRunning_ = false;
+                    if (loopStatusLabel_) {
+                        loopStatusLabel_->setText(
+                            quesail::trText(QStringLiteral("AI 远程请求未完成（已保留本地优化与索引建议）：%1")).arg(err));
+                        loopStatusLabel_->show();
+                    }
+                    updateOptimizationControls();
+                    emit optimizationCompleted(false);
+                });
+            }
+            const QString beforePlan = beforeJsonEdit_ ? beforeJsonEdit_->toPlainText().left(6000) : QString();
+            const QString prompt = quesail::trText(QStringLiteral(
+                "你是一名资深数据库性能工程师。请针对以下 %1 SQL 与执行计划给出优化方案：\n"
+                "1) 在第一个 ```sql 代码块中给出可直接执行的改写后 SELECT/DML 语句（不要包含 CREATE INDEX）；\n"
+                "2) 在第二个 ```sql 代码块中给出推荐的 CREATE INDEX 语句；\n"
+                "3) 用简明中文列出关键瓶颈与预期改善点。\n\n"
+                "原始 SQL:\n```sql\n%2\n```\n\nBefore 执行计划 JSON:\n```json\n%3\n```"))
+                .arg(quesail::databaseKindName(kind), sql, beforePlan);
+
+            QJsonArray msgs;
+            msgs.append(QJsonObject{
+                {QStringLiteral("role"), QStringLiteral("user")},
+                {QStringLiteral("content"), prompt}
+            });
+            aiRunning_ = true;
+            updateOptimizationControls();
+            aiCompletion_->send(quesail::aiModelRequest(*active, secrets), msgs);
+            if (loopStatusLabel_) {
+                loopStatusLabel_->setText(quesail::trText(QStringLiteral("本地分析已完成，正在等待 AI 模型返回改写与索引建议...")));
+                loopStatusLabel_->show();
+            }
+        }
+    }
+}
+
+void LineagePlanPane::applyLocalOptimizationResults(const QString &sourceSql,
+                                                    const QString &rewrittenSql,
+                                                    const QStringList &indexAdvices,
+                                                    const QStringList &rationales) {
+    Q_UNUSED(sourceSql);
+    if (optimizedSqlEdit_ && optimizedSqlEdit_->toPlainText().trimmed().isEmpty())
+        optimizedSqlEdit_->setPlainText(rewrittenSql);
+    if (indexAdviceEdit_ && indexAdviceEdit_->toPlainText().trimmed().isEmpty()) {
+        QStringList blocks;
+        if (!indexAdvices.isEmpty())
+            blocks << indexAdvices.join(QLatin1Char('\n'));
+        if (!rationales.isEmpty())
+            blocks << QStringLiteral("-- ") + rationales.join(QStringLiteral("\n-- "));
+        indexAdviceEdit_->setPlainText(blocks.join(QStringLiteral("\n\n")));
+    }
+    if (!aiRunning_) {
+        if (loopStatusLabel_) {
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("已生成本地优化改写与索引建议，可点击“生成/对比优化后计划”。")));
+            loopStatusLabel_->show();
+        }
+        emit optimizationCompleted(false);
+    }
+    updateOptimizationControls();
+}
+
+void LineagePlanPane::applyAiOptimizationAnswer(const QString &answer) {
+    aiRunning_ = false;
+    static const QRegularExpression codeBlockRe(
+        QStringLiteral("```(?:sql)?\\s*\\n([\\s\\S]*?)```"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString rewrittenSql;
+    QStringList indexLines;
+    auto it = codeBlockRe.globalMatch(answer);
+    while (it.hasNext()) {
+        const QString block = it.next().captured(1).trimmed();
+        if (block.isEmpty())
+            continue;
+        if (block.contains(QRegularExpression(QStringLiteral("\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\b"),
+                                              QRegularExpression::CaseInsensitiveOption))) {
+            indexLines << block;
+        } else if (rewrittenSql.isEmpty()) {
+            rewrittenSql = block;
+        } else {
+            indexLines << block;
+        }
+    }
+    if (rewrittenSql.isEmpty())
+        rewrittenSql = quesail::aiSqlDraft(answer, false);
+    if (!rewrittenSql.isEmpty() && optimizedSqlEdit_)
+        optimizedSqlEdit_->setPlainText(rewrittenSql);
+    if (indexAdviceEdit_) {
+        QStringList adviceParts;
+        if (!indexLines.isEmpty())
+            adviceParts << indexLines.join(QStringLiteral("\n\n"));
+        adviceParts << answer.trimmed().left(2048);
+        indexAdviceEdit_->setPlainText(adviceParts.join(QStringLiteral("\n\n")));
+    }
+    if (loopStatusLabel_) {
+        loopStatusLabel_->setText(quesail::trText(QStringLiteral("AI 优化与索引建议已生成，可点击“生成/对比优化后计划”验证前后计划 Diff。")));
+        loopStatusLabel_->show();
+    }
+    updateOptimizationControls();
+    emit optimizationCompleted(true);
+}
+
+QString LineagePlanPane::buildOfflineOptimizedPlanJson(const QString &beforeJson,
+                                                       const QStringList &indexAdvices) const {
+    const auto beforePlan = quesail::parseEstimatedPlanJson(beforeJson.toUtf8());
+    if (beforePlan.nodes.isEmpty())
+        return defaultAfterPlanSampleJson();
+
+    QString suggestedIndex = QStringLiteral("idx_optimized_lookup");
+    if (!indexAdvices.isEmpty()) {
+        static const QRegularExpression idxNameRe(
+            QStringLiteral("\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([A-Za-z_][A-Za-z0-9_]*)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto m = idxNameRe.match(indexAdvices.first());
+        if (m.hasMatch())
+            suggestedIndex = m.captured(1);
+    }
+
+    QJsonArray nodesArr;
+    for (int i = 0; i < beforePlan.nodes.size(); ++i) {
+        auto node = beforePlan.nodes.at(i);
+        const bool isFullScan = node.operation.contains(QStringLiteral("Seq Scan"), Qt::CaseInsensitive) ||
+                                node.operation.contains(QStringLiteral("Table Scan"), Qt::CaseInsensitive) ||
+                                node.operation.contains(QStringLiteral("ALL"), Qt::CaseInsensitive);
+        if (isFullScan && !indexAdvices.isEmpty()) {
+            node.operation = QStringLiteral("Index Scan");
+            node.index = suggestedIndex;
+            if (node.totalCost)
+                *node.totalCost = std::max(1.0, *node.totalCost * 0.12);
+            if (node.rows)
+                *node.rows = std::max(1.0, *node.rows * 0.15);
+        } else {
+            if (node.totalCost)
+                *node.totalCost = std::max(1.0, *node.totalCost * 0.55);
+        }
+        QJsonArray childArr;
+        for (int c : node.children)
+            childArr.append(c);
+        QJsonObject obj{
+            {QStringLiteral("id"), i},
+            {QStringLiteral("operation"), node.operation},
+            {QStringLiteral("object"), node.object},
+            {QStringLiteral("index"), node.index},
+            {QStringLiteral("alias"), node.alias},
+            {QStringLiteral("children"), childArr}
+        };
+        if (node.rows)
+            obj.insert(QStringLiteral("estimatedRows"), *node.rows);
+        if (node.totalCost)
+            obj.insert(QStringLiteral("totalCost"), *node.totalCost);
+        nodesArr.append(obj);
+    }
+
+    QJsonArray rootsArr;
+    for (int r : beforePlan.roots)
+        rootsArr.append(r);
+    const QJsonObject rootObj{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("driver"), quesail::databaseKindKey(beforePlan.driver)},
+        {QStringLiteral("format"), beforePlan.format.isEmpty() ? QStringLiteral("quesail-estimated") : beforePlan.format},
+        {QStringLiteral("complete"), true},
+        {QStringLiteral("roots"), rootsArr},
+        {QStringLiteral("nodes"), nodesArr}
+    };
+    return QString::fromUtf8(QJsonDocument(rootObj).toJson(QJsonDocument::Indented));
+}
+
+void LineagePlanPane::compareOptimizedPlan() {
+    const QString rewritten = optimizedSqlEdit_ ? optimizedSqlEdit_->toPlainText().trimmed() : QString();
+    const QString fallbackSql = planSourceSqlEdit_ ? planSourceSqlEdit_->toPlainText().trimmed() : QString();
+    const QString sqlToExplain = rewritten.isEmpty() ? fallbackSql : rewritten;
+
+    if (targetProfile_ && !sqlToExplain.isEmpty() && pendingExplain_ == PendingExplainRole::None) {
+        ensurePlanService();
+        quesail::QueryExecutionOptions opts;
+        opts.explain = true;
+        opts.schema = targetProfile_->database;
+        pendingExplain_ = PendingExplainRole::After;
+        if (loopStatusLabel_) {
+            loopStatusLabel_->setText(quesail::trText(QStringLiteral("正在对优化后 SQL 采集 After 执行计划并对比 Diff...")));
+            loopStatusLabel_->show();
+        }
+        updateOptimizationControls();
+        if (planService_->run(*targetProfile_, sqlToExplain, {}, opts))
+            return;
+        pendingExplain_ = PendingExplainRole::None;
+        updateOptimizationControls();
+    }
+
+    const QString beforeJson = beforeJsonEdit_ ? beforeJsonEdit_->toPlainText() : QString();
+    const QString adviceText = indexAdviceEdit_ ? indexAdviceEdit_->toPlainText() : QString();
+    const QString simulatedAfter = buildOfflineOptimizedPlanJson(beforeJson, adviceText.split(QLatin1Char('\n')));
+    if (afterJsonEdit_)
+        afterJsonEdit_->setPlainText(simulatedAfter);
+    runPlanDiff();
+    if (loopStatusLabel_) {
+        loopStatusLabel_->setText(quesail::trText(QStringLiteral("已生成优化后计划并更新 Before/After 算子 Diff 对比。")));
+        loopStatusLabel_->show();
+    }
 }

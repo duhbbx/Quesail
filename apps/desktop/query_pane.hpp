@@ -14,6 +14,7 @@
 #include "estimated_plan_view.hpp"
 #include "chart_view_widget.hpp"
 #include "cell_inspector_drawer.hpp"
+#include "env_watermark_overlay.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/mq_workbench.hpp"
@@ -70,7 +71,7 @@ public:
     QLabel *summaryLabel = nullptr;
     QToolButton *filterBtn = nullptr, *locateSearchBtn = nullptr, *sortBtn = nullptr,
         *columnsBtn = nullptr, *columnJumpBtn = nullptr, *inspectorBtn = nullptr,
-        *pinBtn = nullptr, *piiMaskBtn = nullptr, *sourceBtn = nullptr;
+        *pinBtn = nullptr, *compareBtn = nullptr, *piiMaskBtn = nullptr, *sourceBtn = nullptr;
     QWidget *mongoViewSwitchBar = nullptr;
     QToolButton *mongoViewTable = nullptr, *mongoViewDocument = nullptr, *mongoViewJson = nullptr;
 
@@ -201,6 +202,11 @@ public:
         pinBtn->setVisible(queryTab && !isPinned);
         pinBtn->setToolTip("将当前结果快照固定到独立结果标签页，后续执行不会覆盖");
         headerLayout->addWidget(pinBtn);
+
+        compareBtn = makeButton("结果对比", "compareQueryResults", Icon::Compare);
+        compareBtn->setVisible(false);
+        compareBtn->setToolTip("对比当前查询标签下的任意两个结果集（按主键列或行号高亮新增/移除/修改）");
+        headerLayout->addWidget(compareBtn);
 
         piiMaskBtn = makeButton("脱敏预览", "queryPiiMaskToggle", Icon::Protection);
         piiMaskBtn->setCheckable(true);
@@ -459,6 +465,7 @@ class QueryPane : public WorkspacePane {
     void updateResultTabVisibility();
     QMenu *searchCommandMenu_ = nullptr;
     QLabel *envBadge_ = nullptr;
+    quesail::ui::EnvWatermarkOverlay *watermarkOverlay_ = nullptr;
     quesail::PiiMaskingConfig piiMaskConfig_ = quesail::defaultPiiMaskingConfig();
     bool piiMaskedByDefault_ = false;
     bool minimalQuoting_ = false;
@@ -472,6 +479,8 @@ class QueryPane : public WorkspacePane {
     void hookGridSelection(QTableView *);
     void pinCurrentResult();
     void pinPageResult(QueryResultPage *);
+    void comparePageResults(QueryResultPage *preferredLeft = nullptr);
+    int comparableResultCount() const;
     void renameResultTab(int index);
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
@@ -564,6 +573,7 @@ public:
     bool defaultQueryRunCurrent_ = false;
     bool savingScript() const { return savingScript_; }
     bool hasQueryPreview() const { return previewing_; }
+    void compareResults();
     void showQueryPreview(const quesail::QueryResult &);
     void discardCachedResults();
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault);

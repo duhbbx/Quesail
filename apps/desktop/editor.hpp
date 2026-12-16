@@ -196,6 +196,21 @@ public:
                                             bool acceptOnEnter = true);
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
+    // Multi-cursor editing (Cmd+D / Esc)
+    bool selectNextOccurrence();
+    void clearMultiCursors();
+    bool hasMultiCursors() const { return !multiCursors_.isEmpty(); }
+    int multiCursorCount() const { return multiCursors_.isEmpty() ? 1 : 1 + multiCursors_.size(); }
+    QVector<QTextCursor> allCursors() const;
+    // NoSQL JSON alignment (MongoDB / Elasticsearch)
+    bool isJsonContext() const;
+    bool formatJsonSelectionOrDocument(QString *error = nullptr);
+    bool minifyJsonSelectionOrDocument(QString *error = nullptr);
+    void foldAllJsonBlocks();
+    void unfoldAllJsonBlocks();
+    bool toggleJsonFoldAtLine(int line);
+    int jsonFoldableBlockCount() const { return jsonFolds_.size(); }
+    int jsonCollapsedBlockCount() const { return jsonCollapsed_.size(); }
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -289,6 +304,27 @@ private:
     QVector<QTextCursor> snippetTabStops_;
     QTextCursor snippetExtent_;
     void clearSnippetStops();
+    QVector<QTextCursor> multiCursors_;
+    bool handleMultiCursorKey(QKeyEvent *event);
+    void applyMultiCursorEdit(const std::function<void(QTextCursor &)> &fn);
+    void normalizeMultiCursors();
+    struct JsonCollapsedRange {
+        QTextBlock first;
+        QTextBlock last;
+    };
+    QTimer jsonFoldTimer_;
+    QMap<int, int> jsonFolds_;
+    QMap<int, int> jsonCollapsedEnds_;
+    QVector<JsonCollapsedRange> jsonCollapsed_;
+    QVector<QTextBlock> jsonHidden_;
+    bool updatingJsonVisibility_ = false;
+    void scheduleJsonFolds(int delayMs = 200);
+    void recomputeJsonFolds();
+    void applyJsonFolds();
+    void expandAllJsonFolds();
+    void revealJsonLine(const QTextBlock &block);
+    int jsonFoldAtLine(int line) const;
+    bool transformJsonSelectionOrDocument(bool compact, QString *error);
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);

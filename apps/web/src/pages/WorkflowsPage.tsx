@@ -1,0 +1,535 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Drawer,
+  Form,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+  message
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  DeleteOutlined,
+  HistoryOutlined,
+  PlusOutlined,
+  RocketOutlined,
+  SaveOutlined
+} from '@ant-design/icons';
+import { api } from '../api/client';
+import { useApp } from '../contexts/AppContext';
+import { useI18n } from '../i18n';
+import type {
+  WorkflowGraphEdge,
+  WorkflowGraphNode,
+  WorkflowNodeKind,
+  WorkflowTemplate,
+  WorkflowValidationResponse
+} from '../types/api';
+import { WorkflowGraphCanvas } from '../components/WorkflowGraphCanvas';
+
+const PALETTE_ITEMS: Array<{ kind: WorkflowNodeKind; labelKey: string; desc: string }> = [
+  { kind: 'start', labelKey: 'workflows.node.start', desc: '流程唯一入口' },
+  { kind: 'policy_check', labelKey: 'workflows.node.policy_check', desc: '自动调用 sql_policy_guard' },
+  { kind: 'condition', labelKey: 'workflows.node.condition', desc: '排他条件分支（含默认兜底）' },
+  { kind: 'approval', labelKey: 'workflows.node.approval', desc: '单签 / 会签 / 或签' },
+  { kind: 'cc_notify', labelKey: 'workflows.node.cc_notify', desc: 'Webhook / 邮件抄送' },
+  { kind: 'execute', labelKey: 'workflows.node.execute', desc: '人工 / 自动 / 定时窗口执行' },
+  { kind: 'end', labelKey: 'workflows.node.end', desc: '流程结束归档' }
+];
+
+export const WorkflowsPage: React.FC = () => {
+  const { themeSpec } = useApp();
+  const { t } = useI18n();
+
+  const [workflows, setWorkflows] = useState<WorkflowTemplate[]>([]);
+  const [selectedWfId, setSelectedWfId] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<WorkflowGraphNode[]>([]);
+  const [edges, setEdges] = useState<WorkflowGraphEdge[]>([]);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [validation, setValidation] = useState<WorkflowValidationResponse | null>(null);
+  const [versionsDrawerOpen, setVersionsDrawerOpen] = useState(false);
+  const [newTplModalOpen, setNewTplModalOpen] = useState(false);
+  const [newTplName, setNewTplName] = useState('');
+
+  const loadWorkflows = async () => {
+    const res = await api.listWorkflows();
+    setWorkflows(res.items);
+    if (res.items.length > 0) {
+      const target = res.items.find((w) => w.id === selectedWfId) || res.items[0];
+      setSelectedWfId(target.id);
+      setNodes(target.draftGraph.nodes);
+      setEdges(target.draftGraph.edges);
+    }
+  };
+
+  useEffect(() => {
+    void loadWorkflows();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentWf = useMemo(
+    () => workflows.find((w) => w.id === selectedWfId) || null,
+    [workflows, selectedWfId]
+  );
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) || null,
+    [nodes, selectedNodeId]
+  );
+
+  const selectedEdge = useMemo(
+    () => edges.find((e) => e.id === selectedEdgeId) || null,
+    [edges, selectedEdgeId]
+  );
+
+  const handleSelectWorkflow = (id: string) => {
+    setSelectedWfId(id);
+    const wf = workflows.find((w) => w.id === id);
+    if (wf) {
+      setNodes(wf.draftGraph.nodes);
+      setEdges(wf.draftGraph.edges);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setValidation(null);
+    }
+  };
+
+  const handleDropKind = (kind: WorkflowNodeKind, pos: { x: number; y: number }) => {
+    const id = `n-${Date.now()}`;
+    const labelMap: Record<WorkflowNodeKind, string> = {
+      start: t('workflows.node.start'),
+      policy_check: t('workflows.node.policy_check'),
+      condition: t('workflows.node.condition'),
+      approval: t('workflows.node.approval'),
+      cc_notify: t('workflows.node.cc_notify'),
+      execute: t('workflows.node.execute'),
+      end: t('workflows.node.end')
+    };
+    const nextNode: WorkflowGraphNode = {
+      id,
+      type: 'quesailNode',
+      position: pos,
+      data: {
+        kind,
+        label: labelMap[kind],
+        approvalMode: kind === 'approval' ? 'single' : undefined,
+        approverType: kind === 'approval' ? 'role' : undefined,
+        approverRoles: kind === 'approval' ? ['dba'] : undefined,
+        execMode: kind === 'execute' ? 'manual' : undefined,
+        ccChannel: kind === 'cc_notify' ? 'webhook' : undefined
+      }
+    };
+    setNodes((prev) => [...prev, nextNode]);
+    setSelectedNodeId(id);
+  };
+
+  const handleSaveDraft = async () => {
+    if (!currentWf) return;
+    await api.saveWorkflowDraft({
+      ...currentWf,
+      draftGraph: { nodes, edges }
+    });
+    message.success('草稿已保存');
+    await loadWorkflows();
+  };
+
+  const handleValidate = async () => {
+    if (!currentWf) return;
+    const res = await api.validateWorkflow(currentWf.id, { nodes, edges });
+    setValidation(res);
+    if (res.valid) {
+      message.success('DAG 校验通过（无环、全连通、条件分支含兜底出口）');
+    } else {
+      message.error(`DAG 校验失败：发现 ${res.errors.length} 项错误`);
+    }
+  };
+
+  const handlePublish = async () => {
+    if (!currentWf) return;
+    const val = await api.validateWorkflow(currentWf.id, { nodes, edges });
+    setValidation(val);
+    if (!val.valid) {
+      message.error('请先修复 DAG 校验错误再发布版本');
+      return;
+    }
+    await api.saveWorkflowDraft({ ...currentWf, draftGraph: { nodes, edges } });
+    const ver = await api.publishWorkflow(currentWf.id, { nodes, edges });
+    message.success(`已发布不可变版本 v${ver.verNum} (${ver.id})`);
+    await loadWorkflows();
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, height: '100%' }}>
+      {/* Top Toolbar */}
+      <Card size="small">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <Space wrap>
+            <Typography.Title level={5} style={{ margin: 0 }}>
+              {t('workflows.title')}
+            </Typography.Title>
+            <Select
+              style={{ width: 260 }}
+              value={selectedWfId || undefined}
+              onChange={handleSelectWorkflow}
+              options={workflows.map((w) => ({
+                value: w.id,
+                label: `${w.tplName}${w.activeVerId ? ' (已发布)' : ' (草稿)'}`
+              }))}
+            />
+            <Button icon={<PlusOutlined />} onClick={() => setNewTplModalOpen(true)}>
+              新建模板
+            </Button>
+          </Space>
+
+          <Space wrap>
+            <Button icon={<SaveOutlined />} onClick={handleSaveDraft}>
+              {t('workflows.saveDraft')}
+            </Button>
+            <Button icon={<CheckCircleOutlined />} onClick={handleValidate}>
+              {t('workflows.validate')}
+            </Button>
+            <Button type="primary" icon={<RocketOutlined />} onClick={handlePublish}>
+              {t('workflows.publish')}
+            </Button>
+            <Button icon={<HistoryOutlined />} onClick={() => setVersionsDrawerOpen(true)}>
+              {t('workflows.versions')} ({currentWf?.versions?.length || 0})
+            </Button>
+          </Space>
+        </div>
+      </Card>
+
+      {validation && (!validation.valid || validation.warnings.length > 0) && (
+        <Alert
+          type={validation.valid ? 'warning' : 'error'}
+          showIcon
+          closable
+          onClose={() => setValidation(null)}
+          message={validation.valid ? 'DAG 存在提醒项' : 'DAG 拓扑校验未通过'}
+          description={
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {validation.errors.map((e, i) => (
+                <li key={`err-${i}`}>{e}</li>
+              ))}
+              {validation.warnings.map((w, i) => (
+                <li key={`warn-${i}`}>{w}</li>
+              ))}
+            </ul>
+          }
+        />
+      )}
+
+      {/* Designer Workspace */}
+      <div style={{ display: 'flex', gap: 10, flex: 1, minHeight: 460 }}>
+        {/* Left Palette */}
+        <Card size="small" title={t('workflows.palette')} style={{ width: 230, flexShrink: 0, overflow: 'auto' }}>
+          <Space direction="vertical" style={{ width: '100%' }} size={8}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              拖拽节点到右侧画布，或点击快速追加
+            </Typography.Text>
+            {PALETTE_ITEMS.map((item) => (
+              <div
+                key={item.kind}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/quesail-node-kind', item.kind);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onClick={() => handleDropKind(item.kind, { x: 260 + nodes.length * 30, y: 140 })}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  border: `1px dashed ${themeSpec.colors.border}`,
+                  background: themeSpec.colors.bgSubtle,
+                  cursor: 'grab'
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>{t(item.labelKey as never)}</div>
+                <div style={{ fontSize: 11, color: themeSpec.colors.textMuted }}>{item.desc}</div>
+              </div>
+            ))}
+          </Space>
+        </Card>
+
+        {/* Center React Flow Canvas */}
+        <div style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <WorkflowGraphCanvas
+            nodes={nodes}
+            edges={edges}
+            onChange={(nextNodes, nextEdges) => {
+              setNodes(nextNodes);
+              setEdges(nextEdges);
+            }}
+            onSelectNode={setSelectedNodeId}
+            onSelectEdge={setSelectedEdgeId}
+            onDropKind={handleDropKind}
+          />
+        </div>
+
+        {/* Right Property Inspector */}
+        <Card size="small" title={t('workflows.nodeProps')} style={{ width: 300, flexShrink: 0, overflow: 'auto' }}>
+          {selectedNode ? (
+            <Form layout="vertical" size="small">
+              <Form.Item label="节点类型">
+                <Tag color="blue">{selectedNode.data.kind}</Tag>
+              </Form.Item>
+              <Form.Item label="节点名称">
+                <Input
+                  value={selectedNode.data.label}
+                  onChange={(e) =>
+                    setNodes((prev) =>
+                      prev.map((n) =>
+                        n.id === selectedNode.id ? { ...n, data: { ...n.data, label: e.target.value } } : n
+                      )
+                    )
+                  }
+                />
+              </Form.Item>
+
+              {selectedNode.data.kind === 'approval' && (
+                <>
+                  <Form.Item label="审批模式">
+                    <Select
+                      value={selectedNode.data.approvalMode || 'single'}
+                      onChange={(val) =>
+                        setNodes((prev) =>
+                          prev.map((n) =>
+                            n.id === selectedNode.id ? { ...n, data: { ...n.data, approvalMode: val } } : n
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'single', label: '单签 (Single)' },
+                        { value: 'all', label: '会签 - 全部通过 (All)' },
+                        { value: 'any', label: '或签 - 任一通过 (Any)' }
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item label="审批角色">
+                    <Select
+                      mode="multiple"
+                      value={selectedNode.data.approverRoles || ['dba']}
+                      onChange={(val) =>
+                        setNodes((prev) =>
+                          prev.map((n) =>
+                            n.id === selectedNode.id ? { ...n, data: { ...n.data, approverRoles: val } } : n
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'dba', label: 'DBA' },
+                        { value: 'reviewer', label: 'Reviewer' },
+                        { value: 'super_admin', label: 'SuperAdmin' }
+                      ]}
+                    />
+                  </Form.Item>
+                </>
+              )}
+
+              {selectedNode.data.kind === 'condition' && (
+                <Form.Item label="分支判断表达式">
+                  <Input.TextArea
+                    rows={3}
+                    className="qs-mono"
+                    value={selectedNode.data.conditionExpr || ''}
+                    placeholder='riskLevel == "high" || hasDDL'
+                    onChange={(e) =>
+                      setNodes((prev) =>
+                        prev.map((n) =>
+                          n.id === selectedNode.id ? { ...n, data: { ...n.data, conditionExpr: e.target.value } } : n
+                        )
+                      )
+                    }
+                  />
+                </Form.Item>
+              )}
+
+              {selectedNode.data.kind === 'cc_notify' && (
+                <>
+                  <Form.Item label="通知渠道">
+                    <Select
+                      value={selectedNode.data.ccChannel || 'webhook'}
+                      onChange={(val) =>
+                        setNodes((prev) =>
+                          prev.map((n) =>
+                            n.id === selectedNode.id ? { ...n, data: { ...n.data, ccChannel: val } } : n
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'webhook', label: 'Webhook (飞书/钉钉/企微/Slack)' },
+                        { value: 'email', label: '邮件通知' }
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item label="目标地址">
+                    <Input
+                      value={selectedNode.data.ccTarget || ''}
+                      onChange={(e) =>
+                        setNodes((prev) =>
+                          prev.map((n) =>
+                            n.id === selectedNode.id ? { ...n, data: { ...n.data, ccTarget: e.target.value } } : n
+                          )
+                        )
+                      }
+                    />
+                  </Form.Item>
+                </>
+              )}
+
+              {selectedNode.data.kind === 'execute' && (
+                <Form.Item label="执行方式">
+                  <Select
+                    value={selectedNode.data.execMode || 'manual'}
+                    onChange={(val) =>
+                      setNodes((prev) =>
+                        prev.map((n) =>
+                          n.id === selectedNode.id ? { ...n, data: { ...n.data, execMode: val } } : n
+                        )
+                      )
+                    }
+                    options={[
+                      { value: 'manual', label: '审批后人工触发执行' },
+                      { value: 'auto', label: '审批通过立即自动执行' },
+                      { value: 'scheduled', label: '预约定时窗口执行' }
+                    ]}
+                  />
+                </Form.Item>
+              )}
+
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                block
+                onClick={() => {
+                  setNodes((prev) => prev.filter((n) => n.id !== selectedNode.id));
+                  setEdges((prev) =>
+                    prev.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id)
+                  );
+                  setSelectedNodeId(null);
+                }}
+              >
+                删除该节点
+              </Button>
+            </Form>
+          ) : selectedEdge ? (
+            <Form layout="vertical" size="small">
+              <Form.Item label="连线标签">
+                <Input
+                  value={selectedEdge.label || ''}
+                  onChange={(e) =>
+                    setEdges((prev) =>
+                      prev.map((ed) =>
+                        ed.id === selectedEdge.id
+                          ? { ...ed, label: e.target.value, data: { ...ed.data, conditionLabel: e.target.value } }
+                          : ed
+                      )
+                    )
+                  }
+                />
+              </Form.Item>
+              <Form.Item label="设为条件网关默认/兜底分支">
+                <Space>
+                  <Switch
+                    checked={Boolean(selectedEdge.data?.isDefault)}
+                    onChange={(checked) =>
+                      setEdges((prev) =>
+                        prev.map((ed) =>
+                          ed.id === selectedEdge.id
+                            ? {
+                                ...ed,
+                                label: checked ? '默认/兜底分支' : ed.label,
+                                data: { ...ed.data, isDefault: checked }
+                              }
+                            : ed
+                        )
+                      )
+                    }
+                  />
+                  <Checkbox checked={Boolean(selectedEdge.data?.isDefault)} disabled>
+                    兜底分支
+                  </Checkbox>
+                </Space>
+              </Form.Item>
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                block
+                onClick={() => {
+                  setEdges((prev) => prev.filter((ed) => ed.id !== selectedEdge.id));
+                  setSelectedEdgeId(null);
+                }}
+              >
+                删除连线
+              </Button>
+            </Form>
+          ) : (
+            <Typography.Text type="secondary">
+              点击画布中的节点或连线以配置审批模式、条件表达式或默认兜底分支。
+            </Typography.Text>
+          )}
+        </Card>
+      </div>
+
+      {/* Immutable Versions Drawer */}
+      <Drawer
+        title={t('workflows.versions')}
+        width={520}
+        open={versionsDrawerOpen}
+        onClose={() => setVersionsDrawerOpen(false)}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="每张工单提交时绑定发布版本的不可变快照（workflow_ver），后续编辑模板不影响在途工单。"
+        />
+        <Table
+          rowKey="id"
+          size="small"
+          dataSource={currentWf?.versions || []}
+          pagination={false}
+          columns={[
+            { title: '版本号', dataIndex: 'verNum', render: (v: number) => <Tag color="blue">v{v}</Tag> },
+            { title: '版本 ID', dataIndex: 'id', ellipsis: true },
+            { title: '发布人', dataIndex: 'createdBy' },
+            {
+              title: '发布时间',
+              dataIndex: 'createdMs',
+              render: (ms: number) => new Date(ms).toLocaleString()
+            }
+          ]}
+        />
+      </Drawer>
+
+      <Modal
+        title="新建审批流模板"
+        open={newTplModalOpen}
+        onCancel={() => setNewTplModalOpen(false)}
+        onOk={async () => {
+          if (!newTplName.trim()) return;
+          const created = await api.saveWorkflowDraft({ tplName: newTplName.trim() });
+          setNewTplName('');
+          setNewTplModalOpen(false);
+          await loadWorkflows();
+          setSelectedWfId(created.id);
+        }}
+      >
+        <Input
+          placeholder="例如：核心库高危导出审批流"
+          value={newTplName}
+          onChange={(e) => setNewTplName(e.target.value)}
+        />
+      </Modal>
+    </div>
+  );
+};

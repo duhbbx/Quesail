@@ -1,6 +1,10 @@
 #include "ssh_pane.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
+#include "env_watermark_overlay.hpp"
+#include "ssh_command_guard.hpp"
 #include "ssh_terminal.hpp"
+#include "ssh_terminal_themes.hpp"
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -335,8 +339,9 @@ class SshPane::State {
 public:
     State(SshPane* pane, QWidget* content, TrustHostKey trust, std::function<void()> status,
           RequestSplit split, SshViewMode viewMode)
-        : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)), viewMode_(viewMode) {
+        : pane_(pane), content_(content), trust_(std::move(trust)), statusChanged_(std::move(status)), viewMode_(viewMode) {
         qRegisterMetaType<quesail::SftpDirectory>();
+        commandGuard_ = std::make_shared<quesail::ui::SshCommandGuard>();
         auto* root = new QVBoxLayout(content);
         root->setContentsMargins(12, 10, 12, 10);
         root->setSpacing(8);
@@ -392,6 +397,9 @@ public:
         root->addWidget(tabs_, 1);
         notice_->setWordWrap(true);
         root->addWidget(notice_);
+        watermark_ = new quesail::ui::EnvWatermarkOverlay(content_);
+        watermark_->setObjectName(QStringLiteral("sshProdWatermarkOverlay"));
+        quesail::ui::bindThemeRefresh(pane_, [this] { applyHostEnvironmentStyle(); });
         QObject::connect(tabs_, &QTabWidget::currentChanged, pane_, [this](int tab) {
             if (tab != 1) return;
             if (localModel_->rootPath().isEmpty()) showLocalDirectory(localDirectory_);
@@ -425,10 +433,20 @@ public:
         profile_ = std::move(profile);
         const auto environment = quesail::sshEnvironmentLabel(profile_.ssh.environment);
         host_->setText(endpoint(profile_.ssh) + (environment.isEmpty() ? QString{} : QString("  [%1]").arg(environment)));
-        if (profile_.ssh.environment == quesail::SshEnvironment::Production) {
-            const auto dark = host_->palette().window().color().lightness() < 128;
-            host_->setStyleSheet(dark ? "color:#ff9a92" : "color:#a0352d");
-        } else host_->setStyleSheet({});
+        applyHostEnvironmentStyle();
+        const quesail::SshEnvironment effectiveSshEnv = effectiveSshEnvironment();
+        terminal_->setSshEnvironment(effectiveSshEnv);
+        if (watermark_) {
+            const bool isProd = profile_.environment == quesail::ConnectionEnvironment::Production ||
+                                profile_.ssh.environment == quesail::SshEnvironment::Production;
+            const QString connLabel = !profile_.name.trimmed().isEmpty()
+                ? profile_.name.trimmed()
+                : endpoint(profile_.ssh);
+            watermark_->configure(isProd ? quesail::ConnectionEnvironment::Production
+                                         : quesail::ConnectionEnvironment::Unspecified,
+                                  connLabel,
+                                  profile_.ssh.user);
+        }
         {
             const QSignalBlocker block(autoSave_);
             autoSave_->setChecked(profile_.ssh.environment != quesail::SshEnvironment::Production &&
@@ -574,10 +592,22 @@ public:
             : viewMode_ == SshViewMode::SftpOnly ? QStringLiteral("sftp")
                                                  : QStringLiteral("all");
         return {{"profileId", profile_.id}, {"view", tabs_->currentIndex()},
-                {"followTerminal", follow_->isChecked()}, {"viewMode", mode}};
+                {"followTerminal", follow_->isChecked()}, {"viewMode", mode},
+                {"terminalTheme", terminal_->terminalThemeId()},
+                {"semanticPreset", terminal_->semanticHighlightPreset()}};
     }
     void restoreView(const QJsonObject &state) {
         follow_->setChecked(viewMode_ == SshViewMode::LegacyAll && state["followTerminal"].toBool());
+        if (const QString themeId = state["terminalTheme"].toString(); !themeId.isEmpty() && terminalThemeSelect_) {
+            const int idx = terminalThemeSelect_->findData(themeId);
+            if (idx >= 0)
+                terminalThemeSelect_->setCurrentIndex(idx);
+        }
+        if (const QString presetId = state["semanticPreset"].toString(); !presetId.isEmpty() && semanticPresetSelect_) {
+            const int idx = semanticPresetSelect_->findData(presetId);
+            if (idx >= 0)
+                semanticPresetSelect_->setCurrentIndex(idx);
+        }
         if (viewMode_ == SshViewMode::TerminalOnly)
             tabs_->setCurrentIndex(0);
         else if (viewMode_ == SshViewMode::SftpOnly)
@@ -587,6 +617,7 @@ public:
     }
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
     quesail::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
+    quesail::ui::EnvWatermarkOverlay *watermarkOverlay() const { return watermark_; }
     void focusTerminal() {
         if (viewMode_ == SshViewMode::SftpOnly) return;
         tabs_->setCurrentIndex(0);
@@ -789,7 +820,27 @@ private:
         quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         button(actions, "命令", "sshCommands", Icon::Terminal, [this] { showCommands(); });
         button(actions, "密钥", "sshKeys", Icon::Key, [this] { showKeys(); });
+
+        auto *themeLabel = label("sshTerminalThemeLabel");
+        themeLabel->setText(QStringLiteral("配色"));
+        terminalThemeSelect_ = new Select(page);
+        terminalThemeSelect_->setObjectName(QStringLiteral("sshTerminalThemeSelect"));
+        for (const auto &theme : quesail::ui::availableSshTerminalThemes())
+            terminalThemeSelect_->addItem(theme.name, theme.id);
+
+        auto *semanticLabel = label("sshSemanticPresetLabel");
+        semanticLabel->setText(QStringLiteral("语义高亮"));
+        semanticPresetSelect_ = new Select(page);
+        semanticPresetSelect_->setObjectName(QStringLiteral("sshSemanticHighlightSelect"));
+        semanticPresetSelect_->addItem(QStringLiteral("关闭高亮"), QStringLiteral("none"));
+        for (const auto &preset : quesail::ui::availableSshSemanticPresets())
+            semanticPresetSelect_->addItem(preset.name, preset.id);
+
         actions->addStretch();
+        actions->addWidget(themeLabel);
+        actions->addWidget(terminalThemeSelect_);
+        actions->addWidget(semanticLabel);
+        actions->addWidget(semanticPresetSelect_);
         button(actions, "查找", "sshSearchTerminal", Icon::Search, [this] {
             if (terminal_->searchRequested) terminal_->searchRequested();
         });
@@ -809,6 +860,47 @@ private:
         auto *count = label("sshSearchCount");
         row->addWidget(count);
         terminal_ = new SshTerminal(page);
+        terminal_->setCommandGuard(commandGuard_);
+        terminal_->confirmGuardedCommand = [this](const quesail::ui::SshGuardEvaluation &eval,
+                                                  const QString &command) {
+            return handleGuardedCommandPrompt(eval, command);
+        };
+        terminal_->commandGuardNoticed = [this](const quesail::ui::SshGuardEvaluation &eval,
+                                                const QString &) {
+            if (notice_ && !eval.summary.isEmpty()) {
+                notice_->setText(quesail::trText(QStringLiteral("高危命令提醒：%1")).arg(eval.summary));
+            }
+        };
+
+        const QString defaultTheme = quesail::activeThemeSpec().isDark
+            ? QStringLiteral("quesail-dark")
+            : QStringLiteral("quesail-light");
+        const QString savedTheme = QSettings().value(QStringLiteral("ssh/terminalTheme"), defaultTheme).toString();
+        const int themeIdx = terminalThemeSelect_->findData(savedTheme);
+        terminalThemeSelect_->setCurrentIndex(themeIdx >= 0 ? themeIdx : 0);
+        terminal_->setTerminalTheme(terminalThemeSelect_->currentData().toString());
+        QObject::connect(terminalThemeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), pane_,
+                         [this](int idx) {
+                             if (idx < 0)
+                                 return;
+                             const QString id = terminalThemeSelect_->itemData(idx).toString();
+                             QSettings().setValue(QStringLiteral("ssh/terminalTheme"), id);
+                             terminal_->setTerminalTheme(id);
+                         });
+
+        const QString savedPreset =
+            QSettings().value(QStringLiteral("ssh/semanticHighlightPreset"), QStringLiteral("general-ops")).toString();
+        const int presetIdx = semanticPresetSelect_->findData(savedPreset);
+        semanticPresetSelect_->setCurrentIndex(presetIdx >= 0 ? presetIdx : 0);
+        terminal_->setSemanticHighlightPreset(semanticPresetSelect_->currentData().toString());
+        QObject::connect(semanticPresetSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), pane_,
+                         [this](int idx) {
+                             if (idx < 0)
+                                 return;
+                             const QString id = semanticPresetSelect_->itemData(idx).toString();
+                             QSettings().setValue(QStringLiteral("ssh/semanticHighlightPreset"), id);
+                             terminal_->setSemanticHighlightPreset(id);
+                         });
         auto find = [this, count](bool previous) {
             const auto matches = terminal_->findNext(previous);
             count->setText(matches >= 1000 ? QStringLiteral("1000+ 项") : quesail::trText(QString("%1 项")).arg(matches));
@@ -1788,7 +1880,130 @@ quesail_cwd)OSC7"));
         files_.stop(pane_);
     }
 
+    quesail::SshEnvironment effectiveSshEnvironment() const {
+        if (profile_.ssh.environment != quesail::SshEnvironment::Inherit)
+            return profile_.ssh.environment;
+        switch (profile_.environment) {
+        case quesail::ConnectionEnvironment::Production:
+            return quesail::SshEnvironment::Production;
+        case quesail::ConnectionEnvironment::Testing:
+        case quesail::ConnectionEnvironment::Staging:
+            return quesail::SshEnvironment::Test;
+        case quesail::ConnectionEnvironment::Development:
+            return quesail::SshEnvironment::Development;
+        case quesail::ConnectionEnvironment::Unspecified:
+            break;
+        }
+        return quesail::SshEnvironment::Inherit;
+    }
+
+    void applyHostEnvironmentStyle() {
+        if (!host_)
+            return;
+        if (profile_.environment == quesail::ConnectionEnvironment::Production ||
+            profile_.ssh.environment == quesail::SshEnvironment::Production) {
+            const auto &c = quesail::activeThemeSpec().colors;
+            host_->setStyleSheet(QStringLiteral("color:%1;").arg(c.badgeProdFg));
+        } else {
+            host_->setStyleSheet({});
+        }
+    }
+
+    bool handleGuardedCommandPrompt(const quesail::ui::SshGuardEvaluation &eval,
+                                    const QString &command) {
+        using namespace quesail::ui;
+        const bool isBlock = eval.action == SshGuardAction::Block;
+        const bool isProd = effectiveSshEnvironment() == quesail::SshEnvironment::Production;
+
+        QStringList details;
+        for (const auto &m : eval.matches) {
+            details.append(quesail::trText(QStringLiteral("• [%1/%2] %3（第 %4 行）：%5"))
+                               .arg(SshCommandGuard::severityLabel(m.severity),
+                                    SshCommandGuard::actionLabel(m.action),
+                                    m.ruleName)
+                               .arg(m.lineNumber)
+                               .arg(m.description));
+        }
+
+        if (isBlock) {
+            if (notice_) {
+                notice_->setText(quesail::trText(QStringLiteral("已拦截高危命令：%1")).arg(eval.summary));
+            }
+            QMessageBox box(QMessageBox::Critical,
+                            quesail::trText(QStringLiteral("已阻断高危 SSH 命令")),
+                            quesail::trText(QStringLiteral("当前环境策略禁止直接执行以下高危指令：\n\n%1\n\n命令片段：\n%2"))
+                                .arg(details.join(QLatin1Char('\n')), command.left(600)),
+                            QMessageBox::Ok,
+                            pane_);
+            box.setTextFormat(Qt::PlainText);
+            box.exec();
+            return false;
+        }
+
+        Dialog dialog(pane_);
+        dialog.setObjectName(QStringLiteral("sshCommandGuardDialog"));
+        dialog.setWindowTitle(quesail::trText(QStringLiteral("高危 SSH 命令二次确认")));
+        dialog.resize(560, isProd ? 380 : 320);
+        auto *layout = new QVBoxLayout(&dialog);
+
+        auto *heading = label("sshGuardTitle");
+        heading->setText(eval.summary);
+        QFont hf = heading->font();
+        hf.setBold(true);
+        heading->setFont(hf);
+        layout->addWidget(heading);
+
+        auto *rulesLabel = label("sshGuardRules");
+        rulesLabel->setWordWrap(true);
+        rulesLabel->setText(details.join(QLatin1Char('\n')));
+        layout->addWidget(rulesLabel);
+
+        auto *preview = new quesail::ui::MultiLineInput(&dialog);
+        preview->setObjectName(QStringLiteral("sshGuardCommandPreview"));
+        preview->setReadOnly(true);
+        preview->setPlainText(command.left(2048));
+        layout->addWidget(preview, 1);
+
+        TextInput *reasonInput = nullptr;
+        if (isProd) {
+            auto *reasonLabel = label("sshGuardReasonLabel");
+            reasonLabel->setText(QStringLiteral("生产环境放行说明（必填）"));
+            reasonInput = new TextInput(&dialog);
+            reasonInput->setObjectName(QStringLiteral("sshGuardReasonInput"));
+            reasonInput->setPlaceholderText(QStringLiteral("请填写执行此高危命令的变更原因"));
+            layout->addWidget(reasonLabel);
+            layout->addWidget(reasonInput);
+        }
+
+        auto *buttons = new QHBoxLayout;
+        buttons->addStretch();
+        auto *cancelBtn = new Button(QStringLiteral("取消"), QStringLiteral("sshGuardCancel"), Icon::Close, &dialog);
+        auto *allowBtn = new Button(QStringLiteral("确认放行"), QStringLiteral("sshGuardConfirm"), Icon::Terminal, &dialog);
+        buttons->addWidget(cancelBtn);
+        buttons->addWidget(allowBtn);
+        layout->addLayout(buttons);
+
+        if (reasonInput) {
+            allowBtn->setEnabled(false);
+            QObject::connect(reasonInput, &QLineEdit::textChanged, &dialog, [allowBtn](const QString &t) {
+                allowBtn->setEnabled(!t.trimmed().isEmpty());
+            });
+        }
+        QObject::connect(cancelBtn, &QToolButton::clicked, &dialog, &QDialog::reject);
+        QObject::connect(allowBtn, &QToolButton::clicked, &dialog, &QDialog::accept);
+
+        const bool confirmed = dialog.exec() == QDialog::Accepted;
+        if (confirmed && notice_) {
+            const QString reason = reasonInput ? reasonInput->text().trimmed() : QString();
+            notice_->setText(reason.isEmpty()
+                ? quesail::trText(QStringLiteral("已确认放行高危命令：%1")).arg(eval.summary)
+                : quesail::trText(QStringLiteral("已确认放行高危命令（原因：%1）：%2")).arg(reason, eval.summary));
+        }
+        return confirmed;
+    }
+
     SshPane* pane_;
+    QWidget* content_ = nullptr;
     TrustHostKey trust_;
     std::function<void()> statusChanged_;
     SshViewMode viewMode_;
@@ -1814,6 +2029,10 @@ quesail_cwd)OSC7"));
     QString pendingEndpoint_, pendingHostKey_;
     QTabWidget* tabs_;
     SshTerminal* terminal_;
+    quesail::ui::EnvWatermarkOverlay *watermark_ = nullptr;
+    std::shared_ptr<quesail::ui::SshCommandGuard> commandGuard_;
+    Select *terminalThemeSelect_ = nullptr;
+    Select *semanticPresetSelect_ = nullptr;
     QLabel *host_, *status_, *notice_, *route_;
     TextInput *remotePath_, *localPath_;
     LocalFilesView *localFiles_;
@@ -1887,6 +2106,7 @@ bool SshPane::connected() const { return state_->connected(); }
 bool SshPane::active() const { return state_->active(); }
 bool SshPane::usesProfile(const QString &id) const { return state_->usesProfile(id); }
 void SshPane::showTab(int index) { state_->restoreView(QJsonObject{{"view", index}}); }
+quesail::ui::EnvWatermarkOverlay *SshPane::watermarkOverlay() const { return state_->watermarkOverlay(); }
 QList<SshPane*> SshPane::sessions() {
     QList<SshPane*> result{this};
     for (int index = 1; index < splitter_->count(); ++index)

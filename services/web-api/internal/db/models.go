@@ -1,0 +1,263 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+)
+
+// RolePermissions defines the 4-layer RBAC matrix serialized into sys_role.perms_json.
+type RolePermissions struct {
+	Menus        []string          `json:"menus"`
+	Capabilities []string          `json:"capabilities"`
+	MaskingRules []PiiMaskRuleSpec `json:"maskingRules,omitempty"`
+}
+
+// PiiMaskRuleSpec mirrors quesail::PiiMaskRule in C++ core.
+type PiiMaskRuleSpec struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Kind              string `json:"kind"` // mobile_phone | id_card | email | bank_card | secret_token | custom_regex
+	ColumnNamePattern string `json:"columnNamePattern"`
+	ValueRegex        string `json:"valueRegex,omitempty"`
+	KeepPrefix        int    `json:"keepPrefix"`
+	KeepSuffix        int    `json:"keepSuffix"`
+	MaskChar          string `json:"maskChar"`
+	Enabled           bool   `json:"enabled"`
+}
+
+// MemberScope restricts project asset access to specific databases/tables.
+type MemberScope struct {
+	Databases []string `json:"databases,omitempty"`
+	Tables    []string `json:"tables,omitempty"`
+}
+
+// User represents sys_user.
+type User struct {
+	ID            string `json:"id"`
+	Username      string `json:"username"`
+	DisplayName   string `json:"displayName"`
+	Email         string `json:"email,omitempty"`
+	PwHash        string `json:"-"`
+	AuthSource    string `json:"authSource"`
+	IsActive      bool   `json:"isActive"`
+	MustResetPw   bool   `json:"mustResetPw"`
+	FailAttempts  int    `json:"failAttempts"`
+	LockedUntilMs int64  `json:"lockedUntilMs"`
+	CreatedMs     int64  `json:"createdMs"`
+	UpdatedMs     int64  `json:"updatedMs"`
+}
+
+// Role represents sys_role.
+type Role struct {
+	ID        string          `json:"id"`
+	RoleCode  string          `json:"roleCode"`
+	RoleName  string          `json:"roleName"`
+	IsBuiltin bool            `json:"isBuiltin"`
+	Perms     RolePermissions `json:"perms"`
+	CreatedMs int64           `json:"createdMs"`
+	UpdatedMs int64           `json:"updatedMs"`
+}
+
+// UserRole represents sys_user_role.
+type UserRole struct {
+	ID        string `json:"id"`
+	UserID    string `json:"userId"`
+	RoleID    string `json:"roleId"`
+	ProjectID string `json:"projectId,omitempty"`
+	CreatedMs int64  `json:"createdMs"`
+}
+
+// Project represents sys_project.
+type Project struct {
+	ID        string `json:"id"`
+	ProjCode  string `json:"projCode"`
+	ProjName  string `json:"projName"`
+	Remark    string `json:"remark,omitempty"`
+	CreatedMs int64  `json:"createdMs"`
+}
+
+// ProjectMember represents sys_project_member.
+type ProjectMember struct {
+	ID        string      `json:"id"`
+	ProjectID string      `json:"projectId"`
+	UserID    string      `json:"userId"`
+	IsOwner   bool        `json:"isOwner"`
+	Scope     MemberScope `json:"scope"`
+	ExpireMs  int64       `json:"expireMs"`
+}
+
+// Asset represents data_asset (secret_blob is NEVER serialized to JSON).
+type Asset struct {
+	ID            string `json:"id"`
+	ProjectID     string `json:"projectId"`
+	AssetName     string `json:"assetName"`
+	AssetKind     string `json:"assetKind"` // database | ssh | k8s | object_storage
+	DriverKey     string `json:"driverKey"` // mysql | postgresql | oracle | ssh ...
+	EnvTier       string `json:"envTier"`   // dev | test | staging | prod
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	DBName        string `json:"dbName,omitempty"`
+	Username      string `json:"username,omitempty"`
+	SecretBlob    string `json:"-"`
+	HasSecret     bool   `json:"hasSecret"`
+	ReadOnly      bool   `json:"readOnly"`
+	RecEnabled    int    `json:"recEnabled"` // -1 inherit env, 0 off, 1 on
+	NetworkZoneID string `json:"networkZoneId,omitempty"`
+	JumpProfileID string `json:"jumpProfileId,omitempty"`
+	CreatedMs     int64  `json:"createdMs"`
+	UpdatedMs     int64  `json:"updatedMs"`
+}
+
+// EnvPolicy represents env_policy.
+type EnvPolicy struct {
+	ID             string          `json:"id"`
+	EnvTier        string          `json:"envTier"` // dev | test | prod
+	WatermarkOn    bool            `json:"watermarkOn"`
+	WatermarkText  string          `json:"watermarkText,omitempty"`
+	RequireTicket  bool            `json:"requireTicket"`
+	AllowDirectDDL bool            `json:"allowDirectDdl"`
+	SSHRecDefault  bool            `json:"sshRecDefault"`
+	ExportRowCap   int             `json:"exportRowCap"`
+	PolicyJSON     json.RawMessage `json:"policy"`
+	UpdatedMs      int64           `json:"updatedMs"`
+}
+
+// SSHCmdRule represents ssh_cmd_rule.
+type SSHCmdRule struct {
+	ID         string `json:"id"`
+	RuleName   string `json:"ruleName"`
+	Pattern    string `json:"pattern"`
+	EnvTier    string `json:"envTier"`    // * | prod | test | dev
+	ActionMode string `json:"actionMode"` // block | confirm | warn
+	IsEnabled  bool   `json:"isEnabled"`
+	Remark     string `json:"remark,omitempty"`
+}
+
+// WorkflowTemplate represents workflow_tpl.
+type WorkflowTemplate struct {
+	ID          string          `json:"id"`
+	TplName     string          `json:"tplName"`
+	ProjectID   string          `json:"projectId,omitempty"`
+	ActiveVerID string          `json:"activeVerId,omitempty"`
+	IsEnabled   bool            `json:"isEnabled"`
+	MatchJSON   json.RawMessage `json:"match"`
+	CreatedMs   int64           `json:"createdMs"`
+	UpdatedMs   int64           `json:"updatedMs"`
+}
+
+// WorkflowVersion represents workflow_ver.
+type WorkflowVersion struct {
+	ID        string          `json:"id"`
+	TplID     string          `json:"tplId"`
+	VerNum    int             `json:"verNum"`
+	GraphJSON json.RawMessage `json:"graph"`
+	CreatedBy string          `json:"createdBy"`
+	CreatedMs int64           `json:"createdMs"`
+}
+
+// Ticket represents sql_ticket.
+type Ticket struct {
+	ID            string          `json:"id"`
+	TicketNo      string          `json:"ticketNo"`
+	TicketKind    string          `json:"ticketKind"` // sql_change | data_export | perm_grant
+	ProjectID     string          `json:"projectId"`
+	AssetID       string          `json:"assetId"`
+	EnvTier       string          `json:"envTier"`
+	ApplicantID   string          `json:"applicantId"`
+	WorkflowVerID string          `json:"workflowVerId"`
+	CurNodeID     string          `json:"curNodeId,omitempty"`
+	TicketState   string          `json:"ticketState"` // pending | approved | rejected | executing | succeeded | failed | rolled_back | cancelled
+	RiskLevel     string          `json:"riskLevel"`   // low | medium | high
+	Title         string          `json:"title"`
+	PayloadJSON   json.RawMessage `json:"payload"`
+	PolicyJSON    json.RawMessage `json:"policy,omitempty"`
+	RollbackSQL   string          `json:"rollbackSql,omitempty"`
+	ExecLogJSON   json.RawMessage `json:"execLog,omitempty"`
+	SchedExecMs   int64           `json:"schedExecMs"`
+	CreatedMs     int64           `json:"createdMs"`
+	UpdatedMs     int64           `json:"updatedMs"`
+}
+
+// TicketApproval represents ticket_approval.
+type TicketApproval struct {
+	ID         string `json:"id"`
+	TicketID   string `json:"ticketId"`
+	NodeID     string `json:"nodeId"`
+	ApproverID string `json:"approverId"`
+	Decision   string `json:"decision"` // approve | reject | transfer | comment
+	Remark     string `json:"remark,omitempty"`
+	DecidedMs  int64  `json:"decidedMs"`
+}
+
+// InspectSchedule represents inspect_schedule.
+type InspectSchedule struct {
+	ID         string `json:"id"`
+	AssetID    string `json:"assetId"`
+	CronExpr   string `json:"cronExpr"`
+	IsEnabled  bool   `json:"isEnabled"`
+	WebhookURL string `json:"webhookUrl,omitempty"`
+	LastRunMs  int64  `json:"lastRunMs"`
+	CreatedMs  int64  `json:"createdMs"`
+}
+
+// InspectReport represents inspect_report.
+type InspectReport struct {
+	ID          string          `json:"id"`
+	AssetID     string          `json:"assetId"`
+	ScheduleID  string          `json:"scheduleId,omitempty"`
+	Score       int             `json:"score"`
+	SummaryTxt  string          `json:"summary"`
+	ReportJSON  json.RawMessage `json:"report"`
+	TriggeredBy string          `json:"triggeredBy"`
+	CapturedMs  int64           `json:"capturedMs"`
+}
+
+// AuditLog represents audit_log.
+type AuditLog struct {
+	ID         string          `json:"id"`
+	UserID     string          `json:"userId,omitempty"`
+	Username   string          `json:"username"`
+	AssetID    string          `json:"assetId,omitempty"`
+	EnvTier    string          `json:"envTier,omitempty"`
+	OpKind     string          `json:"opKind"`
+	OpAction   string          `json:"opAction"`
+	RiskLevel  string          `json:"riskLevel"`
+	ClientIP   string          `json:"clientIp,omitempty"`
+	DetailJSON json.RawMessage `json:"detail"`
+	CreatedMs  int64           `json:"createdMs"`
+}
+
+// SSHRecording represents ssh_recording.
+type SSHRecording struct {
+	ID         string `json:"id"`
+	AssetID    string `json:"assetId"`
+	UserID     string `json:"userId"`
+	EnvTier    string `json:"envTier"`
+	StorageKey string `json:"storageKey"`
+	FileBytes  int64  `json:"fileBytes"`
+	DurationMs int64  `json:"durationMs"`
+	Truncated  bool   `json:"truncated"`
+	StartedMs  int64  `json:"startedMs"`
+	EndedMs    int64  `json:"endedMs"`
+}
+
+func nullStr(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
+
+func boolToSmallInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func rawJSONOr(b json.RawMessage, fallback string) string {
+	if len(b) == 0 {
+		return fallback
+	}
+	return string(b)
+}

@@ -58,7 +58,10 @@ def main() -> int:
     req_editor = schema["properties"]["editor"]["required"]
 
     errors: list[str] = []
-    theme_files = sorted(p for p in THEMES_DIR.glob("*.json") if p.name != "theme-schema.json")
+    theme_files = sorted(
+        p for p in THEMES_DIR.glob("*.json")
+        if p.name not in ("theme-schema.json", "ssh_terminal_themes.json")
+    )
     if not theme_files:
         print("ERROR: no theme JSON files found", file=sys.stderr)
         return 1
@@ -111,6 +114,22 @@ def main() -> int:
 
         is_dark = "yes" if doc.get("isDark") else "no"
         print(f"{theme_id:<14} | {is_dark:<5} | {r_canvas:>10.2f}x | {r_surface:>11.2f}x | {r_editor:>14.2f}x")
+
+    ssh_themes_path = THEMES_DIR / "ssh_terminal_themes.json"
+    if ssh_themes_path.is_file():
+        ssh_doc = json.loads(ssh_themes_path.read_text(encoding="utf-8"))
+        ssh_themes = ssh_doc.get("themes", [])
+        if not isinstance(ssh_themes, list) or len(ssh_themes) < 8:
+            errors.append("ssh_terminal_themes.json: expected at least 8 terminal themes")
+        else:
+            for item in ssh_themes:
+                tid = str(item.get("id", ""))
+                bg = parse_hex_rgb(item.get("background", ""))
+                fg = parse_hex_rgb(item.get("foreground", ""))
+                if not ID_RE.match(tid):
+                    errors.append(f"ssh_terminal_themes.json: invalid id {tid!r}")
+                if not (bg and fg) or contrast_ratio(bg, fg) < 4.5:
+                    errors.append(f"ssh_terminal_themes.json:{tid}: background/foreground contrast < 4.5")
 
     if errors:
         print("\nValidation FAILED:", file=sys.stderr)

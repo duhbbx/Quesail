@@ -1,0 +1,573 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/quesail/quesail/services/web-api/internal/auth"
+	"github.com/quesail/quesail/services/web-api/internal/crypto"
+	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/rbac"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
+)
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parseLimitOffset(r, 50)
+	var activePtr *bool
+	if raw := r.URL.Query().Get("active"); raw != "" {
+		b := raw == "true" || raw == "1"
+		activePtr = &b
+	}
+	users, err := s.store.ListUsers(r.Context(), r.URL.Query().Get("username"), activePtr, limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": users})
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req struct {
+		Username    string   `json:"username"`
+		DisplayName string   `json:"displayName"`
+		Email       string   `json:"email"`
+		Password    string   `json:"password"`
+		AuthSource  string   `json:"authSource"`
+		MustResetPw bool     `json:"mustResetPw"`
+		RoleIDs     []string `json:"roleIds"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Username) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_username", "用户名不能为空")
+		return
+	}
+	if req.DisplayName == "" {
+		req.DisplayName = req.Username
+	}
+	var pwHash string
+	if req.AuthSource == "" || req.AuthSource == "local" {
+		if err := auth.ValidatePasswordComplexity(req.Password); err != nil {
+			writeError(w, http.StatusBadRequest, "weak_password", err.Error())
+			return
+		}
+		var err error
+		pwHash, err = auth.HashPassword(req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hash_failed", err.Error())
+			return
+		}
+	}
+	u, err := s.store.CreateUser(r.Context(), db.User{
+		Username:    strings.TrimSpace(req.Username),
+		DisplayName: req.DisplayName,
+		Email:       strings.TrimSpace(req.Email),
+		PwHash:      pwHash,
+		AuthSource:  req.AuthSource,
+		IsActive:    true,
+		MustResetPw: req.MustResetPw,
+	}, req.RoleIDs)
+	if errors.Is(err, db.ErrConflict) {
+		writeError(w, http.StatusConflict, "user_exists", "用户名已存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "create_user", "medium", clientIP(r), map[string]any{"targetUser": u.Username})
+	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+}
+
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	userID := r.PathValue("userId")
+	u, err := s.store.GetUserByID(r.Context(), userID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "用户不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+
+	var req struct {
+		DisplayName   *string  `json:"displayName"`
+		Email         *string  `json:"email"`
+		IsActive      *bool    `json:"isActive"`
+		MustResetPw   *bool    `json:"mustResetPw"`
+		Unlock        bool     `json:"unlock"`
+		ResetPassword string   `json:"resetPassword"`
+		RoleIDs       []string `json:"roleIds"`
+		ReplaceRoles  bool     `json:"replaceRoles"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if req.DisplayName != nil {
+		u.DisplayName = *req.DisplayName
+	}
+	if req.Email != nil {
+		u.Email = *req.Email
+	}
+	if req.IsActive != nil {
+		u.IsActive = *req.IsActive
+	}
+	if req.MustResetPw != nil {
+		u.MustResetPw = *req.MustResetPw
+	}
+	if req.Unlock {
+		u.FailAttempts = 0
+		u.LockedUntilMs = 0
+	}
+	if req.ResetPassword != "" {
+		if err := auth.ValidatePasswordComplexity(req.ResetPassword); err != nil {
+			writeError(w, http.StatusBadRequest, "weak_password", err.Error())
+			return
+		}
+		h, err := auth.HashPassword(req.ResetPassword)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hash_failed", err.Error())
+			return
+		}
+		u.PwHash = h
+	}
+	replaceFlag := req.ReplaceRoles || req.RoleIDs != nil
+	if err := s.store.UpdateUser(r.Context(), u, req.RoleIDs, replaceFlag); err != nil {
+		writeError(w, http.StatusInternalServerError, "update_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "update_user", "medium", clientIP(r), map[string]any{"targetUserId": u.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+}
+
+func (s *Server) handleListRoles(w http.ResponseWriter, r *http.Request) {
+	roles, err := s.store.ListRoles(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": roles})
+}
+
+func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req struct {
+		RoleCode string             `json:"roleCode"`
+		RoleName string             `json:"roleName"`
+		Perms    db.RolePermissions `json:"perms"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	role, err := s.store.CreateRole(r.Context(), db.Role{
+		RoleCode: strings.TrimSpace(req.RoleCode),
+		RoleName: strings.TrimSpace(req.RoleName),
+		Perms:    req.Perms,
+	})
+	if errors.Is(err, db.ErrConflict) {
+		writeError(w, http.StatusConflict, "role_exists", "角色编码已存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "create_role", "high", clientIP(r), map[string]any{"roleCode": role.RoleCode})
+	writeJSON(w, http.StatusCreated, map[string]any{"role": role})
+}
+
+func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	roleID := r.PathValue("roleId")
+	existing, err := s.store.GetRoleByID(r.Context(), roleID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "角色不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	if existing.IsBuiltin && existing.RoleCode == "super_admin" {
+		writeError(w, http.StatusForbidden, "builtin_protected", "内置超级管理员角色不可修改")
+		return
+	}
+	var req struct {
+		RoleName string              `json:"roleName"`
+		Perms    *db.RolePermissions `json:"perms"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if req.RoleName != "" {
+		existing.RoleName = req.RoleName
+	}
+	if req.Perms != nil {
+		existing.Perms = *req.Perms
+	}
+	if err := s.store.UpdateRole(r.Context(), existing); err != nil {
+		writeError(w, http.StatusInternalServerError, "update_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "update_role", "high", clientIP(r), map[string]any{"roleId": existing.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"role": existing})
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	filterUID := p.User.ID
+	if p.IsSuperAdmin {
+		filterUID = ""
+	}
+	projs, err := s.store.ListProjects(r.Context(), filterUID, time.Now().UnixMilli())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": projs})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req struct {
+		ProjCode string              `json:"projCode"`
+		ProjName string              `json:"projName"`
+		Remark   string              `json:"remark"`
+		Members  []db.ProjectMember  `json:"members"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	proj, err := s.store.CreateProject(r.Context(), db.Project{
+		ProjCode: strings.TrimSpace(req.ProjCode),
+		ProjName: strings.TrimSpace(req.ProjName),
+		Remark:   req.Remark,
+	}, req.Members)
+	if errors.Is(err, db.ErrConflict) {
+		writeError(w, http.StatusConflict, "project_exists", "项目编码已存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "create_project", "medium", clientIP(r), map[string]any{"projCode": proj.ProjCode})
+	writeJSON(w, http.StatusCreated, map[string]any{"project": proj})
+}
+
+func (s *Server) handleListEnvPolicies(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListEnvPolicies(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleUpsertEnvPolicy(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req db.EnvPolicy
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if req.EnvTier == "" {
+		writeError(w, http.StatusBadRequest, "missing_env_tier", "envTier 不能为空")
+		return
+	}
+	saved, err := s.store.UpsertEnvPolicy(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", saved.EnvTier, "rbac", "update_env_policy", "high", clientIP(r), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+}
+
+func (s *Server) handleListSSHRules(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListSSHCmdRules(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleSaveSSHRule(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req db.SSHCmdRule
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	saved, err := s.store.SaveSSHCmdRule(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", saved.EnvTier, "ssh_cmd", "save_ssh_rule", "high", clientIP(r), map[string]any{"ruleName": saved.RuleName})
+	writeJSON(w, http.StatusCreated, map[string]any{"rule": saved})
+}
+
+func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	if !p.IsSuperAdmin && len(projIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []db.Asset{}})
+		return
+	}
+	items, err := s.store.ListAssets(r.Context(), projIDs, r.URL.Query().Get("envTier"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+type assetUpsertRequest struct {
+	ProjectID     string            `json:"projectId"`
+	AssetName     string            `json:"assetName"`
+	AssetKind     string            `json:"assetKind"`
+	DriverKey     string            `json:"driverKey"`
+	EnvTier       string            `json:"envTier"`
+	Host          string            `json:"host"`
+	Port          int               `json:"port"`
+	DBName        string            `json:"dbName"`
+	Username      string            `json:"username"`
+	Password      string            `json:"password"`
+	PrivateKey    string            `json:"privateKey"`
+	Passphrase    string            `json:"passphrase"`
+	Token         string            `json:"token"`
+	Options       map[string]string `json:"options"`
+	ReadOnly      *bool             `json:"readOnly"`
+	RecEnabled    *int              `json:"recEnabled"`
+	NetworkZoneID string            `json:"networkZoneId"`
+	JumpProfileID string            `json:"jumpProfileId"`
+}
+
+func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req assetUpsertRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	sec := crypto.SecretBlob{
+		Password:   req.Password,
+		PrivateKey: req.PrivateKey,
+		Passphrase: req.Passphrase,
+		Token:      req.Token,
+		Options:    req.Options,
+	}
+	var secretBlob string
+	if sec.HasCredentials() || len(sec.Options) > 0 {
+		var err error
+		secretBlob, err = s.vault.EncryptJSON(sec)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "encrypt_failed", err.Error())
+			return
+		}
+	}
+	readOnly := false
+	if req.ReadOnly != nil {
+		readOnly = *req.ReadOnly
+	} else if req.EnvTier == "prod" {
+		readOnly = true
+	}
+	recEnabled := -1
+	if req.RecEnabled != nil {
+		recEnabled = *req.RecEnabled
+	}
+	asset, err := s.store.CreateAsset(r.Context(), db.Asset{
+		ProjectID:     req.ProjectID,
+		AssetName:     req.AssetName,
+		AssetKind:     req.AssetKind,
+		DriverKey:     req.DriverKey,
+		EnvTier:       req.EnvTier,
+		Host:          req.Host,
+		Port:          req.Port,
+		DBName:        req.DBName,
+		Username:      req.Username,
+		SecretBlob:    secretBlob,
+		ReadOnly:      readOnly,
+		RecEnabled:    recEnabled,
+		NetworkZoneID: req.NetworkZoneID,
+		JumpProfileID: req.JumpProfileID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "rbac", "create_asset", "medium", clientIP(r), map[string]any{"assetName": asset.AssetName})
+	writeJSON(w, http.StatusCreated, map[string]any{"asset": asset})
+}
+
+func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	assetID := r.PathValue("assetId")
+	existing, err := s.store.GetAssetByID(r.Context(), assetID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "资产不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	var req assetUpsertRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if req.AssetName != "" {
+		existing.AssetName = req.AssetName
+	}
+	if req.AssetKind != "" {
+		existing.AssetKind = req.AssetKind
+	}
+	if req.DriverKey != "" {
+		existing.DriverKey = req.DriverKey
+	}
+	if req.EnvTier != "" {
+		existing.EnvTier = req.EnvTier
+	}
+	if req.Host != "" {
+		existing.Host = req.Host
+	}
+	if req.Port > 0 {
+		existing.Port = req.Port
+	}
+	if req.DBName != "" {
+		existing.DBName = req.DBName
+	}
+	if req.Username != "" {
+		existing.Username = req.Username
+	}
+	if req.ReadOnly != nil {
+		existing.ReadOnly = *req.ReadOnly
+	}
+	if req.RecEnabled != nil {
+		existing.RecEnabled = *req.RecEnabled
+	}
+	sec := crypto.SecretBlob{
+		Password:   req.Password,
+		PrivateKey: req.PrivateKey,
+		Passphrase: req.Passphrase,
+		Token:      req.Token,
+		Options:    req.Options,
+	}
+	if sec.HasCredentials() || len(sec.Options) > 0 {
+		blob, err := s.vault.EncryptJSON(sec)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "encrypt_failed", err.Error())
+			return
+		}
+		existing.SecretBlob = blob
+	}
+	if err := s.store.UpdateAsset(r.Context(), existing); err != nil {
+		writeError(w, http.StatusInternalServerError, "update_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, existing.ID, existing.EnvTier, "rbac", "update_asset", "medium", clientIP(r), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"asset": existing})
+}
+
+func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	assetID := r.PathValue("assetId")
+	if err := s.store.DeleteAsset(r.Context(), assetID); errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "资产不存在")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, assetID, "", "rbac", "delete_asset", "high", clientIP(r), nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleTestAsset(w http.ResponseWriter, r *http.Request) {
+	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
+	if !ok {
+		return
+	}
+	if asset.AssetKind == "ssh" || asset.DriverKey == "ssh" {
+		client, err := s.ssh.DialSSH(asset)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+			return
+		}
+		_ = client.Close()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "SSH 连通性验证成功"})
+		return
+	}
+
+	prof, err := s.inspection.BuildWorkerProfile(asset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
+		return
+	}
+	p, _ := rbac.FromContext(r.Context())
+	_, err = s.worker.Schema(r.Context(), worker.SchemaParams{
+		RequestID:    db.NewUUIDv7(),
+		TenantUserID: p.User.ID,
+		Profile:      prof,
+		Database:     asset.DBName,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "数据库连通性验证成功"})
+}
+
+func (s *Server) loadAuthorizedAsset(w http.ResponseWriter, r *http.Request, assetID, database, table string) (db.Asset, bool) {
+	p, _ := rbac.FromContext(r.Context())
+	asset, err := s.store.GetAssetByID(r.Context(), assetID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "资产不存在")
+		return db.Asset{}, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return db.Asset{}, false
+	}
+	allowed, err := s.rbac.CanAccessAsset(r.Context(), p, asset, database, table)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "rbac_error", err.Error())
+		return db.Asset{}, false
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "asset_forbidden", "无权访问该资产或授权已过期")
+		return db.Asset{}, false
+	}
+	return asset, true
+}
+
+func firstString(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// Keep unused context/json import clean if compiler checks.
+var _ = context.Background
+var _ = json.Marshal

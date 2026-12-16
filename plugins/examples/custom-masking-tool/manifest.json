@@ -1,0 +1,19 @@
+{
+  "id": "com.quesail.example.custom-masking-tool",
+  "name": "自定义敏感数据脱敏工具",
+  "version": "1.0.0",
+  "author": "Quesail Examples",
+  "description": "对查询结果集与 SQL/AI 提示文本中的手机号、邮箱、身份证、银行卡与密钥进行脱敏的独立进程插件样例",
+  "apiVersion": 1,
+  "executableRelPath": "bin/custom-masking-tool",
+  "arguments": [
+    "--stdio"
+  ],
+  "extensionPoints": [
+    "workspaceTool",
+    "aiTool"
+  ],
+  "packageSha256": "b8cee40151d3183755da99900bd76010b6e850f7c4838136a1dd034579364cfe",
+  "ed25519SignatureHex": "",
+  "enabled": true
+}

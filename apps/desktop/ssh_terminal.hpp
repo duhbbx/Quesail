@@ -1,5 +1,9 @@
 #pragma once
 
+#include "ssh_command_guard.hpp"
+#include "ssh_terminal_themes.hpp"
+
+#include <QElapsedTimer>
 #include <QPlainTextEdit>
 #include <QTimer>
 #include <functional>
@@ -14,6 +18,8 @@ public:
     std::function<void(int, int)> resized;
     std::function<void()> searchRequested;
     std::function<void(const QString &host, const QString &path)> directoryReported;
+    std::function<bool(const quesail::ui::SshGuardEvaluation &eval, const QString &command)> confirmGuardedCommand;
+    std::function<void(const quesail::ui::SshGuardEvaluation &eval, const QString &command)> commandGuardNoticed;
 
     QSize cells() const;
     void output(const QByteArray &bytes);
@@ -24,6 +30,18 @@ public:
     void setSearch(QString text, bool regularExpression, bool caseSensitive);
     int findNext(bool backwards = false);
     QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
+
+    void setTerminalTheme(const QString &themeId);
+    QString terminalThemeId() const { return terminalTheme_.id; }
+
+    void setSemanticHighlightPreset(const QString &presetId);
+    QString semanticHighlightPreset() const { return semanticPresetId_; }
+    void setCustomSemanticRules(const QVector<quesail::ui::SshSemanticHighlightRule> &rules);
+
+    void setCommandGuard(std::shared_ptr<quesail::ui::SshCommandGuard> guard);
+    void setSshEnvironment(quesail::SshEnvironment env);
+    quesail::SshEnvironment sshEnvironment() const { return sshEnvironment_; }
+    bool isAlternateScreenActive() const;
 
 protected:
     bool event(QEvent*) override;
@@ -46,6 +64,11 @@ private:
     void pasteBytes(const QByteArray &);
     void restartBlink();
     void updateHighlights();
+    void updateSemanticHighlights();
+    void scheduleSemanticHighlights(int delayMs = quesail::ui::kSshSemanticDebounceMs);
+    void applyTerminalTheme();
+    void applyCombinedExtraSelections();
+    bool checkCommandAllowed(const QString &command);
     void render();
     bool sendMouse(QMouseEvent*, bool pressed);
 
@@ -57,6 +80,19 @@ private:
     SshCursorStyle cursorStyle_{};
     bool blinkEnabled_ = true;
     QList<QTextEdit::ExtraSelection> matches_;
-    QTimer blink_, highlightTimer_;
+    QList<QTextEdit::ExtraSelection> semanticSelections_;
+    QTimer blink_, highlightTimer_, semanticTimer_;
     std::function<void(QByteArray)> send_;
+
+    quesail::ui::SshTerminalThemeSpec terminalTheme_;
+    QString semanticPresetId_;
+    QVector<quesail::ui::SshSemanticHighlightRule> customSemanticRules_;
+    QVector<quesail::ui::CompiledSshSemanticRule> compiledSemanticRules_;
+    QElapsedTimer burstTimer_;
+    qint64 burstBytes_ = 0;
+
+    std::shared_ptr<quesail::ui::SshCommandGuard> commandGuard_;
+    quesail::SshEnvironment sshEnvironment_ = quesail::SshEnvironment::Inherit;
+    QString pendingInputLine_;
+    bool usedHistoryOrTab_ = false;
 };

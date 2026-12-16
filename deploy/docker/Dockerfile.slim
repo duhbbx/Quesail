@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1.7
+
+################################################################################
+# Stage 1: Build React 19 + Ant Design 6 Web SPA (apps/web)
+################################################################################
+FROM node:22-alpine AS web-builder
+RUN corepack enable && corepack prepare pnpm@10.26.2 --activate
+WORKDIR /src/apps/web
+COPY apps/web/package.json apps/web/pnpm-lock.yaml* ./
+RUN pnpm install --frozen-lockfile || pnpm install
+COPY apps/web/ ./
+RUN pnpm typecheck && pnpm build
+
+################################################################################
+# Stage 2: Build Go Control Plane (services/web-api, pure Go CGO_ENABLED=0)
+################################################################################
+FROM golang:1.24-alpine AS go-builder
+WORKDIR /src/services/web-api
+COPY services/web-api/go.mod services/web-api/go.sum* ./
+RUN go mod download
+COPY services/web-api/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail-web ./cmd/quesail-web
+
+################################################################################
+# Stage 3: Build C++20 quesail-worker Resident Execution Engine
+################################################################################
+FROM debian:bookworm-slim AS worker-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake ninja-build pkg-config \
+    qt6-base-dev libsqlite3-dev libpq-dev default-libmysqlclient-dev \
+    libssh2-1-dev libssl-dev ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -S . -B /tmp/build-worker -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DQUESAIL_BUILD_TESTS=OFF \
+      -DQUESAIL_BUILD_WORKER=ON \
+ && cmake --build /tmp/build-worker --target quesail-worker \
+ && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker
+
+################################################################################
+# Stage 4: Minimal Slim Runtime Image (No JDK)
+################################################################################
+FROM debian:bookworm-slim AS runtime
+LABEL org.opencontainers.image.title="Quesail Platform (Slim)" \
+      org.opencontainers.image.description="Self-hosted Quesail Web Workbench, Governance Control Plane & C++ Worker"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libqt6core6 libqt6network6 libqt6sql6 \
+    libsqlite3-0 libpq5 libmariadb3 libssh2-1 libssl3 \
+    ca-certificates tzdata curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system quesail \
+ && useradd --system --gid quesail --home-dir /var/lib/quesail --shell /usr/sbin/nologin quesail \
+ && mkdir -p /opt/quesail/web /var/lib/quesail/data /var/lib/quesail/recordings /var/lib/quesail/drivers /run/quesail \
+ && chown -R quesail:quesail /opt/quesail /var/lib/quesail /run/quesail \
+ && chmod 0700 /run/quesail
+
+COPY --from=web-builder /src/apps/web/dist /opt/quesail/web
+COPY --from=go-builder /out/quesail-web /usr/local/bin/quesail-web
+COPY --from=worker-builder /out/quesail-worker /usr/local/bin/quesail-worker
+COPY deploy/docker/entrypoint.sh /usr/local/bin/quesail-entrypoint.sh
+RUN chmod 755 /usr/local/bin/quesail-entrypoint.sh
+
+USER quesail
+WORKDIR /var/lib/quesail
+
+ENV QUESAIL_LISTEN_ADDR=":8080" \
+    QUESAIL_WEB_DIR="/opt/quesail/web" \
+    QUESAIL_WORKER_SOCKET="/run/quesail/worker.sock" \
+    QUESAIL_DATA_DIR="/var/lib/quesail/data" \
+    QUESAIL_RECORDINGS_DIR="/var/lib/quesail/recordings" \
+    QUESAIL_DB_DRIVER="sqlite" \
+    QUESAIL_DB_DSN="/var/lib/quesail/data/quesail.db"
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/quesail-entrypoint.sh"]

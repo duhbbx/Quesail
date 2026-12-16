@@ -2,7 +2,9 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "hex_viewer.hpp"
 #include "json_code_view.hpp"
+#include "structured_code_view.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -335,9 +337,19 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     exportFileButton_ = new Button(QStringLiteral("导出文件"), QStringLiteral("cellInspectorExportFile"), inspectTab);
     exportFileButton_->setEnabled(false);
 
+    previewFormatSelect_ = new Select(inspectTab);
+    previewFormatSelect_->setObjectName(QStringLiteral("cellInspectorFormatSelect"));
+    previewFormatSelect_->addItem(QStringLiteral("纯文本"), int(StructuredCodeFormat::Plain));
+    previewFormatSelect_->addItem(QStringLiteral("JSON"), int(StructuredCodeFormat::Json));
+    previewFormatSelect_->addItem(QStringLiteral("XML"), int(StructuredCodeFormat::Xml));
+    previewFormatSelect_->addItem(QStringLiteral("YAML"), int(StructuredCodeFormat::Yaml));
+    previewFormatSelect_->addItem(QStringLiteral("TOML"), int(StructuredCodeFormat::Toml));
+    previewFormatSelect_->addItem(QStringLiteral("Properties"), int(StructuredCodeFormat::Properties));
+
     inspectMetaRow->addWidget(kindBadge_);
     inspectMetaRow->addWidget(fieldTitleLabel_);
     inspectMetaRow->addWidget(metaLabel_, 1);
+    inspectMetaRow->addWidget(previewFormatSelect_);
     inspectMetaRow->addWidget(copyFormattedButton_);
     inspectMetaRow->addWidget(exportFileButton_);
     inspectLayout->addLayout(inspectMetaRow);
@@ -370,17 +382,29 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     previewJsonToolbar_->hide();
     inspectLayout->addWidget(previewJsonToolbar_);
 
-    previewEdit_ = new quesail::ui::JsonCodeEdit(inspectTab);
+    previewEdit_ = new quesail::ui::StructuredCodeEdit(inspectTab);
     previewEdit_->setObjectName(QStringLiteral("cellInspectorPreviewEdit"));
     previewEdit_->setReadOnly(true);
-    previewEdit_->setJsonFeaturesEnabled(false);
+    previewEdit_->setFormat(StructuredCodeFormat::Plain);
     previewEdit_->setLineWrapMode(QPlainTextEdit::NoWrap);
     inspectLayout->addWidget(previewEdit_, 1);
 
-    connect(formatJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->formatJson(); });
-    connect(minifyJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->minifyJson(); });
+    connect(formatJsonButton_, &QAbstractButton::clicked, this, [this] {
+        if (previewEdit_->formatContent())
+            currentFormattedText_ = previewEdit_->toPlainText();
+    });
+    connect(minifyJsonButton_, &QAbstractButton::clicked, this, [this] {
+        if (previewEdit_->minifyContent())
+            currentFormattedText_ = previewEdit_->toPlainText();
+    });
     connect(foldJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->foldAll(); });
     connect(unfoldJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->unfoldAll(); });
+    connect(previewFormatSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx < 0)
+            return;
+        const auto fmt = static_cast<StructuredCodeFormat>(previewFormatSelect_->itemData(idx).toInt());
+        applyStructuredFormatSelection(fmt, fmt != StructuredCodeFormat::Plain);
+    });
 
     tabs_->addTab(inspectTab, QStringLiteral("内容检视"));
 
@@ -436,6 +460,12 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     htmlPreview_->setOpenExternalLinks(false);
     htmlTabIndex_ = tabs_->addTab(htmlPreview_, QStringLiteral("HTML 预览"));
     tabs_->setTabVisible(htmlTabIndex_, false);
+
+    // Tab 5: Hex 三栏视图
+    hexViewer_ = new quesail::ui::HexViewerWidget(tabs_);
+    hexViewer_->setObjectName(QStringLiteral("cellInspectorHexViewer"));
+    hexTabIndex_ = tabs_->addTab(hexViewer_, QStringLiteral("Hex 视图"));
+    tabs_->setTabVisible(hexTabIndex_, false);
 
     // Connections
     connect(filterInput_, &QLineEdit::textChanged, this, [this](const QString &text) {
@@ -578,6 +608,7 @@ void CellInspectorDrawer::clear() {
     currentRawValue_.clear();
     currentColumnName_.clear();
     hasHtmlPreview_ = false;
+    hasHexPreview_ = false;
 
     transposeModel_->removeRows(0, transposeModel_->rowCount());
     filterInput_->clear();
@@ -588,14 +619,22 @@ void CellInspectorDrawer::clear() {
     metaLabel_->clear();
     imagePreviewLabel_->clear();
     imagePreviewLabel_->hide();
+    if (previewFormatSelect_) {
+        const QSignalBlocker block(previewFormatSelect_);
+        previewFormatSelect_->setCurrentIndex(0);
+    }
     if (previewJsonToolbar_)
         previewJsonToolbar_->hide();
-    previewEdit_->setJsonFeaturesEnabled(false);
+    previewEdit_->setFormat(StructuredCodeFormat::Plain);
     previewEdit_->clear();
     if (htmlPreview_)
         htmlPreview_->clear();
     if (htmlTabIndex_ >= 0)
         tabs_->setTabVisible(htmlTabIndex_, false);
+    if (hexViewer_)
+        hexViewer_->clear();
+    if (hexTabIndex_ >= 0)
+        tabs_->setTabVisible(hexTabIndex_, false);
 
     copyFieldButton_->setEnabled(false);
     copyValueButton_->setEnabled(false);
@@ -657,20 +696,65 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
         imagePreviewLabel_->hide();
     }
 
-    currentFormattedText_ = info.formattedText;
     currentRawValue_ = val;
     currentColumnName_ = colName;
-    const bool isJson = info.kind == CellContentKind::Json;
-    previewEdit_->setJsonFeaturesEnabled(isJson);
-    if (previewJsonToolbar_)
-        previewJsonToolbar_->setVisible(isJson);
+
+    StructuredCodeFormat detectedFmt = StructuredCodeFormat::Plain;
+    QString effectiveText = info.formattedText;
+    const QString rawString = (val.userType() == QMetaType::QByteArray) ? QString() : val.toString();
+
+    if (info.kind == CellContentKind::Json) {
+        detectedFmt = StructuredCodeFormat::Json;
+    } else if (info.kind == CellContentKind::XmlHtml) {
+        detectedFmt = StructuredCodeFormat::Xml;
+        QString formattedXml;
+        if (!rawString.isEmpty() && looksLikeXmlText(rawString, &formattedXml))
+            effectiveText = formattedXml;
+    } else if (info.kind == CellContentKind::Plain && !rawString.isEmpty()) {
+        if (looksLikeTomlText(rawString)) {
+            detectedFmt = StructuredCodeFormat::Toml;
+            applyKindBadgeStyle(CellContentKind::Json, QStringLiteral("TOML"));
+        } else if (looksLikeYamlText(rawString)) {
+            detectedFmt = StructuredCodeFormat::Yaml;
+            applyKindBadgeStyle(CellContentKind::Json, QStringLiteral("YAML"));
+            QString formattedYaml;
+            if (formatStructuredText(rawString, StructuredCodeFormat::Yaml, &formattedYaml))
+                effectiveText = formattedYaml;
+        } else if (looksLikePropertiesText(rawString)) {
+            detectedFmt = StructuredCodeFormat::Properties;
+            applyKindBadgeStyle(CellContentKind::Json, QStringLiteral("Properties"));
+        }
+    }
+
+    currentFormattedText_ = effectiveText;
+    if (previewFormatSelect_) {
+        const QSignalBlocker block(previewFormatSelect_);
+        const int fmtIdx = previewFormatSelect_->findData(int(detectedFmt));
+        if (fmtIdx >= 0)
+            previewFormatSelect_->setCurrentIndex(fmtIdx);
+    }
+    applyStructuredFormatSelection(detectedFmt, false);
+
     const auto previewPlan = prepareBoundedTextPreview(
-        info.formattedText, info.kind == CellContentKind::Plain);
+        effectiveText, detectedFmt == StructuredCodeFormat::Plain && info.kind == CellContentKind::Plain);
     previewEdit_->setLineWrapMode(
         previewPlan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
     previewEdit_->setPlainText(previewPlan.displayText);
-    copyFormattedButton_->setEnabled(!info.formattedText.isEmpty());
+    copyFormattedButton_->setEnabled(!effectiveText.isEmpty());
     exportFileButton_->setEnabled(val.isValid() && !val.isNull());
+
+    if (val.userType() == QMetaType::QByteArray && hexViewer_) {
+        hasHexPreview_ = true;
+        hexViewer_->setData(val.toByteArray());
+        if (hexTabIndex_ >= 0)
+            tabs_->setTabVisible(hexTabIndex_, true);
+    } else {
+        hasHexPreview_ = false;
+        if (hexViewer_)
+            hexViewer_->clear();
+        if (hexTabIndex_ >= 0)
+            tabs_->setTabVisible(hexTabIndex_, false);
+    }
 
     if (const auto html = extractHtmlPreview(val)) {
         hasHtmlPreview_ = true;
@@ -741,6 +825,33 @@ std::optional<QString> CellInspectorDrawer::extractHtmlPreview(const QVariant &v
 
 bool CellInspectorDrawer::hasHtmlPreview() const {
     return hasHtmlPreview_;
+}
+
+bool CellInspectorDrawer::hasHexPreview() const {
+    return hasHexPreview_;
+}
+
+void CellInspectorDrawer::applyStructuredFormatSelection(StructuredCodeFormat format, bool reformatText) {
+    if (!previewEdit_)
+        return;
+    previewEdit_->setFormat(format);
+    const bool structured = format != StructuredCodeFormat::Plain;
+    if (previewJsonToolbar_)
+        previewJsonToolbar_->setVisible(structured);
+    if (minifyJsonButton_)
+        minifyJsonButton_->setVisible(previewEdit_->supportsMinify());
+    if (reformatText && structured) {
+        if (previewEdit_->formatContent())
+            currentFormattedText_ = previewEdit_->toPlainText();
+    } else if (reformatText && format == StructuredCodeFormat::Plain &&
+               currentRawValue_.isValid() && !currentRawValue_.isNull() &&
+               currentRawValue_.userType() != QMetaType::QByteArray) {
+        const auto plan = prepareBoundedTextPreview(currentRawValue_.toString(), true);
+        previewEdit_->setLineWrapMode(
+            plan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+        previewEdit_->setPlainText(plan.displayText);
+        currentFormattedText_ = currentRawValue_.toString();
+    }
 }
 
 bool CellInspectorDrawer::exportCurrentValueToFile(const QString &path) {

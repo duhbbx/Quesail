@@ -1,0 +1,460 @@
+{
+  "version": 1,
+  "themes": [
+    {
+      "id": "quesail-dark",
+      "name": "Quesail 深色",
+      "isDark": true,
+      "background": "#111b2e",
+      "foreground": "#e2e8f0",
+      "cursor": "#93c5fd",
+      "selectionBg": "#1d4ed8",
+      "selectionFg": "#ffffff",
+      "ansiPalette": [
+        "#202833", "#e16269", "#52a86a", "#c48d3e", "#518bd1", "#a772c5", "#39a6a7", "#cbd5e1",
+        "#64748b", "#f87171", "#6ee7b7", "#fbbf24", "#60a5fa", "#c4b5fd", "#67e8f9", "#f8fafc"
+      ],
+      "semantic": {
+        "error": "#f87171",
+        "warning": "#fbbf24",
+        "info": "#38bdf8",
+        "debug": "#94a3b8",
+        "success": "#6ee7b7",
+        "timestamp": "#7dd3fc",
+        "ipAddress": "#c4b5fd",
+        "code": "#fdba74",
+        "keyword": "#f9a8d4"
+      }
+    },
+    {
+      "id": "quesail-light",
+      "name": "Quesail 浅色",
+      "isDark": false,
+      "background": "#ffffff",
+      "foreground": "#253548",
+      "cursor": "#295f9b",
+      "selectionBg": "#9ec5fe",
+      "selectionFg": "#102136",
+      "ansiPalette": [
+        "#202833", "#b53f49", "#277a47", "#98631d", "#246bb0", "#804e9a", "#16807d", "#c4cdd6",
+        "#667789", "#dc2626", "#16a34a", "#d97706", "#2563eb", "#7c3aed", "#0891b2", "#f1f4f8"
+      ],
+      "semantic": {
+        "error": "#bd303d",
+        "warning": "#b45309",
+        "info": "#0e7490",
+        "debug": "#7e8fa2",
+        "success": "#1f7a4c",
+        "timestamp": "#315bb0",
+        "ipAddress": "#7c3aed",
+        "code": "#a76932",
+        "keyword": "#9c4a1a"
+      }
+    },
+    {
+      "id": "dracula",
+      "name": "Dracula",
+      "isDark": true,
+      "background": "#282a36",
+      "foreground": "#f8f8f2",
+      "cursor": "#f8f8f2",
+      "selectionBg": "#44475a",
+      "selectionFg": "#f8f8f2",
+      "ansiPalette": [
+        "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+        "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"
+      ],
+      "semantic": {
+        "error": "#ff5555",
+        "warning": "#ffb86c",
+        "info": "#8be9fd",
+        "debug": "#6272a4",
+        "success": "#50fa7b",
+        "timestamp": "#bd93f9",
+        "ipAddress": "#ff79c6",
+        "code": "#f1fa8c",
+        "keyword": "#ffb86c"
+      }
+    },
+    {
+      "id": "tokyo-night",
+      "name": "Tokyo Night",
+      "isDark": true,
+      "background": "#1a1b26",
+      "foreground": "#c0caf5",
+      "cursor": "#c0caf5",
+      "selectionBg": "#33467c",
+      "selectionFg": "#c0caf5",
+      "ansiPalette": [
+        "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+        "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5"
+      ],
+      "semantic": {
+        "error": "#f7768e",
+        "warning": "#e0af68",
+        "info": "#7dcfff",
+        "debug": "#565f89",
+        "success": "#9ece6a",
+        "timestamp": "#7aa2f7",
+        "ipAddress": "#bb9af7",
+        "code": "#ff9e64",
+        "keyword": "#2ac3de"
+      }
+    },
+    {
+      "id": "one-dark",
+      "name": "One Dark",
+      "isDark": true,
+      "background": "#282c34",
+      "foreground": "#abb2bf",
+      "cursor": "#528bff",
+      "selectionBg": "#3e4451",
+      "selectionFg": "#ffffff",
+      "ansiPalette": [
+        "#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#dcdfe4",
+        "#5c6370", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#ffffff"
+      ],
+      "semantic": {
+        "error": "#e06c75",
+        "warning": "#e5c07b",
+        "info": "#61afef",
+        "debug": "#5c6370",
+        "success": "#98c379",
+        "timestamp": "#56b6c2",
+        "ipAddress": "#c678dd",
+        "code": "#d19a66",
+        "keyword": "#e06c75"
+      }
+    },
+    {
+      "id": "solarized-dark",
+      "name": "Solarized Dark",
+      "isDark": true,
+      "background": "#002b36",
+      "foreground": "#839496",
+      "cursor": "#93a1a1",
+      "selectionBg": "#073642",
+      "selectionFg": "#eee8d5",
+      "ansiPalette": [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+        "#586e75", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"
+      ],
+      "semantic": {
+        "error": "#dc322f",
+        "warning": "#b58900",
+        "info": "#268bd2",
+        "debug": "#586e75",
+        "success": "#859900",
+        "timestamp": "#2aa198",
+        "ipAddress": "#6c71c4",
+        "code": "#cb4b16",
+        "keyword": "#d33682"
+      }
+    },
+    {
+      "id": "solarized-light",
+      "name": "Solarized Light",
+      "isDark": false,
+      "background": "#fdf6e3",
+      "foreground": "#586e75",
+      "cursor": "#586e75",
+      "selectionBg": "#eee8d5",
+      "selectionFg": "#073642",
+      "ansiPalette": [
+        "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+        "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"
+      ],
+      "semantic": {
+        "error": "#dc322f",
+        "warning": "#b58900",
+        "info": "#268bd2",
+        "debug": "#93a1a1",
+        "success": "#859900",
+        "timestamp": "#2aa198",
+        "ipAddress": "#6c71c4",
+        "code": "#cb4b16",
+        "keyword": "#d33682"
+      }
+    },
+    {
+      "id": "gruvbox-dark",
+      "name": "Gruvbox Dark",
+      "isDark": true,
+      "background": "#282828",
+      "foreground": "#ebdbb2",
+      "cursor": "#ebdbb2",
+      "selectionBg": "#504945",
+      "selectionFg": "#fbf1c7",
+      "ansiPalette": [
+        "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+        "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+      ],
+      "semantic": {
+        "error": "#fb4934",
+        "warning": "#fabd2f",
+        "info": "#83a598",
+        "debug": "#928374",
+        "success": "#b8bb26",
+        "timestamp": "#8ec07c",
+        "ipAddress": "#d3869b",
+        "code": "#fe8019",
+        "keyword": "#fabd2f"
+      }
+    },
+    {
+      "id": "nord",
+      "name": "Nord",
+      "isDark": true,
+      "background": "#2e3440",
+      "foreground": "#d8dee9",
+      "cursor": "#d8dee9",
+      "selectionBg": "#434c5e",
+      "selectionFg": "#eceff4",
+      "ansiPalette": [
+        "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+        "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4"
+      ],
+      "semantic": {
+        "error": "#bf616a",
+        "warning": "#ebcb8b",
+        "info": "#88c0d0",
+        "debug": "#616e88",
+        "success": "#a3be8c",
+        "timestamp": "#81a1c1",
+        "ipAddress": "#b48ead",
+        "code": "#d08770",
+        "keyword": "#8fbcbb"
+      }
+    },
+    {
+      "id": "monokai",
+      "name": "Monokai",
+      "isDark": true,
+      "background": "#272822",
+      "foreground": "#f8f8f2",
+      "cursor": "#f8f8f0",
+      "selectionBg": "#49483e",
+      "selectionFg": "#ffffff",
+      "ansiPalette": [
+        "#272822", "#f92672", "#a6e22e", "#f4bf75", "#66d9ef", "#ae81ff", "#a1efe4", "#f8f8f2",
+        "#75715e", "#f92672", "#a6e22e", "#f4bf75", "#66d9ef", "#ae81ff", "#a1efe4", "#f9f8f5"
+      ],
+      "semantic": {
+        "error": "#f92672",
+        "warning": "#fd971f",
+        "info": "#66d9ef",
+        "debug": "#75715e",
+        "success": "#a6e22e",
+        "timestamp": "#ae81ff",
+        "ipAddress": "#a1efe4",
+        "code": "#f4bf75",
+        "keyword": "#f92672"
+      }
+    }
+  ],
+  "semanticPresets": [
+    {
+      "id": "general-ops",
+      "name": "通用运维日志",
+      "description": "高亮 ERROR/WARN/INFO/DEBUG 级别、时间戳、IP 地址、HTTP 状态码与服务状态",
+      "rules": [
+        {
+          "id": "ops-error",
+          "pattern": "\\b(?:FATAL|CRITICAL|PANIC|ERROR|ERR|FAILED|FAIL|EXCEPTION)\\b|\\[\\s*FAILED\\s*\\]",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "ops-warn",
+          "pattern": "\\b(?:WARN|WARNING|ALERT|DEPRECATED|TIMEOUT|RETRY)\\b",
+          "caseSensitive": false,
+          "role": "warning",
+          "bold": true
+        },
+        {
+          "id": "ops-success",
+          "pattern": "\\b(?:SUCCESS|SUCCEEDED|STARTED|RUNNING|ACTIVE|HEALTHY|READY|OK)\\b|\\[\\s*OK\\s*\\]",
+          "caseSensitive": false,
+          "role": "success",
+          "bold": true
+        },
+        {
+          "id": "ops-info",
+          "pattern": "\\b(?:INFO|NOTICE)\\b",
+          "caseSensitive": false,
+          "role": "info",
+          "bold": true
+        },
+        {
+          "id": "ops-debug",
+          "pattern": "\\b(?:DEBUG|TRACE)\\b",
+          "caseSensitive": false,
+          "role": "debug",
+          "bold": false
+        },
+        {
+          "id": "ops-timestamp",
+          "pattern": "\\b\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b",
+          "caseSensitive": true,
+          "role": "timestamp",
+          "bold": false
+        },
+        {
+          "id": "ops-ip",
+          "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?:/\\d{1,2}|:\\d{1,5})?\\b",
+          "caseSensitive": true,
+          "role": "ipAddress",
+          "bold": false
+        },
+        {
+          "id": "ops-http-5xx",
+          "pattern": "\\b(?:HTTP/[12](?:\\.[01])?\\s+)?5\\d{2}\\b",
+          "caseSensitive": true,
+          "role": "error",
+          "bold": true
+        }
+      ]
+    },
+    {
+      "id": "database-ora",
+      "name": "数据库 / ORA 日志",
+      "description": "高亮 ORA-/TNS-/SQLSTATE 错误码、死锁、慢查询、Checkpoint 与主从状态",
+      "rules": [
+        {
+          "id": "db-ora-code",
+          "pattern": "\\b(?:ORA|TNS|PLS|RMAN|EXP|IMP)-\\d{4,6}\\b",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "db-sqlstate",
+          "pattern": "\\bSQLSTATE\\[[0-9A-Z]{5}\\]|\\bERROR\\s+\\d{3,5}\\b|\\b(?:DEADLOCK|FATAL|PANIC)\\b",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "db-warn",
+          "pattern": "\\b(?:SLOW QUERY|Lock wait timeout|Query_time:\\s*[0-9.]+|WARNING|Replication lag)\\b",
+          "caseSensitive": false,
+          "role": "warning",
+          "bold": true
+        },
+        {
+          "id": "db-ok",
+          "pattern": "\\b(?:Replica_IO_Running:\\s*Yes|Replica_SQL_Running:\\s*Yes|database system is ready|checkpoint complete)\\b",
+          "caseSensitive": false,
+          "role": "success",
+          "bold": true
+        },
+        {
+          "id": "db-timestamp",
+          "pattern": "\\b\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b",
+          "caseSensitive": true,
+          "role": "timestamp",
+          "bold": false
+        },
+        {
+          "id": "db-ip",
+          "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?\\b",
+          "caseSensitive": true,
+          "role": "ipAddress",
+          "bold": false
+        }
+      ]
+    },
+    {
+      "id": "container-k8s",
+      "name": "容器 / K8s 日志",
+      "description": "高亮 Pod 异常状态（CrashLoopBackOff/OOMKilled/Evicted）、结构化日志级别与命名空间/IP",
+      "rules": [
+        {
+          "id": "k8s-crash",
+          "pattern": "\\b(?:CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Evicted|CreateContainerConfigError|RunContainerError|NotReady|FailedScheduling|ERROR|FATAL)\\b",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "k8s-warn",
+          "pattern": "\\b(?:Pending|Terminating|ContainerCreating|BackOff|Unhealthy|WARN|WARNING|level=warn(?:ing)?)\\b",
+          "caseSensitive": false,
+          "role": "warning",
+          "bold": true
+        },
+        {
+          "id": "k8s-ok",
+          "pattern": "\\b(?:Running|Ready|Completed|Succeeded|Healthy|level=info)\\b",
+          "caseSensitive": false,
+          "role": "success",
+          "bold": true
+        },
+        {
+          "id": "k8s-level-err",
+          "pattern": "\\blevel=(?:error|fatal|panic)\\b",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "k8s-ts",
+          "pattern": "\\b\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b",
+          "caseSensitive": true,
+          "role": "timestamp",
+          "bold": false
+        },
+        {
+          "id": "k8s-ip",
+          "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?:/\\d{1,2}|:\\d{1,5})?\\b",
+          "caseSensitive": true,
+          "role": "ipAddress",
+          "bold": false
+        }
+      ]
+    },
+    {
+      "id": "network-diag",
+      "name": "网络诊断日志",
+      "description": "高亮丢包/超时/连接拒绝、TCP 状态（ESTABLISHED/LISTEN/TIME_WAIT）、延迟、IP 与 MAC",
+      "rules": [
+        {
+          "id": "net-error",
+          "pattern": "\\b(?:100% packet loss|Destination Host Unreachable|Connection refused|Connection timed out|No route to host|Name or service not known|DOWN|DROPPED|RESET)\\b",
+          "caseSensitive": false,
+          "role": "error",
+          "bold": true
+        },
+        {
+          "id": "net-warn",
+          "pattern": "\\b(?:TIME_WAIT|CLOSE_WAIT|SYN_RECV|SYN_SENT|[1-9]\\d*% packet loss|retransmit)\\b",
+          "caseSensitive": false,
+          "role": "warning",
+          "bold": true
+        },
+        {
+          "id": "net-ok",
+          "pattern": "\\b(?:ESTABLISHED|LISTEN|LISTENING|UP|0% packet loss|0\\.0% packet loss|CONNECTED)\\b",
+          "caseSensitive": false,
+          "role": "success",
+          "bold": true
+        },
+        {
+          "id": "net-latency",
+          "pattern": "\\b(?:ttl=\\d+|time=[0-9.]+\\s*ms|rtt\\s+min/avg/max/mdev)\\b",
+          "caseSensitive": false,
+          "role": "code",
+          "bold": false
+        },
+        {
+          "id": "net-ip-mac",
+          "pattern": "\\b(?:(?:\\d{1,3}\\.){3}\\d{1,3}(?:/\\d{1,2}|:\\d{1,5})?|(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\\b",
+          "caseSensitive": true,
+          "role": "ipAddress",
+          "bold": false
+        }
+      ]
+    }
+  ]
+}

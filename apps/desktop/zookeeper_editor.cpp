@@ -5,6 +5,7 @@
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/zookeeper_commands.hpp"
+#include "structured_code_view.hpp"
 
 #include <QFormLayout>
 #include <QJsonArray>
@@ -56,16 +57,16 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
         form->addRow("输入完整路径以确认", confirmation);
     } else
         confirmation->hide();
-    auto *content = new JsonCodeEdit(dialog);
+    auto *content = new StructuredCodeEdit(dialog);
     content->setObjectName("zookeeperEditorContent");
-    content->setJsonFeaturesEnabled(create);
+    content->setFormat(create ? StructuredCodeFormat::Json : StructuredCodeFormat::Plain);
     auto *encoding = new Select(dialog);
     encoding->addItem("文本", "data");
     encoding->addItem("Base64", "data_b64");
     encoding->addItem("NULL", "null");
-    auto *acl = new JsonCodeEdit(dialog);
+    auto *acl = new StructuredCodeEdit(dialog);
     acl->setObjectName("zookeeperEditorAcl");
-    acl->setJsonFeaturesEnabled(true);
+    acl->setFormat(StructuredCodeFormat::Json);
     acl->setPlaceholderText("[{\"scheme\":\"world\",\"id\":\"anyone\",\"permissions\":31}]");
     if (create) {
         acl->setFixedHeight(74);
@@ -111,7 +112,7 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
     const auto setContent = [=](const QVariant &value) {
         if (!value.isValid() || value.isNull()) {
             encoding->setCurrentIndex(2);
-            content->setJsonFeaturesEnabled(false);
+            content->setFormat(StructuredCodeFormat::Plain);
             content->clear();
             return;
         }
@@ -120,7 +121,8 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
         const bool binary = text.toUtf8() != data || data.contains('\0') || data.contains('\r') ||
                             text.contains(QChar(0x2028)) || text.contains(QChar(0x2029));
         encoding->setCurrentIndex(binary ? 1 : 0);
-        content->setJsonFeaturesEnabled(!binary && quesail::ui::looksLikeJsonText(text));
+        content->setFormat(!binary ? quesail::ui::detectStructuredCodeFormat(text)
+                                   : quesail::ui::StructuredCodeFormat::Plain);
         content->setPlainText(binary ? QString::fromLatin1(data.toBase64()) : text);
     };
     if (!create && !aclEdit && node.tableProperties.contains("zooDataVersion")) {
@@ -239,7 +241,13 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
     };
     connect(path, &QLineEdit::textChanged, dialog, refresh);
     connect(confirmation, &QLineEdit::textChanged, dialog, refresh);
-    connect(encoding, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, [=] { refresh(); });
+    connect(encoding, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, [=] {
+        const auto enc = encoding->currentData().toString();
+        content->setFormat(enc == QLatin1String("data")
+                               ? quesail::ui::detectStructuredCodeFormat(content->toPlainText())
+                               : quesail::ui::StructuredCodeFormat::Plain);
+        refresh();
+    });
     connect(load, &QToolButton::clicked, dialog, [=] { submit(true); });
     connect(save, &QToolButton::clicked, dialog, [=] {
         if (save->isEnabled())

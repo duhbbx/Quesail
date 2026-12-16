@@ -1,6 +1,8 @@
 #include "data_compare_pane.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sql_policy_guard.hpp"
+#include "quesail/table_design.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -12,8 +14,10 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QColor>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -26,6 +30,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
 #include <QThread>
@@ -159,6 +164,43 @@ QVector<quesail::CatalogNode> collectTablesFromScope(quesail::Database &db,
         return a.object.compare(b.object, Qt::CaseInsensitive) < 0;
     });
     return tables;
+}
+
+QString joinDataSqlStatements(const QStringList &stmts, int maxCount = -1) {
+    if (stmts.isEmpty())
+        return {};
+    const int limit = (maxCount > 0) ? qMin(stmts.size(), maxCount) : stmts.size();
+    QString out;
+    for (int i = 0; i < limit; ++i) {
+        QString s = stmts.at(i).trimmed();
+        if (s.isEmpty())
+            continue;
+        if (!s.endsWith(QLatin1Char(';')))
+            s.append(QLatin1Char(';'));
+        out += s + QLatin1Char('\n');
+    }
+    if (maxCount > 0 && stmts.size() > maxCount) {
+        out += quesail::trText(QStringLiteral("-- 预览已截断，仅显示前 %1 条，共 %2 条语句。\n"))
+                   .arg(maxCount)
+                   .arg(stmts.size());
+    }
+    return out.trimmed();
+}
+
+void appendUniqueDataWarning(QStringList &warnings, const QString &item) {
+    const QString trimmed = item.trimmed();
+    if (!trimmed.isEmpty() && !warnings.contains(trimmed))
+        warnings.append(trimmed);
+}
+
+QString formatCatalogTableLabel(const quesail::CatalogNode &node) {
+    if (node.object.isEmpty())
+        return {};
+    if (!node.schema.isEmpty())
+        return node.schema + QLatin1Char('.') + node.object;
+    if (!node.database.isEmpty())
+        return node.database + QLatin1Char('.') + node.object;
+    return node.object;
 }
 
 } // namespace
@@ -503,13 +545,9 @@ DataComparePane::DataComparePane(
     root->addWidget(topCard);
 
     // 2. Filter bar & stats summary
-    auto *filterBar = new QWidget(this);
-    filterBar->setObjectName(QStringLiteral("dataCompareFilterBar"));
-    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-    filterBar->setStyleSheet(QStringLiteral(
-        "QWidget#dataCompareFilterBar QToolButton:checked { background:%1; border:1px solid %2; color:%3; font-weight:600; }")
-                                 .arg(p.bgSelected, p.borderFocus, p.textPrimary));
-    auto *filterRow = new QHBoxLayout(filterBar);
+    filterBar_ = new QWidget(this);
+    filterBar_->setObjectName(QStringLiteral("dataCompareFilterBar"));
+    auto *filterRow = new QHBoxLayout(filterBar_);
     filterRow->setContentsMargins(2, 2, 2, 2);
     filterRow->setSpacing(6);
 
@@ -517,7 +555,7 @@ DataComparePane::DataComparePane(
     filterGroup_->setExclusive(true);
 
     auto makeFilterBtn = [&](const QString &label, DiffFilter filter) {
-        auto *btn = new quesail::ui::Button(label, QString(), filterBar);
+        auto *btn = new quesail::ui::Button(label, QString(), filterBar_);
         btn->setCheckable(true);
         filterGroup_->addButton(btn);
         filterRow->addWidget(btn);
@@ -532,10 +570,10 @@ DataComparePane::DataComparePane(
     filterIdentical_ = makeFilterBtn(QStringLiteral("一致"), DiffFilter::Identical);
     filterAllDiffs_->setChecked(true);
 
-    selectAllButton_ = new quesail::ui::Button(QStringLiteral("全选"), QString(), filterBar);
-    deselectAllButton_ = new quesail::ui::Button(QStringLiteral("取消全选"), QString(), filterBar);
+    selectAllButton_ = new quesail::ui::Button(QStringLiteral("全选"), QString(), filterBar_);
+    deselectAllButton_ = new quesail::ui::Button(QStringLiteral("取消全选"), QString(), filterBar_);
     toggleSideBySideButton_ = new quesail::ui::Button(QStringLiteral("左右对比"), QStringLiteral("toggleSideBySideDiff"),
-                                                      quesail::ui::QuickActionIcon::Compare, filterBar);
+                                                      quesail::ui::QuickActionIcon::Compare, filterBar_);
     toggleSideBySideButton_->setCheckable(true);
     toggleSideBySideButton_->setChecked(true);
     toggleSideBySideButton_->setToolTip(QStringLiteral("展开或收起选中差异行的源端/目标端左右字段对比"));
@@ -545,10 +583,10 @@ DataComparePane::DataComparePane(
     filterRow->addWidget(toggleSideBySideButton_);
     filterRow->addStretch();
 
-    statsLabel_ = new QLabel(QStringLiteral("请选择源端与目标端表后开始比对"), filterBar);
+    statsLabel_ = new QLabel(QStringLiteral("请选择源端与目标端表后开始比对"), filterBar_);
     statsLabel_->setObjectName(QStringLiteral("muted"));
     filterRow->addWidget(statsLabel_);
-    root->addWidget(filterBar);
+    root->addWidget(filterBar_);
 
     // 3. Center diff table + bottom SQL preview in splitter
     auto *splitter = new QSplitter(Qt::Vertical, this);
@@ -635,11 +673,40 @@ DataComparePane::DataComparePane(
     sqlActionsRow->addWidget(applySyncButton_);
     bottomLayout->addLayout(sqlActionsRow);
 
-    sqlPreview_ = new QPlainTextEdit(bottomCard);
+    auto *rollbackActionsRow = new QHBoxLayout;
+    rollbackActionsRow->setSpacing(6);
+    copyRollbackButton_ = new quesail::ui::Button(QStringLiteral("复制回滚 SQL"), QStringLiteral("copyDataRollbackSql"),
+                                                  quesail::ui::QuickActionIcon::Copy, bottomCard);
+    exportRollbackButton_ = new quesail::ui::Button(QStringLiteral("导出回滚 SQL"), QStringLiteral("exportDataRollbackSql"),
+                                                    quesail::ui::QuickActionIcon::Export, bottomCard);
+    exportReportButton_ = new quesail::ui::Button(QStringLiteral("导出审查报告"), QStringLiteral("exportDataChangeReport"),
+                                                  quesail::ui::QuickActionIcon::Export, bottomCard);
+    rollbackActionsRow->addStretch();
+    rollbackActionsRow->addWidget(copyRollbackButton_);
+    rollbackActionsRow->addWidget(exportRollbackButton_);
+    rollbackActionsRow->addWidget(exportReportButton_);
+    bottomLayout->addLayout(rollbackActionsRow);
+
+    previewTabs_ = new QTabWidget(bottomCard);
+    previewTabs_->setObjectName(QStringLiteral("dataComparePreviewTabs"));
+
+    sqlPreview_ = new QPlainTextEdit(previewTabs_);
+    sqlPreview_->setObjectName(QStringLiteral("dataSyncSqlPreview"));
     sqlPreview_->setReadOnly(true);
     sqlPreview_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    sqlPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     sqlPreview_->setPlaceholderText(QStringLiteral("勾选需要同步的行后，点击“生成同步 SQL”预览脚本"));
-    bottomLayout->addWidget(sqlPreview_, 1);
+
+    rollbackPreview_ = new QPlainTextEdit(previewTabs_);
+    rollbackPreview_->setObjectName(QStringLiteral("dataRollbackSqlPreview"));
+    rollbackPreview_->setReadOnly(true);
+    rollbackPreview_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    rollbackPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    rollbackPreview_->setPlaceholderText(QStringLiteral("生成同步 SQL 时将同步生成变更前快照备份与逆向回滚脚本"));
+
+    previewTabs_->addTab(sqlPreview_, QStringLiteral("正向同步 SQL"));
+    previewTabs_->addTab(rollbackPreview_, QStringLiteral("逆向回滚 SQL"));
+    bottomLayout->addWidget(previewTabs_, 1);
 
     splitter->addWidget(bottomCard);
     splitter->setStretchFactor(0, 3);
@@ -647,6 +714,8 @@ DataComparePane::DataComparePane(
     splitter->setStretchFactor(2, 2);
     root->addWidget(splitter, 1);
 
+    applyThemeStyles();
+    quesail::ui::bindThemeRefresh(this, [this] { applyThemeStyles(); });
     populateConnections();
     updateActionStates();
 
@@ -671,8 +740,17 @@ DataComparePane::DataComparePane(
     connect(generateSqlButton_, &QToolButton::clicked, this, &DataComparePane::generateSyncSql);
     connect(copySqlButton_, &QToolButton::clicked, this, &DataComparePane::copySql);
     connect(exportSqlButton_, &QToolButton::clicked, this, &DataComparePane::exportSql);
+    connect(copyRollbackButton_, &QToolButton::clicked, this, &DataComparePane::copyRollbackSql);
+    connect(exportRollbackButton_, &QToolButton::clicked, this, &DataComparePane::exportRollbackSql);
+    connect(exportReportButton_, &QToolButton::clicked, this, &DataComparePane::exportChangeReport);
     connect(applySyncButton_, &QToolButton::clicked, this, &DataComparePane::applySyncSql);
-    connect(diffModel_, &QAbstractItemModel::dataChanged, this, [this] { updateActionStates(); });
+    connect(diffModel_, &QAbstractItemModel::dataChanged, this, [this] {
+        generatedStatements_.clear();
+        generatedRollback_ = {};
+        sqlPreview_->clear();
+        rollbackPreview_->clear();
+        updateActionStates();
+    });
     connect(diffModel_, &QAbstractItemModel::modelReset, this, [this] {
         if (diffModel_->rowCount() > 0 && !diffTable_->currentIndex().isValid())
             diffTable_->selectRow(0);
@@ -993,10 +1071,14 @@ void DataComparePane::startCompare() {
     busy_ = true;
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
+    lastSourceProfile_ = *srcProfile;
+    lastSourceTable_ = srcTable;
     lastTargetProfile_ = *dstProfile;
     lastTargetTable_ = dstTable;
     generatedStatements_.clear();
+    generatedRollback_ = {};
     sqlPreview_->clear();
+    rollbackPreview_->clear();
     statusLabel_->setText(QStringLiteral("正在比对表数据"));
     updateActionStates();
 
@@ -1066,6 +1148,10 @@ void DataComparePane::applyFilter(DiffFilter filter) {
 
 void DataComparePane::selectVisibleRows(bool checked) {
     diffModel_->setVisibleChecked(checked);
+    generatedStatements_.clear();
+    generatedRollback_ = {};
+    sqlPreview_->clear();
+    rollbackPreview_->clear();
     updateActionStates();
 }
 
@@ -1082,6 +1168,8 @@ void DataComparePane::generateSyncSql() {
     try {
         generatedStatements_ = quesail::generateDataSyncSql(*lastTargetProfile_, lastTargetTable_,
                                                             compareResult_, selected, false);
+        generatedRollback_ = buildRollbackPlan(*lastTargetProfile_, lastTargetTable_,
+                                               compareResult_, selected, generatedStatements_);
     } catch (const std::exception &e) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("生成同步 SQL 失败"),
                                             QString::fromUtf8(e.what()));
@@ -1089,7 +1177,9 @@ void DataComparePane::generateSyncSql() {
     }
 
     if (generatedStatements_.isEmpty()) {
+        generatedRollback_ = {};
         sqlPreview_->clear();
+        rollbackPreview_->clear();
         statusLabel_->setText(QStringLiteral("没有需要生成的同步语句"));
         updateActionStates();
         return;
@@ -1105,7 +1195,10 @@ void DataComparePane::generateSyncSql() {
                        .arg(generatedStatements_.size());
     }
     sqlPreview_->setPlainText(preview);
-    statusLabel_->setText(quesail::trText(QStringLiteral("已生成 %1 条同步 SQL 语句")).arg(generatedStatements_.size()));
+    rollbackPreview_->setPlainText(generatedRollback_.rollbackScript);
+    statusLabel_->setText(quesail::trText(QStringLiteral("已生成 %1 条同步 SQL 语句与 %2 条逆向回滚语句"))
+                              .arg(generatedStatements_.size())
+                              .arg(generatedRollback_.rollbackStatements.size()));
     updateActionStates();
 }
 
@@ -1154,6 +1247,101 @@ void DataComparePane::exportSql() {
     }
 
     statusLabel_->setText(quesail::trText(QStringLiteral("已导出 SQL 到：%1")).arg(QFileInfo(path).fileName()));
+}
+
+void DataComparePane::copyRollbackSql() {
+    if (generatedRollback_.rollbackScript.trimmed().isEmpty())
+        return;
+    QApplication::clipboard()->setText(generatedRollback_.rollbackScript);
+    statusLabel_->setText(quesail::trText(QStringLiteral("已复制逆向回滚脚本（%1 条回滚语句）到剪贴板"))
+                              .arg(generatedRollback_.rollbackStatements.size()));
+}
+
+void DataComparePane::exportRollbackSql() {
+    if (generatedRollback_.rollbackScript.trimmed().isEmpty() || !lastTargetProfile_)
+        return;
+
+    const auto context = quesail::ui::exportContext(*lastTargetProfile_, lastTargetTable_.database,
+                                                    lastTargetTable_.schema);
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出逆向回滚 SQL"), context,
+        quesail::trText(QStringLiteral("数据回滚-%1")).arg(lastTargetTable_.object), QStringLiteral("SQL (*.sql)"));
+    if (path.isEmpty())
+        return;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出逆向回滚 SQL 失败"),
+                                            quesail::trText(QStringLiteral("无法写入文件：%1")).arg(file.errorString()));
+        return;
+    }
+    const QByteArray bytes = generatedRollback_.rollbackScript.toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        file.cancelWriting();
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出逆向回滚 SQL 失败"),
+                                            quesail::trText(QStringLiteral("写入文件失败：%1")).arg(file.errorString()));
+        return;
+    }
+    statusLabel_->setText(quesail::trText(QStringLiteral("已导出逆向回滚 SQL 到：%1")).arg(QFileInfo(path).fileName()));
+}
+
+void DataComparePane::exportChangeReport() {
+    if (generatedStatements_.isEmpty() || !lastTargetProfile_)
+        return;
+
+    const auto context = quesail::ui::exportContext(*lastTargetProfile_, lastTargetTable_.database,
+                                                    lastTargetTable_.schema);
+    QString selectedFilter;
+    const QString path = quesail::ui::chooseExportFile(
+        this, QStringLiteral("导出数据变更审查报告"), context,
+        quesail::trText(QStringLiteral("数据变更审查报告-%1")).arg(lastTargetTable_.object),
+        QStringLiteral("HTML 变更审查报告 (*.html);;Markdown 变更审查报告 (*.md)"),
+        &selectedFilter);
+    if (path.isEmpty())
+        return;
+
+    ChangeReviewReportInput reportInput;
+    if (lastSourceProfile_) {
+        reportInput.sourceLabel = lastSourceProfile_->name.isEmpty() ? lastSourceProfile_->database : lastSourceProfile_->name;
+        reportInput.sourceDriver = lastSourceProfile_->driver;
+    }
+    reportInput.targetLabel = lastTargetProfile_->name.isEmpty() ? lastTargetProfile_->database : lastTargetProfile_->name;
+    reportInput.targetDriver = lastTargetProfile_->driver;
+    reportInput.targetEnvironment = lastTargetProfile_->environment;
+    reportInput.sourceTableLabel = formatCatalogTableLabel(lastSourceTable_);
+    reportInput.targetTableLabel = formatCatalogTableLabel(lastTargetTable_);
+    reportInput.keyColumns = compareResult_.keyColumns;
+    reportInput.totalRows = compareResult_.diffs.size();
+    reportInput.onlyInSourceCount = compareResult_.onlyInSourceCount;
+    reportInput.onlyInTargetCount = compareResult_.onlyInTargetCount;
+    reportInput.differentCount = compareResult_.differentCount;
+    reportInput.identicalCount = compareResult_.identicalCount;
+    reportInput.selectedRowsCount = diffModel_->checkedDiffCount();
+    reportInput.truncated = compareResult_.truncated;
+    reportInput.forwardStatements = generatedStatements_;
+    reportInput.rollbackPlan = generatedRollback_;
+    reportInput.generatedAtIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+
+    const bool isMarkdown = path.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive) ||
+                            selectedFilter.contains(QStringLiteral("Markdown"), Qt::CaseInsensitive);
+    const QString content = isMarkdown
+                                ? formatChangeReviewMarkdown(reportInput)
+                                : formatChangeReviewHtml(reportInput);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出变更审查报告失败"),
+                                            quesail::trText(QStringLiteral("无法写入文件：%1")).arg(file.errorString()));
+        return;
+    }
+    const QByteArray bytes = content.toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        file.cancelWriting();
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出变更审查报告失败"),
+                                            quesail::trText(QStringLiteral("写入文件失败：%1")).arg(file.errorString()));
+        return;
+    }
+    statusLabel_->setText(quesail::trText(QStringLiteral("已导出变更审查报告到：%1")).arg(QFileInfo(path).fileName()));
 }
 
 void DataComparePane::applySyncSql() {
@@ -1258,11 +1446,21 @@ void DataComparePane::updateStatsSummary() {
     statsLabel_->setText(text);
 }
 
+void DataComparePane::applyThemeStyles() {
+    if (!filterBar_)
+        return;
+    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+    filterBar_->setStyleSheet(QStringLiteral(
+        "QWidget#dataCompareFilterBar QToolButton:checked { background:%1; border:1px solid %2; color:%3; font-weight:600; }")
+                                  .arg(p.bgSelected, p.borderFocus, p.textPrimary));
+}
+
 void DataComparePane::updateActionStates() {
     const bool hasSource = !currentProfileId(Side::Source).isEmpty() && !currentTableNode(Side::Source).object.isEmpty();
     const bool hasTarget = !currentProfileId(Side::Target).isEmpty() && !currentTableNode(Side::Target).object.isEmpty();
     const bool hasChecked = diffModel_->checkedDiffCount() > 0;
     const bool hasSql = !generatedStatements_.isEmpty();
+    const bool hasRollback = !generatedRollback_.rollbackScript.trimmed().isEmpty();
     const bool hasVisibleRows = diffModel_->rowCount() > 0 && currentFilter_ != DiffFilter::Identical;
 
     sourceConnection_->setEnabled(!busy_);
@@ -1284,7 +1482,306 @@ void DataComparePane::updateActionStates() {
     generateSqlButton_->setEnabled(!busy_ && hasChecked);
     copySqlButton_->setEnabled(!busy_ && hasSql);
     exportSqlButton_->setEnabled(!busy_ && hasSql);
+    copyRollbackButton_->setEnabled(!busy_ && hasRollback);
+    exportRollbackButton_->setEnabled(!busy_ && hasRollback);
+    exportReportButton_->setEnabled(!busy_ && hasSql);
     applySyncButton_->setEnabled(!busy_ && hasSql);
+}
+
+DataComparePane::SyncRollbackPlan DataComparePane::buildRollbackPlan(
+    const quesail::ConnectionProfile &target,
+    const quesail::CatalogNode &targetTable,
+    const quesail::DataCompareResult &result,
+    const QVector<int> &selectedDiffIndexes,
+    const QStringList &forwardStatements) {
+    SyncRollbackPlan plan;
+    if (selectedDiffIndexes.isEmpty() && forwardStatements.isEmpty())
+        return plan;
+
+    const QString schema = targetTable.schema.trimmed().isEmpty()
+                               ? targetTable.database.trimmed()
+                               : targetTable.schema.trimmed();
+
+    if (!forwardStatements.isEmpty()) {
+        const QString boundedForward = joinDataSqlStatements(forwardStatements, 2000);
+        const auto policyEval = quesail::evaluateSqlPolicy(
+            target.driver, target.environment, boundedForward,
+            quesail::defaultEnterpriseSqlPolicyRuleSet());
+        if (!policyEval.violations.isEmpty()) {
+            appendUniqueDataWarning(plan.riskWarnings, policyEval.summary);
+            const int maxViolations = qMin(policyEval.violations.size(), 10);
+            for (int i = 0; i < maxViolations; ++i) {
+                const auto &v = policyEval.violations.at(i);
+                appendUniqueDataWarning(plan.riskWarnings,
+                                        quesail::trText(QStringLiteral("策略预检 [%1]: %2"))
+                                            .arg(v.ruleId, v.reason));
+            }
+        }
+    }
+
+    bool hasDeletesOrUpdates = false;
+    int deleteCount = 0;
+    int updateCount = 0;
+    int insertCount = 0;
+    for (const QString &stmt : forwardStatements) {
+        const QString upper = stmt.trimmed().left(16).toUpper();
+        if (upper.startsWith(QLatin1String("DELETE"))) {
+            hasDeletesOrUpdates = true;
+            ++deleteCount;
+        } else if (upper.startsWith(QLatin1String("UPDATE"))) {
+            hasDeletesOrUpdates = true;
+            ++updateCount;
+        } else if (upper.startsWith(QLatin1String("INSERT"))) {
+            ++insertCount;
+        }
+    }
+
+    if (hasDeletesOrUpdates && !targetTable.object.trimmed().isEmpty()) {
+        const QString qualTable = quesail::tableQualifiedName(target, targetTable);
+        const auto tablePlan = quesail::buildPreChangeRollbackPlan(
+            target.driver, schema, QStringLiteral("DELETE FROM %1;").arg(qualTable));
+        if (tablePlan.supported && !tablePlan.snapshotBackupSql.trimmed().isEmpty())
+            plan.preChangeBackupStatements.append(tablePlan.snapshotBackupSql.trimmed());
+    }
+
+    int probedStatements = 0;
+    for (const QString &stmt : forwardStatements) {
+        if (probedStatements >= 12)
+            break;
+        const QString upper = stmt.trimmed().left(16).toUpper();
+        if (!upper.startsWith(QLatin1String("DELETE")) && !upper.startsWith(QLatin1String("UPDATE")))
+            continue;
+        ++probedStatements;
+        const auto prePlan = quesail::buildPreChangeRollbackPlan(target.driver, schema, stmt);
+        for (const QString &w : prePlan.warnings) {
+            if (!w.contains(QStringLiteral("请确认回滚语句中的关联主键列")))
+                appendUniqueDataWarning(plan.riskWarnings, w);
+        }
+    }
+
+    if (deleteCount > 0) {
+        appendUniqueDataWarning(plan.riskWarnings,
+                                quesail::trText(QStringLiteral("正向同步包含 %1 条 DELETE 删除语句，建议先执行变更前快照备份。"))
+                                    .arg(deleteCount));
+    }
+    if (updateCount > 0) {
+        appendUniqueDataWarning(plan.riskWarnings,
+                                quesail::trText(QStringLiteral("正向同步包含 %1 条 UPDATE 更新语句，逆向回滚脚本已按主键精确恢复目标行原值。"))
+                                    .arg(updateCount));
+    }
+
+    if (!selectedDiffIndexes.isEmpty() && !targetTable.object.trimmed().isEmpty()) {
+        try {
+            plan.rollbackStatements = quesail::generateDataSyncSql(
+                target, targetTable, result, selectedDiffIndexes, true);
+        } catch (const std::exception &e) {
+            appendUniqueDataWarning(plan.riskWarnings,
+                                    quesail::trText(QStringLiteral("生成逆向回滚 DML 失败：%1"))
+                                        .arg(QString::fromUtf8(e.what())));
+        }
+    }
+
+    QStringList scriptParts;
+    scriptParts << QStringLiteral("-- ======================================================================");
+    scriptParts << QStringLiteral("-- Quesail 数据同步逆向回滚脚本");
+    scriptParts << quesail::trText(QStringLiteral("-- 目标表: %1 | 正向语句: %2 (INSERT %3 / UPDATE %4 / DELETE %5) | 回滚语句: %6 条"))
+                       .arg(formatCatalogTableLabel(targetTable))
+                       .arg(forwardStatements.size())
+                       .arg(insertCount)
+                       .arg(updateCount)
+                       .arg(deleteCount)
+                       .arg(plan.rollbackStatements.size());
+    scriptParts << QStringLiteral("-- ======================================================================");
+
+    if (!plan.riskWarnings.isEmpty()) {
+        scriptParts << QStringLiteral("");
+        scriptParts << QStringLiteral("-- [风险提示]");
+        for (const QString &w : plan.riskWarnings)
+            scriptParts << QStringLiteral("--   * %1").arg(w);
+    }
+
+    if (!plan.preChangeBackupStatements.isEmpty()) {
+        scriptParts << QStringLiteral("");
+        scriptParts << QStringLiteral("-- [阶段 1: 变更前整表快照备份 SQL（执行正向 UPDATE/DELETE 前建议先运行）]");
+        for (const QString &bk : plan.preChangeBackupStatements)
+            scriptParts << bk;
+    }
+
+    if (!plan.rollbackStatements.isEmpty()) {
+        scriptParts << QStringLiteral("");
+        scriptParts << QStringLiteral("-- [阶段 2: 逐行逆向回滚 DML]");
+        for (const QString &stmt : plan.rollbackStatements) {
+            QString s = stmt.trimmed();
+            if (!s.isEmpty()) {
+                if (!s.endsWith(QLatin1Char(';')))
+                    s.append(QLatin1Char(';'));
+                scriptParts << s;
+            }
+        }
+    } else {
+        scriptParts << QStringLiteral("");
+        scriptParts << QStringLiteral("-- (未生成可执行的逆向回滚 DML 语句)");
+    }
+
+    plan.rollbackScript = scriptParts.join(QLatin1Char('\n'));
+    return plan;
+}
+
+QString DataComparePane::formatChangeReviewMarkdown(const ChangeReviewReportInput &input) {
+    const QString ts = input.generatedAtIso.trimmed().isEmpty()
+                           ? QDateTime::currentDateTimeUtc().toString(Qt::ISODate)
+                           : input.generatedAtIso.trimmed();
+    const QString srcDesc = QStringLiteral("%1 (%2 / %3)")
+                                .arg(input.sourceLabel.isEmpty() ? QStringLiteral("-") : input.sourceLabel,
+                                     quesail::databaseKindName(input.sourceDriver),
+                                     input.sourceTableLabel.isEmpty() ? QStringLiteral("-") : input.sourceTableLabel);
+    const QString dstDesc = QStringLiteral("%1 (%2 / %3 · %4)")
+                                .arg(input.targetLabel.isEmpty() ? QStringLiteral("-") : input.targetLabel,
+                                     quesail::databaseKindName(input.targetDriver),
+                                     input.targetTableLabel.isEmpty() ? QStringLiteral("-") : input.targetTableLabel,
+                                     quesail::connectionEnvironmentLabel(input.targetEnvironment));
+
+    QStringList md;
+    md << QStringLiteral("# %1").arg(quesail::trText(QStringLiteral("数据变更审查报告")));
+    md << QStringLiteral("");
+    md << quesail::trText(QStringLiteral("- **生成时间 (UTC)**: %1")).arg(ts);
+    md << quesail::trText(QStringLiteral("- **源端**: %1")).arg(srcDesc);
+    md << quesail::trText(QStringLiteral("- **目标端**: %1")).arg(dstDesc);
+    md << quesail::trText(QStringLiteral("- **比对主键/键列**: %1"))
+              .arg(input.keyColumns.isEmpty() ? QStringLiteral("-") : input.keyColumns.join(QStringLiteral(", ")));
+    md << QStringLiteral("");
+    md << QStringLiteral("## %1").arg(quesail::trText(QStringLiteral("行差异统计")));
+    md << QStringLiteral("");
+    md << quesail::trText(QStringLiteral("| 指标 | 行数 |"));
+    md << QStringLiteral("| --- | ---: |");
+    md << quesail::trText(QStringLiteral("| 参与比对总行数 | %1 |")).arg(input.totalRows);
+    md << quesail::trText(QStringLiteral("| 仅源端（新增） | %1 |")).arg(input.onlyInSourceCount);
+    md << quesail::trText(QStringLiteral("| 仅目标（删除） | %1 |")).arg(input.onlyInTargetCount);
+    md << quesail::trText(QStringLiteral("| 值不同（更新） | %1 |")).arg(input.differentCount);
+    md << quesail::trText(QStringLiteral("| 完全一致 | %1 |")).arg(input.identicalCount);
+    md << quesail::trText(QStringLiteral("| 本次勾选同步行数 | %1 |")).arg(input.selectedRowsCount);
+    if (input.truncated)
+        md << quesail::trText(QStringLiteral("\n> 注意：比对结果受最大行数限制已截断。"));
+    md << QStringLiteral("");
+
+    md << QStringLiteral("## %1").arg(quesail::trText(QStringLiteral("风险告警与策略预检")));
+    md << QStringLiteral("");
+    if (input.rollbackPlan.riskWarnings.isEmpty()) {
+        md << quesail::trText(QStringLiteral("- 未检测到高危策略告警。"));
+    } else {
+        for (const QString &w : input.rollbackPlan.riskWarnings)
+            md << QStringLiteral("- %1").arg(w);
+    }
+    md << QStringLiteral("");
+
+    if (!input.rollbackPlan.preChangeBackupStatements.isEmpty()) {
+        md << QStringLiteral("## %1").arg(quesail::trText(QStringLiteral("变更前快照备份 SQL")));
+        md << QStringLiteral("");
+        md << QStringLiteral("```sql");
+        md << input.rollbackPlan.preChangeBackupStatements.join(QStringLiteral("\n"));
+        md << QStringLiteral("```");
+        md << QStringLiteral("");
+    }
+
+    md << QStringLiteral("## %1").arg(quesail::trText(QStringLiteral("正向同步 SQL（%1 条）")).arg(input.forwardStatements.size()));
+    md << QStringLiteral("");
+    md << QStringLiteral("```sql");
+    const QString fwdSql = joinDataSqlStatements(input.forwardStatements, kMaxPreviewStatements);
+    md << (fwdSql.isEmpty() ? quesail::trText(QStringLiteral("-- 无正向同步语句")) : fwdSql);
+    md << QStringLiteral("```");
+    md << QStringLiteral("");
+
+    md << QStringLiteral("## %1").arg(quesail::trText(QStringLiteral("逆向回滚 SQL（%1 条）")).arg(input.rollbackPlan.rollbackStatements.size()));
+    md << QStringLiteral("");
+    md << QStringLiteral("```sql");
+    md << (input.rollbackPlan.rollbackScript.trimmed().isEmpty()
+               ? quesail::trText(QStringLiteral("-- 无逆向回滚语句"))
+               : input.rollbackPlan.rollbackScript.trimmed());
+    md << QStringLiteral("```");
+    return md.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString DataComparePane::formatChangeReviewHtml(const ChangeReviewReportInput &input) {
+    const auto theme = quesail::activeThemeSpec();
+    const auto &c = theme.colors;
+    const auto &e = theme.editor;
+    const QString ts = input.generatedAtIso.trimmed().isEmpty()
+                           ? QDateTime::currentDateTimeUtc().toString(Qt::ISODate)
+                           : input.generatedAtIso.trimmed();
+    const QString srcDesc = QStringLiteral("%1 (%2 / %3)")
+                                .arg(input.sourceLabel.isEmpty() ? QStringLiteral("-") : input.sourceLabel,
+                                     quesail::databaseKindName(input.sourceDriver),
+                                     input.sourceTableLabel.isEmpty() ? QStringLiteral("-") : input.sourceTableLabel);
+    const QString dstDesc = QStringLiteral("%1 (%2 / %3 · %4)")
+                                .arg(input.targetLabel.isEmpty() ? QStringLiteral("-") : input.targetLabel,
+                                     quesail::databaseKindName(input.targetDriver),
+                                     input.targetTableLabel.isEmpty() ? QStringLiteral("-") : input.targetTableLabel,
+                                     quesail::connectionEnvironmentLabel(input.targetEnvironment));
+
+    QString warningsHtml;
+    if (input.rollbackPlan.riskWarnings.isEmpty()) {
+        warningsHtml = QStringLiteral("<li class=\"ok\">%1</li>")
+                           .arg(quesail::trText(QStringLiteral("未检测到高危策略告警。")).toHtmlEscaped());
+    } else {
+        for (const QString &w : input.rollbackPlan.riskWarnings)
+            warningsHtml += QStringLiteral("<li class=\"warn\">%1</li>").arg(w.toHtmlEscaped());
+    }
+
+    const QString fwdSql = joinDataSqlStatements(input.forwardStatements, kMaxPreviewStatements);
+    const QString rbSql = input.rollbackPlan.rollbackScript.trimmed();
+
+    QString styleCss = QStringLiteral(
+        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;background:%1;color:%2;line-height:1.5;}"
+        "h1,h2{color:%2;margin-top:20px;}section{background:%3;border:1px solid %4;border-radius:8px;padding:14px 16px;margin-bottom:14px;}"
+        ".meta{color:%5;font-size:13px;}table{border-collapse:collapse;width:100%%;margin-top:8px;}")
+        .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.textSecondary);
+    styleCss += QStringLiteral(
+        "th,td{border:1px solid %1;padding:6px 10px;text-align:left;font-size:13px;}th{background:%2;}"
+        "pre{background:%3;color:%4;border:1px solid %1;border-radius:6px;padding:12px;overflow-x:auto;font-size:12px;}"
+        ".warn{color:%5;}.ok{color:%6;}")
+        .arg(c.border, c.bgSubtle, e.background, e.foreground, c.warning, c.success);
+
+    auto statRow = [](const QString &label, int value) {
+        return QStringLiteral("<tr><td>%1</td><td>%2</td></tr>")
+            .arg(label.toHtmlEscaped(), QString::number(value));
+    };
+
+    QStringList html;
+    html << QStringLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>%1</title><style>%2</style></head><body>")
+                .arg(quesail::trText(QStringLiteral("数据变更审查报告")).toHtmlEscaped(), styleCss);
+    html << QStringLiteral("<h1>%1</h1>")
+                .arg(quesail::trText(QStringLiteral("数据变更审查报告")).toHtmlEscaped());
+    html << QStringLiteral("<section><p class=\"meta\">%1: %2<br>%3: %4<br>%5: %6<br>%7: %8</p></section>")
+                .arg(quesail::trText(QStringLiteral("生成时间 (UTC)")).toHtmlEscaped(), ts.toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("源端")).toHtmlEscaped(), srcDesc.toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("目标端")).toHtmlEscaped(), dstDesc.toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("比对主键/键列")).toHtmlEscaped(),
+                     (input.keyColumns.isEmpty() ? QStringLiteral("-") : input.keyColumns.join(QStringLiteral(", "))).toHtmlEscaped());
+    html << QStringLiteral("<section><h2>%1</h2><table><tr><th>%2</th><th>%3</th></tr>%4%5%6%7%8%9</table></section>")
+                .arg(quesail::trText(QStringLiteral("行差异统计")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("指标")).toHtmlEscaped(),
+                     quesail::trText(QStringLiteral("行数")).toHtmlEscaped(),
+                     statRow(quesail::trText(QStringLiteral("参与比对总行数")), input.totalRows),
+                     statRow(quesail::trText(QStringLiteral("仅源端（新增）")), input.onlyInSourceCount),
+                     statRow(quesail::trText(QStringLiteral("仅目标（删除）")), input.onlyInTargetCount),
+                     statRow(quesail::trText(QStringLiteral("值不同（更新）")), input.differentCount),
+                     statRow(quesail::trText(QStringLiteral("完全一致")), input.identicalCount),
+                     statRow(quesail::trText(QStringLiteral("本次勾选同步行数")), input.selectedRowsCount));
+    html << QStringLiteral("<section><h2>%1</h2><ul>%2</ul></section>")
+                .arg(quesail::trText(QStringLiteral("风险告警与策略预检")).toHtmlEscaped(), warningsHtml);
+    if (!input.rollbackPlan.preChangeBackupStatements.isEmpty()) {
+        html << QStringLiteral("<section><h2>%1</h2><pre>%2</pre></section>")
+                    .arg(quesail::trText(QStringLiteral("变更前快照备份 SQL")).toHtmlEscaped(),
+                         input.rollbackPlan.preChangeBackupStatements.join(QStringLiteral("\n")).toHtmlEscaped());
+    }
+    html << QStringLiteral("<section><h2>%1</h2><pre>%2</pre></section>")
+                .arg(quesail::trText(QStringLiteral("正向同步 SQL（%1 条）")).arg(input.forwardStatements.size()).toHtmlEscaped(),
+                     (fwdSql.isEmpty() ? quesail::trText(QStringLiteral("-- 无正向同步语句")) : fwdSql).toHtmlEscaped());
+    html << QStringLiteral("<section><h2>%1</h2><pre>%2</pre></section>")
+                .arg(quesail::trText(QStringLiteral("逆向回滚 SQL（%1 条）")).arg(input.rollbackPlan.rollbackStatements.size()).toHtmlEscaped(),
+                     (rbSql.isEmpty() ? quesail::trText(QStringLiteral("-- 无逆向回滚语句")) : rbSql).toHtmlEscaped());
+    html << QStringLiteral("</body></html>");
+    return html.join(QLatin1Char('\n'));
 }
 
 QVector<DataComparePane::SideBySideFieldDiff> DataComparePane::buildRowSideBySideDiff(

@@ -41,6 +41,11 @@ public:
     void refreshConnections();
     void selectConnection(const QString &profileId);
 
+signals:
+    void openPlanOptimizeRequested(const quesail::ConnectionProfile &profile,
+                                   const QString &sql,
+                                   const QString &sourceLabel);
+
 private:
     class SessionTableModel;
     class SlowQueryTableModel;
@@ -61,6 +66,7 @@ private:
     void updateActionStates();
     void updateKpiCards(const quesail::DbMetricSnapshot &metrics, int lockCount);
     void resetDisplayedData();
+    void openSelectedSqlInPlanOptimizer(bool fromSlowQueries);
 
     QString selectedProfileId() const;
     std::optional<quesail::ConnectionProfile> findProfile(const QString &profileId) const;
@@ -115,6 +121,7 @@ private:
     quesail::ui::CheckBox *onlyRunningCheck_ = nullptr;
     quesail::ui::Button *cancelQueryBtn_ = nullptr;
     quesail::ui::Button *killSessionBtn_ = nullptr;
+    quesail::ui::Button *sessionAnalyzePlanBtn_ = nullptr;
     QTableView *sessionTable_ = nullptr;
     SessionTableModel *sessionModel_ = nullptr;
     QPlainTextEdit *sessionSqlPreview_ = nullptr;
@@ -124,6 +131,7 @@ private:
     QPlainTextEdit *lockSqlPreview_ = nullptr;
 
     // Tab 3: Slow Queries
+    quesail::ui::Button *slowAnalyzePlanBtn_ = nullptr;
     QTableView *slowQueryTable_ = nullptr;
     SlowQueryTableModel *slowQueryModel_ = nullptr;
     QPlainTextEdit *slowQuerySqlPreview_ = nullptr;

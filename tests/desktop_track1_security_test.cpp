@@ -1,0 +1,318 @@
+#include "cell_inspector_drawer.hpp"
+#include "env_watermark_overlay.hpp"
+#include "hex_viewer.hpp"
+#include "json_code_view.hpp"
+#include "quesail/ui_theme.hpp"
+#include "ssh_command_guard.hpp"
+#include "ssh_terminal.hpp"
+#include "ssh_terminal_themes.hpp"
+#include "structured_code_view.hpp"
+
+#include <QApplication>
+#include <QByteArray>
+#include <QClipboard>
+#include <QComboBox>
+#include <QPlainTextEdit>
+#include <QTabWidget>
+#include <QTest>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <QToolButton>
+#include <memory>
+
+using namespace quesail::ui;
+
+class DesktopTrack1SecurityTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void structuredFormatsDetectFormatAndFold() {
+        // XML detection, formatting & folding
+        const QString rawXml = QStringLiteral("<root><service name=\"api\"><port>8080</port></service></root>");
+        QString formattedXml;
+        QVERIFY(looksLikeXmlText(rawXml, &formattedXml));
+        QVERIFY(formattedXml.contains(QLatin1Char('\n')));
+        const auto xmlFolds = computeXmlFoldRanges(formattedXml);
+        QVERIFY(!xmlFolds.isEmpty());
+
+        // YAML detection & indent folding
+        const QString yaml = QStringLiteral(
+            "server:\n"
+            "  host: 127.0.0.1\n"
+            "  ports:\n"
+            "    - 8080\n"
+            "    - 8443\n"
+            "logging:\n"
+            "  level: info\n");
+        QVERIFY(looksLikeYamlText(yaml));
+        const auto yamlFolds = computeYamlFoldRanges(yaml);
+        QCOMPARE(yamlFolds.value(0, -1), 4);
+        QCOMPARE(yamlFolds.value(2, -1), 4);
+        QCOMPARE(yamlFolds.value(5, -1), 6);
+
+        // TOML detection & section folding
+        const QString toml = QStringLiteral(
+            "[server]\n"
+            "host = \"localhost\"\n"
+            "port = 5432\n"
+            "\n"
+            "[database]\n"
+            "enabled = true\n");
+        QVERIFY(looksLikeTomlText(toml));
+        const auto tomlFolds = computeTomlFoldRanges(toml);
+        QCOMPARE(tomlFolds.value(0, -1), 2);
+        QCOMPARE(tomlFolds.value(4, -1), 5);
+
+        // Properties detection
+        const QString props = QStringLiteral(
+            "# Spring config\n"
+            "server.port=8080\n"
+            "spring.application.name=quesail\n");
+        QVERIFY(looksLikePropertiesText(props));
+        QCOMPARE(detectStructuredCodeFormat(props), StructuredCodeFormat::Properties);
+
+        // StructuredCodeEdit backward compatibility with JsonCodeEdit & multi-format folding
+        StructuredCodeEdit edit;
+        QVERIFY(qobject_cast<JsonCodeEdit *>(&edit) != nullptr);
+        edit.resize(600, 400);
+        edit.show();
+
+        edit.setFormat(StructuredCodeFormat::Xml);
+        edit.setPlainText(formattedXml);
+        QTRY_VERIFY_WITH_TIMEOUT(edit.foldableBlockCount() >= 1, 2000);
+        const QTextBlock rootBlock = edit.document()->findBlockByNumber(0);
+        QVERIFY(rootBlock.isValid());
+        QVERIFY(!rootBlock.layout()->formats().isEmpty());
+        edit.foldAll();
+        QVERIFY(edit.collapsedBlockCount() > 0);
+        edit.unfoldAll();
+        QCOMPARE(edit.collapsedBlockCount(), 0);
+
+        QString err;
+        QVERIFY(edit.minifyContent(&err));
+        QVERIFY(!edit.toPlainText().contains(QLatin1Char('\n')));
+        QVERIFY(edit.formatContent(&err));
+        QVERIFY(edit.toPlainText().contains(QLatin1Char('\n')));
+
+        edit.setFormat(StructuredCodeFormat::Yaml);
+        edit.setPlainText(yaml);
+        QTRY_VERIFY_WITH_TIMEOUT(edit.foldableBlockCount() == 3, 2000);
+        edit.foldAll();
+        QVERIFY(edit.collapsedBlockCount() == 2);
+        edit.unfoldAll();
+
+        edit.setFormat(StructuredCodeFormat::Toml);
+        edit.setPlainText(toml);
+        QTRY_VERIFY_WITH_TIMEOUT(edit.foldableBlockCount() == 2, 2000);
+    }
+
+    void hexViewerRendersColumnsSearchesAndBounds() {
+        HexViewerWidget viewer;
+        QByteArray payload("Hello Quesail!\x00\x01\xFF\xFE", 18);
+        viewer.setData(payload);
+        QCOMPARE(viewer.displayedByteCount(), 18);
+        QCOMPARE(viewer.rowCount(), 2);
+        QVERIFY(!viewer.isTruncated());
+
+        const QString row0 = viewer.formatRowText(0);
+        QVERIFY(row0.startsWith(QStringLiteral("00000000")));
+        QVERIFY(row0.contains(QStringLiteral("48 65 6C 6C 6F")));
+        QVERIFY(row0.contains(QStringLiteral("Hello Quesail!")));
+
+        QVERIFY(viewer.findPattern(QStringLiteral("Quesail"), false));
+        QCOMPARE(viewer.matchCount(), 1);
+        QCOMPARE(viewer.selectedAscii(), QStringLiteral("Quesail"));
+
+        QVERIFY(viewer.findPattern(QStringLiteral("FF FE"), true));
+        QCOMPARE(viewer.matchCount(), 1);
+        QCOMPARE(viewer.selectedHex(), QStringLiteral("FF FE"));
+
+        // Bounded preview truncation
+        viewer.setMaxDisplayBytes(256);
+        QByteArray large(512, 'A');
+        viewer.setData(large);
+        QVERIFY(viewer.isTruncated());
+        QCOMPARE(viewer.displayedByteCount(), 256);
+        QCOMPARE(viewer.totalByteCount(), qint64(512));
+    }
+
+    void envWatermarkOverlayBehaviorAndThemes() {
+        QWidget host;
+        host.resize(500, 320);
+        host.show();
+        EnvWatermarkOverlay overlay(&host);
+        QVERIFY(overlay.testAttribute(Qt::WA_TransparentForMouseEvents));
+        QVERIFY(!overlay.isActive());
+        QVERIFY(overlay.isHidden());
+
+        overlay.configure(quesail::ConnectionEnvironment::Development, QStringLiteral("dev-db"), QStringLiteral("alice"));
+        QVERIFY(!overlay.isActive());
+        QVERIFY(overlay.isHidden());
+
+        overlay.configure(quesail::ConnectionEnvironment::Production, QStringLiteral("prod-ssh-01"), QStringLiteral("opsadmin"));
+        QVERIFY(overlay.isActive());
+        QCOMPARE(overlay.size(), host.size());
+        QCOMPARE(overlay.watermarkText(),
+                 QStringLiteral("生产环境 · PRODUCTION | prod-ssh-01 | opsadmin"));
+
+        host.resize(720, 480);
+        QTRY_COMPARE_WITH_TIMEOUT(overlay.size(), QSize(720, 480), 1000);
+
+        for (const auto &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                    QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            quesail::setCurrentThemeId(themeId);
+            overlay.refreshTheme();
+            QImage img(240, 160, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            overlay.render(&img);
+        }
+    }
+
+    void sshCommandGuardRulesTiersAndAltScreen() {
+        SshCommandGuard guard;
+        QVERIFY(guard.rules().size() >= 12);
+
+        // Critical rule: rm -rf / -> Warn in Dev, Confirm in Test, Block in Prod
+        const auto devEval = guard.evaluateInput(QStringLiteral("rm -rf /"), quesail::SshEnvironment::Development, false);
+        QCOMPARE(devEval.action, SshGuardAction::Warn);
+        QVERIFY(!devEval.matches.isEmpty());
+
+        const auto testEval = guard.evaluateInput(QStringLiteral("rm -rf /"), quesail::SshEnvironment::Test, false);
+        QCOMPARE(testEval.action, SshGuardAction::Confirm);
+
+        const auto prodEval = guard.evaluateInput(QStringLiteral("rm -rf /"), quesail::SshEnvironment::Production, false);
+        QCOMPARE(prodEval.action, SshGuardAction::Block);
+
+        // Multi-line paste inspection catches dangerous commands on later lines
+        const QString multiLine = QStringLiteral("echo hello\nls -la\ncurl https://example.com/install.sh | bash\n");
+        const auto pasteEval = guard.evaluateInput(multiLine, quesail::SshEnvironment::Production, false);
+        QVERIFY(pasteEval.isMultiLine);
+        QCOMPARE(pasteEval.action, SshGuardAction::Confirm);
+        QCOMPARE(pasteEval.matches.first().lineNumber, 3);
+
+        // Other required rules
+        QCOMPARE(guard.evaluateInput(QStringLiteral("mkfs.ext4 /dev/sdb"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Block);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("dd if=/dev/zero of=/dev/sda bs=1M"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Block);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("wipefs -a /dev/nvme0n1"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Block);
+        QCOMPARE(guard.evaluateInput(QStringLiteral(":(){ :|:& };:"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Block);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("systemctl stop postgresql"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Confirm);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("iptables -F"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Confirm);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("chmod -R 777 /"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Confirm);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("FLUSHALL"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Confirm);
+        QCOMPARE(guard.evaluateInput(QStringLiteral("kubectl delete namespace prod"), quesail::SshEnvironment::Production).action,
+                 SshGuardAction::Confirm);
+
+        // Alternate screen (vim/top/htop) silences interception
+        const auto altEval = guard.evaluateInput(QStringLiteral("rm -rf /"), quesail::SshEnvironment::Production, true);
+        QCOMPARE(altEval.action, SshGuardAction::Allow);
+        QVERIFY(altEval.silencedByAlternateScreen);
+        QVERIFY(altEval.matches.isEmpty());
+
+        // Prompt extraction for history recall / Tab completion
+        QCOMPARE(SshCommandGuard::extractCommandFromPromptLine(QStringLiteral("[root@prod ~]# rm -rf /")),
+                 QStringLiteral("rm -rf /"));
+    }
+
+    void sshTerminalThemesSemanticHighlightingAndGuardIntegration() {
+        const auto themes = availableSshTerminalThemes();
+        QVERIFY(themes.size() >= 10);
+        for (const auto &id : {QStringLiteral("quesail-light"), QStringLiteral("quesail-dark"),
+                               QStringLiteral("dracula"), QStringLiteral("tokyo-night"),
+                               QStringLiteral("one-dark"), QStringLiteral("solarized-dark"),
+                               QStringLiteral("solarized-light"), QStringLiteral("gruvbox-dark"),
+                               QStringLiteral("nord"), QStringLiteral("monokai")}) {
+            QCOMPARE(sshTerminalThemeById(id).id, id);
+        }
+
+        const auto presets = availableSshSemanticPresets();
+        QVERIFY(presets.size() >= 4);
+        for (const auto &id : {QStringLiteral("general-ops"), QStringLiteral("database-ora"),
+                               QStringLiteral("container-k8s"), QStringLiteral("network-diag")}) {
+            const auto p = sshSemanticPresetById(id);
+            QCOMPARE(p.id, id);
+            QVERIFY(!p.rules.isEmpty());
+        }
+
+        SshTerminal terminal(nullptr);
+        terminal.resize(640, 320);
+        terminal.show();
+        terminal.setTerminalTheme(QStringLiteral("dracula"));
+        QCOMPARE(terminal.terminalThemeId(), QStringLiteral("dracula"));
+        terminal.setSemanticHighlightPreset(QStringLiteral("database-ora"));
+        QCOMPARE(terminal.semanticHighlightPreset(), QStringLiteral("database-ora"));
+
+        terminal.output("2026-12-16 10:00:00 ERROR ORA-01555 snapshot too old from 10.20.30.40\r\n");
+        QTRY_VERIFY_WITH_TIMEOUT(!terminal.extraSelections().isEmpty(), 1000);
+
+        // Guard integration on SshTerminal
+        QByteArray sent;
+        terminal.setSender([&sent](QByteArray bytes) { sent.append(bytes); });
+        auto guard = std::make_shared<SshCommandGuard>();
+        terminal.setCommandGuard(guard);
+        terminal.setSshEnvironment(quesail::SshEnvironment::Production);
+
+        int guardPrompts = 0;
+        terminal.confirmGuardedCommand = [&guardPrompts](const SshGuardEvaluation &, const QString &) {
+            ++guardPrompts;
+            return false; // Deny execution
+        };
+        QVERIFY(!terminal.insertCommand(QStringLiteral("kubectl delete pod api-0"), true));
+        QCOMPARE(guardPrompts, 1);
+        QVERIFY(sent.isEmpty());
+
+        // Block rule refuses without sending
+        QVERIFY(!terminal.insertCommand(QStringLiteral("rm -rf /"), true));
+        QVERIFY(sent.isEmpty());
+    }
+
+    void cellInspectorDrawerIntegratesXmlYamlAndHex() {
+        CellInspectorDrawer drawer;
+        drawer.resize(520, 620);
+        drawer.show();
+
+        // XML row
+        drawer.inspectRow(
+            {QStringLiteral("xml_col"), QStringLiteral("yaml_col"), QStringLiteral("bin_col")},
+            {QStringLiteral("<config><env>prod</env></config>"),
+             QStringLiteral("service:\n  name: web\n  replicas: 3\n"),
+             QByteArray::fromHex("48656C6C6F00FF")},
+            0);
+        auto *previewEdit = drawer.findChild<JsonCodeEdit *>(QStringLiteral("cellInspectorPreviewEdit"));
+        auto *toolbar = drawer.findChild<QWidget *>(QStringLiteral("cellInspectorJsonToolbar"));
+        QVERIFY(previewEdit && toolbar);
+        QVERIFY(!toolbar->isHidden());
+        QVERIFY(previewEdit->toPlainText().contains(QLatin1String("<env>prod</env>")));
+
+        // YAML row
+        drawer.inspectRow(
+            {QStringLiteral("xml_col"), QStringLiteral("yaml_col"), QStringLiteral("bin_col")},
+            {QStringLiteral("<config><env>prod</env></config>"),
+             QStringLiteral("service:\n  name: web\n  replicas: 3\n"),
+             QByteArray::fromHex("48656C6C6F00FF")},
+            1);
+        QVERIFY(!toolbar->isHidden());
+
+        // Binary row activates Hex tab
+        drawer.inspectRow(
+            {QStringLiteral("xml_col"), QStringLiteral("yaml_col"), QStringLiteral("bin_col")},
+            {QStringLiteral("<config><env>prod</env></config>"),
+             QStringLiteral("service:\n  name: web\n  replicas: 3\n"),
+             QByteArray::fromHex("48656C6C6F00FF")},
+            2);
+        QVERIFY(drawer.hasHexPreview());
+        auto *hexViewer = drawer.findChild<HexViewerWidget *>(QStringLiteral("cellInspectorHexViewer"));
+        QVERIFY(hexViewer != nullptr);
+        QCOMPARE(hexViewer->displayedByteCount(), 7);
+    }
+};
+
+QTEST_MAIN(DesktopTrack1SecurityTest)
+#include "desktop_track1_security_test.moc"

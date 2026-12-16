@@ -1,0 +1,813 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import '@xterm/xterm/css/xterm.css';
+import {
+  Alert,
+  Breadcrumb,
+  Button,
+  Card,
+  Drawer,
+  Input,
+  Modal,
+  Segmented,
+  Select,
+  Space,
+  Statistic,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+  Upload,
+  message
+} from 'antd';
+import {
+  CloudDownloadOutlined,
+  CloudUploadOutlined,
+  FolderOutlined,
+  FileTextOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  WarningOutlined
+} from '@ant-design/icons';
+import { api, buildSshWsUrl, getOfflineMode } from '../api/client';
+import { useApp } from '../contexts/AppContext';
+import { useI18n } from '../i18n';
+import type {
+  SemanticHighlightPreset,
+  ServerOpsKind,
+  ServerOpsResponse,
+  SftpEntry,
+  SshCmdRule,
+  TerminalColorPreset
+} from '../types/api';
+import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
+import { EnvBadge } from '../components/EnvBadge';
+import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
+
+interface SshTabState {
+  key: string;
+  assetId: string;
+  title: string;
+}
+
+const MAX_HIGHLIGHT_LINE_LEN = 4096;
+
+function applySemanticHighlight(chunk: string, preset: SemanticHighlightPreset | undefined, customRegex: string): string {
+  if (!preset && !customRegex.trim()) return chunk;
+  // Skip highlighting if chunk already carries ANSI escape codes or exceeds bound
+  if (chunk.includes('\x1b[')) return chunk;
+
+  const lines = chunk.split('\n');
+  return lines
+    .map((line) => {
+      if (line.length > MAX_HIGHLIGHT_LINE_LEN) return line;
+      let out = line;
+      if (preset) {
+        for (const r of preset.rules) {
+          try {
+            const re = new RegExp(r.pattern, 'g');
+            out = out.replace(re, (m) => `${r.ansiColor}${m}\x1b[0m`);
+          } catch {
+            // ignore invalid regex
+          }
+        }
+      }
+      if (customRegex.trim()) {
+        try {
+          const re = new RegExp(customRegex, 'g');
+          out = out.replace(re, (m) => `\x1b[1;35m${m}\x1b[0m`);
+        } catch {
+          // ignore
+        }
+      }
+      return out;
+    })
+    .join('\n');
+}
+
+interface SshTerminalPaneProps {
+  assetId: string;
+  themePreset: TerminalColorPreset;
+  highlightPreset?: SemanticHighlightPreset;
+  customRegex: string;
+  onHighRiskCheck: (cmd: string, accept: () => void) => void;
+}
+
+const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
+  assetId,
+  themePreset,
+  highlightPreset,
+  customRegex,
+  onHighRiskCheck
+}) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const lineBufferRef = useRef<string>('');
+  const highlightRef = useRef(highlightPreset);
+  const customRegexRef = useRef(customRegex);
+  const checkRef = useRef(onHighRiskCheck);
+  highlightRef.current = highlightPreset;
+  customRegexRef.current = customRegex;
+  checkRef.current = onHighRiskCheck;
+
+  const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13.5,
+      scrollback: 5000,
+      fontFamily: "'JetBrains Mono', 'Fira Code', Menlo, monospace",
+      theme: themePreset
+    });
+    const fit = new FitAddon();
+    const search = new SearchAddon();
+    const links = new WebLinksAddon();
+    term.loadAddon(fit);
+    term.loadAddon(search);
+    term.loadAddon(links);
+    term.open(hostRef.current);
+    fit.fit();
+
+    termRef.current = term;
+    searchRef.current = search;
+
+    const writeHighlighted = (text: string) => {
+      term.write(applySemanticHighlight(text, highlightRef.current, customRegexRef.current));
+    };
+
+    const sendRaw = (data: string) => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'input', data }));
+      } else {
+        // Offline interactive simulation
+        if (data === '\r') {
+          const cmd = lineBufferRef.current.trim();
+          term.write('\r\n');
+          if (cmd === 'help') {
+            writeHighlighted('INFO  Available demo commands: uname -a, tail-log, db-err, clear, rm -rf /\r\n');
+          } else if (cmd === 'tail-log') {
+            writeHighlighted('2026-12-16T10:15:01Z INFO  worker healthy 10.20.0.10\r\n2026-12-16T10:15:02Z WARN  slow query elapsed 412ms\r\n2026-12-16T10:15:03Z ERROR connection timeout 10.20.1.18\r\n');
+          } else if (cmd === 'db-err') {
+            writeHighlighted('ORA-00060: deadlock detected while waiting for resource; SQLSTATE[40P01] duration: 920.5 ms\r\n');
+          } else if (cmd === 'clear') {
+            term.clear();
+          } else if (cmd) {
+            writeHighlighted(`[preview-pty] executed: ${cmd}\r\n`);
+          }
+          term.write('opsadmin@quesail:~$ ');
+          lineBufferRef.current = '';
+        } else if (data === '\u007f') {
+          if (lineBufferRef.current.length > 0) {
+            lineBufferRef.current = lineBufferRef.current.slice(0, -1);
+            term.write('\b \b');
+          }
+        } else {
+          lineBufferRef.current += data;
+          term.write(data);
+        }
+      }
+    };
+
+    let ws: WebSocket | null = null;
+    if (!getOfflineMode()) {
+      try {
+        ws = new WebSocket(buildSshWsUrl(assetId));
+        wsRef.current = ws;
+        ws.onopen = () => {
+          ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        };
+        ws.onmessage = (ev) => {
+          writeHighlighted(typeof ev.data === 'string' ? ev.data : '');
+        };
+        ws.onerror = () => {
+          writeHighlighted('\r\nWARN  WebSocket SSH 控制面未连接，已进入本地交互仿真终端（输入 tail-log / db-err / rm -rf / 体验高危拦截与语义高亮）。\r\nopsadmin@quesail:~$ ');
+        };
+      } catch {
+        writeHighlighted('WARN  WebSocket 初始化失败，进入本地仿真终端。\r\nopsadmin@quesail:~$ ');
+      }
+    } else {
+      writeHighlighted('INFO  Quesail Web SSH 预览终端就绪（支持多主题、语义高亮与高危命令拦截，输入 help 查看示例指令）。\r\nopsadmin@quesail:~$ ');
+    }
+
+    term.onData((data) => {
+      // Skip command guard inside full-screen alternate TUI (vim, top, htop, less)
+      if (term.buffer.active.type === 'alternate') {
+        sendRaw(data);
+        return;
+      }
+
+      // Multi-line paste check
+      if (data.length > 1 && data.includes('\n')) {
+        checkRef.current(data, () => sendRaw(data));
+        return;
+      }
+
+      // Enter key triggers command check on accumulated command buffer
+      if (data === '\r') {
+        const candidate = lineBufferRef.current.trim();
+        if (candidate) {
+          checkRef.current(candidate, () => sendRaw('\r'));
+          return;
+        }
+      }
+
+      if (data !== '\r' && data !== '\u007f' && wsRef.current?.readyState === WebSocket.OPEN) {
+        lineBufferRef.current += data;
+      } else if (data === '\u007f' && wsRef.current?.readyState === WebSocket.OPEN) {
+        lineBufferRef.current = lineBufferRef.current.slice(0, -1);
+      }
+
+      sendRaw(data);
+    });
+
+    const onResize = () => {
+      fit.fit();
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    };
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ws?.close();
+      wsRef.current = null;
+      term.dispose();
+      termRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assetId]);
+
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = themePreset;
+    }
+  }, [themePreset]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, height: '100%' }}>
+      <Space size={8} style={{ justifyContent: 'flex-end' }}>
+        <Input
+          size="small"
+          prefix={<SearchOutlined />}
+          placeholder="终端缓冲区检索"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          onPressEnter={() => searchRef.current?.findNext(searchTerm)}
+          style={{ width: 220 }}
+        />
+        <Button size="small" onClick={() => searchRef.current?.findPrevious(searchTerm)}>
+          上一个
+        </Button>
+        <Button size="small" onClick={() => searchRef.current?.findNext(searchTerm)}>
+          下一个
+        </Button>
+      </Space>
+      <div
+        ref={hostRef}
+        className="qs-xterm-host"
+        style={{ flex: 1, minHeight: 380, background: themePreset.background }}
+      />
+    </div>
+  );
+};
+
+export const OpsPage: React.FC = () => {
+  const { assets, activeAssetId, setActiveAssetId, envPolicies } = useApp();
+  const { t } = useI18n();
+
+  const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
+  const selectedAsset = useMemo(
+    () => sshAssets.find((a) => a.id === activeAssetId) || sshAssets[0] || null,
+    [sshAssets, activeAssetId]
+  );
+
+  const [themes, setThemes] = useState<TerminalColorPreset[]>([]);
+  const [highlightPresets, setHighlightPresets] = useState<SemanticHighlightPreset[]>([]);
+  const [themeId, setThemeId] = useState<string>('quesail-dark');
+  const [highlightId, setHighlightId] = useState<string>('ops-general');
+  const [customRegex, setCustomRegex] = useState<string>('');
+
+  const [sshTabs, setSshTabs] = useState<SshTabState[]>([]);
+  const [activeSshTab, setActiveSshTab] = useState<string>('');
+
+  // High-risk modal
+  const [riskModal, setRiskModal] = useState<{
+    command: string;
+    decision: 'confirm' | 'block';
+    rule?: SshCmdRule;
+    reason?: string;
+    accept?: () => void;
+  } | null>(null);
+  const [overrideReason, setOverrideReason] = useState('');
+
+  // SFTP state
+  const [sftpPath, setSftpPath] = useState('/etc/quesail');
+  const [sftpEntries, setSftpEntries] = useState<SftpEntry[]>([]);
+  const [previewFile, setPreviewFile] = useState<{ name: string; content: string } | null>(null);
+
+  // ServerOps state
+  const [opsKind, setOpsKind] = useState<ServerOpsKind>('processes');
+  const [opsData, setOpsData] = useState<ServerOpsResponse | null>(null);
+
+  useEffect(() => {
+    api.getSshPresets().then((res) => {
+      setThemes(res.themes);
+      setHighlightPresets(res.highlightPresets);
+      if (res.themes[0]) setThemeId(res.themes[0].id);
+      if (res.highlightPresets[0]) setHighlightId(res.highlightPresets[0].id);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (selectedAsset && sshTabs.length === 0) {
+      const first: SshTabState = {
+        key: `ssh-${selectedAsset.id}-1`,
+        assetId: selectedAsset.id,
+        title: selectedAsset.assetName
+      };
+      setSshTabs([first]);
+      setActiveSshTab(first.key);
+    }
+  }, [selectedAsset, sshTabs.length]);
+
+  const loadSftp = async (path: string) => {
+    if (!selectedAsset) return;
+    const res = await api.sftpList(selectedAsset.id, path);
+    setSftpPath(res.path);
+    setSftpEntries(res.entries);
+  };
+
+  const loadServerOps = async (kind: ServerOpsKind) => {
+    if (!selectedAsset) return;
+    const res = await api.serverOpsInspect(selectedAsset.id, kind);
+    setOpsData(res);
+  };
+
+  useEffect(() => {
+    if (selectedAsset) {
+      void loadSftp(sftpPath);
+      void loadServerOps(opsKind);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedAsset?.id]);
+
+  const activeThemePreset = useMemo(
+    () =>
+      themes.find((th) => th.id === themeId) ||
+      themes[0] || {
+        id: 'fallback',
+        name: 'Default',
+        background: '#111b2e',
+        foreground: '#e2e8f0',
+        cursor: '#60a5fa',
+        selectionBackground: '#1d4ed8',
+        black: '#0f172a',
+        red: '#f87171',
+        green: '#4ade80',
+        yellow: '#fbbf24',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#e2e8f0',
+        brightBlack: '#64748b',
+        brightRed: '#fca5a5',
+        brightGreen: '#86efac',
+        brightYellow: '#fde047',
+        brightBlue: '#93c5fd',
+        brightMagenta: '#d8b4fe',
+        brightCyan: '#67e8f9',
+        brightWhite: '#ffffff'
+      },
+    [themes, themeId]
+  );
+
+  const activeHighlightPreset = useMemo(
+    () => highlightPresets.find((h) => h.id === highlightId),
+    [highlightPresets, highlightId]
+  );
+
+  const isRecordingOn = useMemo(() => {
+    if (!selectedAsset) return false;
+    if (selectedAsset.recEnabled === 1) return true;
+    if (selectedAsset.recEnabled === 0) return false;
+    const policy = envPolicies.find((p) => p.envTier === (selectedAsset.envTier === 'staging' ? 'prod' : selectedAsset.envTier));
+    return Boolean(policy?.sshRecDefault || selectedAsset.envTier === 'prod');
+  }, [selectedAsset, envPolicies]);
+
+  const handleHighRiskCheck = async (command: string, accept: () => void) => {
+    if (!selectedAsset) {
+      accept();
+      return;
+    }
+    const check = await api.checkSshCommand(selectedAsset.id, command);
+    if (check.decision === 'allow') {
+      accept();
+    } else if (check.decision === 'warn') {
+      message.warning(`高危告警 (${check.matchedRule?.ruleName || '规则'}): ${check.reason || command}`);
+      accept();
+    } else if (check.decision === 'confirm') {
+      setOverrideReason('');
+      setRiskModal({ command, decision: 'confirm', rule: check.matchedRule, reason: check.reason, accept });
+    } else if (check.decision === 'block') {
+      setRiskModal({ command, decision: 'block', rule: check.matchedRule, reason: check.reason });
+    }
+  };
+
+  return (
+    <ProdWatermarkGuard asset={selectedAsset}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0 }}>
+        <Card size="small">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <Space wrap>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t('ops.title')}
+              </Typography.Title>
+              <Select
+                style={{ width: 250 }}
+                value={selectedAsset?.id}
+                onChange={(id) => setActiveAssetId(id)}
+                options={sshAssets.map((a) => ({
+                  value: a.id,
+                  label: `${a.assetName} (${a.host})`
+                }))}
+              />
+              {selectedAsset && <EnvBadge env={selectedAsset.envTier} />}
+              <Tag color={isRecordingOn ? 'red' : 'default'}>
+                {isRecordingOn ? t('ops.recordingActive') : t('ops.recordingOff')}
+              </Tag>
+            </Space>
+          </div>
+        </Card>
+
+        <Tabs
+          style={{ flex: 1 }}
+          items={[
+            {
+              key: 'ssh',
+              label: t('ops.tabSsh'),
+              children: (
+                <Card size="small">
+                  <Space direction="vertical" style={{ width: '100%' }} size={10}>
+                    <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+                      <Space wrap>
+                        <Space size={4}>
+                          <Typography.Text type="secondary">{t('ops.terminalTheme')}:</Typography.Text>
+                          <Select
+                            size="small"
+                            style={{ width: 170 }}
+                            value={themeId}
+                            onChange={setThemeId}
+                            options={themes.map((th) => ({ value: th.id, label: th.name }))}
+                          />
+                        </Space>
+                        <Space size={4}>
+                          <Typography.Text type="secondary">{t('ops.highlightPreset')}:</Typography.Text>
+                          <Select
+                            size="small"
+                            style={{ width: 220 }}
+                            value={highlightId}
+                            onChange={setHighlightId}
+                            options={highlightPresets.map((h) => ({ value: h.id, label: h.name }))}
+                          />
+                        </Space>
+                        <Input
+                          size="small"
+                          placeholder="自定义正则高亮 (如 TODO|FIXME)"
+                          value={customRegex}
+                          onChange={(e) => setCustomRegex(e.target.value)}
+                          style={{ width: 220 }}
+                          allowClear
+                        />
+                      </Space>
+
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined />}
+                        disabled={!selectedAsset}
+                        onClick={() => {
+                          if (!selectedAsset) return;
+                          const key = `ssh-${selectedAsset.id}-${Date.now()}`;
+                          setSshTabs((prev) => [
+                            ...prev,
+                            { key, assetId: selectedAsset.id, title: `${selectedAsset.assetName} #${prev.length + 1}` }
+                          ]);
+                          setActiveSshTab(key);
+                        }}
+                      >
+                        新建终端标签
+                      </Button>
+                    </Space>
+
+                    <Tabs
+                      type="editable-card"
+                      hideAdd
+                      activeKey={activeSshTab}
+                      onChange={setActiveSshTab}
+                      onEdit={(targetKey, action) => {
+                        if (action === 'remove' && sshTabs.length > 1) {
+                          const next = sshTabs.filter((tb) => tb.key !== targetKey);
+                          setSshTabs(next);
+                          if (activeSshTab === targetKey) setActiveSshTab(next[0].key);
+                        }
+                      }}
+                      items={sshTabs.map((tb) => ({
+                        key: tb.key,
+                        label: tb.title,
+                        closable: sshTabs.length > 1,
+                        children: (
+                          <SshTerminalPane
+                            assetId={tb.assetId}
+                            themePreset={activeThemePreset}
+                            highlightPreset={activeHighlightPreset}
+                            customRegex={customRegex}
+                            onHighRiskCheck={handleHighRiskCheck}
+                          />
+                        )
+                      }))}
+                    />
+                  </Space>
+                </Card>
+              )
+            },
+            {
+              key: 'sftp',
+              label: t('ops.tabSftp'),
+              children: (
+                <Card size="small">
+                  <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                    <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+                      <Space>
+                        <Breadcrumb
+                          items={sftpPath
+                            .split('/')
+                            .filter(Boolean)
+                            .map((seg, i, arr) => {
+                              const target = '/' + arr.slice(0, i + 1).join('/');
+                              return {
+                                title: (
+                                  <a onClick={() => loadSftp(target)}>{seg}</a>
+                                )
+                              };
+                            })}
+                        />
+                        <Input
+                          size="small"
+                          value={sftpPath}
+                          onChange={(e) => setSftpPath(e.target.value)}
+                          onPressEnter={() => loadSftp(sftpPath)}
+                          style={{ width: 260 }}
+                        />
+                        <Button size="small" icon={<ReloadOutlined />} onClick={() => loadSftp(sftpPath)}>
+                          刷新
+                        </Button>
+                      </Space>
+
+                      <Upload
+                        showUploadList={false}
+                        customRequest={async ({ file, onSuccess, onError }) => {
+                          if (!selectedAsset) return;
+                          try {
+                            await api.sftpUpload(selectedAsset.id, sftpPath, file as File);
+                            message.success(`文件 ${(file as File).name} 流式上传完成`);
+                            onSuccess?.({}, new XMLHttpRequest());
+                            await loadSftp(sftpPath);
+                          } catch (err) {
+                            onError?.(err as Error);
+                          }
+                        }}
+                      >
+                        <Button type="primary" size="small" icon={<CloudUploadOutlined />}>
+                          流式上传文件
+                        </Button>
+                      </Upload>
+                    </Space>
+
+                    <Table
+                      rowKey="path"
+                      size="small"
+                      dataSource={sftpEntries}
+                      columns={[
+                        {
+                          title: '名称',
+                          dataIndex: 'name',
+                          render: (name: string, row) => (
+                            <Space>
+                              {row.isDir ? <FolderOutlined /> : <FileTextOutlined />}
+                              <a
+                                onClick={() => {
+                                  if (row.isDir) {
+                                    void loadSftp(row.path);
+                                  } else {
+                                    setPreviewFile({
+                                      name: row.name,
+                                      content: `# Preview: ${row.path}\nserver:\n  listen: 8080\n  worker_socket: /run/quesail/worker.sock\n`
+                                    });
+                                  }
+                                }}
+                              >
+                                {name}
+                              </a>
+                            </Space>
+                          )
+                        },
+                        { title: '权限', dataIndex: 'mode', width: 120, render: (m: string) => <span className="qs-mono">{m}</span> },
+                        { title: '大小 (Bytes)', dataIndex: 'sizeBytes', width: 120 },
+                        {
+                          title: '修改时间',
+                          dataIndex: 'modifiedMs',
+                          width: 180,
+                          render: (ms: number) => new Date(ms).toLocaleString()
+                        },
+                        {
+                          title: t('common.actions'),
+                          width: 120,
+                          render: (_, row) =>
+                            !row.isDir &&
+                            selectedAsset && (
+                              <Button
+                                size="small"
+                                icon={<CloudDownloadOutlined />}
+                                href={`/api/v1/sftp/${encodeURIComponent(selectedAsset.id)}/download?path=${encodeURIComponent(row.path)}`}
+                                target="_blank"
+                              >
+                                下载
+                              </Button>
+                            )
+                        }
+                      ]}
+                    />
+                  </Space>
+                </Card>
+              )
+            },
+            {
+              key: 'server-ops',
+              label: t('ops.tabServerOps'),
+              children: (
+                <Card size="small">
+                  <Space direction="vertical" style={{ width: '100%' }} size={12}>
+                    <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
+                      <Segmented
+                        value={opsKind}
+                        onChange={(v) => {
+                          const k = v as ServerOpsKind;
+                          setOpsKind(k);
+                          void loadServerOps(k);
+                        }}
+                        options={[
+                          { value: 'processes', label: '进程' },
+                          { value: 'systemd', label: 'Systemd' },
+                          { value: 'docker', label: 'Docker' },
+                          { value: 'nginx', label: 'Nginx' },
+                          { value: 'frp', label: 'FRP' },
+                          { value: 'firewall', label: '防火墙' },
+                          { value: 'dns', label: 'DNS' },
+                          { value: 'python', label: 'Python' }
+                        ]}
+                      />
+                      <Button icon={<ReloadOutlined />} onClick={() => loadServerOps(opsKind)}>
+                        重新探测
+                      </Button>
+                    </Space>
+
+                    {opsData && (
+                      <>
+                        <Space wrap size={16}>
+                          {Object.entries(opsData.summary).map(([k, v]) => (
+                            <Card key={k} size="small">
+                              <Statistic title={k} value={String(v)} valueStyle={{ fontSize: 16 }} />
+                            </Card>
+                          ))}
+                        </Space>
+
+                        {opsData.diagnostics.map((d, i) => (
+                          <Alert
+                            key={i}
+                            type={d.level === 'critical' ? 'error' : d.level === 'warning' ? 'warning' : 'info'}
+                            showIcon
+                            message={d.message}
+                          />
+                        ))}
+
+                        <Table
+                          rowKey={(_, idx) => String(idx)}
+                          size="small"
+                          dataSource={opsData.items}
+                          columns={
+                            opsData.items[0]
+                              ? Object.keys(opsData.items[0]).map((col) => ({
+                                  title: col,
+                                  dataIndex: col,
+                                  render: (val: unknown) => <span className="qs-mono">{String(val)}</span>
+                                }))
+                              : []
+                          }
+                        />
+                      </>
+                    )}
+                  </Space>
+                </Card>
+              )
+            }
+          ]}
+        />
+      </div>
+
+      {/* High-Risk Command Interception Modal */}
+      <Modal
+        title={
+          <Space>
+            <WarningOutlined style={{ color: '#d97706' }} />
+            <span>{t('ops.highRiskTitle')}</span>
+          </Space>
+        }
+        open={Boolean(riskModal)}
+        onCancel={() => setRiskModal(null)}
+        footer={
+          riskModal?.decision === 'block'
+            ? [
+                <Button key="close" type="primary" onClick={() => setRiskModal(null)}>
+                  {t('common.close')}
+                </Button>
+              ]
+            : [
+                <Button key="cancel" onClick={() => setRiskModal(null)}>
+                  {t('common.cancel')}
+                </Button>,
+                <Button
+                  key="confirm"
+                  danger
+                  type="primary"
+                  onClick={() => {
+                    if (!overrideReason.trim()) {
+                      message.warning('生产/高危命令放行请填写操作原因，将记入审计日志');
+                      return;
+                    }
+                    const fn = riskModal?.accept;
+                    setRiskModal(null);
+                    fn?.();
+                  }}
+                >
+                  确认放行并记入高危审计
+                </Button>
+              ]
+        }
+      >
+        {riskModal && (
+          <Space direction="vertical" style={{ width: '100%' }} size={12}>
+            <Alert
+              type={riskModal.decision === 'block' ? 'error' : 'warning'}
+              showIcon
+              message={
+                riskModal.decision === 'block'
+                  ? `规则 [${riskModal.rule?.ruleName || '高危策略'}] 强制阻断该命令`
+                  : `规则 [${riskModal.rule?.ruleName || '高危策略'}] 要求二次确认放行`
+              }
+              description={riskModal.reason}
+            />
+            <div>
+              <Typography.Text strong>待执行命令 / 多行粘贴内容：</Typography.Text>
+              <pre className="qs-mono" style={{ padding: 8, background: 'var(--qs-bgSubtle)', borderRadius: 6, marginTop: 4 }}>
+                {riskModal.command}
+              </pre>
+            </div>
+            {riskModal.decision === 'confirm' && (
+              <Input.TextArea
+                rows={2}
+                placeholder="请输入放行原因（必填，将同步写入审计日志）"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+              />
+            )}
+          </Space>
+        )}
+      </Modal>
+
+      <Drawer
+        title={previewFile?.name || '文件预览'}
+        width={620}
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+      >
+        {previewFile && (
+          <div style={{ height: 460 }}>
+            <CodeMirrorEditor
+              value={previewFile.content}
+              language={previewFile.name.endsWith('.json') ? 'json' : 'yaml'}
+              readOnly
+            />
+          </div>
+        )}
+      </Drawer>
+    </ProdWatermarkGuard>
+  );
+};

@@ -8,6 +8,7 @@
 #include "data_pane.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "env_watermark_overlay.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/database_tools.hpp"
@@ -38,10 +39,12 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QSettings>
+#include <QUuid>
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QUuid>
 #include <QShortcut>
 #include <QClipboard>
 #include <QApplication>
@@ -1011,8 +1014,15 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         auto text = value.toString();
         if (showInvisibleChars_)
             text = ResultModel::visualizeInvisibleChars(text);
-        if (role == Qt::ToolTipRole)
-            return ResultModel::formatHoverTooltip(text);
+        if (role == Qt::ToolTipRole) {
+            QString tip = ResultModel::formatHoverTooltip(text);
+            if (const QString fkSummary = foreignKeySummaryAtColumn(i.column()); !fkSummary.isEmpty()) {
+                tip += QLatin1Char('\n') +
+                       quesail::trText(QStringLiteral("外键关联：%1 · 按住 Cmd/Ctrl 单击或右键可预览或跳转到关联行"))
+                           .arg(fkSummary);
+            }
+            return tip;
+        }
         return text.size() > 150 ? text.left(150) + QStringLiteral("…") : text;
     }
     if(role==Qt::BackgroundRole){
@@ -1039,7 +1049,9 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
         }
     }
     if(role==Qt::FontRole && row.state==quesail::DataRowState::Deleted){QFont f;f.setStrikeOut(true);return f;}
+    if(role==Qt::FontRole && !defaultValue && !nullValue(value) && hasForeignKeyAtColumn(i.column())){QFont f;f.setUnderline(true);return f;}
     if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor(quesail::activeThemeSpec().colors.textMuted);
+    if(role==Qt::ForegroundRole && row.state!=quesail::DataRowState::Deleted && hasForeignKeyAtColumn(i.column()))return QColor(quesail::activeThemeSpec().colors.accent);
     return {};
 }
 QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
@@ -1048,8 +1060,11 @@ QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
     if(o==Qt::Horizontal && role==Qt::ToolTipRole) {
         if(index<0 || index>=schema.columns.size())return {};
         const auto& c=schema.columns[index];
-        return c.name + QLatin1Char('\n') + c.type +
-               (c.comment.isEmpty() ? QString{} : QLatin1Char('\n') + c.comment);
+        QString tip = c.name + QLatin1Char('\n') + c.type +
+                      (c.comment.isEmpty() ? QString{} : QLatin1Char('\n') + c.comment);
+        if (const QString fkSummary = foreignKeySummaryAtColumn(index); !fkSummary.isEmpty())
+            tip += QLatin1Char('\n') + quesail::trText(QStringLiteral("外键关联：%1")).arg(fkSummary);
+        return tip;
     }
     if(role!=Qt::DisplayRole)return {};
     if(o==Qt::Horizontal){
@@ -1119,6 +1134,40 @@ void DataGridModel::rebuildColumnFormatCache() {
     for (int c = 0; c < cols; ++c)
         indexedColumnFormats_[c] = columnFormats_.value(schema.columns.at(c).name, ResultModel::ColumnDisplayFormat::Default);
 }
+void DataGridModel::rebuildForeignKeyCache() {
+    const int cols = schema.columns.size();
+    fkColumnLabels_.clear();
+    fkColumnLabels_.resize(cols);
+    for (int c = 0; c < cols; ++c) {
+        const QString &colName = schema.columns.at(c).name;
+        if (colName.trimmed().isEmpty())
+            continue;
+        const auto jumps = quesail::findOutgoingFkJumps(schema, colName, QVariant(), quesail::DatabaseKind::SQLite);
+        if (jumps.isEmpty())
+            continue;
+        QStringList labels;
+        for (const auto &jump : jumps) {
+            const QString targetTable = jump.targetSchema.isEmpty()
+                ? jump.targetTable
+                : (jump.targetSchema + QLatin1Char('.') + jump.targetTable);
+            labels << QStringLiteral("%1(%2)").arg(targetTable, jump.targetColumn);
+        }
+        fkColumnLabels_[c] = labels.join(QStringLiteral(", "));
+    }
+}
+bool DataGridModel::hasForeignKeyAtColumn(int column) const {
+    return column >= 0 && column < fkColumnLabels_.size() && !fkColumnLabels_.at(column).isEmpty();
+}
+bool DataGridModel::hasAnyForeignKey() const {
+    for (const QString &label : fkColumnLabels_) {
+        if (!label.isEmpty())
+            return true;
+    }
+    return false;
+}
+QString DataGridModel::foreignKeySummaryAtColumn(int column) const {
+    return (column >= 0 && column < fkColumnLabels_.size()) ? fkColumnLabels_.at(column) : QString();
+}
 void DataGridModel::setColumnFormat(int column, ResultModel::ColumnDisplayFormat format) {
     if (column < 0 || column >= schema.columns.size())
         return;
@@ -1171,7 +1220,7 @@ void DataGridModel::setShowInvisibleChars(bool show) {
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
                          {Qt::DisplayRole, Qt::ToolTipRole});
 }
-void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();rebuildSearchMatches();endResetModel();emit pendingChanged();}
+void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}highlightedMatchValue_.reset();rebuildColumnFormatCache();rebuildForeignKeyCache();rebuildSearchMatches();endResetModel();emit pendingChanged();}
 bool DataGridModel::canAddRow() const {
     const auto pending = pendingCount();
     return (editable && pending < 1000) || (canInsertSingleRow && !pending);
@@ -1743,6 +1792,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
       exportContext_(quesail::ui::exportContext(p, n.database, n.schema)),
       driver_(p.driver), node(n) {
     kind=quesail::WorkspaceTabKind::TableData;profileId=p.id;database=n.database;page.request.node=n;pending.node=n;setObjectName("tableDataPane");
+    auto* watermark = new quesail::ui::EnvWatermarkOverlay(this);
+    watermark->setObjectName(QStringLiteral("dataProdWatermarkOverlay"));
+    watermark->configure(p.environment, p.name, p.user);
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     auto* toolbar = new quesail::ui::OverflowStrip;
     toolbar->setObjectName("dataToolbar");
@@ -1775,6 +1827,14 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     autoRefresh_->setObjectName("tableDataRefreshTimer");
     connect(autoRefresh_, &QTimer::timeout, this, &DataPane::refreshAutomatically);
     add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);quesail::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);
+    fkPreviewButton_ = button("预览引用行", "dataPreviewFkRow", Icon::Views);
+    fkPreviewButton_->setProperty("overflowExcluded", true);
+    fkPreviewButton_->setToolTip("预览当前外键单元格引用的父表记录（按住 Cmd/Ctrl 单击单元格亦可打开）");
+    fkPreviewButton_->hide();
+    fkJumpButton_ = button("跳转到关联行", "dataJumpFkRow", Icon::Link);
+    fkJumpButton_->setProperty("overflowExcluded", true);
+    fkJumpButton_->setToolTip("打开外键关联的目标表并按引用键值过滤定位");
+    fkJumpButton_->hide();
     QToolButton* newTableQuery = nullptr;
     if (!quesail::isMongoFamily(driver_) && !quesail::isCqlFamily(driver_) && !quesail::isGraphDatabase(driver_))
         newTableQuery = button("新建查询", "dataNewTableQuery", Icon::Query);
@@ -1921,6 +1981,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     layout->addWidget(filter);
     grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);layout->addWidget(grid,1);
     grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
+    grid->viewport()->installEventFilter(this);
     quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
@@ -1967,6 +2028,10 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             service_.cancelOperation();
     });
     connect(cell, &QToolButton::clicked, this, &DataPane::showCell);
+    if (fkPreviewButton_)
+        connect(fkPreviewButton_, &QToolButton::clicked, this, [this] { triggerForeignKeyAtCurrentCell(true); });
+    if (fkJumpButton_)
+        connect(fkJumpButton_, &QToolButton::clicked, this, [this] { triggerForeignKeyAtCurrentCell(false); });
     if (newTableQuery) {
         connect(newTableQuery, &QToolButton::clicked, this, [this] {
             const QString filter = !pending.filterExpression.trimmed().isEmpty()
@@ -2139,15 +2204,24 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                 const auto fkTargets = quesail::findOutgoingFkJumps(model->schema, colDef.name, cellVal, driver_);
                 if (fkTargets.size() == 1) {
                     const auto target = fkTargets.first();
-                    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link,
-                        quesail::trText(QString("跳转到关联表 %1 (%2)")).arg(target.targetTable, target.targetColumn),
+                    auto *previewAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Views,
+                        quesail::trText(QString("预览引用行 · %1 (%2)")).arg(target.targetTable, target.targetColumn),
+                        this, [this, target, cellVal] { previewForeignKeyRow(target, cellVal); });
+                    previewAct->setObjectName(QStringLiteral("dataPreviewFkRowAction"));
+                    auto *jumpAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link,
+                        quesail::trText(QString("跳转到关联行 · %1 (%2)")).arg(target.targetTable, target.targetColumn),
                         this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
+                    jumpAct->setObjectName(QStringLiteral("dataJumpFkRowAction"));
                 } else if (fkTargets.size() > 1) {
-                    auto* fkMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Link, "跳转到关联表");
+                    auto* previewMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Views, "预览引用行");
+                    auto* fkMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Link, "跳转到关联行");
                     for (const auto& target : fkTargets) {
                         const QString targetName = target.targetSchema.isEmpty()
                             ? target.targetTable
                             : (target.targetSchema + QLatin1Char('.') + target.targetTable);
+                        quesail::ui::addIconAction(*previewMenu, quesail::ui::QuickActionIcon::Views,
+                            QString("%1 (%2)").arg(targetName, target.targetColumn),
+                            this, [this, target, cellVal] { previewForeignKeyRow(target, cellVal); });
                         quesail::ui::addIconAction(*fkMenu, quesail::ui::QuickActionIcon::Link,
                             QString("%1 (%2)").arg(targetName, target.targetColumn),
                             this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
@@ -2318,6 +2392,16 @@ void DataPane::updateActions() {
     for (auto* action : writeTools_)
         action->setEnabled(loaded && !dirty && !busy_ && !blocked);
     stop->setEnabled(operation_ != Operation::Idle);
+    const bool hasAnyFk = loaded && model->hasAnyForeignKey();
+    const bool hasCurrentFk = loaded && !busy_ && !currentCellForeignKeyTargets().isEmpty();
+    if (fkPreviewButton_) {
+        fkPreviewButton_->setVisible(hasAnyFk);
+        fkPreviewButton_->setEnabled(hasCurrentFk);
+    }
+    if (fkJumpButton_) {
+        fkJumpButton_->setVisible(hasAnyFk);
+        fkJumpButton_->setEnabled(hasCurrentFk);
+    }
     first->setEnabled(!busy_ && loaded && !dirty && (page.request.offset > 0 || !page.request.cqlCursor.isEmpty()));
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());
     next->setEnabled(!busy_ && loaded && !dirty && page.hasMore && !page.result.truncated);
@@ -3325,4 +3409,224 @@ QString DataPane::formatPageProgressLabel(int pageNumber, int pageSize, qint64 k
         return quesail::trText(QStringLiteral("第 %1 / %2 页")).arg(current).arg(totalPages);
     }
     return quesail::trText(QStringLiteral("第 %1 页")).arg(current);
+}
+
+bool DataPane::eventFilter(QObject *watched, QEvent *event) {
+    if (grid && watched == grid->viewport() && loaded && !busy_) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton && me->modifiers().testFlag(Qt::ControlModifier)) {
+                const QModelIndex idx = grid->indexAt(me->pos());
+                if (idx.isValid() && model->hasForeignKeyAtColumn(idx.column())) {
+                    fkPressIndex_ = idx;
+                } else {
+                    fkPressIndex_ = QModelIndex();
+                }
+            } else {
+                fkPressIndex_ = QModelIndex();
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            const auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton &&
+                me->modifiers().testFlag(Qt::ControlModifier) &&
+                fkPressIndex_.isValid()) {
+                const QModelIndex releaseIdx = grid->indexAt(me->pos());
+                const QModelIndex pressed = fkPressIndex_;
+                fkPressIndex_ = QModelIndex();
+                if (releaseIdx == pressed && pressed.row() >= 0 && pressed.row() < model->rows.size() &&
+                    pressed.column() >= 0 && pressed.column() < model->schema.columns.size()) {
+                    const auto &row = model->rows.at(pressed.row());
+                    const auto &colDef = model->schema.columns.at(pressed.column());
+                    const auto &cellVal = row.values.at(pressed.column());
+                    const bool defaultValue = row.defaulted.contains(pressed.column()) ||
+                        (row.state == quesail::DataRowState::Inserted && !row.touched.contains(pressed.column()));
+                    if (!defaultValue && !nullValue(cellVal)) {
+                        const auto targets = quesail::findOutgoingFkJumps(
+                            model->schema, colDef.name, cellVal, driver_);
+                        if (!targets.isEmpty()) {
+                            grid->setCurrentIndex(pressed);
+                            if (me->modifiers().testFlag(Qt::ShiftModifier))
+                                emit foreignKeyJumpRequested(targets.first(), cellVal);
+                            else
+                                previewForeignKeyRow(targets.first(), cellVal);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return WorkspacePane::eventFilter(watched, event);
+}
+
+QVector<quesail::FkJumpTarget> DataPane::currentCellForeignKeyTargets(QVariant *cellValueOut) const {
+    if (!loaded || !grid || !model)
+        return {};
+    const QModelIndex idx = grid->currentIndex();
+    if (!idx.isValid() || idx.row() < 0 || idx.row() >= model->rows.size() ||
+        idx.column() < 0 || idx.column() >= model->schema.columns.size())
+        return {};
+    const auto &row = model->rows.at(idx.row());
+    const auto &colDef = model->schema.columns.at(idx.column());
+    const auto &cellVal = row.values.at(idx.column());
+    const bool defaultValue = row.defaulted.contains(idx.column()) ||
+        (row.state == quesail::DataRowState::Inserted && !row.touched.contains(idx.column()));
+    if (defaultValue || nullValue(cellVal) || colDef.name.isEmpty())
+        return {};
+    if (cellValueOut)
+        *cellValueOut = cellVal;
+    return quesail::findOutgoingFkJumps(model->schema, colDef.name, cellVal, driver_);
+}
+
+void DataPane::triggerForeignKeyAtCurrentCell(bool previewOnly) {
+    QVariant cellVal;
+    const auto targets = currentCellForeignKeyTargets(&cellVal);
+    if (targets.isEmpty())
+        return;
+    if (targets.size() == 1) {
+        if (previewOnly)
+            previewForeignKeyRow(targets.first(), cellVal);
+        else
+            emit foreignKeyJumpRequested(targets.first(), cellVal);
+        return;
+    }
+    quesail::ui::ContextMenu menu(this);
+    for (const auto &target : targets) {
+        const QString targetName = target.targetSchema.isEmpty()
+            ? target.targetTable
+            : (target.targetSchema + QLatin1Char('.') + target.targetTable);
+        quesail::ui::addIconAction(
+            menu,
+            previewOnly ? quesail::ui::QuickActionIcon::Views : quesail::ui::QuickActionIcon::Link,
+            QStringLiteral("%1 (%2)").arg(targetName, target.targetColumn),
+            this, [this, previewOnly, target, cellVal] {
+                if (previewOnly)
+                    previewForeignKeyRow(target, cellVal);
+                else
+                    emit foreignKeyJumpRequested(target, cellVal);
+            });
+    }
+    QToolButton *anchor = previewOnly ? fkPreviewButton_ : fkJumpButton_;
+    const QPoint pos = anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : QCursor::pos();
+    menu.execAt(pos, anchor ? static_cast<QWidget *>(anchor) : static_cast<QWidget *>(this));
+}
+
+void DataPane::previewForeignKeyRow(const quesail::FkJumpTarget &target, const QVariant &value) {
+    const auto profile = targetProfile();
+    if (!profile) {
+        quesail::ui::MessageDialog::warning(
+            this,
+            quesail::trText(QStringLiteral("预览引用行")),
+            quesail::trText(QStringLiteral("无法获取当前连接凭据，请先重新连接后再试。")));
+        return;
+    }
+
+    const QString qualifiedTarget = target.targetSchema.isEmpty()
+        ? target.targetTable
+        : (target.targetSchema + QLatin1Char('.') + target.targetTable);
+
+    quesail::ui::Dialog dialog(this);
+    dialog.setObjectName(QStringLiteral("fkPreviewDialog"));
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("外键关联行预览 · %1")).arg(qualifiedTarget));
+    dialog.resize(680, 380);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(14, 12, 14, 12);
+    root->setSpacing(8);
+
+    auto *infoLabel = new QLabel(
+        quesail::trText(QStringLiteral("目标表：%1 · 条件：%2 = %3"))
+            .arg(qualifiedTarget, target.targetColumn, value.toString()),
+        &dialog);
+    infoLabel->setObjectName(QStringLiteral("sectionTitle"));
+    infoLabel->setTextFormat(Qt::PlainText);
+    infoLabel->setWordWrap(true);
+    root->addWidget(infoLabel);
+
+    auto *statusLabel = new QLabel(quesail::trText(QStringLiteral("正在查询引用记录")), &dialog);
+    statusLabel->setObjectName(QStringLiteral("muted"));
+    statusLabel->setTextFormat(Qt::PlainText);
+    statusLabel->setWordWrap(true);
+    root->addWidget(statusLabel);
+
+    auto *previewGrid = new quesail::ui::ObjectGrid(&dialog);
+    previewGrid->setObjectName(QStringLiteral("fkPreviewGrid"));
+    auto *previewModel = new ResultModel(previewGrid);
+    previewModel->setPageSize(20);
+    previewGrid->setModel(previewModel);
+    previewGrid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    root->addWidget(previewGrid, 1);
+
+    auto *footerRow = new QHBoxLayout;
+    footerRow->addStretch(1);
+    auto *jumpBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("跳转到关联行")), &dialog);
+    jumpBtn->setObjectName(QStringLiteral("fkPreviewJumpBtn"));
+    jumpBtn->setProperty("primary", true);
+    auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), &dialog);
+    closeBtn->setObjectName(QStringLiteral("fkPreviewCloseBtn"));
+    footerRow->addWidget(jumpBtn);
+    footerRow->addWidget(closeBtn);
+    root->addLayout(footerRow);
+
+    bool jumpRequested = false;
+    connect(jumpBtn, &QPushButton::clicked, &dialog, [&] {
+        jumpRequested = true;
+        dialog.accept();
+    });
+    connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+    quesail::CatalogNode dest = tableNode();
+    dest.kind = QStringLiteral("table");
+    dest.schema = target.targetSchema.isEmpty() ? tableNode().schema : target.targetSchema;
+    dest.name = target.targetTable;
+    dest.object = target.targetTable;
+    dest.key = target.targetTable;
+
+    quesail::DataPageRequest req;
+    req.node = dest;
+    req.pageSize = 20;
+    req.filters = {{target.targetColumn, quesail::DataFilter::Equal, value.toString()}};
+
+    const QString previewReqId = QStringLiteral("fk-preview-%1")
+        .arg(QUuid::createUuid().toString(QUuid::Id128));
+    QPointer<DataPane> self(this);
+    QPointer<quesail::ui::Dialog> dlgPtr(&dialog);
+    QPointer<QLabel> statusPtr(statusLabel);
+    QPointer<ResultModel> modelPtr(previewModel);
+    QPointer<quesail::ui::ObjectGrid> gridPtr(previewGrid);
+
+    const auto conn = connect(&service_, &quesail::QueryService::dataPageCompleted, &dialog,
+        [previewReqId, dlgPtr, statusPtr, modelPtr, gridPtr](
+            const QString &completedId, const quesail::DataPageResult &res) {
+            if (completedId != previewReqId || !dlgPtr)
+                return;
+            if (!res.error.isEmpty()) {
+                if (statusPtr)
+                    statusPtr->setText(quesail::trText(QStringLiteral("预览失败：%1")).arg(res.error));
+                return;
+            }
+            if (modelPtr)
+                modelPtr->setResult(res.result);
+            if (gridPtr)
+                gridPtr->resizeColumnsToContents();
+            if (statusPtr) {
+                statusPtr->setText(res.result.rows.isEmpty()
+                    ? quesail::trText(QStringLiteral("未找到匹配的关联记录（0 行）"))
+                    : quesail::trText(QStringLiteral("已加载 %1 条关联记录"))
+                          .arg(res.result.rows.size()));
+            }
+        });
+
+    if (!service_.dataPage(*profile, req, previewReqId)) {
+        statusLabel->setText(quesail::trText(QStringLiteral("当前有其他读写操作正在执行，请稍后再试，或直接点击“跳转到关联行”。")));
+    }
+
+    dialog.exec();
+    disconnect(conn);
+    if (!self)
+        return;
+    service_.cancelRead(previewReqId);
+
+    if (jumpRequested)
+        emit foreignKeyJumpRequested(target, value);
 }

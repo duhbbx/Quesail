@@ -2,6 +2,9 @@
 #include <QUrl>
 #include <QDir>
 #include "application_settings.hpp"
+#include "components.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -12,12 +15,15 @@
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QWheelEvent>
 #include <vterm.h>
+#include <algorithm>
 #include <deque>
 #include <limits>
 #include <utility>
@@ -160,6 +166,23 @@ public:
             vterm_color_rgb(&value, qRed(color), qGreen(color), qBlue(color));
             vterm_state_set_palette_color(state, index, &value);
         }
+        applyPaletteFromTerminalTheme();
+    }
+
+    void applyPaletteFromTerminalTheme() {
+        if (!state)
+            return;
+        const auto &pal = terminal_->terminalTheme_.ansiPalette;
+        if (pal.size() < 16)
+            return;
+        for (int index = 0; index < 16; ++index) {
+            const QColor c(pal.at(index));
+            if (!c.isValid())
+                continue;
+            VTermColor value;
+            vterm_color_rgb(&value, c.red(), c.green(), c.blue());
+            vterm_state_set_palette_color(state, index, &value);
+        }
     }
 
     void reportDirectory(VTermStringFragment fragment) {
@@ -244,7 +267,8 @@ private:
     bool receivingDirectory_ = false;
 };
 
-SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this), highlightTimer_(this) {
+SshTerminal::SshTerminal(QWidget* parent)
+    : QPlainTextEdit(parent), blink_(this), highlightTimer_(this), semanticTimer_(this) {
     setObjectName("sshTerminal");
     setAccessibleName("SSH 终端");
     setReadOnly(true);
@@ -252,7 +276,6 @@ SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this)
     setLineWrapMode(QPlainTextEdit::NoWrap);
     const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     setFont(fixed);
-    setStyleSheet(QString("QPlainTextEdit#sshTerminal { font-family: \"%1\"; }").arg(QFontInfo(fixed).family()));
     setMouseTracking(true);
     setCursorWidth(0);
     blink_.setObjectName("sshCursorBlink");
@@ -263,7 +286,29 @@ SshTerminal::SshTerminal(QWidget* parent) : QPlainTextEdit(parent), blink_(this)
     highlightTimer_.setSingleShot(true);
     highlightTimer_.setInterval(130);
     connect(&highlightTimer_, &QTimer::timeout, this, [this] { updateHighlights(); });
+
+    semanticTimer_.setSingleShot(true);
+    semanticTimer_.setInterval(quesail::ui::kSshSemanticDebounceMs);
+    connect(&semanticTimer_, &QTimer::timeout, this, [this] { updateSemanticHighlights(); });
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
+        if (!compiledSemanticRules_.isEmpty())
+            scheduleSemanticHighlights(quesail::ui::kSshSemanticDebounceMs);
+    });
+
+    terminalTheme_ = quesail::ui::sshTerminalThemeById(
+        quesail::activeThemeSpec().isDark ? QStringLiteral("quesail-dark")
+                                          : QStringLiteral("quesail-light"));
     emulator_ = std::make_unique<Emulator>(this);
+    applyTerminalTheme();
+    quesail::ui::bindThemeRefresh(this, [this] {
+        if (terminalTheme_.id == QLatin1String("quesail-dark") ||
+            terminalTheme_.id == QLatin1String("quesail-light")) {
+            terminalTheme_ = quesail::ui::sshTerminalThemeById(
+                quesail::activeThemeSpec().isDark ? QStringLiteral("quesail-dark")
+                                                  : QStringLiteral("quesail-light"));
+            applyTerminalTheme();
+        }
+    });
     render();
 }
 
@@ -394,11 +439,21 @@ void SshTerminal::render() {
         ensureCursorVisible();
     } else verticalScrollBar()->setValue(vertical);
     if (!searchText_.isEmpty() && !highlightTimer_.isActive()) highlightTimer_.start();
+    if (!compiledSemanticRules_.isEmpty()) {
+        const bool highThroughput = burstTimer_.isValid() && burstTimer_.elapsed() < 200 && burstBytes_ > 128 * 1024;
+        scheduleSemanticHighlights(highThroughput ? 150 : quesail::ui::kSshSemanticDebounceMs);
+    }
     if (send_ && hasFocus()) QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     restartBlink();
 }
 
 void SshTerminal::output(const QByteArray &bytes) {
+    if (!burstTimer_.isValid() || burstTimer_.elapsed() > 250) {
+        burstTimer_.restart();
+        burstBytes_ = bytes.size();
+    } else {
+        burstBytes_ += bytes.size();
+    }
     vterm_input_write(emulator_->term, bytes.constData(), size_t(bytes.size()));
     vterm_screen_flush_damage(emulator_->screen);
     render();
@@ -406,6 +461,8 @@ void SshTerminal::output(const QByteArray &bytes) {
 
 void SshTerminal::reset() {
     emulator_->reset(cells());
+    pendingInputLine_.clear();
+    usedHistoryOrTab_ = false;
     render();
 }
 
@@ -443,7 +500,150 @@ void SshTerminal::updateHighlights() {
             }
         }
     }
-    setExtraSelections(matches_);
+    applyCombinedExtraSelections();
+}
+
+void SshTerminal::applyCombinedExtraSelections() {
+    QList<QTextEdit::ExtraSelection> combined;
+    combined.reserve(semanticSelections_.size() + matches_.size());
+    combined.append(semanticSelections_);
+    combined.append(matches_);
+    setExtraSelections(combined);
+}
+
+void SshTerminal::scheduleSemanticHighlights(int delayMs) {
+    semanticTimer_.start(qMax(1, delayMs));
+}
+
+void SshTerminal::updateSemanticHighlights() {
+    semanticSelections_.clear();
+    if (compiledSemanticRules_.isEmpty() || (emulator_ && emulator_->alternateActive)) {
+        applyCombinedExtraSelections();
+        return;
+    }
+
+    QVector<QTextBlock> visibleBlocks;
+    QTextBlock block = firstVisibleBlock();
+    const int viewportBottom = viewport()->height();
+    int overscanRemaining = 4;
+    while (block.isValid()) {
+        if (!block.isVisible()) {
+            block = block.next();
+            continue;
+        }
+        const QRectF geom = blockBoundingGeometry(block).translated(contentOffset());
+        if (geom.top() > viewportBottom) {
+            if (overscanRemaining <= 0)
+                break;
+            --overscanRemaining;
+        }
+        visibleBlocks.push_back(block);
+        block = block.next();
+    }
+
+    semanticSelections_ = quesail::ui::computeVisibleSemanticHighlights(
+        visibleBlocks, terminalTheme_, compiledSemanticRules_);
+    applyCombinedExtraSelections();
+}
+
+void SshTerminal::setTerminalTheme(const QString &themeId) {
+    terminalTheme_ = quesail::ui::sshTerminalThemeById(themeId);
+    applyTerminalTheme();
+}
+
+void SshTerminal::setSemanticHighlightPreset(const QString &presetId) {
+    semanticPresetId_ = presetId.trimmed().toLower();
+    compiledSemanticRules_ = quesail::ui::compileSshSemanticRules(
+        semanticPresetId_, customSemanticRules_);
+    if (compiledSemanticRules_.isEmpty()) {
+        semanticTimer_.stop();
+        semanticSelections_.clear();
+        applyCombinedExtraSelections();
+    } else {
+        updateSemanticHighlights();
+    }
+}
+
+void SshTerminal::setCustomSemanticRules(const QVector<quesail::ui::SshSemanticHighlightRule> &rules) {
+    customSemanticRules_ = rules;
+    compiledSemanticRules_ = quesail::ui::compileSshSemanticRules(
+        semanticPresetId_, customSemanticRules_);
+    if (compiledSemanticRules_.isEmpty()) {
+        semanticTimer_.stop();
+        semanticSelections_.clear();
+        applyCombinedExtraSelections();
+    } else {
+        updateSemanticHighlights();
+    }
+}
+
+void SshTerminal::applyTerminalTheme() {
+    const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    const auto activeSpec = quesail::activeThemeSpec();
+    const QString bg = terminalTheme_.background.isEmpty() ? activeSpec.editor.background : terminalTheme_.background;
+    const QString fg = terminalTheme_.foreground.isEmpty() ? activeSpec.editor.foreground : terminalTheme_.foreground;
+    const QString selBg = terminalTheme_.selectionBg.isEmpty() ? activeSpec.editor.selectionBg : terminalTheme_.selectionBg;
+    const QString selFg = terminalTheme_.selectionFg.isEmpty() ? activeSpec.editor.selectionFg : terminalTheme_.selectionFg;
+
+    QPalette pal = palette();
+    pal.setColor(QPalette::Base, QColor(bg));
+    pal.setColor(QPalette::Text, QColor(fg));
+    pal.setColor(QPalette::Highlight, QColor(selBg));
+    pal.setColor(QPalette::HighlightedText, QColor(selFg));
+    setPalette(pal);
+
+    setStyleSheet(QStringLiteral(
+        "QPlainTextEdit#sshTerminal { font-family: \"%1\"; background: %2; color: %3; "
+        "selection-background-color: %4; selection-color: %5; }")
+        .arg(QFontInfo(fixed).family(), bg, fg, selBg, selFg));
+
+    if (emulator_)
+        emulator_->applyPaletteFromTerminalTheme();
+    if (!compiledSemanticRules_.isEmpty())
+        updateSemanticHighlights();
+    viewport()->update();
+}
+
+void SshTerminal::setCommandGuard(std::shared_ptr<quesail::ui::SshCommandGuard> guard) {
+    commandGuard_ = std::move(guard);
+}
+
+void SshTerminal::setSshEnvironment(quesail::SshEnvironment env) {
+    sshEnvironment_ = env;
+}
+
+bool SshTerminal::isAlternateScreenActive() const {
+    return emulator_ && emulator_->alternateActive;
+}
+
+bool SshTerminal::checkCommandAllowed(const QString &command) {
+    if (!commandGuard_)
+        return true;
+    const bool altScreen = emulator_ && emulator_->alternateActive;
+    const auto eval = commandGuard_->evaluateInput(command, sshEnvironment_, altScreen);
+    if (eval.action == quesail::ui::SshGuardAction::Allow)
+        return true;
+    if (eval.action == quesail::ui::SshGuardAction::Warn) {
+        if (commandGuardNoticed)
+            commandGuardNoticed(eval, command);
+        return true;
+    }
+    if (confirmGuardedCommand)
+        return confirmGuardedCommand(eval, command);
+    if (eval.action == quesail::ui::SshGuardAction::Block) {
+        if (commandGuardNoticed)
+            commandGuardNoticed(eval, command);
+        return false;
+    }
+    QMessageBox prompt(QMessageBox::Warning,
+                       quesail::trText(QStringLiteral("确认执行高危 SSH 命令")),
+                       quesail::trText(QStringLiteral("%1\n\n%2"))
+                           .arg(eval.summary, command.left(512)),
+                       QMessageBox::Yes | QMessageBox::Cancel,
+                       this);
+    prompt.setTextFormat(Qt::PlainText);
+    prompt.setDefaultButton(QMessageBox::Cancel);
+    return prompt.exec() == QMessageBox::Yes;
 }
 
 int SshTerminal::findNext(bool backwards) {
@@ -539,6 +739,8 @@ void SshTerminal::resizeEvent(QResizeEvent* event) {
     vterm_screen_flush_damage(emulator_->screen);
     if (resized) resized(size.width(), size.height());
     render();
+    if (!compiledSemanticRules_.isEmpty())
+        scheduleSemanticHighlights(quesail::ui::kSshSemanticDebounceMs);
 }
 
 void SshTerminal::focusInEvent(QFocusEvent* event) {
@@ -567,6 +769,40 @@ void SshTerminal::keyPressEvent(QKeyEvent* event) {
 #endif
     const auto mod = modifiers(event->modifiers());
     const auto key = terminalKey(event->key());
+    const bool altActive = emulator_ && emulator_->alternateActive;
+    if (altActive) {
+        pendingInputLine_.clear();
+        usedHistoryOrTab_ = false;
+    } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        const QString screenLine = position_.block().isValid() ? position_.block().text() : QString();
+        const QString screenCmd = quesail::ui::SshCommandGuard::extractCommandFromPromptLine(screenLine);
+        const QString candidate = (usedHistoryOrTab_ || pendingInputLine_.trimmed().isEmpty())
+            ? screenCmd
+            : pendingInputLine_;
+        if (!checkCommandAllowed(candidate)) {
+            event->accept();
+            return;
+        }
+        pendingInputLine_.clear();
+        usedHistoryOrTab_ = false;
+    } else if ((mod & VTERM_MOD_CTRL) &&
+               (event->key() == Qt::Key_C || event->key() == Qt::Key_U || event->key() == Qt::Key_D)) {
+        pendingInputLine_.clear();
+        usedHistoryOrTab_ = false;
+    } else if (event->key() == Qt::Key_Backspace) {
+        if (!pendingInputLine_.isEmpty())
+            pendingInputLine_.chop(1);
+    } else if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down ||
+               event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
+        usedHistoryOrTab_ = true;
+    } else if (!(mod & VTERM_MOD_CTRL) && !event->text().isEmpty()) {
+        const QString t = event->text();
+        for (const QChar ch : t) {
+            if (!ch.isNull() && ch.category() != QChar::Other_Control && pendingInputLine_.size() < 4096)
+                pendingInputLine_.append(ch);
+        }
+    }
+
     if (key != VTERM_KEY_NONE) vterm_keyboard_key(emulator_->term, key, mod);
     else if ((mod & VTERM_MOD_CTRL) && event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z)
         vterm_keyboard_unichar(emulator_->term, uint32_t('a' + event->key() - Qt::Key_A), mod);
@@ -585,7 +821,11 @@ void SshTerminal::inputMethodEvent(QInputMethodEvent* event) {
     for (const auto &attribute : event->attributes())
         if (attribute.type == QInputMethodEvent::Cursor)
             preeditCursor_ = qBound(0, attribute.start, int(preedit_.size()));
-    if (!event->commitString().isEmpty()) send_(event->commitString().toUtf8());
+    if (!event->commitString().isEmpty()) {
+        if (!(emulator_ && emulator_->alternateActive) && pendingInputLine_.size() < 4096)
+            pendingInputLine_.append(event->commitString().left(4096 - pendingInputLine_.size()));
+        send_(event->commitString().toUtf8());
+    }
     QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     event->accept();
     restartBlink();
@@ -607,10 +847,14 @@ void SshTerminal::contextMenuEvent(QContextMenuEvent* event) {
 void SshTerminal::pasteText() {
     if (!send_) return;
     auto text = QApplication::clipboard()->text();
+    const QString bounded = text.left(128 * 1024);
+    if (!checkCommandAllowed(bounded))
+        return;
+    text = bounded;
     text.replace("\r\n", "\n");
     text.replace('\n', '\r');
     text.remove(QChar(27));
-    pasteBytes(text.left(128 * 1024).toUtf8());
+    pasteBytes(text.toUtf8());
 }
 
 bool SshTerminal::insertCommand(const QString &command, bool execute) {
@@ -618,6 +862,8 @@ bool SshTerminal::insertCommand(const QString &command, bool execute) {
     for (const auto character : command)
         if (character.category() == QChar::Other_Control || character == QChar::LineSeparator ||
             character == QChar::ParagraphSeparator) return false;
+    if (!checkCommandAllowed(command))
+        return false;
     pasteBytes(command.toUtf8());
     if (execute) send_(QByteArray(1, '\r'));
     return true;

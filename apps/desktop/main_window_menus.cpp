@@ -397,6 +397,17 @@ void MainWindow::openDbMonitor() {
     auto *pane = new DbMonitorPane(
         &profiles_,
         [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
+    connect(pane, &DbMonitorPane::openPlanOptimizeRequested, this,
+            [this](const quesail::ConnectionProfile &profile, const QString &sql, const QString &sourceLabel) {
+                openLineagePlan();
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    if (auto *lp = qobject_cast<LineagePlanPane *>(tabs_->widget(i))) {
+                        lp->openPlanOptimizationLoop(profile, sql, sourceLabel);
+                        tabs_->setCurrentIndex(i);
+                        break;
+                    }
+                }
+            });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据库监控"));
     tabs_->setCurrentIndex(index);
 }

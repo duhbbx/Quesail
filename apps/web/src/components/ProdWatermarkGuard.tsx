@@ -1,0 +1,51 @@
+import React, { useMemo } from 'react';
+import { Watermark } from 'antd';
+import type { AssetItem } from '../types/api';
+import { useApp } from '../contexts/AppContext';
+import { useI18n } from '../i18n';
+
+interface ProdWatermarkGuardProps {
+  asset: AssetItem | null | undefined;
+  children: React.ReactNode;
+}
+
+export const ProdWatermarkGuard: React.FC<ProdWatermarkGuardProps> = ({ asset, children }) => {
+  const { user, envPolicies, themeSpec } = useApp();
+  const { t } = useI18n();
+
+  const policy = useMemo(
+    () => envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier)),
+    [envPolicies, asset]
+  );
+
+  const shouldRenderWatermark = Boolean(
+    asset && (asset.envTier === 'prod' || policy?.watermarkOn)
+  );
+
+  const content = useMemo(() => {
+    if (!shouldRenderWatermark || !asset) return undefined;
+    const prefix = policy?.watermarkText || t('common.prodWatermarkPrefix');
+    const who = user?.username || 'guest';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    return [prefix, `${asset.assetName} · ${who}`, stamp];
+  }, [shouldRenderWatermark, asset, policy, t, user]);
+
+  if (!shouldRenderWatermark) {
+    return <>{children}</>;
+  }
+
+  const fontColor = themeSpec.isDark ? 'rgba(252, 165, 165, 0.08)' : 'rgba(155, 28, 28, 0.075)';
+
+  return (
+    <Watermark
+      content={content}
+      gap={[140, 120]}
+      rotate={-24}
+      zIndex={20}
+      font={{ color: fontColor, fontSize: 13, fontWeight: 600 }}
+      style={{ height: '100%', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+    >
+      {children}
+    </Watermark>
+  );
+};

@@ -6,6 +6,7 @@
 #include "navigation_pane.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "quesail/consul_commands.hpp"
+#include "structured_code_view.hpp"
 
 #include <QFormLayout>
 #include <QJsonDocument>
@@ -47,9 +48,9 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
     auto* keyBase64=new CheckBox("键使用 Base64",dialog);
     auto* confirmation=new TextInput(dialog);
     confirmation->setPlaceholderText(node.name);
-    auto* value=new JsonCodeEdit(dialog);
+    auto* value=new StructuredCodeEdit(dialog);
     value->setObjectName("etcdKeyValue");
-    value->setJsonFeaturesEnabled(create);
+    value->setFormat(create ? StructuredCodeFormat::Json : StructuredCodeFormat::Plain);
     auto* valueBase64=new CheckBox("值使用 Base64",dialog);
     auto* lifetime=new TextInput(dialog);
     if (consul) lifetime->setPlaceholderText(create ? "可选，默认 0" : "保留或输入新的无符号整数标记");
@@ -105,7 +106,8 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
             text.contains(QChar(0x2028)) || text.contains(QChar(0x2029));
         valueBase64->setChecked(binary && !legacy);
         const bool isPlain = !(binary && !legacy);
-        value->setJsonFeaturesEnabled(isPlain && quesail::ui::looksLikeJsonText(text));
+        value->setFormat(isPlain ? quesail::ui::detectStructuredCodeFormat(text)
+                                 : quesail::ui::StructuredCodeFormat::Plain);
         value->setPlainText(binary && !legacy ? QString::fromLatin1(raw.toBase64()) : text);
     };
     if (needsRevision && node.tableProperties.contains("configurationRevision")) {
@@ -211,6 +213,10 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
     });
     connect(key,&QLineEdit::textChanged,dialog,refresh);
     connect(confirmation,&QLineEdit::textChanged,dialog,refresh);
+    connect(valueBase64,&QCheckBox::toggled,dialog,[value](bool checked) {
+        value->setFormat(checked ? quesail::ui::StructuredCodeFormat::Plain
+                                 : quesail::ui::detectStructuredCodeFormat(value->toPlainText()));
+    });
     connect(dialog,&QDialog::finished,dialog,[=] { if (state->active) state->active->store(true); });
     refresh();
     dialog->show();

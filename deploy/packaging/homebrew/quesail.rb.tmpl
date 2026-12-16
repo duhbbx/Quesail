@@ -1,0 +1,31 @@
+cask "quesail" do
+  arch arm: "Arm", intel: "Intel"
+
+  version "{{VERSION}}"
+  sha256 arm:   "{{MACOS_ARM_SHA256}}",
+         intel: "{{MACOS_INTEL_SHA256}}"
+
+  url "https://github.com/{{REPO}}/releases/download/{{TAG}}/Quesail-{{ASSET_VERSION}}-macOS-#{arch}-Portable.zip",
+      verified: "github.com/{{REPO}}/"
+  name "Quesail"
+  desc "Cross-platform database and infrastructure workbench with AI assistant and MCP server"
+  homepage "https://github.com/{{REPO}}"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  auto_updates true
+  depends_on macos: ">= :monterey"
+
+  app "Quesail.app"
+  binary "#{appdir}/Quesail.app/Contents/MacOS/quesail-cli", target: "quesail-cli"
+
+  zap trash: [
+    "~/Library/Application Support/Quesail",
+    "~/Library/Caches/Quesail",
+    "~/Library/Logs/Quesail",
+    "~/Library/Preferences/app.quesail.database.plist",
+  ]
+end

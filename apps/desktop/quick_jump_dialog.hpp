@@ -2,10 +2,13 @@
 
 #include "components.hpp"
 
+#include <QAction>
 #include <QList>
+#include <QPointer>
 #include <QString>
 
 #include <array>
+#include <functional>
 #include <optional>
 
 class QEvent;
@@ -21,7 +24,10 @@ enum class QuickJumpKind {
     Connection,
     Table,
     View,
-    Routine
+    Routine,
+    Action,
+    History,
+    Snippet
 };
 
 struct QuickJumpEntry {
@@ -33,6 +39,11 @@ struct QuickJumpEntry {
     QString schema;
     QString objectName;
     int tabIndex = -1;
+    // Unified Command Palette extensions (defaulted for aggregate initialization compatibility)
+    QString sqlText;
+    QString shortcutText;
+    QPointer<QAction> action;
+    std::function<void()> callback;
 };
 
 class QuickJumpDialog final : public quesail::ui::Dialog {
@@ -42,6 +53,11 @@ public:
     explicit QuickJumpDialog(const QList<QuickJumpEntry> &entries, QWidget *parent = nullptr);
     ~QuickJumpDialog() override;
 
+    static QList<QuickJumpEntry> collectMenuActionEntries(QWidget *rootWindow);
+    static QList<QuickJumpEntry> collectHistoryEntries(const QString &historyDbPath, int limit = 60);
+    static QList<QuickJumpEntry> collectSnippetEntries(const QString &localStoreFilePath, int limit = 100);
+
+    void addEntries(const QList<QuickJumpEntry> &extraEntries);
     std::optional<QuickJumpEntry> selectedEntry() const;
     void setQueryForTest(const QString &query);
     void setKindEnabled(QuickJumpKind kind, bool enabled);
@@ -49,23 +65,29 @@ public:
     int visibleMatchCount() const;
     QString query() const;
 
+signals:
+    void sqlEntryActivated(const QString &sql, const quesail::QuickJumpEntry &entry);
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void showEvent(QShowEvent *event) override;
 
 private:
-    static constexpr int kKindCount = 5;
+    static constexpr int kKindCount = 8;
     static constexpr int kMaxVisibleMatches = 200;
 
     static int kindIndex(QuickJumpKind kind);
 
+    void populateUnifiedPaletteSources(QWidget *parentWidget);
     void onScopeAllClicked();
     void onScopeKindClicked(QuickJumpKind kind);
     void syncScopeButtons();
     void refreshResults();
     void moveSelection(int delta);
     void acceptCurrentSelection();
+    void dispatchActivatedEntry(const QuickJumpEntry &entry);
     void updateActionStates();
+    void applyPaletteTheme();
 
     QList<QuickJumpEntry> entries_;
     std::array<bool, kKindCount> enabledKinds_{};

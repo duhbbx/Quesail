@@ -1,0 +1,26 @@
+[Unit]
+Description=Quesail C++20 Resident Execution Worker
+Documentation=https://github.com/quesail/quesail
+After=network.target
+
+[Service]
+Type=simple
+User=quesail
+Group=quesail
+RuntimeDirectory=quesail
+RuntimeDirectoryMode=0700
+LimitNOFILE=65536
+ExecStart=/usr/local/bin/quesail-worker \
+  --socket /run/quesail/worker.sock \
+  --pool-idle-timeout 300 \
+  --max-connections 64
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/quesail /var/lib/quesail
+
+[Install]
+WantedBy=multi-user.target

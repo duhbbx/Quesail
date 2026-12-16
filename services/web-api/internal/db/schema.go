@@ -1,0 +1,331 @@
+package db
+
+import (
+	"fmt"
+	"strings"
+)
+
+// ColumnSpec defines a portable table column.
+type ColumnSpec struct {
+	Name       string
+	Type       string
+	NotNull    bool
+	PrimaryKey bool
+	Unique     bool
+}
+
+// IndexSpec defines a non-unique secondary index.
+type IndexSpec struct {
+	Name    string
+	Table   string
+	Columns []string
+}
+
+// TableSpec defines a portable metadata table.
+type TableSpec struct {
+	Name    string
+	Columns []ColumnSpec
+}
+
+// CoreTables lists all 17 core tables from docs/specs/web-db-schema-v1.md plus sys_setting.
+func CoreTables() []TableSpec {
+	return []TableSpec{
+		{
+			Name: "schema_migrations",
+			Columns: []ColumnSpec{
+				{Name: "version_id", Type: "VARCHAR(32)", NotNull: true, PrimaryKey: true},
+				{Name: "applied_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_user",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "username", Type: "VARCHAR(64)", NotNull: true, Unique: true},
+				{Name: "display_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "email", Type: "VARCHAR(128)"},
+				{Name: "pw_hash", Type: "VARCHAR(255)"},
+				{Name: "auth_source", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "is_active", Type: "SMALLINT", NotNull: true},
+				{Name: "must_reset_pw", Type: "SMALLINT", NotNull: true},
+				{Name: "fail_attempts", Type: "INTEGER", NotNull: true},
+				{Name: "locked_until_ms", Type: "BIGINT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_role",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "role_code", Type: "VARCHAR(48)", NotNull: true, Unique: true},
+				{Name: "role_name", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "is_builtin", Type: "SMALLINT", NotNull: true},
+				{Name: "perms_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_user_role",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "role_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "project_id", Type: "VARCHAR(36)"},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_project",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "proj_code", Type: "VARCHAR(48)", NotNull: true, Unique: true},
+				{Name: "proj_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "remark", Type: "VARCHAR(512)"},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_project_member",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "project_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "is_owner", Type: "SMALLINT", NotNull: true},
+				{Name: "scope_json", Type: "CLOB_TEXT"},
+				{Name: "expire_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "data_asset",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "project_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "asset_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "asset_kind", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "driver_key", Type: "VARCHAR(48)", NotNull: true},
+				{Name: "env_tier", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "host", Type: "VARCHAR(255)", NotNull: true},
+				{Name: "port", Type: "INTEGER", NotNull: true},
+				{Name: "db_name", Type: "VARCHAR(128)"},
+				{Name: "username", Type: "VARCHAR(128)"},
+				{Name: "secret_blob", Type: "CLOB_TEXT"},
+				{Name: "read_only", Type: "SMALLINT", NotNull: true},
+				{Name: "rec_enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "network_zone_id", Type: "VARCHAR(36)"},
+				{Name: "jump_profile_id", Type: "VARCHAR(36)"},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "env_policy",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "env_tier", Type: "VARCHAR(16)", NotNull: true, Unique: true},
+				{Name: "watermark_on", Type: "SMALLINT", NotNull: true},
+				{Name: "watermark_text", Type: "VARCHAR(128)"},
+				{Name: "require_ticket", Type: "SMALLINT", NotNull: true},
+				{Name: "allow_direct_ddl", Type: "SMALLINT", NotNull: true},
+				{Name: "ssh_rec_default", Type: "SMALLINT", NotNull: true},
+				{Name: "export_row_cap", Type: "INTEGER", NotNull: true},
+				{Name: "policy_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "ssh_cmd_rule",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "rule_name", Type: "VARCHAR(96)", NotNull: true},
+				{Name: "pattern", Type: "VARCHAR(255)", NotNull: true},
+				{Name: "env_tier", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "action_mode", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "is_enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "remark", Type: "VARCHAR(255)"},
+			},
+		},
+		{
+			Name: "workflow_tpl",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "tpl_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "project_id", Type: "VARCHAR(36)"},
+				{Name: "active_ver_id", Type: "VARCHAR(36)"},
+				{Name: "is_enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "match_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "workflow_ver",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "tpl_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "ver_num", Type: "INTEGER", NotNull: true},
+				{Name: "graph_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "created_by", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sql_ticket",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "ticket_no", Type: "VARCHAR(32)", NotNull: true, Unique: true},
+				{Name: "ticket_kind", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "project_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "env_tier", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "applicant_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "workflow_ver_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "cur_node_id", Type: "VARCHAR(64)"},
+				{Name: "ticket_state", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "risk_level", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "title", Type: "VARCHAR(200)", NotNull: true},
+				{Name: "payload_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "policy_json", Type: "CLOB_TEXT"},
+				{Name: "rollback_sql", Type: "CLOB_TEXT"},
+				{Name: "exec_log_json", Type: "CLOB_TEXT"},
+				{Name: "sched_exec_ms", Type: "BIGINT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "ticket_approval",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "ticket_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "node_id", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "approver_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "decision", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "remark", Type: "VARCHAR(512)"},
+				{Name: "decided_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "inspect_schedule",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "cron_expr", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "is_enabled", Type: "SMALLINT", NotNull: true},
+				{Name: "webhook_url", Type: "VARCHAR(512)"},
+				{Name: "last_run_ms", Type: "BIGINT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "inspect_report",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "schedule_id", Type: "VARCHAR(36)"},
+				{Name: "score", Type: "INTEGER", NotNull: true},
+				{Name: "summary_txt", Type: "VARCHAR(512)", NotNull: true},
+				{Name: "report_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "triggered_by", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "captured_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "audit_log",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "user_id", Type: "VARCHAR(36)"},
+				{Name: "username", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "asset_id", Type: "VARCHAR(36)"},
+				{Name: "env_tier", Type: "VARCHAR(16)"},
+				{Name: "op_kind", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "op_action", Type: "VARCHAR(64)", NotNull: true},
+				{Name: "risk_level", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "client_ip", Type: "VARCHAR(64)"},
+				{Name: "detail_json", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "ssh_recording",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "env_tier", Type: "VARCHAR(16)", NotNull: true},
+				{Name: "storage_key", Type: "VARCHAR(255)", NotNull: true},
+				{Name: "file_bytes", Type: "BIGINT", NotNull: true},
+				{Name: "duration_ms", Type: "BIGINT", NotNull: true},
+				{Name: "truncated", Type: "SMALLINT", NotNull: true},
+				{Name: "started_ms", Type: "BIGINT", NotNull: true},
+				{Name: "ended_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "sys_setting",
+			Columns: []ColumnSpec{
+				{Name: "setting_key", Type: "VARCHAR(64)", NotNull: true, PrimaryKey: true},
+				{Name: "setting_val", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+	}
+}
+
+// CoreIndexes lists all secondary indexes matching web-db-schema-v1.md.
+func CoreIndexes() []IndexSpec {
+	return []IndexSpec{
+		{Name: "idx_ur_user", Table: "sys_user_role", Columns: []string{"user_id"}},
+		{Name: "idx_ur_role", Table: "sys_user_role", Columns: []string{"role_id"}},
+		{Name: "idx_pm_proj", Table: "sys_project_member", Columns: []string{"project_id"}},
+		{Name: "idx_pm_user", Table: "sys_project_member", Columns: []string{"user_id"}},
+		{Name: "idx_asset_proj", Table: "data_asset", Columns: []string{"project_id"}},
+		{Name: "idx_wfv_tpl", Table: "workflow_ver", Columns: []string{"tpl_id"}},
+		{Name: "idx_tkt_proj", Table: "sql_ticket", Columns: []string{"project_id"}},
+		{Name: "idx_tkt_state", Table: "sql_ticket", Columns: []string{"ticket_state"}},
+		{Name: "idx_ta_tkt", Table: "ticket_approval", Columns: []string{"ticket_id"}},
+		{Name: "idx_is_asset", Table: "inspect_schedule", Columns: []string{"asset_id"}},
+		{Name: "idx_ir_asset", Table: "inspect_report", Columns: []string{"asset_id"}},
+		{Name: "idx_ir_time", Table: "inspect_report", Columns: []string{"captured_ms"}},
+		{Name: "idx_aud_user", Table: "audit_log", Columns: []string{"user_id"}},
+		{Name: "idx_aud_time", Table: "audit_log", Columns: []string{"created_ms"}},
+		{Name: "idx_rec_asset", Table: "ssh_recording", Columns: []string{"asset_id"}},
+	}
+}
+
+// BuildCreateTableDDL renders a portable CREATE TABLE DDL statement for the given dialect.
+func BuildCreateTableDDL(d Dialect, tbl TableSpec, ifNotExists bool) string {
+	var cols []string
+	var pks []string
+	for _, c := range tbl.Columns {
+		colLine := fmt.Sprintf("  %s %s", c.Name, d.MapType(c.Type))
+		if c.NotNull {
+			colLine += " NOT NULL"
+		}
+		if c.Unique && !c.PrimaryKey {
+			colLine += " UNIQUE"
+		}
+		cols = append(cols, colLine)
+		if c.PrimaryKey {
+			pks = append(pks, c.Name)
+		}
+	}
+	if len(pks) > 0 {
+		cols = append(cols, fmt.Sprintf("  CONSTRAINT pk_%s PRIMARY KEY (%s)", tbl.Name, strings.Join(pks, ", ")))
+	}
+	header := "CREATE TABLE "
+	if ifNotExists && d != DialectOracle {
+		header = "CREATE TABLE IF NOT EXISTS "
+	}
+	return fmt.Sprintf("%s%s (\n%s\n)%s", header, tbl.Name, strings.Join(cols, ",\n"), d.TableSuffix())
+}
+
+// BuildCreateIndexDDL renders a portable CREATE INDEX DDL statement for the given dialect.
+func BuildCreateIndexDDL(d Dialect, idx IndexSpec, ifNotExists bool) string {
+	clause := "CREATE INDEX "
+	if ifNotExists && (d == DialectSQLite || d == DialectPostgreSQL) {
+		clause = "CREATE INDEX IF NOT EXISTS "
+	}
+	return fmt.Sprintf("%s%s ON %s (%s)", clause, idx.Name, idx.Table, strings.Join(idx.Columns, ", "))
+}

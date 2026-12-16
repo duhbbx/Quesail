@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Quesail out-of-process WorkspaceTool / AiTool example plugin: Custom PII & Secret Masking Tool."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import signal
+import sys
+from typing import Any
+
+PLUGIN_ID = "com.quesail.example.custom-masking-tool"
+PLUGIN_NAME = "自定义敏感数据脱敏工具"
+PLUGIN_VERSION = "1.0.0"
+HOST_API_VERSION = 1
+MAX_ROWS = 10000
+MAX_COLS = 256
+MAX_TEXT_BYTES = 256 * 1024
+
+MOBILE_RE = re.compile(r"^(\+?86[-\s]?)?(1[3-9]\d{9})$")
+EMAIL_RE = re.compile(r"^([^@\s]+)@([^@\s]+\.[^@\s]+)$")
+ID_CARD_RE = re.compile(r"^(\d{6})(?:\d{8})(\d{3}[\dXx])$")
+BANK_CARD_RE = re.compile(r"^(\d{4})\d{6,11}(\d{4})$")
+
+SECRET_COL_RE = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)")
+MOBILE_COL_RE = re.compile(r"(?i)(mobile|phone|tel|cell)")
+EMAIL_COL_RE = re.compile(r"(?i)(email|mail)")
+ID_CARD_COL_RE = re.compile(r"(?i)(id[_-]?card|identity|ssn|cert[_-]?no)")
+BANK_COL_RE = re.compile(r"(?i)(bank[_-]?card|card[_-]?no|pan|iban)")
+
+TEXT_PATTERNS: list[tuple[str, re.Pattern[str], Any]] = [
+    (
+        "dsn_password",
+        re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]{1,128})(@)"),
+        lambda m: f"{m.group(1)}***{m.group(3)}",
+    ),
+    (
+        "kv_secret",
+        re.compile(r"(?i)\b(password|passwd|secret|api_key|token)\s*(=|:)\s*(['\"]?)([^'\"\s;,]+)\3"),
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}***{m.group(3)}",
+    ),
+    (
+        "bearer",
+        re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._\-]{8,})"),
+        lambda m: f"{m.group(1)}***",
+    ),
+    (
+        "cn_mobile",
+        re.compile(r"(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)"),
+        lambda m: f"{m.group(1)}****{m.group(3)}",
+    ),
+    (
+        "email",
+        re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"),
+        lambda m: f"{m.group(1)}***@{m.group(2)}",
+    ),
+]
+
+
+def _handle_sigterm(_signum: int, _frame: Any) -> None:
+    sys.exit(0)
+
+
+def _rpc_result(req_id: Any, result: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def _mask_keep(raw: str, keep_prefix: int, keep_suffix: int, mask_char: str) -> str:
+    if not raw:
+        return raw
+    n = len(raw)
+    if keep_prefix + keep_suffix >= n:
+        return mask_char * n
+    masked_len = max(1, n - keep_prefix - keep_suffix)
+    prefix = raw[:keep_prefix] if keep_prefix > 0 else ""
+    suffix = raw[-keep_suffix:] if keep_suffix > 0 else ""
+    return f"{prefix}{mask_char * masked_len}{suffix}"
+
+
+def _mask_cell(col_name: str, val: Any, custom_rules: list[dict[str, Any]]) -> tuple[Any, bool]:
+    if val is None or isinstance(val, (bool, int, float)):
+        return val, False
+    raw = str(val)
+    if not raw:
+        return val, False
+
+    for rule in custom_rules:
+        pattern = str(rule.get("columnPattern") or "")
+        if pattern:
+            try:
+                if re.search(pattern, col_name, re.IGNORECASE):
+                    keep_pre = max(0, int(rule.get("keepPrefix", 2)))
+                    keep_suf = max(0, int(rule.get("keepSuffix", 2)))
+                    mask_char = str(rule.get("maskChar") or "*")[:1] or "*"
+                    return _mask_keep(raw, keep_pre, keep_suf, mask_char), True
+            except re.error:
+                continue
+
+    if SECRET_COL_RE.search(col_name):
+        return "***REDACTED***", True
+
+    if MOBILE_COL_RE.search(col_name) or MOBILE_RE.match(raw):
+        m = MOBILE_RE.match(raw)
+        if m:
+            prefix = m.group(1) or ""
+            digits = m.group(2)
+            return f"{prefix}{digits[:3]}****{digits[-4:]}", True
+        return _mask_keep(raw, 3, 4, "*"), True
+
+    if EMAIL_COL_RE.search(col_name) or EMAIL_RE.match(raw):
+        m = EMAIL_RE.match(raw)
+        if m:
+            local = m.group(1)
+            domain = m.group(2)
+            head = local[0] if local else "*"
+            return f"{head}***@{domain}", True
+
+    if ID_CARD_COL_RE.search(col_name) or ID_CARD_RE.match(raw):
+        m = ID_CARD_RE.match(raw)
+        if m:
+            return f"{m.group(1)}********{m.group(2)}", True
+        return _mask_keep(raw, 3, 4, "*"), True
+
+    if BANK_COL_RE.search(col_name) or BANK_CARD_RE.match(raw):
+        m = BANK_CARD_RE.match(raw)
+        if m:
+            return f"{m.group(1)}********{m.group(2)}", True
+        return _mask_keep(raw, 4, 4, "*"), True
+
+    return val, False
+
+
+def mask_rows(params: dict[str, Any]) -> dict[str, Any]:
+    columns = params.get("columns")
+    rows = params.get("rows")
+    if not isinstance(columns, list) or not isinstance(rows, list):
+        raise ValueError("params.columns and params.rows must be arrays")
+
+    bounded_cols = [str(c) for c in columns[:MAX_COLS]]
+    raw_rules = params.get("rules")
+    custom_rules = [r for r in raw_rules if isinstance(r, dict)] if isinstance(raw_rules, list) else []
+
+    masked_rows: list[list[Any]] = []
+    masked_cells = 0
+    for row in rows[:MAX_ROWS]:
+        if not isinstance(row, list):
+            continue
+        out_row: list[Any] = []
+        for idx, col_name in enumerate(bounded_cols):
+            cell_val = row[idx] if idx < len(row) else None
+            masked_val, changed = _mask_cell(col_name, cell_val, custom_rules)
+            if changed:
+                masked_cells += 1
+            out_row.append(masked_val)
+        masked_rows.append(out_row)
+
+    return {
+        "columns": bounded_cols,
+        "rows": masked_rows,
+        "rowCount": len(masked_rows),
+        "maskedCells": masked_cells,
+        "truncatedRows": max(0, len(rows) - MAX_ROWS),
+    }
+
+
+def mask_text(params: dict[str, Any]) -> dict[str, Any]:
+    text = params.get("text")
+    if not isinstance(text, str):
+        raise ValueError("params.text must be a string")
+    bounded = text[:MAX_TEXT_BYTES]
+    redactions = 0
+    applied: list[str] = []
+    for name, pattern, repl in TEXT_PATTERNS:
+        bounded, count = pattern.subn(repl, bounded)
+        if count > 0:
+            redactions += count
+            applied.append(name)
+    return {
+        "maskedText": bounded,
+        "redactions": redactions,
+        "appliedPatterns": applied,
+    }
+
+
+def dispatch_request(req: dict[str, Any]) -> dict[str, Any]:
+    if req.get("jsonrpc") != "2.0" or "id" not in req or not isinstance(req.get("method"), str):
+        return _rpc_error(req.get("id", 0), -32600, "Invalid JSON-RPC 2.0 request")
+
+    req_id = req["id"]
+    method = req["method"]
+    params = req.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _rpc_error(req_id, -32602, "params must be a JSON object")
+
+    if method == "plugin.handshake":
+        return _rpc_result(req_id, {
+            "id": PLUGIN_ID,
+            "name": PLUGIN_NAME,
+            "version": PLUGIN_VERSION,
+            "apiVersion": HOST_API_VERSION,
+            "capabilities": ["workspaceTool", "aiTool"],
+            "methods": ["plugin.handshake", "tool.describe", "mask.rows", "mask.text"],
+        })
+    if method == "tool.describe":
+        return _rpc_result(req_id, {
+            "toolId": "custom-masking-tool",
+            "displayName": PLUGIN_NAME,
+            "extensionPoints": ["workspaceTool", "aiTool"],
+            "actions": [
+                {"method": "mask.rows", "description": "Mask PII and secret columns in tabular query results"},
+                {"method": "mask.text", "description": "Redact credentials and PII in SQL or AI prompt text"},
+            ],
+        })
+    if method == "mask.rows":
+        try:
+            return _rpc_result(req_id, mask_rows(params))
+        except ValueError as exc:
+            return _rpc_error(req_id, -32602, str(exc))
+    if method == "mask.text":
+        try:
+            return _rpc_result(req_id, mask_text(params))
+        except ValueError as exc:
+            return _rpc_error(req_id, -32602, str(exc))
+
+    return _rpc_error(req_id, -32601, f"Method not found: {method}")
+
+
+def run_stdio_loop() -> int:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            resp = _rpc_error(0, -32700, f"Parse error: {exc}")
+        else:
+            if not isinstance(req, dict):
+                resp = _rpc_error(0, -32600, "Request must be a JSON object")
+            else:
+                resp = dispatch_request(req)
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    signal.signal(signal.SIGINT, _handle_sigterm)
+    parser = argparse.ArgumentParser(description="Quesail Custom PII & Secret Masking Plugin")
+    parser.add_argument("--stdio", action="store_true", help="Run JSON-RPC 2.0 loop over stdin/stdout")
+    parser.add_argument("--describe", action="store_true", help="Print tool metadata as JSON")
+    args = parser.parse_args()
+
+    if args.describe:
+        print(json.dumps(dispatch_request({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tool.describe",
+            "params": {},
+        }), ensure_ascii=False, indent=2))
+        return 0
+    return run_stdio_loop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

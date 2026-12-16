@@ -857,6 +857,43 @@ void ConnectionDialog::buildSettings() {
     h2Mode_->setObjectName("h2ConnectionMode");
     h2Mode_->addItems({"TCP 服务", "本地文件"});
     general_->addRow("名称", name_);
+    environmentField_ = new QWidget;
+    environmentField_->setObjectName("connectionEnvironmentField");
+    auto* envContainerLayout = new QVBoxLayout(environmentField_);
+    envContainerLayout->setContentsMargins(0, 0, 0, 0);
+    envContainerLayout->setSpacing(5);
+    auto* envControlRow = new QHBoxLayout;
+    envControlRow->setContentsMargins(0, 0, 0, 0);
+    envControlRow->setSpacing(6);
+    envDevBtn_ = new Button("开发", "envTierDevBtn", QuickActionIcon::Check);
+    envTestBtn_ = new Button("测试", "envTierTestBtn", QuickActionIcon::Info);
+    envProdBtn_ = new Button("生产", "envTierProdBtn", QuickActionIcon::Protection);
+    for (auto* tierBtn : {envDevBtn_, envTestBtn_, envProdBtn_}) {
+        tierBtn->setCheckable(true);
+        tierBtn->setProperty("envTierChip", true);
+        envControlRow->addWidget(tierBtn);
+    }
+    environment_ = new quesail::ui::Select;
+    environment_->setObjectName("connectionEnvironment");
+    environment_->addItem(quesail::trText(QStringLiteral("开发（Development）")), int(quesail::ConnectionEnvironment::Development));
+    environment_->addItem(quesail::trText(QStringLiteral("测试（Testing）")), int(quesail::ConnectionEnvironment::Testing));
+    environment_->addItem(quesail::trText(QStringLiteral("生产（Production）")), int(quesail::ConnectionEnvironment::Production));
+    environment_->addItem(quesail::trText(QStringLiteral("未指定（默认）")), int(quesail::ConnectionEnvironment::Unspecified));
+    environment_->addItem(quesail::trText(QStringLiteral("预发（Staging · 兼容）")), int(quesail::ConnectionEnvironment::Staging));
+    envControlRow->addWidget(environment_, 1);
+    envContainerLayout->addLayout(envControlRow);
+    environmentPolicyHint_ = new QLabel;
+    environmentPolicyHint_->setObjectName("connectionEnvironmentPolicyHint");
+    environmentPolicyHint_->setWordWrap(true);
+    environmentPolicyHint_->setTextFormat(Qt::PlainText);
+    envContainerLayout->addWidget(environmentPolicyHint_);
+    general_->addRow("环境级别", environmentField_);
+    connect(envDevBtn_, &QToolButton::clicked, this, [this] { selectEnvironmentTier(quesail::ConnectionEnvironment::Development); });
+    connect(envTestBtn_, &QToolButton::clicked, this, [this] { selectEnvironmentTier(quesail::ConnectionEnvironment::Testing); });
+    connect(envProdBtn_, &QToolButton::clicked, this, [this] { selectEnvironmentTier(quesail::ConnectionEnvironment::Production); });
+    connect(environment_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { updateEnvironmentPolicyHint(); });
+    bindThemeRefresh(this, [this] { updateEnvironmentPolicyHint(); });
+    updateEnvironmentPolicyHint();
     const QString tenantHelp = quesail::trText(QStringLiteral("选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。"));
     auto* tenantLabel = new QWidget;
     auto* tenantLabelLayout = inlineRow(tenantLabel);
@@ -1126,14 +1163,6 @@ void ConnectionDialog::buildSettings() {
         if(target!=kind_) chooseDriver(target);
     });
     group_=new quesail::ui::Select;group_->setObjectName("connectionGroup");group_->addItem("我的连接",QString{});for(const auto& g:groups_)group_->addItem(g.name,g.id);advanced->addRow("所属分组",group_);
-    environment_=new quesail::ui::Select;environment_->setObjectName("connectionEnvironment");
-    for (const auto env : {quesail::ConnectionEnvironment::Unspecified,
-                           quesail::ConnectionEnvironment::Development,
-                           quesail::ConnectionEnvironment::Testing,
-                           quesail::ConnectionEnvironment::Staging,
-                           quesail::ConnectionEnvironment::Production})
-        environment_->addItem(quesail::connectionEnvironmentLabel(env), int(env));
-    advanced->addRow("环境标签", environment_);
     version_=new quesail::ui::Select;version_->setObjectName("versionSelect");advanced->addRow("服务端版本",version_);readOnly_=new quesail::ui::CheckBox("使用只读会话");readOnly_->setObjectName("connectionReadOnly");extra_->sessionForm->addRow(readOnly_);
     mongoAuthDatabase_ = new quesail::ui::TextInput;
     mongoAuthDatabase_->setObjectName("mongoAuthDatabase");
@@ -1532,7 +1561,7 @@ void ConnectionDialog::chooseDriver(K kind) {
     ldapStartTls_->setEnabled(!p.tls);
     ldapMaskSecrets_->setChecked(p.ldap.maskSecrets);
     {QSignalBlocker block(h2Mode_);h2Mode_->setCurrentIndex(p.h2File?1:0);}
-    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));if(environment_)environment_->setCurrentIndex(qMax(0,environment_->findData(int(p.environment))));tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==quesail::CredentialSource::Passwordless);updateCredentialInputStates();
+    updateDriver();extra_->setProfile(p);mongoAuthDatabase_->setText(p.mongoAuthDatabase);name_->setText(p.name);host_->setText(p.host);port_->setValue(p.port);database_->setText(p.database);initialDatabase_->setText(p.database);user_->setText(p.user);password_->setText(p.password);version_->setCurrentIndex(qMax(0,version_->findData(QVariant::fromValue(p.version))));group_->setCurrentIndex(qMax(0,group_->findData(p.groupId)));if(environment_)environment_->setCurrentIndex(qMax(0,environment_->findData(int(p.environment))));updateEnvironmentPolicyHint();tls_->setChecked(p.tls);readOnly_->setChecked(p.readOnly && readOnly_->isEnabled());passwordless_->setChecked(p.credentialSource==quesail::CredentialSource::Passwordless);updateCredentialInputStates();
     if (picker_) {
         const auto cardKind = quesail::isOceanBase(kind) ? K::OceanBase : kind;
         if (auto* card = picker_->findChild<QToolButton*>("choose_" + quesail::databaseKindKey(cardKind)))
@@ -1559,6 +1588,7 @@ void ConnectionDialog::updateDriver() {
         delete row.fieldItem;
         if (standaloneSsh) target->insertRow(sshRow, label, field);
         else if (field == name_) target->insertRow(0, label, field);
+        else if (field == environmentField_) target->insertRow(1, label, field);
         else {
             int position = target->rowCount();
             QFormLayout::ItemRole role;
@@ -1568,6 +1598,7 @@ void ConnectionDialog::updateDriver() {
     };
     moveField(name_, general_, "名称", 0);
     moveField(group_, extra_->advancedForm, "所属分组", 1);
+    moveField(environmentField_, general_, "环境级别", 2);
     name_->setPlaceholderText(standaloneSsh ? "例如：开发服务器"
         : isStorage ? "例如：生产环境 OSS 存储"
         : isK8s ? "例如：生产 K8s 集群"
@@ -2080,6 +2111,90 @@ void ConnectionDialog::editSshRoute() {
     updateSshRouteLabel();
     setResult({});
 }
+
+void ConnectionDialog::selectEnvironmentTier(quesail::ConnectionEnvironment env) {
+    if (!environment_)
+        return;
+    const int idx = environment_->findData(int(env));
+    if (idx >= 0)
+        environment_->setCurrentIndex(idx);
+    updateEnvironmentPolicyHint();
+}
+
+void ConnectionDialog::updateEnvironmentPolicyHint() {
+    if (!environment_ || !environmentPolicyHint_)
+        return;
+    const auto env = static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());
+    if (envDevBtn_)
+        envDevBtn_->setChecked(env == quesail::ConnectionEnvironment::Development);
+    if (envTestBtn_)
+        envTestBtn_->setChecked(env == quesail::ConnectionEnvironment::Testing);
+    if (envProdBtn_)
+        envProdBtn_->setChecked(env == quesail::ConnectionEnvironment::Production);
+
+    const auto &c = quesail::activeThemeSpec().colors;
+    QString bg = c.bgSubtle;
+    QString fg = c.textSecondary;
+    QString border = c.border;
+    QString hint;
+
+    switch (env) {
+    case quesail::ConnectionEnvironment::Development:
+        bg = c.badgeDevBg;
+        fg = c.badgeDevFg;
+        border = c.badgeDevFg;
+        hint = quesail::trText(QStringLiteral(
+            "开发策略：允许直接执行 DDL/DML，仅对无 WHERE 整表删除等极高危语句轻量提示；默认不强制只读，无生产水印。"));
+        break;
+    case quesail::ConnectionEnvironment::Testing:
+        bg = c.badgeTestBg;
+        fg = c.badgeTestFg;
+        border = c.badgeTestFg;
+        hint = quesail::trText(QStringLiteral(
+            "测试策略：高危写操作与 DDL 变更弹出二次确认并提示回滚脚本；SSH 高危运维命令需二次确认放行；无生产水印。"));
+        break;
+    case quesail::ConnectionEnvironment::Production:
+        bg = c.badgeProdBg;
+        fg = c.badgeProdFg;
+        border = c.badgeProdFg;
+        hint = quesail::trText(QStringLiteral(
+            "生产策略：建议启用只读连接与高危语句拦截护栏；查询、网格、设计器与 SSH 视图将叠加「生产环境 · PRODUCTION」防误操作水印。"));
+        break;
+    case quesail::ConnectionEnvironment::Staging:
+        bg = c.badgeStagingBg;
+        fg = c.badgeStagingFg;
+        border = c.badgeStagingFg;
+        hint = quesail::trText(QStringLiteral(
+            "预发兼容策略：向下兼容已有 Staging 配置，按准生产策略执行高危操作二次确认与回滚提示。"));
+        break;
+    case quesail::ConnectionEnvironment::Unspecified:
+        hint = quesail::trText(QStringLiteral(
+            "未指定环境：使用通用默认安全提示；建议明确选择「开发 / 测试 / 生产」以启用三级防呆策略与生产水印。"));
+        break;
+    }
+
+    environmentPolicyHint_->setText(hint);
+    environmentPolicyHint_->setStyleSheet(
+        QStringLiteral("QLabel#connectionEnvironmentPolicyHint {"
+                       " background:%1; color:%2; border:1px solid %3; border-radius:6px;"
+                       " padding:5px 8px; font-size:11px; }")
+            .arg(bg, fg, border));
+
+    auto styleTier = [&](quesail::ui::Button *btn, const QString &tierBg, const QString &tierFg) {
+        if (!btn)
+            return;
+        btn->setStyleSheet(
+            QStringLiteral("QToolButton[envTierChip=\"true\"] {"
+                           " background:%1; color:%2; border:1px solid %3; border-radius:5px; padding:3px 9px; }"
+                           "QToolButton[envTierChip=\"true\"]:checked {"
+                           " background:%4; color:%5; border:1px solid %5; font-weight:600; }"
+                           "QToolButton[envTierChip=\"true\"]:hover { border-color:%6; }")
+                .arg(c.bgSubtle, c.textSecondary, c.border, tierBg, tierFg, c.borderFocus));
+    };
+    styleTier(envDevBtn_, c.badgeDevBg, c.badgeDevFg);
+    styleTier(envTestBtn_, c.badgeTestBg, c.badgeTestFg);
+    styleTier(envProdBtn_, c.badgeProdBg, c.badgeProdFg);
+}
 void ConnectionDialog::refreshSerialDevices() {
     if (!serialDevice_) return;
     const QString prev = serialDevice_->currentText().trimmed();
@@ -2353,6 +2468,19 @@ void ConnectionDialog::changeEvent(QEvent *event) {
     QDialog::changeEvent(event);
     if (event && event->type() == QEvent::LanguageChange) {
         updateSshRouteLabel();
+        if (environment_) {
+            const auto updateComboText = [&](quesail::ConnectionEnvironment env, const QString &key) {
+                const int idx = environment_->findData(int(env));
+                if (idx >= 0)
+                    environment_->setItemText(idx, quesail::trText(key));
+            };
+            updateComboText(quesail::ConnectionEnvironment::Development, QStringLiteral("开发（Development）"));
+            updateComboText(quesail::ConnectionEnvironment::Testing, QStringLiteral("测试（Testing）"));
+            updateComboText(quesail::ConnectionEnvironment::Production, QStringLiteral("生产（Production）"));
+            updateComboText(quesail::ConnectionEnvironment::Unspecified, QStringLiteral("未指定（默认）"));
+            updateComboText(quesail::ConnectionEnvironment::Staging, QStringLiteral("预发（Staging · 兼容）"));
+        }
+        updateEnvironmentPolicyHint();
         if (oceanBaseTenantHint_) {
             const QString tenantHelp = QStringLiteral(
                 "选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，"

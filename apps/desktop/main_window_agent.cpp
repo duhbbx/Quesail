@@ -577,6 +577,16 @@ void MainWindow::openQuickJump() {
     }
 
     quesail::QuickJumpDialog dialog(entries, this);
+    connect(&dialog, &quesail::QuickJumpDialog::sqlEntryActivated, this,
+            [this](const QString &sql, const quesail::QuickJumpEntry &entry) {
+                if (auto *qp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
+                    if (qp->editor && !qp->editor->isReadOnly()) {
+                        qp->editor->textCursor().insertText(sql);
+                        return;
+                    }
+                }
+                newQuery(sql, entry.connectionId);
+            });
     if (dialog.exec() != QDialog::Accepted)
         return;
     const auto chosen = dialog.selectedEntry();
@@ -584,6 +594,10 @@ void MainWindow::openQuickJump() {
         return;
 
     switch (chosen->kind) {
+    case quesail::QuickJumpKind::Action:
+    case quesail::QuickJumpKind::History:
+    case quesail::QuickJumpKind::Snippet:
+        break;
     case quesail::QuickJumpKind::Tab:
         if (chosen->tabIndex >= 0 && chosen->tabIndex < tabs_->count())
             tabs_->setCurrentIndex(chosen->tabIndex);

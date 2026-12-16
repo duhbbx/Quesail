@@ -1,10 +1,12 @@
 #include "db_monitor_pane.hpp"
+#include "lineage_plan_pane.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 
 #include <QAbstractTableModel>
+#include <QAction>
 #include <QBrush>
 #include <QColor>
 #include <QDateTime>
@@ -561,6 +563,12 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     cancelQueryBtn_ = new Button(QStringLiteral("终止查询"), QStringLiteral("dbMonitorCancelQuery"), Icon::Pause, sessionsPage);
     killSessionBtn_ = new Button(QStringLiteral("断开会话"), QStringLiteral("dbMonitorKillSession"), Icon::Disconnect, sessionsPage);
     killSessionBtn_->setProperty("destructive", true);
+    sessionAnalyzePlanBtn_ = new Button(QStringLiteral("查看执行计划与 AI 优化"),
+                                        QStringLiteral("dbMonitorSessionAnalyzePlan"),
+                                        Icon::Outline,
+                                        sessionsPage);
+    sessionAnalyzePlanBtn_->setProperty("primary", true);
+    sessionTools->addWidget(sessionAnalyzePlanBtn_);
     sessionTools->addWidget(cancelQueryBtn_);
     sessionTools->addWidget(killSessionBtn_);
     sessionsLayout->addLayout(sessionTools);
@@ -622,6 +630,20 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     slowLayout->setContentsMargins(6, 6, 6, 6);
     slowLayout->setSpacing(6);
 
+    auto *slowTools = new QHBoxLayout;
+    slowTools->setSpacing(6);
+    auto *slowHint = new QLabel(QStringLiteral("选中慢查询后可发送至执行计划与 AI 优化工作台进行算子 Diff 与索引分析"), slowPage);
+    slowHint->setObjectName(QStringLiteral("muted"));
+    slowHint->setTextFormat(Qt::PlainText);
+    slowTools->addWidget(slowHint, 1);
+    slowAnalyzePlanBtn_ = new Button(QStringLiteral("查看执行计划与 AI 优化"),
+                                     QStringLiteral("dbMonitorSlowAnalyzePlan"),
+                                     Icon::Outline,
+                                     slowPage);
+    slowAnalyzePlanBtn_->setProperty("primary", true);
+    slowTools->addWidget(slowAnalyzePlanBtn_);
+    slowLayout->addLayout(slowTools);
+
     auto *slowSplitter = new QSplitter(Qt::Vertical, slowPage);
     slowSplitter->setChildrenCollapsible(false);
 
@@ -680,6 +702,23 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
             });
     connect(cancelQueryBtn_, &QToolButton::clicked, this, [this] { requestTerminateSession(true); });
     connect(killSessionBtn_, &QToolButton::clicked, this, [this] { requestTerminateSession(false); });
+    connect(sessionAnalyzePlanBtn_, &QToolButton::clicked, this,
+            [this] { openSelectedSqlInPlanOptimizer(false); });
+    sessionTable_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(sessionTable_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QModelIndex idx = sessionTable_->indexAt(pos);
+        if (!idx.isValid())
+            return;
+        sessionTable_->setCurrentIndex(idx);
+        const auto *s = sessionModel_->sessionAt(idx.row());
+        if (!s || s->sqlText.trimmed().isEmpty())
+            return;
+        ContextMenu menu(this);
+        auto *act = addIconAction(menu, Icon::Outline, QStringLiteral("查看执行计划与 AI 优化"),
+                                  this, [this] { openSelectedSqlInPlanOptimizer(false); });
+        act->setObjectName(QStringLiteral("dbMonitorContextSessionAnalyzePlan"));
+        menu.execAt(sessionTable_->viewport()->mapToGlobal(pos), sessionTable_);
+    });
 
     connect(lockTree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *, QTreeWidgetItem *) {
         updateLockTreeSqlPreview();
@@ -687,7 +726,25 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     connect(slowQueryTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex &, const QModelIndex &) {
                 updateSlowQuerySqlPreview();
+                updateActionStates();
             });
+    connect(slowAnalyzePlanBtn_, &QToolButton::clicked, this,
+            [this] { openSelectedSqlInPlanOptimizer(true); });
+    slowQueryTable_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(slowQueryTable_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QModelIndex idx = slowQueryTable_->indexAt(pos);
+        if (!idx.isValid())
+            return;
+        slowQueryTable_->setCurrentIndex(idx);
+        const auto *entry = slowQueryModel_->entryAt(idx.row());
+        if (!entry || entry->sqlDigest.trimmed().isEmpty())
+            return;
+        ContextMenu menu(this);
+        auto *act = addIconAction(menu, Icon::Outline, QStringLiteral("查看执行计划与 AI 优化"),
+                                  this, [this] { openSelectedSqlInPlanOptimizer(true); });
+        act->setObjectName(QStringLiteral("dbMonitorContextSlowAnalyzePlan"));
+        menu.execAt(slowQueryTable_->viewport()->mapToGlobal(pos), slowQueryTable_);
+    });
 
     populateConnections();
     updateActionStates();
@@ -1130,8 +1187,72 @@ void DbMonitorPane::updateActionStates() {
     stopBtn_->setEnabled(refreshInFlight_ || terminateInFlight_ || autoRunning);
 
     const QModelIndex idx = sessionTable_->currentIndex();
-    const bool hasSession = idx.isValid() && sessionModel_->sessionAt(idx.row()) != nullptr;
+    const auto *session = idx.isValid() ? sessionModel_->sessionAt(idx.row()) : nullptr;
+    const bool hasSession = session != nullptr;
+    const bool hasSessionSql = session && !session->sqlText.trimmed().isEmpty();
     const bool canKill = hasSession && !busy && quesail::supportsSessionTermination(activeDriver_);
     cancelQueryBtn_->setEnabled(canKill);
     killSessionBtn_->setEnabled(canKill);
+    if (sessionAnalyzePlanBtn_)
+        sessionAnalyzePlanBtn_->setEnabled(hasSessionSql && hasConn);
+
+    const QModelIndex slowIdx = slowQueryTable_->currentIndex();
+    const auto *slowEntry = slowIdx.isValid() ? slowQueryModel_->entryAt(slowIdx.row()) : nullptr;
+    const bool hasSlowSql = slowEntry && !slowEntry->sqlDigest.trimmed().isEmpty();
+    if (slowAnalyzePlanBtn_)
+        slowAnalyzePlanBtn_->setEnabled(hasSlowSql && hasConn);
+}
+
+void DbMonitorPane::openSelectedSqlInPlanOptimizer(bool fromSlowQueries) {
+    QString sql;
+    QString sourceLabel;
+    if (fromSlowQueries) {
+        const QModelIndex idx = slowQueryTable_->currentIndex();
+        const auto *entry = idx.isValid() ? slowQueryModel_->entryAt(idx.row()) : nullptr;
+        if (!entry || entry->sqlDigest.trimmed().isEmpty())
+            return;
+        sql = entry->sqlDigest.trimmed();
+        sourceLabel = quesail::trText(QStringLiteral("慢查询排行 (执行 %1 次)")).arg(entry->execCount);
+    } else {
+        const QModelIndex idx = sessionTable_->currentIndex();
+        const auto *session = idx.isValid() ? sessionModel_->sessionAt(idx.row()) : nullptr;
+        if (!session || session->sqlText.trimmed().isEmpty())
+            return;
+        sql = session->sqlText.trimmed();
+        sourceLabel = quesail::trText(QStringLiteral("活动会话 #%1")).arg(session->sessionId);
+    }
+
+    const QString id = selectedProfileId();
+    auto profile = resolveProfile(id);
+    if (!profile)
+        profile = findProfile(id);
+    if (!profile)
+        return;
+
+    emit openPlanOptimizeRequested(*profile, sql, sourceLabel);
+
+    QWidget *win = window();
+    LineagePlanPane *target = win ? win->findChild<LineagePlanPane *>() : nullptr;
+    if (!target && win) {
+        if (auto *openAct = win->findChild<QAction *>(QStringLiteral("menuLineagePlan"))) {
+            openAct->trigger();
+            target = win->findChild<LineagePlanPane *>();
+        }
+    }
+    QTabWidget *hostTabs = nullptr;
+    for (QWidget *cur = parentWidget(); cur; cur = cur->parentWidget()) {
+        if (auto *tw = qobject_cast<QTabWidget *>(cur)) {
+            hostTabs = tw;
+            break;
+        }
+    }
+    if (!target && hostTabs) {
+        target = new LineagePlanPane;
+        hostTabs->addTab(target, quesail::trText(QStringLiteral("血缘与计划对比")));
+    }
+    if (target) {
+        target->openPlanOptimizationLoop(*profile, sql, sourceLabel);
+        if (hostTabs && hostTabs->indexOf(target) >= 0)
+            hostTabs->setCurrentWidget(target);
+    }
 }

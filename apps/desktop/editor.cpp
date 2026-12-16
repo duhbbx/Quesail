@@ -5,7 +5,12 @@
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
 #include "editor_offsets.hpp"
+#include "json_code_view.hpp"
 #include "components.hpp"
+#include <QApplication>
+#include <QClipboard>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QStyle>
 #include "quesail/sql.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
@@ -90,6 +95,58 @@ quesail::sql::Dialect displayScriptDialect(quesail::DatabaseKind kind) {
   if (const auto profile = quesail::compilerProfileFor(kind))
     return displayDialect(profile->dialect, profile->extension);
   return quesail::sql::Dialect::PostgreSQL;
+}
+
+QPair<int, int> findJsonMatchingBracket(const QString &text, int cursorPos) {
+  constexpr int kMaxBracketScanChars = 256 * 1024;
+  const int n = text.size();
+  if (n == 0 || n > kMaxBracketScanChars)
+    return {-1, -1};
+  auto scanAt = [&](int pos) -> QPair<int, int> {
+    if (pos < 0 || pos >= n)
+      return {-1, -1};
+    const QChar ch = text.at(pos);
+    if (ch != QLatin1Char('{') && ch != QLatin1Char('[') &&
+        ch != QLatin1Char('}') && ch != QLatin1Char(']'))
+      return {-1, -1};
+    struct Frame { int pos; QChar ch; };
+    std::vector<Frame> stack;
+    bool inString = false;
+    bool escaped = false;
+    for (int i = 0; i < n; ++i) {
+      const QChar cur = text.at(i);
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (cur == QLatin1Char('\\')) escaped = true;
+        else if (cur == QLatin1Char('"')) inString = false;
+        if (i == pos) return {-1, -1};
+        continue;
+      }
+      if (cur == QLatin1Char('"')) {
+        inString = true;
+        if (i == pos) return {-1, -1};
+        continue;
+      }
+      if (cur == QLatin1Char('{') || cur == QLatin1Char('[')) {
+        stack.push_back({i, cur});
+      } else if (cur == QLatin1Char('}') || cur == QLatin1Char(']')) {
+        const QChar want = (cur == QLatin1Char('}')) ? QLatin1Char('{') : QLatin1Char('[');
+        if (stack.empty() || stack.back().ch != want) {
+          if (i == pos) return {-1, -1};
+          continue;
+        }
+        const Frame open = stack.back();
+        stack.pop_back();
+        if (open.pos == pos || i == pos)
+          return {open.pos, i};
+      }
+    }
+    return {-1, -1};
+  };
+  QPair<int, int> match = scanAt(cursorPos);
+  if (match.first < 0 && cursorPos > 0)
+    match = scanAt(cursorPos - 1);
+  return match;
 }
 constexpr auto sqlScopeFont = "quesailSqlScopeFont";
 constexpr auto sqlScopeIndent = "quesailSqlScopeIndent";
@@ -897,6 +954,15 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
   viewport()->setMouseTracking(true);
+  viewport()->installEventFilter(this);
+  if (sqlGutter())
+    sqlGutter()->installEventFilter(this);
+  jsonFoldTimer_.setSingleShot(true);
+  connect(&jsonFoldTimer_, &QTimer::timeout, this, &SqlEditor::recomputeJsonFolds);
+  connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+    if (isJsonContext() && !updatingJsonVisibility_)
+      revealJsonLine(textCursor().block());
+  });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this,
           &SqlEditor::scheduleEditorSelections);
   diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
@@ -1198,6 +1264,22 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
     }
     return QColor(ed.gutterMarker);
   }
+  if (isJsonContext() && sqlGutter()) {
+    const int line = block.blockNumber();
+    if (jsonCollapsedEnds_.contains(line) || jsonFolds_.contains(line)) {
+      const int foldColW = 15;
+      const qreal trim = sqlGutter()->width() - foldColW;
+      const qreal x = trim + foldColW / 2.0;
+      const qreal y = top + fontMetrics().height() / 2.0;
+      const QPointF collapsed[]{{x - 2, y - 4}, {x - 2, y + 4}, {x + 3, y}};
+      const QPointF expanded[]{{x - 4, y - 2}, {x + 4, y - 2}, {x, y + 3}};
+      painter.save();
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(ed.foldBadgeFg));
+      painter.drawPolygon(jsonCollapsedEnds_.contains(line) ? collapsed : expanded, 3);
+      painter.restore();
+    }
+  }
   return QColor(problem ? ed.gutterErrorMarker : note ? ed.warningUnderline : ed.gutterMarker);
 }
 
@@ -1223,6 +1305,15 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if(debugLine_>0 && !debugError_.isEmpty()){
     auto block=document()->findBlockByNumber(debugLine_-1);
     if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor(ed.errorBg));hint.setPen(QColor(ed.errorText));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
+  }
+  if (!multiCursors_.isEmpty()) {
+    QPainter caretPainter(viewport());
+    caretPainter.setPen(QPen(QColor(ed.foreground), 1.8));
+    for (const QTextCursor &mc : multiCursors_) {
+      const QRect cr = cursorRect(mc);
+      if (cr.bottom() >= 0 && cr.top() <= viewport()->height())
+        caretPainter.drawLine(cr.left(), cr.top() + 1, cr.left(), cr.bottom() - 1);
+    }
   }
   if (diagnostics_.isEmpty())
     return;
@@ -1395,6 +1486,14 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     QPlainTextEdit::keyPressEvent(event);
     return;
   }
+  if (!emacsKeybindings_ &&
+      event->key() == Qt::Key_D &&
+      event->modifiers() == Qt::ControlModifier) {
+    if (selectNextOccurrence()) {
+      event->accept();
+      return;
+    }
+  }
   if (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier) {
     if (renameSqlAliasAtCursor()) {
       event->accept();
@@ -1407,11 +1506,15 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   if (event->key() == Qt::Key_Escape) {
+    if (!multiCursors_.isEmpty())
+      clearMultiCursors();
     clearSnippetStops();
     dismissCompletion();
     event->accept();
     return;
   }
+  if (!multiCursors_.isEmpty() && handleMultiCursorKey(event))
+    return;
   if (handleCompletionKey(event))
     return;
   if (event->key() == Qt::Key_Backtab ||
@@ -1659,9 +1762,42 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::ShortcutOverride && !isReadOnly() && !largeDocument_) {
     const auto *keyEvent = static_cast<QKeyEvent *>(event);
-    if (isManualCompletionShortcut(keyEvent)) {
+    if (isManualCompletionShortcut(keyEvent) ||
+        (!emacsKeybindings_ && keyEvent->key() == Qt::Key_D &&
+         keyEvent->modifiers() == Qt::ControlModifier)) {
       event->accept();
       return true;
+    }
+  }
+  if (watched == viewport() && event->type() == QEvent::MouseButtonPress) {
+    const auto *mouseEvent = static_cast<QMouseEvent *>(event);
+    if (mouseEvent->button() == Qt::LeftButton && !multiCursors_.isEmpty())
+      clearMultiCursors();
+  }
+  if (watched == sqlGutter() && isJsonContext()) {
+    if (event->type() == QEvent::MouseButtonPress) {
+      const auto *mouseEvent = static_cast<QMouseEvent *>(event);
+      if (mouseEvent->button() == Qt::LeftButton &&
+          mouseEvent->pos().x() >= sqlGutter()->width() - 15) {
+        const int line = lineAtViewportY(mouseEvent->pos().y()) - 1;
+        if (line >= 0 && toggleJsonFoldAtLine(line))
+          return true;
+      }
+    } else if (event->type() == QEvent::ToolTip) {
+      const auto *helpEvent = static_cast<QHelpEvent *>(event);
+      if (helpEvent->pos().x() >= sqlGutter()->width() - 15) {
+        const int line = lineAtViewportY(helpEvent->pos().y()) - 1;
+        QString tip;
+        const int last = jsonCollapsedEnds_.value(line, -1);
+        if (last >= 0)
+          tip = quesail::trText(QStringLiteral("展开代码块（已隐藏 %1 行）")).arg(last - line);
+        else if (jsonFolds_.contains(line))
+          tip = quesail::trText(QStringLiteral("折叠代码块"));
+        if (!tip.isEmpty()) {
+          QToolTip::showText(helpEvent->globalPos(), tip, sqlGutter());
+          return true;
+        }
+      }
     }
   }
   if (event->type() == QEvent::KeyPress || event->type() == QEvent::Hide ||
@@ -1683,6 +1819,37 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  if (isJsonContext()) {
+    if (!jsonFolds_.isEmpty() || !jsonCollapsed_.isEmpty()) {
+      menu.addSeparator();
+      const QTextBlock blk = event->reason() == QContextMenuEvent::Mouse
+          ? document()->findBlockByNumber(qMax(0, lineAtViewportY(event->pos().y()) - 1))
+          : textCursor().block();
+      const int foldLine = blk.isValid() ? jsonFoldAtLine(blk.blockNumber()) : -1;
+      const bool collapsed = jsonCollapsedEnds_.contains(foldLine);
+      quesail::ui::addIconAction(menu,
+          collapsed ? quesail::ui::QuickActionIcon::Unfold : quesail::ui::QuickActionIcon::Fold,
+          collapsed ? QStringLiteral("展开当前代码块") : QStringLiteral("折叠当前代码块"),
+          this, [this, foldLine] {
+            if (foldLine >= 0) toggleJsonFoldAtLine(foldLine);
+          })->setEnabled(foldLine >= 0);
+      quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Fold,
+          QStringLiteral("折叠全部代码块"), this, &SqlEditor::foldAllJsonBlocks)
+          ->setEnabled(!jsonFolds_.isEmpty());
+      quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Unfold,
+          QStringLiteral("展开全部代码块"), this, &SqlEditor::unfoldAllJsonBlocks)
+          ->setEnabled(!jsonCollapsed_.isEmpty());
+    }
+    if (!isReadOnly()) {
+      menu.addSeparator();
+      auto *fmtJsonAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Format,
+          QStringLiteral("格式化 JSON"), this, [this] { formatJsonSelectionOrDocument(); });
+      fmtJsonAct->setObjectName(QStringLiteral("editorFormatJson"));
+      auto *minJsonAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
+          QStringLiteral("压缩 JSON"), this, [this] { minifyJsonSelectionOrDocument(); });
+      minJsonAct->setObjectName(QStringLiteral("editorMinifyJson"));
+    }
+  }
   const int navPosition = event->reason() == QContextMenuEvent::Mouse
       ? cursorForPosition(event->pos()).position()
       : textCursor().position();
@@ -1821,7 +1988,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
 void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (!largeDocument_)
     setFoldDialect(dialect, displayDialect(dialect, extension_), extension_,
-                   !quesail::isCommandDatabase(diagnosticKind_));
+                   !quesail::isCommandDatabase(diagnosticKind_) && !isJsonContext());
   // Switching between extensions of one compiler dialect can change
   // statement, quote and comment boundaries even when the base is stable.
   if (highlightDialect_ == dialect && highlighter_->scriptDialect() == displayDialect(dialect, extension_))
@@ -1862,6 +2029,15 @@ void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
   serverVersions_ = versions;
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
   completionController_->setContext(kind, database, schema, calciteExtensions, versions);
+  if (isJsonContext()) {
+    setFoldDialect(highlightDialect_, displayDialect(highlightDialect_, extension_), extension_, false);
+    scheduleJsonFolds(0);
+  } else {
+    expandAllJsonFolds();
+    jsonFolds_.clear();
+    if (sqlGutter())
+      sqlGutter()->update();
+  }
 }
 void SqlEditor::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
@@ -2035,8 +2211,24 @@ void SqlEditor::updateEditorSelections() {
     }
   }
   if (!largeDocument_ && document()->characterCount() <= 65536) {
-    highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_, extension_), selections);
-    highlightAliasReferences(aliasReferences_, textCursor(), maxDocPos, QColor(ed.diffHighlightBg), selections);
+    if (isJsonContext()) {
+      const QPair<int, int> jsonPair = findJsonMatchingBracket(textSnapshot(), textCursor().position());
+      if (jsonPair.first >= 0 && jsonPair.second > jsonPair.first &&
+          jsonPair.second < document()->characterCount()) {
+        const QColor pairBg(ed.pairBg);
+        for (const int pos : {jsonPair.first, jsonPair.second}) {
+          QTextEdit::ExtraSelection bracket;
+          bracket.cursor = QTextCursor(document());
+          bracket.cursor.setPosition(pos);
+          bracket.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
+          bracket.format.setBackground(pairBg);
+          selections << bracket;
+        }
+      }
+    } else {
+      highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_, extension_), selections);
+      highlightAliasReferences(aliasReferences_, textCursor(), maxDocPos, QColor(ed.diffHighlightBg), selections);
+    }
   }
   for (const auto &diagnostic : diagnostics_) {
     const int b = qBound(0, diagnostic.begin, maxDocPos);
@@ -2092,6 +2284,16 @@ void SqlEditor::updateEditorSelections() {
             .arg(match.columnIndex + 1).arg(match.columnCount).arg(match.columnName);
       }
     }
+  }
+  for (const QTextCursor &mc : multiCursors_) {
+    if (!mc.hasSelection())
+      continue;
+    QTextEdit::ExtraSelection multiSel;
+    multiSel.cursor = mc;
+    multiSel.format.setBackground(QColor(ed.selectionBg));
+    if (QColor(ed.selectionFg).isValid())
+      multiSel.format.setForeground(QColor(ed.selectionFg));
+    selections << multiSel;
   }
   setExtraSelections(selections);
   if (lastInsertPairHint_ != insertHint) {
@@ -2646,12 +2848,16 @@ QString SqlEditor::textSnapshot() const {
 }
 
 void SqlEditor::setPlainText(const QString &text) {
+  clearMultiCursors();
+  expandAllJsonFolds();
   clearSnippetStops();
   if (!largeDocument_ && requiresLargeEditor(text)) {
     enableLargeDocument();
     highlighter_->setDocument(nullptr);
   }
   SqlTextView::setPlainText(text);
+  if (isJsonContext())
+    scheduleJsonFolds(0);
 }
 
 void SqlEditor::observeDocument() {
@@ -2672,6 +2878,8 @@ void SqlEditor::observeDocument() {
               highlightInvalidated_ = true;
               viewport()->update();
             }
+            if (isJsonContext() && !updatingJsonVisibility_)
+              scheduleJsonFolds();
           });
   connect(document(), &QTextDocument::contentsChanged, this, [this] {
     if (!largeDocument_) {
@@ -2682,6 +2890,9 @@ void SqlEditor::observeDocument() {
 }
 
 void SqlEditor::installLargeDocument(QTextDocument *source) {
+  clearMultiCursors();
+  expandAllJsonFolds();
+  jsonFolds_.clear();
   clearSnippetStops();
   insertKeywordScanDirty_ = true;
   snapshotDocument_ = nullptr;
@@ -2995,4 +3206,495 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
   }
   if (editor->diagnostics().isEmpty()) updateStatus();
   else updateDetail();
+}
+
+// ---------------------------------------------------------------------------
+// Multi-cursor editing & NoSQL JSON alignment
+// ---------------------------------------------------------------------------
+
+QVector<QTextCursor> SqlEditor::allCursors() const {
+  QVector<QTextCursor> all;
+  all.reserve(1 + multiCursors_.size());
+  all.append(textCursor());
+  for (const QTextCursor &mc : multiCursors_)
+    all.append(mc);
+  return all;
+}
+
+void SqlEditor::clearMultiCursors() {
+  if (multiCursors_.isEmpty())
+    return;
+  multiCursors_.clear();
+  updateEditorSelections();
+  viewport()->update();
+}
+
+void SqlEditor::normalizeMultiCursors() {
+  if (multiCursors_.isEmpty())
+    return;
+  const int pStart = textCursor().selectionStart();
+  const int pEnd = textCursor().selectionEnd();
+  multiCursors_.erase(std::remove_if(multiCursors_.begin(), multiCursors_.end(),
+                                     [pStart, pEnd](const QTextCursor &c) {
+                                       if (c.isNull())
+                                         return true;
+                                       const int s = c.selectionStart();
+                                       const int e = c.selectionEnd();
+                                       if (pStart == pEnd && s == e)
+                                         return s == pStart;
+                                       return s < pEnd && pStart < e;
+                                     }),
+                      multiCursors_.end());
+  std::sort(multiCursors_.begin(), multiCursors_.end(),
+            [](const QTextCursor &a, const QTextCursor &b) {
+              return a.selectionStart() < b.selectionStart();
+            });
+  QVector<QTextCursor> deduped;
+  deduped.reserve(multiCursors_.size());
+  for (const QTextCursor &c : multiCursors_) {
+    if (!deduped.isEmpty()) {
+      const QTextCursor &prev = deduped.constLast();
+      const bool sameZero = !c.hasSelection() && !prev.hasSelection() && c.position() == prev.position();
+      const bool overlap = c.selectionStart() < prev.selectionEnd() && prev.selectionStart() < c.selectionEnd();
+      if (sameZero || overlap)
+        continue;
+    }
+    deduped.append(c);
+  }
+  multiCursors_ = std::move(deduped);
+}
+
+bool SqlEditor::selectNextOccurrence() {
+  if (largeDocument_ || document()->characterCount() > sqlSelectionLimit + 1)
+    return false;
+  constexpr int kMaxMultiCursors = 200;
+  if (multiCursors_.size() >= kMaxMultiCursors)
+    return false;
+
+  QTextCursor primary = textCursor();
+  if (multiCursors_.isEmpty() && !primary.hasSelection()) {
+    QTextCursor word = primary;
+    word.select(QTextCursor::WordUnderCursor);
+    if (!word.hasSelection() || word.selectedText().trimmed().isEmpty())
+      return false;
+    setTextCursor(word);
+    updateEditorSelections();
+    viewport()->update();
+    return true;
+  }
+
+  const QString needle = primary.selectedText();
+  if (needle.isEmpty())
+    return false;
+
+  auto occupied = [&](int start, int end) {
+    auto overlaps = [&](const QTextCursor &c) {
+      return start < c.selectionEnd() && c.selectionStart() < end;
+    };
+    if (overlaps(primary))
+      return true;
+    for (const QTextCursor &mc : multiCursors_) {
+      if (overlaps(mc))
+        return true;
+    }
+    return false;
+  };
+
+  int searchPos = multiCursors_.isEmpty()
+      ? primary.selectionEnd()
+      : multiCursors_.constLast().selectionEnd();
+
+  const auto findNonOverlapping = [&](int fromPos, int limitPos) -> QTextCursor {
+    int pos = fromPos;
+    while (pos >= 0 && pos < limitPos) {
+      QTextCursor found = document()->find(needle, pos, QTextDocument::FindCaseSensitively);
+      if (found.isNull() || found.selectionStart() >= limitPos)
+        return {};
+      if (!occupied(found.selectionStart(), found.selectionEnd()))
+        return found;
+      pos = qMax(pos + 1, found.selectionEnd());
+    }
+    return {};
+  };
+
+  const int docEnd = qMax(0, document()->characterCount() - 1);
+  QTextCursor match = findNonOverlapping(searchPos, docEnd);
+  if (match.isNull() && searchPos > 0)
+    match = findNonOverlapping(0, searchPos);
+  if (match.isNull())
+    return false;
+
+  multiCursors_.append(match);
+  updateEditorSelections();
+  viewport()->update();
+  return true;
+}
+
+void SqlEditor::applyMultiCursorEdit(const std::function<void(QTextCursor &)> &fn) {
+  if (multiCursors_.isEmpty() || !fn)
+    return;
+
+  struct IndexedCursor {
+    QTextCursor cursor;
+    bool isPrimary = false;
+  };
+  QVector<IndexedCursor> all;
+  all.reserve(1 + multiCursors_.size());
+  all.append({textCursor(), true});
+  for (const QTextCursor &mc : multiCursors_)
+    all.append({mc, false});
+
+  std::sort(all.begin(), all.end(), [](const IndexedCursor &a, const IndexedCursor &b) {
+    return a.cursor.selectionStart() > b.cursor.selectionStart();
+  });
+
+  QTextCursor editBlock = textCursor();
+  editBlock.beginEditBlock();
+  for (IndexedCursor &item : all)
+    fn(item.cursor);
+  editBlock.endEditBlock();
+
+  QVector<QTextCursor> nextSecondary;
+  nextSecondary.reserve(multiCursors_.size());
+  for (const IndexedCursor &item : all) {
+    if (item.isPrimary)
+      setTextCursor(item.cursor);
+    else
+      nextSecondary.append(item.cursor);
+  }
+  multiCursors_ = std::move(nextSecondary);
+  normalizeMultiCursors();
+  updateEditorSelections();
+  viewport()->update();
+}
+
+bool SqlEditor::handleMultiCursorKey(QKeyEvent *event) {
+  if (multiCursors_.isEmpty() || isReadOnly())
+    return false;
+
+  const int key = event->key();
+  const auto mods = event->modifiers();
+
+  if (event->matches(QKeySequence::Paste)) {
+    const QClipboard *cb = QApplication::clipboard();
+    const QString clip = cb ? cb->text() : QString();
+    QVector<QTextCursor> ordered = allCursors();
+    std::sort(ordered.begin(), ordered.end(), [](const QTextCursor &a, const QTextCursor &b) {
+      return a.selectionStart() < b.selectionStart();
+    });
+    QVector<EditorCursorRange> ranges;
+    ranges.reserve(ordered.size());
+    for (const QTextCursor &c : ordered)
+      ranges.append({c.selectionStart(), c.selectionEnd()});
+    const auto edits = planMultiCursorPaste(ranges, clip);
+    if (edits.size() == ordered.size()) {
+      QTextCursor editBlock = textCursor();
+      editBlock.beginEditBlock();
+      for (int i = edits.size() - 1; i >= 0; --i) {
+        ordered[i].insertText(edits.at(i).text);
+      }
+      editBlock.endEditBlock();
+      setTextCursor(ordered.first());
+      multiCursors_.clear();
+      for (int i = 1; i < ordered.size(); ++i)
+        multiCursors_.append(ordered.at(i));
+      normalizeMultiCursors();
+      updateEditorSelections();
+      viewport()->update();
+    }
+    event->accept();
+    return true;
+  }
+
+  if (key == Qt::Key_Backspace && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    applyMultiCursorEdit([](QTextCursor &c) {
+      if (c.hasSelection())
+        c.removeSelectedText();
+      else
+        c.deletePreviousChar();
+    });
+    event->accept();
+    return true;
+  }
+
+  if (key == Qt::Key_Delete && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    applyMultiCursorEdit([](QTextCursor &c) {
+      if (c.hasSelection())
+        c.removeSelectedText();
+      else
+        c.deleteChar();
+    });
+    event->accept();
+    return true;
+  }
+
+  if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
+      !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    applyMultiCursorEdit([](QTextCursor &c) { c.insertText(QStringLiteral("\n")); });
+    event->accept();
+    return true;
+  }
+
+  if (key == Qt::Key_Tab && mods == Qt::NoModifier) {
+    applyMultiCursorEdit([](QTextCursor &c) { c.insertText(QStringLiteral("    ")); });
+    event->accept();
+    return true;
+  }
+
+  if ((key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Home || key == Qt::Key_End) &&
+      !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    const QTextCursor::MoveMode mode = mods.testFlag(Qt::ShiftModifier)
+        ? QTextCursor::KeepAnchor
+        : QTextCursor::MoveAnchor;
+    const QTextCursor::MoveOperation op = (key == Qt::Key_Left) ? QTextCursor::Left
+        : (key == Qt::Key_Right) ? QTextCursor::Right
+        : (key == Qt::Key_Home) ? QTextCursor::StartOfBlock
+                                : QTextCursor::EndOfBlock;
+    auto moveOne = [op, mode](QTextCursor &c) { c.movePosition(op, mode); };
+    QTextCursor p = textCursor();
+    moveOne(p);
+    setTextCursor(p);
+    for (QTextCursor &mc : multiCursors_)
+      moveOne(mc);
+    normalizeMultiCursors();
+    updateEditorSelections();
+    viewport()->update();
+    event->accept();
+    return true;
+  }
+
+  const QString text = event->text();
+  if (!text.isEmpty() && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    const QChar first = text.at(0);
+    if (first.isPrint() || text == QLatin1String(" ")) {
+      applyMultiCursorEdit([&text](QTextCursor &c) { c.insertText(text); });
+      event->accept();
+      return true;
+    }
+  }
+
+  if (key == Qt::Key_Up || key == Qt::Key_Down) {
+    clearMultiCursors();
+    return false;
+  }
+
+  return false;
+}
+
+bool SqlEditor::isJsonContext() const {
+  return quesail::isMongoFamily(diagnosticKind_) ||
+         quesail::supportsSearchIndexManagement(diagnosticKind_);
+}
+
+bool SqlEditor::transformJsonSelectionOrDocument(bool compact, QString *error) {
+  if (isReadOnly()) {
+    if (error)
+      *error = quesail::trText(QStringLiteral("编辑器处于只读状态"));
+    return false;
+  }
+  QTextCursor cursor = textCursor();
+  const bool useSelection = cursor.hasSelection();
+  const QString source = useSelection ? cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'))
+                                      : toPlainText();
+  if (source.trimmed().isEmpty()) {
+    if (error)
+      *error = quesail::trText(QStringLiteral("JSON 内容为空"));
+    return false;
+  }
+  constexpr int kMaxFormatJsonBytes = 4 * 1024 * 1024;
+  const QByteArray utf8 = source.toUtf8();
+  if (utf8.size() > kMaxFormatJsonBytes) {
+    if (error)
+      *error = quesail::trText(QStringLiteral("JSON 内容超过 4 MB 上限"));
+    return false;
+  }
+  QJsonParseError parseErr{};
+  const QJsonDocument doc = QJsonDocument::fromJson(utf8, &parseErr);
+  if (parseErr.error != QJsonParseError::NoError || doc.isNull()) {
+    if (error) {
+      *error = quesail::trText(QStringLiteral("JSON 语法错误（偏移 %1）：%2"))
+                   .arg(parseErr.offset)
+                   .arg(parseErr.errorString());
+    }
+    return false;
+  }
+  QString formatted = QString::fromUtf8(
+      doc.toJson(compact ? QJsonDocument::Compact : QJsonDocument::Indented));
+  if (!compact && formatted.endsWith(QLatin1Char('\n')))
+    formatted.chop(1);
+
+  clearMultiCursors();
+  expandAllJsonFolds();
+  QTextCursor editCursor = useSelection ? cursor : QTextCursor(document());
+  if (!useSelection)
+    editCursor.select(QTextCursor::Document);
+  editCursor.beginEditBlock();
+  editCursor.insertText(formatted);
+  editCursor.endEditBlock();
+  if (!useSelection) {
+    QTextCursor top(document());
+    top.setPosition(0);
+    setTextCursor(top);
+  }
+  if (isJsonContext())
+    recomputeJsonFolds();
+  return true;
+}
+
+bool SqlEditor::formatJsonSelectionOrDocument(QString *error) {
+  return transformJsonSelectionOrDocument(false, error);
+}
+
+bool SqlEditor::minifyJsonSelectionOrDocument(QString *error) {
+  return transformJsonSelectionOrDocument(true, error);
+}
+
+void SqlEditor::scheduleJsonFolds(int delayMs) {
+  jsonFoldTimer_.stop();
+  if (!isJsonContext() || largeDocument_ || blockCount() <= 1 || blockCount() > 50000 ||
+      document()->characterCount() > 1024 * 1024 + 1) {
+    if (!jsonFolds_.isEmpty()) {
+      jsonFolds_.clear();
+      if (sqlGutter())
+        sqlGutter()->update();
+    }
+    return;
+  }
+  jsonFoldTimer_.start(qMax(0, delayMs));
+}
+
+void SqlEditor::recomputeJsonFolds() {
+  if (!isJsonContext() || largeDocument_)
+    return;
+  jsonFolds_ = quesail::ui::computeJsonFoldRanges(textSnapshot());
+  jsonCollapsed_.erase(std::remove_if(jsonCollapsed_.begin(), jsonCollapsed_.end(),
+                                      [this](const JsonCollapsedRange &fold) {
+                                        return !fold.first.isValid() || !fold.last.isValid() ||
+                                               jsonFolds_.value(fold.first.blockNumber(), -1) !=
+                                                   fold.last.blockNumber();
+                                      }),
+                       jsonCollapsed_.end());
+  applyJsonFolds();
+}
+
+void SqlEditor::applyJsonFolds() {
+  const QScopedValueRollback<bool> guard(updatingJsonVisibility_, true);
+  jsonCollapsedEnds_.clear();
+  for (const JsonCollapsedRange &fold : jsonCollapsed_) {
+    if (fold.first.isValid() && fold.last.isValid() &&
+        fold.first.blockNumber() < fold.last.blockNumber()) {
+      jsonCollapsedEnds_.insert(fold.first.blockNumber(), fold.last.blockNumber());
+    }
+  }
+  if (!jsonHidden_.isEmpty() || !jsonCollapsedEnds_.isEmpty()) {
+    for (QTextBlock &block : jsonHidden_) {
+      if (block.isValid()) {
+        block.setVisible(true);
+        block.setLineCount(block.layout() ? qMax(1, block.layout()->lineCount()) : 1);
+      }
+    }
+    jsonHidden_.clear();
+    int hiddenThrough = -1;
+    for (auto it = jsonCollapsedEnds_.cbegin(); it != jsonCollapsedEnds_.cend(); ++it) {
+      const int first = qMax(it.key(), hiddenThrough) + 1;
+      for (QTextBlock b = document()->findBlockByNumber(first);
+           b.isValid() && b.blockNumber() <= it.value(); b = b.next()) {
+        b.setVisible(false);
+        b.setLineCount(0);
+        jsonHidden_.append(b);
+      }
+      hiddenThrough = qMax(hiddenThrough, it.value());
+    }
+    const QTextCursor caret = textCursor();
+    if (!caret.hasSelection() && !caret.block().isVisible()) {
+      QTextBlock visible = caret.block();
+      while (visible.isValid() && !visible.isVisible())
+        visible = visible.previous();
+      if (visible.isValid())
+        setTextCursor(QTextCursor(visible));
+    }
+    document()->markContentsDirty(0, document()->characterCount());
+    if (auto *layout = qobject_cast<QPlainTextDocumentLayout *>(document()->documentLayout())) {
+      layout->requestUpdate();
+      emit layout->documentSizeChanged(layout->documentSize());
+    }
+    viewport()->update();
+  }
+  if (sqlGutter())
+    sqlGutter()->update();
+}
+
+void SqlEditor::expandAllJsonFolds() {
+  if (jsonCollapsed_.isEmpty() && jsonHidden_.isEmpty())
+    return;
+  jsonCollapsed_.clear();
+  applyJsonFolds();
+}
+
+void SqlEditor::revealJsonLine(const QTextBlock &block) {
+  if (!block.isValid() || block.isVisible() || updatingJsonVisibility_)
+    return;
+  const int line = block.blockNumber();
+  jsonCollapsed_.erase(std::remove_if(jsonCollapsed_.begin(), jsonCollapsed_.end(),
+                                      [line](const JsonCollapsedRange &fold) {
+                                        return fold.first.blockNumber() < line &&
+                                               fold.last.blockNumber() >= line;
+                                      }),
+                       jsonCollapsed_.end());
+  applyJsonFolds();
+}
+
+int SqlEditor::jsonFoldAtLine(int line) const {
+  if (jsonCollapsedEnds_.contains(line))
+    return line;
+  auto it = jsonFolds_.upperBound(line);
+  while (it != jsonFolds_.cbegin()) {
+    --it;
+    if (it.value() >= line)
+      return it.key();
+  }
+  return -1;
+}
+
+bool SqlEditor::toggleJsonFoldAtLine(int line) {
+  if (!isJsonContext())
+    return false;
+  if (jsonFoldTimer_.isActive()) {
+    jsonFoldTimer_.stop();
+    recomputeJsonFolds();
+  }
+  auto active = std::find_if(jsonCollapsed_.begin(), jsonCollapsed_.end(),
+                             [line](const JsonCollapsedRange &fold) {
+                               return fold.first.blockNumber() == line;
+                             });
+  if (active != jsonCollapsed_.end()) {
+    jsonCollapsed_.erase(active);
+  } else {
+    const int last = jsonFolds_.value(line, -1);
+    if (last <= line)
+      return false;
+    jsonCollapsed_.append({document()->findBlockByNumber(line),
+                           document()->findBlockByNumber(last)});
+  }
+  applyJsonFolds();
+  return true;
+}
+
+void SqlEditor::foldAllJsonBlocks() {
+  if (!isJsonContext())
+    return;
+  if (jsonFoldTimer_.isActive()) {
+    jsonFoldTimer_.stop();
+    recomputeJsonFolds();
+  }
+  jsonCollapsed_.clear();
+  for (auto it = jsonFolds_.cbegin(); it != jsonFolds_.cend(); ++it) {
+    jsonCollapsed_.append({document()->findBlockByNumber(it.key()),
+                           document()->findBlockByNumber(it.value())});
+  }
+  applyJsonFolds();
+}
+
+void SqlEditor::unfoldAllJsonBlocks() {
+  expandAllJsonFolds();
 }

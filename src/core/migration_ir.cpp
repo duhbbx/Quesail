@@ -72,7 +72,8 @@ void classifySqlServerBody(const QString &source, RoutineBodyIR &body) {
         const auto word = token.kind == sql::TokenKind::Word ? spelling.toUpper() : QString{};
         const auto identifier = token.kind == sql::TokenKind::Identifier
             ? unquoteIdentToken(spelling).toUpper() : word;
-        if ((previous == QLatin1String("FROM") || previous == QLatin1String("JOIN")) &&
+        if ((previous == QLatin1String("FROM") || previous == QLatin1String("JOIN") ||
+             previous == QLatin1String("USING") || previous == QLatin1String("OUTPUT")) &&
             (identifier == QLatin1String("INSERTED") || identifier == QLatin1String("DELETED")))
             body.usesTransitionRows = true;
         if (previous == QLatin1String("FOR") && word == QLatin1String("JSON"))
@@ -518,8 +519,16 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
             return QStringLiteral("COALESCE(");
         });
     }
+    if (isMySqlFamily(sourceKind)) {
+        static const QRegularExpression ifNullRx(QStringLiteral(R"(\bIFNULL\s*\()"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+        text = replaceRegexOutsideStrings(text, ifNullRx, [](const QRegularExpressionMatch &) {
+            return QStringLiteral("COALESCE(");
+        });
+    }
     body.sql = text.trimmed();
-    if (sourceKind != K::SQLServer && !usesOracleStyleDdl(sourceKind) && !usesPostgresStyleDdl(sourceKind))
+    if (sourceKind != K::SQLServer && !usesOracleStyleDdl(sourceKind) &&
+        !usesPostgresStyleDdl(sourceKind) && !isMySqlFamily(sourceKind))
         return body;
 
     static const QRegularExpression tsqlTimeCallRx(
@@ -527,6 +536,9 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression oracleTimeCallRx(
         QStringLiteral(R"(\b(?:SYSDATE|SYSTIMESTAMP)\b)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression mysqlTimeCallRx(
+        QStringLiteral(R"(\b(?:NOW|UTC_TIMESTAMP)\s*\(\s*(?:\d+\s*)?\))"),
+        QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression nonExecLiteralRx(
         QStringLiteral(R"sql('(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/)sql"));
     static const QRegularExpression quotedIdentRx(
@@ -577,8 +589,10 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
             body.temporalCalls.append({start, len, ir});
     }
 
-    if (sourceKind == K::SQLServer || usesOracleStyleDdl(sourceKind)) {
-        const auto &timeCallRx = sourceKind == K::SQLServer ? tsqlTimeCallRx : oracleTimeCallRx;
+    if (sourceKind == K::SQLServer || usesOracleStyleDdl(sourceKind) || isMySqlFamily(sourceKind)) {
+        const auto &timeCallRx = (sourceKind == K::SQLServer)
+                                     ? tsqlTimeCallRx
+                                     : (isMySqlFamily(sourceKind) ? mysqlTimeCallRx : oracleTimeCallRx);
         auto calls = timeCallRx.globalMatch(mask);
         while (calls.hasNext()) {
             const auto call = calls.next();
@@ -586,7 +600,11 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
             const int len = static_cast<int>(call.capturedLength());
             if (overlapsExisting(start, len))
                 continue;
-            body.temporalCalls.append({start, len, parseDefaultExprToIr(call.captured(), sourceKind)});
+            const QString cap = call.captured();
+            DefaultExprIR timeIr = parseDefaultExprToIr(cap, sourceKind);
+            if (cap.toUpper().startsWith(QLatin1String("UTC_TIMESTAMP")))
+                timeIr.kind = DefaultExprKind::CurrentUtcTimestamp;
+            body.temporalCalls.append({start, len, timeIr});
         }
     }
 
@@ -617,6 +635,68 @@ QString terminateDmsqlBlock(QString body) {
     body = body.trimmed();
     if (!body.endsWith(QLatin1Char(';')))
         body += QLatin1Char(';');
+    return body;
+}
+
+int countTriggerBodyStatements(const QString &bodySql, DatabaseKind sourceKind) {
+    QString work = bodySql.trimmed();
+    if (work.isEmpty())
+        return 0;
+    // Strip outer BEGIN ... END[;] wrapper so inner statements are counted individually.
+    static const QRegularExpression outerBeginRx(
+        QStringLiteral("^\\s*(?:DECLARE\\b[\\s\\S]*?\\b)?BEGIN\\b([\\s\\S]*)\\bEND\\s*;?\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = outerBeginRx.match(work); m.hasMatch())
+        work = m.captured(1).trimmed();
+    if (work.isEmpty())
+        return 0;
+
+    const std::string utf8 = work.toStdString();
+    const auto spans = sql::splitStatements(utf8, scriptDialect(sourceKind));
+    int count = 0;
+    for (const auto &sp : spans) {
+        const auto sv = sql::statementSource(utf8, sp, scriptDialect(sourceKind));
+        const QString s = QString::fromUtf8(sv.data(), static_cast<int>(sv.size())).trimmed();
+        if (!s.isEmpty() && !s.startsWith(QStringLiteral("--")))
+            ++count;
+    }
+    return count > 0 ? count : 1;
+}
+
+QString rewriteMysqlSetRowAssignments(const QString &body, bool oracleColonPrefix) {
+    static const QRegularExpression setRowRx(
+        QStringLiteral("(?i)\\bSET\\s+(NEW|OLD)\\s*\\.\\s*([`\"\\[]?[^`\"\\[\\].\\s=]+[`\"\\]]?)\\s*="));
+    return replaceRegexOutsideStrings(body, setRowRx, [oracleColonPrefix](const QRegularExpressionMatch &m) {
+        const QString prefix = oracleColonPrefix ? QStringLiteral(":") : QString();
+        return prefix + m.captured(1).toUpper() + QLatin1Char('.') + m.captured(2) + QStringLiteral(" :=");
+    });
+}
+
+QString ensurePgTriggerFunctionBody(QString body, bool rowLevel, const QStringList &events) {
+    body = body.trimmed();
+    if (!QRegularExpression(QStringLiteral("^\\s*(?:BEGIN|DECLARE)\\b"), QRegularExpression::CaseInsensitiveOption)
+             .match(body)
+             .hasMatch()) {
+        if (!body.endsWith(QLatin1Char(';')))
+            body += QLatin1Char(';');
+        body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
+    }
+    body = terminateDmsqlBlock(body);
+
+    const bool hasReturn = QRegularExpression(QStringLiteral("\\bRETURN\\b"), QRegularExpression::CaseInsensitiveOption)
+                               .match(body)
+                               .hasMatch();
+    if (!hasReturn) {
+        QString retStmt = QStringLiteral("RETURN NEW;");
+        if (!rowLevel) {
+            retStmt = QStringLiteral("RETURN NULL;");
+        } else if (events.size() == 1 && events.first().compare(QLatin1String("DELETE"), Qt::CaseInsensitive) == 0) {
+            retStmt = QStringLiteral("RETURN OLD;");
+        }
+        static const QRegularExpression endRx(
+            QStringLiteral("(\\bEND\\s*;?\\s*)$"), QRegularExpression::CaseInsensitiveOption);
+        body.replace(endRx, QStringLiteral("  %1\n\\1").arg(retStmt));
+    }
     return body;
 }
 
@@ -690,10 +770,10 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
         return ir;
     }
 
-    // 3. Temporal keywords / functions
-    static const QRegularExpression emptyCallRx(QStringLiteral(R"(\s*\(\s*\)$)"));
+    // 3. Temporal keywords / functions (strip optional fractional precision e.g. CURRENT_TIMESTAMP(6), NOW(6))
+    static const QRegularExpression emptyOrPrecCallRx(QStringLiteral(R"(\s*\(\s*(?:\d+\s*)?\)$)"));
     QString timeFunction = upper;
-    timeFunction.replace(emptyCallRx, QStringLiteral("()"));
+    timeFunction.replace(emptyOrPrecCallRx, QStringLiteral("()"));
     if (sourceKind == K::SQLServer && (timeFunction == QLatin1String("SYSUTCDATETIME()") ||
                                       timeFunction == QLatin1String("GETUTCDATE()"))) {
         ir.kind = DefaultExprKind::CurrentUtcTimestamp;
@@ -707,7 +787,7 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
         timeFunction == QLatin1String("NOW()") || timeFunction == QLatin1String("GETDATE()") ||
         timeFunction == QLatin1String("SYSDATETIME()") || timeFunction == QLatin1String("SYSDATETIMEOFFSET()") ||
         timeFunction == QLatin1String("SYSDATE") || timeFunction == QLatin1String("SYSTIMESTAMP") ||
-        timeFunction == QLatin1String("LOCALTIMESTAMP")) {
+        timeFunction == QLatin1String("LOCALTIMESTAMP") || timeFunction == QLatin1String("LOCALTIMESTAMP()")) {
         ir.kind = DefaultExprKind::CurrentTimestamp;
         return ir;
     }
@@ -720,9 +800,17 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
         return ir;
     }
 
-    // 4. Literals (numbers, booleans, NULL, quoted strings) or general expression
+    // 4. Literals (numbers, MySQL b'0'/b'1' bit literals, booleans, NULL, quoted strings) or general expression
     if (sourceKind == K::SQLServer)
         work = stripSqlServerUnicodePrefix(work);
+
+    static const QRegularExpression mysqlBitLitRx(
+        QStringLiteral("^b'([01])'$"), QRegularExpression::CaseInsensitiveOption);
+    if (const auto bm = mysqlBitLitRx.match(work); bm.hasMatch()) {
+        ir.kind = DefaultExprKind::Literal;
+        ir.value = bm.captured(1);
+        return ir;
+    }
 
     static const QRegularExpression simpleLiteralRx(
         QStringLiteral("^(?:-?\\d+(?:\\.\\d+)?|'(?:''|[^'])*'|NULL|TRUE|FALSE)$"),
@@ -759,6 +847,17 @@ QString renderDefaultExprFromIr(const DefaultExprIR &ir, DatabaseKind targetKind
     case DefaultExprKind::CurrentTime:
         return QStringLiteral("CURRENT_TIME");
     case DefaultExprKind::Uuid:
+        if (isPostgresFamily(targetKind)) {
+            if (warnings) {
+                warnings->append(quesail::trText(QStringLiteral("字段 %1 的 UUID 默认值表达式「%2」已映射为 gen_random_uuid()，请核验目标列类型与长度"))
+                                     .arg(colName, ir.rawSource));
+            }
+            return QStringLiteral("gen_random_uuid()");
+        }
+        if ((targetKind == K::Dameng || usesOracleSql(targetKind)) &&
+            ir.rawSource.contains(QStringLiteral("SYS_GUID"), Qt::CaseInsensitive)) {
+            return QStringLiteral("SYS_GUID()");
+        }
         if (warnings) {
             warnings->append(quesail::trText(QStringLiteral("字段 %1 的默认值表达式「%2」依赖源库函数，已在目标 DDL 中省略"))
                                  .arg(colName, ir.rawSource));
@@ -768,6 +867,10 @@ QString renderDefaultExprFromIr(const DefaultExprIR &ir, DatabaseKind targetKind
         const QString qSeq = formatQualifiedIdent(ir.sequenceSchema, ir.sequenceName, targetKind);
         if (qSeq.isEmpty())
             return {};
+        if (ir.sequenceName.startsWith(QLatin1String("ISEQ$$_"), Qt::CaseInsensitive) && warnings) {
+            warnings->append(quesail::trText(QStringLiteral("字段 %1 引用源库系统自增序列「%2」，建议改用目标库 IDENTITY / AUTO_INCREMENT 属性"))
+                                 .arg(colName, ir.sequenceName));
+        }
         if (usesOracleStyleDdl(targetKind))
             return qSeq + QStringLiteral(".NEXTVAL");
         if (usesPostgresStyleDdl(targetKind)) {
@@ -950,6 +1053,10 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
             parts << QStringLiteral("  CACHE ") + *spec.cacheSize;
         else if (spec.noCache)
             parts << QStringLiteral("  NO CACHE");
+    } else if (targetKind == K::OceanBase) {
+        addIrNote(notes, QStringLiteral("OceanBase (MySQL 模式) 不支持独立 CREATE SEQUENCE 对象，建议改用 AUTO_INCREMENT 自增列或切换 OceanBase Oracle 模式"));
+        escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        return {};
     } else {
         if (spec.startWith)
             parts << QStringLiteral("  START WITH ") + *spec.startWith;
@@ -1329,9 +1436,13 @@ IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *cluste
 
     const auto canonical = QString(upper).replace(QLatin1Char('_'), QLatin1Char(' ')).simplified();
     if (canonical == QLatin1String("CLUSTERED COLUMNSTORE") ||
-        canonical == QLatin1String("NONCLUSTERED COLUMNSTORE") || canonical == QLatin1String("COLUMNSTORE")) {
+        canonical == QLatin1String("NONCLUSTERED COLUMNSTORE") ||
+        canonical == QLatin1String("COLUMNSTORE") ||
+        canonical.contains(QLatin1String("COLUMNSTORE")) ||
+        canonical.contains(QLatin1String("COLUMNAR"))) {
         if (clusteredOut)
-            *clusteredOut = canonical == QLatin1String("CLUSTERED COLUMNSTORE");
+            *clusteredOut = canonical.contains(QLatin1String("CLUSTERED")) &&
+                            !canonical.contains(QLatin1String("NONCLUSTERED"));
         return IndexStorageType::ColumnStore;
     }
     if (upper.contains(QLatin1String("HASH")))
@@ -1890,12 +2001,15 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
     const QString qTrg = formatQualifiedIdent(ir.schema, ir.name, targetKind);
     const QString qTbl = formatQualifiedIdent(ir.tableSchema, ir.tableName, targetKind);
     QString body = renderRoutineBody(ir.body, targetKind);
+    const int bodyStmtCount = countTriggerBodyStatements(ir.body.sql, ir.sourceKind);
 
     if (usesOracleStyleDdl(targetKind)) {
+        if (isMySqlFamily(ir.sourceKind))
+            body = rewriteMysqlSetRowAssignments(body, true);
         if (!ir.usesOracleNewOld) {
             body = replaceRegexOutsideStrings(
                 body,
-                QRegularExpression(QStringLiteral("\\b(NEW|OLD)\\."), QRegularExpression::CaseInsensitiveOption),
+                QRegularExpression(QStringLiteral("(?<!:)\\b(NEW|OLD)\\."), QRegularExpression::CaseInsensitiveOption),
                 [](const QRegularExpressionMatch &m) { return QLatin1Char(':') + m.captured(1).toUpper() + QLatin1Char('.'); });
         }
         if (!QRegularExpression(QStringLiteral("^(?:BEGIN|DECLARE)\\b"), QRegularExpression::CaseInsensitiveOption)
@@ -1905,13 +2019,22 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
         }
         if (ir.usesRowSetPseudoTables) {
             addIrNote(notes, QStringLiteral("触发器引用 INSERTED / DELETED 行集，需按目标库重写并验证多行语句的行为"));
+            if (bodyStmtCount > 1) {
+                addIrNote(notes, quesail::trText(QStringLiteral("检测到多语句触发器体（%1 条语句）且依赖行集过渡表，请改写为复合触发器或批处理逻辑"))
+                                     .arg(bodyStmtCount));
+            }
             escalateIrStatus(status, DdlConversionStatus::ManualRequired);
         } else {
-            addIrNote(notes, QStringLiteral("已通过触发器 IR 转换触发器头部与基础表达式，请在目标库编译验证"));
+            if (bodyStmtCount > 1) {
+                addIrNote(notes, quesail::trText(QStringLiteral("检测到多语句触发器体（%1 条语句），已保留 PL/SQL 块结构并映射行变量，请核验事务与异常语义"))
+                                     .arg(bodyStmtCount));
+            } else {
+                addIrNote(notes, QStringLiteral("已通过触发器 IR 转换触发器头部与基础表达式，请在目标库编译验证"));
+            }
             escalateIrStatus(status, DdlConversionStatus::Warning);
         }
         const bool statementLevel = !ir.rowLevel && ir.timing != QLatin1String("INSTEAD OF");
-        if (targetKind == K::Dameng)
+        if (targetKind == K::Dameng || usesOracleSql(targetKind))
             body = terminateDmsqlBlock(body);
         if (!ir.rowLevel && ir.timing == QLatin1String("INSTEAD OF")) {
             addIrNote(notes, QStringLiteral("目标 INSTEAD OF 触发器为行级，需核验源语句级语义"));
@@ -1929,20 +2052,109 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
                 QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
                 [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
         }
+        if (bodyStmtCount > 1) {
+            addIrNote(notes, quesail::trText(QStringLiteral("触发器体包含 %1 条语句，请在 SQL Server 中核验行集与事务控制")).arg(bodyStmtCount));
+        }
         addIrNote(notes, QStringLiteral("已通过触发器 IR 转换为 SQL Server 语法，请核验触发器体逻辑"));
         escalateIrStatus(status, DdlConversionStatus::ManualRequired);
         return QStringLiteral("CREATE OR ALTER TRIGGER %1 ON %2\n%3 %4\nAS\n%5")
             .arg(qTrg, qTbl, ir.timing, ir.events.join(QStringLiteral(", ")), body);
     }
 
-    // Standard SQL / PostgreSQL / MySQL / SQLite
+    // PostgreSQL / KingbaseES / OpenGauss / GaussDB: emit PL/pgSQL trigger function + CREATE TRIGGER ... EXECUTE FUNCTION
+    if (isPostgresFamily(targetKind)) {
+        if (ir.usesOracleNewOld) {
+            body = replaceRegexOutsideStrings(
+                body,
+                QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
+                [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
+        }
+        if (isMySqlFamily(ir.sourceKind))
+            body = rewriteMysqlSetRowAssignments(body, false);
+
+        const QString qFn = appendSuffixToQualifiedIdent(ir.schema, ir.name, QStringLiteral("_fn"), targetKind);
+        const QString fnBody = ensurePgTriggerFunctionBody(body, ir.rowLevel, ir.events);
+
+        QString referencingClause;
+        if (ir.usesRowSetPseudoTables) {
+            if (!ir.rowLevel && ir.timing == QLatin1String("AFTER") && ir.events.size() == 1) {
+                const QString ev = ir.events.first().toUpper();
+                if (ev == QLatin1String("INSERT"))
+                    referencingClause = QStringLiteral("REFERENCING NEW TABLE AS inserted\n");
+                else if (ev == QLatin1String("DELETE"))
+                    referencingClause = QStringLiteral("REFERENCING OLD TABLE AS deleted\n");
+                else if (ev == QLatin1String("UPDATE"))
+                    referencingClause = QStringLiteral("REFERENCING OLD TABLE AS deleted NEW TABLE AS inserted\n");
+            }
+            if (!referencingClause.isEmpty()) {
+                addIrNote(notes, quesail::trText(QStringLiteral("语句级触发器依赖 INSERTED / DELETED 行集，已映射为过渡表（%1），请核验行集引用与并发语义"))
+                                     .arg(referencingClause.trimmed()));
+                if (bodyStmtCount > 1) {
+                    addIrNote(notes, quesail::trText(QStringLiteral("检测到多语句触发器体（%1 条语句），请核验 PL/pgSQL 触发函数异常处理与事务边界"))
+                                         .arg(bodyStmtCount));
+                    escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+                } else {
+                    escalateIrStatus(status, DdlConversionStatus::Warning);
+                }
+            } else {
+                addIrNote(notes, QStringLiteral("触发器引用 INSERTED / DELETED 行集，多事件或非 AFTER 语句级触发器无法直接使用 REFERENCING 过渡表，请拆分为单事件 AFTER STATEMENT 触发器或改用 NEW/OLD 行变量"));
+                if (bodyStmtCount > 1) {
+                    addIrNote(notes, quesail::trText(QStringLiteral("检测到多语句触发器体（%1 条语句），请拆分后逐一验证"))
+                                         .arg(bodyStmtCount));
+                }
+                escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+            }
+        } else if (ir.sourceKind != targetKind) {
+            if (bodyStmtCount > 1) {
+                addIrNote(notes, quesail::trText(QStringLiteral("检测到多语句触发器体（%1 条语句），已拆分为 PL/pgSQL 触发函数与触发器定义，请核验返回值与异常逻辑"))
+                                     .arg(bodyStmtCount));
+            } else {
+                addIrNote(notes, QStringLiteral("已通过触发器 IR 拆分为 PL/pgSQL 触发函数与 CREATE TRIGGER 定义，请在目标库编译验证"));
+            }
+            escalateIrStatus(status, DdlConversionStatus::Warning);
+        }
+
+        const QString fnDdl = QStringLiteral("CREATE OR REPLACE FUNCTION %1()\nRETURNS TRIGGER\nLANGUAGE plpgsql\nAS $$\n%2\n$$;")
+                                  .arg(qFn, fnBody);
+        const QString trgDdl = QStringLiteral("CREATE TRIGGER %1\n%2 %3 ON %4\n%5FOR EACH %6\nEXECUTE FUNCTION %7();")
+                                   .arg(qTrg,
+                                        ir.timing,
+                                        ir.events.join(QStringLiteral(" OR ")),
+                                        qTbl,
+                                        referencingClause,
+                                        ir.rowLevel ? QStringLiteral("ROW") : QStringLiteral("STATEMENT"),
+                                        qFn);
+        return fnDdl + QStringLiteral("\n\n") + trgDdl;
+    }
+
+    // MySQL / OceanBase (MySQL mode) / SQLite
     if (ir.usesOracleNewOld) {
         body = replaceRegexOutsideStrings(
             body,
             QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
             [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
     }
-    if (ir.sourceKind != targetKind) {
+    if (isMySqlFamily(targetKind)) {
+        if (!ir.rowLevel || ir.usesRowSetPseudoTables) {
+            addIrNote(notes, QStringLiteral("MySQL / OceanBase (MySQL 模式) 仅支持行级触发器 (FOR EACH ROW) 与 NEW/OLD 行变量，不支持语句级 INSERTED / DELETED 过渡表"));
+            escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        }
+        if (ir.events.size() > 1) {
+            addIrNote(notes, quesail::trText(QStringLiteral("目标方言单条 CREATE TRIGGER 仅支持单一 DML 事件（当前为 %1），请拆分为独立触发器"))
+                                 .arg(ir.events.join(QStringLiteral(", "))));
+            escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        }
+        if (ir.timing == QLatin1String("INSTEAD OF")) {
+            addIrNote(notes, QStringLiteral("目标方言不支持 INSTEAD OF 触发器，请改写为 BEFORE/AFTER 行级触发器"));
+            escalateIrStatus(status, DdlConversionStatus::ManualRequired);
+        }
+        if (bodyStmtCount > 1) {
+            addIrNote(notes, quesail::trText(QStringLiteral("触发器体包含 %1 条语句，请在 MySQL/OceanBase 中核验 BEGIN ... END 复合块与分号界定"))
+                                 .arg(bodyStmtCount));
+            escalateIrStatus(status, DdlConversionStatus::Warning);
+        }
+    }
+    if (ir.sourceKind != targetKind && status == DdlConversionStatus::AutoSuccess) {
         addIrNote(notes, QStringLiteral("跨方言触发器已通过统一 IR 转换头部结构，请在目标库编译验证"));
         escalateIrStatus(status, DdlConversionStatus::ManualRequired);
     }

@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Quesail out-of-process ExportFormat example plugin: Markdown Data Dictionary Exporter."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+from typing import Any
+
+PLUGIN_ID = "com.quesail.example.markdown-dictionary-export"
+PLUGIN_NAME = "Markdown 数据字典导出器"
+PLUGIN_VERSION = "1.0.0"
+HOST_API_VERSION = 1
+MAX_TABLES = 2000
+MAX_COLUMNS_PER_TABLE = 1000
+MAX_INDEXES_PER_TABLE = 500
+
+
+def _handle_sigterm(_signum: int, _frame: Any) -> None:
+    sys.exit(0)
+
+
+def _md_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", " ").replace("\n", " ").replace("|", "\\|")
+    return text.strip()
+
+
+def _rpc_result(req_id: Any, result: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def render_markdown_dictionary(params: dict[str, Any]) -> dict[str, Any]:
+    database = str(params.get("database") or "default")
+    schema = str(params.get("schema") or "")
+    raw_tables = params.get("tables")
+    if not isinstance(raw_tables, list):
+        raise ValueError("params.tables must be an array")
+
+    tables = raw_tables[:MAX_TABLES]
+    title = f"# 数据字典：{database}" + (f".{schema}" if schema else "")
+    lines: list[str] = [title, ""]
+    if tables:
+        lines.append("## 目录")
+        lines.append("")
+        for idx, tbl in enumerate(tables, 1):
+            if not isinstance(tbl, dict):
+                continue
+            tname = _md_cell(tbl.get("name") or f"table_{idx}")
+            comment = _md_cell(tbl.get("comment") or "")
+            anchor = tname.lower().replace(" ", "-")
+            suffix = f" — {comment}" if comment else ""
+            lines.append(f"{idx}. [{tname}](#{anchor}){suffix}")
+        lines.append("")
+
+    total_columns = 0
+    rendered_tables = 0
+    for tbl in tables:
+        if not isinstance(tbl, dict):
+            continue
+        tname = _md_cell(tbl.get("name") or "unnamed_table")
+        tcomment = _md_cell(tbl.get("comment") or "")
+        rendered_tables += 1
+        lines.append(f"## {tname}")
+        lines.append("")
+        if tcomment:
+            lines.append(f"> {tcomment}")
+            lines.append("")
+
+        lines.append("| 列名 | 类型 | 可空 | 主键 | 默认值 | 注释 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        cols = tbl.get("columns")
+        if isinstance(cols, list):
+            for col in cols[:MAX_COLUMNS_PER_TABLE]:
+                if not isinstance(col, dict):
+                    continue
+                total_columns += 1
+                cname = _md_cell(col.get("name") or "")
+                ctype = _md_cell(col.get("type") or "")
+                nullable = "YES" if col.get("nullable", True) else "NO"
+                pk = "PK" if col.get("primaryKey", False) else ""
+                default_val = _md_cell(col.get("default"))
+                ccomment = _md_cell(col.get("comment") or "")
+                lines.append(f"| `{cname}` | `{ctype}` | {nullable} | {pk} | {default_val} | {ccomment} |")
+        lines.append("")
+
+        indexes = tbl.get("indexes")
+        if isinstance(indexes, list) and indexes:
+            lines.append("### 索引")
+            lines.append("")
+            lines.append("| 索引名 | 唯一 | 字段 |")
+            lines.append("| --- | --- | --- |")
+            for idx_obj in indexes[:MAX_INDEXES_PER_TABLE]:
+                if not isinstance(idx_obj, dict):
+                    continue
+                iname = _md_cell(idx_obj.get("name") or "")
+                unique = "UNIQUE" if idx_obj.get("unique", False) else "INDEX"
+                icols = idx_obj.get("columns")
+                icols_str = ", ".join(_md_cell(c) for c in icols) if isinstance(icols, list) else _md_cell(icols)
+                lines.append(f"| `{iname}` | {unique} | `{icols_str}` |")
+            lines.append("")
+
+    return {
+        "format": "markdown-dictionary",
+        "fileExtension": ".md",
+        "tableCount": rendered_tables,
+        "columnCount": total_columns,
+        "truncatedTables": max(0, len(raw_tables) - MAX_TABLES),
+        "content": "\n".join(lines),
+    }
+
+
+def dispatch_request(req: dict[str, Any]) -> dict[str, Any]:
+    if req.get("jsonrpc") != "2.0" or "id" not in req or not isinstance(req.get("method"), str):
+        return _rpc_error(req.get("id", 0), -32600, "Invalid JSON-RPC 2.0 request")
+
+    req_id = req["id"]
+    method = req["method"]
+    params = req.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _rpc_error(req_id, -32602, "params must be a JSON object")
+
+    if method == "plugin.handshake":
+        return _rpc_result(req_id, {
+            "id": PLUGIN_ID,
+            "name": PLUGIN_NAME,
+            "version": PLUGIN_VERSION,
+            "apiVersion": HOST_API_VERSION,
+            "capabilities": ["exportFormat"],
+            "methods": ["plugin.handshake", "export.describe", "export.render"],
+        })
+    if method == "export.describe":
+        return _rpc_result(req_id, {
+            "formatId": "markdown-dictionary",
+            "displayName": "Markdown 数据字典",
+            "fileExtension": ".md",
+            "mimeType": "text/markdown",
+        })
+    if method == "export.render":
+        try:
+            return _rpc_result(req_id, render_markdown_dictionary(params))
+        except ValueError as exc:
+            return _rpc_error(req_id, -32602, str(exc))
+
+    return _rpc_error(req_id, -32601, f"Method not found: {method}")
+
+
+def run_stdio_loop() -> int:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            resp = _rpc_error(0, -32700, f"Parse error: {exc}")
+        else:
+            if not isinstance(req, dict):
+                resp = _rpc_error(0, -32600, "Request must be a JSON object")
+            else:
+                resp = dispatch_request(req)
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    signal.signal(signal.SIGINT, _handle_sigterm)
+    parser = argparse.ArgumentParser(description="Quesail Markdown Dictionary Export Plugin")
+    parser.add_argument("--stdio", action="store_true", help="Run JSON-RPC 2.0 loop over stdin/stdout")
+    parser.add_argument("--describe", action="store_true", help="Print export format metadata as JSON")
+    args = parser.parse_args()
+
+    if args.describe:
+        print(json.dumps(dispatch_request({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "export.describe",
+            "params": {},
+        }), ensure_ascii=False, indent=2))
+        return 0
+    return run_stdio_loop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

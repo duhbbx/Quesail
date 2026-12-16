@@ -9,6 +9,7 @@ class QButtonGroup;
 class QFrame;
 class QLabel;
 class QPlainTextEdit;
+class QTabWidget;
 class QTableView;
 class QTableWidget;
 
@@ -39,6 +40,42 @@ public:
     static QVector<SideBySideFieldDiff> buildRowSideBySideDiff(
         const quesail::DataCompareResult &result, int diffIndex, bool onlyChanged = false);
 
+    struct SyncRollbackPlan {
+        QStringList rollbackStatements;
+        QStringList preChangeBackupStatements;
+        QString rollbackScript;
+        QStringList riskWarnings;
+    };
+
+    struct ChangeReviewReportInput {
+        QString sourceLabel;
+        QString targetLabel;
+        QString sourceTableLabel;
+        QString targetTableLabel;
+        quesail::DatabaseKind sourceDriver = quesail::DatabaseKind::Unknown;
+        quesail::DatabaseKind targetDriver = quesail::DatabaseKind::Unknown;
+        quesail::ConnectionEnvironment targetEnvironment = quesail::ConnectionEnvironment::Unspecified;
+        QStringList keyColumns;
+        int totalRows = 0;
+        int onlyInSourceCount = 0;
+        int onlyInTargetCount = 0;
+        int differentCount = 0;
+        int identicalCount = 0;
+        int selectedRowsCount = 0;
+        bool truncated = false;
+        QStringList forwardStatements;
+        SyncRollbackPlan rollbackPlan;
+        QString generatedAtIso;
+    };
+
+    static SyncRollbackPlan buildRollbackPlan(const quesail::ConnectionProfile &target,
+                                              const quesail::CatalogNode &targetTable,
+                                              const quesail::DataCompareResult &result,
+                                              const QVector<int> &selectedDiffIndexes,
+                                              const QStringList &forwardStatements);
+    static QString formatChangeReviewMarkdown(const ChangeReviewReportInput &input);
+    static QString formatChangeReviewHtml(const ChangeReviewReportInput &input);
+
     QJsonObject sessionState() const override { return {}; }
 
 private:
@@ -59,7 +96,11 @@ private:
     void generateSyncSql();
     void copySql();
     void exportSql();
+    void copyRollbackSql();
+    void exportRollbackSql();
+    void exportChangeReport();
     void applySyncSql();
+    void applyThemeStyles();
     void updateActionStates();
     void updateFilterButtons();
     void updateStatsSummary();
@@ -104,10 +145,16 @@ private:
     quesail::ui::CheckBox *onlyChangedFieldsCheck_ = nullptr;
     QTableWidget *sideBySideTable_ = nullptr;
 
+    QWidget *filterBar_ = nullptr;
+    QTabWidget *previewTabs_ = nullptr;
     QPlainTextEdit *sqlPreview_ = nullptr;
+    QPlainTextEdit *rollbackPreview_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;
     quesail::ui::Button *copySqlButton_ = nullptr;
     quesail::ui::Button *exportSqlButton_ = nullptr;
+    quesail::ui::Button *copyRollbackButton_ = nullptr;
+    quesail::ui::Button *exportRollbackButton_ = nullptr;
+    quesail::ui::Button *exportReportButton_ = nullptr;
     quesail::ui::Button *applySyncButton_ = nullptr;
     QLabel *statusLabel_ = nullptr;
 
@@ -123,8 +170,11 @@ private:
     bool busy_ = false;
 
     quesail::DataCompareResult compareResult_;
+    std::optional<quesail::ConnectionProfile> lastSourceProfile_;
+    quesail::CatalogNode lastSourceTable_;
     std::optional<quesail::ConnectionProfile> lastTargetProfile_;
     quesail::CatalogNode lastTargetTable_;
     QStringList generatedStatements_;
+    SyncRollbackPlan generatedRollback_;
     DiffFilter currentFilter_ = DiffFilter::AllDiffs;
 };

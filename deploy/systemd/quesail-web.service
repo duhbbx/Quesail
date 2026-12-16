@@ -1,0 +1,26 @@
+[Unit]
+Description=Quesail Go Web Control Plane
+Documentation=https://github.com/quesail/quesail
+After=network.target quesail-worker.service
+Requires=quesail-worker.service
+
+[Service]
+Type=simple
+User=quesail
+Group=quesail
+LimitNOFILE=65536
+EnvironmentFile=/etc/quesail/web.env
+ExecStart=/usr/local/bin/quesail-web \
+  -listen ${QUESAIL_LISTEN_ADDR:-:8080} \
+  -web-dir /opt/quesail/web \
+  -worker-socket /run/quesail/worker.sock
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/quesail /run/quesail
+
+[Install]
+WantedBy=multi-user.target

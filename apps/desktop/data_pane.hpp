@@ -69,11 +69,15 @@ public:
     const QVector<ResultModel::SearchMatch>& searchMatches() const { return searchMatches_; }
     int currentSearchMatchIndex() const { return currentSearchMatchIndex_; }
     std::optional<ResultModel::SearchMatch> navigateSearchMatch(int delta);
+    bool hasForeignKeyAtColumn(int column) const;
+    bool hasAnyForeignKey() const;
+    QString foreignKeySummaryAtColumn(int column) const;
 signals:
     void pendingChanged();
 private:
     QHash<QString, ResultModel::ColumnDisplayFormat> columnFormats_;
     QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
+    QVector<QString> fkColumnLabels_;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     bool showColumnComments_ = true;
@@ -84,6 +88,7 @@ private:
     QSet<quint64> searchMatchKeys_;
     int currentSearchMatchIndex_ = -1;
     void rebuildColumnFormatCache();
+    void rebuildForeignKeyCache();
     void rebuildSearchMatches();
 };
 
@@ -212,6 +217,7 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum class Operation { Idle, Load, Commit };
@@ -231,6 +237,8 @@ private:
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QToolButton *filterHistory_ = nullptr;
     QToolButton *viewSqlButton_ = nullptr;
+    QToolButton *fkPreviewButton_ = nullptr, *fkJumpButton_ = nullptr;
+    QPersistentModelIndex fkPressIndex_;
     QVector<QToolButton*> objectButtons_;
     QToolButton* genericTableStructure_ = nullptr;
     QToolButton* cqlTableStructure_ = nullptr;
@@ -275,4 +283,7 @@ private:
     void applyQuickCellFilter(int column, quesail::DataFilter op, const QVariant &value);
     void clearQuickFilter();
     void rebuildFilterOperatorItems();
+    QVector<quesail::FkJumpTarget> currentCellForeignKeyTargets(QVariant *cellValueOut = nullptr) const;
+    void previewForeignKeyRow(const quesail::FkJumpTarget &target, const QVariant &value);
+    void triggerForeignKeyAtCurrentCell(bool previewOnly);
 };

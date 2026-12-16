@@ -1,0 +1,341 @@
+// Package httpapi implements all REST, SSE, and WebSocket routes matching docs/specs/web-openapi-v1.yaml.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strconv"
+	"strings"
+
+	"github.com/quesail/quesail/services/web-api/internal/audit"
+	"github.com/quesail/quesail/services/web-api/internal/auth"
+	"github.com/quesail/quesail/services/web-api/internal/config"
+	"github.com/quesail/quesail/services/web-api/internal/crypto"
+	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/inspection"
+	"github.com/quesail/quesail/services/web-api/internal/rbac"
+	"github.com/quesail/quesail/services/web-api/internal/recording"
+	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
+	"github.com/quesail/quesail/services/web-api/internal/ticket"
+	"github.com/quesail/quesail/services/web-api/internal/ui"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
+)
+
+// Server wires all domain services onto an HTTP ServeMux.
+type Server struct {
+	cfg        config.Config
+	store      *db.Store
+	vault      *crypto.Vault
+	auth       *auth.Service
+	rbac       *rbac.Enforcer
+	worker     worker.Client
+	ticket     *ticket.Service
+	inspection *inspection.Service
+	ssh        *sshproxy.Service
+	recStorage recording.RecordingStorage
+	audit      *audit.Service
+	spa        http.Handler
+}
+
+// Deps bundles dependencies required to construct the HTTP Server.
+type Deps struct {
+	Config     config.Config
+	Store      *db.Store
+	Vault      *crypto.Vault
+	Auth       *auth.Service
+	RBAC       *rbac.Enforcer
+	Worker     worker.Client
+	Ticket     *ticket.Service
+	Inspection *inspection.Service
+	SSH        *sshproxy.Service
+	RecStorage recording.RecordingStorage
+	Audit      *audit.Service
+}
+
+// NewServer constructs an HTTP API Server.
+func NewServer(d Deps) *Server {
+	return &Server{
+		cfg:        d.Config,
+		store:      d.Store,
+		vault:      d.Vault,
+		auth:       d.Auth,
+		rbac:       d.RBAC,
+		worker:     d.Worker,
+		ticket:     d.Ticket,
+		inspection: d.Inspection,
+		ssh:        d.SSH,
+		recStorage: d.RecStorage,
+		audit:      d.Audit,
+		spa:        ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
+	}
+}
+
+// Handler returns the root HTTP handler with panic recovery and all OpenAPI v1 routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Health & Auth
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
+	mux.HandleFunc("GET /api/v1/auth/me", s.rbac.Middleware("", s.handleMe))
+	mux.HandleFunc("GET /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handleGetProviders))
+	mux.HandleFunc("PUT /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handlePutProviders))
+
+	// IAM: Users, Roles, Projects
+	mux.HandleFunc("GET /api/v1/users", s.rbac.Middleware("users:manage", s.handleListUsers))
+	mux.HandleFunc("POST /api/v1/users", s.rbac.Middleware("users:manage", s.handleCreateUser))
+	mux.HandleFunc("PATCH /api/v1/users/{userId}", s.rbac.Middleware("users:manage", s.handleUpdateUser))
+	mux.HandleFunc("GET /api/v1/roles", s.rbac.Middleware("roles:manage", s.handleListRoles))
+	mux.HandleFunc("POST /api/v1/roles", s.rbac.Middleware("roles:manage", s.handleCreateRole))
+	mux.HandleFunc("PATCH /api/v1/roles/{roleId}", s.rbac.Middleware("roles:manage", s.handleUpdateRole))
+	mux.HandleFunc("GET /api/v1/projects", s.rbac.Middleware("", s.handleListProjects))
+	mux.HandleFunc("POST /api/v1/projects", s.rbac.Middleware("projects:manage", s.handleCreateProject))
+
+	// Policies & Rules
+	mux.HandleFunc("GET /api/v1/env-policies", s.rbac.Middleware("", s.handleListEnvPolicies))
+	mux.HandleFunc("PUT /api/v1/env-policies", s.rbac.Middleware("policies:manage", s.handleUpsertEnvPolicy))
+	mux.HandleFunc("GET /api/v1/ssh-cmd-rules", s.rbac.Middleware("", s.handleListSSHRules))
+	mux.HandleFunc("POST /api/v1/ssh-cmd-rules", s.rbac.Middleware("ssh_rules:manage", s.handleSaveSSHRule))
+
+	// Assets
+	mux.HandleFunc("GET /api/v1/assets", s.rbac.Middleware("", s.handleListAssets))
+	mux.HandleFunc("POST /api/v1/assets", s.rbac.Middleware("assets:manage", s.handleCreateAsset))
+	mux.HandleFunc("PATCH /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleUpdateAsset))
+	mux.HandleFunc("DELETE /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleDeleteAsset))
+	mux.HandleFunc("POST /api/v1/assets/{assetId}/test", s.rbac.Middleware("", s.handleTestAsset))
+
+	// Workbench
+	mux.HandleFunc("GET /api/v1/workbench/{assetId}/schema", s.rbac.Middleware("query:read", s.handleWorkbenchSchema))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/query", s.rbac.Middleware("query:read", s.handleWorkbenchQuery))
+	mux.HandleFunc("POST /api/v1/workbench/{assetId}/policy-check", s.rbac.Middleware("query:read", s.handleWorkbenchPolicyCheck))
+
+	// Workflows & Tickets
+	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))
+	mux.HandleFunc("POST /api/v1/workflows", s.rbac.Middleware("workflows:manage", s.handleSaveWorkflowDraft))
+	mux.HandleFunc("POST /api/v1/workflows/{workflowId}/validate", s.rbac.Middleware("workflows:manage", s.handleValidateWorkflow))
+	mux.HandleFunc("POST /api/v1/workflows/{workflowId}/publish", s.rbac.Middleware("workflows:manage", s.handlePublishWorkflow))
+
+	mux.HandleFunc("GET /api/v1/tickets", s.rbac.Middleware("", s.handleListTickets))
+	mux.HandleFunc("POST /api/v1/tickets", s.rbac.Middleware("", s.handleCreateTicket))
+	mux.HandleFunc("GET /api/v1/tickets/{ticketId}", s.rbac.Middleware("", s.handleGetTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/approve", s.rbac.Middleware("ticket:approve", s.handleApproveTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/execute", s.rbac.Middleware("ticket:execute", s.handleExecuteTicket))
+	mux.HandleFunc("GET /api/v1/tickets/{ticketId}/events", s.rbac.Middleware("", s.handleTicketEventsSSE))
+	mux.HandleFunc("POST /api/v1/tickets/{ticketId}/rollback", s.rbac.Middleware("ticket:submit_sql", s.handleRollbackTicket))
+
+	// Inspections & Diagnostics
+	mux.HandleFunc("GET /api/v1/inspections/schedules", s.rbac.Middleware("diagnostics:read", s.handleListInspectSchedules))
+	mux.HandleFunc("POST /api/v1/inspections/schedules", s.rbac.Middleware("inspections:manage", s.handleSaveInspectSchedule))
+	mux.HandleFunc("POST /api/v1/inspections/{assetId}/run", s.rbac.Middleware("inspections:manage", s.handleRunInspection))
+	mux.HandleFunc("GET /api/v1/inspections/reports", s.rbac.Middleware("diagnostics:read", s.handleListInspectReports))
+	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/slow-sql", s.rbac.Middleware("diagnostics:read", s.handleSlowSQL))
+	mux.HandleFunc("GET /api/v1/diagnostics/{assetId}/monitor", s.rbac.Middleware("diagnostics:read", s.handleDBMonitor))
+	mux.HandleFunc("POST /api/v1/diagnostics/{assetId}/sessions/{sessionId}/kill", s.rbac.Middleware("diagnostics:kill_session", s.handleKillSession))
+
+	// SSH / SFTP / ServerOps / Recordings / Audit
+	mux.HandleFunc("GET /api/v1/ssh/presets", s.rbac.Middleware("", s.handleSSHPresets))
+	mux.HandleFunc("GET /api/v1/ssh/{assetId}/terminal", s.rbac.Middleware("ssh:connect", s.handleSSHTerminal))
+	mux.HandleFunc("POST /api/v1/ssh/{assetId}/command-check", s.rbac.Middleware("ssh:connect", s.handleSSHCommandCheck))
+	mux.HandleFunc("GET /api/v1/sftp/{assetId}/list", s.rbac.Middleware("sftp:read", s.handleSFTPList))
+	mux.HandleFunc("GET /api/v1/sftp/{assetId}/download", s.rbac.Middleware("sftp:read", s.handleSFTPDownload))
+	mux.HandleFunc("POST /api/v1/sftp/{assetId}/upload", s.rbac.Middleware("sftp:write", s.handleSFTPUpload))
+	mux.HandleFunc("GET /api/v1/server-ops/{assetId}/inspect", s.rbac.Middleware("server_ops:read", s.handleServerOpsInspect))
+	mux.HandleFunc("GET /api/v1/recordings", s.rbac.Middleware("audit:read", s.handleListRecordings))
+	mux.HandleFunc("GET /api/v1/recordings/{recordingId}/cast", s.rbac.Middleware("audit:read", s.handleGetRecordingCast))
+	mux.HandleFunc("GET /api/v1/audit/logs", s.rbac.Middleware("audit:read", s.handleListAuditLogs))
+
+	// SPA Static fallback
+	mux.Handle("/", s.spa)
+
+	return s.recoverMiddleware(mux)
+}
+
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("http panic on %s %s: %v\n%s", r.Method, r.URL.Path, rec, string(debug.Stack()))
+				writeError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if status != http.StatusNoContent && v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]string{
+			"code":    code,
+			"message": msg,
+		},
+	})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024))
+	return dec.Decode(dst)
+}
+
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if idx := strings.IndexByte(xff, ','); idx > 0 {
+			return strings.TrimSpace(xff[:idx])
+		}
+		return xff
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func parseLimitOffset(r *http.Request, defaultLimit int) (int, int) {
+	limit := defaultLimit
+	offset := 0
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 500 {
+		limit = l
+	}
+	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
+		offset = o
+	}
+	return limit, offset
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	dbErr := s.store.Ping(r.Context())
+	userCount, _ := s.store.CountUsers(r.Context())
+	workerStatus := "unavailable"
+	var workerPing worker.PingResult
+	if s.worker != nil {
+		if res, err := s.worker.Ping(r.Context()); err == nil {
+			workerStatus = res.Status
+			workerPing = res
+		}
+	}
+	statusCode := http.StatusOK
+	status := "ok"
+	if dbErr != nil {
+		statusCode = http.StatusServiceUnavailable
+		status = "degraded"
+	}
+	writeJSON(w, statusCode, map[string]any{
+		"status":                  status,
+		"dbDriver":                string(s.store.Dialect()),
+		"sqliteSingleNodeWarning": s.store.Dialect() == db.DialectSQLite,
+		"needsBootstrap":          userCount == 0,
+		"workerStatus":            workerStatus,
+		"worker":                  workerPing,
+	})
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username    string `json:"username"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
+		return
+	}
+	u, err := s.auth.BootstrapSuperAdmin(r.Context(), req.Username, req.DisplayName, req.Email, req.Password)
+	if errors.Is(err, auth.ErrAlreadyBootstrapped) {
+		writeError(w, http.StatusConflict, "already_bootstrapped", err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bootstrap_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), u.ID, u.Username, "", "", "login", "bootstrap_super_admin", "medium", clientIP(r), nil)
+	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req auth.LoginRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
+		return
+	}
+	pair, err := s.auth.Login(r.Context(), req)
+	if err != nil {
+		risk := "medium"
+		if errors.Is(err, auth.ErrAccountLocked) {
+			risk = "high"
+		}
+		_ = s.audit.Record(r.Context(), "", req.Username, "", "", "login", "login_failed", risk, clientIP(r), map[string]any{"reason": err.Error()})
+		status := http.StatusUnauthorized
+		if errors.Is(err, auth.ErrAccountLocked) || errors.Is(err, auth.ErrAccountDisabled) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, "login_failed", err.Error())
+		return
+	}
+	s.auth.SetRefreshCookie(w, pair.RefreshToken, s.cfg.CookieSecure)
+	_ = s.audit.Record(r.Context(), pair.User.ID, pair.User.Username, "", "", "login", "login_success", "low", clientIP(r), map[string]any{"mode": req.Mode})
+	writeJSON(w, http.StatusOK, pair)
+}
+
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(auth.RefreshCookieName)
+	if err != nil || c.Value == "" {
+		writeError(w, http.StatusUnauthorized, "missing_refresh_cookie", "缺少刷新令牌")
+		return
+	}
+	pair, err := s.auth.Refresh(r.Context(), c.Value)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "refresh_failed", err.Error())
+		return
+	}
+	s.auth.SetRefreshCookie(w, pair.RefreshToken, s.cfg.CookieSecure)
+	writeJSON(w, http.StatusOK, pair)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleGetProviders(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.auth.GetProviderConfig(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "load_failed", err.Error())
+		return
+	}
+	cfg.OIDC.ClientSecret = "" // redact secret
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handlePutProviders(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var cfg auth.ProviderConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err := s.auth.SaveProviderConfig(r.Context(), cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "rbac", "update_auth_providers", "high", clientIP(r), nil)
+	cfg.OIDC.ClientSecret = ""
+	writeJSON(w, http.StatusOK, cfg)
+}

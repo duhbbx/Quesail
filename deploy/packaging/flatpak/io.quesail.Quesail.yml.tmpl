@@ -1,0 +1,40 @@
+app-id: io.quesail.Quesail
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: quesail
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --share=network
+  - --filesystem=home:ro
+  - --talk-name=org.freedesktop.secrets
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - '*.a'
+modules:
+  - name: quesail
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+      - -DQUESAIL_BUILD_TESTS=OFF
+      - -DQUESAIL_WITH_JDBC=OFF
+    post-install:
+      - install -Dm755 bin/quesail-cli /app/bin/quesail-cli
+      - install -Dm644 packaging/linux/quesail.desktop /app/share/applications/io.quesail.Quesail.desktop
+      - install -Dm644 resources/branding/quesail-256.png /app/share/icons/hicolor/256x256/apps/io.quesail.Quesail.png
+      - sed -i 's/^Icon=quesail$/Icon=io.quesail.Quesail/' /app/share/applications/io.quesail.Quesail.desktop
+    sources:
+      - type: archive
+        url: {{SOURCE_TARBALL_URL}}
+        sha256: {{SOURCE_TARBALL_SHA256}}
+        x-checker-data:
+          type: json
+          url: https://api.github.com/repos/{{REPO}}/releases/latest
+          version-query: .tag_name | sub("^v"; "")
+          url-query: "\"https://github.com/{{REPO}}/archive/refs/tags/\" + .tag_name + \".tar.gz\""

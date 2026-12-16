@@ -1,0 +1,31 @@
+{
+  # Enable automatic HTTPS for public domain:
+  # acme_ca https://acme-v02.api.letsencrypt.org/directory
+  servers {
+    protocols h1 h2
+  }
+}
+
+{$QUESAIL_DOMAIN:localhost} {
+  encode zstd gzip
+
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "SAMEORIGIN"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    -Server
+  }
+
+  # Live Ticket Execution SSE stream (disable response buffering)
+  @sse path /api/v1/tickets/*/events
+  handle @sse {
+    reverse_proxy quesail-web:8080 {
+      flush_interval -1
+    }
+  }
+
+  # WebSocket SSH PTY terminal bridge + all API/SPA routes
+  handle {
+    reverse_proxy quesail-web:8080
+  }
+}

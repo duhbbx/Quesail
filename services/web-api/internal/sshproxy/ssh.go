@@ -1,0 +1,591 @@
+// Package sshproxy implements the WebSocket SSH PTY bridge, streaming SFTP operations,
+// and ServerOps command probing backed by sshguard and output-only asciinema recording.
+package sshproxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pkg/sftp"
+	"github.com/quesail/quesail/services/web-api/internal/audit"
+	"github.com/quesail/quesail/services/web-api/internal/crypto"
+	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/recording"
+	"github.com/quesail/quesail/services/web-api/internal/sshguard"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
+	"golang.org/x/crypto/ssh"
+)
+
+// Service provides SSH PTY WebSocket bridging, SFTP streaming, and ServerOps inspection.
+type Service struct {
+	store       *db.Store
+	vault       *crypto.Vault
+	worker      worker.Client
+	audit       *audit.Service
+	recStorage  recording.RecordingStorage
+	maxRecBytes int64
+	upgrader    websocket.Upgrader
+
+	mu             sync.Mutex
+	activeSessions map[string]func()
+}
+
+// NewService constructs an sshproxy Service.
+func NewService(store *db.Store, vault *crypto.Vault, workerClient worker.Client, auditSvc *audit.Service, recStorage recording.RecordingStorage, maxRecBytes int64) *Service {
+	if maxRecBytes <= 0 {
+		maxRecBytes = recording.DefaultMaxRecordingBytes
+	}
+	return &Service{
+		store:       store,
+		vault:       vault,
+		worker:      workerClient,
+		audit:       auditSvc,
+		recStorage:  recStorage,
+		maxRecBytes: maxRecBytes,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  8192,
+			WriteBufferSize: 8192,
+			CheckOrigin:     func(_ *http.Request) bool { return true },
+		},
+		activeSessions: make(map[string]func()),
+	}
+}
+
+// DialSSH connects and authenticates an SSH client using decrypted asset credentials.
+func (s *Service) DialSSH(asset db.Asset) (*ssh.Client, error) {
+	var sec crypto.SecretBlob
+	if asset.SecretBlob != "" {
+		if err := s.vault.DecryptJSON(asset.SecretBlob, &sec); err != nil {
+			return nil, fmt.Errorf("decrypt ssh credentials: %w", err)
+		}
+	}
+	var authMethods []ssh.AuthMethod
+	if sec.PrivateKey != "" {
+		var signer ssh.Signer
+		var err error
+		if sec.Passphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(sec.PrivateKey), []byte(sec.Passphrase))
+		} else {
+			signer, err = ssh.ParsePrivateKey([]byte(sec.PrivateKey))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parse ssh private key: %w", err)
+		}
+		authMethods = append(authMethods, ssh.PublicKeys(signer))
+	}
+	if sec.Password != "" {
+		authMethods = append(authMethods, ssh.Password(sec.Password))
+	}
+	if len(authMethods) == 0 {
+		return nil, errors.New("no SSH password or private key configured")
+	}
+
+	port := asset.Port
+	if port <= 0 {
+		port = 22
+	}
+	user := asset.Username
+	if user == "" {
+		user = "root"
+	}
+	cfg := &ssh.ClientConfig{
+		User:            user,
+		Auth:            authMethods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // self-hosted intranet assets; TOFU/pinned keys can be layered in options
+		Timeout:         8 * time.Second,
+	}
+	return ssh.Dial("tcp", net.JoinHostPort(asset.Host, strconv.Itoa(port)), cfg)
+}
+
+type wsClientMsg struct {
+	Type    string `json:"type"` // input | resize | confirm_cmd | ping
+	Data    string `json:"data,omitempty"`
+	Cols    int    `json:"cols,omitempty"`
+	Rows    int    `json:"rows,omitempty"`
+	Command string `json:"command,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type wsServerMsg struct {
+	Type        string               `json:"type"` // output | guard | error | ready | pong
+	Data        string               `json:"data,omitempty"`
+	Decision    string               `json:"decision,omitempty"`
+	Command     string               `json:"command,omitempty"`
+	MatchedLine string               `json:"matchedLine,omitempty"`
+	Rule        *sshguard.MatchedRule `json:"rule,omitempty"`
+	Message     string               `json:"message,omitempty"`
+	RecordingOn bool                 `json:"recordingOn,omitempty"`
+}
+
+// ServeTerminalWS upgrades the request to a WebSocket SSH PTY bridge with sshguard and output-only recording.
+func (s *Service) ServeTerminalWS(w http.ResponseWriter, r *http.Request, asset db.Asset, user db.User, clientIP string) {
+	wsConn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer wsConn.Close()
+
+	cols := parseIntDefault(r.URL.Query().Get("cols"), 100)
+	rows := parseIntDefault(r.URL.Query().Get("rows"), 32)
+
+	sshClient, err := s.DialSSH(asset)
+	if err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: "SSH 连接失败: " + err.Error()})
+		return
+	}
+	defer sshClient.Close()
+
+	session, err := sshClient.NewSession()
+	if err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: "创建 SSH 会话失败: " + err.Error()})
+		return
+	}
+	defer session.Close()
+
+	if err := session.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.TTY_OP_ISPEED: 14400,
+		ssh.TTY_OP_OSPEED: 14400,
+	}); err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: "申请 PTY 失败: " + err.Error()})
+		return
+	}
+
+	stdinPipe, err := session.StdinPipe()
+	if err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: err.Error()})
+		return
+	}
+	stdoutPipe, err := session.StdoutPipe()
+	if err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: err.Error()})
+		return
+	}
+	stderrPipe, err := session.StderrPipe()
+	if err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: err.Error()})
+		return
+	}
+
+	if err := session.Shell(); err != nil {
+		_ = wsConn.WriteJSON(wsServerMsg{Type: "error", Message: "启动 Shell 失败: " + err.Error()})
+		return
+	}
+
+	// Determine whether asciinema recording is active based on asset override or env policy.
+	recEnabled := asset.RecEnabled == 1
+	if asset.RecEnabled == -1 {
+		if pol, err := s.store.GetEnvPolicy(r.Context(), asset.EnvTier); err == nil {
+			recEnabled = pol.SSHRecDefault
+		} else {
+			recEnabled = strings.EqualFold(asset.EnvTier, "prod")
+		}
+	}
+
+	var castWriter *recording.CastWriter
+	var recKey string
+	if recEnabled && s.recStorage != nil {
+		recID := db.NewUUIDv7()
+		recKey = time.Now().UTC().Format("2006/01/02") + "/" + recID + ".cast.gz"
+		if sink, err := s.recStorage.OpenWriter(context.Background(), recKey); err == nil {
+			cw, err := recording.NewCastWriter(sink, cols, rows, s.maxRecBytes, func() {
+				_ = s.audit.Record(context.Background(), user.ID, user.Username, asset.ID, asset.EnvTier, "ssh_cmd", "recording_truncated", "medium", clientIP, map[string]any{
+					"storageKey": recKey,
+					"maxBytes":   s.maxRecBytes,
+				})
+			})
+			if err == nil {
+				castWriter = cw
+				defer func() {
+					stats, _ := castWriter.Close()
+					_, _ = s.store.CreateSSHRecording(context.Background(), db.SSHRecording{
+						ID:         recID,
+						AssetID:    asset.ID,
+						UserID:     user.ID,
+						EnvTier:    asset.EnvTier,
+						StorageKey: recKey,
+						FileBytes:  stats.FileBytes,
+						DurationMs: stats.DurationMs,
+						Truncated:  stats.Truncated,
+						StartedMs:  stats.StartedMs,
+						EndedMs:    stats.EndedMs,
+					})
+				}()
+			} else {
+				_ = sink.Close()
+			}
+		}
+	}
+
+	sessionRegID := db.NewUUIDv7()
+	s.mu.Lock()
+	s.activeSessions[sessionRegID] = func() {
+		_ = session.Close()
+		_ = sshClient.Close()
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.activeSessions, sessionRegID)
+		s.mu.Unlock()
+	}()
+
+	_ = s.audit.Record(context.Background(), user.ID, user.Username, asset.ID, asset.EnvTier, "ssh_cmd", "session_open", "low", clientIP, map[string]any{
+		"recordingOn": castWriter != nil,
+		"sessionId":   sessionRegID,
+	})
+
+	var wsWriteMu sync.Mutex
+	sendWS := func(msg wsServerMsg) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return wsConn.WriteJSON(msg)
+	}
+
+	_ = sendWS(wsServerMsg{Type: "ready", RecordingOn: castWriter != nil})
+
+	var altScreen atomicBool
+	pumpOutput := func(rd io.Reader) {
+		buf := make([]byte, 4096)
+		for {
+			n, err := rd.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				if bytes.Contains(chunk, []byte("\x1b[?1049h")) || bytes.Contains(chunk, []byte("\x1b[?47h")) {
+					altScreen.set(true)
+				}
+				if bytes.Contains(chunk, []byte("\x1b[?1049l")) || bytes.Contains(chunk, []byte("\x1b[?47l")) {
+					altScreen.set(false)
+				}
+				if castWriter != nil {
+					_ = castWriter.WriteOutput(chunk)
+				}
+				if wErr := sendWS(wsServerMsg{Type: "output", Data: string(chunk)}); wErr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+
+	go pumpOutput(stdoutPipe)
+	go pumpOutput(stderrPipe)
+
+	rules, _ := s.store.ListSSHCmdRules(context.Background())
+	var lineBuf strings.Builder
+
+	for {
+		_, raw, err := wsConn.ReadMessage()
+		if err != nil {
+			break
+		}
+		var msg wsClientMsg
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			msg = wsClientMsg{Type: "input", Data: string(raw)}
+		}
+		switch msg.Type {
+		case "ping":
+			_ = sendWS(wsServerMsg{Type: "pong"})
+		case "resize":
+			if msg.Cols > 0 && msg.Rows > 0 {
+				_ = session.WindowChange(msg.Rows, msg.Cols)
+			}
+		case "confirm_cmd":
+			if msg.Command != "" {
+				_ = s.audit.Record(context.Background(), user.ID, user.Username, asset.ID, asset.EnvTier, "ssh_cmd", "confirm_exec", "high", clientIP, map[string]any{
+					"command": msg.Command,
+					"reason":  msg.Reason,
+				})
+				_, _ = stdinPipe.Write([]byte(msg.Command + "\r"))
+			}
+		case "input":
+			if msg.Data == "" {
+				continue
+			}
+			// Skip guard line buffering while remote TUI (vim/top/less) is in alternate screen mode.
+			if altScreen.get() {
+				_, _ = stdinPipe.Write([]byte(msg.Data))
+				continue
+			}
+
+			// Multi-line paste check.
+			if strings.Contains(msg.Data, "\n") || (strings.Contains(msg.Data, "\r") && len(msg.Data) > 2) {
+				res := sshguard.Evaluate(asset.EnvTier, msg.Data, rules)
+				if res.Decision == sshguard.DecisionBlock || res.Decision == sshguard.DecisionConfirm {
+					_ = s.audit.Record(context.Background(), user.ID, user.Username, asset.ID, asset.EnvTier, "ssh_cmd", "guard_"+res.Decision, "high", clientIP, map[string]any{
+						"command": msg.Data,
+						"rule":    res.MatchedRule,
+					})
+					_ = sendWS(wsServerMsg{
+						Type:        "guard",
+						Decision:    res.Decision,
+						Command:     msg.Data,
+						MatchedLine: res.MatchedLine,
+						Rule:        res.MatchedRule,
+					})
+					lineBuf.Reset()
+					continue
+				}
+			}
+
+			// Single-line / interactive keystroke handling: check command right before forwarding Enter.
+			if strings.ContainsAny(msg.Data, "\r\n") && lineBuf.Len() > 0 {
+				candidate := lineBuf.String()
+				res := sshguard.Evaluate(asset.EnvTier, candidate, rules)
+				if res.Decision == sshguard.DecisionBlock || res.Decision == sshguard.DecisionConfirm {
+					_ = s.audit.Record(context.Background(), user.ID, user.Username, asset.ID, asset.EnvTier, "ssh_cmd", "guard_"+res.Decision, "high", clientIP, map[string]any{
+						"command": candidate,
+						"rule":    res.MatchedRule,
+					})
+					_ = sendWS(wsServerMsg{
+						Type:        "guard",
+						Decision:    res.Decision,
+						Command:     candidate,
+						MatchedLine: res.MatchedLine,
+						Rule:        res.MatchedRule,
+					})
+					// Clear remote line buffer with Ctrl+U so user doesn't accidentally run blocked prefix.
+					_, _ = stdinPipe.Write([]byte{0x15})
+					lineBuf.Reset()
+					continue
+				}
+				if res.Decision == sshguard.DecisionWarn {
+					_ = sendWS(wsServerMsg{Type: "guard", Decision: sshguard.DecisionWarn, Command: candidate, Rule: res.MatchedRule})
+				}
+				lineBuf.Reset()
+			} else {
+				updateLineBuf(&lineBuf, msg.Data)
+			}
+			_, _ = stdinPipe.Write([]byte(msg.Data))
+		}
+	}
+}
+
+func updateLineBuf(buf *strings.Builder, chunk string) {
+	for _, r := range chunk {
+		switch r {
+		case '\r', '\n', 0x03, 0x15: // enter, ctrl-c, ctrl-u
+			buf.Reset()
+		case 0x7f, 0x08: // backspace
+			s := buf.String()
+			if len(s) > 0 {
+				rs := []rune(s)
+				buf.Reset()
+				buf.WriteString(string(rs[:len(rs)-1]))
+			}
+		default:
+			if r >= 0x20 {
+				buf.WriteRune(r)
+			}
+		}
+	}
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (a *atomicBool) set(b bool) {
+	a.mu.Lock()
+	a.v = b
+	a.mu.Unlock()
+}
+
+func (a *atomicBool) get() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.v
+}
+
+// SFTPEntry represents a remote directory item returned by /api/v1/sftp/{assetId}/list.
+type SFTPEntry struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	IsDir      bool   `json:"isDir"`
+	Size       int64  `json:"size"`
+	Mode       string `json:"mode"`
+	ModifiedMs int64  `json:"modifiedMs"`
+}
+
+// ListSFTP lists remote directory entries over SFTP.
+func (s *Service) ListSFTP(ctx context.Context, asset db.Asset, remotePath string, user db.User, clientIP string) ([]SFTPEntry, error) {
+	if remotePath == "" {
+		remotePath = "."
+	}
+	client, err := s.DialSSH(asset)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+
+	cleanPath := path.Clean(remotePath)
+	infos, err := sc.ReadDir(cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SFTPEntry, 0, len(infos))
+	for _, info := range infos {
+		out = append(out, SFTPEntry{
+			Name:       info.Name(),
+			Path:       path.Join(cleanPath, info.Name()),
+			IsDir:      info.IsDir(),
+			Size:       info.Size(),
+			Mode:       info.Mode().String(),
+			ModifiedMs: info.ModTime().UnixMilli(),
+		})
+	}
+	_ = s.audit.Record(ctx, user.ID, user.Username, asset.ID, asset.EnvTier, "sftp", "list", "low", clientIP, map[string]any{
+		"path":  cleanPath,
+		"count": len(out),
+	})
+	return out, nil
+}
+
+// DownloadSFTP streams a remote file directly to w without buffering in memory.
+func (s *Service) DownloadSFTP(ctx context.Context, asset db.Asset, remotePath string, w http.ResponseWriter, user db.User, clientIP string) error {
+	client, err := s.DialSSH(asset)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+
+	f, err := sc.Open(path.Clean(remotePath))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, path.Base(remotePath)))
+	n, err := io.Copy(w, f)
+	_ = s.audit.Record(ctx, user.ID, user.Username, asset.ID, asset.EnvTier, "sftp", "download", "medium", clientIP, map[string]any{
+		"path":  remotePath,
+		"bytes": n,
+	})
+	return err
+}
+
+// UploadSFTP streams an incoming reader to a remote SFTP path without buffering in memory.
+func (s *Service) UploadSFTP(ctx context.Context, asset db.Asset, remotePath string, r io.Reader, user db.User, clientIP string) (int64, error) {
+	client, err := s.DialSSH(asset)
+	if err != nil {
+		return 0, err
+	}
+	defer client.Close()
+
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		return 0, err
+	}
+	defer sc.Close()
+
+	clean := path.Clean(remotePath)
+	f, err := sc.Create(clean)
+	if err != nil {
+		return 0, err
+	}
+	n, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	_ = s.audit.Record(ctx, user.ID, user.Username, asset.ID, asset.EnvTier, "sftp", "upload", "medium", clientIP, map[string]any{
+		"path":  clean,
+		"bytes": n,
+	})
+	return n, errors.Join(copyErr, closeErr)
+}
+
+// InspectServer runs a ServerOps probe command over SSH and delegates parsing to C++ worker.server_ops_parse.
+func (s *Service) InspectServer(ctx context.Context, asset db.Asset, kind string, user db.User, clientIP string) (worker.ServerOpsParseResult, error) {
+	cmd, err := serverProbeCommand(kind)
+	if err != nil {
+		return worker.ServerOpsParseResult{}, err
+	}
+	client, err := s.DialSSH(asset)
+	if err != nil {
+		return worker.ServerOpsParseResult{}, err
+	}
+	defer client.Close()
+
+	sess, err := client.NewSession()
+	if err != nil {
+		return worker.ServerOpsParseResult{}, err
+	}
+	defer sess.Close()
+
+	out, err := sess.CombinedOutput(cmd)
+	if err != nil && len(out) == 0 {
+		return worker.ServerOpsParseResult{}, fmt.Errorf("remote probe %s failed: %w", kind, err)
+	}
+	// Bound raw probe output to 2 MiB.
+	if len(out) > 2*1024*1024 {
+		out = out[:2*1024*1024]
+	}
+	res, err := s.worker.ServerOpsParse(ctx, worker.ServerOpsParseParams{
+		Kind:      kind,
+		RawOutput: string(out),
+	})
+	_ = s.audit.Record(ctx, user.ID, user.Username, asset.ID, asset.EnvTier, "server_ops", "inspect_"+kind, "low", clientIP, map[string]any{
+		"kind": kind,
+	})
+	return res, err
+}
+
+func serverProbeCommand(kind string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "processes":
+		return "ps auxww", nil
+	case "systemd":
+		return "systemctl list-units --type=service --all --no-pager --no-legend", nil
+	case "docker":
+		return "docker ps -a --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'", nil
+	case "nginx":
+		return "nginx -T 2>&1 || cat /etc/nginx/nginx.conf", nil
+	case "frp":
+		return "cat /etc/frp/frps.toml /etc/frp/frpc.toml /etc/frp/frps.ini 2>/dev/null || true", nil
+	case "dns":
+		return "cat /etc/resolv.conf; echo '---HOSTS---'; cat /etc/hosts", nil
+	case "firewall":
+		return "ufw status verbose 2>/dev/null || firewall-cmd --list-all 2>/dev/null || iptables -S 2>/dev/null || true", nil
+	case "python":
+		return "which python3 python; python3 --version 2>&1; python3 -m pip list --format=columns 2>/dev/null || true", nil
+	default:
+		return "", fmt.Errorf("unsupported server-ops kind: %s", kind)
+	}
+}
+
+func parseIntDefault(s string, def int) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n > 0 {
+		return n
+	}
+	return def
+}

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "result_diff_dialog.hpp"
 #include "query_error_location.hpp"
 #include "quesail/sql/statement_cursor.hpp"
 #include "data_pane.hpp"
@@ -552,6 +553,8 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
     }
     if (page->pinBtn)
         connect(page->pinBtn, &QToolButton::clicked, page, [this, page] { pinPageResult(page); });
+    if (page->compareBtn)
+        connect(page->compareBtn, &QToolButton::clicked, page, [this, page] { comparePageResults(page); });
     if (page->sourceBtn) {
         connect(page->sourceBtn, &QToolButton::clicked, page, [this, page] {
             if (page->dataSource && page->sourceBtn->isEnabled()) {
@@ -933,6 +936,9 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
 void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
     statementDialect_ = quesail::connectionScriptDialect(profile);
     updateEnvironmentBadge(profile.environment);
+    if (!watermarkOverlay_)
+        watermarkOverlay_ = new quesail::ui::EnvWatermarkOverlay(this);
+    watermarkOverlay_->configure(profile.environment, profile.name, profile.user);
     if (table)
         table->setProperty("quesailDialect", int(profile.driver));
     if (scriptReady()) {
@@ -1538,6 +1544,11 @@ void QueryPane::updatePageColumnActions(QueryResultPage *page) {
     page->columnJumpBtn->setEnabled(pageActive && gridUsable);
     if (page->pinBtn)
         page->pinBtn->setEnabled(pageActive && gridUsable && !page->isPinned);
+    if (page->compareBtn) {
+        const bool canCompare = (kind == quesail::WorkspaceTabKind::Query) && comparableResultCount() >= 2;
+        page->compareBtn->setVisible(canCompare);
+        page->compareBtn->setEnabled(canCompare && !executing && !previewing_);
+    }
     const bool hasSource = gridUsable && page->dataSource.has_value();
     // Inline-editable results embed editing controls directly in the bottom footer without an explicit toggle button.
     page->sourceBtn->setVisible(hasSource && !page->editor && !page->dataSource->editableSnapshot);
@@ -3203,6 +3214,68 @@ void QueryPane::pinCurrentResult() {
     pinPageResult(activeResultPage());
 }
 
+int QueryPane::comparableResultCount() const {
+    if (!resultTabs)
+        return 0;
+    int count = 0;
+    for (int i = 0; i < resultTabs->count(); ++i) {
+        auto *page = qobject_cast<QueryResultPage *>(resultTabs->widget(i));
+        if (!page)
+            continue;
+        if (!page->initialized) {
+            if (page->pendingResult && !page->pendingResult->columns.isEmpty())
+                ++count;
+        } else if (page->editor && page->editor->model() && page->editor->model()->columnCount() > 0) {
+            ++count;
+        } else if (page->model && !page->model->result().columns.isEmpty()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void QueryPane::compareResults() {
+    comparePageResults(activeResultPage());
+}
+
+void QueryPane::comparePageResults(QueryResultPage *preferredLeft) {
+    if (!resultTabs)
+        return;
+    QVector<quesail::ui::ResultDiffSource> sources;
+    int leftIdx = 0;
+    int rightIdx = 1;
+    for (int i = 0; i < resultTabs->count(); ++i) {
+        auto *page = qobject_cast<QueryResultPage *>(resultTabs->widget(i));
+        if (!page)
+            continue;
+        quesail::QueryResult snapshot;
+        if (!page->initialized) {
+            if (page->pendingResult)
+                snapshot = *page->pendingResult;
+        } else if (page->editor && page->editor->model()) {
+            snapshot = page->editor->model()->exportResult();
+        } else if (page->model) {
+            snapshot = page->model->displayedResult();
+        }
+        if (snapshot.columns.isEmpty())
+            continue;
+        if (page == preferredLeft)
+            leftIdx = sources.size();
+        QString tabTitle = resultTabs->tabText(i).trimmed();
+        if (tabTitle.isEmpty())
+            tabTitle = quesail::trText(QStringLiteral("结果 %1")).arg(sources.size() + 1);
+        sources.append({tabTitle, std::move(snapshot)});
+    }
+    if (sources.size() < 2) {
+        summary->setText(quesail::trText(QStringLiteral("至少需要 2 个非空结果集才可进行对比（可先固定一个结果后再执行）")));
+        return;
+    }
+    if (leftIdx == rightIdx)
+        rightIdx = (leftIdx + 1) % sources.size();
+    quesail::ui::ResultDiffDialog dialog(sources, leftIdx, rightIdx, this);
+    dialog.exec();
+}
+
 void QueryPane::pinPageResult(QueryResultPage *page) {
     if (!page || !page->initialized || !page->grid)
         return;
@@ -3239,6 +3312,7 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
             const int idx = resultTabs->indexOf(pinnedPage);
             if (idx >= 0) resultTabs->removeTab(idx);
             pinnedPage->deleteLater();
+            QTimer::singleShot(0, this, [this] { updateResultColumnActions(); });
         });
     });
     hookGridSelection(pinnedPage->grid);

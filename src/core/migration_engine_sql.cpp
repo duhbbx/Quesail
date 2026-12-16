@@ -1454,7 +1454,15 @@ QString rewriteSchemaAndDatabaseReferences(const QString &ddl,
                             const bool m1 = matchesAnyQualifier(p1.unquoted, cleanQuals, cs);
                             const bool m2 = matchesAnyQualifier(p2.unquoted, cleanQuals, cs);
                             if (!m1 && !m2) {
-                                out.append(ddl.mid(i, end3 - i));
+                                if (sourceKind != targetKind && (p1.wasQuoted || p2.wasQuoted || p3.wasQuoted)) {
+                                    out.append(formatTargetIdent(p1));
+                                    out.append(QLatin1Char('.'));
+                                    out.append(formatTargetIdent(p2));
+                                    out.append(QLatin1Char('.'));
+                                    out.append(formatTargetIdent(p3));
+                                } else {
+                                    out.append(ddl.mid(i, end3 - i));
+                                }
                             } else if (m2 || (m1 && (isWellKnownSchema(p2.unquoted) || isObjectContextWord(lastWordUpper)))) {
                                 out.append(targetPrefix);
                                 out.append(formatTargetIdent(p3));
@@ -1475,6 +1483,10 @@ QString rewriteSchemaAndDatabaseReferences(const QString &ddl,
                     if (matchesAnyQualifier(p1.unquoted, cleanQuals, cs)) {
                         out.append(targetPrefix);
                         out.append(formatTargetIdent(p2));
+                    } else if (sourceKind != targetKind && (p1.wasQuoted || p2.wasQuoted)) {
+                        out.append(formatTargetIdent(p1));
+                        out.append(QLatin1Char('.'));
+                        out.append(formatTargetIdent(p2));
                     } else {
                         out.append(ddl.mid(i, end2 - i));
                     }
@@ -1486,7 +1498,10 @@ QString rewriteSchemaAndDatabaseReferences(const QString &ddl,
             }
 
             // Single identifier
-            out.append(ddl.mid(i, end1 - i));
+            if (sourceKind != targetKind && p1.wasQuoted)
+                out.append(formatTargetIdent(p1));
+            else
+                out.append(ddl.mid(i, end1 - i));
             lastWordUpper = p1.wasQuoted ? QString{} : p1.unquoted.toUpper();
             atStatementStart = false;
             i = end1 - 1;
@@ -2090,6 +2105,13 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             const QHash<QString, QString> ownColMap = tableColMaps.value(keyFor(obj.name));
 
             for (auto &col : tp.targetDefinition.columns) {
+                if (col.autoIncrement && !col.defaultExpression.trimmed().isEmpty()) {
+                    DefaultExprIR autoIr = parseDefaultExprToIr(col.defaultExpression, source.driver);
+                    if (autoIr.kind != DefaultExprKind::SequenceNextVal)
+                        autoIr = parseDefaultExprToIr(col.defaultExpression, target.driver);
+                    if (autoIr.kind == DefaultExprKind::SequenceNextVal)
+                        col.defaultExpression.clear();
+                }
                 if (!col.defaultExpression.trimmed().isEmpty()) {
                     DefaultExprIR defIr = parseDefaultExprToIr(col.defaultExpression, target.driver);
                     if (defIr.kind == DefaultExprKind::RawExpression && source.driver != target.driver &&
@@ -2100,11 +2122,23 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                         if (!effTargetSchema.trimmed().isEmpty())
                             defIr.sequenceSchema = effTargetSchema.trimmed();
                         defIr.sequenceName = transformIdentifierCase(defIr.sequenceName, casePolicy, target.driver);
-                        col.defaultExpression = renderDefaultExprFromIr(defIr, target.driver);
+                        QStringList defWarnings;
+                        col.defaultExpression = renderDefaultExprFromIr(
+                            defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
+                        for (const QString &dw : defWarnings) {
+                            addUniqueNote(obj.conversionNotes, dw);
+                            if (!obj.manuallyEdited)
+                                escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
+                        }
                     } else if (!obj.manuallyEdited && source.driver != target.driver &&
                                defIr.kind != DefaultExprKind::RawExpression) {
+                        QStringList defWarnings;
                         col.defaultExpression = renderDefaultExprFromIr(
-                            defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &obj.conversionNotes);
+                            defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
+                        for (const QString &dw : defWarnings) {
+                            addUniqueNote(obj.conversionNotes, dw);
+                            escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
+                        }
                     } else {
                         col.defaultExpression = rewriteSchemaAndDatabaseReferences(
                             col.defaultExpression, objQuals, effTargetSchema,
@@ -2235,6 +2269,447 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
 }
 
 
+namespace {
+
+struct ParsedMaterializedViewSpec {
+    bool parsed = false;
+    QString schema;
+    QString name;
+    QString columnList;
+    QString optionsClause;
+    QString query;
+    QStringList incrementalClauses;
+    bool withNoData = false;
+};
+
+QString stripLeadingCommentsAndBatches(const QString &ddl) {
+    QString work = ddl.trimmed();
+    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT)\\s+(?:ON|OFF)\\s*;?\\s*$")));
+    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*GO\\s*;?\\s*$")));
+    int pos = 0;
+    const int n = work.size();
+    while (pos < n) {
+        while (pos < n && work[pos].isSpace())
+            ++pos;
+        if (pos + 1 < n && work[pos] == QLatin1Char('-') && work[pos + 1] == QLatin1Char('-')) {
+            const int nl = work.indexOf(QLatin1Char('\n'), pos + 2);
+            if (nl < 0)
+                return {};
+            pos = nl + 1;
+            continue;
+        }
+        if (pos + 1 < n && work[pos] == QLatin1Char('/') && work[pos + 1] == QLatin1Char('*')) {
+            const int endBlk = work.indexOf(QStringLiteral("*/"), pos + 2);
+            if (endBlk < 0)
+                return {};
+            pos = endBlk + 2;
+            continue;
+        }
+        break;
+    }
+    return work.mid(pos).trimmed();
+}
+
+ParsedMaterializedViewSpec parseMaterializedViewDdl(const QString &ddl) {
+    ParsedMaterializedViewSpec spec;
+    const QString clean = stripLeadingCommentsAndBatches(ddl);
+    static const QRegularExpression headRx(
+        QStringLiteral(R"sql(^\s*CREATE\s+(?:OR\s+REPLACE\s+)?MATERIALIZED\s+VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*))\s*([\s\S]+)$)sql"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto hm = headRx.match(clean);
+    if (!hm.hasMatch())
+        return spec;
+
+    const QString rawQual = hm.captured(1).trimmed();
+    int p = 0;
+    SqlIdentToken t1;
+    if (parseSqlIdentAt(rawQual, 0, p, t1)) {
+        while (p < rawQual.size() && rawQual[p].isSpace())
+            ++p;
+        if (p < rawQual.size() && rawQual[p] == QLatin1Char('.')) {
+            ++p;
+            while (p < rawQual.size() && rawQual[p].isSpace())
+                ++p;
+            SqlIdentToken t2;
+            int p2 = p;
+            if (parseSqlIdentAt(rawQual, p, p2, t2)) {
+                spec.schema = t1.unquoted;
+                spec.name = t2.unquoted;
+            }
+        } else {
+            spec.name = t1.unquoted;
+        }
+    }
+    if (spec.name.isEmpty())
+        return spec;
+
+    QString rest = hm.captured(2).trimmed();
+    if (rest.startsWith(QLatin1Char('('))) {
+        int depth = 0;
+        bool inStr = false;
+        int closeIdx = -1;
+        for (int i = 0; i < rest.size(); ++i) {
+            const QChar ch = rest[i];
+            if (inStr) {
+                if (ch == QLatin1Char('\'')) {
+                    if (i + 1 < rest.size() && rest[i + 1] == QLatin1Char('\''))
+                        ++i;
+                    else
+                        inStr = false;
+                }
+                continue;
+            }
+            if (ch == QLatin1Char('\'')) {
+                inStr = true;
+            } else if (ch == QLatin1Char('(')) {
+                ++depth;
+            } else if (ch == QLatin1Char(')')) {
+                --depth;
+                if (depth == 0) {
+                    closeIdx = i;
+                    break;
+                }
+            }
+        }
+        if (closeIdx > 0) {
+            spec.columnList = rest.left(closeIdx + 1).trimmed();
+            rest = rest.mid(closeIdx + 1).trimmed();
+        }
+    }
+
+    // Locate top-level AS <SELECT|WITH>
+    int asKeywordPos = -1;
+    int depth = 0;
+    bool inStr = false;
+    for (int i = 0; i < rest.size(); ++i) {
+        const QChar ch = rest[i];
+        if (inStr) {
+            if (ch == QLatin1Char('\'')) {
+                if (i + 1 < rest.size() && rest[i + 1] == QLatin1Char('\''))
+                    ++i;
+                else
+                    inStr = false;
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inStr = true;
+            continue;
+        }
+        if (ch == QLatin1Char('(')) {
+            ++depth;
+            continue;
+        }
+        if (ch == QLatin1Char(')') && depth > 0) {
+            --depth;
+            continue;
+        }
+        if (depth == 0 && (i == 0 || !isSqlIdentChar(rest[i - 1])) &&
+            i + 2 <= rest.size() && rest.mid(i, 2).compare(QStringLiteral("AS"), Qt::CaseInsensitive) == 0 &&
+            (i + 2 == rest.size() || rest[i + 2].isSpace() || rest[i + 2] == QLatin1Char('('))) {
+            asKeywordPos = i;
+            break;
+        }
+    }
+    if (asKeywordPos < 0)
+        return spec;
+
+    spec.optionsClause = rest.left(asKeywordPos).trimmed();
+    QString query = rest.mid(asKeywordPos + 2).trimmed();
+    if (query.endsWith(QLatin1Char(';')))
+        query.chop(1);
+    query = query.trimmed();
+
+    static const QRegularExpression withNoDataTailRx(
+        QStringLiteral("\\s+WITH\\s+(NO\\s+)?DATA\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    if (const auto wm = withNoDataTailRx.match(query); wm.hasMatch()) {
+        spec.withNoData = !wm.captured(1).trimmed().isEmpty();
+        query = query.left(wm.capturedStart()).trimmed();
+    }
+
+    const QString optUpper = spec.optionsClause.toUpper();
+    if (optUpper.contains(QStringLiteral("BUILD DEFERRED")))
+        spec.withNoData = true;
+    if (QRegularExpression(QStringLiteral("\\bREFRESH\\s+FAST\\b"), QRegularExpression::CaseInsensitiveOption).match(spec.optionsClause).hasMatch())
+        spec.incrementalClauses << QStringLiteral("REFRESH FAST");
+    else if (QRegularExpression(QStringLiteral("\\bREFRESH\\s+FORCE\\b"), QRegularExpression::CaseInsensitiveOption).match(spec.optionsClause).hasMatch())
+        spec.incrementalClauses << QStringLiteral("REFRESH FORCE");
+    else if (QRegularExpression(QStringLiteral("\\bINCREMENTAL\\b"), QRegularExpression::CaseInsensitiveOption).match(spec.optionsClause).hasMatch())
+        spec.incrementalClauses << QStringLiteral("INCREMENTAL");
+    if (QRegularExpression(QStringLiteral("\\bON\\s+COMMIT\\b"), QRegularExpression::CaseInsensitiveOption).match(spec.optionsClause).hasMatch())
+        spec.incrementalClauses << QStringLiteral("ON COMMIT");
+    if (QRegularExpression(QStringLiteral("\\bENABLE\\s+QUERY\\s+REWRITE\\b"), QRegularExpression::CaseInsensitiveOption).match(spec.optionsClause).hasMatch())
+        spec.incrementalClauses << QStringLiteral("ENABLE QUERY REWRITE");
+
+    spec.parsed = !query.isEmpty();
+    spec.query = query;
+    return spec;
+}
+
+bool stripPartitionAndStorageTail(const QString &tableDdl, QString &baseTableDdlOut, QString &detectedPartitionClauseOut) {
+    baseTableDdlOut.clear();
+    detectedPartitionClauseOut.clear();
+    const QString clean = stripLeadingCommentsAndBatches(tableDdl);
+    static const QRegularExpression createTblRx(
+        QStringLiteral("^\\s*CREATE\\s+(?:GLOBAL\\s+TEMPORARY\\s+|LOCAL\\s+TEMPORARY\\s+|TEMPORARY\\s+)?TABLE\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (!createTblRx.match(clean).hasMatch())
+        return false;
+
+    const int openParen = clean.indexOf(QLatin1Char('('));
+    if (openParen < 0)
+        return false;
+
+    int depth = 0;
+    bool inStr = false;
+    int closeParen = -1;
+    const int n = clean.size();
+    for (int i = openParen; i < n; ++i) {
+        const QChar ch = clean[i];
+        if (inStr) {
+            if (ch == QLatin1Char('\'')) {
+                if (i + 1 < n && clean[i + 1] == QLatin1Char('\''))
+                    ++i;
+                else
+                    inStr = false;
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inStr = true;
+        } else if (ch == QLatin1Char('(')) {
+            ++depth;
+        } else if (ch == QLatin1Char(')')) {
+            --depth;
+            if (depth == 0) {
+                closeParen = i;
+                break;
+            }
+        }
+    }
+    if (closeParen < 0)
+        return false;
+
+    QString tail = clean.mid(closeParen + 1).trimmed();
+    if (tail.endsWith(QLatin1Char(';')))
+        tail.chop(1);
+    tail = tail.trimmed();
+    if (tail.isEmpty())
+        return false;
+
+    static const QRegularExpression partTailRx(
+        QStringLiteral("\\b((?:SUB)?PARTITION\\s+BY\\b[^;]*|\\bON\\s+(?:\\[[A-Za-z_][\\w]*\\]|\"[A-Za-z_][\\w]*\"|[A-Za-z_][\\w]*)\\s*\\([^)]+\\))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto pm = partTailRx.match(tail); pm.hasMatch()) {
+        detectedPartitionClauseOut = pm.captured(1).simplified().left(96);
+        baseTableDdlOut = clean.left(closeParen + 1) + QLatin1Char(';');
+        return true;
+    }
+    return false;
+}
+
+QStringList splitTopLevelCommaItems(const QString &body) {
+    QStringList items;
+    QString cur;
+    int depth = 0;
+    bool inStr = false;
+    bool inIdent = false;
+    QChar identClose;
+    for (int i = 0; i < body.size(); ++i) {
+        const QChar ch = body[i];
+        if (inStr) {
+            cur.append(ch);
+            if (ch == QLatin1Char('\'')) {
+                if (i + 1 < body.size() && body[i + 1] == QLatin1Char('\''))
+                    cur.append(body[++i]);
+                else
+                    inStr = false;
+            }
+            continue;
+        }
+        if (inIdent) {
+            cur.append(ch);
+            if (ch == identClose)
+                inIdent = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inStr = true;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('`')) {
+            inIdent = true;
+            identClose = ch;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('[')) {
+            inIdent = true;
+            identClose = QLatin1Char(']');
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char('(')) {
+            ++depth;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char(')') && depth > 0) {
+            --depth;
+            cur.append(ch);
+            continue;
+        }
+        if (ch == QLatin1Char(',') && depth == 0) {
+            const QString t = cur.trimmed();
+            if (!t.isEmpty())
+                items.append(t);
+            cur.clear();
+            continue;
+        }
+        cur.append(ch);
+    }
+    const QString t = cur.trimmed();
+    if (!t.isEmpty())
+        items.append(t);
+    return items;
+}
+
+QString buildPartitionDegradedTableDdl(const QString &baseTableDdl,
+                                       DatabaseKind sourceKind,
+                                       DatabaseKind targetKind,
+                                       QStringList &notes) {
+    static const QRegularExpression hdrRx(
+        QStringLiteral(R"sql(^\s*CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*))\s*\(([\s\S]*)\)\s*;?\s*$)sql"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto hm = hdrRx.match(baseTableDdl.trimmed());
+    if (!hm.hasMatch())
+        return {};
+
+    QString tblSchema;
+    QString tblName;
+    {
+        const QString rawQual = hm.captured(1).trimmed();
+        int p = 0;
+        SqlIdentToken t1;
+        if (parseSqlIdentAt(rawQual, 0, p, t1)) {
+            while (p < rawQual.size() && rawQual[p].isSpace())
+                ++p;
+            if (p < rawQual.size() && rawQual[p] == QLatin1Char('.')) {
+                ++p;
+                while (p < rawQual.size() && rawQual[p].isSpace())
+                    ++p;
+                SqlIdentToken t2;
+                int p2 = p;
+                if (parseSqlIdentAt(rawQual, p, p2, t2)) {
+                    tblSchema = t1.unquoted;
+                    tblName = t2.unquoted;
+                }
+            } else {
+                tblName = t1.unquoted;
+            }
+        }
+    }
+    if (tblName.isEmpty())
+        return {};
+
+    TableDefinition def;
+    def.node.kind = QStringLiteral("table");
+    def.node.object = def.node.name = tblName;
+    if (isMySqlFamily(targetKind))
+        def.node.database = tblSchema;
+    else if (targetKind == K::SQLite)
+        def.node.schema = tblSchema.isEmpty() ? QStringLiteral("main") : tblSchema;
+    else
+        def.node.schema = tblSchema;
+
+    QStringList pkCols;
+    const QStringList items = splitTopLevelCommaItems(hm.captured(2));
+    for (const QString &rawItem : items) {
+        const QString item = rawItem.trimmed();
+        if (item.isEmpty())
+            continue;
+        static const QRegularExpression tblConstraintRx(
+            QStringLiteral("^(?:CONSTRAINT\\s+(?:[`\"\\[]?[^`\"\\[\\]\\s]+[`\"\\]]?)\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|INDEX|KEY)\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto cm = tblConstraintRx.match(item); cm.hasMatch()) {
+            if (cm.captured(1).simplified().toUpper() == QLatin1String("PRIMARY KEY")) {
+                const int lp = item.indexOf(QLatin1Char('('));
+                const int rp = item.lastIndexOf(QLatin1Char(')'));
+                if (lp > 0 && rp > lp) {
+                    for (const QString &pk : splitTopLevelCommaItems(item.mid(lp + 1, rp - lp - 1))) {
+                        int endPos = 0;
+                        SqlIdentToken tok;
+                        if (parseSqlIdentAt(pk.trimmed(), 0, endPos, tok) && !tok.unquoted.isEmpty())
+                            pkCols.append(tok.unquoted);
+                    }
+                }
+            }
+            continue;
+        }
+
+        int pos = 0;
+        SqlIdentToken colTok;
+        if (!parseSqlIdentAt(item, 0, pos, colTok) || colTok.unquoted.isEmpty())
+            continue;
+        QString rest = item.mid(pos).trimmed();
+        static const QRegularExpression typeRx(
+            QStringLiteral("^([A-Za-z_][A-Za-z0-9_]*(?:\\s+PRECISION|\\s+VARYING|\\s+WITH\\s+(?:LOCAL\\s+)?TIME\\s+ZONE|\\s+WITHOUT\\s+TIME\\s+ZONE)?(?:\\s*\\([^)]*\\))?(?:\\s+(?:UNSIGNED|SIGNED))?)([\\s\\S]*)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto tm = typeRx.match(rest);
+        if (!tm.hasMatch())
+            continue;
+        const QString srcType = tm.captured(1).simplified();
+        const QString attrs = tm.captured(2).trimmed();
+
+        TableColumn col;
+        col.name = col.originalName = colTok.unquoted;
+        col.type = mapColumnTypeBetweenDialects(srcType, sourceKind, targetKind);
+        col.nullable = !QRegularExpression(QStringLiteral("\\bNOT\\s+NULL\\b"), QRegularExpression::CaseInsensitiveOption).match(attrs).hasMatch();
+        col.autoIncrement = QRegularExpression(QStringLiteral("\\b(?:AUTO_INCREMENT|IDENTITY)\\b"), QRegularExpression::CaseInsensitiveOption).match(attrs).hasMatch();
+        if (QRegularExpression(QStringLiteral("\\bPRIMARY\\s+KEY\\b"), QRegularExpression::CaseInsensitiveOption).match(attrs).hasMatch()) {
+            col.primaryKey = 1;
+            col.nullable = false;
+        }
+        if (const auto dm = QRegularExpression(QStringLiteral("\\bDEFAULT\\s+([^\\s]+(?:\\s*\\([^)]*\\))?)"),
+                                               QRegularExpression::CaseInsensitiveOption).match(attrs);
+            dm.hasMatch() && !col.autoIncrement) {
+            QStringList defWarn;
+            col.defaultExpression = renderDefaultExprFromIr(
+                parseDefaultExprToIr(dm.captured(1).trimmed(), sourceKind), targetKind, col.name, &defWarn);
+            for (const QString &w : defWarn)
+                addUniqueNote(notes, w);
+        }
+        def.columns.push_back(std::move(col));
+    }
+
+    if (!pkCols.isEmpty()) {
+        for (int i = 0; i < pkCols.size(); ++i) {
+            for (auto &c : def.columns) {
+                if (c.name.compare(pkCols[i], Qt::CaseInsensitive) == 0) {
+                    c.primaryKey = i + 1;
+                    c.nullable = false;
+                }
+            }
+        }
+    }
+
+    if (def.columns.isEmpty())
+        return {};
+
+    ConnectionProfile targetProf;
+    targetProf.driver = targetKind;
+    targetProf.database = isMySqlFamily(targetKind) ? tblSchema : QString();
+    try {
+        const QString ddl = createTableSql(targetProf, def).trimmed();
+        return hasExecutableSqlTokens(ddl, targetKind) ? ddl : QString{};
+    } catch (const std::exception &) {
+        return {};
+    }
+}
+
+} // namespace
+
 QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                          DatabaseKind sourceKind, DatabaseKind targetKind,
                          QStringList &notes, DdlConversionStatus &status) {
@@ -2251,33 +2726,73 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
     if (sourceKind == targetKind && sourceKind != K::Unknown)
         return trimmed;
 
+    const QString cleanSource = stripLeadingCommentsAndBatches(trimmed);
+
+    // 0. Standalone SQL Server / engine partition function or partition scheme DDL -> Skippable (never comment-only DDL).
+    static const QRegularExpression standalonePartRx(
+        QStringLiteral("^\\s*(?:CREATE|ALTER)\\s+PARTITION\\s+(?:FUNCTION|SCHEME)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (standalonePartRx.match(cleanSource).hasMatch()) {
+        addUniqueNote(notes, QStringLiteral("源库分区函数/分区方案对象属于物理存储分布定义，目标库无独立等价对象，已标记跳过（不影响逻辑表结构与数据完整性）"));
+        status = DdlConversionStatus::Skippable;
+        return {};
+    }
+
+    // 0b. Columnstore index DDL routed via convertObjectDdl -> Skippable (never comment-only DDL).
+    if (kind == MigrationObjectKind::Index) {
+        static const QRegularExpression colStoreRx(
+            QStringLiteral("^\\s*CREATE\\s+(?:(UNIQUE)\\s+)?(?:CLUSTERED\\s+|NONCLUSTERED\\s+)?(?:COLUMNSTORE|COLUMNAR)\\s+INDEX\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto cm = colStoreRx.match(cleanSource); cm.hasMatch()) {
+            const bool isUnique = !cm.captured(1).trimmed().isEmpty();
+            if (isUnique) {
+                addUniqueNote(notes, QStringLiteral("唯一列存储索引承载唯一性约束，需在目标库人工核验唯一键替代方案"));
+                status = DdlConversionStatus::ManualRequired;
+                return {};
+            }
+            if (targetKind != K::SQLServer) {
+                addUniqueNote(notes, QStringLiteral("目标数据库缺少等价的列存储索引能力，已标记跳过（不影响表结构、主键及数据完整性）"));
+                status = DdlConversionStatus::Skippable;
+                return {};
+            }
+        }
+    }
+
     // 1. Structured metadata objects route through canonical M + N IR directly.
     if (kind == MigrationObjectKind::Sequence) {
         const SequenceSpecIR seqIr = parseSequenceDdlToIr(trimmed, sourceKind);
         if (seqIr.parsed) {
             const QString rendered = renderSequenceIr(seqIr, targetKind, notes, status);
-            if (!rendered.trimmed().isEmpty())
+            if (!rendered.trimmed().isEmpty() && hasExecutableSqlTokens(rendered, targetKind))
                 return rendered;
+            if (status == DdlConversionStatus::Skippable || status == DdlConversionStatus::ManualRequired)
+                return {};
         }
     }
     if (kind == MigrationObjectKind::Type) {
         const CustomTypeSpecIR typeIr = parseCustomTypeDdlToIr(trimmed, sourceKind);
         if (typeIr.parsed) {
             const QString rendered = renderCustomTypeIr(typeIr, targetKind, notes, status);
-            if (!rendered.trimmed().isEmpty())
+            if (!rendered.trimmed().isEmpty() && hasExecutableSqlTokens(rendered, targetKind))
                 return rendered;
+            if (status == DdlConversionStatus::ManualRequired || status == DdlConversionStatus::Skippable)
+                return {};
         }
     }
 
     if (kind == MigrationObjectKind::Trigger) {
         const auto ir = parseTriggerHeaderToIr(trimmed, sourceKind);
-        if (ir.parsed)
-            return renderTriggerFromIr(ir, targetKind, notes, status);
+        if (ir.parsed) {
+            const QString rendered = renderTriggerFromIr(ir, targetKind, notes, status);
+            return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
+        }
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
         const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
-        if (ir.parsed)
-            return renderRoutineFromIr(ir, targetKind, notes, status);
+        if (ir.parsed) {
+            const QString rendered = renderRoutineFromIr(ir, targetKind, notes, status);
+            return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
+        }
     }
 
     // Convert query and table DDL through the SQL compiler IR.
@@ -2297,10 +2812,14 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                 tl.extension = targetExtension;
                 opts.targetLanguage = tl;
                 opts.allowDamengReadOnlyQuery = viewQuery;
+                opts.allowDdlTransactionChange = (kind == MigrationObjectKind::Table);
                 opts.maxModelBytes = 0;
                 const auto conv = sql::compiler::convertSql(*srcDialect, *dstDialect, input.toStdString(), opts);
                 if (conv.ok() && !conv.sql.empty()) {
-                    candidate = QString::fromStdString(conv.sql).trimmed();
+                    const QString nextSql = QString::fromStdString(conv.sql).trimmed();
+                    if (!hasExecutableSqlTokens(nextSql, targetKind))
+                        return false;
+                    candidate = nextSql;
                     for (const auto &n : conv.notes) {
                         if (notes.size() < 20)
                             addUniqueNote(notes, QString::fromStdString(n));
@@ -2329,7 +2848,121 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
                     !(viewQuery && dstExt == sql::compiler::SqlExtension::Dameng) &&
                     tryCompiler(input, sql::compiler::SqlExtension::None, viewQuery));
         };
+
+        if (kind == MigrationObjectKind::MaterializedView) {
+            const ParsedMaterializedViewSpec mv = parseMaterializedViewDdl(trimmed);
+            if (mv.parsed) {
+                QString convertedQuery;
+                bool queryOk = convertThroughCompilerIr(mv.query, true);
+                if (queryOk)
+                    convertedQuery = candidate;
+                if (!queryOk) {
+                    const QString normalizedQuery = lowerPortableQueryFunctionsForCompilerIr(
+                        mv.query, sourceKind, targetKind, notes, status);
+                    if (!normalizedQuery.isEmpty() && normalizedQuery != mv.query.trimmed()) {
+                        queryOk = convertThroughCompilerIr(normalizedQuery, true);
+                        if (queryOk)
+                            convertedQuery = candidate;
+                    }
+                    if (!queryOk && !normalizedQuery.isEmpty()) {
+                        convertedQuery = rewriteSchemaAndDatabaseReferences(
+                            normalizedQuery, {}, {}, sourceKind, targetKind, false);
+                        queryOk = hasExecutableSqlTokens(convertedQuery, targetKind);
+                    }
+                }
+                if (queryOk) {
+                    const QString qMv = mv.schema.isEmpty()
+                                            ? quoteIdentifier(mv.name, targetKind)
+                                            : (quoteIdentifier(mv.schema, targetKind) + QLatin1Char('.') + quoteIdentifier(mv.name, targetKind));
+                    const QString colClause = mv.columnList.isEmpty() ? QString() : (QLatin1Char(' ') + mv.columnList);
+                    const QString degradedList = mv.incrementalClauses.join(QStringLiteral(", "));
+
+                    if (isPostgresFamily(targetKind)) {
+                        if (!mv.incrementalClauses.isEmpty()) {
+                            addUniqueNote(notes, quesail::trText(QStringLiteral("物化视图刷新特性（%1）在目标库不支持增量或提交时刷新，已降级为全量刷新（REFRESH MATERIALIZED VIEW）"))
+                                                     .arg(degradedList));
+                        } else {
+                            addUniqueNote(notes, QStringLiteral("已通过物化视图 IR 转换为目标方言物化视图，请按调度策略执行全量刷新"));
+                        }
+                        escalateStatus(status, DdlConversionStatus::Warning);
+                        const QString dataClause = mv.withNoData ? QStringLiteral("\nWITH NO DATA") : QStringLiteral("\nWITH DATA");
+                        return QStringLiteral("CREATE MATERIALIZED VIEW %1%2 AS\n%3%4;")
+                            .arg(qMv, colClause, convertedQuery.trimmed(), dataClause);
+                    }
+                    if (usesOracleSql(targetKind) || targetKind == K::Dameng || targetKind == K::YashanDb) {
+                        if (!mv.incrementalClauses.isEmpty()) {
+                            addUniqueNote(notes, quesail::trText(QStringLiteral("源库物化视图刷新策略（%1）依赖原库 MV Log 或提交时刷新，已降级为 REFRESH COMPLETE ON DEMAND 全量刷新"))
+                                                     .arg(degradedList));
+                        } else {
+                            addUniqueNote(notes, QStringLiteral("已通过物化视图 IR 转换为目标方言全量刷新物化视图定义"));
+                        }
+                        escalateStatus(status, DdlConversionStatus::Warning);
+                        const QString buildClause = mv.withNoData ? QStringLiteral("BUILD DEFERRED") : QStringLiteral("BUILD IMMEDIATE");
+                        return QStringLiteral("CREATE MATERIALIZED VIEW %1%2\n%3 REFRESH COMPLETE ON DEMAND\nAS\n%4;")
+                            .arg(qMv, colClause, buildClause, convertedQuery.trimmed());
+                    }
+                    if (targetKind == K::OceanBase) {
+                        if (!mv.incrementalClauses.isEmpty()) {
+                            addUniqueNote(notes, quesail::trText(QStringLiteral("物化视图刷新策略（%1）已降级为 OceanBase REFRESH COMPLETE ON DEMAND 全量刷新"))
+                                                     .arg(degradedList));
+                        } else {
+                            addUniqueNote(notes, QStringLiteral("已转换为 OceanBase 物化视图定义（REFRESH COMPLETE ON DEMAND）"));
+                        }
+                        escalateStatus(status, DdlConversionStatus::Warning);
+                        return QStringLiteral("CREATE MATERIALIZED VIEW %1%2\nREFRESH COMPLETE ON DEMAND\nAS\n%3;")
+                            .arg(qMv, colClause, convertedQuery.trimmed());
+                    }
+                    // MySQL / MariaDB / SQLite lack native CREATE MATERIALIZED VIEW -> graceful fallback to CREATE VIEW
+                    addUniqueNote(notes, quesail::trText(QStringLiteral("目标数据库不支持原生 MATERIALIZED VIEW，已降级为普通视图 (CREATE VIEW)%1"))
+                                             .arg(degradedList.isEmpty() ? QString()
+                                                                         : quesail::trText(QStringLiteral("，原刷新策略（%1）已忽略")).arg(degradedList)));
+                    escalateStatus(status, DdlConversionStatus::Warning);
+                    const QString createVerb = isSqliteFamily(targetKind)
+                                                   ? QStringLiteral("CREATE VIEW")
+                                                   : QStringLiteral("CREATE OR REPLACE VIEW");
+                    return QStringLiteral("%1 %2%3 AS\n%4;")
+                        .arg(createVerb, qMv, colClause, convertedQuery.trimmed());
+                }
+            }
+        }
+
         compilerSucceeded = convertThroughCompilerIr(trimmed);
+        if (kind == MigrationObjectKind::Table) {
+            QString baseTableDdl;
+            QString detectedPartClause;
+            const bool hasPartitionTail = stripPartitionAndStorageTail(trimmed, baseTableDdl, detectedPartClause);
+            const bool incompatiblePartitionRemains =
+                compilerSucceeded &&
+                hasPartitionTail &&
+                (isPostgresFamily(targetKind) || targetKind == K::Dameng ||
+                 targetKind == K::OceanBase || targetKind == K::OceanBaseOracle) &&
+                QRegularExpression(QStringLiteral("\\b(?:VALUES\\s+LESS\\s+THAN|VALUES\\s+IN|ON\\s+\\[)"),
+                                   QRegularExpression::CaseInsensitiveOption)
+                    .match(candidate)
+                    .hasMatch();
+            if (hasPartitionTail && (!compilerSucceeded || incompatiblePartitionRemains)) {
+                if (convertThroughCompilerIr(baseTableDdl)) {
+                    compilerSucceeded = true;
+                    addUniqueNote(notes, quesail::trText(QStringLiteral("源表包含分区子句（%1），跨方言迁移已降级为标准普通表 DDL（不影响列定义、主键及数据完整性）；如需分区请按目标方言语法重建"))
+                                             .arg(detectedPartClause));
+                    escalateStatus(status, DdlConversionStatus::Warning);
+                } else {
+                    const QString fallbackDdl = buildPartitionDegradedTableDdl(baseTableDdl, sourceKind, targetKind, notes);
+                    if (!fallbackDdl.isEmpty()) {
+                        candidate = fallbackDdl;
+                        compilerSucceeded = true;
+                        addUniqueNote(notes, quesail::trText(QStringLiteral("源表包含分区子句（%1），跨方言迁移已通过表定义 IR 降级为标准普通表 DDL（不影响列定义、主键及数据完整性）；如需分区请按目标方言语法重建"))
+                                                 .arg(detectedPartClause));
+                        escalateStatus(status, DdlConversionStatus::Warning);
+                    }
+                }
+            } else if (compilerSucceeded && hasPartitionTail &&
+                       !candidate.contains(QStringLiteral("PARTITION"), Qt::CaseInsensitive)) {
+                addUniqueNote(notes, quesail::trText(QStringLiteral("源表包含分区子句（%1），已在目标 DDL 中降级省略；如需分区请按目标方言语法重建"))
+                                         .arg(detectedPartClause));
+                escalateStatus(status, DdlConversionStatus::Warning);
+            }
+        }
         if (!compilerSucceeded && kind == MigrationObjectKind::View) {
             const auto view = parseViewDdlToIr(trimmed, sourceKind);
             if (!view.name.isEmpty()) {
@@ -2352,7 +2985,7 @@ QString convertObjectDdl(const QString &sourceDdl, MigrationObjectKind kind,
         }
     }
 
-    if (compilerSucceeded)
+    if (compilerSucceeded && hasExecutableSqlTokens(candidate, targetKind))
         return candidate;
 
     if (compilerFailure.isEmpty())

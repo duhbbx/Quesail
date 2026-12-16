@@ -170,7 +170,7 @@ target_sources(quesail_core PRIVATE
     src/drivers/zookeeper_worker_client.cpp
     src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
-target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n_meta.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/redis_ops_tools.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp src/core/sql_policy_guard.cpp src/core/recovery_wizard.cpp src/core/health_inspection.cpp src/core/modern_db_features.cpp src/core/ssh_network_profiles.cpp src/core/custom_jdbc_registry.cpp)
+target_sources(quesail_core PRIVATE src/core/app_logger.cpp src/core/driver_isolation.cpp src/core/query_analysis.cpp src/core/query_parameters.cpp src/core/query_snippets.cpp src/core/query_safety.cpp src/core/object_management.cpp src/core/object_dependencies.cpp src/core/memory_diagnostics.cpp src/core/object_storage.cpp src/core/comm_tools.cpp src/core/server_tools.cpp src/core/schema_compare.cpp src/core/data_compare.cpp src/core/query_history.cpp src/core/xlsx_codec.cpp src/core/third_party_import.cpp src/core/data_transfer.cpp src/core/migration_assessment.cpp src/core/migration_engine.cpp src/core/migration_engine_sql.cpp src/core/migration_engine_exec.cpp src/core/migration_engine_verify.cpp src/core/migration_ir.cpp src/core/migration_task.cpp src/core/migration_memory.cpp src/core/migration_agent.cpp src/core/db_monitor.cpp src/core/local_file_analytics.cpp src/core/column_lineage.cpp src/core/chart_model.cpp src/core/pii_masking.cpp src/core/grid_analytics.cpp src/core/visual_query_builder.cpp src/core/er_svg_export.cpp src/core/sql_folding.cpp src/core/bi_dashboard.cpp src/core/automation_pipeline.cpp src/core/team_sync.cpp src/core/i18n.cpp src/core/ui_theme.cpp resources/i18n/i18n_meta.qrc resources/themes/themes.qrc src/core/fk_navigation.cpp src/core/git_workspace.cpp src/core/keymap_presets.cpp src/core/cloud_auth.cpp src/core/auto_updater.cpp src/core/olap_designer.cpp src/core/navigation_display.cpp src/core/sql_editor_helpers.cpp include/quesail/web_workbench.hpp src/core/web_workbench.cpp include/quesail/worker_protocol.hpp src/core/worker_protocol.cpp src/core/k8s_ldap_tools.cpp src/core/plugin_sdk.cpp src/core/ai_rag_advisor.cpp src/core/mq_ssh_advanced.cpp src/core/sequence_design.cpp src/core/package_design.cpp src/core/package_members.cpp src/core/redis_commands.cpp src/core/redis_ops_tools.cpp src/core/driver_packages.cpp src/core/document_commands.cpp src/core/cql_indexes.cpp src/core/cql_views.cpp src/core/cql_table_design.cpp src/core/cql_values.cpp src/core/extended_catalog.cpp src/core/sql_policy_guard.cpp src/core/recovery_wizard.cpp src/core/health_inspection.cpp src/core/modern_db_features.cpp src/core/ssh_network_profiles.cpp src/core/custom_jdbc_registry.cpp)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(NOT Python3_EXECUTABLE)
     find_program(Python3_EXECUTABLE NAMES python3 python REQUIRED)
@@ -496,6 +496,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
     apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
     apps/desktop/json_code_view.cpp
+    apps/desktop/structured_code_view.cpp apps/desktop/hex_viewer.cpp apps/desktop/env_watermark_overlay.cpp
     apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp
     apps/desktop/task_center.cpp apps/desktop/operation_monitor.cpp apps/desktop/memory_monitor_dialog.cpp
     apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp)
@@ -534,6 +535,7 @@ endif()
 
 set(quesail_desktop_infra_sources
     apps/desktop/ssh_pane.cpp apps/desktop/ssh_forward_pane.cpp apps/desktop/ssh_terminal.cpp
+    apps/desktop/ssh_command_guard.cpp apps/desktop/ssh_terminal_themes.cpp
     apps/desktop/ssh_key_dialog.cpp apps/desktop/server_ops_pane.cpp apps/desktop/object_storage_pane.cpp
     apps/desktop/comm_pane.cpp apps/desktop/infra_browser_pane.cpp apps/desktop/mq_ssh_tools_dialog.cpp
     apps/desktop/redis_tools_dialog.cpp apps/desktop/redis_value_formats.cpp apps/desktop/cloud_secret_dialog.cpp
@@ -590,7 +592,7 @@ set(quesail_quick_entry_sources apps/desktop/quick_entry_bar.cpp apps/desktop/qu
 set(quesail_desktop_library_sources
     apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
     apps/desktop/main_window.cpp apps/desktop/main_window_agent.cpp apps/desktop/main_window_session.cpp apps/desktop/main_window_menus.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/query_pane.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/data_pane.cpp
-    apps/desktop/result_grid.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/search_workbench_pane.cpp apps/desktop/mongo_workbench_pane.cpp apps/desktop/mq_workbench_pane.cpp apps/desktop/search_dialogs.cpp apps/desktop/data_generator_pane.cpp apps/desktop/graph_workbench_pane.cpp apps/desktop/olap_ts_workbench_pane.cpp
+    apps/desktop/result_grid.cpp apps/desktop/result_diff_dialog.cpp apps/desktop/redis_browser_pane.cpp apps/desktop/redis_workspace_tools.cpp apps/desktop/search_workbench_pane.cpp apps/desktop/mongo_workbench_pane.cpp apps/desktop/mq_workbench_pane.cpp apps/desktop/search_dialogs.cpp apps/desktop/data_generator_pane.cpp apps/desktop/graph_workbench_pane.cpp apps/desktop/olap_ts_workbench_pane.cpp
     ${quesail_er_sources} ${quesail_quick_entry_sources})
 add_library(quesail_desktop_core STATIC ${quesail_desktop_library_sources})
 target_link_libraries(quesail_desktop_core PRIVATE
@@ -833,6 +835,29 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_executable(quesail-plugin-sdk-tests tests/plugin_sdk_test.cpp)
     target_link_libraries(quesail-plugin-sdk-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
     add_test(NAME quesail-plugin-sdk COMMAND quesail-plugin-sdk-tests)
+    add_executable(quesail-plugin-examples-tests tests/plugin_examples_test.cpp)
+    target_link_libraries(quesail-plugin-examples-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    target_compile_definitions(quesail-plugin-examples-tests PRIVATE QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME quesail-plugin-examples COMMAND quesail-plugin-examples-tests)
+    add_executable(quesail-worker-protocol-tests tests/worker_protocol_test.cpp)
+    target_link_libraries(quesail-worker-protocol-tests PRIVATE quesail_core ${QUESAIL_QT}::Network ${QUESAIL_QT}::Test SQLite::SQLite3)
+    add_test(NAME quesail-worker-protocol COMMAND quesail-worker-protocol-tests)
+    add_executable(quesail-migration-compare-rollback-tests tests/migration_compare_rollback_test.cpp resources/branding/quesail.qrc ${quesail_icon_resources})
+    target_link_libraries(quesail-migration-compare-rollback-tests PRIVATE quesail_desktop ${QUESAIL_QT}::Test)
+    set_property(TARGET quesail-migration-compare-rollback-tests PROPERTY AUTORCC ON)
+    if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
+        set_property(TARGET quesail-migration-compare-rollback-tests PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
+    endif()
+    add_test(NAME quesail-migration-compare-rollback COMMAND quesail-migration-compare-rollback-tests)
+    set_tests_properties(quesail-migration-compare-rollback PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    add_executable(quesail-desktop-track1-security-tests tests/desktop_track1_security_test.cpp resources/branding/quesail.qrc ${quesail_icon_resources})
+    target_link_libraries(quesail-desktop-track1-security-tests PRIVATE quesail_desktop ${QUESAIL_QT}::Test)
+    set_property(TARGET quesail-desktop-track1-security-tests PROPERTY AUTORCC ON)
+    if(CMAKE_CROSSCOMPILING AND QUESAIL_HOST_MOC)
+        set_property(TARGET quesail-desktop-track1-security-tests PROPERTY AUTORCC_EXECUTABLE "${QUESAIL_HOST_QT_BIN}/rcc")
+    endif()
+    add_test(NAME quesail-desktop-track1-security COMMAND quesail-desktop-track1-security-tests)
+    set_tests_properties(quesail-desktop-track1-security PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
     add_executable(quesail-ai-rag-mq-ssh-tests tests/ai_rag_mq_ssh_test.cpp)
     target_link_libraries(quesail-ai-rag-mq-ssh-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
     add_test(NAME quesail-ai-rag-mq-ssh COMMAND quesail-ai-rag-mq-ssh-tests)
@@ -1015,6 +1040,8 @@ endif()
 if(NOT QUESAIL_HARMONYOS)
     add_executable(quesail-cli apps/tools/agent_cli.cpp apps/tools/agent_mcp.cpp)
     target_link_libraries(quesail-cli PRIVATE quesail_core)
+    add_executable(quesail-worker apps/tools/quesail_worker.cpp)
+    target_link_libraries(quesail-worker PRIVATE quesail_core)
     if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_executable(quesail-agent-tests tests/agent_access_test.cpp)
         target_link_libraries(quesail-agent-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
@@ -1025,10 +1052,13 @@ if(NOT QUESAIL_HARMONYOS)
     install(TARGETS quesail BUNDLE DESTINATION . RUNTIME DESTINATION bin)
     if(APPLE)
         set_target_properties(quesail-cli PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
+        set_target_properties(quesail-worker PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
         install(TARGETS quesail-cli RUNTIME DESTINATION "quesail.app/Contents/MacOS")
+        install(TARGETS quesail-worker RUNTIME DESTINATION "quesail.app/Contents/MacOS")
         install(DIRECTORY "${quesail_i18n_out_dir}" DESTINATION "quesail.app/Contents/Resources")
     else()
         install(TARGETS quesail-cli RUNTIME DESTINATION bin)
+        install(TARGETS quesail-worker RUNTIME DESTINATION bin)
         install(DIRECTORY "${quesail_i18n_out_dir}" DESTINATION "share/quesail")
     endif()
 endif()
