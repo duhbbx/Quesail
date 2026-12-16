@@ -181,10 +181,13 @@ body,
 
 /* xterm wrapper */
 .qs-xterm-host {
+  flex: 1 1 0;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: 0;
   overflow: hidden;
 }
 
@@ -372,6 +375,8 @@ body,
 .qs-workbench-tabs {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
+  width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -445,20 +450,9 @@ body,
   background: var(--qs-accent) !important;
 }
 
-.qs-workbench-tabs > .ant-tabs-body-holder,
-.qs-workbench-tabs > .ant-tabs-content-holder {
-  flex: 1 1 0;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.qs-workbench-tabs > .ant-tabs-body-holder > .ant-tabs-body,
-.qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content {
-  flex: 1 1 0;
+.qs-workbench-tabs.ant-tabs > .ant-tabs-body-holder,
+.qs-workbench-tabs.ant-tabs > .ant-tabs-content-holder {
+  flex: 1 1 0 !important;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -468,9 +462,9 @@ body,
   flex-direction: column;
 }
 
-.qs-workbench-tabs > .ant-tabs-body-holder > .ant-tabs-body > .ant-tabs-content.ant-tabs-content-active,
-.qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
-  flex: 1 1 0;
+.qs-workbench-tabs.ant-tabs > .ant-tabs-body-holder > .ant-tabs-body,
+.qs-workbench-tabs.ant-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+  flex: 1 1 0 !important;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -480,8 +474,20 @@ body,
   flex-direction: column;
 }
 
-.qs-workbench-tabs--scroll > .ant-tabs-body-holder > .ant-tabs-body > .ant-tabs-content.ant-tabs-content-active,
-.qs-workbench-tabs--scroll > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+.qs-workbench-tabs.ant-tabs > .ant-tabs-body-holder > .ant-tabs-body > .ant-tabs-content.ant-tabs-content-active,
+.qs-workbench-tabs.ant-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+  flex: 1 1 0 !important;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.qs-workbench-tabs--scroll.ant-tabs > .ant-tabs-body-holder > .ant-tabs-body > .ant-tabs-content.ant-tabs-content-active,
+.qs-workbench-tabs--scroll.ant-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
   overflow: auto;
   padding: 10px 12px;
 }

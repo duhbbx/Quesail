@@ -150,6 +150,7 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
       }
     };
     requestAnimationFrame(safeFit);
+    const fitTimer = window.setTimeout(safeFit, 60);
 
     termRef.current = term;
     searchRef.current = search;
@@ -256,6 +257,7 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
     window.addEventListener('resize', safeFit);
 
     return () => {
+      window.clearTimeout(fitTimer);
       cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('resize', safeFit);
@@ -274,7 +276,7 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
   }, [themePreset]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, height: '100%', minHeight: 0, padding: 8 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, width: '100%', gap: 4, height: '100%', minHeight: 0, padding: '6px 8px 8px' }}>
       <Space size={8} style={{ justifyContent: 'flex-end', flexShrink: 0 }}>
         <Input
           size="small"
@@ -295,7 +297,7 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
       <div
         ref={hostRef}
         className="qs-xterm-host"
-        style={{ flex: 1, minHeight: 280, background: themePreset.background }}
+        style={{ flex: '1 1 0', minHeight: 0, width: '100%', background: themePreset.background }}
       />
     </div>
   );
@@ -585,6 +587,7 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
                   type="editable-card"
                   hideAdd
                   size="small"
+                  style={{ flex: 1, minHeight: 0 }}
                   activeKey={activeSshTab}
                   onChange={setActiveSshTab}
                   onEdit={(targetKey, action) => {
