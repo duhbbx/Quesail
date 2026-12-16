@@ -9,8 +9,8 @@ rm -f "$SOCKET_PATH"
 
 /usr/local/bin/quesail-worker \
   --socket "$SOCKET_PATH" \
-  --pool-idle-timeout "${QUESAIL_WORKER_IDLE_TIMEOUT:-300}" \
-  --max-connections "${QUESAIL_WORKER_MAX_CONNS:-64}" &
+  --pool-idle-sec "${QUESAIL_WORKER_IDLE_TIMEOUT:-300}" \
+  --max-pool-connections "${QUESAIL_WORKER_MAX_CONNS:-64}" &
 WORKER_PID=$!
 
 trap 'kill -TERM "$WORKER_PID" 2>/dev/null || true; exit 0' TERM INT

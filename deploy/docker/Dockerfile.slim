@@ -26,8 +26,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quesail
 ################################################################################
 FROM debian:bookworm-slim AS worker-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build pkg-config \
-    qt6-base-dev libsqlite3-dev libpq-dev default-libmysqlclient-dev \
+    build-essential cmake ninja-build pkg-config git python3 \
+    qt6-base-dev libqt6core5compat6-dev libgl1-mesa-dev zlib1g-dev \
+    libsqlite3-dev libpq-dev default-libmysqlclient-dev \
     libssh2-1-dev libssl-dev ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
@@ -35,7 +36,8 @@ COPY . .
 RUN cmake -S . -B /tmp/build-worker -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DQUESAIL_BUILD_TESTS=OFF \
-      -DQUESAIL_BUILD_WORKER=ON \
+      -DQUESAIL_WITH_JDBC=OFF \
+      -DQUESAIL_ENABLE_PCH=OFF \
  && cmake --build /tmp/build-worker --target quesail-worker \
  && install -Dm755 /tmp/build-worker/quesail-worker /out/quesail-worker
 
@@ -47,7 +49,7 @@ LABEL org.opencontainers.image.title="Quesail Platform (Slim)" \
       org.opencontainers.image.description="Self-hosted Quesail Web Workbench, Governance Control Plane & C++ Worker"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libqt6core6 libqt6network6 libqt6sql6 \
+    libqt6core6 libqt6core5compat6 libqt6network6 libqt6sql6 zlib1g \
     libsqlite3-0 libpq5 libmariadb3 libssh2-1 libssl3 \
     ca-certificates tzdata curl \
  && rm -rf /var/lib/apt/lists/* \

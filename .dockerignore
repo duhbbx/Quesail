@@ -1,14 +1,26 @@
-**
-!CMakeLists.txt
-!LICENSE
-!NOTICE
-!apps/
-!apps/sql/
-!apps/sql/**
-!include/
-!include/quesail/
-!include/quesail/sql/
-!include/quesail/sql/**
-!src/
-!src/sql/
-!src/sql/**
+# VCS & OS metadata
+.git
+.git/**
+.github
+.DS_Store
+
+# Local build outputs and dependency caches
+build
+build/**
+build-*
+cmake-build-*
+out
+dist
+services/web-api/bin
+apps/web/node_modules
+apps/web/node_modules/**
+apps/web/dist
+apps/web/dist/**
+apps/web/.vite
+
+# Local runtime state & databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+*.log
