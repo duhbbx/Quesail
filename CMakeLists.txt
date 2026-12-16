@@ -36,7 +36,7 @@ if(QUESAIL_ENABLE_SANITIZERS AND NOT MSVC)
 endif()
 if(QUESAIL_SEPARATE_DEBUG_SYMBOLS)
     if(MSVC)
-        add_compile_options($<$<CONFIG:Release>:/Zi> $<$<CONFIG:Release>:/FS>)
+        # Keep link-time /DEBUG PDBs without /Zi (breaks sccache with C1041) or /Z7 (overflows 4 GiB lib.exe LNK1248).
         add_link_options($<$<CONFIG:Release>:/DEBUG>)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         add_compile_options($<$<CONFIG:Release>:-g1>)
