@@ -768,7 +768,7 @@ class PlanRenderer {
       fields(n,needed,visible,[&](auto i) { expression(n.keys[i],{&source}); });
     }
     const auto suffix=collectSuffix([&] {
-      if (!n.predicates.empty()) {
+      if (!n.predicates.empty() || !n.rexPredicates.empty()) {
         write(" WHERE ");
         predicates(n,{&source});
       }
@@ -1794,7 +1794,7 @@ class PlanRenderer {
     inputColumns(n,source,needed,visible);
     const auto suffix=collectSuffix([&] {
       if (n.kind==RelKind::Filter) {
-        if (n.predicates.empty()) fail(n.origin,"relational SQL filter needs a predicate");
+        if (n.predicates.empty() && n.rexPredicates.empty()) fail(n.origin,"relational SQL filter needs a predicate");
         write(" WHERE ");
         predicates(n,{&source});
       }

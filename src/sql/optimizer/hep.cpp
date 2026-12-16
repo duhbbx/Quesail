@@ -4375,6 +4375,225 @@ class HepPlanner {
     }
     return changed ? append(std::move(result)) : id;
   }
+  RexSimplifyContext buildRexCtx(RelId relId) {
+    RexSimplifyContext ctx;
+    ctx.unknownAsFalse = true;
+    ctx.dialect = {plan.program.sourceDialect, plan.program.sourceExtension};
+    const auto &rel = plan.nodes.at(relId);
+    const auto &props = properties(relId);
+    ctx.nonNullInputs.resize(rel.outputs.size(), false);
+    ctx.inputTypes.resize(rel.outputs.size(), compiler::TypeFamily::Unknown);
+    for (std::size_t i = 0; i < rel.outputs.size(); ++i) {
+      ctx.nonNullInputs[i] = std::any_of(props.nonNullColumns.begin(), props.nonNullColumns.end(),
+          [&](const auto &known) { return same(known, rel.outputs[i]); });
+      if (const auto t = outputType(relId, i))
+        ctx.inputTypes[i] = plan.program.types.get(t).family;
+    }
+    RelId scanId = relId;
+    for (int hops = 0; hops < 4 && plan.nodes.at(scanId).kind != RelKind::Scan &&
+                       plan.nodes.at(scanId).inputs.size() == 1; ++hops)
+      scanId = plan.nodes.at(scanId).inputs.front();
+    const auto &baseRel = plan.nodes.at(scanId);
+    if (baseRel.kind == RelKind::Scan && baseRel.table &&
+        baseRel.query > 0 && baseRel.query <= plan.program.queries.size()) {
+      const auto &q = modelQuery(plan, baseRel.query);
+      if (*baseRel.table < q.tables.size() && q.tables[*baseRel.table].definition) {
+        const auto &cols = q.tables[*baseRel.table].definition->columns;
+        for (std::size_t i = 0; i < rel.outputs.size(); ++i) {
+          for (const auto &col : cols) {
+            if (col.name == rel.outputs[i].name) {
+              if (col.nonNullKnown && relId == scanId)
+                ctx.nonNullInputs[i] = true;
+              if (ctx.inputTypes[i] == compiler::TypeFamily::Unknown) {
+                if (col.sqlType && col.sqlType->family != compiler::TypeFamily::Unknown)
+                  ctx.inputTypes[i] = col.sqlType->family;
+                else if (col.type == compiler::ValueType::Integer)
+                  ctx.inputTypes[i] = compiler::TypeFamily::Integer;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+    return ctx;
+  }
+  RelId applyRexSimplify(RelId id, const RelNode &n) {
+    if (n.kind != RelKind::Filter || n.inputs.size() != 1 ||
+        (n.predicates.empty() && n.rexPredicates.empty()) ||
+        n.predicates.size() > 128 || plan.rex.size() >= 32768)
+      return id;
+    if (postgresSemantics && n.query > 0 && n.query <= plan.program.queries.size() &&
+        !compiler::postgresCatalogOperatorsFirst(modelQuery(plan, n.query).context))
+      return id;
+    const RelId inputId = n.inputs.front();
+    const auto &child = plan.nodes.at(inputId);
+
+    auto collectFilterTerms = [&](std::vector<RexId> &terms, const std::vector<ColumnRef> &outputs) {
+      if (!n.rexPredicates.empty()) {
+        terms = n.rexPredicates;
+        return;
+      }
+      terms.reserve(n.predicates.size());
+      for (const auto &pred : n.predicates) {
+        const RexId lowered = plan.rex.lowerModelExpression(plan, pred, outputs);
+        if (!lowered)
+          return;
+        terms.push_back(lowered);
+      }
+    };
+
+    // Sub-pass A: Filter-Project computed expression inlining pushdown (with optional Subquery wrapper).
+    if (c.options.filterPushdown && columns(n.outputs, child.outputs)) {
+      const bool hasWrapper = child.kind == RelKind::Subquery && !child.scalar &&
+                              !child.correlated && !child.materialized &&
+                              child.inputs.size() == 1 && child.query == n.query && child.table;
+      if (child.kind == RelKind::Project || hasWrapper) {
+        const RelId projectId = hasWrapper ? child.inputs.front() : inputId;
+        const auto &project = plan.nodes.at(projectId);
+        if (project.kind == RelKind::Project && project.inputs.size() == 1 &&
+            !project.keys.empty() && project.keys.size() == project.outputs.size() &&
+            project.outputs.size() == child.outputs.size() &&
+            !properties(project.inputs.front()).mayHaveEffects) {
+          const RelId grandId = project.inputs.front();
+          const auto &grandChild = plan.nodes.at(grandId);
+          if (grandChild.kind == RelKind::Scan || grandChild.kind == RelKind::Filter ||
+              grandChild.kind == RelKind::Project) {
+            std::vector<RexId> filterTerms;
+            collectFilterTerms(filterTerms, child.outputs);
+            const bool allPureRex = !filterTerms.empty() &&
+                std::all_of(filterTerms.begin(), filterTerms.end(), [&](RexId t) {
+                  return t != 0 && !plan.rex.containsModelRef(t);
+                });
+            auto isSafeInlineRex = [&](auto &self, RexId rx, std::size_t d) -> bool {
+              if (rx == 0 || rx >= plan.rex.nodes.size() || d > 24)
+                return false;
+              const auto &rn = plan.rex.get(rx);
+              if (rn.kind == RexKind::ModelRef || rn.kind == RexKind::Call)
+                return false;
+              if (rn.kind == RexKind::Binary && rn.text == "/")
+                return false;
+              for (const RexId a : rn.args) {
+                if (!self(self, a, d + 1))
+                  return false;
+              }
+              return true;
+            };
+            if (allPureRex) {
+              std::vector<RexId> projRex;
+              projRex.reserve(project.keys.size());
+              bool projOk = true;
+              for (const auto &key : project.keys) {
+                const RexId r = plan.rex.lowerModelExpression(plan, key, grandChild.outputs);
+                if (!r || !isSafeInlineRex(isSafeInlineRex, r, 0) || plan.rex.nodeCount(r) > 32) {
+                  projOk = false;
+                  break;
+                }
+                projRex.push_back(r);
+              }
+              if (projOk) {
+                bool hasComputedExpr = false;
+                for (const RexId pr : projRex) {
+                  if (plan.rex.get(pr).kind != RexKind::InputRef) {
+                    hasComputedExpr = true;
+                    break;
+                  }
+                }
+                if (hasComputedExpr) {
+                  const RexId filterRoot = [&] {
+                    if (filterTerms.size() == 1)
+                      return filterTerms.front();
+                    RexNode conj;
+                    conj.kind = RexKind::And;
+                    conj.args = filterTerms;
+                    conj.origin = n.origin;
+                    return plan.rex.add(std::move(conj));
+                  }();
+                  const RexId inlined = plan.rex.substituteInputs(filterRoot, projRex, /*skipNullTests=*/false);
+                  const RexSimplifyContext grandCtx = buildRexCtx(grandId);
+                  const RexId simplified = plan.rex.simplify(inlined, grandCtx);
+                  if (simplified && plan.rex.nodeCount(simplified) <= 64) {
+                    const auto &sn = plan.rex.get(simplified);
+                    std::vector<RexId> pushedConjuncts;
+                    if (sn.kind == RexKind::Boolean || sn.kind == RexKind::Null)
+                      pushedConjuncts.push_back(simplified);
+                    else
+                      plan.rex.collectConjuncts(simplified, pushedConjuncts);
+                    if (!pushedConjuncts.empty()) {
+                      RelNode pushedFilter;
+                      pushedFilter.kind = RelKind::Filter;
+                      pushedFilter.query = grandChild.query;
+                      pushedFilter.origin = n.origin;
+                      pushedFilter.inputs = {grandId};
+                      pushedFilter.outputs = grandChild.outputs;
+                      pushedFilter.rexPredicates = std::move(pushedConjuncts);
+                      const RelId pushedFilterId = append(std::move(pushedFilter));
+                      RelNode newProject = project;
+                      newProject.inputs = {pushedFilterId};
+                      const RelId newProjectId = append(std::move(newProject));
+                      if (!hasWrapper)
+                        return newProjectId;
+                      RelNode newWrapper = child;
+                      newWrapper.inputs = {newProjectId};
+                      return append(std::move(newWrapper));
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Sub-pass B: In-place Filter rexPredicates algebraic simplification.
+    std::vector<RexId> origTerms;
+    collectFilterTerms(origTerms, child.outputs);
+    if (origTerms.empty())
+      return id;
+    const RexId origRoot = [&] {
+      if (origTerms.size() == 1)
+        return origTerms.front();
+      RexNode conj;
+      conj.kind = RexKind::And;
+      conj.args = origTerms;
+      conj.origin = n.origin;
+      return plan.rex.add(std::move(conj));
+    }();
+    const RexSimplifyContext rexCtx = buildRexCtx(inputId);
+    const RexId simplified = plan.rex.simplify(origRoot, rexCtx);
+    if (!simplified)
+      return id;
+    std::vector<RexId> newConjuncts;
+    const auto &sn = plan.rex.get(simplified);
+    if (sn.kind == RexKind::Boolean || sn.kind == RexKind::Null)
+      newConjuncts.push_back(simplified);
+    else
+      plan.rex.collectConjuncts(simplified, newConjuncts);
+    if (newConjuncts.empty())
+      return id;
+    std::vector<RexId> currentConjuncts;
+    if (!n.rexPredicates.empty()) {
+      for (const RexId t : n.rexPredicates)
+        plan.rex.collectConjuncts(t, currentConjuncts);
+    } else {
+      plan.rex.collectConjuncts(origRoot, currentConjuncts);
+    }
+    if (currentConjuncts.size() == newConjuncts.size()) {
+      bool identical = true;
+      for (std::size_t i = 0; i < currentConjuncts.size(); ++i) {
+        if (!plan.rex.structurallyEqual(currentConjuncts[i], newConjuncts[i])) {
+          identical = false;
+          break;
+        }
+      }
+      if (identical)
+        return id;
+    }
+    RelNode updated = n;
+    updated.rexPredicates = std::move(newConjuncts);
+    return append(std::move(updated));
+  }
   bool totalTransitivePredicates(const std::vector<ExpressionRef> &terms, compiler::QueryId query) {
     return terms.size() <= 32 && std::all_of(terms.begin(), terms.end(), [&](auto term) {
       c.stop();
@@ -4882,8 +5101,17 @@ class HepPlanner {
       if(c.options.filterPushdown && n.kind==RelKind::Filter && child.kind==RelKind::Filter && child.inputs.size()==1) {
         for(auto ref:n.predicates)if(!movableExpression(c,ref))return id;
         for(auto ref:child.predicates)if(!movableExpression(c,ref))return id;
+        if (n.predicates.empty() && child.predicates.empty()) {
+          if (n.rexPredicates.empty() && child.rexPredicates.empty()) return id;
+          auto merged=n;merged.inputs=child.inputs;merged.rexPredicates=child.rexPredicates;
+          merged.rexPredicates.insert(merged.rexPredicates.end(),n.rexPredicates.begin(),n.rexPredicates.end());
+          if(merged.rexPredicates.size()>4096)throw HepLimit{};
+          return append(std::move(merged));
+        }
+        if (n.predicates.empty() != child.predicates.empty()) return id;
         auto merged=n;merged.inputs=child.inputs;merged.predicates=child.predicates;
         merged.predicates.insert(merged.predicates.end(),n.predicates.begin(),n.predicates.end());
+        merged.rexPredicates.clear();
         if(merged.predicates.size()>4096)throw HepLimit{};
         return append(std::move(merged));
       }
@@ -4894,6 +5122,8 @@ class HepPlanner {
       return removeWeakerIntegerBounds(id, n);
     case HepRule::FilterIntegerPointSets:
       return narrowIntegerPointSets(id, n);
+    case HepRule::RexSimplify:
+      return applyRexSimplify(id, n);
     case HepRule::ProjectRemove:
       if(n.kind==RelKind::Project && !n.keys.empty()) {
         if(n.keys.size()==1 && modelExpression(plan,n.keys[0]).kind==compiler::ExprKind::Star) {
@@ -5036,6 +5266,7 @@ class HepPlanner {
         if(selected==HepRule::ProjectWindowTranspose)reason="窗口输入只携带输出、分区、排序和帧表达式所需的列，保留原窗口计算与结果列";
         if(selected==HepRule::ProjectCorrelateTranspose)reason="LATERAL 两侧保留输出所需字段，左侧还保留所有被嵌套右查询绑定的列";
         if(selected==HepRule::SortJoinTranspose)reason="外连接按保留侧的非空唯一键确定顺序，匹配侧的唯一键保证每行只产生一行。在保留侧先读 LIMIT + OFFSET 行，保留全局排序和分页";
+        if(selected==HepRule::RexSimplify)reason="基于 RexArena 对过滤表达式执行代数化简、De Morgan 下推、Sargable 改写与常量区间收缩";
         const bool substitution=&rules==&c.options.heuristic.substitutions;
         c.result.rules.push_back({hepRuleName(selected),std::move(reason),0,id,after,true,substitution});
         id=after;
@@ -5128,6 +5359,7 @@ const char* hepRuleName(HepRule rule) {
   case HepRule::FilterDuplicatePredicates:return "HepFilterDuplicatePredicates";
   case HepRule::FilterIntegerBounds:return "HepFilterIntegerBounds";
   case HepRule::FilterIntegerPointSets:return "HepFilterIntegerPointSets";
+  case HepRule::RexSimplify:return "HepRexSimplify";
   case HepRule::PruneEmpty:return "HepPruneEmpty";
   case HepRule::SimplifyOuterJoin:return "HepSimplifyOuterJoin";
   case HepRule::DecorrelateExists:return "HepDecorrelateExists";

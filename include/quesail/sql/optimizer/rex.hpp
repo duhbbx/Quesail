@@ -37,12 +37,22 @@ enum class RexKind {
   Call,
   Cast,
   Case, // args = [cond0, val0, ..., (optional trailing elseVal)]
+  InList, // args[0] = lhs, args[1..N] = candidate values
   IsNull,
   IsNotNull,
   Not,
   And,
   Or,
   ModelRef
+};
+
+struct RexSimplifyContext {
+  std::vector<bool> nonNullInputs;
+  std::vector<compiler::TypeFamily> inputTypes;
+  compiler::DialectProfile dialect{};
+  bool unknownAsFalse = false;
+  std::size_t maxDepth = 48;
+  std::size_t maxNodes = 4096;
 };
 
 struct RexNode {
@@ -72,9 +82,16 @@ struct RexArena {
   std::size_t accountedBytes() const;
 
   RexId lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
-                             const std::vector<ColumnRef> &inputOutputs);
+                             const std::vector<ColumnRef> &inputOutputs,
+                             std::size_t depth = 0);
   RexId simplify(RexId id);
-  bool structurallyEqual(RexId a, RexId b) const;
+  RexId simplify(RexId id, const RexSimplifyContext &ctx, std::size_t depth = 0);
+  RexId substituteInputs(RexId id, const std::vector<RexId> &replacements,
+                         bool skipNullTests = false, std::size_t depth = 0);
+  void collectConjuncts(RexId id, std::vector<RexId> &out, std::size_t depth = 0) const;
+  bool containsModelRef(RexId id, std::size_t depth = 0) const;
+  std::size_t nodeCount(RexId id, std::size_t depth = 0) const;
+  bool structurallyEqual(RexId a, RexId b, std::size_t depth = 0) const;
 
   std::string renderSql(
       RexId id, const OptimizerDialectPolicy &policy,

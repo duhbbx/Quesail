@@ -1112,8 +1112,36 @@ LogicalPlan buildLogicalPlan(const compiler::ModelProgram &model,
     buildLogical(context);
     for (std::size_t i = 1; i < tmp.logical.nodes.size(); ++i) {
       auto &node = tmp.logical.nodes[i];
-      if (node.kind == RelKind::Filter && !node.predicates.empty() && node.inputs.size() == 1) {
-        const auto &inputOutputs = tmp.logical.nodes[node.inputs.front()].outputs;
+      if (node.kind == RelKind::Filter && !node.predicates.empty() && node.inputs.size() == 1 &&
+          (tmp.logical.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+           postgresOperatorsUnshadowed(tmp.logical, node.query))) {
+        const RelId childId = node.inputs.front();
+        const auto &childNode = tmp.logical.nodes[childId];
+        const auto &inputOutputs = childNode.outputs;
+        RexSimplifyContext rexCtx;
+        rexCtx.unknownAsFalse = true;
+        rexCtx.dialect = {tmp.logical.program.sourceDialect, tmp.logical.program.sourceExtension};
+        rexCtx.inputTypes.resize(inputOutputs.size(), compiler::TypeFamily::Unknown);
+        if (childNode.kind == RelKind::Scan && childNode.table &&
+            childNode.query > 0 && childNode.query <= tmp.logical.program.queries.size()) {
+          const auto &q = modelQuery(tmp.logical, childNode.query);
+          if (*childNode.table < q.tables.size() && q.tables[*childNode.table].definition) {
+            const auto &cols = q.tables[*childNode.table].definition->columns;
+            rexCtx.nonNullInputs.resize(inputOutputs.size(), false);
+            for (std::size_t cIdx = 0; cIdx < inputOutputs.size(); ++cIdx) {
+              for (const auto &col : cols) {
+                if (col.name == inputOutputs[cIdx].name) {
+                  rexCtx.nonNullInputs[cIdx] = col.nonNullKnown;
+                  if (col.sqlType && col.sqlType->family != compiler::TypeFamily::Unknown)
+                    rexCtx.inputTypes[cIdx] = col.sqlType->family;
+                  else if (col.type == compiler::ValueType::Integer)
+                    rexCtx.inputTypes[cIdx] = compiler::TypeFamily::Integer;
+                  break;
+                }
+              }
+            }
+          }
+        }
         std::vector<RexId> terms;
         terms.reserve(node.predicates.size());
         for (const auto &pred : node.predicates) {
@@ -1122,13 +1150,13 @@ LogicalPlan buildLogicalPlan(const compiler::ModelProgram &model,
             terms.push_back(lowered);
         }
         if (terms.size() == 1) {
-          node.rexPredicates.push_back(tmp.logical.rex.simplify(terms.front()));
+          node.rexPredicates.push_back(tmp.logical.rex.simplify(terms.front(), rexCtx));
         } else if (terms.size() > 1) {
           RexNode combined;
           combined.kind = RexKind::And;
           combined.args = std::move(terms);
           node.rexPredicates.push_back(
-              tmp.logical.rex.simplify(tmp.logical.rex.add(std::move(combined))));
+              tmp.logical.rex.simplify(tmp.logical.rex.add(std::move(combined)), rexCtx));
         }
       }
     }
@@ -1168,7 +1196,7 @@ OptimizationResult optimize(const compiler::ModelProgram &model,
         std::min<std::size_t>(options.maxRuleMatches, 65536);
     options.heuristic.maxPasses=std::min<std::size_t>(64,options.heuristic.maxPasses);
     options.heuristic.maxMatches=std::min<std::size_t>(65536,options.heuristic.maxMatches);
-    if(options.heuristic.rules.size()>64 || options.heuristic.substitutions.size()>64 ||
+    if(options.heuristic.rules.size()>128 || options.heuristic.substitutions.size()>128 ||
        static_cast<unsigned>(options.heuristic.order)>1)
       throw std::invalid_argument("invalid Hep program shape or match order");
     for (const auto *phase:{&options.heuristic.rules,&options.heuristic.substitutions})

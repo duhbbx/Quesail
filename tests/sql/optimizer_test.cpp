@@ -1004,6 +1004,330 @@ static void phase5RexAndMultiDialectTests() {
   }
 }
 
+void phase6aRexSimplificationTests() {
+  using sc::TypeFamily;
+  const opt::OptimizerDialectPolicy pgPolicy =
+      opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+  auto render = [&](const opt::RexArena &rex, opt::RexId id) {
+    return rex.renderSql(
+        id, pgPolicy,
+        [](std::size_t ord) { return "c" + std::to_string(ord); },
+        [](opt::ExpressionRef) { return std::string("fallback"); });
+  };
+
+  // 1. Sargable integer transposition & overflow guard
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Integer};
+    ctx.unknownAsFalse = true;
+
+    auto mkRef = [&](std::size_t ord, const char *name) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      n.column = opt::ColumnRef{1, 0, name};
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0, "id");
+    // id + 10 > 50 -> id > 40
+    const auto p1 = rex.simplify(mkBin(">", mkBin("+", c0, mkInt(10)), mkInt(50)), ctx);
+    check(render(rex, p1) == "(c0 > 40)", "expected id + 10 > 50 -> (c0 > 40), got: " + render(rex, p1));
+
+    // 100 - id >= 20 -> id <= 80
+    const auto p2 = rex.simplify(mkBin(">=", mkBin("-", mkInt(100), c0), mkInt(20)), ctx);
+    check(render(rex, p2) == "(c0 <= 80)", "expected 100 - id >= 20 -> (c0 <= 80), got: " + render(rex, p2));
+
+    // -id < 5 -> id > -5
+    opt::RexNode negId;
+    negId.kind = opt::RexKind::Unary;
+    negId.text = "-";
+    negId.args = {c0};
+    const auto p3 = rex.simplify(mkBin("<", rex.add(std::move(negId)), mkInt(5)), ctx);
+    check(render(rex, p3) == "(c0 > -5)", "expected -id < 5 -> (c0 > -5), got: " + render(rex, p3));
+
+    // Overflow guard: id - 10 > INT64_MAX must NOT wrap
+    const std::int64_t intMax = static_cast<std::int64_t>(0x7fffffffffffffffLL);
+    const auto overflow = rex.simplify(mkBin(">", mkBin("-", c0, mkInt(10)), mkInt(intMax)), ctx);
+    check(render(rex, overflow) == "((c0 - 10) > 9223372036854775807)",
+          "expected overflow-safe skip, got: " + render(rex, overflow));
+  }
+
+  // 2. Calendar YEAR(col) = Y & DATE(col) = 'YYYY-MM-DD' half-open ranges
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Timestamp};
+    ctx.unknownAsFalse = true;
+
+    opt::RexNode col;
+    col.kind = opt::RexKind::InputRef;
+    col.inputOrdinal = 0;
+    const auto colId = rex.add(std::move(col));
+
+    auto mkCall = [&](const char *fn, opt::RexId arg) {
+      opt::RexNode c;
+      c.kind = opt::RexKind::Call;
+      c.text = fn;
+      c.args = {arg};
+      return rex.add(std::move(c));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkStr = [&](const char *s) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::String;
+      n.text = s;
+      return rex.add(std::move(n));
+    };
+    auto mkEq = [&](opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = "=";
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+
+    const auto yr = rex.simplify(mkEq(mkCall("YEAR", colId), mkInt(2024)), ctx);
+    check(render(rex, yr) == "((c0 >= '2024-01-01') AND (c0 < '2025-01-01'))",
+          "YEAR(col)=2024 rewrite failed: " + render(rex, yr));
+
+    const auto dtLeap = rex.simplify(mkEq(mkCall("DATE", colId), mkStr("2024-02-29")), ctx);
+    check(render(rex, dtLeap) == "((c0 >= '2024-02-29') AND (c0 < '2024-03-01'))",
+          "DATE(col) leap-year rewrite failed: " + render(rex, dtLeap));
+
+    const auto dtBad = rex.simplify(mkEq(mkCall("DATE", colId), mkStr("2023-02-29")), ctx);
+    check(render(rex, dtBad).find("DATE(") != std::string::npos,
+          "invalid non-leap calendar date must not rewrite: " + render(rex, dtBad));
+  }
+
+  // 3. De Morgan & comparison negation + IS NULL negation
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.unknownAsFalse = true;
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkNot = [&](opt::RexId a) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Not;
+      n.text = "NOT";
+      n.args = {a};
+      return rex.add(std::move(n));
+    };
+    const auto a = mkRef(0);
+    const auto b = mkRef(1);
+    opt::RexNode orNode;
+    orNode.kind = opt::RexKind::Or;
+    orNode.args = {mkBin("=", a, mkInt(1)), mkBin("<=", b, mkInt(2))};
+    const auto dm = rex.simplify(mkNot(rex.add(std::move(orNode))), ctx);
+    check(render(rex, dm) == "((c0 <> 1) AND (c1 > 2))",
+          "De Morgan pushdown failed: " + render(rex, dm));
+
+    opt::RexNode isNullNode;
+    isNullNode.kind = opt::RexKind::IsNull;
+    isNullNode.args = {a};
+    const auto notIsNull = rex.simplify(mkNot(rex.add(std::move(isNullNode))), ctx);
+    check(render(rex, notIsNull) == "(c0 IS NOT NULL)",
+          "NOT (IS NULL) pushdown failed: " + render(rex, notIsNull));
+  }
+
+  // 4. CNF factor extraction, absorption, and OR -> InList
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkStr = [&](const char *s) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::String;
+      n.text = s;
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkAnd = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::And;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+    auto mkOr = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Or;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0), c1 = mkRef(1), c2 = mkRef(2);
+    const auto aEq1 = mkBin("=", c0, mkInt(1));
+    const auto bGt5 = mkBin(">", c1, mkInt(5));
+    const auto cLt10 = mkBin("<", c2, mkInt(10));
+    const auto factored = rex.simplify(mkOr({mkAnd({aEq1, bGt5}), mkAnd({aEq1, cLt10})}), ctx);
+    check(render(rex, factored) == "((c0 = 1) AND ((c1 > 5) OR (c2 < 10)))",
+          "CNF factor extraction failed: " + render(rex, factored));
+
+    const auto absorbed = rex.simplify(mkOr({aEq1, mkAnd({aEq1, bGt5})}), ctx);
+    check(render(rex, absorbed) == "(c0 = 1)",
+          "absorption failed: " + render(rex, absorbed));
+
+    const auto inChain = rex.simplify(
+        mkOr({mkBin("=", c2, mkStr("a")), mkBin("=", c2, mkStr("b")), mkBin("=", c2, mkStr("c"))}),
+        ctx);
+    check(render(rex, inChain) == "(c2 IN ('a', 'b', 'c'))",
+          "OR equality -> InList failed: " + render(rex, inChain));
+  }
+
+  // 5. Constant propagation, RangeSet reduction, and nonNullInputs folding
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Integer, TypeFamily::Integer, TypeFamily::String};
+    ctx.nonNullInputs = {true, false, true};
+    ctx.unknownAsFalse = true;
+
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkAnd = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::And;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0), c1 = mkRef(1);
+    const auto prop = rex.simplify(
+        mkAnd({mkBin("=", c0, mkInt(5)), mkBin("=", mkBin("+", c0, c1), mkInt(12))}), ctx);
+    check(render(rex, prop) == "((c0 = 5) AND (c1 = 7))",
+          "constant propagation + transposition failed: " + render(rex, prop));
+
+    const auto rng = rex.simplify(
+        mkAnd({mkBin(">", c0, mkInt(10)), mkBin(">=", c0, mkInt(5)),
+               mkBin("<=", c0, mkInt(20)), mkBin("<>", c0, mkInt(3))}),
+        ctx);
+    check(render(rex, rng) == "((c0 >= 11) AND (c0 <= 20))",
+          "RangeSet integer bound tightening failed: " + render(rex, rng));
+
+    opt::RexNode inNode;
+    inNode.kind = opt::RexKind::InList;
+    inNode.args = {c0, mkInt(1), mkInt(5), mkInt(10)};
+    const auto inPruned = rex.simplify(
+        mkAnd({rex.add(std::move(inNode)), mkBin(">", c0, mkInt(4)), mkBin("<>", c0, mkInt(5))}),
+        ctx);
+    check(render(rex, inPruned) == "(c0 = 10)",
+          "RangeSet InList pruning failed: " + render(rex, inPruned));
+
+    const auto contra = rex.simplify(mkAnd({mkBin(">", c0, mkInt(10)), mkBin("<", c0, mkInt(5))}), ctx);
+    check(rex.get(contra).kind == opt::RexKind::Boolean && !rex.get(contra).boolValue,
+          "RangeSet contradiction did not fold to FALSE");
+
+    opt::RexNode isNull0;
+    isNull0.kind = opt::RexKind::IsNull;
+    isNull0.args = {c0};
+    check(rex.get(rex.simplify(rex.add(std::move(isNull0)), ctx)).boolValue == false,
+          "nonNullInputs IS NULL fold failed");
+
+    opt::RexNode coal;
+    coal.kind = opt::RexKind::Call;
+    coal.text = "COALESCE";
+    coal.args = {c0, mkInt(0)};
+    check(render(rex, rex.simplify(rex.add(std::move(coal)), ctx)) == "c0",
+          "nonNullInputs COALESCE fold failed");
+  }
+
+  // 6. End-to-end optimize() + generatePlanSql(): Filter-Project computed expression inlining
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "items", {{"id", sc::ValueType::Integer}, {"qty", sc::ValueType::Integer}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT x FROM (SELECT id + 10 AS x FROM app.items) sub WHERE x > 50;",
+        {}, &catalog);
+    check(compiled->ok(), "Filter-Project inlining fixture failed compile");
+    const auto result = opt::optimize(compiled->model);
+    check(result.ok(), "Filter-Project inlining optimize failed");
+    const auto generated = opt::generatePlanSql(result);
+    check(generated.ok(),
+          std::string("Filter-Project inlining SQL failed: ") +
+              (generated.diagnostics.empty() ? "" : generated.diagnostics.front().message));
+    check(generated.sql.find("40") != std::string::npos,
+          "expected pushed simplified bound 40 in Plan SQL, got: " + generated.sql);
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -2129,6 +2453,7 @@ int main() {
     check(sequence->ok() && !opt::optimize(sequence->model).ok(),
           "MariaDB sequence advancement was accepted for local replanning");
     phase5RexAndMultiDialectTests();
+    phase6aRexSimplificationTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

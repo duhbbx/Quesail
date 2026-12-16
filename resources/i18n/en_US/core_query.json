@@ -1760,6 +1760,7 @@
     "在线 DDL 选项需要原数据库方言": "Online DDL options require the original database dialect",
     "在输入上先计算可证明无溢出的整数加宽键，比较绑定列后去掉临时字段": "Precompute provably overflow-free widened integer keys on inputs, compare bound columns, and drop temporary columns",
     "地理坐标": "Geo Coordinates",
+    "基于 RexArena 对过滤表达式执行代数化简、De Morgan 下推、Sargable 改写与常量区间收缩": "Simplify filter expressions in RexArena via algebraic folding, De Morgan pushdown, Sargable rewrites, and constant range reduction",
     "基表名最多包含目录、数据库和表名": "Base table name can contain at most catalog, database, and table names",
     "墓碑保留期必须大于 0 秒。": "Tombstone retention period must be greater than 0 seconds.",
     "增量": "Incremental",

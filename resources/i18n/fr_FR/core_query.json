@@ -1760,6 +1760,7 @@
     "在线 DDL 选项需要原数据库方言": "Les options DDL en ligne nécessitent le dialecte de base de données d'origine",
     "在输入上先计算可证明无溢出的整数加宽键，比较绑定列后去掉临时字段": "Calculer d'abord sur l'entrée les clés entières élargies prouvées sans débordement, puis supprimer les colonnes temporaires après comparaison des colonnes liées",
     "地理坐标": "Coordonnées géographiques",
+    "基于 RexArena 对过滤表达式执行代数化简、De Morgan 下推、Sargable 改写与常量区间收缩": "Simplifier les expressions de filtre dans RexArena via repliement algébrique, abaissement de De Morgan, réécritures Sargable et réduction d'intervalles constants",
     "基表名最多包含目录、数据库和表名": "Le nom de table de base comporte au maximum le catalogue, la base et la table",
     "墓碑保留期必须大于 0 秒。": "La durée de rétention des tombstones doit être supérieure à 0 seconde.",
     "增量": "Incrémental",

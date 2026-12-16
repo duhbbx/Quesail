@@ -3524,6 +3524,40 @@ class Memo {
       extractJoinFilter(group,id,n);
     }
     if (c.options.filterPushdown && n.kind == RelKind::Filter &&
+        n.inputs.size() == 1 && !n.rexPredicates.empty() &&
+        (logical.program.sourceDialect != Dialect::PostgreSQL ||
+         postgresOperatorsUnshadowed(logical, n.query))) {
+      bool allConstTrue = true;
+      bool anyConstFalse = false;
+      for (const RexId rid : n.rexPredicates) {
+        const auto &rn = logical.rex.get(rid);
+        if (rn.kind == RexKind::Boolean && !rn.boolValue) {
+          anyConstFalse = true;
+          allConstTrue = false;
+        } else if (!(rn.kind == RexKind::Boolean && rn.boolValue)) {
+          allConstTrue = false;
+        }
+      }
+      const auto &child = node(n.inputs[0]);
+      const auto *facts = properties(n.inputs[0]);
+      if (anyConstFalse && facts && !facts->mayHaveEffects &&
+          (child.kind == RelKind::Scan || child.kind == RelKind::Values)) {
+        RelNode empty;
+        empty.kind = RelKind::Values;
+        empty.query = n.query;
+        empty.origin = n.origin;
+        empty.outputs = n.outputs;
+        empty.valueCount = 0;
+        equivalent(group, std::move(empty), "FilterToEmpty", id,
+                   "精确常量条件拒绝所有行，可直接使用空结果");
+      } else if (allConstTrue) {
+        auto childCopy = node(n.inputs[0]);
+        childCopy.outputs = n.outputs;
+        equivalent(group, std::move(childCopy), "FilterRemoveTrue", id,
+                   "精确常量条件恒为 TRUE，移除过滤并保留输入关系");
+      }
+    }
+    if (c.options.filterPushdown && n.kind == RelKind::Filter &&
         n.inputs.size() == 1 && !n.predicates.empty()) {
       bool allKnown = true;
       auto remaining = n;
