@@ -101,8 +101,7 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
         width: '100%',
         overflow: 'auto',
         background: 'var(--qs-bgSurface)',
-        border: '1px solid var(--qs-borderSubtle)',
-        borderRadius: 6
+        borderTop: '1px solid var(--qs-borderSubtle)'
       }}
     >
       <table className="qs-vgrid-table">

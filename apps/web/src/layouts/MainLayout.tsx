@@ -271,7 +271,7 @@ export const MainLayout: React.FC = () => {
         style={
           isWorkbenchRoute
             ? {
-                padding: '4px 6px',
+                padding: 0,
                 overflow: 'hidden',
                 display: 'flex',
                 flexDirection: 'column',

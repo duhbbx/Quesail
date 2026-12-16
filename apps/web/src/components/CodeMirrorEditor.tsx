@@ -23,6 +23,7 @@ interface CodeMirrorEditorProps {
   language?: CodeLanguage;
   dialect?: string;
   readOnly?: boolean;
+  flat?: boolean;
   height?: string | number;
   schemaTables?: Record<string, string[]>;
 }
@@ -142,6 +143,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   language = 'sql',
   dialect,
   readOnly = false,
+  flat = false,
   height = '100%',
   schemaTables
 }) => {
@@ -181,12 +183,18 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         '.cm-cursor, .cm-dropCursor': {
           borderLeftColor: themeSpec.colors.accent
         },
-        '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+        '&.cm-focused .cm-selectionBackground': {
+          backgroundColor: `${ed.selectionBg} !important`
+        },
+        '.cm-selectionBackground': {
+          backgroundColor: `color-mix(in srgb, ${ed.selectionBg} 60%, transparent) !important`
+        },
+        '.cm-content ::selection': {
           backgroundColor: ed.selectionBg,
           color: ed.selectionFg
         },
         '.cm-activeLine': {
-          backgroundColor: ed.currentLineBg
+          backgroundColor: `color-mix(in srgb, ${themeSpec.colors.bgHover} 42%, transparent)`
         },
         '.cm-gutters': {
           backgroundColor: ed.gutterBg,
@@ -195,7 +203,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           borderRight: `1px solid ${themeSpec.colors.borderSubtle}`
         },
         '.cm-activeLineGutter': {
-          backgroundColor: ed.currentLineBg,
+          backgroundColor: `color-mix(in srgb, ${themeSpec.colors.bgHover} 58%, transparent)`,
           color: themeSpec.colors.textPrimary
         },
         '.cm-foldPlaceholder': {
@@ -335,10 +343,10 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   return (
     <div
       ref={hostRef}
-      className="qs-cm-wrapper"
+      className={flat ? 'qs-cm-wrapper qs-cm-wrapper--flat' : 'qs-cm-wrapper'}
       style={{
         height,
-        flex: height === '100%' ? 1 : undefined,
+        flex: height === '100%' ? '1 1 0' : undefined,
         minHeight: 0,
         minWidth: 0
       }}

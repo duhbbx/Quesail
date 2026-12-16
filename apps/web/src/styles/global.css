@@ -42,23 +42,39 @@ body,
   border-radius: 8px;
 }
 
+/* Flat borderless container for workbench panes */
+.qs-flat-pane {
+  background: var(--qs-bgSurface);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* CodeMirror 6 layout inside flex containers */
 .qs-cm-wrapper {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 1 0;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--qs-border);
-  border-radius: 6px;
+  border: 1px solid var(--qs-borderSubtle);
+  border-radius: 4px;
   overflow: hidden;
   background: var(--qs-ed-background);
 }
 
+.qs-cm-wrapper--flat {
+  border: none;
+  border-radius: 0;
+}
+
 .qs-cm-wrapper .cm-editor {
-  flex: 1;
+  flex: 1 1 0;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -67,8 +83,9 @@ body,
 }
 
 .qs-cm-wrapper .cm-scroller {
-  flex: 1;
-  min-height: 100%;
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
   align-items: stretch !important;
   overflow: auto;
   font-family: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
@@ -223,36 +240,54 @@ body,
   background: var(--qs-accent);
 }
 
-/* CodeMirror 6 diagnostic line highlights (theme-aware via tokens.ts CSS vars) */
+/* CodeMirror 6 diagnostic line highlights (translucent so selection always remains visible) */
 .qs-cm-diag-error-line {
-  background-color: var(--qs-ed-errorBg);
+  background-color: color-mix(in srgb, var(--qs-ed-errorBg) 45%, transparent);
   border-left: 3px solid var(--qs-danger);
   text-decoration: wavy underline var(--qs-ed-errorUnderline);
   text-underline-offset: 3px;
 }
 
 .qs-cm-diag-warning-line {
-  background-color: var(--qs-ed-warningBg);
+  background-color: color-mix(in srgb, var(--qs-ed-warningBg) 42%, transparent);
   border-left: 3px solid var(--qs-warning);
   text-decoration: wavy underline var(--qs-ed-warningUnderline);
   text-underline-offset: 3px;
 }
 
 .qs-cm-diag-info-line {
-  background-color: var(--qs-accentSoft);
+  background-color: color-mix(in srgb, var(--qs-accentSoft) 45%, transparent);
   border-left: 3px solid var(--qs-accent);
 }
 
-/* Workbench SplitPane resizers */
+/* Workbench SplitPane resizers (1px hairline inside 5px hit target) */
 .qs-split-resizer {
   flex-shrink: 0;
-  background: var(--qs-borderSubtle);
-  transition: background-color 0.15s ease;
+  background: transparent;
   z-index: 5;
 }
 
-.qs-split-resizer:hover,
-.qs-split-resizer[data-dragging='true'] {
+.qs-split-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--qs-borderSubtle);
+  transition: background-color 0.15s ease;
+}
+
+.qs-split-resizer[aria-orientation='vertical']::after {
+  width: 1px;
+  height: 100%;
+}
+
+.qs-split-resizer[aria-orientation='horizontal']::after {
+  height: 1px;
+  width: 100%;
+}
+
+.qs-split-resizer:hover::after,
+.qs-split-resizer[data-dragging='true']::after {
   background: var(--qs-accent);
 }
 
@@ -331,35 +366,59 @@ body,
   min-width: 0;
 }
 
-/* Full-height AntD Tabs inside Workbench workspace & result pane */
+/* Full-height flat AntD Tabs inside Workbench workspace & result pane */
 .qs-workbench-tabs {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  background: var(--qs-bgSurface);
 }
 
 .qs-workbench-tabs > .ant-tabs-nav {
-  margin-bottom: 6px !important;
+  margin-bottom: 0 !important;
+  padding: 2px 8px 0;
+  background: var(--qs-bgPanelHeader);
+  border-bottom: 1px solid var(--qs-borderSubtle);
   flex-shrink: 0;
 }
 
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab {
+  border-radius: 4px 4px 0 0 !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  padding: 4px 10px !important;
+}
+
+.qs-workbench-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active {
+  background: var(--qs-bgSurface) !important;
+  border-color: var(--qs-borderSubtle) var(--qs-borderSubtle) var(--qs-bgSurface) !important;
+}
+
 .qs-workbench-tabs > .ant-tabs-content-holder {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }
 
 .qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content {
-  flex: 1;
+  flex: 1 1 0;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .qs-workbench-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }

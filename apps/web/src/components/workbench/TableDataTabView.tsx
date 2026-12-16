@@ -396,14 +396,10 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
 
   return (
     <div
-      className="qs-panel-card"
+      className="qs-flat-pane"
       style={{
-        padding: 10,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        height: '100%',
-        minHeight: 0
+        padding: 8,
+        gap: 6
       }}
     >
       {/* Toolbar */}

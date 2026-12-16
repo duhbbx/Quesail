@@ -821,14 +821,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
 
   return (
     <div
-      className="qs-panel-card"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        minHeight: 0,
-        overflow: 'hidden'
-      }}
+      className="qs-flat-pane"
     >
       {/* Compact Qt-style Panel Header */}
       <div

@@ -187,7 +187,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   if (loading || !draft) {
     return (
-      <div className="qs-panel-card" style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="qs-flat-pane" style={{ alignItems: 'center', justifyContent: 'center' }}>
         <Spin />
       </div>
     );
@@ -197,14 +197,10 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
 
   return (
     <div
-      className="qs-panel-card"
+      className="qs-flat-pane"
       style={{
-        padding: 10,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        height: '100%',
-        minHeight: 0
+        padding: 8,
+        gap: 6
       }}
     >
       {/* Header Bar */}

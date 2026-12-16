@@ -52,14 +52,10 @@ export const ObjectsListTabView: React.FC<ObjectsListTabViewProps> = ({
 
   return (
     <div
-      className="qs-panel-card"
+      className="qs-flat-pane"
       style={{
-        padding: 10,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 10,
-        height: '100%',
-        minHeight: 0
+        padding: 8,
+        gap: 8
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>

@@ -444,8 +444,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       key: `result-${idx}`,
       label: rs.title || `结果 ${idx + 1}`,
       children: (
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 6, minHeight: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '4px 10px', flexShrink: 0 }}>
             <Space size={6} wrap>
               <Tag>{t('workbench.rowsInfo', { rows: rs.rows.length, ms: rs.elapsedMs ?? result?.elapsedMs ?? 0 })}</Tag>
               {Boolean(result?.maskedCount) && (
@@ -458,7 +458,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               点击任意单元格可打开 JSON / XML / YAML / Hex 检视器
             </Typography.Text>
           </div>
-          <div style={{ flex: 1, minHeight: 0 }}>
+          <div style={{ flex: '1 1 0', height: 0, minHeight: 0, overflow: 'hidden' }}>
             <VirtualResultGrid
               result={{
                 columns: rs.columns,
@@ -621,18 +621,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }, [databases, database, asset?.dbName]);
 
   const editorSection = (
-    <div
-      className="qs-panel-card"
-      style={{
-        padding: 8,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        height: '100%',
-        minHeight: 0,
-        minWidth: 0
-      }}
-    >
+    <div className="qs-flat-pane">
       {/* Row 1: Tool strip */}
       <div
         style={{
@@ -641,8 +630,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           alignItems: 'center',
           flexWrap: 'wrap',
           gap: 6,
-          paddingBottom: 4,
-          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`
+          padding: '5px 10px',
+          background: themeSpec.colors.bgPanelHeader,
+          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+          flexShrink: 0
         }}
       >
         <Space wrap size={6}>
@@ -689,7 +680,19 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       </div>
 
       {/* Row 2: Context & Execute strip */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 6,
+          padding: '5px 10px',
+          background: themeSpec.colors.bgSurface,
+          borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`,
+          flexShrink: 0
+        }}
+      >
         <Space wrap size={6}>
           <Select
             size="small"
@@ -767,9 +770,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       {/* Editor */}
       <div
         style={{
-          flex: 1,
-          minHeight: 80,
-          height: '100%',
+          flex: '1 1 0',
+          height: 0,
+          minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden'
@@ -785,6 +788,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           language="sql"
           dialect={asset?.driverKey}
           schemaTables={schemaCompletionMap}
+          flat
         />
       </div>
 
@@ -795,11 +799,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
-          padding: '4px 8px',
-          borderRadius: 6,
+          padding: '4px 10px',
           background: themeSpec.colors.bgSubtle,
-          border: `1px solid ${themeSpec.colors.borderSubtle}`,
-          minHeight: 28,
+          borderTop: `1px solid ${themeSpec.colors.borderSubtle}`,
+          minHeight: 26,
           flexShrink: 0,
           overflowX: 'auto'
         }}
@@ -836,16 +839,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   );
 
   const resultSection = (
-    <div
-      className="qs-panel-card"
-      style={{
-        padding: '6px 10px 10px',
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        minHeight: 0
-      }}
-    >
+    <div className="qs-flat-pane">
       <Tabs
         className="qs-workbench-tabs"
         size="small"
@@ -857,16 +851,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
       {resultLayout === 'editor_only' ? (
         editorSection
       ) : (
         <SplitPane
           direction={resultLayout}
           storageKey={`quesail_wb_query_split_${tabKey}_${resultLayout}`}
-          defaultRatio={resultLayout === 'vertical' ? 0.46 : 0.5}
-          minFirstPx={160}
-          minSecondPx={160}
+          defaultRatio={resultLayout === 'vertical' ? 0.45 : 0.5}
+          minFirstPx={140}
+          minSecondPx={180}
           first={editorSection}
           second={resultSection}
         />

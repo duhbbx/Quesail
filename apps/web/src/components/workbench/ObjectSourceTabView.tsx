@@ -116,25 +116,15 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
 
   if (loading && !sourceInfo) {
     return (
-      <div className="qs-panel-card" style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="qs-flat-pane" style={{ alignItems: 'center', justifyContent: 'center' }}>
         <Spin />
       </div>
     );
   }
 
   return (
-    <div
-      className="qs-panel-card"
-      style={{
-        padding: 10,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        height: '100%',
-        minHeight: 0
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+    <div className="qs-flat-pane">
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center', padding: '6px 10px', borderBottom: `1px solid ${themeSpec.colors.borderSubtle}`, flexShrink: 0 }}>
         <Space wrap size={6}>
           <Tag color="blue">{(sourceInfo?.kind || node.kind).toUpperCase()}</Tag>
           <Typography.Text strong className="qs-mono">
@@ -204,9 +194,9 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
 
       <div
         style={{
-          flex: 1,
-          minHeight: 140,
-          height: '100%',
+          flex: '1 1 0',
+          height: 0,
+          minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden'
@@ -220,6 +210,7 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
           language="sql"
           dialect={asset?.driverKey}
           readOnly={sourceInfo?.editable === false}
+          flat
         />
       </div>
 
@@ -228,10 +219,10 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
           display: 'flex',
           alignItems: 'center',
           gap: 6,
-          padding: '4px 8px',
-          borderRadius: 6,
+          padding: '4px 10px',
           background: themeSpec.colors.bgSubtle,
-          border: `1px solid ${themeSpec.colors.borderSubtle}`,
+          borderTop: `1px solid ${themeSpec.colors.borderSubtle}`,
+          flexShrink: 0,
           overflowX: 'auto'
         }}
       >

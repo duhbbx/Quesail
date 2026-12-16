@@ -117,6 +117,10 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
           flexBasis: pct,
           flexGrow: 0,
           flexShrink: 0,
+          width: isHorizontal ? pct : '100%',
+          maxWidth: isHorizontal ? pct : '100%',
+          height: isHorizontal ? '100%' : pct,
+          maxHeight: isHorizontal ? '100%' : pct,
           minWidth: isHorizontal ? minFirstPx : 0,
           minHeight: isHorizontal ? 0 : minFirstPx,
           display: 'flex',
@@ -143,14 +147,16 @@ export const SplitPane: React.FC<SplitPaneProps> = ({
         title="拖动调整面板比例，双击恢复默认"
         style={
           isHorizontal
-            ? { width: 5, cursor: 'col-resize', margin: '0 3px', borderRadius: 3 }
-            : { height: 5, cursor: 'row-resize', margin: '3px 0', borderRadius: 3 }
+            ? { width: 5, cursor: 'col-resize', margin: '0 -2px', position: 'relative' }
+            : { height: 5, cursor: 'row-resize', margin: '-2px 0', position: 'relative' }
         }
       />
 
       <div
         style={{
-          flex: 1,
+          flex: '1 1 0',
+          width: isHorizontal ? 0 : '100%',
+          height: isHorizontal ? '100%' : 0,
           minWidth: isHorizontal ? minSecondPx : 0,
           minHeight: isHorizontal ? 0 : minSecondPx,
           display: 'flex',
