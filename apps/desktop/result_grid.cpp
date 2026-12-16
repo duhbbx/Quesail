@@ -4,6 +4,7 @@
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "database_action_form.hpp"
+#include "json_code_view.hpp"
 #include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
 #include "quesail/catalog.hpp"
@@ -526,25 +527,27 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
     auto* layout = databaseActionForm::layout(dialog, title, summary, "database");
     auto* panel = databaseActionForm::panel(layout, "databaseActionPanel", 1);
     auto* tabs=new QTabWidget;panel->addWidget(tabs,1);
-    const auto spec = quesail::activeThemeSpec();
-    auto add=[&](QString tabTitle,QString text,QString object,bool readOnly){
-        auto* editor=new QPlainTextEdit;
-        editor->setObjectName(object);
-        editor->setReadOnly(readOnly);
-        editor->setLineWrapMode(QPlainTextEdit::NoWrap);
-        editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-        editor->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:8px 10px; selection-background-color:%4; selection-color:%5; }").arg(spec.editor.background, spec.editor.foreground, spec.colors.border, spec.editor.selectionBg, spec.editor.selectionFg));
-        editor->setPlainText(text);
-        tabs->addTab(editor,tabTitle);
-        return editor;
-    };
     const QString initialEditorText = editable
         ? (isNull ? QString{} : index.data(Qt::EditRole).toString())
         : (binary ? QString::fromLatin1(value.toByteArray().toHex(' ')) : valueText(value));
-    auto* mainEditor = add(binary?"十六进制":"文本", initialEditorText, "resultCellText", !editable);
+    QJsonDocument parsedJson;
+    const bool textLooksJson = !isNull && !binary && quesail::ui::looksLikeJsonText(value.toString(), &parsedJson);
+    auto* mainEditor = new quesail::ui::JsonCodeEdit;
+    mainEditor->setObjectName("resultCellText");
+    mainEditor->setReadOnly(!editable);
+    mainEditor->setJsonFeaturesEnabled(textLooksJson);
+    mainEditor->setPlainText(initialEditorText);
+    tabs->addTab(mainEditor, binary ? QStringLiteral("十六进制") : QStringLiteral("文本"));
     if (editable && isNull)
         mainEditor->setPlaceholderText(QStringLiteral("NULL"));
-    if(!isNull && !binary){QJsonParseError error;const auto json=QJsonDocument::fromJson(value.toString().toUtf8(),&error);if(error.error==QJsonParseError::NoError && !json.isNull())add("JSON",QString::fromUtf8(json.toJson(QJsonDocument::Indented)),"resultCellJson", true);}
+    if (textLooksJson) {
+        auto* jsonViewer = new quesail::ui::JsonViewerWidget;
+        jsonViewer->setEditorObjectName(QStringLiteral("resultCellJson"));
+        jsonViewer->setReadOnly(true);
+        jsonViewer->setJsonFeaturesEnabled(true);
+        jsonViewer->setPlainText(QString::fromUtf8(parsedJson.toJson(QJsonDocument::Indented)));
+        tabs->addTab(jsonViewer, QStringLiteral("JSON"));
+    }
     auto* feedback = databaseActionForm::message({});
     feedback->hide();
     panel->addWidget(feedback);
@@ -1362,8 +1365,9 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     splitter->addWidget(table);
 
     auto* previewBox = new QStackedWidget(splitter);
-    auto* plainView = new QPlainTextEdit(&dialog);
+    auto* plainView = new quesail::ui::JsonCodeEdit(&dialog);
     plainView->setReadOnly(true);
+    plainView->setJsonFeaturesEnabled(false);
     auto* htmlView = new QTextBrowser(&dialog);
     htmlView->setOpenExternalLinks(false);
     previewBox->addWidget(plainView);
@@ -1378,6 +1382,7 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
     bool initializedWidths = false;
     const auto updatePreview = [&](int fieldRow) {
         if (fieldRow < 0 || fieldRow >= activeFields.size()) {
+            plainView->setJsonFeaturesEnabled(false);
             plainView->clear();
             htmlView->clear();
             previewBox->setCurrentWidget(plainView);
@@ -1385,6 +1390,7 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
         }
         const auto& f = activeFields.at(fieldRow);
         if (f.isNull) {
+            plainView->setJsonFeaturesEnabled(false);
             plainView->setPlainText(QStringLiteral("<NULL>"));
             previewBox->setCurrentWidget(plainView);
         } else if (f.isHtml && richToggle->isChecked()) {
@@ -1392,7 +1398,15 @@ void showRecordFormDialog(QTableView* grid, int initialRow) {
             previewBox->setCurrentWidget(htmlView);
         } else {
             const QString fullText = f.rawText.isEmpty() ? f.displayValue : f.rawText;
-            const auto previewPlan = CellInspectorDrawer::prepareBoundedTextPreview(fullText, true);
+            QJsonDocument parsedDoc;
+            const bool isJson = fullText.size() <= 1024 * 1024
+                && quesail::ui::looksLikeJsonText(fullText, &parsedDoc);
+            const QString formattedText = isJson
+                ? QString::fromUtf8(parsedDoc.toJson(QJsonDocument::Indented))
+                : fullText;
+            const auto previewPlan = CellInspectorDrawer::prepareBoundedTextPreview(
+                formattedText, !isJson);
+            plainView->setJsonFeaturesEnabled(isJson || f.isJson);
             plainView->setLineWrapMode(
                 previewPlan.disableWordWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
             plainView->setPlainText(previewPlan.displayText);

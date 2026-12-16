@@ -1,6 +1,7 @@
 #include "search_dialogs.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "json_code_view.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/i18n.hpp"
@@ -498,8 +499,9 @@ std::optional<QJsonObject> promptSearchBulkImport(QWidget *parent, const QString
     tools->addStretch(1);
     root->addLayout(tools);
 
-    auto *editor = new MultiLineInput;
+    auto *editor = new JsonCodeEdit;
     editor->setObjectName(QStringLiteral("esBulkNdjsonEditor"));
+    editor->setJsonFeaturesEnabled(true);
     editor->setPlainText(
         "{\"index\":{\"_id\":\"1\"}}\n"
         "{\"title\":\"Bulk Doc 1\",\"status\":\"active\"}\n"

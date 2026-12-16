@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "database_job.hpp"
+#include "json_code_view.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/consul_acl.hpp"
 
@@ -36,7 +37,8 @@ void MainWindow::openConsulAclEditor(const QString& id,const quesail::CatalogNod
     confirmation->setPlaceholderText(node.object);
     if (remove) form->addRow("输入对象 ID 以确认",confirmation);
     else confirmation->hide();
-    auto* content=new MultiLineInput(dialog);
+    auto* content=new JsonCodeEdit(dialog);
+    content->setJsonFeaturesEnabled(true);
     content->setPlaceholderText("ACL 属性（JSON）");
     if (remove) content->hide();
     else layout->addWidget(content,1);

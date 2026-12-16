@@ -495,6 +495,7 @@ find_package(ZLIB QUIET)
 set(quesail_desktop_ui_sources
     apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
     apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
+    apps/desktop/json_code_view.cpp
     apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp
     apps/desktop/task_center.cpp apps/desktop/operation_monitor.cpp apps/desktop/memory_monitor_dialog.cpp
     apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp)

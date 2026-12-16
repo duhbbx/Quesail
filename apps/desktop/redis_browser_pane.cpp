@@ -1,5 +1,6 @@
 #include "redis_browser_pane.hpp"
 #include "quesail/i18n.hpp"
+#include "json_code_view.hpp"
 #include "redis_tools_dialog.hpp"
 #include "redis_value_formats.hpp"
 #include "message_dialog.hpp"
@@ -29,7 +30,6 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
-#include <QSyntaxHighlighter>
 #include <QTableView>
 #include <QTimer>
 #include <QTreeWidget>
@@ -166,35 +166,6 @@ Button *iconButton(const QString &text, const QString &name, Icon icon) {
     button->setAccessibleName(text);
     return button;
 }
-
-class RedisJsonHighlight final : public QSyntaxHighlighter {
-public:
-    RedisJsonHighlight(QObject *owner, bool dark) : QSyntaxHighlighter(owner) {
-        formats_[0].setForeground(QColor(dark ? "#90c9f6" : "#19568e"));
-        formats_[1].setForeground(QColor(dark ? "#f4a58f" : "#9d371f"));
-        formats_[2].setForeground(QColor(dark ? "#9bdbb5" : "#235e43"));
-    }
-
-protected:
-    void highlightBlock(const QString &line) override {
-        static const QRegularExpression tokens(QStringLiteral(
-            R"json("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b)json"));
-        auto matches = tokens.globalMatch(line);
-        while (matches.hasNext()) {
-            const auto item = matches.next();
-            int format = 2;
-            if (line.at(item.capturedStart()) == '"') {
-                auto end = item.capturedEnd();
-                while (end < line.size() && line.at(end).isSpace()) ++end;
-                format = end < line.size() && line.at(end) == ':' ? 0 : 1;
-            }
-            setFormat(item.capturedStart(), item.capturedLength(), formats_[format]);
-        }
-    }
-
-private:
-    QTextCharFormat formats_[3];
-};
 
 QLabel *plainLabel(const QString &text = {}) {
     auto *label = new QLabel(text);
@@ -551,11 +522,9 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     table->horizontalHeader()->setStretchLastSection(true);
     model_ = new ResultModel(table);
     table->setModel(model_);
-    formatted_ = new quesail::ui::MultiLineInput;
+    formatted_ = new quesail::ui::JsonCodeEdit;
     formatted_->setReadOnly(true);
-    formatted_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    auto *highlight = new RedisJsonHighlight(formatted_, formatted_->palette().base().color().lightness() < 128);
-    highlight->setDocument(nullptr);
+    formatted_->setJsonFeaturesEnabled(false);
     formatted_->setObjectName("redisValueText");
     details_->addWidget(table);
     details_->addWidget(formatted_);
@@ -633,11 +602,11 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     connect(fuzzy_, &QCheckBox::toggled, this, [this] { updateControls(); });
     connect(persistentOnly_, &QCheckBox::toggled, this, [this] { updateControls(); });
     connect(decoding_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { renderValue(); });
-    connect(valueFormat_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, highlight](int index) {
+    connect(valueFormat_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         const auto format = quesail::ui::RedisValueFormat(index);
         const bool json = format == quesail::ui::RedisValueFormat::Json ||
                           format == quesail::ui::RedisValueFormat::UnicodeJson;
-        highlight->setDocument(json ? formatted_->document() : nullptr);
+        formatted_->setJsonFeaturesEnabled(json);
         const QSignalBlocker blocker(json_);
         json_->setChecked(json);
         renderValue();
@@ -1282,7 +1251,8 @@ void RedisBrowserPane::createKey() {
     type->addItems({"String", "Hash", "List", "Set", "ZSet", "Stream"});
     auto *field = new quesail::ui::TextInput;
     auto *score = new quesail::ui::TextInput;
-    auto *value = new quesail::ui::MultiLineInput;
+    auto *value = new quesail::ui::JsonCodeEdit;
+    value->setJsonFeaturesEnabled(true);
     form->addRow("键名", key);
     form->addRow("类型", type);
     form->addRow("字段", field);
@@ -1334,9 +1304,12 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
         dialog.setWindowTitle("Redis 成员预览");
         dialog.resize(540, 310);
         auto *layout = new QVBoxLayout(&dialog);
-        auto *text = new quesail::ui::MultiLineInput;
+        auto *text = new quesail::ui::JsonCodeEdit;
         text->setReadOnly(true);
-        text->setPlainText(cell);
+        QJsonDocument parsedCell;
+        const bool isJson = quesail::ui::looksLikeJsonText(cell, &parsedCell);
+        text->setJsonFeaturesEnabled(isJson);
+        text->setPlainText(isJson ? QString::fromUtf8(parsedCell.toJson(QJsonDocument::Indented)) : cell);
         layout->addWidget(text);
         dialog.exec();
     });
@@ -1486,7 +1459,8 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
     auto *form = new QFormLayout;
     auto *field = new quesail::ui::TextInput;
     auto *score = new quesail::ui::TextInput;
-    auto *value = new quesail::ui::MultiLineInput;
+    auto *value = new quesail::ui::JsonCodeEdit;
+    value->setJsonFeaturesEnabled(true);
     auto *ttl = new quesail::ui::NumberInput;
     field->hide();
     score->hide();

@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "database_job.hpp"
+#include "json_code_view.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/nacos_commands.hpp"
 
@@ -38,7 +39,7 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
     auto* description=new TextInput(dialog);
     auto* type=new Select(dialog);
     auto* confirmation=new TextInput(dialog);
-    auto* content=new MultiLineInput(dialog);
+    auto* content=new JsonCodeEdit(dialog);
     space->setText(!node.database.isEmpty() ? node.database : !profile->database.isEmpty() ? profile->database :
                    !namespaceEditor ? QString("public") : QString{});
     group->setText(node.schema.isEmpty() ? QString("DEFAULT_GROUP") : node.schema);
@@ -48,6 +49,10 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
     for (auto* field : {space,group,object}) field->setReadOnly(!create);
     type->addItems({"text","json","xml","yaml","html","properties","toml"});
     type->setCurrentText("text");
+    content->setJsonFeaturesEnabled(false);
+    connect(type, qOverload<int>(&QComboBox::currentIndexChanged), dialog, [type, content] {
+        content->setJsonFeaturesEnabled(type->currentText() == QStringLiteral("json"));
+    });
     form->addRow("命名空间 ID",space);
     if (!namespaceEditor) {
         form->addRow("组",group);

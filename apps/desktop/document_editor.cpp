@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
+#include "json_code_view.hpp"
 #include "quesail/http_documents.hpp"
 
 #include <QFormLayout>
@@ -44,8 +45,9 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const quesail::C
     confirmation->setPlaceholderText("输入完整文档 ID");
     if (erase) form->addRow("确认删除",confirmation);
     else confirmation->hide();
-    auto* content=new MultiLineInput(dialog);
+    auto* content=new JsonCodeEdit(dialog);
     content->setObjectName("documentJson");
+    content->setJsonFeaturesEnabled(true);
     content->setPlaceholderText(profile->driver==quesail::DatabaseKind::Firestore ?
         R"({"name": {"stringValue": "示例"}})" : "{}");
     if (create) content->setPlainText("{}");

@@ -505,4 +505,5 @@ private slots:
     void dataGeneratorSwitchConnectionsWithoutJdbc();
     void allSupportedDialectsDataGeneratorSmoke();
     void invalidObjectBadgesAndBatchCompileTool();
+    void unifiedJsonCodeViewFeatures();
 };

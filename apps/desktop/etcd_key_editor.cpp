@@ -2,6 +2,7 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "database_job.hpp"
+#include "json_code_view.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "quesail/consul_commands.hpp"
@@ -46,8 +47,9 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
     auto* keyBase64=new CheckBox("键使用 Base64",dialog);
     auto* confirmation=new TextInput(dialog);
     confirmation->setPlaceholderText(node.name);
-    auto* value=new MultiLineInput(dialog);
+    auto* value=new JsonCodeEdit(dialog);
     value->setObjectName("etcdKeyValue");
+    value->setJsonFeaturesEnabled(create);
     auto* valueBase64=new CheckBox("值使用 Base64",dialog);
     auto* lifetime=new TextInput(dialog);
     if (consul) lifetime->setPlaceholderText(create ? "可选，默认 0" : "保留或输入新的无符号整数标记");
@@ -102,6 +104,8 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
                            column.userType()==QMetaType::QByteArray) || raw.contains('\r') ||
             text.contains(QChar(0x2028)) || text.contains(QChar(0x2029));
         valueBase64->setChecked(binary && !legacy);
+        const bool isPlain = !(binary && !legacy);
+        value->setJsonFeaturesEnabled(isPlain && quesail::ui::looksLikeJsonText(text));
         value->setPlainText(binary && !legacy ? QString::fromLatin1(raw.toBase64()) : text);
     };
     if (needsRevision && node.tableProperties.contains("configurationRevision")) {

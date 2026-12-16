@@ -1,4 +1,6 @@
 #include "ui_test.hpp"
+#include "cell_inspector_drawer.hpp"
+#include "json_code_view.hpp"
 
 void UiTest::dataGenerationAndReportsHaveWorkingNativeControls() {
     using namespace quesail;QTemporaryDir directory;ConnectionProfile p;p.database=quesail::test::sqliteFixture(directory.path());auto db=connectDatabase(p);db->execute("CREATE TABLE ui_generated(id INTEGER PRIMARY KEY,title TEXT UNIQUE NOT NULL,n INTEGER NOT NULL)",{},cancellation());QueryService service;TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="ui_generated";task.action=TableAction::GenerateData;task.maxRows=3;
@@ -6341,12 +6343,30 @@ void UiTest::invalidObjectBadgesAndBatchCompileTool() {
     dameng.driver = DatabaseKind::Dameng;
     dameng.user = QStringLiteral("SYSDBA");
 
+    ConnectionProfile postgres;
+    postgres.id = QStringLiteral("pg-compile");
+    postgres.name = QStringLiteral("PostgreSQL Dev");
+    postgres.driver = DatabaseKind::PostgreSQL;
+    postgres.database = QStringLiteral("app_db");
+    postgres.user = QStringLiteral("postgres");
+
+    ConnectionProfile oceanbase;
+    oceanbase.id = QStringLiteral("ob-compile");
+    oceanbase.name = QStringLiteral("OceanBase MySQL");
+    oceanbase.driver = DatabaseKind::OceanBase;
+    oceanbase.database = QStringLiteral("tenant_db");
+
+    ConnectionProfile firebird;
+    firebird.id = QStringLiteral("fb-compile");
+    firebird.name = QStringLiteral("Firebird Dev");
+    firebird.driver = DatabaseKind::Firebird;
+
     ConnectionProfile sqlite;
     sqlite.id = QStringLiteral("sqlite-skip");
     sqlite.name = QStringLiteral("SQLite Local");
     sqlite.driver = DatabaseKind::SQLite;
 
-    QVector<ConnectionProfile> profiles{oracle, dameng, sqlite};
+    QVector<ConnectionProfile> profiles{oracle, dameng, postgres, oceanbase, firebird, sqlite};
     QVector<CatalogNode> contextMenuNodes;
     QString contextMenuProfile;
 
@@ -6372,6 +6392,8 @@ void UiTest::invalidObjectBadgesAndBatchCompileTool() {
         });
 
     auto *connSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileConnection"));
+    auto *dbSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileDatabase"));
+    auto *schemaSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileSchema"));
     auto *table = pane.findChild<QTableView *>(QStringLiteral("batchCompileTable"));
     auto *statusFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileStatusFilter"));
     auto *typeFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileTypeFilter"));
@@ -6381,12 +6403,42 @@ void UiTest::invalidObjectBadgesAndBatchCompileTool() {
     auto *clearBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileClearSelection"));
     auto *compileCheckedBtn = pane.findChild<QPushButton *>(QStringLiteral("batchCompileRunChecked"));
     auto *compileInvalidBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileRunInvalid"));
-    QVERIFY(connSelect && table && statusFilter && typeFilter && searchInput &&
+    QVERIFY(connSelect && dbSelect && schemaSelect && table && statusFilter && typeFilter && searchInput &&
             selectVisibleBtn && selectInvalidBtn && clearBtn && compileCheckedBtn && compileInvalidBtn);
 
-    QCOMPARE(connSelect->count(), 2);
+    QCOMPARE(connSelect->count(), 5);
     QCOMPARE(connSelect->itemData(0).toString(), oracle.id);
     QCOMPARE(connSelect->itemData(1).toString(), dameng.id);
+    QVERIFY(!table->horizontalHeader()->highlightSections());
+    QCOMPARE(table->model()->columnCount(), 7);
+
+    // Verify connection-type-driven Database / Schema column & scope visibility
+    QVERIFY(dbSelect->isHidden());
+    QVERIFY(!schemaSelect->isHidden());
+    QVERIFY(table->isColumnHidden(2));
+    QVERIFY(!table->isColumnHidden(3));
+
+    connSelect->setCurrentIndex(connSelect->findData(postgres.id));
+    QVERIFY(!dbSelect->isHidden());
+    QVERIFY(!schemaSelect->isHidden());
+    QVERIFY(!table->isColumnHidden(2));
+    QVERIFY(!table->isColumnHidden(3));
+
+    connSelect->setCurrentIndex(connSelect->findData(oceanbase.id));
+    QVERIFY(!dbSelect->isHidden());
+    QVERIFY(schemaSelect->isHidden());
+    QVERIFY(!table->isColumnHidden(2));
+    QVERIFY(table->isColumnHidden(3));
+
+    connSelect->setCurrentIndex(connSelect->findData(firebird.id));
+    QVERIFY(dbSelect->isHidden());
+    QVERIFY(schemaSelect->isHidden());
+    QVERIFY(table->isColumnHidden(2));
+    QVERIFY(table->isColumnHidden(3));
+
+    connSelect->setCurrentIndex(connSelect->findData(oracle.id));
+    QVERIFY(table->isColumnHidden(2));
+    QVERIFY(!table->isColumnHidden(3));
 
     auto makeEntry = [](const QString &kind, const QString &name, const QString &status, const QString &detail = {}) {
         CatalogNode n;
@@ -6463,4 +6515,159 @@ void UiTest::invalidObjectBadgesAndBatchCompileTool() {
     QVERIFY(menuAct != nullptr);
     menuAct->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(window.findChild<BatchCompilePane *>() != nullptr, 3000);
+}
+
+void UiTest::unifiedJsonCodeViewFeatures() {
+    using namespace quesail::ui;
+
+    const auto previousTheme = quesail::activeThemeSpec().id;
+    auto restoreTheme = qScopeGuard([&] {
+        quesail::setCurrentThemeId(previousTheme);
+    });
+
+    // 1. JSON detection & string-aware fold range calculation
+    QJsonDocument parsed;
+    QVERIFY(looksLikeJsonText(QStringLiteral(R"({"name":"quesail","items":[1,2]})"), &parsed));
+    QVERIFY(parsed.isObject());
+    QVERIFY(!looksLikeJsonText(QStringLiteral("plain text")));
+    QVERIFY(!looksLikeJsonText(QStringLiteral("42")));
+
+    const QString nestedJson = QStringLiteral(
+        "{\n"
+        "  \"service\": {\n"
+        "    \"name\": \"quesail\",\n"
+        "    \"braceLiteral\": \"} should { not fold }\",\n"
+        "    \"tags\": [\n"
+        "      \"alpha\",\n"
+        "      \"beta\"\n"
+        "    ]\n"
+        "  },\n"
+        "  \"enabled\": true\n"
+        "}");
+    const QMap<int, int> folds = computeJsonFoldRanges(nestedJson);
+    QCOMPARE(folds.value(0, -1), 10);
+    QCOMPARE(folds.value(1, -1), 8);
+    QCOMPARE(folds.value(4, -1), 7);
+    QVERIFY(!folds.contains(3));
+
+    // 2. JsonCodeEdit: highlighting, bracket/brace folding, formatting, minifying & theme refresh
+    JsonCodeEdit edit;
+    edit.resize(640, 400);
+    edit.show();
+    edit.setPlainText(nestedJson);
+    QTRY_VERIFY_WITH_TIMEOUT(edit.foldableBlockCount() == 3, 2000);
+
+    // Check syntax formats applied to nested blocks
+    const QTextBlock serviceBlock = edit.document()->findBlockByNumber(1);
+    QVERIFY(serviceBlock.isValid());
+    QVERIFY(!serviceBlock.layout()->formats().isEmpty());
+
+    edit.foldAll();
+    QVERIFY(edit.collapsedBlockCount() > 0);
+    QVERIFY(!edit.document()->findBlockByNumber(1).isVisible());
+    QVERIFY(!edit.document()->findBlockByNumber(5).isVisible());
+
+    edit.unfoldAll();
+    QCOMPARE(edit.collapsedBlockCount(), 0);
+    QVERIFY(edit.document()->findBlockByNumber(1).isVisible());
+    QVERIFY(edit.document()->findBlockByNumber(5).isVisible());
+
+    QVERIFY(edit.toggleFoldAtLine(4));
+    QCOMPARE(edit.collapsedBlockCount(), 1);
+    QVERIFY(!edit.document()->findBlockByNumber(5).isVisible());
+    QVERIFY(!edit.document()->findBlockByNumber(6).isVisible());
+    QVERIFY(edit.document()->findBlockByNumber(4).isVisible());
+    QVERIFY(edit.document()->findBlockByNumber(8).isVisible());
+
+    // Read-only format & minify should still format/compact for inspection
+    edit.setReadOnly(true);
+    QString err;
+    QVERIFY(edit.minifyJson(&err));
+    QVERIFY(err.isEmpty());
+    QVERIFY(!edit.toPlainText().contains(QLatin1Char('\n')));
+    QCOMPARE(edit.foldableBlockCount(), 0);
+
+    QVERIFY(edit.formatJson(&err));
+    QVERIFY(err.isEmpty());
+    QVERIFY(edit.toPlainText().contains(QLatin1Char('\n')));
+    QTRY_VERIFY_WITH_TIMEOUT(edit.foldableBlockCount() == 3, 2000);
+
+    // Theme switching updates editor palette without crashing or stale colors
+    for (const auto &themeId : {QStringLiteral("dark"), QStringLiteral("light"),
+                                QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        quesail::setCurrentThemeId(themeId);
+        edit.refreshTheme();
+        const auto spec = quesail::activeThemeSpec();
+        QCOMPARE(edit.palette().color(QPalette::Base), QColor(spec.editor.background));
+        QCOMPARE(edit.palette().color(QPalette::Text), QColor(spec.editor.foreground));
+    }
+
+    // Invalid JSON returns structured parse error without mutating text
+    edit.setReadOnly(false);
+    edit.setPlainText(QStringLiteral("{bad json"));
+    err.clear();
+    QVERIFY(!edit.formatJson(&err));
+    QVERIFY(!err.isEmpty());
+    QCOMPARE(edit.toPlainText(), QStringLiteral("{bad json"));
+
+    // 3. JsonViewerWidget toolbar + find bar
+    JsonViewerWidget viewer;
+    viewer.setEditorObjectName(QStringLiteral("testJsonViewerEdit"));
+    viewer.setReadOnly(true);
+    viewer.setPlainText(nestedJson);
+    viewer.resize(700, 420);
+    viewer.show();
+    auto *viewerEditor = viewer.findChild<JsonCodeEdit *>(QStringLiteral("testJsonViewerEdit"));
+    auto *minifyBtn = viewer.findChild<QToolButton *>(QStringLiteral("jsonViewerMinify"));
+    auto *formatBtn = viewer.findChild<QToolButton *>(QStringLiteral("jsonViewerFormat"));
+    auto *foldAllBtn = viewer.findChild<QToolButton *>(QStringLiteral("jsonViewerFoldAll"));
+    auto *unfoldAllBtn = viewer.findChild<QToolButton *>(QStringLiteral("jsonViewerUnfoldAll"));
+    QVERIFY(viewerEditor && minifyBtn && formatBtn && foldAllBtn && unfoldAllBtn);
+
+    foldAllBtn->click();
+    QVERIFY(viewerEditor->collapsedBlockCount() > 0);
+    unfoldAllBtn->click();
+    QCOMPARE(viewerEditor->collapsedBlockCount(), 0);
+    minifyBtn->click();
+    QVERIFY(!viewerEditor->toPlainText().contains(QLatin1Char('\n')));
+    formatBtn->click();
+    QVERIFY(viewerEditor->toPlainText().contains(QLatin1Char('\n')));
+
+    viewer.openFindBar();
+    auto *findInput = viewer.findChild<QLineEdit *>();
+    QVERIFY(findInput && findInput->isVisible());
+    findInput->setText(QStringLiteral("beta"));
+    QTest::keyClick(findInput, Qt::Key_Return);
+    QCOMPARE(viewerEditor->textCursor().selectedText(), QStringLiteral("beta"));
+
+    // 4. CellInspectorDrawer toggles JSON toolbar & JsonCodeEdit highlighting per cell kind
+    CellInspectorDrawer drawer;
+    drawer.resize(480, 600);
+    drawer.show();
+    drawer.inspectRow(
+        {QStringLiteral("payload"), QStringLiteral("note")},
+        {QStringLiteral(R"({"alpha":1,"nested":{"ok":true}})"), QStringLiteral("hello world")},
+        0,
+        QStringLiteral("JSON"),
+        {});
+    auto *drawerTabs = drawer.findChild<QTabWidget *>();
+    QVERIFY(drawerTabs);
+    drawerTabs->setCurrentIndex(1);
+    auto *drawerEdit = drawer.findChild<JsonCodeEdit *>(QStringLiteral("cellInspectorPreviewEdit"));
+    auto *drawerToolbar = drawer.findChild<QWidget *>(QStringLiteral("cellInspectorJsonToolbar"));
+    auto *drawerFoldBtn = drawer.findChild<QToolButton *>(QStringLiteral("cellInspectorJsonFoldAll"));
+    QVERIFY(drawerEdit && drawerToolbar && drawerFoldBtn);
+    QVERIFY(drawerEdit->jsonFeaturesEnabled());
+    QVERIFY(!drawerToolbar->isHidden());
+    drawerFoldBtn->click();
+    QVERIFY(drawerEdit->collapsedBlockCount() > 0);
+
+    drawer.inspectRow(
+        {QStringLiteral("payload"), QStringLiteral("note")},
+        {QStringLiteral(R"({"alpha":1,"nested":{"ok":true}})"), QStringLiteral("hello world")},
+        1,
+        QStringLiteral("TEXT"),
+        {});
+    QVERIFY(!drawerEdit->jsonFeaturesEnabled());
+    QVERIFY(drawerToolbar->isHidden());
 }

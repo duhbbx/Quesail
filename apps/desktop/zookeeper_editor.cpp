@@ -1,6 +1,7 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "database_job.hpp"
+#include "json_code_view.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/zookeeper_commands.hpp"
@@ -55,14 +56,16 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
         form->addRow("输入完整路径以确认", confirmation);
     } else
         confirmation->hide();
-    auto *content = new MultiLineInput(dialog);
+    auto *content = new JsonCodeEdit(dialog);
     content->setObjectName("zookeeperEditorContent");
+    content->setJsonFeaturesEnabled(create);
     auto *encoding = new Select(dialog);
     encoding->addItem("文本", "data");
     encoding->addItem("Base64", "data_b64");
     encoding->addItem("NULL", "null");
-    auto *acl = new MultiLineInput(dialog);
+    auto *acl = new JsonCodeEdit(dialog);
     acl->setObjectName("zookeeperEditorAcl");
+    acl->setJsonFeaturesEnabled(true);
     acl->setPlaceholderText("[{\"scheme\":\"world\",\"id\":\"anyone\",\"permissions\":31}]");
     if (create) {
         acl->setFixedHeight(74);
@@ -108,6 +111,7 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
     const auto setContent = [=](const QVariant &value) {
         if (!value.isValid() || value.isNull()) {
             encoding->setCurrentIndex(2);
+            content->setJsonFeaturesEnabled(false);
             content->clear();
             return;
         }
@@ -116,6 +120,7 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
         const bool binary = text.toUtf8() != data || data.contains('\0') || data.contains('\r') ||
                             text.contains(QChar(0x2028)) || text.contains(QChar(0x2029));
         encoding->setCurrentIndex(binary ? 1 : 0);
+        content->setJsonFeaturesEnabled(!binary && quesail::ui::looksLikeJsonText(text));
         content->setPlainText(binary ? QString::fromLatin1(data.toBase64()) : text);
     };
     if (!create && !aclEdit && node.tableProperties.contains("zooDataVersion")) {

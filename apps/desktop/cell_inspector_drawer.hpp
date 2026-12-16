@@ -22,6 +22,7 @@ class QTreeWidgetItem;
 namespace quesail::ui {
 
 class Button;
+class JsonCodeEdit;
 class TextInput;
 
 /**
@@ -102,7 +103,12 @@ private:
     QLabel *fieldTitleLabel_ = nullptr;
     QLabel *metaLabel_ = nullptr;
     QLabel *imagePreviewLabel_ = nullptr;
-    QPlainTextEdit *previewEdit_ = nullptr;
+    QWidget *previewJsonToolbar_ = nullptr;
+    Button *formatJsonButton_ = nullptr;
+    Button *minifyJsonButton_ = nullptr;
+    Button *foldJsonButton_ = nullptr;
+    Button *unfoldJsonButton_ = nullptr;
+    quesail::ui::JsonCodeEdit *previewEdit_ = nullptr;
     Button *copyFormattedButton_ = nullptr;
     Button *exportFileButton_ = nullptr;
     QTextBrowser *htmlPreview_ = nullptr;

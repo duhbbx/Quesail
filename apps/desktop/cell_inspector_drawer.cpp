@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "json_code_view.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -349,12 +350,37 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     imagePreviewLabel_->hide();
     inspectLayout->addWidget(imagePreviewLabel_);
 
-    previewEdit_ = new QPlainTextEdit(inspectTab);
+    previewJsonToolbar_ = new QWidget(inspectTab);
+    previewJsonToolbar_->setObjectName(QStringLiteral("cellInspectorJsonToolbar"));
+    auto *jsonToolLayout = new QHBoxLayout(previewJsonToolbar_);
+    quesail::ui::compactToolbarRow(jsonToolLayout, 0, 0, 0);
+    formatJsonButton_ = new Button(QStringLiteral("格式化"), QStringLiteral("cellInspectorJsonFormat"),
+                                   quesail::ui::QuickActionIcon::Format, previewJsonToolbar_);
+    minifyJsonButton_ = new Button(QStringLiteral("压缩"), QStringLiteral("cellInspectorJsonMinify"),
+                                   quesail::ui::QuickActionIcon::Outdent, previewJsonToolbar_);
+    foldJsonButton_ = new Button(QStringLiteral("折叠全部"), QStringLiteral("cellInspectorJsonFoldAll"),
+                                 quesail::ui::QuickActionIcon::Fold, previewJsonToolbar_);
+    unfoldJsonButton_ = new Button(QStringLiteral("展开全部"), QStringLiteral("cellInspectorJsonUnfoldAll"),
+                                   quesail::ui::QuickActionIcon::Unfold, previewJsonToolbar_);
+    jsonToolLayout->addWidget(formatJsonButton_);
+    jsonToolLayout->addWidget(minifyJsonButton_);
+    jsonToolLayout->addWidget(foldJsonButton_);
+    jsonToolLayout->addWidget(unfoldJsonButton_);
+    jsonToolLayout->addStretch(1);
+    previewJsonToolbar_->hide();
+    inspectLayout->addWidget(previewJsonToolbar_);
+
+    previewEdit_ = new quesail::ui::JsonCodeEdit(inspectTab);
     previewEdit_->setObjectName(QStringLiteral("cellInspectorPreviewEdit"));
     previewEdit_->setReadOnly(true);
-    previewEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    previewEdit_->setJsonFeaturesEnabled(false);
     previewEdit_->setLineWrapMode(QPlainTextEdit::NoWrap);
     inspectLayout->addWidget(previewEdit_, 1);
+
+    connect(formatJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->formatJson(); });
+    connect(minifyJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->minifyJson(); });
+    connect(foldJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->foldAll(); });
+    connect(unfoldJsonButton_, &QAbstractButton::clicked, this, [this] { previewEdit_->unfoldAll(); });
 
     tabs_->addTab(inspectTab, QStringLiteral("内容检视"));
 
@@ -562,6 +588,9 @@ void CellInspectorDrawer::clear() {
     metaLabel_->clear();
     imagePreviewLabel_->clear();
     imagePreviewLabel_->hide();
+    if (previewJsonToolbar_)
+        previewJsonToolbar_->hide();
+    previewEdit_->setJsonFeaturesEnabled(false);
     previewEdit_->clear();
     if (htmlPreview_)
         htmlPreview_->clear();
@@ -631,6 +660,10 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
     currentFormattedText_ = info.formattedText;
     currentRawValue_ = val;
     currentColumnName_ = colName;
+    const bool isJson = info.kind == CellContentKind::Json;
+    previewEdit_->setJsonFeaturesEnabled(isJson);
+    if (previewJsonToolbar_)
+        previewJsonToolbar_->setVisible(isJson);
     const auto previewPlan = prepareBoundedTextPreview(
         info.formattedText, info.kind == CellContentKind::Plain);
     previewEdit_->setLineWrapMode(

@@ -20,7 +20,7 @@ class RedisWorkspaceTools;
 enum class RedisToolsPage;
 enum class RedisWorkspaceToolsPage;
 namespace quesail { class QueryService; }
-namespace quesail::ui { class Button; class CheckBox; class Select; class TextInput; }
+namespace quesail::ui { class Button; class CheckBox; class JsonCodeEdit; class Select; class TextInput; }
 
 class RedisBrowserPane final : public WorkspacePane {
 public:
@@ -119,7 +119,7 @@ private:
     QElapsedTimer ttlLoadedElapsed_;
     std::optional<qint64> selectedInitialTtlMs_;
     QString selectedFactsPrefix_;
-    QPlainTextEdit *formatted_;
+    quesail::ui::JsonCodeEdit *formatted_;
     QStackedWidget *details_;
     RedisWorkspaceTools *workspaceTools_;
 };
