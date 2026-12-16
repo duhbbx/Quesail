@@ -159,6 +159,8 @@ jobs:
           win11_portable="$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Portable.zip"
           if [[ -f "$win11_portable" ]]; then
             win_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz" ]] && \
+              win_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz" ]] && \
               win_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \
@@ -170,8 +172,26 @@ jobs:
               --output "$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Full-OSS-Portable.zip"
           fi
 
+          win7_portable="$stage/upload/Quesail-${BASE_VERSION}-Win7-x64-Portable.zip"
+          if [[ -f "$win7_portable" ]]; then
+            win7_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows7-x86_64.zip" ]] && \
+              win7_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows7-x86_64.zip")
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows7-x86_64.tar.gz" ]] && \
+              win7_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows7-x86_64.tar.gz")
+            python3 scripts/bundle-offline-drivers.py assemble-full \
+              --platform windows \
+              --tier oss \
+              --portable "$win7_portable" \
+              --drivers-dir "$stage/oss-drivers/components" \
+              "${win7_args[@]}" \
+              --output "$stage/upload/Quesail-${BASE_VERSION}-Win7-x64-Full-OSS-Portable.zip"
+          fi
+
           if [[ -f "$universal_linux" ]]; then
             linux_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz" ]] && \
+              linux_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz" ]] && \
               linux_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \
@@ -185,6 +205,8 @@ jobs:
 
           if [[ -f "$universal_linux_arm" ]]; then
             linux_arm_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz" ]] && \
+              linux_arm_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz" ]] && \
               linux_arm_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \

@@ -185,6 +185,7 @@ def build_download_matrix_markdown(
 
     oss_drivers_link = link("Drivers-Offline-OSS.tar.gz", r"Quesail-{VER}-Drivers-Offline-OSS\.tar\.gz")
     win_full_link = link("Win11-x64-Full-OSS-Portable.zip", r"Quesail-{VER}-Win11-x64-Full-OSS-Portable\.zip")
+    win7_full_link = link("Win7-x64-Full-OSS-Portable.zip", r"Quesail-{VER}-Win7-x64-Full-OSS-Portable\.zip")
     linux_full_link = link("Linux-x86_64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-x86_64-Full-OSS-Portable\.tar\.gz")
     linux_arm64_full_link = link("Linux-aarch64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-aarch64-Full-OSS-Portable\.tar\.gz")
     jre_links = " · ".join([
@@ -202,10 +203,11 @@ def build_download_matrix_markdown(
         "| Package | Download | Contents & Notes |",
         "|---|---|---|",
         f"| **Cross-platform OSS Offline Driver Pack** *(macOS / Windows / Linux)* | {oss_drivers_link} | All 10 verified OSS JDBC drivers (`H2`, `openGauss`, `Trino`, `PrestoSQL`, `Access`, `Ignite 2`, `Hive`, `Neo4j`, `Spanner`, `SQL Server`). Extract or run `python3 scripts/bundle-offline-drivers.py install --from ...` |",
-        f"| **Windows 10/11 (x64) Full-OSS Portable** | {win_full_link} | Bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
-        f"| **Universal Linux (x86_64) Full-OSS Portable** | {linux_full_link} | Rocky 9 (`glibc >= 2.34`) Portable with bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
-        f"| **Universal Linux (aarch64) Full-OSS Portable** | {linux_arm64_full_link} | Rocky 9 ARM64 (`glibc >= 2.34`) Portable with bundled Redis + all 10 OSS JDBC drivers (**JRE not bundled** — downloaded on demand in *Tools → Drivers & Runtime*, or use system Java 17+) |",
-        f"| **Standalone On-Demand JRE Runtimes** | {jre_links} | Optional Java runtime archives downloaded automatically by *Tools → Drivers & Runtime* (or downloaded manually for offline machines) |",
+        f"| **Windows 10/11 (x64) Full-OSS Portable** | {win_full_link} | Turnkey extract & run with bundled JRE + Redis + all 10 OSS JDBC drivers |",
+        f"| **Windows 7/8 (x64) Full-OSS Portable** | {win7_full_link} | Turnkey legacy Portable with bundled JRE 17 + Redis + all 10 OSS JDBC drivers |",
+        f"| **Universal Linux (x86_64) Full-OSS Portable** | {linux_full_link} | Rocky 9 (`glibc >= 2.34`) turnkey Portable with bundled JRE + Redis + all 10 OSS JDBC drivers |",
+        f"| **Universal Linux (aarch64) Full-OSS Portable** | {linux_arm64_full_link} | Rocky 9 ARM64 (`glibc >= 2.34`) turnkey Portable with bundled JRE + Redis + all 10 OSS JDBC drivers |",
+        f"| **Standalone On-Demand JRE Runtimes** | {jre_links} | Optional Java runtime archives downloaded automatically by *Tools → Drivers & Runtime* for standard packages |",
         "",
         f"> Need vendor-licensed drivers (**Oracle**, **IBM DB2**, **Dameng**, **Kingbase**, **GaussDB**, **IRIS**) in air-gapped intranets? Run `python3 scripts/bundle-offline-drivers.py fetch --include-proprietary` on a networked machine (see [docs/offline-drivers.md](https://github.com/{repo}/blob/{tag}/docs/offline-drivers.md)).",
         "",

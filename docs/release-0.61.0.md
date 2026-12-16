@@ -6,7 +6,7 @@
 
 - **无效对象状态标识与批量编译工作台（Oracle / 达梦等）**: 左侧导航树对象图标右下角新增红/黄感叹号告警角标，支持单选、多选与目录/Schema 级编译及刷新；新增「批量编译对象」工具页，支持按连接、数据库、Schema、对象类型与状态筛选、自动勾选无效对象、一键批量编译与完整编译诊断面板（`1a0c34bf6`, `b2110d055`）。
 - **多引擎专业工作台全面上线（MQ / 图数据库 / OLAP 时序 / Elasticsearch / MongoDB / Redis）**: 新增 Kafka / RabbitMQ / RocketMQ / NATS 消息队列工作台、Neo4j / NebulaGraph 可视化图谱工作台、Doris / StarRocks / ClickHouse / TDengine / InfluxDB / Prometheus OLAP 与时序诊断工作台、Elasticsearch 全功能工作台与 DSL/REST 智能补全、MongoDB 综合工作台及 Redis 大键/TTL/Stream/集群治理工具（`b5306ff85`, `b6856eaf8`, `fc64d430c`, `7de73520b`, `c2dab4ab4`, `4a3222a95`, `8b26245b8`）。
-- **按需驱动与 JRE 运行时管理及 Win7/Linux ARM64 全平台支持**: 缺失 JDBC 驱动或 JRE 时自动引导至驱动管理页并一键安装，支持 Windows 7 JDBC 桥接、按需 JRE 17、OSS 全驱动离线包及 `Full-OSS Portable` 免安装包（JRE 保持独立按需下载）（`914d95d0f`, `9b9f3f3cc`, `50e4c6d37`, `ff24475f6`）。
+- **按需驱动与 JRE 运行时管理及 Win7/Linux ARM64 全平台支持**: 缺失 JDBC 驱动或 JRE 时自动引导至驱动管理页并一键安装，支持 Windows 7 JDBC 桥接、按需 JRE 17、OSS 全驱动离线包及内置对应平台 JRE 的 `Full-OSS Portable` 全量开箱离线包（`Win11` / `Win7` / `Linux x86_64` / `Linux aarch64`，标准安装包仍保留按需下载独立 JRE）（`914d95d0f`, `9b9f3f3cc`, `50e4c6d37`, `ff24475f6`）。
 - **多引擎测试数据生成器与查询结果网格升级**: 新增多数据库与文档型引擎规则预设和外键拓扑排序批量数据生成；查询结果网格与数据查看/编辑体验对齐，支持行内编辑、过滤、排序、默认下载目录与保存文件名记忆（`32a316c68`, `089880a75`, `f65935b72`, `fcdb5d115`）。
 - **8 语言全覆盖国际化、主题瞬间切换与稳定性加固**: 完成全量 8 语言（`zh_CN` / `zh_TW` / `en_US` / `fr_FR` / `de_DE` / `ja_JP` / `ko_KR` / `es_ES`）100% 覆盖与语言/主题热切换；工作线程生命周期守卫、驱动隔离、崩溃日志与跨平台 CI 进一步加固（`fd63b396b`, `bc74ffeef`）。
 

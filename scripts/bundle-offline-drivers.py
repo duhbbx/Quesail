@@ -307,12 +307,21 @@ def safe_extract_zip(zip_path: pathlib.Path, dest_dir: pathlib.Path) -> None:
             target_parent = target.parent.resolve()
             if target_parent != dest_root and dest_root not in target_parent.parents:
                 raise RuntimeError(f"Zip entry escapes destination root: {info.filename}")
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise RuntimeError(f"Unsafe symlink entry rejected in zip: {info.filename}")
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src, target.open("wb") as out:
                     shutil.copyfileobj(src, out, length=1024 * 1024)
+
+
+def safe_extract_archive(archive_path: pathlib.Path, dest_dir: pathlib.Path) -> None:
+    if archive_path.suffix.lower() == ".zip":
+        safe_extract_zip(archive_path, dest_dir)
+    else:
+        safe_extract_tar(archive_path, dest_dir)
 
 
 def resolve_mirrors(mirror: str) -> list[str]:
@@ -711,10 +720,10 @@ def assemble_windows(
         redis_dir: pathlib.Path | None = None
         if jre_tar and jre_tar.is_file():
             jre_dir = tmp_path / "jre"
-            safe_extract_tar(jre_tar, jre_dir)
+            safe_extract_archive(jre_tar, jre_dir)
         if redis_tar and redis_tar.is_file():
             redis_dir = tmp_path / "redis"
-            safe_extract_tar(redis_tar, redis_dir)
+            safe_extract_archive(redis_tar, redis_dir)
 
         with zipfile.ZipFile(portable_zip, "r") as zin:
             prefix = ""
@@ -783,11 +792,11 @@ def assemble_linux(
 
         if jre_tar and jre_tar.is_file():
             jre_dst = app_root / "lib" / "quesail" / "jdbc" / "runtime"
-            safe_extract_tar(jre_tar, jre_dst)
+            safe_extract_archive(jre_tar, jre_dst)
 
         if redis_tar and redis_tar.is_file():
             redis_dst = app_root / "bin" / "driver-runtime" / "redis"
-            safe_extract_tar(redis_tar, redis_dst)
+            safe_extract_archive(redis_tar, redis_dst)
 
         with tmp_out.open("wb") as raw:
             with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6, mtime=0) as gz:
@@ -821,9 +830,9 @@ def assemble_macos(
         jre_dir = tmp_path / "jre" if jre_tar and jre_tar.is_file() else None
         redis_dir = tmp_path / "redis" if redis_tar and redis_tar.is_file() else None
         if jre_dir and jre_tar:
-            safe_extract_tar(jre_tar, jre_dir)
+            safe_extract_archive(jre_tar, jre_dir)
         if redis_dir and redis_tar:
-            safe_extract_tar(redis_tar, redis_dir)
+            safe_extract_archive(redis_tar, redis_dir)
 
         with zipfile.ZipFile(portable_zip, "r") as zin:
             prefix = "Quesail.app/"
@@ -945,7 +954,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_asm.add_argument("--tier", choices=("oss", "all"), default="oss")
     p_asm.add_argument("--include-proprietary", action="store_true", help="Allow proprietary drivers in custom local bundle")
     p_asm.add_argument("--only", default="", help="Comma-separated driver keys")
-    p_asm.add_argument("--jre-tar", default="", help="Optional JRE .tar.gz component archive")
+    p_asm.add_argument("--jre-tar", default="", help="Optional JRE .tar.gz or .zip component archive")
     p_asm.add_argument("--redis-tar", default="", help="Optional Redis driver .tar.gz component archive")
     p_asm.add_argument("--output", required=True, help="Output Full Portable archive path")
     p_asm.add_argument("--allow-unsigned-macos", action="store_true", help="Allow mutating Quesail.app (breaks codesign unless re-signed)")
