@@ -66,127 +66,6 @@ ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
       return ValueType::Binary;
   return ValueType::Unknown;
 }
-void inferModelTypes(ModelSelect &query, DialectProfile profile) {
-  const auto dialect = profile.dialect;
-  auto common = [](ValueType a, ValueType b) {
-    if (a == ValueType::Null)
-      return b;
-    if (b == ValueType::Null)
-      return a;
-    if (a == b)
-      return a;
-    if ((a == ValueType::Integer && b == ValueType::Decimal) ||
-        (b == ValueType::Integer && a == ValueType::Decimal))
-      return ValueType::Decimal;
-    return ValueType::Unknown;
-  };
-  for (std::size_t id = 1; id < query.expressions.size(); ++id) {
-    auto &e = query.expressions[id];
-    auto child = [&](std::size_t index) {
-      return index < e.operands.size() &&
-                     e.operands[index] < query.expressions.size()
-                 ? query.expressions[e.operands[index]].type
-                 : ValueType::Unknown;
-    };
-    if (e.outputColumn && *e.outputColumn < query.projections.size()) {
-      const auto ref = query.projections[*e.outputColumn].expression;
-      if (!e.expandedOutputField && ref < query.expressions.size())
-        e.type = query.expressions[ref].type;
-      continue;
-    }
-    if (e.kind == ExprKind::Window || e.kind == ExprKind::AggregateFilter ||
-        e.kind == ExprKind::OracleReturningColumn) {
-      e.type = child(0);
-      continue;
-    }
-    if (e.kind == ExprKind::SqlTrim) {
-      e.type = child(0) == ValueType::Binary ? ValueType::Binary : ValueType::String;
-      continue;
-    }
-    if (e.kind == ExprKind::TypedLiteral) {
-      e.type=e.castType?valueCategory(resolveDeclaredType(*e.castType,profile,TypeUse::Literal).type):ValueType::Unknown;
-      continue;
-    }
-    if (e.kind == ExprKind::Cast || e.kind == ExprKind::TypeAnnotation || e.kind == ExprKind::Convert ||
-        (e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning)) {
-      e.type = e.castType ? valueCategory(resolveDeclaredType(*e.castType, profile, TypeUse::Cast).type) : typeCategory(e.name, dialect);
-      continue;
-    }
-    if (e.kind == ExprKind::Unary) {
-      e.type =
-          e.value == "NOT" || e.value == "IS NULL" || e.value == "IS NOT NULL"
-              ? ValueType::Boolean
-              : child(0);
-      continue;
-    }
-    if (e.kind == ExprKind::LikeEscape || e.kind == ExprKind::IsNull || e.kind == ExprKind::TruthTest ||
-        e.kind == ExprKind::CouchbasePresenceTest ||
-        e.kind == ExprKind::PostgresJsonPredicate || e.kind == ExprKind::In ||
-        e.kind == ExprKind::Between || e.kind == ExprKind::Quantified ||
-        e.kind == ExprKind::HsqlDbPeriodPredicate || e.kind == ExprKind::HsqlDbRowOverlaps ||
-        e.kind == ExprKind::Exists) {
-      e.type = ValueType::Boolean;
-      continue;
-    }
-    if (e.kind == ExprKind::Binary) {
-      if (postgresDistanceOperator(profile, e.value) != PostgresDistance::None) {
-        e.type = ValueType::Unknown; // The overload is resolved during type inference.
-      } else if (e.value == "DIV") {
-        e.type = ValueType::Integer;
-      } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
-        e.type = ValueType::Unknown;
-      } else if (profile.extension == SqlExtension::EdbAdvancedServer && (e.value == "**" || e.value == "^")) {
-        e.type = ValueType::Decimal;
-      } else if (e.value == "+" || e.value == "-" || e.value == "*" ||
-          e.value == "/" || e.value == "%") {
-        const auto a = child(0), b = child(1);
-        const bool numeric =
-            (a == ValueType::Integer || a == ValueType::Decimal) &&
-            (b == ValueType::Integer || b == ValueType::Decimal);
-        if (numeric)
-          e.type = e.value == "/" && (dialect == Dialect::Oracle ||
-                                      isMySqlDialect(dialect))
-                       ? ValueType::Decimal
-                       : common(a, b);
-      } else if (e.value == "->" || e.value == "->>")
-        e.type = e.value == "->>" ? ValueType::String : ValueType::Unknown;
-      else if (e.value == "CONCAT")
-        e.type = ValueType::String;
-      else
-        e.type = ValueType::Boolean;
-      continue;
-    }
-    if (e.kind == ExprKind::Case && !e.operands.empty()) {
-      auto type = child(e.operands.size() - 1);
-      for (std::size_t i = e.value == "simple" ? 2 : 1;
-           i + 1 < e.operands.size(); i += 2)
-        type = common(type, child(i));
-      e.type = type;
-      continue;
-    }
-    if (e.kind != ExprKind::Call || e.name.empty() || e.oracleCollectionSubscript)
-      continue;
-    if(e.routineResolved) continue;
-    auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
-    if(!op)continue;
-    if(op->fixedResult!=ValueType::Unknown)e.type=op->fixedResult;
-    else if (dialect == Dialect::SQLServer && op->name == "ISNULL" && e.argumentCount() == 2 &&
-             query.expressions.at(e.operands.front()).kind == ExprKind::Null) {
-      e.type = child(1) == ValueType::Null ? ValueType::Integer : child(1);
-    }
-    else if(op->resultFromFirst)e.type=child(0);
-    else if (dialect == Dialect::Oracle && op->name == "NVL2" && e.argumentCount() == 3)
-      e.type = common(child(1), child(2));
-    else if(op->commonResult) {
-      auto type=ValueType::Null;
-      // MySQL IF chooses between arguments 2 and 3. Its predicate never
-      // contributes a value, even when both result arguments are NULL.
-      const std::size_t first = isMySqlDialect(dialect) && op->name == "IF" ? 1 : 0;
-      for (std::size_t i = first; i < e.argumentCount(); ++i) type = common(type, child(i));
-      e.type=type;
-    }
-  }
-}
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {
   return !e.routineResolved && e.kind==ExprKind::Call && !e.oracleCollectionSubscript &&
@@ -1481,7 +1360,11 @@ class Semantics {
       if (c.dialect==Dialect::PostgreSQL && e.kind==ExprKind::Call &&
           (schemaClause=="index expressions" || schemaClause=="index predicates")) {
         const auto volatility=callVolatility(e,c.dialect);
-        if (volatility==FunctionVolatility::Stable || volatility==FunctionVolatility::Volatile)
+        const bool deferCalendarIndex = c.model.sourceProfile(q) == DialectProfile{Dialect::PostgreSQL} &&
+            q.kind == StatementKind::Create && q.ddl && q.ddl->object == ObjectKind::Index &&
+            postgresCalendarCall(q, e);
+        if (!deferCalendarIndex &&
+            (volatility==FunctionVolatility::Stable || volatility==FunctionVolatility::Volatile))
           report(e,"PostgreSQL index expressions and predicates require IMMUTABLE functions");
       }
       if (e.outputColumn && *e.outputColumn < q.projections.size())

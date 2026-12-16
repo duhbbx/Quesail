@@ -6,9 +6,12 @@
 
 namespace quesail::sql::compiler::model_detail {
 
-auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
+auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableDefinition {
     TableDefinition result;
-    const bool diagnoseExclusions = use == OutputUse::CheckExclusions;
+    const bool diagnoseExclusions = !quiet && use == OutputUse::CheckExclusions;
+    const auto charge = [&](std::size_t count) {
+      if (!quiet) chargeColumns(count);
+    };
     // Only pass catalog comments through a CTE or derived table when the
     // slot has a single direct source. An output name is not proof of origin.
     const auto inheritComment = [&](const ColumnBinding &binding) {
@@ -21,18 +24,18 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
       // an optional description must never make a valid query fail.
       if (comment.empty() || comment.size() > c.options.limits.sourceBytes - inheritedCommentBytes) return;
       result.columns.back().comment = comment;
-      inheritedCommentBytes += comment.size();
+      if (!quiet) inheritedCommentBytes += comment.size();
     };
     if (m.googleSqlValueTable && !m.setOperation && m.googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
       auto type = googleSqlEarlyValueType(m);
       if (type.structured && !type.arrayDimensions) {
-        chargeColumns(type.structured->fields.size());
+        charge(type.structured->fields.size());
         for (std::size_t i = 0; i < type.structured->fields.size(); ++i) {
           const auto &field = type.structured->fields[i];
           result.columns.push_back({type.structured->names[i], valueCategory(field), std::make_shared<const SqlType>(field)});
         }
       } else {
-        chargeColumns(1);
+        charge(1);
         result.arityKnown = result.complete = type.family != TypeFamily::Unknown || type.arrayDimensions ||
             !type.opaqueName.empty();
         result.columns.push_back({{}, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
@@ -40,7 +43,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
       return result;
     }
     if (m.h2Explain) {
-      chargeColumns(1);
+      charge(1);
       auto type = catalogTypeFromText(Dialect::H2, "CHARACTER VARYING").value_or(SqlType{});
       result.columns.push_back({"PLAN", ValueType::String, std::make_shared<const SqlType>(std::move(type))});
       return result;
@@ -53,7 +56,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         result.arityKnown = result.complete = false;
         return result;
       }
-      chargeColumns(1);
+      charge(1);
       result.columns.push_back({"info", ValueType::String});
       return result;
     }
@@ -65,13 +68,13 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
             format = *selected;
       const auto type = format == PgExplainFormat::Json ? "json" : format == PgExplainFormat::Xml ? "xml" : "text";
       auto sql = catalogTypeFromText(Dialect::PostgreSQL, type).value_or(SqlType{});
-      chargeColumns(1);
+      charge(1);
       result.columns.push_back({"QUERY PLAN", valueCategory(sql),
                                 std::make_shared<const SqlType>(std::move(sql))});
       return result;
     }
     if (m.sqlServerOutput && m.sqlServerOutput->mode != SqlServerOutputMode::Browse) {
-      chargeColumns(1);
+      charge(1);
       auto type = sqlServerSerializedType(*m.sqlServerOutput);
       const auto category = valueCategory(type);
       result.columns.push_back({{}, category, std::make_shared<const SqlType>(std::move(type))});
@@ -172,7 +175,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         result.complete &= modifiers.complete;
         result.arityKnown &= modifiers.complete;
         if (prefix.empty()) {
-          chargeColumns(joined->columns.size());
+          charge(joined->columns.size());
           for (const auto &col : joined->columns) {
             if (col.hidden) continue;
             if (!col.bindings.empty() &&
@@ -214,7 +217,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
               completeStar = false;
               continue;
             }
-            chargeColumns(t.definition->columns.size());
+            charge(t.definition->columns.size());
             const bool absent = t.rowVersion && dmlRowVersionMayBeMissing(m, *t.rowVersion);
             for (std::size_t col = 0; col < t.definition->columns.size(); ++col) {
               if (t.definition->columns[col].hidden || omittedSlot(i, col) ||
@@ -274,12 +277,12 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
                            "wildcard exclusion column not found: " + column.name.back());
           }
         }
-        if (result.columns.size() > c.options.limits.columnsPerQuery)
+        if (!quiet && result.columns.size() > c.options.limits.columnsPerQuery)
           limit("derived output column limit exceeded");
       } else {
-        if (result.columns.size() >= c.options.limits.columnsPerQuery)
+        if (!quiet && result.columns.size() >= c.options.limits.columnsPerQuery)
           limit("derived output column count limit exceeded");
-        chargeColumns(1);
+        charge(1);
         std::string name = p.alias;
         if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
                             e.kind == ExprKind::TrinoRowField)) {
@@ -355,6 +358,28 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
       c.report(DiagnosticCode::InvalidQueryShape, lastExcludedStar, "wildcard exclusions leave an empty projection");
     return result;
+  }
+
+void Lowering::refreshDerivedTableDefinition(QueryId root) {
+    if (!root || root > c.model.queries.size()) return;
+    auto &query = c.model.queries[root - 1];
+    if (!query.derivedTableDefinition || !query.source || query.source > c.model.queries.size()) return;
+    const auto &source = c.model.queries[query.source - 1];
+    const bool pgView = activeProfile() == DialectProfile{Dialect::PostgreSQL} &&
+        query.ddl && (query.ddl->object == ObjectKind::View || query.ddl->object == ObjectKind::MaterializedView);
+    const auto &descriptor = pgView && source.setOperation && source.setOperation->recursive
+        ? c.model.queries.at(source.setOperation->left - 1) : source;
+    const auto use = pgView ? OutputUse::PostgresView : OutputUse::Relation;
+    auto refreshed = output(descriptor, use, true);
+    if (refreshed.columns.size() != query.derivedTableDefinition->columns.size()) return;
+    auto updated = *query.derivedTableDefinition;
+    for (std::size_t i = 0; i < updated.columns.size(); ++i) {
+      if (refreshed.columns[i].type != ValueType::Unknown)
+        updated.columns[i].type = refreshed.columns[i].type;
+      if (refreshed.columns[i].sqlType && (use != OutputUse::PostgresView || !updated.columns[i].sqlType))
+        updated.columns[i].sqlType = refreshed.columns[i].sqlType;
+    }
+    query.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(updated));
   }
 
 auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Lookup {

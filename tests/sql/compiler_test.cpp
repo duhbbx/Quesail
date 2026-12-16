@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/lexical_rules.hpp"
 #include <algorithm>
 #include <functional>
 #include <future>
@@ -11575,6 +11576,54 @@ void generationSafetyAndBudgets() {
   CHECK(!bounded.ok());
   CHECK(bounded.sql.empty());
 }
+void unifiedLexerRulesParity() {
+  namespace lr = quesail::sql::lexical;
+  {
+    const std::string pg =
+        "/* outer /* nested */ comment */ SELECT E'a\\'b', $$body$$, a < b, j->>'k' "
+        "FROM (SELECT 1 a, 2 b, '{\"k\":\"v\"}'::json j) t;";
+    const auto flags = lr::flagsForProfile({Dialect::PostgreSQL, SqlExtension::None});
+    CHECK(flags.nestedComments && flags.dollarQuoting && flags.pgEscapeString);
+    const auto comment = lr::scanBlockComment(pg, 0, true);
+    CHECK(comment.matched && comment.closed && pg.substr(0, comment.end) == "/* outer /* nested */ comment */");
+    const auto dollarPos = pg.find("$$body$$");
+    const auto dollar = lr::scanDollarQuote(pg, dollarPos, false);
+    CHECK(dollar.matched && dollar.closed && dollar.isString && pg.substr(dollarPos, dollar.end - dollarPos) == "$$body$$");
+    CHECK(lr::scanMultiCharOperator("<->", 0, {Dialect::PostgreSQL, SqlExtension::None}) == 3);
+    CHECK(lr::scanMultiCharOperator("->>", 0, {Dialect::PostgreSQL, SqlExtension::None}) == 3);
+    const auto c = compile(Dialect::PostgreSQL, pg);
+    success(*c);
+  }
+  {
+    const std::string my = "-- mysql comment\nSELECT 'a\\'b', \"c\\\"d\";";
+    const auto flags = lr::flagsForProfile({Dialect::MySQL, SqlExtension::None});
+    CHECK(flags.backslashEscapesInSingle && flags.backslashEscapesInDouble && !flags.nestedComments);
+    const auto c = compile(Dialect::MySQL, my);
+    success(*c);
+  }
+  {
+    const std::string h2 = "SET MODE MSSQLServer; SELECT [col] FROM (SELECT 1 AS [col]) t;";
+    LanguageOptions options;
+    const auto c = compile(Dialect::H2, h2, options);
+    success(*c);
+  }
+  {
+    const std::string ora = "SELECT q'[hello]' FROM (SELECT 1 FROM dual);";
+    const auto flags = lr::flagsForProfile({Dialect::Oracle, SqlExtension::None});
+    CHECK(flags.alternativeQuote && flags.alternativeQuoteOracle);
+    const auto c = compile(Dialect::Oracle, ora);
+    success(*c);
+  }
+  {
+    const std::string cr = "SELECT 1:::int, b'a\\'b';";
+    const auto flags = lr::flagsForProfile({Dialect::PostgreSQL, SqlExtension::CockroachDb});
+    CHECK(flags.cockroachByteEscape && flags.nestedComments);
+    LanguageOptions options;
+    options.extension = SqlExtension::CockroachDb;
+    const auto c = compile(Dialect::PostgreSQL, cr, options);
+    success(*c);
+  }
+}
 void malformedInputs() {
   // Deterministic malformed editor input: recovery, progress and bounded
   // output.
@@ -15979,6 +16028,7 @@ int main() {
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
       {"EDB public package types bind to external routine records and cursors", edbPublicPackageTypeBindings},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
+      {"unified lexical rules parity across client and compiler lexers", unifiedLexerRulesParity},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

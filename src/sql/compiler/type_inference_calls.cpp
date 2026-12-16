@@ -1271,6 +1271,45 @@ void TypeInferenceEngine::inferCallExpression(
           break;
       }
       if (!op) break;
+      if (!e.routineResolved && !e.oracleCollectionSubscript) {
+        if (e.sqlServerJsonClause && e.sqlServerJsonClause->kind == SqlServerJsonClause::Kind::Returning) {
+          if (e.castType) {
+            const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Cast);
+            type = resolved.error.empty() ? resolved.type : SqlType{};
+          } else if (!e.name.empty()) {
+            type = categoryType(typeCategory(e.name, c.dialect));
+          }
+        } else {
+          auto commonValue = [](ValueType a, ValueType b) {
+            if (a == ValueType::Null) return b;
+            if (b == ValueType::Null) return a;
+            if (a == b) return a;
+            if ((a == ValueType::Integer && b == ValueType::Decimal) ||
+                (b == ValueType::Integer && a == ValueType::Decimal))
+              return ValueType::Decimal;
+            return ValueType::Unknown;
+          };
+          switch (op->resultRule()) {
+          case OperatorResultRule::Fixed:
+            type = categoryType(op->fixedResult);
+            break;
+          case OperatorResultRule::FromFirst:
+            type = categoryType(valueCategory(child(0)));
+            break;
+          case OperatorResultRule::Common:
+          case OperatorResultRule::CommonFromSecond: {
+            auto acc = ValueType::Null;
+            const std::size_t first = op->resultRule() == OperatorResultRule::CommonFromSecond ? 1 : 0;
+            for (std::size_t i = first; i < e.argumentCount(); ++i)
+              acc = commonValue(acc, valueCategory(child(i)));
+            type = categoryType(acc);
+            break;
+          }
+          case OperatorResultRule::Unknown:
+            break;
+          }
+        }
+      }
       const auto name=asciiUpper(e.name.back());
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle,
         my=isMySqlDialect(c.dialect);

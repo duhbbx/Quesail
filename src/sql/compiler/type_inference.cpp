@@ -6,6 +6,7 @@ namespace type_inference_detail {
 SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
+    if(query - 1 < startQuery_) return c.model.types.get(c.model.queries[query-1].expressions[id].sqlType);
     auto &state=states[query-1][id];auto &q=c.model.queries[query-1];auto &e=q.expressions[id];
     if(state==2)return c.model.types.get(e.sqlType);
     if(state==1)return {}; // Unknown facts for malformed/recursive alias dependencies.
@@ -325,7 +326,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type = source;
         if (type.family == TypeFamily::Character) type.family = TypeFamily::VarCharacter;
       } else {
-        type = categoryType(ValueType::String);
+        type = categoryType(valueCategory(source) == ValueType::Binary ? ValueType::Binary : ValueType::String);
       }
       const bool nullableEmpty = c.dialect == Dialect::Oracle ||
           (openGauss && (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::Oracle));
@@ -736,6 +737,11 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         const auto shape = arrayShapes.find({query, e.operands.front()});
         if (type.arrayDimensions && shape != arrayShapes.end())
           arrayShapes.insert_or_assign(std::make_pair(query, id), shape->second);
+      } else if (e.castType) {
+        const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Cast);
+        type = resolved.error.empty() ? resolved.type : SqlType{};
+      } else if (!e.name.empty()) {
+        type = categoryType(typeCategory(e.name, c.dialect));
       }
       break;
     case ExprKind::Cast:case ExprKind::Convert:
@@ -820,6 +826,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             arrayShapes.insert_or_assign(std::make_pair(query,id),known->second);
           }
         }
+      } else if (!e.name.empty()) {
+        type = categoryType(typeCategory(e.name, c.dialect));
       }
       break;
     case ExprKind::SqlServerTypeMethod: {
@@ -1018,6 +1026,32 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (postgresDistanceOperator(c.model.sourceProfile(q), e.value) != PostgresDistance::None) {
+        type = {};
+      } else if (e.value == "DIV") {
+        type = categoryType(ValueType::Integer);
+      } else if (c.options.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
+        type = {};
+      } else if (c.options.extension == SqlExtension::EdbAdvancedServer && (e.value == "**" || e.value == "^")) {
+        type = categoryType(ValueType::Decimal);
+      } else if (e.value == "+" || e.value == "-" || e.value == "*" || e.value == "/" || e.value == "%") {
+        const auto aCat = valueCategory(a), bCat = valueCategory(b);
+        const bool numeric =
+            (aCat == ValueType::Integer || aCat == ValueType::Decimal) &&
+            (bCat == ValueType::Integer || bCat == ValueType::Decimal);
+        if (numeric) {
+          const auto opType = e.value == "/" && (c.dialect == Dialect::Oracle || isMySqlDialect(c.dialect))
+              ? ValueType::Decimal
+              : (aCat == bCat ? aCat : ValueType::Decimal);
+          type = categoryType(opType);
+        }
+      } else if (e.value == "->") {
+        type = {};
+      } else if (e.value == "->>" || e.value == "CONCAT") {
+        type = categoryType(ValueType::String);
+      } else {
+        type = categoryType(ValueType::Boolean);
+      }
       if (c.dialect == Dialect::Cubrid && (cubridCollectionType(a) || cubridCollectionType(b)) &&
           (e.value == "+" || e.value == "-" || e.value == "*" || e.value == "/")) {
         if (e.value == "/" || cubridKnownScalar(a) || cubridKnownScalar(b)) {
@@ -1326,6 +1360,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     }
     case ExprKind::In:
+      type = categoryType(ValueType::Boolean);
       if (c.dialect == Dialect::GoogleSql && (e.value == "IN UNNEST" || e.value == "NOT IN UNNEST")) {
         type = googleSqlInUnnest(q, e, child(0), child(1));
         break;
@@ -1334,7 +1369,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           operands.size() == 1 ? Nullability::NotNull : combined(operands);
       break;
     case ExprKind::Quantified: {
-      type.nullability=Nullability::Nullable;
+      type = categoryType(ValueType::Boolean, Nullability::Nullable);
       const auto op = std::string_view(e.value).substr(0, e.value.find(' '));
       if (c.dialect == Dialect::PostgreSQL && postgresRegexMatchOperator(op)) {
         if (pgKnownNonText(operands.front()))
@@ -1405,7 +1440,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       type = categoryType(ValueType::Boolean, combined(operands));
       break;
     }
-    case ExprKind::Between:type.nullability=combined(operands);break;
+    case ExprKind::Between:type=categoryType(ValueType::Boolean,combined(operands));break;
     case ExprKind::ClickHouseMap: {
       if (operands.size() % 2) break;
       std::vector<SqlType> keys, values;
@@ -1852,16 +1887,20 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     if (e.trinoRowColumnParts)
       for (std::size_t i = e.trinoRowColumnParts; i < e.name.size(); ++i)
         type = trinoRowField(std::move(type), e.name[i], e.trinoNameRanges->at(i));
+    if (type.family != TypeFamily::Unknown || !type.opaqueName.empty() || type.structured || type.arrayDimensions)
+      e.type = valueCategory(type);
     e.sqlType=intern(std::move(type));state=2;return c.model.types.get(e.sqlType);
   }
 
-void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
+void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
+                            std::size_t startQuery, std::size_t startBinding) {
+    startQuery_ = startQuery;
     if(c.names.localSymbols().size()>8192)limit("SQL local type context symbol limit exceeded");
     if (!c.names.localScope) for(const auto &symbol:c.names.locals) {
       auto inserted=localTypes.emplace(symbol.symbol,symbol.sqlType);
       if(!inserted.second && (!symbol.sqlType || !inserted.first->second || *symbol.sqlType!=*inserted.first->second))inserted.first->second.reset();
     }
-    for(std::size_t i=0;i<c.model.queries.size();++i) {
+    for(std::size_t i=startQuery;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
       for (const auto &table : q.tables) {
@@ -2006,40 +2045,65 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
     const auto inferExpressions = [&] {
       // Query IDs are reserved before binding nested queries. Visit in
       // binding completion order so a chain of CTEs reuses inferred types.
-      for (auto query : bindingOrder) {
+      for (std::size_t idx = startBinding; idx < bindingOrder.size(); ++idx) {
+        const auto query = bindingOrder[idx];
         const auto &q = c.model.queries.at(query - 1);
         for (const auto &binding : q.couchbaseBindings)
           if (binding.value) expression(q.id, binding.value, 0);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
       }
     };
+    const auto syncDerivedOutputTables = [&] {
+      for (std::size_t i = startQuery; i < c.model.queries.size(); ++i) {
+        auto &q = c.model.queries[i];
+        if ((!q.valuesQuery && !q.setOperation) || q.tables.empty()) continue;
+        auto &table = q.tables.front();
+        if (!table.definition || q.projections.size() != table.definition->columns.size()) continue;
+        auto updated = *table.definition;
+        for (std::size_t col = 0; col < updated.columns.size(); ++col) {
+          const auto &expr = q.expressions.at(q.projections[col].expression);
+          const auto &inferred = c.model.types.get(expr.sqlType);
+          if (expr.type != ValueType::Unknown) updated.columns[col].type = expr.type;
+          if (inferred.family != TypeFamily::Unknown || !inferred.opaqueName.empty() ||
+              inferred.structured || inferred.arrayDimensions) {
+            updated.columns[col].type = valueCategory(inferred);
+            updated.columns[col].sqlType = std::make_shared<const SqlType>(inferred);
+          }
+        }
+        table.definition = std::make_shared<const TableDefinition>(std::move(updated));
+      }
+    };
     inferExpressions();
+    syncDerivedOutputTables();
     if (c.dialect == Dialect::SQLServer &&
-        std::any_of(c.model.queries.begin(), c.model.queries.end(), [](const auto &query) {
+        std::any_of(c.model.queries.begin() + startQuery, c.model.queries.end(), [](const auto &query) {
           return std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
             return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
           });
         }))
-      for (const auto &query : c.model.queries) validateSqlServerXmlContextNodes(query);
-    for (auto &q:c.model.queries)
-      for (std::size_t i=0;i<q.tables.size();++i)
-        if (const auto &unpivot=q.tables[i].unpivot) {
-          for (std::size_t field=0;field<unpivot->descriptors.size();++field) unpivotDescriptor(q,i,field,0);
-          for (std::size_t field=0;field<unpivot->measures.size();++field) unpivotMeasure(q,i,field,0);
-          auto &table=q.tables[i];
-          if (c.dialect==Dialect::PostgreSQL && table.definition && table.definition->complete) {
-            auto definition=*table.definition;
-            const auto offset=unpivot->retainedOrdinals.size()+unpivot->descriptors.size();
-            for (std::size_t field=0;field<unpivot->measures.size();++field) {
-              auto &column=definition.columns.at(offset+field);
-              auto type=unpivotMeasure(q,i,field,0);
-              if (column.nonNullKnown) type.nullability=Nullability::NotNull;
-              column.type=valueCategory(type);
-              column.sqlType=std::make_shared<const SqlType>(std::move(type));
+      for (std::size_t i = startQuery; i < c.model.queries.size(); ++i)
+        validateSqlServerXmlContextNodes(c.model.queries[i]);
+    for (std::size_t i = startQuery; i < c.model.queries.size(); ++i) {
+      auto &q = c.model.queries[i];
+      for (std::size_t t = 0; t < q.tables.size(); ++t)
+        if (const auto &unpivot = q.tables[t].unpivot) {
+          for (std::size_t field = 0; field < unpivot->descriptors.size(); ++field) unpivotDescriptor(q, t, field, 0);
+          for (std::size_t field = 0; field < unpivot->measures.size(); ++field) unpivotMeasure(q, t, field, 0);
+          auto &table = q.tables[t];
+          if (c.dialect == Dialect::PostgreSQL && table.definition && table.definition->complete) {
+            auto definition = *table.definition;
+            const auto offset = unpivot->retainedOrdinals.size() + unpivot->descriptors.size();
+            for (std::size_t field = 0; field < unpivot->measures.size(); ++field) {
+              auto &column = definition.columns.at(offset + field);
+              auto type = unpivotMeasure(q, t, field, 0);
+              if (column.nonNullKnown) type.nullability = Nullability::NotNull;
+              column.type = valueCategory(type);
+              column.sqlType = std::make_shared<const SqlType>(std::move(type));
             }
-            table.definition=std::make_shared<const TableDefinition>(std::move(definition));
+            table.definition = std::make_shared<const TableDefinition>(std::move(definition));
           }
         }
+    }
     if (parameterTypes() && c.diagnostics.empty()) {
       // The same constraint can type a parameter in SET and another
       // occurrence inside RETURNING, a CTE or a scalar subquery.
@@ -2048,15 +2112,20 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
       googleSqlValueTypes.clear();
       sparkSourceTypes.clear();
       arrayShapes.clear();
-      for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
+      for (std::size_t i = startQuery; i < states.size(); ++i)
+        std::fill(states[i].begin(), states[i].end(), 0);
       inferExpressions();
+      syncDerivedOutputTables();
     }
     if (c.dialect == Dialect::Cubrid)
-      for (const auto &query : c.model.queries) validateCubridCollectionWrites(query);
+      for (std::size_t i = startQuery; i < c.model.queries.size(); ++i)
+        validateCubridCollectionWrites(c.model.queries[i]);
     if (c.dialect == Dialect::Snowflake)
-      for (const auto &query : c.model.queries) validateSnowflakeFlatten(query);
+      for (std::size_t i = startQuery; i < c.model.queries.size(); ++i)
+        validateSnowflakeFlatten(c.model.queries[i]);
     std::size_t lateTrinoFields = 0;
-    for (auto &q : c.model.queries) {
+    for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+      auto &q = c.model.queries[qi];
       if (!q.hasCompositeExpansion) continue;
       auto &projections = q.kind == StatementKind::Select ? q.projections : q.returning;
       for (auto &projection : projections) {
@@ -2098,7 +2167,8 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
       }
     }
     if (c.dialect == Dialect::GoogleSql)
-      for (auto &q : c.model.queries) {
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        auto &q = c.model.queries[qi];
         if (q.googleSqlValueTable) {
           auto output = std::make_shared<ModelGoogleSqlValueTable>(*q.googleSqlValueTable);
           output->rowType = intern(googleSqlValueType(q, 0));
@@ -2128,7 +2198,8 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
         }
       }
     if (c.dialect == Dialect::SparkSql)
-      for (auto &q : c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        auto &q = c.model.queries[qi];
         for (std::size_t index = 0; index < q.tables.size(); ++index) {
           auto &table = q.tables[index];
           if (!table.sparkGenerator || table.sparkGenerator->syntax.kind == SparkGeneratorKind::Custom) continue;
@@ -2148,8 +2219,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
               definition.columns[i].name = table.columnAliases[i];
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
+      }
     if (c.dialect == Dialect::Trino)
-      for (auto &q : c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        auto &q = c.model.queries[qi];
         for (std::size_t index = 0; index < q.tables.size(); ++index) {
           auto &table = q.tables[index];
           if (!table.trinoUnnest || !table.definition) continue;
@@ -2169,8 +2242,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
           definition.complete = definition.arityKnown = true;
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
+      }
     if (c.dialect == Dialect::H2)
-      for (auto &q : c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        auto &q = c.model.queries[qi];
         for (auto &table : q.tables) {
           const auto &function = table.h2RowFunction;
           if (!function || function->kind != H2RowFunctionKind::Unnest || !table.definition) continue;
@@ -2182,15 +2257,19 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
           }
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
+      }
     if (c.dialect==Dialect::PostgreSQL)
-      for (auto &q:c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        auto &q = c.model.queries[qi];
         for (auto &t:q.tables)
           if (t.pivot) finalizePostgresPivot(q,t);
+      }
     // An ARRAY key casts each JSON element, not the document as a
     // whole. Check the input after binding and inference, without guessing
     // whether an unknown column or an arbitrary string contains JSON.
     if (c.dialect == Dialect::MySQL && c.options.extension == SqlExtension::None)
-      for (const auto &q : c.model.queries) {
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        const auto &q = c.model.queries[qi];
         if (!q.ddl) continue;
         const auto inspect = [&](const auto &keys) {
           for (const auto &key : keys) {
@@ -2211,7 +2290,8 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
         for (const auto &action : q.ddl->actions)
           if (action.index && !action.indexCreationSkipped) inspect(action.index->keys);
       }
-    for (const auto &q : c.model.queries) {
+    for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+      const auto &q = c.model.queries[qi];
       recursiveTypes(q);
       if (c.dialect != Dialect::PostgreSQL || q.kind != StatementKind::Create ||
           !q.ddl || q.ddl->object != ObjectKind::Index) continue;
@@ -2235,7 +2315,8 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
       }
     }
     if (c.dialect==Dialect::PostgreSQL)
-      for (const auto &q:c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        const auto &q = c.model.queries[qi];
         for (const auto id:{q.limit,q.offset}) if (id) {
           tick(0);
           const auto &bound=q.expressions.at(id);
@@ -2247,8 +2328,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
             c.report(DiagnosticCode::InvalidQueryShape,bound.origin,
                      "PostgreSQL pagination requires a value coercible to bigint");
         }
+      }
     if (c.dialect == Dialect::SQLServer && c.options.extension == SqlExtension::None)
-      for (const auto &q : c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        const auto &q = c.model.queries[qi];
         for (const auto id : {q.limit, q.offset}) if (id) {
           tick(0);
           const auto &bound = q.expressions.at(id);
@@ -2282,8 +2365,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
                 ? "SQL Server TOP PERCENT requires a non-NULL value coercible to a number"
                 : "SQL Server TOP, OFFSET and FETCH require a non-NULL integer");
         }
+      }
     if (c.dialect==Dialect::SQLite)
-      for (const auto &q:c.model.queries)
+      for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+        const auto &q = c.model.queries[qi];
         for (const auto id:{q.limit,q.offset}) if (id) {
           tick(0);
           const auto &bound=q.expressions.at(id);
@@ -2310,10 +2395,14 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder) {
             }
           }
         }
-    for(const auto &q:c.model.queries)for(const auto &window:q.namedWindows) {
-      tick(0);ModelExpression declaration;declaration.window=window.specification;declaration.origin=window.origin;
-      declaration.operands.push_back(0);declaration.operands.insert(declaration.operands.end(),window.keys.begin(),window.keys.end());
-      windowTypes(q,declaration);
+      }
+    for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
+      const auto &q = c.model.queries[qi];
+      for(const auto &window:q.namedWindows) {
+        tick(0);ModelExpression declaration;declaration.window=window.specification;declaration.origin=window.origin;
+        declaration.operands.push_back(0);declaration.operands.insert(declaration.operands.end(),window.keys.begin(),window.keys.end());
+        windowTypes(q,declaration);
+      }
     }
   }
 
@@ -2388,10 +2477,12 @@ SqlType detail::dorisProjectionType(Compilation &c, const ModelStatement &query,
   return project(project, root, 0);
 }
 
-void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder) {
-  TypeInferenceEngine(compilation).run(bindingOrder);
+void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &bindingOrder,
+                   std::size_t startQuery, std::size_t startBinding) {
+  TypeInferenceEngine(compilation).run(bindingOrder, startQuery, startBinding);
   if (compilation.dialect != Dialect::Trino) return;
-  for (const auto &query : compilation.model.queries) {
+  for (std::size_t qi = startQuery; qi < compilation.model.queries.size(); ++qi) {
+    const auto &query = compilation.model.queries[qi];
     checkStop(compilation);
     if (!query.trinoSession || query.trinoSession->action != TrinoSessionAction::SetTimeZone ||
         !query.trinoSession->value) continue;

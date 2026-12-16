@@ -4,8 +4,8 @@
 #include "source_prefix.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
+#include "quesail/sql/lexical_rules.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
 #include <cctype>
@@ -13,14 +13,55 @@
 #include <unordered_set>
 
 namespace quesail::sql {
+static compiler::DialectProfile toCompilerProfile(Dialect dialect) {
+    using D = compiler::Dialect;
+    using E = compiler::SqlExtension;
+    switch (dialect) {
+    case Dialect::SQLite: return {D::SQLite, E::None};
+    case Dialect::MySQL: return {D::MySQL, E::None};
+    case Dialect::PostgreSQL: return {D::PostgreSQL, E::None};
+    case Dialect::Oracle: return {D::Oracle, E::None};
+    case Dialect::SQLServer: return {D::SQLServer, E::None};
+    case Dialect::Firebird: return {D::Firebird, E::None};
+    case Dialect::Trino: return {D::Trino, E::None};
+    case Dialect::SparkSql: return {D::SparkSql, E::None};
+    case Dialect::GoogleSql: return {D::GoogleSql, E::None};
+    case Dialect::Databend: return {D::Databend, E::None};
+    case Dialect::Snowflake: return {D::Snowflake, E::None};
+    case Dialect::Impala: return {D::Impala, E::None};
+    case Dialect::Dremio: return {D::Dremio, E::None};
+    case Dialect::Kylin: return {D::Kylin, E::None};
+    case Dialect::SapHana: return {D::SapHana, E::None};
+    case Dialect::Phoenix: return {D::Phoenix, E::None};
+    case Dialect::Informix: return {D::Informix, E::None};
+    case Dialect::Vertica: return {D::Vertica, E::None};
+    case Dialect::Teradata: return {D::Teradata, E::None};
+    case Dialect::Exasol: return {D::Exasol, E::None};
+    case Dialect::QuestDb: return {D::QuestDb, E::None};
+    case Dialect::InfluxDb3: return {D::InfluxDb3, E::None};
+    case Dialect::CnosDb: return {D::CnosDb, E::None};
+    case Dialect::Tdengine: return {D::Tdengine, E::None};
+    case Dialect::IoTDbTable: return {D::IoTDbTable, E::None};
+    case Dialect::Access: return {D::Access, E::None};
+    case Dialect::InterSystems: return {D::Iris, E::None};
+    case Dialect::IoTDbTree: return {D::IoTDbTree, E::None};
+    case Dialect::H2: return {D::H2, E::None};
+    case Dialect::H2MsSqlServer: return {D::H2, E::H2MsSqlServer};
+    case Dialect::HsqlDb: return {D::HsqlDb, E::None};
+    case Dialect::CockroachDb: return {D::PostgreSQL, E::CockroachDb};
+    case Dialect::ClickHouse: return {D::MySQL, E::ClickHouse};
+    }
+    return {D::PostgreSQL, E::None};
+}
 static bool wordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
 static bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) || c == '$'; }
 static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientLineHandler *lines) {
     LexResult out;
     const auto first = detail::sqlTextStart(s);
     std::size_t i = first;
+    const auto profile = toCompilerProfile(dialect);
+    const auto flags = lexical::flagsForProfile(profile);
     const bool h2 = isH2LexicalDialect(dialect);
-    const bool tdengine = dialect == Dialect::Tdengine;
     bool h2BracketIdentifiers = dialect == Dialect::H2MsSqlServer;
     std::size_t h2Words = 0;
     std::string_view h2Mode;
@@ -65,10 +106,6 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
         } else h2ModePrefix = false;
     };
     const bool google = dialect == Dialect::GoogleSql;
-    const bool snowflake = dialect == Dialect::Snowflake;
-    const bool databend = dialect == Dialect::Databend;
-    const bool nestedComments = isPostgresLexicalDialect(dialect) || dialect == Dialect::SQLServer ||
-        dialect == Dialect::SparkSql || h2;
     const bool impala = dialect == Dialect::Impala;
     const bool warehouse = google || dialect == Dialect::SparkSql || impala;
     while (i < s.size()) {
@@ -123,68 +160,27 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
                 continue;
             }
         }
-        if ((s[i] == '-' && (dialect == Dialect::MySQL ? detail::mySqlDashComment(s, i)
-                                                        : s.substr(i, 2) == "--")) ||
-            ((dialect == Dialect::MySQL || google) && s[i] == '#') || (h2 && s.substr(i, 2) == "//")) {
-            const bool crEndsComment = google || h2 || dialect == Dialect::SQLServer || isPostgresLexicalDialect(dialect);
-            while (i < s.size() && s[i] != '\n' && (!crEndsComment || s[i] != '\r')) ++i;
+        if (const auto commentEnd = lexical::scanLineComment(s, i, flags); commentEnd > i) {
+            i = commentEnd;
             emit(TokenKind::Comment, start);
-        } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
-            i += 2; int depth = 1;
-            while (i < s.size() && depth) {
-                if (nestedComments && s.substr(i, 2) == "/*") { ++depth; i += 2; }
-                else if (s.substr(i, 2) == "*/") { --depth; i += 2; }
-                else ++i;
-            }
-            if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
+        } else if (const auto block = lexical::scanBlockComment(s, i, flags.nestedComments); block.matched) {
+            i = block.end;
+            if (!block.closed) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
-        } else if (s[i] == '$' && (isPostgresLexicalDialect(dialect) || dialect == Dialect::Trino ||
-                   ((snowflake || databend || h2 || dialect == Dialect::SparkSql || dialect == Dialect::Vertica) && s.substr(i, 2) == "$$"))) {
-            auto end = i + 1;
-            while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
-            if (end < s.size() && s[end] == '$') {
-                const auto tag = s.substr(i, end - i + 1);
-                auto close = s.find(tag, end + 1);
-                if (close == std::string_view::npos) { i = s.size(); out.diagnostics.push_back({start, "美元引号字符串未结束"}); }
-                else i = close + tag.size();
-                emit(TokenKind::String, start);
-            } else { ++i; emit(TokenKind::Symbol, start); }
-        } else if (((isPostgresLexicalDialect(dialect) || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
-                   (isPostgresLexicalDialect(dialect) && i + 1 < s.size() && s[i + 1] == '\'' &&
-                    (s[i] == 'B' || s[i] == 'b' || s[i] == 'X' || s[i] == 'x')) ||
-                   s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || tdengine || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access || h2BracketIdentifiers) && s[i] == '[') ||
-                   (dialect == Dialect::Access && s[i] == '#')) {
-            if (s[i] == 'U' || s[i] == 'u') i += 2;
-            else if (isPostgresLexicalDialect(dialect) &&
-                     (s[i] == 'B' || s[i] == 'b' || s[i] == 'X' || s[i] == 'x')) ++i;
-            const char opening = s[i++], closing = opening == '[' ? ']' : opening;
-            bool closed = false;
-            const bool pgEscape = isPostgresLexicalDialect(dialect) && opening == '\'' && start > 0 &&
-                (s[start - 1] == 'e' || s[start - 1] == 'E') &&
-                (start == 1 || !wordPart(s[start - 2]));
-            // MySQL backticks delimit identifiers (including @-variables).
-            // Only a doubled backtick escapes the delimiter, as in the compiler.
-            // Only a lower-case b introduces CockroachDB byte escapes. An
-            // escaped quote must not expose a semicolon or a parameter.
-            const bool byteEscape = dialect == Dialect::CockroachDb && s[start] == 'b' && opening == '\'';
-            const bool backslashEscapes = pgEscape || byteEscape ||
-                ((dialect == Dialect::MySQL || tdengine) && opening != '`') ||
-                ((snowflake || databend) && opening == '\'');
-            while (i < s.size()) {
-                if (s[i] == '\\' && backslashEscapes && i + 1 < s.size()) { i += 2; continue; }
-                if (s[i++] == closing) {
-                    if (opening != '#' && (opening != '[' || dialect == Dialect::SQLServer || dialect == Dialect::Access) && i < s.size() && s[i] == closing) { ++i; continue; }
-                    closed = true; break;
-                }
-            }
-            if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
-            const bool string = opening == '\'' || opening == '#' ||
-                (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access || tdengine));
-            emit(string ? TokenKind::String : TokenKind::Identifier, start);
-        } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
-                       ? detail::alternativeQuoteOffset(s.substr(i), dialect == Dialect::Oracle) : 0) {
+        } else if (const auto dollar = flags.dollarQuoting ? lexical::scanDollarQuote(s, i, flags.doubleDollarOnly) : lexical::ScanResult{};
+                   dollar.matched) {
+            i = dollar.end;
+            if (!dollar.closed) out.diagnostics.push_back({start, "美元引号字符串未结束"});
+            emit(TokenKind::String, start);
+        } else if (s[i] == '$' && flags.dollarQuoting) {
+            ++i;
+            emit(TokenKind::Symbol, start);
+        } else if (const auto quoted = lexical::scanQuotedToken(s, i, flags, h2BracketIdentifiers); quoted.matched) {
+            i = quoted.end;
+            if (!quoted.closed) out.diagnostics.push_back({start, "引号未闭合"});
+            emit(quoted.isString ? TokenKind::String : TokenKind::Identifier, start);
+        } else if (const auto delimiter = flags.alternativeQuote
+                       ? detail::alternativeQuoteOffset(s.substr(i), flags.alternativeQuoteOracle) : 0) {
             const auto quote = detail::alternativeQuote(s.substr(i), delimiter);
             const auto end = s.find(quote.terminator, i + quote.payloadOffset);
             if (end == std::string_view::npos) {
@@ -220,26 +216,11 @@ static LexResult scan(std::string_view s, Dialect dialect, const detail::ClientL
             while (i < s.size() && (wordPart(s[i]) || (dialect == Dialect::Oracle && s[i] == '#')) &&
                    (dialect != Dialect::ClickHouse || static_cast<unsigned char>(s[i]) < 128)) ++i;
             emit(TokenKind::Word, start);
-        } else if (dialect == Dialect::CockroachDb && s.substr(i, 3) == ":::") {
-            i += 3;
-            emit(TokenKind::Symbol, start);
-        } else if ((dialect == Dialect::PostgreSQL || dialect == Dialect::CockroachDb) && s[i] == '<' &&
-                   compiler::postgresDistanceOperator({compiler::Dialect::PostgreSQL,
-                       dialect == Dialect::CockroachDb ? compiler::SqlExtension::CockroachDb : compiler::SqlExtension::None},
-                       s.substr(i, 3)) != compiler::PostgresDistance::None) {
-            i += 3;
-            emit(TokenKind::Symbol, start);
         } else if (std::isdigit(static_cast<unsigned char>(s[i]))) {
             while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '.')) ++i;
             emit(TokenKind::Number, start);
         } else {
-            ++i;
-            if (i < s.size() && (s.substr(start, 2) == "<=" || s.substr(start, 2) == ">=" ||
-                s.substr(start, 2) == "<>" || s.substr(start, 2) == "!=" || s.substr(start, 2) == "||" ||
-                s.substr(start, 2) == "::" || s.substr(start, 2) == "->")) {
-                ++i;
-                if (s.substr(start, 2) == "->" && i < s.size() && s[i] == '>') ++i;
-            }
+            i = lexical::scanMultiCharOperator(s, i, profile);
             emit(TokenKind::Symbol, start);
         }
     }

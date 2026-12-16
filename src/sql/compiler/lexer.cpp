@@ -4,6 +4,7 @@
 #include "polardb_postgres.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
+#include "quesail/sql/lexical_rules.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/client_line.hpp"
@@ -308,19 +309,9 @@ public:
               "executable comments and optimizer hints are not supported yet");
           break;
         }
-        i += 2;
-        std::size_t depth = 1;
-        while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere || h2 || monetDb)) {
-            ++depth;
-            i += 2;
-          } else if (s.compare(i, 2, "*/") == 0) {
-            --depth;
-            i += 2;
-          } else
-            ++i;
-        }
-        if (depth)
+        const auto block = lexical::scanBlockComment(s, i, pg || mssql || spark || sqlAnywhere || h2 || monetDb);
+        i = block.end;
+        if (!block.closed)
           error(start, "unterminated block comment");
         else
           emit(TokenKind::Comment, start);

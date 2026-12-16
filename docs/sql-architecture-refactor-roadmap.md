@@ -59,11 +59,11 @@ flowchart LR
 - [x] **0.2 物理切片超大 `.cpp`**：将 `script_context.cpp`（8,455 行）拆分为基础解析/查询、脚本观察（`script_context_observe.cpp`）和方言扩展观察（`script_context_dialects.cpp`）；将 `type_inference.cpp`（7,493 行）拆分为规则辅助（`type_inference_rules.cpp`）、核心推理（`type_inference.cpp`）与调用重载推理（`type_inference_calls.cpp`）。
 - **验收标准**：`compiler.hpp` 正文 < 150 行；所有新建头文件可独立编译；全量 CTest 100% 通过。
 
-### Phase 1：词法与语义单轨化（消灭双 Lexer 与 `ValueType`）
-- [ ] **1.1 统一词法层**：将 `src/sql/compiler/lexer.cpp` 下沉为无 AST 依赖的独立底层库/模块，`src/sql/lexer.cpp` 改写为薄适配层转发至统一 Lexer（保持 88 个上层调用方兼容并逐步收口）。
-- [ ] **1.2 彻底退役粗粒度 `ValueType`**：把 `inferModelTypes` 独有逻辑迁入 `type_inference`，先改为由 `SqlType` 派生，验证零回归后移除 `ModelExpression::type` 等冗余字段，全仓统一使用 `TypeId` / `SqlType`。
-- [ ] **1.3 数据驱动算子与函数目录**：扩展 `operator_catalog`，将常见内建函数返回类型、聚合/窗口分类与跨方言规范签名表化，减少散落的 `if/else`。
-- **验收标准**：词法双份逻辑归零；全仓消除 `ModelExpression::type` 旧通道；类型与语法全部测试通过。
+### Phase 1：词法与语义单轨化（消灭双 Lexer 与 `inferModelTypes` 双轨）
+- [x] **1.1 统一词法层**：抽出零 AST 依赖的 `include/quesail/sql/lexical_rules.hpp` + `src/sql/compiler/lexical_rules.cpp`（统一各 dialect 词法标志与注释/Dollar-Quote/引号/多字符算子扫描），重构 `src/sql/lexer.cpp` 为薄适配层并复用至 `src/sql/compiler/lexer.cpp`。
+- [x] **1.2 退役 `inferModelTypes` 并单轨化语义类型推导**：将 `inferModelTypes` 独有的 fallback 规则迁入 `TypeInferenceEngine`，彻底删除 `inferModelTypes`；将 `inferSqlTypes` 改为按根语句增量运行于 `script.observe(...)` 之前（配合 `Lowering::refreshDerivedTableDefinition` 与 `syncDerivedOutputTables`），由 `SqlType` 通过 `valueCategory(type)` 统一同步导出 `ModelExpression::type`（消除前后端各自猜类型通道；结构体字段清理并入 Phase 2 瘦身）。
+- [x] **1.3 数据驱动算子返回规则目录**：在 `operator_catalog.hpp` 新增 `OperatorResultRule`（`Unknown`/`Fixed`/`FromFirst`/`Common`/`CommonFromSecond`）与 `OperatorInfo::resultRule()`，收敛 `type_inference_calls.cpp` 内建函数返回类型推导。
+- **验收标准**：双份 `inferModelTypes` 逻辑归零；词法核心规则收敛单轨；`quesail-sql-*` 10/10 与全量 CTest/UI 测试通过。
 
 ### Phase 2：核心 IR 瘦身（Side-Table 方言扩展机制）
 - [ ] **2.1 提纯核心 `ModelExpression` / `Statement` 字段**：保留跨方言公共语义热字段。
@@ -101,3 +101,7 @@ flowchart LR
   - 头文件拆分：`compiler.hpp`（7,824 → **90 LOC**），拆出 `source.hpp`（94）、`dialect.hpp`（375）、`ast_expr.hpp`（1,254）、`ast_stmt.hpp`（4,915）、`catalog.hpp`（558）、`model_ir.hpp`（597），全部支持独立编译；收窄 `dialect_features.hpp`、`operator_catalog.hpp`、`literal_facts.hpp`、`extremum.hpp`、`oracle_null_functions.hpp`、`formatter.hpp`、`outline.hpp`、`script_context.hpp`、`alias_references.hpp` 等 9 处轻量头包含（并同步更新 `scripts/audit-sql-grammar-candidates.py` 读取 `source.hpp`）。
   - 巨型 TU 切片：`script_context.cpp`（8,455 → `script_context_internal.hpp` 1,329 + `script_context.cpp` 2,391 + `script_context_observe.cpp` 4,069 + `script_context_dialects.cpp` 706）；`type_inference.cpp`（7,493 → `type_inference_internal.hpp` 2,564 + `type_inference_rules.cpp` 918 + `type_inference_calls.cpp` 1,670 + `type_inference.cpp` 2,457）。
   - 验证结果：全量构建（1041/1041）0 错误通过；除 `quesail-ui` 因 CTest 硬 240s 超时（独立执行 `quesail-ui-tests` 共 328 passed, 0 failed, 14 skipped, 237.4s）外，70/70 CTest 全部通过；`bash scripts/check-ui-standards.sh` 8/8 通过。
+- **Phase 1（已完成）**：
+  - 统一词法规则层：新增 `include/quesail/sql/lexical_rules.hpp` + `src/sql/compiler/lexical_rules.cpp`，重构 `src/sql/lexer.cpp`（摆脱 `compiler.hpp` 依赖并复用 `lexical::*`）及 `src/sql/compiler/lexer.cpp`（复用 `scanBlockComment`）；新增客户端 `CoreTest` 与编译器 `unifiedLexerRulesParity` 校验。
+  - 退役双轨类型推断与目录化：`operator_catalog.hpp` 新增 `OperatorResultRule`；删除 `semantic.cpp` / `parser.hpp` / `model_select.cpp` 中的 `inferModelTypes`，在 `type_inference.cpp` / `type_inference_calls.cpp` 中按根语句增量执行 `inferSqlTypes` 并同步视图与衍生表定义；新增 `phase1TypeCategoryParity` 校验。
+  - 验证结果：`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（167.3s）；`bash scripts/check-ui-standards.sh` 8/8 通过。

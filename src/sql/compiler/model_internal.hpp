@@ -151,6 +151,7 @@ public:
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr);
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id);
+  void refreshDerivedTableDefinition(QueryId root);
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatchResults();
 
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> takeMySqlExpressionWrites() {
@@ -509,7 +510,7 @@ private:
                                       std::vector<DuckDbFieldName> &names);
   void prepareDuckDbColumns(ModelSelect &query);
   enum class OutputUse { Shape, Relation, CheckExclusions, PostgresView };
-  TableDefinition output(const ModelSelect &m, OutputUse use = OutputUse::Shape);
+  TableDefinition output(const ModelSelect &m, OutputUse use = OutputUse::Shape, bool quiet = false);
   struct Lookup {
     std::vector<ColumnBinding> bindings;
     bool qualifier = false, complete = true, ambiguousQualifier = false;

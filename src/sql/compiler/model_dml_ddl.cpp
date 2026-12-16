@@ -2393,7 +2393,11 @@ void Lowering::finishValuesOutput(ModelSelect &q) {
         continue;
       }
       for (std::size_t i = 0; i < row.size(); ++i) {
-        const auto cell = q.expressions[row[i]].type;
+        const auto *cellExpr = &q.expressions[row[i]];
+        while (cellExpr->kind == ExprKind::Unary && cellExpr->operands.size() == 1 &&
+               (cellExpr->value == "+" || cellExpr->value == "-"))
+          cellExpr = &q.expressions[cellExpr->operands.front()];
+        const auto cell = cellExpr->kind == ExprKind::Number ? cellExpr->type : q.expressions[row[i]].type;
         auto &column = columns[i].type;
         if (c.dialect == Dialect::Trino) {
           auto &fact = columns[i].sqlType;

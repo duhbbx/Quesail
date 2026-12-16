@@ -1827,7 +1827,6 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       bind(m, m.offset, {}, false, ctes, {}, pendingQueries,
            std::make_shared<const Shape>());
       const auto id = m.id;
-      inferModelTypes(m, {c.dialect, c.options.extension});
       c.model.queries[id - 1] = std::move(m);
       bindingOrder.push_back(id);
       return id;
@@ -6245,7 +6244,6 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       validateSqlServerSequenceDefaults(m);
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
-    inferModelTypes(m, {c.dialect, c.options.extension});
     if (m.derbyCursor && m.derbyCursor->mode == DerbyCursorMode::Update) validateDerbyUpdatableCursor(s, m);
     if (!m.rowLocks.empty() && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresRowLocks)) {
       const auto features = inspectQueryFeatures(m, c.dialect, c.options.limits.nodes, c.options.shouldStop);

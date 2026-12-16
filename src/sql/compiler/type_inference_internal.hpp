@@ -102,6 +102,7 @@ public:
   Compilation &c;
   std::vector<std::vector<unsigned char>> states;
   std::vector<std::vector<bool>> nullableTables;
+  std::size_t startQuery_ = 0;
   std::size_t visits=0;
   std::map<std::uint32_t,std::shared_ptr<const SqlType>> localTypes;
   const SqlType *localType(std::uint32_t symbol) const {
@@ -2093,6 +2094,7 @@ public:
       const auto first = c.model.roots[root] - 1;
       const auto end = root + 1 == c.model.roots.size() ?
           c.model.queries.size() : c.model.roots[root + 1] - 1;
+      if (end <= startQuery_) continue;
       std::map<std::string_view, Evidence> candidates;
       for (auto index = std::size_t(first); index < end; ++index) {
         const auto &q = c.model.queries[index];
@@ -2558,7 +2560,8 @@ public:
     for (const auto &clause : q.mergeClauses) inserted(clause.columns, clause.values);
   }
 
-  void run(const std::vector<QueryId> &bindingOrder);
+  void run(const std::vector<QueryId> &bindingOrder,
+           std::size_t startQuery = 0, std::size_t startBinding = 0);
 };
 } // namespace type_inference_detail
 } // namespace quesail::sql::compiler

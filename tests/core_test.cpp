@@ -4083,6 +4083,27 @@ private slots:
             language.extension = sc::SqlExtension::Vastbase;
             QVERIFY(sc::checkSqlScript(sc::Dialect::PostgreSQL, source, language).ok());
         }
+        {
+            const std::string pg = "/* outer /* nested */ comment */ SELECT E'a\\'b', $$body$$, a <-> b, j->>'k';";
+            const auto r = sql::lex(pg, sql::Dialect::PostgreSQL);
+            QVERIFY(r.diagnostics.empty());
+            QVERIFY(!r.tokens.empty() && r.tokens.front().kind == sql::TokenKind::Comment);
+            QCOMPARE(pg.substr(r.tokens.front().begin, r.tokens.front().end - r.tokens.front().begin),
+                     std::string("/* outer /* nested */ comment */"));
+            const std::string h2 = "SET MODE MSSQLServer; SELECT [col];";
+            const auto h2Toks = sql::lex(h2, sql::Dialect::H2);
+            QVERIFY(h2Toks.diagnostics.empty() && !h2Toks.tokens.empty() && h2Toks.tokens.back().h2BracketIdentifiers);
+            const std::string ora = "SELECT q'[hello]' FROM dual;";
+            const auto oraToks = sql::lex(ora, sql::Dialect::Oracle);
+            QVERIFY(oraToks.diagnostics.empty());
+            QVERIFY(std::any_of(oraToks.tokens.begin(), oraToks.tokens.end(), [&](const auto &tok) {
+                return tok.kind == sql::TokenKind::String &&
+                       ora.substr(tok.begin, tok.end - tok.begin) == "q'[hello]'";
+            }));
+            const std::string cr = "SELECT 1:::int, b'a\\'b';";
+            const auto crToks = sql::lex(cr, sql::Dialect::CockroachDb);
+            QVERIFY(crToks.diagnostics.empty());
+        }
     }
     void polarDbHintStatementSources() {
         using namespace quesail;

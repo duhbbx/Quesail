@@ -4,6 +4,13 @@
 namespace quesail::sql::compiler {
 // Immutable, dialect-aware builtin signatures. This is intentionally separate
 // from the catalog of deployed routines and from parser keyword recognition.
+enum class OperatorResultRule {
+  Unknown,
+  Fixed,
+  FromFirst,
+  Common,
+  CommonFromSecond
+};
 struct OperatorInfo {
   std::string name;
   RoutineKind kind = RoutineKind::Unknown;
@@ -18,6 +25,13 @@ struct OperatorInfo {
   std::shared_ptr<const std::vector<SqlType>> nativeParameters;
   std::shared_ptr<const std::vector<RoutineFormalParameter>> nativeFormals;
   const TableDefinition *(*nativeTableResult)(const LanguageOptions &) = nullptr;
+  OperatorResultRule resultRule() const {
+    if (fixedResult != ValueType::Unknown) return OperatorResultRule::Fixed;
+    if (resultFromFirst) return OperatorResultRule::FromFirst;
+    if (commonResult)
+      return (name == "IF" || name == "NVL2") ? OperatorResultRule::CommonFromSecond : OperatorResultRule::Common;
+    return OperatorResultRule::Unknown;
+  }
 };
 // Partial native aggregate signature/result facts. Unknown attributes stay
 // unknown; descriptor equality alone is not cross-engine execution equivalence.

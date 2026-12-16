@@ -459,6 +459,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
   auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
   const auto initialExtension = c.options.extension;
+  std::size_t inferredQueries = 0;
+  std::size_t inferredBindings = 0;
   for (const auto &statement : c.statements) {
     const auto errors = c.diagnostics.size();
     const auto root = [&] {
@@ -523,7 +525,12 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       if (query.sqlServerExecute)
         query.sqlServerExecute->embeddedBatch = analyzeSqlServerDynamicBatch(c, query, &script, remainingEmbeddedBytes);
     }
-    if (c.diagnostics.size() == errors)
+    const bool observeOk = c.diagnostics.size() == errors;
+    inferSqlTypes(c, bindingOrder, inferredQueries, inferredBindings);
+    inferredQueries = c.model.queries.size();
+    inferredBindings = bindingOrder.size();
+    lower.refreshDerivedTableDefinition(root);
+    if (observeOk)
       if (auto error = script.observe(c.model, root)) {
         c.report(error->code, error->range, error->message);
         if (error->code == DiagnosticCode::ResourceLimit)
@@ -531,7 +538,6 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       }
   }
   validateModelSemantics(c, bindingOrder);
-  inferSqlTypes(c, bindingOrder);
   if (c.dialect == Dialect::SQLServer) validateSqlServerSwitchPartitions(c);
   if (c.dialect == Dialect::QuestDb) validateQuestDbTimeJoins(c, bindingOrder);
   if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)

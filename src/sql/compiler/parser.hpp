@@ -255,10 +255,10 @@ inline constexpr std::string_view mySqlLiteralCharsets[] = {
 std::string mySqlLiteralCharacterSet(std::string_view introducer);
 void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
-void inferSqlTypes(Compilation &, const std::vector<QueryId> &);
+void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
+                   std::size_t startQuery = 0, std::size_t startBinding = 0);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
-void inferModelTypes(ModelSelect &, DialectProfile);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
 std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
