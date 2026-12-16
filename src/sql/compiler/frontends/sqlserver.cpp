@@ -827,7 +827,7 @@ bool SQLServerParser::functionNameToken() const {
   if (current().kind==TokenKind::Word && (at("COALESCE") || at("NULLIF") || at("ISNULL") || at("LEFT") ||
       at("RIGHT") || at("CONTAINS") || at("FREETEXT") || at("CONVERT") || at("TRY_CONVERT") ||
       (at("OPTION") && at("(", 1)))) return true;
-  return Parser::functionNameToken();
+  return Parser::defaultFunctionNameToken();
 }
 bool SQLServerParser::contextualIdentifier(std::string_view word) const {
   // RETURNING is an unreserved JSON clause identifier in T-SQL, unlike the
@@ -886,7 +886,7 @@ void SQLServerParser::selectPrefix(SelectStatement &s) {
   if (at("TOP")) s.limit = sqlServerTopLimit(true);
 }
 void SQLServerParser::dmlTop(Statement &statement) {
-  if (context_.options.extension != SqlExtension::None) return Parser::dmlTop(statement);
+  if (context_.options.extension != SqlExtension::None) return Parser::defaultDmlTop(statement);
   if (at("TOP")) statement.limit = sqlServerTopLimit(false);
 }
 RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
@@ -923,7 +923,7 @@ ExprId SQLServerParser::topExpression() {
     scalar.query = query;
     return node(std::move(scalar));
   }
-  return limitValue();
+  return Parser::limitValue();
 }
 void SQLServerParser::validateTopPercent() const {
   if (context_.options.extension != SqlExtension::None)
@@ -1116,7 +1116,7 @@ int SQLServerParser::precedence(std::string_view op) const {
     return 50;
   if (op == "UNARY")
     return 81;
-  return Parser::precedence(op);
+  return Parser::defaultPrecedence(op);
 }
 ExprId Parser::sqlServerSequenceValue() {
   if (featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)

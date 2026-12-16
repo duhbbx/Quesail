@@ -1788,6 +1788,9 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         text(")");
         operands(e);
         break;
+      case ExprKind::Error:
+        fail("recovered syntax error expression cannot be emitted as valid SQL");
+        break;
       case ExprKind::Row:
         if (e.value == "tuple") {
           if (targetExtension != SqlExtension::ClickHouse || program.sourceExtension != SqlExtension::ClickHouse)

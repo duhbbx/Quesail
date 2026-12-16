@@ -120,7 +120,7 @@ std::string pgPublicationOperationsText(const PgPublicationOperations &operation
   return result;
 }
 
-Statement Parser::postgresPublicationStatement() {
+Statement Parser::defaultPostgresPublicationStatement() {
   fail("publication DDL requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 

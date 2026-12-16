@@ -124,7 +124,7 @@ TransactionEffect pgSubscriptionEffect(const ModelPgSubscription &subscription) 
       ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
 }
 
-Statement Parser::postgresSubscriptionStatement() {
+Statement Parser::defaultPostgresSubscriptionStatement() {
   fail("subscription DDL requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 

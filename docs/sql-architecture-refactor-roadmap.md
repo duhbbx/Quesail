@@ -72,9 +72,9 @@ flowchart LR
 - **验收标准**：`ModelExpression` 结构体字段数量显著下降（目标 ≤ 20 个核心字段）；内存与回归测试全部通过。
 
 ### Phase 3：语法层容错升级与前端继承扁平化
-- [ ] **3.1 三层错误恢复（Parser Recovery）**：在脚本语句分隔符、SELECT 子句边界（`SELECT/FROM/WHERE/GROUP/HAVING/WINDOW/QUALIFY/ORDER/LIMIT`）与括号/逗号列表引入同步恢复，输出 `ExprKind::Error` 占位节点而非整句丢弃。
-- [ ] **3.2 多诊断收集与补全联动**：允许单条语法错误语句输出多处精确红线，并让 `completion` 直接利用错误恢复后的 `FROM`/别名上下文，清理脆弱补丁。
-- [ ] **3.3 拆解 125 个虚函数的 `Parser` 基类**：抽取静态 `DialectCapabilities` 位图与特性表，将方言差异收敛为组合式小型 Parser Hook 接口（Stmt / Expr / Ddl / Type），解除 `parser.cpp` 对具体方言头的反向依赖。
+- [x] **3.1 三层错误恢复（Parser Recovery）**：在脚本语句分隔符、SELECT 子句边界（`SELECT/FROM/WHERE/GROUP/HAVING/WINDOW/QUALIFY/ORDER/LIMIT`）与括号/逗号列表引入同步恢复，输出 `ExprKind::Error` 占位节点而非整句丢弃。
+- [x] **3.2 多诊断收集与补全联动**：允许单条语法错误语句输出多处精确红线，并让 `completion` 直接利用错误恢复后的 `FROM`/别名上下文，清理脆弱补丁。
+- [x] **3.3 拆解 125 个虚函数的 `Parser` 基类**：抽取静态 `DialectCapabilities` 位图与特性表，将方言差异收敛为组合式小型 Parser Hook 接口（Stmt / Expr / Ddl / Type），解除 `parser.cpp` 对具体方言头的反向依赖。
 - **验收标准**：错误恢复与补全测试新增覆盖坏语法场景；`Parser` 虚函数数量大幅压降（目标 < 35）；772+ 语法回归全绿。
 
 ### Phase 4：打通分级转换与迁移引擎（终结 147 处正则双轨）
@@ -109,3 +109,8 @@ flowchart LR
   - 核心 IR / AST 大型字段间接化：新增 `include/quesail/sql/compiler/ir_box.hpp`（`CopyableBox<T>` / `IndirectOptional<T>`，8 字节深拷贝语义），收缩 `TableSource`（1,864 B → **784 B**）、`Statement`（19,768 B → **3,032 B**）、`ModelTable`（2,000 B → **912 B**）、`ModelStatement`（22,872 B → **3,880 B**）。
   - 稀疏方言扩展载荷与消费者收敛：提纯 `ModelExpression`（88 字段 / 1,344 B → **19 核心热字段 / 240 B**），引入惰性分组 `ModelExpressionExt`（272 B，普通 SQL 表达式 `ext == nullptr` 零分配）及 `ExprDialectPayload` 掩码与 `dialectPayloadMask()` / `hasDialectPayloadOutside()` / `firstDialectPayloadName()` / `forEachDialectPayload()` 统一钩子，收敛 `dump` / `printer` / `conversion` 检查并迁移 ~990 处冷字段调用点；新增 `phase2IrSlimmingAndPayloads` 回归校验。
   - 验证结果：全量构建 0 错误通过；`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（167.9s）；`bash scripts/check-ui-standards.sh` 8/8 通过。
+- **Phase 3（已完成）**：
+  - 三层错误恢复与多诊断收集：新增 `ExprKind::Error`、`Statement::recovered` 与 `Compilation::recoveredStatements`（保持 `Compilation::statements` 严格承载完整语句）；在语句分隔符、SELECT 子句边界（`projections` / `FROM` / `PREWHERE` / `WHERE` / `GROUP BY` / `HAVING` / `QUALIFY` / `WINDOW` / `ORDER BY` / `queryTail`）与括号逗号参数列表实现受预算约束的同步恢复；新增 `phase3ParserRecoveryAndMultiDiagnostics` 校验。
+  - 补全作用域联动：新增 `Completer::recoveredAstScope`（含 CTE 列推导与 `JOIN ON` 子树/左到右 `FROM` 可见性边界），优先消费错误恢复后的部分 AST 作用域；新增 4 组断句补全回归测试。
+  - `Parser` 虚继承扁平化与头文件解耦：新增 `parser_hooks.hpp`（`DialectCapabilities` + `ParserStmtHooks`/`ParserQueryHooks`/`ParserExprHooks`/`ParserDdlHooks`/`ParserTypeHooks` 函数指针表）与 `parser_dialect_bridge.cpp`，将 `Parser` 虚函数由 **125 → 21**，扁平迁移 `frontends.hpp` 104 组扩展覆写，并移除 `parser.cpp` 全部 9 个具体方言头反向依赖。
+  - 验证结果：全量构建（1043/1043）0 错误通过；`quesail-sql-*` 10/10 通过；全量 CTest（`-E "^quesail-ui$"`）70/70 通过（46.21s）；独立 `quesail-ui-tests` 328 passed / 0 failed / 14 skipped（169.4s）；`bash scripts/check-ui-standards.sh` 8/8 通过。

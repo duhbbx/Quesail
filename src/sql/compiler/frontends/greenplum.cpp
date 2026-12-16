@@ -79,7 +79,7 @@ bool GreenplumFamilyParser::createDialectDdl(Statement &statement, DdlSyntax &dd
   if (ddl.mppLayout) fail("CTAS distribution follows its query");
   expect("AS");
   statement.source = storeQuery(select(false, true));
-  createTableQueryTail(ddl);
+  Parser::createTableQueryTail(ddl);
   return true;
 }
 

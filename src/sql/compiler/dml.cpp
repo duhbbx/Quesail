@@ -90,7 +90,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
   } while (eat(","));
   return result;
 }
-Statement Parser::dialectExplain() {
+Statement Parser::defaultDialectExplain() {
   fail("EXPLAIN is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::statement(bool nested) {
@@ -406,15 +406,15 @@ Statement Parser::statement(bool nested) {
     s.recursiveWith = recursive;
   }
   s.range = {begin, previous().range.end};
-  validateDialectStatement(s);
+  if (!statementRecovered_) validateDialectStatement(s);
   endStatement(nested);
   finishDialectStatement(s);
   return s;
 }
-Statement Parser::dialectPrepared() {
+Statement Parser::defaultDialectPrepared() {
   fail("prepared statement control is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
-Statement Parser::sessionStatement() {
+Statement Parser::defaultSessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
 RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
@@ -467,7 +467,7 @@ Statement Parser::roleStatement() {
   }
   return result;
 }
-Statement Parser::callStatement() {
+Statement Parser::defaultCallStatement() {
   if (context_.dialect == Dialect::TiDB)
     fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
   if (context_.dialect == Dialect::SQLite ||
@@ -499,11 +499,12 @@ QueryId Parser::storeQuery(Statement &&s) {
     fail("AST query limit exceeded", DiagnosticCode::ResourceLimit);
   return context_.ast.addQuery(std::move(s));
 }
-void Parser::projections(std::vector<Projection> &out, bool selectList) {
+void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
   const bool oracleReturning = !selectList && context_.dialect == Dialect::Oracle &&
       context_.options.extension == SqlExtension::None;
   do {
     const auto projectionBegin = current().range.begin;
+    try {
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
         ? sqlServerScalarAssignment() : nullptr;
@@ -615,6 +616,12 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     if (!out.empty() && bool(projection.sqlServerAssignment) != bool(out.front().sqlServerAssignment))
       fail("SQL Server SELECT variable assignments cannot be combined with a result projection");
     out.push_back(std::move(projection));
+    } catch (const ParseFailure &) {
+      if (!selectList || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      out.push_back({makeErrorExpr({projectionBegin, current().range.begin}), {}});
+      syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/nested);
+      if (!at(",")) break;
+    }
   } while (eat(","));
 }
 bool Parser::oracleBulkSelectAhead() const {
@@ -746,7 +753,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     out.push_back(std::move(assignment));
   } while (eat(","));
 }
-void Parser::dmlTop(Statement &s) {
+void Parser::defaultDmlTop(Statement &s) {
   if (!dmlGrammar().output || !at("TOP"))
     return;
   expect("TOP");
@@ -1471,7 +1478,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     }
   } while (eat(",") || (context_.options.extension == SqlExtension::XuguDb && at("(")));
 }
-Statement Parser::update() {
+Statement Parser::defaultUpdate() {
   Statement s;
   s.kind = StatementKind::Update;
   expect("UPDATE");

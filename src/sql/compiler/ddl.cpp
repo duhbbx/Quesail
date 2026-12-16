@@ -358,7 +358,7 @@ void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
   expect("PARSER");
   index.parser = namePart();
 }
-IndexElement Parser::mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter, bool alreadyMultiValued) {
+IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, bool alter, bool alreadyMultiValued) {
   IndexElement key;
   const auto begin = current().range.begin;
   const bool suggestArray = nameCompletionProbe_ && !special && !alreadyMultiValued &&
@@ -1714,7 +1714,7 @@ ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
   return sign ? node({ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}}) : value;
 }
 
-void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
+void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
   const auto g = ddlGrammar();
   const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
   const bool oceanBaseMySql = context_.dialect == Dialect::OceanBase;
@@ -2039,19 +2039,15 @@ void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
   if (!at("VIEW")) fail("MySQL view options must be followed by VIEW");
 }
 
-void Parser::materializedViewQueryTail(DdlSyntax &ddl) {
+void Parser::defaultMaterializedViewQueryTail(DdlSyntax &ddl) {
   if (!eat("WITH")) return;
   if (!ddlGrammar().postgres) fail("materialized WITH DATA is PostgreSQL-specific");
   ddl.withNoData = eat("NO");
   expect("DATA");
 }
 
-bool Parser::supportsGeneratedIdentity() const {
-  const auto grammar = ddlGrammar();
-  return grammar.postgres || grammar.oracle || grammar.h2;
-}
 
-void Parser::createTableQueryTail(DdlSyntax &ddl) {
+void Parser::defaultCreateTableQueryTail(DdlSyntax &ddl) {
   if (!ddlGrammar().postgres || !eat("WITH")) return;
   expect("NO");
   expect("DATA");

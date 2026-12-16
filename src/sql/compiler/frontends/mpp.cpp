@@ -134,7 +134,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
 
 void InformixParser::namedTableReference(TableSource &source, bool wildcard, NameCompletionKind role) {
   if (!informixLocationAhead()) {
-    Parser::namedTableReference(source, wildcard, role);
+    Parser::defaultNamedTableReference(source, wildcard, role);
     return;
   }
   auto location = informixLocation();
@@ -178,12 +178,12 @@ void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
   };
   if (at("SKIP") && bound(1)) {
     take();
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
   }
   if ((at("FIRST") || at("LIMIT")) && bound(1)) {
     take();
-    query.limit.count = limitValue();
+    query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
   }
 }
@@ -192,7 +192,7 @@ void InformixParser::pagination(SelectStatement &query) {
   if (!eat("LIMIT")) return;
   if (query.limit.count)
     fail("Informix SELECT already has a row limit", DiagnosticCode::InvalidQueryShape);
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
 }
 
@@ -276,7 +276,7 @@ ExprId VerticaParser::postfix(ExprId value) {
 
 void TeradataParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (eat("WITH")) {
     expect("TIES");
     query.limit.withTies = true;

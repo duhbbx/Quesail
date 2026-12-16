@@ -208,7 +208,7 @@ void RedshiftParser::selectBeforeQuantifier(SelectStatement &query) {
   if (!eat("TOP")) return;
   if (current().kind != TokenKind::Number || current().value.find_first_not_of('0') == std::string::npos)
     fail("Redshift TOP requires a positive integer");
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
 }
 
@@ -217,7 +217,7 @@ void RedshiftParser::queryTail(SelectStatement &query) {
     fail("Redshift TOP cannot share a SELECT with LIMIT", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT")) limitOffset(query, false, true);
   else if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
   }
 }
@@ -385,13 +385,13 @@ SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
 void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
   if (rowSource && !table.name.empty() && completionNameAhead())
     nameCompletionProbe_->expressionKeywords = {"AT", "BEFORE"};
-  if (!historicalReadAhead()) return;
+  if (!Parser::historicalReadAhead()) return;
   if (!rowSource || table.name.empty()) fail("Snowflake Time Travel requires a named read relation");
   table.snowflakeTimeTravel = timeTravel(false);
 }
 
 void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
-  if (!historicalReadAhead()) return;
+  if (!Parser::historicalReadAhead()) return;
   if (table.snowflakeTimeTravel) fail("a Snowflake relation has only one Time Travel clause");
   if (table.query) fail("Snowflake Time Travel cannot be applied to a derived query");
   fail("Snowflake Time Travel must precede the relation alias");
@@ -411,7 +411,7 @@ bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   const std::size_t parts = ddl.object == ObjectKind::Table ? 3 : ddl.object == ObjectKind::Schema ? 2 : 1;
   if (clone->source.size() > parts || ddl.name.size() > parts)
     fail("Snowflake clone name has too many qualifiers");
-  if (historicalReadAhead()) {
+  if (Parser::historicalReadAhead()) {
     if (ddl.temporary) fail("Snowflake historical clones require a nontemporary table");
     clone->snapshot = timeTravel(true);
   }
@@ -476,7 +476,7 @@ bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 void SnowflakeParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
   if (current().kind != TokenKind::Number) fail("Snowflake TOP requires a nonnegative integer");
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
 }
 
@@ -488,12 +488,12 @@ void SnowflakeParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     if (!eat("ROW")) eat("ROWS");
   }
   expect("FETCH");
   if (!eat("FIRST")) eat("NEXT");
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (!eat("ROW")) eat("ROWS");
   eat("ONLY");
   query.limit.syntax = LimitSyntax::Fetch;

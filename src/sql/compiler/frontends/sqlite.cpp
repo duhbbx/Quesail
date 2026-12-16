@@ -37,7 +37,7 @@ bool Parser::sqliteJoinOperator(JoinKind &kind, bool &natural, bool &comma) {
          cross ? JoinKind::Cross : JoinKind::Inner;
   return true;
 }
-Statement Parser::pragmaStatement() {
+Statement Parser::defaultPragmaStatement() {
   fail("PRAGMA requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::sqliteMaintenanceStatement() {
@@ -72,7 +72,7 @@ Statement Parser::sqliteMaintenanceStatement() {
     fail("unexpected token after SQLite maintenance arguments");
   return result;
 }
-Statement Parser::triggerStatement() {
+Statement Parser::defaultTriggerStatement() {
   fail("trigger grammar is unavailable for this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement SQLiteParser::triggerStatement() {
@@ -149,7 +149,7 @@ Statement SQLiteParser::triggerStatement() {
   result.trigger = std::move(trigger);
   return result;
 }
-void Parser::createVirtualTable(DdlSyntax &) {
+void Parser::defaultCreateVirtualTable(DdlSyntax &) {
   fail("CREATE VIRTUAL TABLE requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
@@ -303,7 +303,7 @@ std::pair<std::string, int> SQLiteParser::binaryOperator() const {
   if (at("GLOB"))
     return {"GLOB",60};
   if (at("=="))
-    return {"=", precedence("=")};
+    return {"=", Parser::precedence("=")};
   if (at("||"))
     return {"CONCAT", 100};
   if (at("%"))
@@ -316,6 +316,6 @@ int SQLiteParser::precedence(std::string_view op) const {
     return 60;
   if (op == "<" || op == ">" || op == "<=" || op == ">=")
     return 70;
-  return Parser::precedence(op);
+  return Parser::defaultPrecedence(op);
 }
 } // namespace quesail::sql::compiler

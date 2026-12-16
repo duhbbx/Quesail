@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 namespace quesail::sql::compiler {
-MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {}
+MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
+  hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
+  hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
+}
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   auto grammar = MySQLParser::dmlGrammar();
   grammar.returning = true;

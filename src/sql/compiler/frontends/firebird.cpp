@@ -256,7 +256,7 @@ bool FirebirdParser::nameToken() const {
 }
 
 ExprId FirebirdParser::firstSkipValue() {
-  if (!eat("(")) return limitValue();
+  if (!eat("(")) return Parser::limitValue();
   const auto value = expression();
   requireScalar(value);
   expect(")");
@@ -324,7 +324,7 @@ void FirebirdParser::beforeWriteReturning(Statement &statement) {
 }
 
 Statement FirebirdParser::update() {
-  if (!at("OR", 1)) return Parser::update();
+  if (!at("OR", 1)) return Parser::defaultUpdate();
   Statement statement;
   statement.kind = StatementKind::Insert;
   auto &upsert = statement.firebirdUpsert.emplace();
@@ -355,7 +355,7 @@ Statement FirebirdParser::update() {
     expect(")");
     upsert.matchingOrigin.end = previous().range.end;
   }
-  beforeWriteReturning(statement);
+  Parser::beforeWriteReturning(statement);
   returning(statement);
   upsert.origin.end = previous().range.end;
   return statement;

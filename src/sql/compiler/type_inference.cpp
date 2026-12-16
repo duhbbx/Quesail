@@ -169,6 +169,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     case ExprKind::OracleRecordField:
     case ExprKind::OracleNestedCollectionElement:
+    case ExprKind::Error:
       break;
     case ExprKind::OracleReturningColumn:
       type = child(0);

@@ -11711,6 +11711,78 @@ void phase2IrSlimmingAndPayloads() {
     CHECK(count == 1);
   }
 }
+void phase3ParserRecoveryAndMultiDiagnostics() {
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a +, b FROM users u WHERE x = GROUP BY y HAVING z = ORDER BY");
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() >= 3);
+    CHECK(c->statements.empty());
+    CHECK(c->recoveredStatements.size() == 1);
+    const auto &recovered = c->recoveredStatements.front();
+    CHECK(recovered.recovered);
+    CHECK(recovered.tables.size() == 1);
+    CHECK(c->ast.identifier(recovered.tables.front().name.front().identifier) == "users");
+    bool hasErrorNode = false;
+    for (ExprId id = 1; id <= c->ast.size(); ++id) {
+      if (c->ast.expression(id).kind == ExprKind::Error) {
+        hasErrorNode = true;
+        break;
+      }
+    }
+    CHECK(hasErrorNode);
+    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
+  }
+  {
+    const auto c = compile(Dialect::PostgreSQL, "SELECT 1 + FROM users u");
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() == 1);
+    CHECK(c->recoveredStatements.size() == 1);
+    CHECK(c->recoveredStatements.front().recovered);
+    CHECK(c->recoveredStatements.front().tables.size() == 1);
+  }
+  {
+    const auto c = compile(Dialect::PostgreSQL, "SELECT COALESCE(a +, b) FROM users u");
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() == 1);
+    CHECK(c->recoveredStatements.size() == 1);
+    CHECK(c->recoveredStatements.front().tables.size() == 1);
+    bool hasErrorInsideCall = false;
+    for (ExprId id = 1; id <= c->ast.size(); ++id) {
+      const auto &e = c->ast.expression(id);
+      if (e.kind == ExprKind::Call && e.operands.size() == 2 &&
+          c->ast.expression(e.operands.front()).kind == ExprKind::Error)
+        hasErrorInsideCall = true;
+    }
+    CHECK(hasErrorInsideCall);
+  }
+  {
+    const auto c = compile(Dialect::PostgreSQL, "SELECT * FROM (SELECT a + FROM users u) sub WHERE x = 1");
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() == 1);
+    CHECK(c->recoveredStatements.size() == 1);
+    CHECK(c->recoveredStatements.front().where != 0);
+    bool foundInnerTable = false;
+    for (QueryId qid = 1; qid <= c->ast.queryCount(); ++qid) {
+      const auto &q = c->ast.query(qid);
+      if (!q.tables.empty() && !q.tables.front().name.empty() &&
+          c->ast.identifier(q.tables.front().name.front().identifier) == "users")
+        foundInnerTable = true;
+    }
+    CHECK(foundInnerTable);
+  }
+  {
+    LanguageOptions opts;
+    opts.limits.diagnostics = 2;
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a +, b FROM users u WHERE x = GROUP BY y HAVING z = ORDER BY",
+        opts);
+    CHECK(!c->syntaxValid);
+    CHECK(c->diagnostics.size() <= 2);
+  }
+}
 void malformedInputs() {
   // Deterministic malformed editor input: recovery, progress and bounded
   // output.
@@ -16117,6 +16189,7 @@ int main() {
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
       {"unified lexical rules parity across client and compiler lexers", unifiedLexerRulesParity},
       {"Phase 2 IR slimming and grouped dialect payload hooks", phase2IrSlimmingAndPayloads},
+      {"Phase 3 three-layer parser recovery and multi-diagnostics", phase3ParserRecoveryAndMultiDiagnostics},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

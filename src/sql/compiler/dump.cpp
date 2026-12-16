@@ -562,6 +562,8 @@ const char *kind(ExprKind k, std::string_view value) {
     return "mergeAction";
   case ExprKind::Quantified:
     return "quantified";
+  case ExprKind::Error:
+    return "error";
   }
   return "unknown";
 }

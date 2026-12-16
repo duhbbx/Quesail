@@ -78,7 +78,7 @@ bool PinotParser::customAliasBoundary() const { return at("OPTION") && at("(", 1
 void PinotParser::queryTail(SelectStatement &query) {
   limitOffset(query, true, false);
   if (!query.limit.offset && eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::LimitOffset;
   }
   if (!eat("OPTION")) return;

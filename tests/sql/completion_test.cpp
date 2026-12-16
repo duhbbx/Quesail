@@ -10629,6 +10629,34 @@ int main() {
       check(deptPos != std::size_t(-1) && (rowFnPos == std::size_t(-1) || deptPos < rowFnPos),
             "catalog tables must rank before built-in row-source functions in SQL Server FROM");
     }
+    {
+      // Phase 3: recovered partial AST scope must survive syntax errors before or around the cursor.
+      MemoryCatalog recoveryCatalog;
+      recoveryCatalog.tables.push_back({"app", "public", "users",
+                                        {{"id", ValueType::Integer}, {"email", ValueType::String}}});
+      recoveryCatalog.tables.push_back({"app", "public", "orders",
+                                        {{"order_id", ValueType::Integer}, {"user_id", ValueType::Integer}}});
+      const auto pgComplete = [&](std::string sql) {
+        return complete(Dialect::PostgreSQL, std::move(sql), &recoveryCatalog, "public");
+      };
+      const auto projRecovery = pgComplete("SELECT a +, u.| FROM users u");
+      check(projRecovery.parsedScope, "recovered projection error did not expose parsed AST scope");
+      expect(projRecovery, "email", CompletionKind::Column);
+
+      const auto callRecovery = pgComplete("SELECT COALESCE(a +, u.|) FROM users u");
+      check(callRecovery.parsedScope, "recovered function call argument error did not expose parsed AST scope");
+      expect(callRecovery, "email", CompletionKind::Column);
+
+      const auto joinWhereRecovery = pgComplete(
+          "SELECT * FROM users u JOIN orders o ON u.id = o.user_id WHERE u.id = AND o.|");
+      check(joinWhereRecovery.parsedScope, "recovered WHERE error lost JOIN alias scope");
+      expect(joinWhereRecovery, "order_id", CompletionKind::Column);
+
+      const auto cteRecovery = pgComplete(
+          "WITH active AS (SELECT id, email FROM users) SELECT a +, act.| FROM active act");
+      check(cteRecovery.parsedScope, "recovered query with CTE lost CTE column scope");
+      expect(cteRecovery, "email", CompletionKind::Column);
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

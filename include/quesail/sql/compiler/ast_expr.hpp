@@ -114,6 +114,7 @@ enum class ExprKind {
   ClickHouseArrayElementOrNull, // Unlike bracket access, out-of-range scalar reads return NULL.
   ClickHouseMapFromArrays, // Two collections, unlike alternating keys and values in map(...).
   ClickHouseMapProjection, // mapKeys / mapValues, preserving duplicate entries and input order.
+  Error, // Syntax-error recovery placeholder produced when recovery keeps parsing.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

@@ -115,7 +115,7 @@ ExprId HsqlDbParser::specializedValue() {
   const auto operation = asciiUpper(take().value);
   if (operation != "CONTAINS") offerTemporal({"PERIOD"});
   if (operation == "CONTAINS" && !at("PERIOD")) {
-    const auto point = expression(precedence("=") + 1);
+    const auto point = expression(Parser::precedence("=") + 1);
     requireScalar(point);
     if (context_.ast.expression(point).kind == ExprKind::Row)
       fail("CONTAINS expects a single point or a second PERIOD");
@@ -129,7 +129,7 @@ ExprId HsqlDbParser::specializedValue() {
 }
 
 ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
-  if (minimum > precedence("=") || !at("OVERLAPS")) return 0;
+  if (minimum > Parser::precedence("=") || !at("OVERLAPS")) return 0;
   const auto &row = context_.ast.expression(left);
   if (row.kind != ExprKind::Row || row.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
@@ -137,7 +137,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   const auto begin = row.range.begin;
   take();
   if (at("PERIOD")) fail("OVERLAPS requires matching period or row syntax on both sides");
-  const auto right = expression(precedence("=") + 1);
+  const auto right = expression(Parser::precedence("=") + 1);
   const auto &rightRow = context_.ast.expression(right);
   if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
@@ -339,7 +339,7 @@ void HsqlDbParser::tableRevision(TableSource &table, bool rowSource) {
     history->upper = bound();
   } else if (eat("BETWEEN")) {
     history->mode = HsqlDbHistoricalReadMode::Between;
-    history->lower = bound(precedence("AND") + 1);
+    history->lower = bound(Parser::precedence("AND") + 1);
     offerTemporal({"AND"});
     expect("AND");
     history->upper = bound();
@@ -432,11 +432,11 @@ void validateHsqlDbHistoricalBounds(Compilation &compilation) {
 
 void HsqlDbParser::selectPrefix(SelectStatement &query) {
   if (eat("TOP")) {
-    query.limit.count = limitValue();
+    query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Top;
   } else if (eat("LIMIT")) {
-    query.limit.offset = limitValue();
-    query.limit.count = limitValue();
+    query.limit.offset = Parser::limitValue();
+    query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::HsqlPrefix;
   }
 }
@@ -449,7 +449,7 @@ void HsqlDbParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
@@ -662,7 +662,7 @@ TableSource DerbyParser::dialectRowSource() {
 }
 
 std::optional<Statement> DerbyParser::dialectStatement() {
-  if ((at("CREATE") || at("DROP")) && at("TRIGGER", 1)) return triggerStatement();
+  if ((at("CREATE") || at("DROP")) && at("TRIGGER", 1)) return Parser::triggerStatement();
   if (at("DECLARE") && at("CURSOR", 2)) fail("Derby cursor names are assigned by JDBC");
   if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
   if (at("SET") && (at("SCHEMA", 1) ||

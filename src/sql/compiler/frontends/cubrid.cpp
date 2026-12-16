@@ -336,7 +336,7 @@ ExprId CubridParser::limitExpression(int precedence, std::size_t nesting) {
     expect(")");
   } else {
     if (nameToken()) fail("CUBRID SQL limits cannot reference column names", DiagnosticCode::InvalidQueryShape);
-    left = limitValue();
+    left = Parser::limitValue();
   }
   while (true) {
     const auto next = at("+") || at("-") ? 1 : at("*") || at("/") ? 2 : 0;
@@ -372,7 +372,7 @@ void CubridParser::orderFilter(Statement &statement) {
 void CubridParser::queryTail(SelectStatement &query) {
   orderFilter(query);
   limitClause(query.limit, true);
-  lockingRead(query);
+  Parser::lockingRead(query);
 }
 
 void CubridParser::writeStatementTail(Statement &statement) {
@@ -468,7 +468,7 @@ void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, Structured
 ExprId CubridParser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT") && at("IN", 1);
   const bool membership = (at("IN") && !at("(", 1)) || (negated && !at("(", 2));
-  const auto power = precedence(membership ? "IN" : "=");
+  const auto power = Parser::precedence(membership ? "IN" : "=");
   if (minimum > power) return 0;
   std::string keyword;
   if (membership) {

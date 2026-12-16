@@ -2539,10 +2539,156 @@ void Completer::scopes() {
       q = &program->queries[*q->scope.parent - 1];
     }
     if (chosen && chosen->inspection) return;
+    // When syntax recovery produced a partial AST with FROM/CTE scope, prefer
+    // it over token-level heuristic scanning; fall back to partialScope only if
+    // AST recovery yielded no visible relations or CTEs.
+    if (visible.empty() && parsed && !parsed->syntaxValid && !parsed->recoveredStatements.empty() &&
+        !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
+      recoveredAstScope(*parsed, at);
     // A token-based partial scope is a fallback for syntactically unfinished
     // queries. It never escapes the nearest SELECT parenthesis scope.
     if (visible.empty() && !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       partialScope();
+  }
+
+void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
+    const auto canonical = [&](const NamePart &part) {
+      return canonicalIdentifier(dialect, compiled.ast.identifier(part.identifier), part.quoted);
+    };
+    const auto spanSize = [](const SelectStatement &q) {
+      return q.range.end >= q.range.begin ? q.range.end - q.range.begin : std::size_t(-1);
+    };
+    const SelectStatement *rootMatch = nullptr;
+    for (const auto &stmt : compiled.recoveredStatements) {
+      if (stmt.range.begin <= at && (stmt.range.end == 0 || at <= stmt.range.end)) {
+        if (!rootMatch || spanSize(stmt) <= spanSize(*rootMatch)) rootMatch = &stmt;
+      }
+    }
+    if (!rootMatch) {
+      for (auto it = compiled.recoveredStatements.rbegin(); it != compiled.recoveredStatements.rend(); ++it) {
+        if (it->range.begin <= at && (!it->tables.empty() || !it->ctes.empty())) {
+          rootMatch = &*it;
+          break;
+        }
+      }
+    }
+    const SelectStatement *target = rootMatch;
+    for (QueryId id = 1; id <= compiled.ast.queryCount(); ++id) {
+      stop();
+      const auto &q = compiled.ast.query(id);
+      if (q.range.begin <= at && at <= q.range.end && (!q.tables.empty() || !q.ctes.empty())) {
+        if (!target || spanSize(q) < spanSize(*target)) target = &q;
+      }
+    }
+    if (!target) return;
+    const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
+    std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cteDefs;
+    const auto pushCol = [](TableDefinition &def, std::string colName) {
+      if (colName.empty()) return;
+      ColumnDefinition col;
+      col.name = std::move(colName);
+      def.columns.push_back(std::move(col));
+    };
+    const auto recordCtes = [&](const std::vector<CommonTableExpression> &list) {
+      for (const auto &cte : list) {
+        if (cte.range.end >= at) continue;
+        const auto name = canonical(cte.name);
+        if (name.empty() || name == identifierMarker) continue;
+        ctes.push_back(name);
+        auto def = std::make_shared<TableDefinition>();
+        if (!cte.columns.empty()) {
+          for (const auto &col : cte.columns) pushCol(*def, canonical(col));
+        } else if (cte.query && cte.query <= compiled.ast.queryCount()) {
+          const auto &cteQuery = compiled.ast.query(cte.query);
+          for (const auto &proj : cteQuery.projections) {
+            if (proj.alias) {
+              pushCol(*def, canonical(*proj.alias));
+              continue;
+            }
+            if (!proj.expression || proj.expression > compiled.ast.size()) continue;
+            const auto &expr = compiled.ast.expression(proj.expression);
+            if (expr.kind == ExprKind::Name && !expr.name.empty()) {
+              pushCol(*def, canonical(expr.name.back()));
+            } else if (expr.kind == ExprKind::Star && catalog) {
+              for (const auto &src : cteQuery.tables) {
+                std::vector<std::string> parts;
+                for (const auto &part : src.name) parts.push_back(canonical(part));
+                if (!parts.empty()) {
+                  if (auto found = catalog->findTable(names, parts)) {
+                    for (const auto &col : found->columns) def->columns.push_back(col);
+                  }
+                }
+              }
+            }
+          }
+        }
+        def->arityKnown = !def->columns.empty();
+        def->complete = !def->columns.empty();
+        cteDefs.emplace(relationKey(name), std::move(def));
+      }
+    };
+    if (rootMatch && rootMatch != target) recordCtes(rootMatch->ctes);
+    recordCtes(target->ctes);
+
+    std::vector<bool> allowedTables(target->tables.size(), true);
+    const Relation *matchedCondition = nullptr;
+    std::size_t bestSpan = std::size_t(-1);
+    for (const auto &rel : target->relations) {
+      if (!rel.condition || rel.condition > compiled.ast.size()) continue;
+      const auto r = compiled.ast.expression(rel.condition).range;
+      if (r.begin <= at && at <= r.end && (r.end - r.begin) < bestSpan) {
+        bestSpan = r.end - r.begin;
+        matchedCondition = &rel;
+      }
+    }
+    if (matchedCondition) {
+      std::fill(allowedTables.begin(), allowedTables.end(), false);
+      auto markSubtree = [&](auto &self, RelationId id, std::size_t depth) -> void {
+        if (!id || id > target->relations.size() || depth > 128) return;
+        const auto &rel = target->relations[id - 1];
+        if (!rel.left && !rel.right) {
+          if (rel.table < allowedTables.size()) allowedTables[rel.table] = true;
+          return;
+        }
+        self(self, rel.left, depth + 1);
+        self(self, rel.right, depth + 1);
+      };
+      markSubtree(markSubtree, matchedCondition->left, 0);
+      markSubtree(markSubtree, matchedCondition->right, 0);
+    } else if (!target->tables.empty() && at >= target->tables.front().range.begin) {
+      for (std::size_t idx = 0; idx < target->tables.size(); ++idx) {
+        if (target->tables[idx].range.end > at) allowedTables[idx] = false;
+      }
+    }
+
+    std::unordered_map<std::string, std::size_t> shadowed;
+    for (std::size_t idx = 0; idx < target->tables.size(); ++idx) {
+      if (!allowedTables[idx]) continue;
+      const auto &src = target->tables[idx];
+      stop();
+      ModelTable table;
+      for (const auto &part : src.name) table.name.push_back(canonical(part));
+      if (src.alias) {
+        table.alias = canonical(*src.alias);
+        table.aliasOrigin = src.alias->range;
+      }
+      const auto alias = table.alias.empty() ? (table.name.empty() ? std::string{} : table.name.back())
+                                             : table.alias;
+      if (alias.empty() || alias == identifierMarker) continue;
+      if (table.name.size() == 1) {
+        if (const auto it = cteDefs.find(relationKey(table.name.front())); it != cteDefs.end())
+          table.definition = it->second;
+      }
+      const auto shortName = relationKey(alias);
+      const auto [prior, fresh] = shadowed.emplace(shortName, visible.size());
+      VisibleRelation next{alias, std::move(table), false, 0};
+      if (fresh) {
+        visible.push_back(std::move(next));
+      } else {
+        visible[prior->second] = std::move(next);
+      }
+    }
+    if (!visible.empty() || !ctes.empty()) result.parsedScope = true;
   }
 
 auto Completer::rowFunctionArgumentClosings() -> std::size_t {

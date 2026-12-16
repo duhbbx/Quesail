@@ -32,6 +32,7 @@ struct Compilation {
   std::vector<std::vector<SourceRange>> ddlOptionLists;
   std::vector<SourceRange> ddlOptionKeywords;
   std::vector<SelectStatement> statements;
+  std::vector<SelectStatement> recoveredStatements;
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;

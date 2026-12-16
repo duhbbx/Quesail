@@ -152,7 +152,16 @@ std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier, bool 
 SqlAnywhereParser::SqlAnywhereParser(Compilation &context)
     : Parser(context), quotedIdentifier_(context.options.sqlAnywhereQuotedIdentifier),
       limitReserved_(context.options.sqlAnywhereLimitKeyword),
-      limitExcluded_(context.options.sqlAnywhereLimitNonKeyword) {}
+      limitExcluded_(context.options.sqlAnywhereLimitNonKeyword) {
+  hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).writeStatementTail(a0); };
+  hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<SqlAnywhereParser &>(p).customColumnGeneration(a0); };
+  hooks_.stmt.beforeStatementParsed = +[](Parser &p) { static_cast<SqlAnywhereParser &>(p).beforeStatementParsed(); };
+  hooks_.stmt.afterStatementParsed = +[](Parser &p, const Statement & a0) { static_cast<SqlAnywhereParser &>(p).afterStatementParsed(a0); };
+  hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).dmlTop(a0); };
+  caps_.allowsGlobalTemporaryTables = true;
+  hooks_.ddl.allowsCreateOrReplace = +[](const Parser &p, ObjectKind a0) -> bool { return static_cast<const SqlAnywhereParser &>(p).allowsCreateOrReplace(a0); };
+  hooks_.ddl.createTableQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<SqlAnywhereParser &>(p).createTableQueryTail(a0); };
+}
 
 Parser::DmlGrammar SqlAnywhereParser::dmlGrammar() const {
   auto grammar = DmlGrammar{};

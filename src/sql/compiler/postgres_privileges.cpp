@@ -90,7 +90,7 @@ std::string_view postgresPrivilegeObjectName(PgPrivilegeObject kind, bool allInS
 std::string_view postgresPrivilegeOptionName(PgPrivilegeOption kind) { return findName(optionNames, kind); }
 std::string_view postgresRoleReferenceName(PgRoleReferenceKind kind) { return findName(roleNames, kind); }
 
-Statement Parser::privilegeStatement() {
+Statement Parser::defaultPrivilegeStatement() {
   fail("this dialect has no local privilege statement grammar", DiagnosticCode::UnsupportedSyntax);
 }
 bool PostgreSQLParser::privilegeStatementAhead() const {

@@ -54,7 +54,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
   const auto bound = [&] {
     if (at("RETENTION_START_TIMESTAMP"))
       fail("RETENTION_START_TIMESTAMP is only valid as the lower bound of AS OF, BETWEEN or FROM");
-    const auto value = expression(precedence("AND") + 1);
+    const auto value = expression(Parser::precedence("AND") + 1);
     requireScalar(value);
     return value;
   };
@@ -70,7 +70,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
 }
 
 void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource) {
-  tableRevision(source, rowSource);
+  Parser::tableRevision(source, rowSource);
 }
 
 

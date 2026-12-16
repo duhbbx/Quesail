@@ -204,10 +204,10 @@ void QuestDbParser::pagination(SelectStatement &query) {
   const auto endpoint = [&] {
     if (at("-")) {
       const auto begin = take().range.begin;
-      const auto count = limitValue();
+      const auto count = Parser::limitValue();
       return node({ExprKind::Unary, {begin, previous().range.end}, "-", {}, {count}});
     }
-    return limitValue();
+    return Parser::limitValue();
   };
   const auto begin = current().range.begin;
   const auto first = endpoint();

@@ -292,7 +292,7 @@ void ClickHouseParser::queryTail(SelectStatement &query) {
   if (at("SETTINGS")) {
     if (query.clickHouseSettings) fail("duplicate ClickHouse SETTINGS clause");
     query.clickHouseSettings = settingsClause(false);
-  } else lockingRead(query);
+  } else Parser::lockingRead(query);
 }
 
 void ClickHouseParser::queryOutputTail(Statement &query) {
@@ -466,7 +466,7 @@ ExprId ClickHouseParser::substitutionExpression(ClickHouseTypeSlot slot) {
 }
 
 ExprId ClickHouseParser::limitValue() {
-  return at("{") ? substitutionExpression(ClickHouseTypeSlot::RowLimit) : Parser::limitValue();
+  return at("{") ? substitutionExpression(ClickHouseTypeSlot::RowLimit) : Parser::defaultLimitValue();
 }
 
 ClickHouseSettings::Value ClickHouseParser::settingParameterType(std::size_t depth, ClickHouseTypeSlot slot) {

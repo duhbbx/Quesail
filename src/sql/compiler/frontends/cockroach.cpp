@@ -19,7 +19,7 @@ std::optional<std::uint32_t> bucketCount(const Token &token) {
 } // namespace
 
 void CockroachParser::namedTableReference(TableSource &source, bool allowWildcard, NameCompletionKind role) {
-  Parser::namedTableReference(source, allowWildcard, role);
+  Parser::defaultNamedTableReference(source, allowWildcard, role);
   // DML uses table_name_opt_idx, before the optional descendant marker.
   // Row sources attach flags to the whole relation expression instead.
   if (role == NameCompletionKind::Relation) indexFlags(source);
@@ -524,7 +524,7 @@ ExprId CockroachParser::historicalTimestamp() {
   return value;
 }
 void CockroachParser::historicalReadClause(SelectStatement &query) {
-  if (!query.tables.empty() && historicalReadAhead())
+  if (!query.tables.empty() && Parser::historicalReadAhead())
     query.systemTime = historicalTimestamp();
 }
 } // namespace quesail::sql::compiler

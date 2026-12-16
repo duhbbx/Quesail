@@ -134,7 +134,7 @@ ExprId VitessParser::specializedValue() {
 ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT");
   const std::size_t offset = negated ? 1 : 0;
-  if (minimum > precedence("IN") || !at("IN", offset) || !listBindAhead(offset + 1)) return 0;
+  if (minimum > Parser::precedence("IN") || !at("IN", offset) || !listBindAhead(offset + 1)) return 0;
   const auto begin = context_.ast.expression(left).range.begin;
   if (negated) take();
   expect("IN");

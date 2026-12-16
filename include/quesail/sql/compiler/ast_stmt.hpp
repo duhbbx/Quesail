@@ -4886,6 +4886,7 @@ struct Statement {
   IndirectOptional<SetOperation> setOperation;
   // A separate query tail over the first (derived) table's output.
   IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};
+  bool recovered = false;
 };
 
 using SelectStatement =

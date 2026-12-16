@@ -77,7 +77,7 @@ void BabelfishParser::pagination(SelectStatement &query) {
 }
 
 void BabelfishParser::dmlTop(Statement &statement) {
-  Parser::dmlTop(statement);
+  Parser::defaultDmlTop(statement);
   if (statement.limit.syntax == LimitSyntax::Top && at("PERCENT"))
     fail("Babelfish TOP PERCENT is supported only in SELECT", DiagnosticCode::UnsupportedSyntax);
 }

@@ -61,7 +61,7 @@ void VerticaParser::projectionRange(BasicVerticaProjection<NamePart> &projection
   expect("RANGE");
   if (!includeOn) return;
   expect("BETWEEN");
-  projection.lower = expression(precedence("AND") + 1);
+  projection.lower = expression(Parser::precedence("AND") + 1);
   requireScalar(projection.lower);
   expect("AND");
   projection.upper = expression();

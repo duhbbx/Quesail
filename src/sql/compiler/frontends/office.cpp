@@ -118,7 +118,7 @@ void InterSystemsParser::selectPrefix(SelectStatement &query) {
   }
   if (!eat("TOP")) return;
   query.limit.syntax = LimitSyntax::Top;
-  if (!eat("ALL")) query.limit.count = limitValue();
+  if (!eat("ALL")) query.limit.count = Parser::limitValue();
 }
 
 void InterSystemsParser::pagination(SelectStatement &query) {
@@ -130,13 +130,13 @@ void InterSystemsParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
   if (at("FETCH") && !(at("FIRST", 1) || at("NEXT", 1))) {
     take();
-    query.limit.count = limitValue();
+    query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     return;
   }
@@ -146,8 +146,8 @@ void InterSystemsParser::pagination(SelectStatement &query) {
 }
 
 std::pair<std::string, int> InterSystemsParser::binaryOperator() const {
-  if (at("%STARTSWITH")) return {"%STARTSWITH", precedence("LIKE")};
-  if (at("[")) return {"[", precedence("LIKE")};
+  if (at("%STARTSWITH")) return {"%STARTSWITH", Parser::precedence("LIKE")};
+  if (at("[")) return {"[", Parser::precedence("LIKE")};
   return Parser::binaryOperator();
 }
 } // namespace quesail::sql::compiler

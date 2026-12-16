@@ -595,7 +595,7 @@ void H2Parser::writeStatementTail(Statement &statement) {
 
 void H2Parser::queryTail(SelectStatement &statement) {
   pagination(statement);
-  lockingRead(statement);
+  Parser::lockingRead(statement);
   isolationSuffix(statement);
 }
 
@@ -620,7 +620,7 @@ void H2Parser::dmlTop(Statement &statement) {
       !eat("TOP")) return;
   if (statement.kind == StatementKind::Update) {
     expect("(");
-    statement.limit.count = limitValue();
+    statement.limit.count = Parser::limitValue();
     expect(")");
   } else {
     statement.limit.count = primary();
@@ -654,7 +654,7 @@ void H2Parser::selectPrefix(SelectStatement &statement) {
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::SelectTop))
     fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
   take();
-  statement.limit.count = limitValue();
+  statement.limit.count = Parser::limitValue();
   statement.limit.syntax = LimitSyntax::Top;
 }
 
@@ -670,7 +670,7 @@ void H2Parser::pagination(SelectStatement &statement) {
     return;
   }
   if (eat("OFFSET")) {
-    statement.limit.offset = limitValue();
+    statement.limit.offset = Parser::limitValue();
     statement.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
@@ -727,7 +727,7 @@ void H2Parser::lockingRead(SelectStatement &statement) {
 std::pair<std::string, int> H2Parser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 70};
   if (at("%")) return {"%", 90};
-  if (at("ILIKE")) return {"ILIKE", precedence("ILIKE")};
+  if (at("ILIKE")) return {"ILIKE", Parser::precedence("ILIKE")};
   return Parser::binaryOperator();
 }
 } // namespace quesail::sql::compiler

@@ -157,7 +157,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
           auto &column = ddl.definitions.emplace_back();
           column.name = namePart();
           column.type = typeSpec();
-          validateColumnType(column.type);
+          Parser::validateColumnType(column.type);
           const bool columnDefault = feature(SqlFeature::TrinoColumnDefault);
           offer({"NOT NULL", "COMMENT", "WITH ("});
           if (columnDefault && completionNameAhead()) nameCompletionProbe_->keywords.push_back("DEFAULT");

@@ -29,7 +29,7 @@ Parser::DmlGrammar HanaParser::dmlGrammar() const {
 void HanaParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
   if (current().kind != TokenKind::Number) fail("SAP HANA TOP requires an integer literal");
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
 }
 
@@ -91,13 +91,13 @@ void PhoenixParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
   if (eat("OFFSET")) {
     if (query.limit.offset) fail("duplicate Phoenix OFFSET");
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::LimitOffset;
   }
   if (query.limit.offset && !eat("ROW")) eat("ROWS");
   if (eat("FETCH")) {
     if (!eat("FIRST")) expect("NEXT");
-    if (!at("ROW") && !at("ROWS")) query.limit.count = limitValue();
+    if (!at("ROW") && !at("ROWS")) query.limit.count = Parser::limitValue();
     else if (!query.limit.count) query.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
     if (!eat("ROW")) expect("ROWS");
     expect("ONLY");

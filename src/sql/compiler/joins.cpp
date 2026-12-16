@@ -2,7 +2,7 @@
 #include <algorithm>
 
 namespace quesail::sql::compiler {
-TableSource Parser::dialectRowSource() {
+TableSource Parser::defaultDialectRowSource() {
   fail("unsupported dialect row source", DiagnosticCode::UnsupportedSyntax);
 }
 
