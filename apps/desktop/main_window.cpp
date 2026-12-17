@@ -1187,9 +1187,12 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         auto index = tabs_->indexOf(pane);
         if (index < 0)
             return;
-        auto title = pane->script.path.isEmpty()
-                         ? pane->property("queryBaseTitle").toString()
-                         : QFileInfo(pane->script.path).fileName();
+        const QString customTitle = pane->property("workspaceCustomTitle").toString().trimmed();
+        auto title = !customTitle.isEmpty()
+                         ? customTitle
+                         : (pane->script.path.isEmpty()
+                                ? pane->property("queryBaseTitle").toString()
+                                : QFileInfo(pane->script.path).fileName());
         const QString nextTabText = title + (pane->dirty() ? " *" : "");
         if (tabs_->tabText(index) != nextTabText)
             tabs_->setTabText(index, nextTabText);
@@ -2624,6 +2627,8 @@ void MainWindow::refreshDynamicLanguageLabels() {
         taskCenter_->retranslate();
     for (int i = 0; i < tabs_->count(); ++i) {
         QWidget *page = tabs_->widget(i);
+        if (page && !page->property("workspaceCustomTitle").toString().trimmed().isEmpty())
+            continue;
         if (auto *pane = qobject_cast<QueryPane *>(page)) {
             const int autoIdx = pane->property("_autoQueryTabIndex").toInt();
             if (autoIdx > 0 && pane->script.path.isEmpty()) {

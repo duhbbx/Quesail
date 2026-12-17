@@ -50,7 +50,8 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
         for (int i = tabs_->count() - 1; i >= 0; --i) {
             if (auto *pane = dynamic_cast<SshPane *>(tabs_->widget(i)); pane && pane->profileId == id) {
                 if (endpointChanged) disposeWorkspacePane(pane);
-                else tabs_->setTabText(i, pane->tabTitle(name));
+                else if (pane->property("workspaceCustomTitle").toString().trimmed().isEmpty())
+                    tabs_->setTabText(i, pane->tabTitle(name));
             } else if (auto *wp = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
                        wp && wp->profileId == id && endpointChanged) {
                 if (dynamic_cast<SshPortForwardPane *>(wp) || qobject_cast<ServerOpsPane *>(wp) ||
@@ -513,9 +514,14 @@ void MainWindow::restoreSession() {
         auto q = item.toObject();
         const int previousCount = tabs_->count();
         const auto restoreTabPreferences = qScopeGuard([this, previousCount, &q] {
-            if (tabs_->count() > previousCount)
+            if (tabs_->count() > previousCount) {
+                if (const QString customTitle = q["customTitle"].toString().trimmed();
+                    !customTitle.isEmpty()) {
+                    tabs_->setCustomTabTitle(previousCount, customTitle);
+                }
                 tabs_->restoreTabState(previousCount, q["tabPinned"].toBool(),
                                        q["tabLastUsed"].toString().toULongLong());
+            }
         });
         auto id = q["profileId"].toString();
         auto kind = q["kind"].toString("query");

@@ -47,14 +47,20 @@ public:
     static bool matchesTabFilter(const QString& tabTitle, const QString& filterText);
     void setTabAccentColor(int index, const QColor& color);
     QColor tabAccentColor(int index) const;
+    void beginInlineRename(int index);
+    bool isRenamingTab() const;
+    QString customTabTitle(int index) const;
+    void setCustomTabTitle(int index, const QString& title);
 
 signals:
     void newQueryRequested();
+    void tabRenamed(int index, const QString& newBaseTitle);
 
 protected:
     void resizeEvent(QResizeEvent*) override;
     void tabInserted(int index) override;
     void tabRemoved(int index) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void addCloseButton(int index);
@@ -65,6 +71,8 @@ private:
     int pinnedCount() const;
     QString effectiveTabTitle(const QWidget* pane, const QString& baseTitle) const;
     void refreshAllTabTitles();
+    void finishInlineRename(bool commit);
+    void updateRenameEditorTheme();
 
     WorkspaceTabSettings settings_;
     std::function<QString(const QWidget*)> connectionNameResolver_;
@@ -79,10 +87,14 @@ private:
     QLineEdit* search_ = nullptr;
     QTreeWidget* choices_ = nullptr;
     QList<QPointer<QWidget>> pickerPanes_;
+    QPointer<QLineEdit> renameEditor_;
+    QPointer<QWidget> renameTargetPane_;
     qulonglong clock_ = 0;
     bool layoutPending_ = false;
     bool restoring_ = false;
     bool pickerAllTabs_ = true;
+    bool renameHadUnsavedSuffix_ = false;
+    bool finishingRename_ = false;
 };
 
 bool canCloseWorkspaceTabAt(int index, int totalTabs, bool allowClosingLastTab = true);

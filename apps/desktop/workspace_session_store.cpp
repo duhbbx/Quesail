@@ -94,6 +94,9 @@ PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &w
         if (workspaceTabs) {
             state["tabPinned"] = workspaceTabs->isPinned(i);
             state["tabLastUsed"] = QString::number(workspaceTabs->lastUsed(i));
+            const QString customTitle = workspaceTabs->customTabTitle(i);
+            if (!customTitle.isEmpty())
+                state["customTitle"] = customTitle;
         }
         if (i == tabs.currentIndex())
             active = saved.size();

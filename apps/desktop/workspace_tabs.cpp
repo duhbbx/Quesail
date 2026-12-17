@@ -8,9 +8,11 @@
 #include <QHash>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSet>
 #include <QShortcut>
@@ -25,6 +27,7 @@ namespace {
 constexpr auto pinnedProperty = "workspaceTabPinned";
 constexpr auto titleProperty = "workspacePinnedTitle";
 constexpr auto baseTitleProperty = "workspaceBaseTitle";
+constexpr auto customTitleProperty = "workspaceCustomTitle";
 constexpr auto recentProperty = "workspaceTabRecency";
 constexpr auto accentColorProperty = "workspaceTabAccentColor";
 constexpr auto unsavedSuffix = " *";
@@ -298,7 +301,13 @@ WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
             pane->setProperty(recentProperty, ++clock_);
         scheduleLayout();
     });
-    connect(bar, &QTabBar::tabMoved, this, [this] { scheduleLayout(); });
+    connect(bar, &QTabBar::tabMoved, this, [this] {
+        if (isRenamingTab())
+            finishInlineRename(false);
+        scheduleLayout();
+    });
+    connect(bar, &QTabBar::tabBarDoubleClicked, this, &WorkspaceTabs::beginInlineRename);
+    quesail::ui::bindThemeRefresh(this, [this] { updateRenameEditorTheme(); });
     applyPreferences(settings_);
 }
 
@@ -509,6 +518,8 @@ void WorkspaceTabs::addCloseButton(int index) {
 
 void WorkspaceTabs::resizeEvent(QResizeEvent* event) {
     QTabWidget::resizeEvent(event);
+    if (isRenamingTab())
+        finishInlineRename(false);
     scheduleLayout();
 }
 
@@ -518,6 +529,8 @@ void WorkspaceTabs::tabInserted(int index) {
 }
 
 void WorkspaceTabs::tabRemoved(int) {
+    if (isRenamingTab())
+        finishInlineRename(false);
     scheduleLayout();
 }
 
@@ -594,6 +607,125 @@ void WorkspaceTabs::setTabAccentColor(int index, const QColor& color) {
 QColor WorkspaceTabs::tabAccentColor(int index) const {
     const QWidget* page = widget(index);
     return page ? page->property(accentColorProperty).value<QColor>() : QColor{};
+}
+
+void WorkspaceTabs::updateRenameEditorTheme() {
+    if (!renameEditor_)
+        return;
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto &e = quesail::activeThemeSpec().editor;
+    renameEditor_->setStyleSheet(
+        QStringLiteral("QLineEdit#workspaceTabRenameEditor { background:%1; color:%2; border:1px solid %3; "
+                       "border-radius:4px; padding:1px 6px; selection-background-color:%4; selection-color:%5; }")
+            .arg(c.bgSurface, c.textPrimary, c.borderFocus, e.selectionBg, e.selectionFg));
+}
+
+bool WorkspaceTabs::isRenamingTab() const {
+    return renameEditor_ && renameEditor_->isVisible() && renameTargetPane_;
+}
+
+QString WorkspaceTabs::customTabTitle(int index) const {
+    const QWidget* page = widget(index);
+    return page ? page->property(customTitleProperty).toString().trimmed() : QString();
+}
+
+void WorkspaceTabs::setCustomTabTitle(int index, const QString& title) {
+    QWidget* page = widget(index);
+    if (!page)
+        return;
+    const QString cleaned = title.trimmed();
+    if (cleaned.isEmpty())
+        return;
+    const QString normalized = normalizeCustomWorkspaceTabTitle(cleaned, cleaned, 64);
+    const QString currentBase = page->property(baseTitleProperty).toString();
+    const bool hasUnsaved = currentBase.endsWith(QLatin1String(unsavedSuffix)) ||
+                            tabText(index).endsWith(QLatin1String(unsavedSuffix));
+    page->setProperty(customTitleProperty, normalized);
+    setTabText(index, normalized + (hasUnsaved ? QStringLiteral(" *") : QString()));
+}
+
+void WorkspaceTabs::beginInlineRename(int index) {
+    if (isRenamingTab())
+        finishInlineRename(true);
+    if (index < 0 || index >= count() || isPinned(index) || !isTabVisible(index))
+        return;
+    QWidget* pane = widget(index);
+    auto* bar = tabBar();
+    if (!pane || !bar)
+        return;
+
+    QString editable = pane->property(baseTitleProperty).toString();
+    if (editable.isEmpty())
+        editable = QTabWidget::tabText(index);
+    renameHadUnsavedSuffix_ = editable.endsWith(QLatin1String(unsavedSuffix));
+    if (renameHadUnsavedSuffix_)
+        editable.chop(QLatin1String(unsavedSuffix).size());
+
+    if (!renameEditor_) {
+        renameEditor_ = new QLineEdit(bar);
+        renameEditor_->setObjectName(QStringLiteral("workspaceTabRenameEditor"));
+        renameEditor_->setAccessibleName(QStringLiteral("重命名标签页"));
+        renameEditor_->setMaxLength(64);
+        renameEditor_->installEventFilter(this);
+        connect(renameEditor_, &QLineEdit::returnPressed, this, [this] { finishInlineRename(true); });
+    }
+    updateRenameEditorTheme();
+
+    QRect rect = bar->tabRect(index).adjusted(3, 2, -3, -2);
+    const QRect bounds = bar->rect().adjusted(2, 1, -2, -1);
+    if (rect.width() < 96 && bounds.width() >= 96)
+        rect.setWidth(qMin(160, bounds.right() - rect.left() + 1));
+    rect = rect.intersected(bounds);
+    if (!rect.isValid())
+        rect = bounds;
+
+    renameTargetPane_ = pane;
+    renameEditor_->setGeometry(rect);
+    renameEditor_->setText(editable);
+    renameEditor_->selectAll();
+    renameEditor_->show();
+    renameEditor_->raise();
+    renameEditor_->setFocus(Qt::MouseFocusReason);
+}
+
+bool WorkspaceTabs::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == renameEditor_ && renameEditor_ && renameEditor_->isVisible()) {
+        if (event->type() == QEvent::KeyPress) {
+            auto* keyEvent = static_cast<QKeyEvent*>(event);
+            if (keyEvent->key() == Qt::Key_Escape) {
+                finishInlineRename(false);
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            finishInlineRename(true);
+        }
+    }
+    return QTabWidget::eventFilter(watched, event);
+}
+
+void WorkspaceTabs::finishInlineRename(bool commit) {
+    if (finishingRename_ || !renameEditor_ || !renameTargetPane_)
+        return;
+    finishingRename_ = true;
+    const auto resetFlag = qScopeGuard([this] { finishingRename_ = false; });
+
+    const QPointer<QWidget> target = renameTargetPane_;
+    const QString raw = renameEditor_->text();
+    renameTargetPane_.clear();
+    renameEditor_->hide();
+
+    const int idx = target ? indexOf(target) : -1;
+    if (!commit || idx < 0)
+        return;
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const QString cleaned = normalizeCustomWorkspaceTabTitle(trimmed, trimmed, 64);
+    const bool hasUnsaved = renameHadUnsavedSuffix_ ||
+                            target->property(baseTitleProperty).toString().endsWith(QLatin1String(unsavedSuffix));
+    target->setProperty(customTitleProperty, cleaned);
+    setTabText(idx, cleaned + (hasUnsaved ? QStringLiteral(" *") : QString()));
+    emit tabRenamed(idx, cleaned);
 }
 
 void WorkspaceTabs::fitTabs() {

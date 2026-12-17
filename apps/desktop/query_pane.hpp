@@ -438,6 +438,7 @@ class QueryPane : public WorkspacePane {
     void toggleAutoCommit(bool enabled);
     void showReturnedDefinition(const quesail::QueryOutcome &);
     void updateResultTabBar();
+    void relayoutResultTabBar();
     quesail::DatabaseKind statementDriver_ = quesail::DatabaseKind::Unknown;
     quesail::sql::Dialect statementDialect_ = quesail::sql::Dialect::SQLite;
     QWidget *generatedSqlPage_;
@@ -749,6 +750,10 @@ public:
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
+        if (auto* bar = resultTabs->tabBar()) {
+            bar->setExpanding(false);
+            bar->setUsesScrollButtons(true);
+        }
         primaryPage_ = new QueryResultPage(true, false, query, definition, resultTabs);
         table = primaryPage_->grid;
         model = primaryPage_->model;

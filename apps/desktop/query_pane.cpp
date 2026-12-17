@@ -17,6 +17,7 @@
 #include <algorithm>
 #include "message_dialog.hpp"
 #include <QActionGroup>
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -1102,6 +1103,7 @@ void QueryPane::updateResultTabVisibility() {
         if (fallback && resultTabs->indexOf(fallback) >= 0)
             resultTabs->setCurrentWidget(fallback);
     }
+    relayoutResultTabBar();
 }
 
 void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
@@ -1440,6 +1442,7 @@ void QueryPane::resetResultDetails() {
     if (chartView) {
         chartView->clear();
         resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+        relayoutResultTabBar();
     }
 }
 
@@ -3140,9 +3143,31 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         resultTabs->setCurrentWidget(planView);
     showReturnedDefinition(outcome);
     updateResultTabBar();
+    relayoutResultTabBar();
     lastQueryError_ = outcome.result.cancelled ? QStringLiteral("查询已停止") : outcome.result.error;
     updateMongoViewControls();
     refreshMongoJsonView();
+}
+
+void QueryPane::relayoutResultTabBar() {
+    if (!resultTabs || !resultTabs->tabBar())
+        return;
+    const QPointer<QTabWidget> tabsGuard(resultTabs);
+    const auto relayout = [tabsGuard]() {
+        if (!tabsGuard)
+            return;
+        auto *bar = tabsGuard->tabBar();
+        if (!bar)
+            return;
+        bar->updateGeometry();
+        tabsGuard->updateGeometry();
+        QEvent req(QEvent::LayoutRequest);
+        QCoreApplication::sendEvent(tabsGuard, &req);
+        bar->adjustSize();
+        bar->update();
+    };
+    relayout();
+    QTimer::singleShot(0, resultTabs, relayout);
 }
 
 void QueryPane::updateResultTabBar() {
@@ -3151,6 +3176,7 @@ void QueryPane::updateResultTabBar() {
     for (int i = 0; i < resultTabs->count(); ++i)
         visiblePages += resultTabs->isTabVisible(i);
     resultTabs->tabBar()->setVisible(visiblePages > 1);
+    relayoutResultTabBar();
 }
 
 void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
@@ -3165,9 +3191,11 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
         }
         model->setResult(batch);
         previewing_ = true;
-        if (kind == quesail::WorkspaceTabKind::Query && primaryPage_)
+        if (kind == quesail::WorkspaceTabKind::Query && primaryPage_) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_),
                                    !customPrimaryResultTitle_.isEmpty() ? customPrimaryResultTitle_ : QStringLiteral("结果 1"));
+            relayoutResultTabBar();
+        }
         if (primaryPage_)
             resultTabs->setCurrentWidget(primaryPage_);
     } else {

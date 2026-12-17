@@ -4749,7 +4749,7 @@ void UiTest::sshTerminalRendersAnsiAndHandlesBackspace() {
     terminal.output("\x1b[");
     terminal.output("1;32mGreen\x1b[0m plain\r\n");
     const auto green = terminal.document()->find("Green");
-    QCOMPARE(green.charFormat().foreground().color(), QColor("#277a47"));
+    QCOMPARE(green.charFormat().foreground().color(), QColor(quesail::activeThemeSpec().colors.success));
     QCOMPARE(green.charFormat().fontWeight(), int(QFont::Bold));
     QVERIFY(!terminal.document()->find("plain").charFormat().hasProperty(QTextFormat::ForegroundBrush));
     terminal.output("draftX\bY\x1b[K");

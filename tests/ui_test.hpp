@@ -507,4 +507,7 @@ private slots:
     void invalidObjectBadgesAndBatchCompileTool();
     void unifiedJsonCodeViewFeatures();
     void sqlIdeProblemsRenameAndLintSettings();
+    void elasticsearchChartTabRelayoutsWithoutClipping();
+    void sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar();
+    void workspaceTabsDoubleClickInlineRenameAndPersistence();
 };

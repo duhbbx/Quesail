@@ -29,6 +29,7 @@ protected:
     bool event(QEvent*) override;
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
+    void showEvent(QShowEvent*) override;
     void focusInEvent(QFocusEvent*) override;
     void focusOutEvent(QFocusEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
@@ -42,6 +43,8 @@ protected:
 private:
     class Emulator;
     std::unique_ptr<Emulator> emulator_;
+    void applyTerminalAppearance();
+    void syncTerminalSize();
     void pasteText();
     void pasteBytes(const QByteArray &);
     void restartBlink();

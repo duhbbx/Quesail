@@ -6684,3 +6684,179 @@ void UiTest::unifiedJsonCodeViewFeatures() {
     QVERIFY(!drawerEdit->jsonFeaturesEnabled());
     QVERIFY(drawerToolbar->isHidden());
 }
+
+void UiTest::elasticsearchChartTabRelayoutsWithoutClipping() {
+    using namespace quesail;
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    ProfileStore store(localStorePath(dataDir));
+    auto workspace = store.loadWorkspace();
+
+    ConnectionProfile es;
+    es.id = QStringLiteral("es-chart-tab-test");
+    es.name = QStringLiteral("ES Chart Test");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = 9200;
+    es.credentialSource = CredentialSource::Passwordless;
+    workspace.connections.append(es);
+    store.saveWorkspace(workspace);
+
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+
+    window.newQuery({}, es.id, {});
+    auto *esPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(esPane && esPane->resultTabs && esPane->chartView);
+
+    const int chartIdx = esPane->resultTabs->indexOf(esPane->chartView);
+    QVERIFY(chartIdx >= 0);
+    QVERIFY(!esPane->resultTabs->isTabVisible(chartIdx));
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("status"), QStringLiteral("hits")};
+    outcome.result.rows = {{QStringLiteral("200"), QStringLiteral("42")},
+                           {QStringLiteral("500"), QStringLiteral("3")}};
+    esPane->applyOutcome(outcome, QStringLiteral("2 行"), &es);
+    QTest::qWait(20);
+
+    auto *bar = esPane->resultTabs->tabBar();
+    QVERIFY(bar);
+    QVERIFY(esPane->resultTabs->isTabVisible(chartIdx));
+    QVERIFY2(bar->width() >= bar->tabRect(chartIdx).right() - 1,
+             qPrintable(QStringLiteral("tabBar width=%1, chart tabRect right=%2")
+                            .arg(bar->width())
+                            .arg(bar->tabRect(chartIdx).right())));
+}
+
+void UiTest::sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar() {
+    using namespace quesail;
+    ConnectionProfile sshProfile;
+    sshProfile.id = QStringLiteral("ssh-ui-polish-test");
+    sshProfile.name = QStringLiteral("SSH UI Polish");
+    sshProfile.driver = DatabaseKind::Ssh;
+    sshProfile.ssh.host = QStringLiteral("127.0.0.1");
+    sshProfile.ssh.port = 22;
+    sshProfile.ssh.user = QStringLiteral("root");
+
+    SshPane pane(sshProfile, 1, {}, [] {}, {}, false, nullptr, false, {}, SshViewMode::TerminalOnly);
+    pane.resize(960, 560);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    auto *notice = pane.findChild<QLabel *>(QStringLiteral("sshNotice"));
+    QVERIFY(notice);
+    QVERIFY(!notice->isVisibleTo(&pane));
+
+    auto *terminal = static_cast<SshTerminal *>(pane.findChild<QPlainTextEdit *>(QStringLiteral("sshTerminal")));
+    QVERIFY(terminal);
+    QCOMPARE(terminal->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+    QVERIFY(terminal->document());
+    QCOMPARE(terminal->font().pixelSize(), terminal->document()->defaultFont().pixelSize());
+
+    // Compact container margins on SshPane root layout
+    auto layouts = pane.findChildren<QVBoxLayout *>();
+    QVERIFY(!layouts.isEmpty());
+    bool foundCompactRootMargin = false;
+    for (auto *lay : layouts) {
+        if (lay->contentsMargins().left() > 0 && lay->contentsMargins().left() <= 6) {
+            foundCompactRootMargin = true;
+            break;
+        }
+    }
+    QVERIFY(foundCompactRootMargin);
+
+    // Client-side semantic syntax highlighting on plain uncolored shell lines
+    const auto &spec = quesail::activeThemeSpec();
+    terminal->output("root@app-server:~# ls -la /etc/caddy\r\n"
+                     "ERROR failed to reach 172.18.0.5 at /usr/bin/docker-proxy database_structure.sql\r\n"
+                     "\x1b[38;2;12;34;56mSERVER_ANSI_ERROR\x1b[0m\r\n");
+
+    const auto findFormatForToken = [&](const QString &needle) -> QTextCharFormat {
+        QTextCursor hit = terminal->document()->find(needle);
+        if (hit.isNull())
+            return {};
+        QTextCursor probe(terminal->document());
+        probe.setPosition(hit.selectionStart() + 1);
+        return probe.charFormat();
+    };
+
+    const QTextCharFormat userFmt = findFormatForToken(QStringLiteral("root@app-server"));
+    const QTextCharFormat cmdFmt = findFormatForToken(QStringLiteral("ls"));
+    const QTextCharFormat errFmt = findFormatForToken(QStringLiteral("ERROR"));
+    const QTextCharFormat ipFmt = findFormatForToken(QStringLiteral("172.18.0.5"));
+    const QTextCharFormat pathFmt = findFormatForToken(QStringLiteral("/usr/bin/docker-proxy"));
+    const QTextCharFormat extFmt = findFormatForToken(QStringLiteral("database_structure.sql"));
+    const QTextCharFormat ansiFmt = findFormatForToken(QStringLiteral("SERVER_ANSI_ERROR"));
+
+    QCOMPARE(userFmt.foreground().color(), QColor(spec.editor.stringLiteral));
+    QCOMPARE(cmdFmt.foreground().color(), QColor(spec.editor.keyword));
+    QCOMPARE(errFmt.foreground().color(), QColor(spec.colors.danger));
+    QCOMPARE(ipFmt.foreground().color(), QColor(spec.editor.number));
+    QCOMPARE(pathFmt.foreground().color(), QColor(spec.editor.functionName));
+    QCOMPARE(extFmt.foreground().color(), QColor(spec.editor.quotedIdentifier));
+    // Server-supplied ANSI color must never be overridden by client syntax highlighting
+    QCOMPARE(ansiFmt.foreground().color(), QColor::fromRgb(12, 34, 56));
+
+    // Alternate screen (vim/top) must not run client semantic highlighting
+    terminal->output("\x1b[?1049h\x1b[2J\x1b[1;1HERROR plain_alt_screen\r\n");
+    const QTextCharFormat altErrFmt = findFormatForToken(QStringLiteral("plain_alt_screen"));
+    QVERIFY(altErrFmt.foreground().style() == Qt::NoBrush || altErrFmt.foreground().color() != QColor(spec.colors.danger));
+    terminal->output("\x1b[?1049l");
+}
+
+void UiTest::workspaceTabsDoubleClickInlineRenameAndPersistence() {
+    using namespace quesail::ui;
+    WorkspaceTabs tabs;
+    tabs.resize(800, 240);
+    tabs.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+
+    auto *tabA = new QWidget;
+    auto *tabB = new QWidget;
+    const int idxA = tabs.insertWorkspace(tabA, {}, QStringLiteral("查询 1 *"));
+    const int idxB = tabs.insertWorkspace(tabB, {}, QStringLiteral("本机 SSH"));
+    QVERIFY(idxA == 0 && idxB == 1);
+
+    QString renamedSignalTitle;
+    int renamedSignalIdx = -1;
+    QObject::connect(&tabs, &WorkspaceTabs::tabRenamed, &tabs, [&](int idx, const QString &title) {
+        renamedSignalIdx = idx;
+        renamedSignalTitle = title;
+    });
+
+    // Double-clicking tab 0 opens inline editor with trailing dirty " *" stripped
+    tabs.beginInlineRename(idxA);
+    auto *editor = tabs.tabBar()->findChild<QLineEdit *>(QStringLiteral("workspaceTabRenameEditor"));
+    QVERIFY(editor && editor->isVisible());
+    QCOMPARE(editor->text(), QStringLiteral("查询 1"));
+
+    editor->setText(QStringLiteral("生产报表"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY(!tabs.isRenamingTab());
+    QCOMPARE(renamedSignalIdx, idxA);
+    QCOMPARE(renamedSignalTitle, QStringLiteral("生产报表"));
+    QCOMPARE(tabs.customTabTitle(idxA), QStringLiteral("生产报表"));
+    QCOMPARE(tabs.tabText(idxA), QStringLiteral("生产报表 *"));
+
+    // Escape cancels rename without changing title
+    tabs.beginInlineRename(idxB);
+    QVERIFY(editor->isVisible());
+    QCOMPARE(editor->text(), QStringLiteral("本机 SSH"));
+    editor->setText(QStringLiteral("不应该生效"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY(!tabs.isRenamingTab());
+    QCOMPARE(tabs.tabText(idxB), QStringLiteral("本机 SSH"));
+    QCOMPARE(tabs.customTabTitle(idxB), QString());
+
+    // Pinned tabs do not open inline rename editor
+    tabs.setPinned(idxB, true);
+    const int pinnedIdxB = tabs.indexOf(tabB);
+    QVERIFY(tabs.isPinned(pinnedIdxB));
+    tabs.beginInlineRename(pinnedIdxB);
+    QVERIFY(!tabs.isRenamingTab());
+}
