@@ -56,10 +56,14 @@ fi
 if [[ -d "$mongoc_config" ]]; then
   deploy_args+=("-libpath=$(cd "$mongoc_config/../.." && pwd)")
 fi
-# Homebrew distributes QtSvg separately from QtBase.
-if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
-  deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
-fi
+# Add Homebrew prefixes for native drivers (libssh2, libpq, mysql-client, openssl, zstd) and QtSvg.
+for brew_prefix in /opt/homebrew/opt /usr/local/opt; do
+  for pkg in qtsvg mysql-client mariadb-connector-c libpq libssh2 openssl@3 zstd brotli; do
+    if [[ -d "$brew_prefix/$pkg/lib" ]]; then
+      deploy_args+=("-libpath=$brew_prefix/$pkg/lib")
+    fi
+  done
+done
 quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
 other_binaries=("-executable=$quesail_cli")
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
@@ -107,10 +111,23 @@ macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_bin
   "-executable=$stage_dir/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
   "${deploy_args[@]}"
-for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+for fw_dylib in "$frameworks_dir"/*.dylib; do
+  [[ -f "$fw_dylib" ]] || continue
+  fw_id="$(otool -D "$fw_dylib" | tail -n 1)"
+  if [[ "$fw_id" == /opt/homebrew/* || "$fw_id" == /usr/local/* ]]; then
+    install_name_tool -id "@rpath/$(basename "$fw_dylib")" "$fw_dylib"
+  fi
+done
+for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"} "$frameworks_dir"/*.dylib; do
+  [[ -f "$binary" ]] || continue
   if otool -L "$binary" | grep -F "$build_rpath" >/dev/null; then
     echo "ERROR: $binary still references build path $build_rpath" >&2
     otool -L "$binary" >&2
+    exit 1
+  fi
+  if otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >/dev/null; then
+    echo "ERROR: $binary still references an unbundled Homebrew library:" >&2
+    otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >&2
     exit 1
   fi
 done

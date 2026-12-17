@@ -288,6 +288,9 @@ jobs:
         with:
           version: '6.8.3'
           modules: qt5compat qtwebsockets
+      - name: Install native driver dependencies (Homebrew)
+        if: matrix.edition != 'Universal'
+        run: brew install --quiet pkg-config libssh2 libpq mysql-client
       - name: Build and package
         env:
           ARCHITECTURES: ${{ matrix.architectures }}
@@ -302,10 +305,15 @@ jobs:
         run: |
           export QUESAIL_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           dependency_args=()
+          prefix_path="$QT_ROOT_DIR"
           if [[ "$EDITION" == Universal ]]; then
             # The runner's Homebrew libraries only contain its host architecture.
             dependency_args+=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
               -DQUESAIL_WITH_SSH=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
+          else
+            export PKG_CONFIG_PATH="$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix libpq)/lib/pkgconfig:$(brew --prefix mysql-client)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+            prefix_path="${QT_ROOT_DIR};$(brew --prefix libssh2);$(brew --prefix libpq);$(brew --prefix openssl@3)"
+            dependency_args+=(-DQUESAIL_MYSQL_CLIENT_ROOT="$(brew --prefix mysql-client)")
           fi
           if command -v ccache >/dev/null 2>&1; then
             ccache -z || true
@@ -316,9 +324,18 @@ jobs:
             )
           fi
           cmake -S . -B "$QUESAIL_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
+            -DCMAKE_PREFIX_PATH="$prefix_path" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DBUILD_TESTING=OFF -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON \
             -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_WITH_SQLSERVER=OFF "${dependency_args[@]}"
+          if [[ "$EDITION" != Universal ]]; then
+            for flag in QUESAIL_SSH_ENABLED QUESAIL_POSTGRES_ENABLED QUESAIL_MYSQL_ENABLED; do
+              if ! grep -Eq "^${flag}:INTERNAL=(TRUE|1|ON)$" "$QUESAIL_BUILD_DIR/CMakeCache.txt"; then
+                echo "ERROR: Expected $flag to be enabled for macOS $EDITION" >&2
+                grep -E '^(QUESAIL_.*_ENABLED|LIBSSH2_FOUND|PostgreSQL_FOUND|MYSQL_FOUND)' "$QUESAIL_BUILD_DIR/CMakeCache.txt" >&2 || true
+                exit 1
+              fi
+            done
+          fi
           ./scripts/package-macos.sh
           if command -v ccache >/dev/null 2>&1; then
             ccache -s || true
@@ -431,9 +448,14 @@ jobs:
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
               "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
               "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
-              -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF `
+              -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF `
               @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED')) {
+              if (-not (Select-String -Path build/CMakeCache.txt -Pattern "^${flag}:INTERNAL=(TRUE|1|ON)$")) {
+                throw "Expected $flag to be enabled for Windows $($env:EDITION)"
+              }
+            }
             cmake --build build --target quesail quesail-cli --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally {
@@ -442,7 +464,10 @@ jobs:
               sccache --stop-server | Out-Null
             }
           }
+          if (-not (Test-Path 'build/libmariadb.dll')) { throw 'Expected bundled build/libmariadb.dll for legacy Windows' }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$($env:EDITION)-x64/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $cliOut = & "dist/Quesail-Win$($env:EDITION)-x64/quesail-cli.exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -487,6 +512,11 @@ jobs:
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
               -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED', 'QUESAIL_POSTGRES_ENABLED')) {
+              if (-not (Select-String -Path build/CMakeCache.txt -Pattern "^${flag}:INTERNAL=(TRUE|1|ON)$")) {
+                throw "Expected $flag to be enabled for modern Windows"
+              }
+            }
             cmake --build build --target quesail quesail-cli --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & "$env:pythonLocation/python.exe" scripts/archive-debug-symbols.py windows build "dist/debug-symbols/Quesail-Win$($env:EDITION)-x64-PDB.zip" --best-effort
@@ -539,6 +569,10 @@ jobs:
             Copy-Item $zhQm "$stage/translations/" -Force
           }
           Copy-Item "$redist/*.dll" $stage
+          & "$env:pythonLocation/python.exe" scripts/deploy-windows-native-deps.py build $stage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$stage/libmariadb.dll")) { throw 'Expected libmariadb.dll in Windows stage' }
+          if (-not (Test-Path "$stage/libpq.dll")) { throw 'Expected libpq.dll in Windows stage' }
           Copy-Item LICENSE,NOTICE $stage
           & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

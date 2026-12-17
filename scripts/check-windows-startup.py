@@ -8,6 +8,8 @@ import tempfile
 
 binary = Path(sys.argv[1]).resolve(strict=True)
 env = dict(os.environ, QT_QPA_PLATFORM="windows", QT_DEBUG_PLUGINS="1")
+system_root = os.environ.get("SystemRoot", r"C:\Windows")
+env["PATH"] = f"{system_root}\\System32;{system_root}"
 for variable in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
     env.pop(variable, None)
 with tempfile.TemporaryDirectory(prefix="quesail-smoke-") as temporary:

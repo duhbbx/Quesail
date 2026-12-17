@@ -14,10 +14,14 @@ if stage.exists():shutil.rmtree(stage)
 stage.mkdir(parents=True)
 shutil.copy2(binary,stage/'quesail.exe')
 shutil.copy2(binary.with_name('quesail-cli.exe'),stage/'quesail-cli.exe')
+mariadb_dll = binary.parent / 'libmariadb.dll'
+if mariadb_dll.is_file():
+    shutil.copy2(mariadb_dll, stage / 'libmariadb.dll')
 strip_exe = mingw/'bin'/'strip.exe' if (mingw/'bin'/'strip.exe').is_file() else shutil.which('x86_64-w64-mingw32-strip')
 if strip_exe:
-    for exe in (stage/'quesail.exe', stage/'quesail-cli.exe'):
-        subprocess.run([str(strip_exe), '--strip-unneeded', str(exe)], check=True)
+    for target in (stage/'quesail.exe', stage/'quesail-cli.exe', stage/'libmariadb.dll'):
+        if target.is_file():
+            subprocess.run([str(strip_exe), '--strip-unneeded', str(target)], check=True)
 for name in ['Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll','Qt5Network.dll']:
     shutil.copy2(qt/'bin'/name,stage/name)
 for name in ['libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll']:
@@ -46,8 +50,24 @@ for name in ['gcc','winpthreads','mingw-w64']:
 for name in ['LICENSE.LGPLv3','LICENSE.GPLv3','LICENSE.FDL','LICENSE.GPL2','LICENSE.GPL3']:
     src=qt/name
     if src.exists():shutil.copy2(src,licenses/name)
-(licenses/'THIRD-PARTY.txt').write_text('Qt 5.15.2: LGPLv3 / GPLv3; dynamically linked, replaceable DLLs.\nSources and license: https://download.qt.io/archive/qt/5.15/5.15.2/submodules/\nMinGW-w64 / GCC 8.1 runtime: GCC runtime library exception and MinGW licenses.\nhttps://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html\nSQLite 3.51.0: public domain; https://www.sqlite.org/copyright.html\n')
-system={'kernel32.dll','msvcrt.dll','user32.dll','gdi32.dll','advapi32.dll','shell32.dll','ole32.dll','oleaut32.dll','uuid.dll','comdlg32.dll','comctl32.dll','winmm.dll','ws2_32.dll','imm32.dll','version.dll','uxtheme.dll','dwmapi.dll','shlwapi.dll','crypt32.dll','secur32.dll','netapi32.dll','userenv.dll','wtsapi32.dll','iphlpapi.dll','mpr.dll','winspool.drv','dnsapi.dll','setupapi.dll','opengl32.dll','glu32.dll','rpcrt4.dll','msimg32.dll','d3d9.dll','dxgi.dll','d3d11.dll','dxguid.dll','bcrypt.dll','normaliz.dll','powrprof.dll','hid.dll','wintrust.dll','wininet.dll'}
+driver_licenses = binary.parent / 'driver-licenses'
+if driver_licenses.is_dir():
+    for src in driver_licenses.iterdir():
+        if src.is_file():
+            shutil.copy2(src, licenses / src.name)
+third_party_lines = [
+    'Qt 5.15.2: LGPLv3 / GPLv3; dynamically linked, replaceable DLLs.',
+    'Sources and license: https://download.qt.io/archive/qt/5.15/5.15.2/submodules/',
+    'MinGW-w64 / GCC 8.1 runtime: GCC runtime library exception and MinGW licenses.',
+    'https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html',
+    'SQLite 3.51.0: public domain; https://www.sqlite.org/copyright.html',
+]
+if (licenses / 'libssh2-COPYING').is_file():
+    third_party_lines.append('libssh2 1.11.1 (WinCNG backend): BSD-3-Clause; see libssh2-COPYING.')
+if (stage / 'libmariadb.dll').is_file():
+    third_party_lines.append('MariaDB Connector/C 3.4.12 (Schannel TLS): LGPL-2.1; dynamically linked, replaceable libmariadb.dll; see libmariadb-COPYING.LIB.')
+(licenses/'THIRD-PARTY.txt').write_text('\n'.join(third_party_lines) + '\n')
+system={'kernel32.dll','msvcrt.dll','user32.dll','gdi32.dll','advapi32.dll','shell32.dll','ole32.dll','oleaut32.dll','uuid.dll','comdlg32.dll','comctl32.dll','winmm.dll','ws2_32.dll','imm32.dll','version.dll','uxtheme.dll','dwmapi.dll','shlwapi.dll','crypt32.dll','secur32.dll','netapi32.dll','userenv.dll','wtsapi32.dll','iphlpapi.dll','mpr.dll','winspool.drv','dnsapi.dll','setupapi.dll','opengl32.dll','glu32.dll','rpcrt4.dll','msimg32.dll','d3d9.dll','dxgi.dll','d3d11.dll','dxguid.dll','bcrypt.dll','normaliz.dll','powrprof.dll','hid.dll','wintrust.dll','wininet.dll','odbc32.dll','odbccp32.dll'}
 available={p.name.lower() for p in stage.rglob('*') if p.suffix.lower() in ['.dll','.exe']};audit={}
 for path in stage.rglob('*'):
     if path.suffix.lower() not in ['.dll','.exe']:continue

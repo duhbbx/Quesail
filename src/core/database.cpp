@@ -47,14 +47,16 @@
 #ifdef QUESAIL_HAS_MYSQL
 #include "socket_options.hpp"
 #include "mysql_server_error.hpp"
-#include "mysql_native_auth.hpp"
 #include <mysql.h>
 #if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
+#include "mysql_native_auth.hpp"
 #include <mysql/client_plugin.h>
 #endif
+#ifdef QUESAIL_MYSQL_HAS_SSL_SESSION_DATA
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
+#endif
 #endif
 
 namespace quesail {
@@ -805,7 +807,16 @@ class MySqlDatabase final : public Database {
     QString version_;
     bool broken_=false;
     int readTimeout_=0;
-    void interrupted(){broken_=true;abortSocket(db_->net.fd);}
+    void abortConnectionSocket() {
+#ifdef MARIADB_BASE_VERSION
+        const auto sock = mysql_get_socket(db_);
+        if (sock != static_cast<decltype(sock)>(MARIADB_INVALID_SOCKET))
+            abortSocket(sock);
+#else
+        abortSocket(db_->net.fd);
+#endif
+    }
+    void interrupted(){broken_=true;abortConnectionSocket();}
 public:
     explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
         manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
@@ -830,12 +841,17 @@ public:
                 bool enforce = true;
                 option(MYSQL_OPT_SSL_ENFORCE, &enforce);
 #endif
-                if (p.ssl.verification != SslVerification::Encryption) {
+                bool verify = (p.ssl.verification != SslVerification::Encryption);
 #ifdef MYSQL_OPT_SSL_VERIFY_SERVER_CERT
-                    bool verify = true;
-                    option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+                option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+#else
+                Q_UNUSED(verify);
 #endif
-                }
+            } else {
+#ifdef MYSQL_OPT_SSL_VERIFY_SERVER_CERT
+                bool verify = false;
+                option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+#endif
             }
 #endif
             auto textOption=[&](mysql_option key,const QString& text){if(!text.isEmpty()){auto value=text.toUtf8();option(key,value.constData());}};
@@ -855,7 +871,15 @@ public:
             if(p.advanced.compression){bool compressed=true;option(MYSQL_OPT_COMPRESS,&compressed);}
             auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.driver==DatabaseKind::ManticoreSearch?QByteArray{}:p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
             if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS))fail(codec_.decode(mysql_error(db_)));
-            if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty())configureKeepAlive(db_->net.fd,p.advanced.keepAliveSeconds);
+            if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty()) {
+#ifdef MARIADB_BASE_VERSION
+                const auto sock = mysql_get_socket(db_);
+                if (sock != static_cast<decltype(sock)>(MARIADB_INVALID_SOCKET))
+                    configureKeepAlive(sock, p.advanced.keepAliveSeconds);
+#else
+                configureKeepAlive(db_->net.fd,p.advanced.keepAliveSeconds);
+#endif
+            }
             if(p.tls && p.ssl.verification==SslVerification::Identity && (!p.ssl.serverName.isEmpty() || !p.transportHost.isEmpty())){
 #ifdef QUESAIL_MYSQL_HAS_SSL_SESSION_DATA
                 unsigned int length=0;void* pem=mysql_get_ssl_session_data(db_,0,&length);if(!pem)fail("当前 MySQL TLS 会话未提供可验证的证书");
