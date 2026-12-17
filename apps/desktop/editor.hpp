@@ -146,6 +146,9 @@ public:
     int signatureActiveOverload() const;
     QString signaturePopupText() const;
     bool triggerDefinitionJump();
+    QVector<SqlQuickFix> quickFixesAtCursor() const;
+    bool applyQuickFix(const SqlQuickFix &fix);
+    bool triggerQuickFix();
     bool findNext(bool backward=false);
     void replaceCurrent();
     void replaceAll();
@@ -274,6 +277,7 @@ private:
     QVector<SqlAliasReference> aliasReferences_;
     const SqlNavigationReference *navigationReference(int position) const;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
+    QVector<SqlQuickFix> localQuickFixes_;
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
     QString diagnosticStatus_;

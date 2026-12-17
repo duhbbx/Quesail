@@ -2,6 +2,8 @@
 #include "quesail/sql/compiler/completion_match.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -10835,6 +10837,116 @@ int main() {
                 insertImplicit.signatures.front().parameters[1].label == "username" &&
                 insertImplicit.activeParameter == 1,
             "implicit INSERT VALUES should list all table columns in order");
+    }
+    {
+      // Milestone 7C: Diagnostic severity defaults, Symbol inspection, Occurrences, and 5 Quick-Fixes.
+      MemoryCatalog cat;
+      TableDefinition users{"app", "public", "users",
+                            {{"id", ValueType::Integer},
+                             {"username", ValueType::String},
+                             {"is_active", ValueType::Boolean}}};
+      users.primaryKey = {"id"};
+      users.primaryKeyKnown = true;
+      cat.tables.push_back(users);
+      TableDefinition orders{"app", "public", "orders",
+                             {{"id", ValueType::Integer},
+                              {"user_id", ValueType::Integer}}};
+      orders.primaryKey = {"id"};
+      orders.primaryKeyKnown = true;
+      cat.tables.push_back(orders);
+      const NameResolutionContext ctx{"app", "public", Dialect::PostgreSQL};
+
+      auto applyEdits = [](std::string sql, const std::vector<TextEdit> &edits) {
+        auto sorted = edits;
+        std::sort(sorted.begin(), sorted.end(), [](const TextEdit &a, const TextEdit &b) {
+          return a.range.begin != b.range.begin ? a.range.begin > b.range.begin : a.range.end > b.range.end;
+        });
+        for (const auto &e : sorted)
+          sql.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+        return sql;
+      };
+
+      const std::string symSql =
+          "WITH active AS (SELECT u.id FROM users u) SELECT a.id, COALESCE(a.id, 0) FROM active a";
+      const auto symComp = compile(Dialect::PostgreSQL, symSql, {}, &cat, ctx);
+      check(symComp && symComp->ok(), "symbol inspection query must compile");
+
+      // Inspect CTE reference 'active' in FROM active a
+      const auto cteUsePos = symSql.rfind("active");
+      const auto cteSym = inspectSqlSymbol(Dialect::PostgreSQL, symSql, *symComp, &cat, ctx, cteUsePos);
+      check(cteSym.kind == SqlSymbolKind::Cte && cteSym.canJumpToDefinition &&
+                cteSym.definitionRange.begin == symSql.find("active"),
+            "CTE inspection must expose declaration jump range");
+
+      // Inspect Alias 'u' inside u.id -> jumps to 'u' after users
+      const auto aliasUsePos = symSql.find("u.id");
+      const auto aliasSym = inspectSqlSymbol(Dialect::PostgreSQL, symSql, *symComp, &cat, ctx, aliasUsePos);
+      check(aliasSym.kind == SqlSymbolKind::Alias && aliasSym.canJumpToDefinition &&
+                aliasSym.definitionRange.begin == symSql.find("u)"),
+            "Alias inspection must jump to alias declaration");
+
+      // Inspect Column u.id and Function COALESCE and Table users
+      const auto colSym = inspectSqlSymbol(Dialect::PostgreSQL, symSql, *symComp, &cat, ctx, symSql.find("id FROM"));
+      check(colSym.kind == SqlSymbolKind::Column && colSym.detail.find("PK") != std::string::npos,
+            "Column inspection must include PK marker");
+      const auto tblSym = inspectSqlSymbol(Dialect::PostgreSQL, symSql, *symComp, &cat, ctx, symSql.find("users u"));
+      check(tblSym.kind == SqlSymbolKind::Table && tblSym.qualifiedName == "users",
+            "Table inspection must identify table");
+      const auto fnSym = inspectSqlSymbol(Dialect::PostgreSQL, symSql, *symComp, &cat, ctx, symSql.find("COALESCE"));
+      check(fnSym.kind == SqlSymbolKind::Function && fnSym.name == "COALESCE",
+            "Function inspection must identify function");
+
+      const auto cteOcc = collectSymbolOccurrences(Dialect::PostgreSQL, symSql, *symComp, cteUsePos);
+      check(cteOcc.size() >= 2, "CTE occurrences must find both declaration and usage");
+      const auto aliasOcc = collectSymbolOccurrences(Dialect::PostgreSQL, symSql, *symComp, aliasUsePos);
+      check(aliasOcc.size() >= 2, "Alias occurrences must find both declaration and qualifier usage");
+
+      // Quick-Fix 1: Did-you-mean column
+      const std::string typoSql = "SELECT usernam FROM users";
+      const auto typoComp = compile(Dialect::PostgreSQL, typoSql, {}, &cat, ctx);
+      const auto typoFixes = computeSqlQuickFixes(Dialect::PostgreSQL, typoSql, *typoComp, &cat, ctx);
+      check(!typoFixes.empty() && typoFixes.front().id == "fix.did_you_mean",
+            "Did-you-mean quick fix should trigger for 'usernam'");
+      const auto fixedTypoSql = applyEdits(typoSql, typoFixes.front().edits);
+      const auto recheckTypo = compile(Dialect::PostgreSQL, fixedTypoSql, {}, &cat, ctx);
+      check(recheckTypo && recheckTypo->ok(), "Did-you-mean quick fix result must compile");
+
+      // Quick-Fix 2: Ambiguous column qualify
+      const std::string ambSql = "SELECT id FROM users u JOIN orders o ON u.id = o.user_id";
+      const auto ambComp = compile(Dialect::PostgreSQL, ambSql, {}, &cat, ctx);
+      const auto ambFixes = computeSqlQuickFixes(Dialect::PostgreSQL, ambSql, *ambComp, &cat, ctx);
+      check(ambFixes.size() >= 2 && ambFixes.front().id == "fix.qualify_column",
+            "AmbiguousColumn quick fix must propose relation qualifiers");
+      const auto recheckAmb = compile(Dialect::PostgreSQL, applyEdits(ambSql, ambFixes.front().edits), {}, &cat, ctx);
+      check(recheckAmb && recheckAmb->ok(), "Qualify ambiguous column quick fix must compile");
+
+      // Quick-Fix 3: SELECT * expand
+      const std::string starSql = "SELECT * FROM users";
+      const auto starComp = compile(Dialect::PostgreSQL, starSql, {}, &cat, ctx);
+      const auto starFixes = computeSqlQuickFixes(Dialect::PostgreSQL, starSql, *starComp, &cat, ctx, starSql.find('*'));
+      check(!starFixes.empty() && starFixes.front().id == "fix.expand_star",
+            "SELECT * quick fix must expand explicit columns");
+      const auto expandedSql = applyEdits(starSql, starFixes.front().edits);
+      check(expandedSql == "SELECT id, username, is_active FROM users",
+            "SELECT * expansion mismatch: " + expandedSql);
+
+      // Quick-Fix 4: Missing GROUP BY column
+      const std::string gbSql = "SELECT is_active, COUNT(*) FROM users";
+      const auto gbComp = compile(Dialect::PostgreSQL, gbSql, {}, &cat, ctx);
+      const auto gbFixes = computeSqlQuickFixes(Dialect::PostgreSQL, gbSql, *gbComp, &cat, ctx);
+      check(!gbFixes.empty() && gbFixes.front().id == "fix.add_group_by",
+            "Missing GROUP BY quick fix should trigger");
+      const auto recheckGb = compile(Dialect::PostgreSQL, applyEdits(gbSql, gbFixes.front().edits), {}, &cat, ctx);
+      check(recheckGb && recheckGb->ok(), "Added GROUP BY quick fix must compile cleanly");
+
+      // Quick-Fix 5: Duplicate alias rename
+      const std::string dupSql = "SELECT a.id FROM users a JOIN orders a ON a.id = a.user_id";
+      const auto dupComp = compile(Dialect::PostgreSQL, dupSql, {}, &cat, ctx);
+      const auto dupFixes = computeSqlQuickFixes(Dialect::PostgreSQL, dupSql, *dupComp, &cat, ctx);
+      check(!dupFixes.empty() && dupFixes.front().id == "fix.rename_duplicate_alias",
+            "DuplicateAlias quick fix must propose alias_2 rename");
+      check(applyEdits(dupSql, dupFixes.front().edits).find("a_2") != std::string::npos,
+            "Duplicate alias quick fix should insert a_2");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

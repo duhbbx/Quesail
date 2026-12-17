@@ -5,6 +5,7 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/alias_references.hpp"
@@ -397,6 +398,16 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     // runs it has better bindings, so don't collect tentative reads twice.
     constexpr std::size_t maxUnused = 128;
     std::vector<SourceRange> unused;
+    std::vector<std::pair<std::size_t, quesail::sql::compiler::QuickFix>> rawFixes;
+    auto collectFixes = [&](const quesail::sql::compiler::Compilation &comp,
+                            const std::string &compSql,
+                            std::size_t spanBegin,
+                            const quesail::MetadataCatalog *cat) {
+      for (auto &f : quesail::sql::compiler::computeSqlQuickFixes(
+               comp.dialect, compSql, comp, cat,
+               {database.toStdString(), schema.toStdString()}, std::string::npos))
+        rawFixes.emplace_back(spanBegin, std::move(f));
+    };
     const auto collectUnused = [&](const Compilation &checked, std::size_t base) {
       if (!checked.ok() || base > std::size_t(bytes.size())) return;
       for (const auto &entry : checked.unreferencedOutputs) {
@@ -746,6 +757,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           unknownContext = true;
       }
       if (safe) {
+        if (c && c->syntaxValid)
+          collectFixes(*c, source, 0, nullptr);
         quesail::MetadataCatalog catalog(snapshot, related);
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (!checkable[i])
@@ -758,10 +771,10 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               });
           options.unreferencedOutputLimit = maxUnused - unused.size();
           bool recovered = false;
+          const auto spanSql = std::string(quesail::sql::statementSource(source, span, lexicalKind));
           auto checked =
               compile(compilerKind,
-                      std::string(quesail::sql::statementSource(source, span,
-                                                               lexicalKind)),
+                      spanSql,
                       options, &catalog,
                       {database.toStdString(), schema.toStdString()});
           if (!checked->syntaxValid && mayRecover) {
@@ -776,6 +789,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             continue;
           if (!recovered) {
             collectUnused(*checked, span.begin);
+            collectFixes(*checked, spanSql, span.begin, &catalog);
             if (checked->ok()) {
               collectLinks(checked->model, span.begin, catalog);
               collectAliases(checked->model, span.begin);
@@ -854,6 +868,24 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (begin < end) out.unreferencedOutputs.push_back({begin, end});
       }
     if (!options.shouldStop()) {
+      for (const auto &[spanBegin, raw] : rawFixes) {
+        SqlQuickFix mapped;
+        mapped.id = QString::fromStdString(raw.id);
+        mapped.title = QString::fromStdString(raw.title);
+        mapped.isPreferred = raw.isPreferred;
+        bool valid = !raw.edits.empty();
+        for (const auto &e : raw.edits) {
+          const auto b = spanBegin + e.range.begin;
+          const auto en = spanBegin + e.range.end;
+          if (b > std::size_t(bytes.size()) || en > std::size_t(bytes.size()) || b > en) {
+            valid = false;
+            break;
+          }
+          mapped.edits.push_back({offsets.at(int(b)), offsets.at(int(en)),
+                                  QString::fromStdString(e.replacement)});
+        }
+        if (valid) out.quickFixes.push_back(std::move(mapped));
+      }
       out.aliases = aliases.positions(offsets);
       out.navigation.reserve(int(links.size()));
       for (const auto &entry : links) {
@@ -883,6 +915,27 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       mark.metadata = catalogMarks[index] && !unknownQualifier(d);
       if (mark.metadata)
         mark.error = false;
+      mark.severity = d.severity;
+      mark.ruleId = QString::fromStdString(d.ruleId);
+      if (!mark.error && mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error) {
+        mark.severity = mark.warning || mark.safety || mark.metadata
+            ? quesail::sql::compiler::DiagnosticSeverity::Warning
+            : quesail::sql::compiler::DiagnosticSeverity::Info;
+      }
+      for (const auto &f : d.quickFixes) {
+        SqlQuickFix mapped;
+        mapped.id = QString::fromStdString(f.id);
+        mapped.title = QString::fromStdString(f.title);
+        mapped.isPreferred = f.isPreferred;
+        for (const auto &e : f.edits) {
+          const auto eb = std::min<std::size_t>(e.range.begin, bytes.size());
+          const auto ee = std::min<std::size_t>(e.range.end, bytes.size());
+          if (eb <= ee)
+            mapped.edits.push_back({offsets[int(eb)], offsets[int(ee)],
+                                    QString::fromStdString(e.replacement)});
+        }
+        if (!mapped.edits.isEmpty()) mark.quickFixes.push_back(std::move(mapped));
+      }
 
       mark.message = quesail::trText(message(d));
       if (!d.expected.empty() && !d.found.empty()) {
@@ -931,6 +984,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             return old.begin == mark.begin && old.end == mark.end && old.message == mark.message &&
                    old.error == mark.error && old.warning == mark.warning && old.metadata == mark.metadata;
           })) continue;
+      for (const auto &candidate : out.quickFixes) {
+        const bool overlaps = std::any_of(candidate.edits.cbegin(), candidate.edits.cend(), [&](const auto &e) {
+          return (e.begin <= mark.end && mark.begin <= e.end);
+        });
+        if (overlaps) mark.quickFixes.push_back(candidate);
+      }
       out.diagnostics << mark;
       if (mark.metadata)
         ++metadataIssues;

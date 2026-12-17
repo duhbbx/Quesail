@@ -10,6 +10,18 @@
 #include <functional>
 #include <memory>
 
+struct SqlTextEdit {
+  int begin = 0, end = 0; // UTF-16 document positions, half-open
+  QString replacement;
+};
+struct SqlQuickFix {
+  QString id, title;
+  bool isPreferred = false;
+  QVector<SqlTextEdit> edits;
+};
+Q_DECLARE_METATYPE(SqlTextEdit)
+Q_DECLARE_METATYPE(SqlQuickFix)
+
 struct SqlEditorDiagnostic {
   int begin = 0, end = 0; // UTF-16 document positions, half-open
   QString message;
@@ -17,6 +29,10 @@ struct SqlEditorDiagnostic {
   bool metadata = false;
   bool safety = false;
   bool warning = false;
+  quesail::sql::compiler::DiagnosticSeverity severity =
+      quesail::sql::compiler::DiagnosticSeverity::Error;
+  QString ruleId;
+  QVector<SqlQuickFix> quickFixes;
 };
 // Advisory styling only. These spans never contribute errors, warnings,
 // status counts or gutter marks. All positions are UTF-16 and half-open.
@@ -40,6 +56,7 @@ struct SqlCheckResult {
   QVector<SqlUnreferencedOutput> unreferencedOutputs = {};
   QVector<SqlNavigationReference> navigation = {};
   QVector<SqlAliasReference> aliases = {};
+  QVector<SqlQuickFix> quickFixes = {};
 };
 Q_DECLARE_METATYPE(SqlCheckResult)
 QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>&,

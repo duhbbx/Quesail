@@ -46,12 +46,31 @@ enum class DiagnosticCode {
   RoutineArgumentName,
   CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime, UnknownParameter
 };
+enum class DiagnosticSeverity { Error, Warning, Info, Hint };
+struct DiagnosticRelated {
+  SourceRange range;
+  std::string message;
+};
+struct TextEdit {
+  SourceRange range;
+  std::string replacement;
+};
+struct QuickFix {
+  std::string id;
+  std::string title;
+  bool isPreferred = false;
+  std::vector<TextEdit> edits;
+};
 struct Diagnostic {
   DiagnosticCode code;
   SourceRange range;
   std::string message;
   // Optional syntax detail. Never retain a string literal's payload.
   std::string expected = {}, found = {};
+  DiagnosticSeverity severity = DiagnosticSeverity::Error;
+  std::string ruleId = {};
+  std::vector<DiagnosticRelated> related = {};
+  std::vector<QuickFix> quickFixes = {};
 };
 struct Limits {
   std::size_t sourceBytes = 4 * 1024 * 1024, tokens = 250000, nodes = 100000;

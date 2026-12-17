@@ -5483,6 +5483,26 @@ void UiTest::querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
     QTest::keyClick(draftEditor, Qt::Key_Escape);
     QVERIFY(!draftEditor->signatureHelpVisible());
 
+    // Milestone 7C: CTE F12 definition jump + Quick-Fix atomic apply & single undo.
+    draftEditor->setPlainText("WITH active AS (SELECT id FROM available_accounts)\nSELECT id FROM active;");
+    auto cteCur = draftEditor->textCursor();
+    cteCur.setPosition(draftEditor->toPlainText().lastIndexOf("active") + 1);
+    draftEditor->setTextCursor(cteCur);
+    QVERIFY(draftEditor->triggerDefinitionJump());
+    QCOMPARE(draftEditor->textCursor().position(), draftEditor->toPlainText().indexOf("active"));
+
+    const QString starSql = "WITH src AS (SELECT 1 AS a, 2 AS b) SELECT * FROM src";
+    draftEditor->setPlainText(starSql);
+    auto starCur = draftEditor->textCursor();
+    starCur.setPosition(starSql.indexOf('*'));
+    draftEditor->setTextCursor(starCur);
+    const auto qfList = draftEditor->quickFixesAtCursor();
+    QVERIFY(!qfList.isEmpty());
+    QVERIFY(draftEditor->applyQuickFix(qfList.front()));
+    QCOMPARE(draftEditor->toPlainText(), QString("WITH src AS (SELECT 1 AS a, 2 AS b) SELECT a, b FROM src"));
+    draftEditor->undo();
+    QCOMPARE(draftEditor->toPlainText(), starSql);
+
     const QString unformatted = "select id from available_accounts where id=1;";
     const auto querySql = pane->editor->toPlainText();
     draftEditor->setPlainText(unformatted);

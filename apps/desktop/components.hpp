@@ -85,6 +85,8 @@ inline bool placeEditorHint(QWidget *hint, const QRect &caret, int gap) {
 }
 class DiagnosticCard final : public PopupSurface {
     QLabel *title_, *body_, *footer_;
+    QWidget *fixBar_ = nullptr;
+    QHBoxLayout *fixLayout_ = nullptr;
     QTimer expiry_;
     QString fullMessage_;
     QString appliedThemeSig_;
@@ -111,6 +113,13 @@ public:
             layout->addWidget(label);
         }
         body_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        fixBar_ = new QWidget(this);
+        fixBar_->setObjectName("diagnosticQuickFixBar");
+        fixLayout_ = new QHBoxLayout(fixBar_);
+        fixLayout_->setContentsMargins(0, 0, 0, 0);
+        fixLayout_->setSpacing(6);
+        fixBar_->hide();
+        layout->addWidget(fixBar_);
         auto *copy = new QPushButton("复制详情", this);
         copy->setObjectName("copySqlDiagnostic");
         copy->setFocusPolicy(Qt::NoFocus);
@@ -132,7 +141,8 @@ public:
                           "QLabel#diagnosticCardFooter{color:%2;font-size:11px;}")
                           .arg(c.textPrimary, c.textMuted));
     }
-    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret) {
+    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
+                 const QVector<QPair<QString, std::function<void()>>> &fixes = {}) {
         applyCardTheme();
         const auto &c = activeThemeSpec().colors;
         const QString titleColor = error ? c.danger : c.warning;
@@ -144,6 +154,26 @@ public:
         fullMessage_ = body.left(32768);
         body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
         footer_->setText(footer);
+        if (fixBar_ && fixLayout_) {
+            while (QLayoutItem *item = fixLayout_->takeAt(0)) {
+                if (QWidget *w = item->widget()) w->deleteLater();
+                delete item;
+            }
+            const int maxFixes = qMin(fixes.size(), 3);
+            for (int i = 0; i < maxFixes; ++i) {
+                auto *btn = new QPushButton(fixes.at(i).first, fixBar_);
+                btn->setFocusPolicy(Qt::NoFocus);
+                btn->setProperty("i18nSkip", true);
+                const auto cb = fixes.at(i).second;
+                connect(btn, &QPushButton::clicked, this, [this, cb] {
+                    hide();
+                    if (cb) cb();
+                });
+                fixLayout_->addWidget(btn);
+            }
+            fixLayout_->addStretch(1);
+            fixBar_->setVisible(maxFixes > 0);
+        }
         auto *screen = QGuiApplication::screenAt(caret.center());
         const int width = qMax(160, qMin(440, screen ? screen->availableGeometry().width() - 32 : 440));
         setFixedWidth(width);
