@@ -481,6 +481,8 @@ export interface SqlCompletionItem {
   priority?: number;
   from?: number;
   to?: number;
+  cursor?: number;
+  selection?: number;
 }
 
 export interface CompleteSqlResponse {
@@ -489,6 +491,7 @@ export interface CompleteSqlResponse {
   metadataFresh: boolean;
   parsedScope: boolean;
   suppressed: boolean;
+  truncated?: boolean;
   items: SqlCompletionItem[];
 }
 

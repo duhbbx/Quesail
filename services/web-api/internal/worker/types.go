@@ -524,6 +524,8 @@ type CompletionItem struct {
 	Priority   int    `json:"priority"`
 	From       int    `json:"from"`
 	To         int    `json:"to"`
+	Cursor     int    `json:"cursor,omitempty"`
+	Selection  int    `json:"selection,omitempty"`
 }
 
 // CompleteSQLResult is returned by worker.complete_sql.
@@ -533,6 +535,7 @@ type CompleteSQLResult struct {
 	MetadataFresh bool             `json:"metadataFresh"`
 	ParsedScope   bool             `json:"parsedScope"`
 	Suppressed    bool             `json:"suppressed"`
+	Truncated     bool             `json:"truncated,omitempty"`
 	Items         []CompletionItem `json:"items"`
 }
 

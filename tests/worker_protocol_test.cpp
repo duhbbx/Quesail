@@ -1040,6 +1040,33 @@ private slots:
         }
         QVERIFY2(sawEmailCol,
                  qPrintable(QString::fromUtf8(QJsonDocument(compAlias).toJson(QJsonDocument::Compact))));
+        QVERIFY(compAliasRes.contains(QStringLiteral("truncated")));
+
+        const QString clauseSql = QStringLiteral("SELECT * FROM ");
+        const QJsonObject compClause = callRpc(
+            QStringLiteral("comp-clause"),
+            QStringLiteral("worker.complete_sql"),
+            QJsonObject{
+                {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("connectionId"), QStringLiteral("conn-sqlite-1")},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), clauseSql},
+                {QStringLiteral("cursor"), clauseSql.size()},
+            });
+        const QJsonArray clauseItems = compClause.value(QStringLiteral("result")).toObject().value(QStringLiteral("items")).toArray();
+        bool sawUsersTbl = false;
+        for (const auto &v : clauseItems) {
+            const QJsonObject item = v.toObject();
+            if (item.value(QStringLiteral("label")).toString() == QLatin1String("users") &&
+                item.contains(QStringLiteral("cursor")) &&
+                item.contains(QStringLiteral("selection"))) {
+                sawUsersTbl = true;
+                break;
+            }
+        }
+        QVERIFY2(sawUsersTbl,
+                 qPrintable(QString::fromUtf8(QJsonDocument(compClause).toJson(QJsonDocument::Compact))));
 
         // 13. Schema caching + DDL auto-invalidation + manual invalidate
         const QJsonObject schema1 = callRpc(

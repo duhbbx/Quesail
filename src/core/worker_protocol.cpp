@@ -3957,7 +3957,13 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
         ctx.database = (hasCatalog && !snapshot->database.isEmpty())
             ? snapshot->database.toStdString()
             : lookupDb.toStdString();
-        ctx.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
+        QString resolvedSchema = schema;
+        if (resolvedSchema.isEmpty() && hasCatalog) {
+            resolvedSchema = !snapshot->schema.isEmpty()
+                ? snapshot->schema
+                : (!snapshot->searchPath.isEmpty() ? snapshot->searchPath.first() : QString());
+        }
+        ctx.schema = resolvedSchema.toStdString();
         ctx.dialect = dialect;
         ctx.sqlServerScalarsComplete = (dialect == sql::compiler::Dialect::SQLServer);
         return ctx;
@@ -4372,6 +4378,7 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
                 {QStringLiteral("metadataFresh"), hasCatalog},
                 {QStringLiteral("parsedScope"), false},
                 {QStringLiteral("suppressed"), false},
+                {QStringLiteral("truncated"), false},
                 {QStringLiteral("items"), QJsonArray{}},
             });
     }
@@ -4385,6 +4392,17 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
     }
 
     const std::size_t utf8Cursor = static_cast<std::size_t>(sqlText.left(cursorUtf16).toUtf8().size());
+
+    std::size_t recentIdentBytes = 0;
+    while (recentIdentBytes < utf8Cursor) {
+        const unsigned char ch = static_cast<unsigned char>(
+            sqlBytes.at(static_cast<int>(utf8Cursor - recentIdentBytes - 1)));
+        const bool isIdent = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                             (ch >= '0' && ch <= '9') || ch == '_' || ch == '$';
+        if (!isIdent)
+            break;
+        ++recentIdentBytes;
+    }
 
     sql::compiler::CompletionOptions options;
     options.language.extension = frontend->extension;
@@ -4400,7 +4418,9 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
     options.language.shouldStop = [deadline, &cancel] {
         return (cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline;
     };
-    options.maxItems = static_cast<std::size_t>(std::clamp(params.value(QStringLiteral("maxItems")).toInt(64), 8, 128));
+    options.maxItems = static_cast<std::size_t>(std::clamp(params.value(QStringLiteral("maxItems")).toInt(128), 16, 160));
+    options.recentInputBytes = recentIdentBytes;
+    options.qualifyColumnsWithAlias = params.value(QStringLiteral("qualifyColumnsWithAlias")).toBool(false);
     options.automatic = params.value(QStringLiteral("automatic")).toBool(false);
     options.snippets = true;
     options.suggestSequenceNames = true;
@@ -4413,7 +4433,13 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
     names.database = (hasCatalog && !snapshot->database.isEmpty())
         ? snapshot->database.toStdString()
         : lookupDb.toStdString();
-    names.schema = (!schema.isEmpty() ? schema : (hasCatalog ? snapshot->schema : QString())).toStdString();
+    QString resolvedSchema = schema;
+    if (resolvedSchema.isEmpty() && hasCatalog) {
+        resolvedSchema = !snapshot->schema.isEmpty()
+            ? snapshot->schema
+            : (!snapshot->searchPath.isEmpty() ? snapshot->searchPath.first() : QString());
+    }
+    names.schema = resolvedSchema.toStdString();
     names.dialect = frontend->dialect;
     names.sqlServerScalarsComplete = (frontend->dialect == sql::compiler::Dialect::SQLServer);
 
@@ -4429,15 +4455,21 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
     for (const auto &item : completed.items) {
         const int itemFrom = utf8OffsetToUtf16(sqlBytes, item.replacement.begin);
         const int itemTo = utf8OffsetToUtf16(sqlBytes, item.replacement.end);
+        const QByteArray insertBytes = QByteArray::fromStdString(item.insertText);
+        const int itemCursorUtf16 = utf8OffsetToUtf16(insertBytes, item.cursor);
+        const int itemSelEndUtf16 = utf8OffsetToUtf16(insertBytes, item.cursor + item.selection);
+        const int itemSelectionUtf16 = std::max(0, itemSelEndUtf16 - itemCursorUtf16);
         itemsJson.append(QJsonObject{
             {QStringLiteral("label"), QString::fromStdString(item.label)},
-            {QStringLiteral("insertText"), QString::fromStdString(item.insertText)},
+            {QStringLiteral("insertText"), QString::fromUtf8(insertBytes)},
             {QStringLiteral("detail"), QString::fromStdString(item.detail)},
             {QStringLiteral("kind"), QString::fromLatin1(sql::compiler::completionKindName(item.kind))},
             {QStringLiteral("comment"), QString::fromStdString(item.comment)},
             {QStringLiteral("priority"), item.priority},
             {QStringLiteral("from"), itemFrom},
             {QStringLiteral("to"), itemTo},
+            {QStringLiteral("cursor"), itemCursorUtf16},
+            {QStringLiteral("selection"), itemSelectionUtf16},
         });
     }
 
@@ -4449,6 +4481,7 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
             {QStringLiteral("metadataFresh"), hasCatalog || completed.metadataFresh},
             {QStringLiteral("parsedScope"), completed.parsedScope},
             {QStringLiteral("suppressed"), completed.suppressed},
+            {QStringLiteral("truncated"), completed.truncated},
             {QStringLiteral("items"), itemsJson},
         });
 }

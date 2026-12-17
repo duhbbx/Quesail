@@ -420,6 +420,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         const res = await api.diagnoseSql(asset.id, {
           driver: asset.driverKey,
           database,
+          schema: schemas[0] || undefined,
           sql
         });
         setDiagnostics(res.diagnostics || []);
@@ -432,7 +433,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       }
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [asset, database, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
+  }, [asset, database, schemas, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
 
   const handleRequestCompletions = useCallback(
     async ({
@@ -452,15 +453,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         {
           driver: asset.driverKey,
           database,
+          schema: schemas[0] || undefined,
           sql: docSql,
           cursor,
-          maxItems: 64,
+          maxItems: 128,
           automatic: !explicit
         },
         signal
       );
     },
-    [asset, database]
+    [asset, database, schemas]
   );
 
   const jumpEditorTo = useCallback((line: number) => {
