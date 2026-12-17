@@ -55,12 +55,22 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     resize(1380, 900);
 
     // 加载外部主题包与多语言包，并应用当前主题与语言
+    quesail::ui::registerBundledAndCustomUiFonts(dataDirectory_);
     quesail::loadExternalThemesFromDirectory(QDir(dataDirectory_).filePath(QStringLiteral("themes")));
     const QString externalI18nDir = QDir(dataDirectory_).filePath(QStringLiteral("i18n"));
     quesail::setExternalTranslationsDirectory(externalI18nDir);
     quesail::loadExternalTranslationsFromDirectory(externalI18nDir);
     preferences_.themeMode = quesail::normalizeThemeSetting(preferences_.themeMode);
     quesail::ui::setCurrentThemeId(quesail::ui::resolveThemeId(preferences_.themeMode));
+    quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (auto *hints = QGuiApplication::styleHints()) {
+        if (preferences_.themeMode != QLatin1String("system")) {
+            hints->setColorScheme(quesail::activeThemeSpec().isDark ? Qt::ColorScheme::Dark
+                                                                   : Qt::ColorScheme::Light);
+        }
+    }
+#endif
     setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
     quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage));
     updateWindowTitle();
@@ -325,7 +335,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
          [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
              return expandStoredQuerySnippets(path,profile,database,sql);
          }},
-        preferences_.querySafety, preferences_.queryStatementLimit, this);
+        preferences_.querySafety, preferences_.queryStatementLimit,
+        preferences_.allowExplicitColumnQueryEditing, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
             this, &MainWindow::refreshWorkspaceActivity);
     connect(querySessions_, &QuerySessionController::operationFinished,
@@ -924,6 +935,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
     pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
@@ -1100,6 +1112,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 if (pane->limit)
                     limits.maxRows = pane->limit->currentData().toInt();
                 const quint64 generation = pane->resultPageGeneration(targetPage);
+                const bool allowExplicitColumns = preferences_.allowExplicitColumnQueryEditing;
                 QPointer<QueryPane> paneGuard(pane);
                 QPointer<QWidget> pageGuard(targetPage);
                 struct RefreshedPageData {
@@ -1107,7 +1120,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     std::optional<quesail::QueryDataSource> source;
                 };
                 runDatabaseJob(pane,
-                    [target = std::move(target), schemaName, sourceSql, limits]() -> RefreshedPageData {
+                    [target = std::move(target), schemaName, sourceSql, limits, allowExplicitColumns]() -> RefreshedPageData {
                         const auto cancel = quesail::cancellation();
                         auto db = quesail::connectDatabase(target);
                         if (!schemaName.isEmpty())
@@ -1118,7 +1131,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                             auto sourceProfile = target;
                             if (target.driver == quesail::DatabaseKind::BigQuery && !schemaName.isEmpty())
                                 sourceProfile.database = target.database.section('.', 0, 0) + QLatin1Char('.') + schemaName;
-                            payload.source = quesail::queryDataSource(*db, sourceProfile, sourceSql, cancel, &payload.result);
+                            payload.source = quesail::queryDataSource(*db, sourceProfile, sourceSql, cancel, &payload.result,
+                                                                      allowExplicitColumns);
                             if (payload.source)
                                 payload.source->sourceSql = sourceSql;
                         }
@@ -1177,9 +1191,12 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         auto index = tabs_->indexOf(pane);
         if (index < 0)
             return;
-        auto title = pane->script.path.isEmpty()
-                         ? pane->property("queryBaseTitle").toString()
-                         : QFileInfo(pane->script.path).fileName();
+        const QString customTitle = pane->property("workspaceCustomTitle").toString().trimmed();
+        auto title = !customTitle.isEmpty()
+                         ? customTitle
+                         : (pane->script.path.isEmpty()
+                                ? pane->property("queryBaseTitle").toString()
+                                : QFileInfo(pane->script.path).fileName());
         const QString nextTabText = title + (pane->dirty() ? " *" : "");
         if (tabs_->tabText(index) != nextTabText)
             tabs_->setTabText(index, nextTabText);
@@ -1401,6 +1418,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     });
     pane->setDefaultPkSortDescending(preferences_.defaultTablePkSortDescending);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     if (const auto saved = lastDataPaneViews_.value(dataPaneViewKey(p.id, node)); !saved.isEmpty())
         pane->restoreState(saved);
     const auto index = addWorkspaceTab(pane, pane->tabTitle());
@@ -2534,6 +2552,32 @@ void MainWindow::applyActiveTheme(const QString &themeSetting, bool persist) {
     }
 }
 
+void MainWindow::applyActiveUiFont(const QString &family, int sizePx) {
+    preferences_.uiFontFamily = family.trimmed();
+    preferences_.uiFontSize = qBound(10, sizePx, 20);
+    quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+    const bool freezeMain = isVisible() && updatesEnabled();
+    if (freezeMain)
+        setUpdatesEnabled(false);
+    const auto restoreMain = qScopeGuard([this, freezeMain] {
+        if (freezeMain)
+            setUpdatesEnabled(true);
+    });
+    quesail::ui::applyTheme(this);
+    quesail::ui::notifyThemeRefreshes();
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (auto *dlg = qobject_cast<QDialog *>(top);
+            dlg && dlg->objectName() == QLatin1String("applicationSettings")) {
+            const bool freezeDlg = dlg->isVisible() && dlg->updatesEnabled();
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(false);
+            quesail::ui::applyPreferencesTheme(*dlg);
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(true);
+        }
+    }
+}
+
 void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
     quesail::setCurrentUiLanguage(lang);
     preferences_.uiLanguage = quesail::uiLanguageKey(lang);
@@ -2588,6 +2632,8 @@ void MainWindow::refreshDynamicLanguageLabels() {
         taskCenter_->retranslate();
     for (int i = 0; i < tabs_->count(); ++i) {
         QWidget *page = tabs_->widget(i);
+        if (page && !page->property("workspaceCustomTitle").toString().trimmed().isEmpty())
+            continue;
         if (auto *pane = qobject_cast<QueryPane *>(page)) {
             const int autoIdx = pane->property("_autoQueryTabIndex").toInt();
             if (autoIdx > 0 && pane->script.path.isEmpty()) {

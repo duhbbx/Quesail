@@ -116,7 +116,7 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
   target.name = referencedName(NameCompletionKind::Table);
   target.range = {target.name.front().range.begin, previous().range.end};
   if (target.name.size() > 3) fail("Fabric COPY INTO supports up to three destination name parts");
-  auto copy = std::make_shared<BasicFabricCopy<NamePart>>();
+  auto *copy = &statement.emplaceExt<BasicFabricCopy<NamePart>>();
   if (eat("(")) {
     do {
       syntaxNode();
@@ -292,7 +292,6 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
         report(column.origin, "Fabric COPY JSON path must start with '$'");
     }
   }
-  statement.fabricCopy = std::move(copy);
   statement.range = {begin, previous().range.end};
   return statement;
 }

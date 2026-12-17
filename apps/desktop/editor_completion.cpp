@@ -14,6 +14,7 @@
 #include <QSet>
 #include "editor_completion.hpp"
 #include "editor_offsets.hpp"
+#include "quesail/sql/compiler/signature_help.hpp"
 #include <QRunnable>
 #include <QSemaphore>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -108,6 +109,7 @@ public:
   QVector<quesail::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
+  SqlDocumentSnapshotPtr docSnapshot;
   void run() override;
   void runGuardedInner();
   void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &,
@@ -929,7 +931,11 @@ void CompletionTask::runGuardedInner() {
     options.language.shouldStop = [flag = cancel, deadline] {
       return flag->load() || std::chrono::steady_clock::now() > deadline;
     };
-    const auto bytes = text.toUtf8();
+    const bool useDocSnap = docSnapshot &&
+                            docSnapshot->kind() == kind &&
+                            docSnapshot->versions() == versions &&
+                            docSnapshot->text() == text;
+    const auto bytes = useDocSnap ? docSnapshot->utf8() : text.toUtf8();
     if (bytes.size() > options.language.limits.sourceBytes) {
       emit completed(result);
       return;
@@ -958,6 +964,8 @@ void CompletionTask::runGuardedInner() {
                         hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {
+      if (useDocSnap)
+        return docSnapshot->utf16OffsetForByte(offset);
       auto [entry,inserted]=positions.try_emplace(offset);
       if (inserted)
         entry->second = quesail::ui::editorLength({bytes.constData(), offset});
@@ -1111,14 +1119,94 @@ void CompletionTask::runGuardedInner() {
     emit completed(result);
   return;
 }
+
+class SignatureTask final : public QObject, public QRunnable {
+  Q_OBJECT
+public:
+  QString text, database, schema;
+  int cursor = 0;
+  quesail::DatabaseKind kind = quesail::DatabaseKind::Unknown;
+  bool calciteExtensions = false;
+  quesail::sql::compiler::ServerVersionOptions versions;
+  quesail::MetadataSnapshotPtr metadata;
+  QVector<quesail::MetadataSnapshotPtr> related;
+
+  void run() override {
+    EditorSignatureHelp out;
+    try {
+      const auto bytes = text.toUtf8();
+      const auto byteCursor = text.left(cursor).toUtf8().size();
+      const auto known = quesail::compilerProfileFor(kind, versions);
+      if (!known && kind == quesail::DatabaseKind::Kyuubi) {
+        emit completed(out);
+        return;
+      }
+      const auto profile = known.value_or(sc::DialectProfile{sc::Dialect::SQLite});
+      const auto dialect = profile.dialect;
+      sc::LanguageOptions lang;
+      lang.calciteExtensions = calciteExtensions;
+      lang.extension = profile.extension;
+      if (kind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(lang);
+      lang.setServerVersions(versions);
+      lang.limits.sourceBytes = 256 * 1024;
+      lang.limits.tokens = 20000;
+      sc::NameResolutionContext ctx{database.toStdString(), schema.toStdString(), dialect};
+      if (kind == quesail::DatabaseKind::Oracle && ctx.schema.empty() && metadata &&
+          metadata->driver == kind && metadata->database == database && metadata->usable() &&
+          metadata->searchPath.size() == 1)
+        ctx.schema = metadata->searchPath.front().toStdString();
+      quesail::MetadataCatalog catalog(metadata, related);
+      const bool hasMetadata = metadata || !related.isEmpty();
+      const auto raw = sc::sqlSignatureHelp(dialect, bytes.toStdString(), std::size_t(byteCursor),
+                                            hasMetadata ? &catalog : nullptr, ctx, lang);
+      out.signatures.reserve(int(raw.signatures.size()));
+      for (const auto &s : raw.signatures) {
+        EditorSignatureItem item;
+        item.label = QString::fromStdString(s.label);
+        item.documentation = QString::fromStdString(s.documentation);
+        item.returnType = QString::fromStdString(s.returnType);
+        item.parameters.reserve(int(s.parameters.size()));
+        for (const auto &p : s.parameters) {
+          EditorSignatureParameter ep;
+          ep.label = QString::fromStdString(p.label);
+          ep.type = QString::fromStdString(p.type);
+          ep.documentation = QString::fromStdString(p.documentation);
+          ep.optional = p.optional;
+          ep.variadic = p.variadic;
+          item.parameters.push_back(std::move(ep));
+        }
+        out.signatures.push_back(std::move(item));
+      }
+      out.activeSignature = int(raw.activeSignature);
+      out.activeParameter = int(raw.activeParameter);
+      if (raw.callRange.end <= std::size_t(bytes.size()) &&
+          raw.callRange.begin <= raw.callRange.end) {
+        out.callBegin = quesail::ui::editorLength({bytes.constData(), raw.callRange.begin});
+        out.callEnd = quesail::ui::editorLength({bytes.constData(), raw.callRange.end});
+      }
+    } catch (const std::exception &) {
+      out = {};
+    } catch (...) {
+      out = {};
+    }
+    emit completed(out);
+  }
+signals:
+  void completed(const EditorSignatureHelp &);
+};
 } // namespace
 SqlCompletionController::SqlCompletionController(Read read, QObject *parent)
     : QObject(parent), read_(std::move(read)) {
   static const int registered = qRegisterMetaType<EditorCompletionResult>();
+  static const int sigRegistered = qRegisterMetaType<EditorSignatureHelp>();
   Q_UNUSED(registered);
+  Q_UNUSED(sigRegistered);
   timer_.setSingleShot(true);
   timer_.setInterval(autoTriggerDelayMs_);
   connect(&timer_, &QTimer::timeout, this, &SqlCompletionController::start);
+  signatureTimer_.setSingleShot(true);
+  signatureTimer_.setInterval(40);
+  connect(&signatureTimer_, &QTimer::timeout, this, &SqlCompletionController::startSignatureHelp);
   metadataDelay_.setSingleShot(true);
   metadataDelay_.setInterval(140);
   connect(&metadataDelay_, &QTimer::timeout, this, [this] {
@@ -1131,6 +1219,10 @@ SqlCompletionController::SqlCompletionController(Read read, QObject *parent)
 SqlCompletionController::~SqlCompletionController() {
   if (cancel_)
     cancel_->store(true);
+}
+void SqlCompletionController::setDocumentSnapshotProvider(
+    std::function<SqlDocumentSnapshotPtr()> provider) {
+  snapshotProvider_ = std::move(provider);
 }
 void SqlCompletionController::setContext(quesail::DatabaseKind kind,
                                          const QString &database,
@@ -1215,7 +1307,70 @@ void SqlCompletionController::invalidate() {
   updateMetadataWait();
   if (cancel_)
     cancel_->store(true);
+  invalidateSignatureHelp();
   emit cleared();
+}
+
+void SqlCompletionController::invalidateSignatureHelp() {
+  ++signatureGeneration_;
+  signatureTimer_.stop();
+  signatureRequested_ = false;
+}
+
+void SqlCompletionController::requestSignatureHelp(bool immediate) {
+  signatureRequested_ = true;
+  if (!signatureRunning_)
+    signatureTimer_.start(immediate ? 0 : 40);
+}
+
+void SqlCompletionController::startSignatureHelp() {
+  if (!signatureRequested_ || signatureRunning_)
+    return;
+  if (quesail::isCommandDatabase(kind_) || quesail::supportsSearchIndexManagement(kind_) ||
+      quesail::isMongoFamily(kind_)) {
+    signatureRequested_ = false;
+    emit signatureHelpReady(signatureGeneration_, {});
+    return;
+  }
+  auto snapshot = read_();
+  SqlDocumentSnapshotPtr docSnap;
+  if (snapshotProvider_ && !snapshot.first.isEmpty()) {
+    docSnap = snapshotProvider_();
+    if (docSnap && docSnap->text() == snapshot.first)
+      snapshot.first = docSnap->text();
+    else
+      docSnap.reset();
+  }
+  if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
+    signatureRequested_ = false;
+    emit signatureHelpReady(signatureGeneration_, {});
+    return;
+  }
+
+  auto *task = new SignatureTask;
+  task->text = std::move(snapshot.first);
+  task->cursor = snapshot.second;
+  task->kind = kind_;
+  task->calciteExtensions = calciteExtensions_;
+  task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
+  task->database = database_;
+  task->schema = schema_;
+  task->metadata = metadata_;
+  task->related = related_;
+  signatureRunning_ = true;
+  signatureRequested_ = false;
+  const auto stamp = ++signatureGeneration_;
+  connect(
+      task, &SignatureTask::completed, this,
+      [this, stamp](const EditorSignatureHelp &help) {
+        signatureRunning_ = false;
+        if (stamp == signatureGeneration_ && !signatureRequested_)
+          emit signatureHelpReady(quint64(stamp), help);
+        if (signatureRequested_)
+          signatureTimer_.start(0);
+      },
+      Qt::QueuedConnection);
+  pool().start(task);
 }
 void SqlCompletionController::setKeywordCase(quesail::sql::compiler::KeywordCase value) {
   if (keywordCase_ == value) return;
@@ -1399,6 +1554,14 @@ void SqlCompletionController::start() {
     return;
   }
   auto snapshot = read_();
+  SqlDocumentSnapshotPtr docSnap;
+  if (snapshotProvider_ && !snapshot.first.isEmpty()) {
+    docSnap = snapshotProvider_();
+    if (docSnap && docSnap->text() == snapshot.first)
+      snapshot.first = docSnap->text();
+    else
+      docSnap.reset();
+  }
   if (snapshot.first.size() > 256 * 1024 || snapshot.second > snapshot.first.size()) {
     completionSlots.release();
     requested_ = false;
@@ -1440,6 +1603,7 @@ void SqlCompletionController::start() {
   }
   auto *task = new CompletionTask;
   task->text = std::move(snapshot.first);
+  task->docSnapshot = std::move(docSnap);
   task->cursor = snapshot.second;
   if (insertionEnd_ == task->cursor)
     task->recentInputLength = insertionEnd_ - insertionStart_;

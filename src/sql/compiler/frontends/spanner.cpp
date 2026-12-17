@@ -1465,15 +1465,15 @@ void validateSpannerViewQuery(Compilation &c, ModelStatement &view) {
     for (const auto &expression : query.expressions) {
       checkStop(c);
       if (expression.binding) bindColumn(query, *expression.binding, false);
-      for (const auto &binding : expression.coalescedBindings) bindColumn(query, binding, false);
-      if (expression.rowBinding) {
-        const auto &owner = expression.rowBinding->scope ? c.model.at(expression.rowBinding->scope - 1) : query;
-        allColumns(owner, expression.rowBinding->table, false);
+      for (const auto &binding : expression.extraOrEmpty().coalescedBindings) bindColumn(query, binding, false);
+      if (expression.extraOrEmpty().rowBinding) {
+        const auto &owner = expression.extraOrEmpty().rowBinding->scope ? c.model.at(expression.extraOrEmpty().rowBinding->scope - 1) : query;
+        allColumns(owner, expression.extraOrEmpty().rowBinding->table, false);
       }
       if (expression.kind == ExprKind::Parameter) {
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Spanner views cannot contain query parameters");
       } else if (google && expression.kind == ExprKind::Name && expression.name.size() == 1 &&
-                 expression.binding && !expression.outputColumn && !expression.rowBinding) {
+                 expression.binding && !expression.outputColumn && !expression.extraOrEmpty().rowBinding) {
         const auto &column = expression.name.front();
         const auto &owner = expression.binding->scope ? c.model.at(expression.binding->scope - 1) : query;
         const auto tableIndex = expression.binding->table;

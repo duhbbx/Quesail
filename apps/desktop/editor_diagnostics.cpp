@@ -5,6 +5,9 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/alias_references.hpp"
@@ -98,6 +101,8 @@ bool unknownQualifier(const Diagnostic &d) {
 }
 QString message(const Diagnostic &d) {
   const auto detail = QString::fromStdString(d.message).left(512);
+  if (!d.ruleId.empty())
+    return detail;
   switch (d.code) {
   case DiagnosticCode::ExpectedToken:
     if (detail.startsWith("疑似中文"))
@@ -173,7 +178,10 @@ public:
   quesail::MetadataSnapshotPtr snapshot;
   QVector<quesail::MetadataSnapshotPtr> related;
   quesail::QuerySafetyPolicy safety;
+  bool staticLint = true;
+  QStringList disabledLintRules;
   std::shared_ptr<std::atomic_bool> cancel;
+  SqlDocumentSnapshotPtr docSnapshot;
   void run() override {
     try {
       runInner();
@@ -189,7 +197,7 @@ public:
   }
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                                 versions, related);
+                                 versions, related, staticLint, disabledLintRules, docSnapshot);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -230,7 +238,10 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               quesail::MetadataSnapshotPtr snapshot,
                               bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions,
-                              const QVector<quesail::MetadataSnapshotPtr> &related) {
+                              const QVector<quesail::MetadataSnapshotPtr> &related,
+                              bool staticLint,
+                              const QStringList &disabledLintRules,
+                              SqlDocumentSnapshotPtr docSnapshot) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -344,17 +355,26 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
   }
   // Some Qt encoders drop isolated UTF-16 surrogates. Replace them in the
   // check snapshot so source positions retain one UTF-16 unit per character.
-  QString normalized = text;
-  for (int i = 0; i < normalized.size(); ++i) {
-    if (normalized.at(i).isHighSurrogate()) {
-      if (i + 1 < normalized.size() && normalized.at(i + 1).isLowSurrogate())
-        ++i;
-      else
+  QByteArray bytes;
+  const bool matchesDocSnapshot = docSnapshot &&
+                                  docSnapshot->kind() == kind &&
+                                  docSnapshot->versions() == versions &&
+                                  docSnapshot->text() == text;
+  if (matchesDocSnapshot) {
+    bytes = docSnapshot->utf8();
+  } else {
+    QString normalized = text;
+    for (int i = 0; i < normalized.size(); ++i) {
+      if (normalized.at(i).isHighSurrogate()) {
+        if (i + 1 < normalized.size() && normalized.at(i + 1).isLowSurrogate())
+          ++i;
+        else
+          normalized[i] = QChar(0xfffd);
+      } else if (normalized.at(i).isLowSurrogate())
         normalized[i] = QChar(0xfffd);
-    } else if (normalized.at(i).isLowSurrogate())
-      normalized[i] = QChar(0xfffd);
+    }
+    bytes = normalized.toUtf8();
   }
-  auto bytes = normalized.toUtf8();
   if (bytes.size() > maxBytes) {
     out.status = "超出实时检查上限（1 MiB）";
     return out;
@@ -397,6 +417,16 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     // runs it has better bindings, so don't collect tentative reads twice.
     constexpr std::size_t maxUnused = 128;
     std::vector<SourceRange> unused;
+    std::vector<std::pair<std::size_t, quesail::sql::compiler::QuickFix>> rawFixes;
+    auto collectFixes = [&](const quesail::sql::compiler::Compilation &comp,
+                            const std::string &compSql,
+                            std::size_t spanBegin,
+                            const quesail::MetadataCatalog *cat) {
+      for (auto &f : quesail::sql::compiler::computeSqlQuickFixes(
+               comp.dialect, compSql, comp, cat,
+               {database.toStdString(), schema.toStdString()}, std::string::npos))
+        rawFixes.emplace_back(spanBegin, std::move(f));
+    };
     const auto collectUnused = [&](const Compilation &checked, std::size_t base) {
       if (!checked.ok() || base > std::size_t(bytes.size())) return;
       for (const auto &entry : checked.unreferencedOutputs) {
@@ -409,9 +439,19 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       }
     };
     options.unreferencedOutputLimit = usableCatalog ? 0 : maxUnused;
-    auto c = compile(dialect,
-                     std::string(bytes.constData(), bytes.size()), options,
-                     nullptr, {database.toStdString(), schema.toStdString()});
+    std::shared_ptr<const Compilation> c;
+    if (matchesDocSnapshot &&
+        docSnapshot->dialect() == dialect &&
+        docSnapshot->extension() == options.extension) {
+      c = docSnapshot->syntaxCompilation(
+          options, {database.toStdString(), schema.toStdString()});
+    } else {
+      c = std::shared_ptr<const Compilation>(
+          compile(dialect,
+                  std::string(bytes.constData(), bytes.size()), options,
+                  nullptr, {database.toStdString(), schema.toStdString()}));
+    }
+    std::vector<Diagnostic> diagnostics = c ? c->diagnostics : std::vector<Diagnostic>{};
     options.unreferencedOutputLimit = 0;
     const auto lexicalKind =
         dialect == Dialect::PostgreSQL ? quesail::sql::Dialect::PostgreSQL
@@ -502,15 +542,16 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         }
         for (const auto &e : q.expressions) {
           if (stop()) return;
+          const auto &ext = e.extraOrEmpty();
           if (e.kind != ExprKind::Name || e.name.size() < 2 || e.localSymbol ||
-              !e.coalescedBindings.empty()) continue;
+              !ext.coalescedBindings.empty()) continue;
           const auto bind = [&](const auto &ref) {
             if (!ref.scope || ref.scope > model.queries.size()) return;
             const auto &tables = model.queries[ref.scope - 1].tables;
             if (ref.table < tables.size()) add(e.origin, rowFor(tables[ref.table]), true);
           };
           if (e.binding) bind(*e.binding);
-          else if (e.rowBinding) bind(*e.rowBinding);
+          else if (ext.rowBinding) bind(*ext.rowBinding);
         }
       }
     };
@@ -583,8 +624,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         }
         if (!ascii.isNull()) {
           const SourceRange range{offset, offset + n};
-          if (c->diagnostics.size() < options.limits.diagnostics)
-            c->diagnostics.push_back(
+          if (diagnostics.size() < options.limits.diagnostics)
+            diagnostics.push_back(
                 {DiagnosticCode::ExpectedToken, range,
                  quesail::trText(QString("疑似中文/"
                          "全角标点“%1”（U+%2），若为分隔符或运算符请改为英文“%"
@@ -663,19 +704,61 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                                       collectLinks(model, base, catalog);
                                       collectAliases(model, base);
                                     });
-      for (const auto &d : c->diagnostics)
+      for (const auto &d : diagnostics)
         if (d.message.rfind("疑似中文", 0) == 0)
           checked.diagnostics.push_back(d);
-      c->diagnostics = std::move(checked.diagnostics);
-      c->diagnostics.insert(c->diagnostics.end(), checked.runtimeDiagnostics.begin(),
-                            checked.runtimeDiagnostics.end());
+      diagnostics = std::move(checked.diagnostics);
+      diagnostics.insert(diagnostics.end(), checked.runtimeDiagnostics.begin(),
+                         checked.runtimeDiagnostics.end());
       metadataUsed = checked.metadataUsed;
     }
-    std::vector<bool> catalogMarks(c->diagnostics.size(), false);
-    std::vector<bool> recoveredMarks(c->diagnostics.size(), false);
+    std::vector<bool> catalogMarks(diagnostics.size(), false);
+    std::vector<bool> recoveredMarks(diagnostics.size(), false);
+    auto collectLint = [&](const quesail::sql::compiler::Compilation &comp,
+                           const std::string &compSql,
+                           std::size_t spanBegin,
+                           const quesail::MetadataCatalog *cat) {
+      if (!staticLint || options.shouldStop() || !comp.syntaxValid)
+        return;
+      quesail::sql::optimizer::LintOptions lintOpts;
+      for (const QString &rule : disabledLintRules) {
+        const QString trimmed = rule.trimmed();
+        if (!trimmed.isEmpty())
+          lintOpts.disabledRules.insert(trimmed.toStdString());
+      }
+      for (auto &ld : quesail::sql::optimizer::lintSql(
+               comp.dialect, compSql, comp, cat,
+               {database.toStdString(), schema.toStdString()}, lintOpts)) {
+        if (options.shouldStop() || diagnostics.size() >= options.limits.diagnostics)
+          break;
+        for (const auto &f : ld.quickFixes)
+          rawFixes.emplace_back(spanBegin, f);
+        ld.range.begin += spanBegin;
+        ld.range.end += spanBegin;
+        for (auto &f : ld.quickFixes) {
+          for (auto &ed : f.edits) {
+            ed.range.begin += spanBegin;
+            ed.range.end += spanBegin;
+          }
+        }
+        const bool duplicate = std::any_of(
+            diagnostics.begin(), diagnostics.end(),
+            [&](const auto &old) {
+              return old.ruleId == ld.ruleId &&
+                     old.range.begin == ld.range.begin &&
+                     old.range.end == ld.range.end &&
+                     old.message == ld.message;
+            });
+        if (!duplicate) {
+          diagnostics.push_back(std::move(ld));
+          catalogMarks.push_back(false);
+          recoveredMarks.push_back(false);
+        }
+      }
+    };
     if (usesScriptContext() && usableCatalog)
-      for (std::size_t i = 0; i < c->diagnostics.size(); ++i) {
-        const auto &d = c->diagnostics[i];
+      for (std::size_t i = 0; i < diagnostics.size(); ++i) {
+        const auto &d = diagnostics[i];
         catalogMarks[i] =
             d.code == DiagnosticCode::UnknownTable ||
             d.code == DiagnosticCode::UnknownRoutine ||
@@ -688,10 +771,15 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     if (!usesScriptContext() && !usableCatalog) {
       collectUnused(*c, 0);
       if (c->ok()) collectAliases(c->model, 0);
+      if (c && c->syntaxValid) {
+        collectFixes(*c, source, 0, nullptr);
+        collectLint(*c, source, 0, nullptr);
+      }
     }
     if (!usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
-      auto spans = quesail::sql::splitStatements(source, lexicalKind);
+      const auto spansPtr = matchesDocSnapshot ? docSnapshot->statementSpans() : nullptr;
+      const auto spans = spansPtr ? *spansPtr : quesail::sql::splitStatements(source, lexicalKind);
       bool safe = spans.size() <= 128;
       std::vector<bool> checkable;
       bool unknownContext = false;
@@ -744,8 +832,28 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (!dml || !lex.diagnostics.empty())
           unknownContext = true;
       }
+      bool lintRan = false;
       if (safe) {
+        if (c && c->syntaxValid)
+          collectFixes(*c, source, 0, nullptr);
         quesail::MetadataCatalog catalog(snapshot, related);
+        static IncrementalCompileCache statementCache(128, 4 * 1024 * 1024);
+        std::uint64_t catalogTag = 14695981039346656037ULL;
+        const auto mix = [&](std::uint64_t v) {
+          catalogTag ^= v;
+          catalogTag *= 1099511628211ULL;
+        };
+        mix(static_cast<std::uint64_t>(snapshot->refreshedMs));
+        mix(static_cast<std::uint64_t>(snapshot->objects.size()));
+        mix(static_cast<std::uint64_t>(related.size()));
+        for (const QChar ch : snapshot->key) mix(static_cast<std::uint64_t>(ch.unicode()));
+        for (const auto &relSnap : related) {
+          if (relSnap) {
+            mix(static_cast<std::uint64_t>(relSnap->refreshedMs));
+            mix(static_cast<std::uint64_t>(relSnap->objects.size()));
+          }
+        }
+        if (catalogTag == 0) catalogTag = 1;
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (!checkable[i])
             continue;
@@ -757,12 +865,13 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               });
           options.unreferencedOutputLimit = maxUnused - unused.size();
           bool recovered = false;
-          auto checked =
-              compile(compilerKind,
-                      std::string(quesail::sql::statementSource(source, span,
-                                                               lexicalKind)),
-                      options, &catalog,
-                      {database.toStdString(), schema.toStdString()});
+          const auto spanSql = std::string(quesail::sql::statementSource(source, span, lexicalKind));
+          auto checked = statementCache.compileStatement(
+              compilerKind,
+              spanSql,
+              options, &catalog,
+              {database.toStdString(), schema.toStdString()},
+              catalogTag);
           if (!checked->syntaxValid && mayRecover) {
             checked = compile(compilerKind,
                               std::string(quesail::sql::statementSource(
@@ -775,6 +884,9 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             continue;
           if (!recovered) {
             collectUnused(*checked, span.begin);
+            collectFixes(*checked, spanSql, span.begin, &catalog);
+            collectLint(*checked, spanSql, span.begin, &catalog);
+            lintRan = true;
             if (checked->ok()) {
               collectLinks(checked->model, span.begin, catalog);
               collectAliases(checked->model, span.begin);
@@ -818,7 +930,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                 continue;
             }
             const bool duplicate = std::any_of(
-                c->diagnostics.begin(), c->diagnostics.end(),
+                diagnostics.begin(), diagnostics.end(),
                 [&](const auto &old) {
                   return old.code == diagnostic.code &&
                          old.range.begin == diagnostic.range.begin &&
@@ -826,33 +938,58 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                          old.message == diagnostic.message;
                 });
             if (!duplicate &&
-                c->diagnostics.size() < options.limits.diagnostics) {
-              c->diagnostics.push_back(std::move(diagnostic));
+                diagnostics.size() < options.limits.diagnostics) {
+              diagnostics.push_back(std::move(diagnostic));
               catalogMarks.push_back(true);
               recoveredMarks.push_back(recovered);
             }
           }
         }
       }
+      if (!lintRan && c && c->syntaxValid)
+        collectLint(*c, source, 0, nullptr);
     }
     // One linear UTF-8 -> UTF-16 boundary map, never a prefix scan for every
     // mark.
-    QVector<int> offsets(bytes.size() + 1);
-    int byte = 0, position = 0;
-    while (byte < bytes.size()) {
-      const auto lead = static_cast<unsigned char>(bytes[byte]);
-      const int count = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-      for (int j = 0; j < count && byte < bytes.size(); ++j)
-        offsets[byte++] = position;
-      position += count == 4 ? 2 : 1;
-      offsets[byte] = position;
+    const auto sharedOffsets = matchesDocSnapshot ? docSnapshot->utf16Offsets() : nullptr;
+    QVector<int> localOffsets;
+    if (!sharedOffsets) {
+      localOffsets.resize(bytes.size() + 1);
+      int byte = 0, position = 0;
+      while (byte < bytes.size()) {
+        const auto lead = static_cast<unsigned char>(bytes[byte]);
+        const int count = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        for (int j = 0; j < count && byte < bytes.size(); ++j)
+          localOffsets[byte++] = position;
+        position += count == 4 ? 2 : 1;
+        localOffsets[byte] = position;
+      }
     }
+    const QVector<int> &offsets = sharedOffsets ? *sharedOffsets : localOffsets;
     if (!options.shouldStop())
       for (const auto &range : unused) {
         const auto begin = offsets.at(int(range.begin)), end = offsets.at(int(range.end));
         if (begin < end) out.unreferencedOutputs.push_back({begin, end});
       }
     if (!options.shouldStop()) {
+      for (const auto &[spanBegin, raw] : rawFixes) {
+        SqlQuickFix mapped;
+        mapped.id = QString::fromStdString(raw.id);
+        mapped.title = QString::fromStdString(raw.title);
+        mapped.isPreferred = raw.isPreferred;
+        bool valid = !raw.edits.empty();
+        for (const auto &e : raw.edits) {
+          const auto b = spanBegin + e.range.begin;
+          const auto en = spanBegin + e.range.end;
+          if (b > std::size_t(bytes.size()) || en > std::size_t(bytes.size()) || b > en) {
+            valid = false;
+            break;
+          }
+          mapped.edits.push_back({offsets.at(int(b)), offsets.at(int(en)),
+                                  QString::fromStdString(e.replacement)});
+        }
+        if (valid) out.quickFixes.push_back(std::move(mapped));
+      }
       out.aliases = aliases.positions(offsets);
       out.navigation.reserve(int(links.size()));
       for (const auto &entry : links) {
@@ -863,8 +1000,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     bool limited = false;
     int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0,dynamicWarnings=0;
     int scriptWarnings = 0;
-    for (std::size_t index = 0; index < c->diagnostics.size(); ++index) {
-      const auto &d = c->diagnostics[index];
+    for (std::size_t index = 0; index < diagnostics.size(); ++index) {
+      const auto &d = diagnostics[index];
       if (d.code == DiagnosticCode::Stopped ||
           d.code == DiagnosticCode::ResourceLimit) {
         limited = true;
@@ -874,14 +1011,38 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       mark.begin =
           offsets[int(std::min<std::size_t>(d.range.begin, bytes.size()))];
       mark.end = offsets[int(std::min<std::size_t>(d.range.end, bytes.size()))];
-      mark.warning = isScriptColumnConflict(d);
-      mark.error = !mark.warning && d.code != DiagnosticCode::UnsupportedSyntax &&
-                   d.code != DiagnosticCode::CursorRuntime &&
-                   d.code != DiagnosticCode::PreparedRuntime &&
-                   d.code != DiagnosticCode::DynamicSqlRuntime;
-      mark.metadata = catalogMarks[index] && !unknownQualifier(d);
+      const bool isLint = !d.ruleId.empty();
+      mark.warning = isLint ? (d.severity == DiagnosticSeverity::Warning)
+                            : isScriptColumnConflict(d);
+      mark.error = isLint ? (d.severity == DiagnosticSeverity::Error)
+                          : (!mark.warning && d.code != DiagnosticCode::UnsupportedSyntax &&
+                             d.code != DiagnosticCode::CursorRuntime &&
+                             d.code != DiagnosticCode::PreparedRuntime &&
+                             d.code != DiagnosticCode::DynamicSqlRuntime);
+      mark.metadata = !isLint && catalogMarks[index] && !unknownQualifier(d);
       if (mark.metadata)
         mark.error = false;
+      mark.severity = d.severity;
+      mark.ruleId = QString::fromStdString(d.ruleId);
+      if (!mark.error && mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error) {
+        mark.severity = mark.warning || mark.safety || mark.metadata
+            ? quesail::sql::compiler::DiagnosticSeverity::Warning
+            : quesail::sql::compiler::DiagnosticSeverity::Info;
+      }
+      for (const auto &f : d.quickFixes) {
+        SqlQuickFix mapped;
+        mapped.id = QString::fromStdString(f.id);
+        mapped.title = QString::fromStdString(f.title);
+        mapped.isPreferred = f.isPreferred;
+        for (const auto &e : f.edits) {
+          const auto eb = std::min<std::size_t>(e.range.begin, bytes.size());
+          const auto ee = std::min<std::size_t>(e.range.end, bytes.size());
+          if (eb <= ee)
+            mapped.edits.push_back({offsets[int(eb)], offsets[int(ee)],
+                                    QString::fromStdString(e.replacement)});
+        }
+        if (!mapped.edits.isEmpty()) mark.quickFixes.push_back(std::move(mapped));
+      }
 
       mark.message = quesail::trText(message(d));
       if (!d.expected.empty() && !d.found.empty()) {
@@ -916,7 +1077,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           mark.end = mark.begin;
         }
         if (d.found != "<EOF>" && mark.begin < text.size())
-          mark.end = mark.begin + (normalized.at(mark.begin).isHighSurrogate() ? 2 : 1);
+          mark.end = mark.begin + ((text.at(mark.begin).isHighSurrogate() &&
+                                    mark.begin + 1 < text.size() &&
+                                    text.at(mark.begin + 1).isLowSurrogate())
+                                       ? 2
+                                       : 1);
         else if (mark.begin > 0) {
           --mark.begin;
           if (text.at(mark.begin).isLowSurrogate() && mark.begin > 0)
@@ -930,10 +1095,22 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
             return old.begin == mark.begin && old.end == mark.end && old.message == mark.message &&
                    old.error == mark.error && old.warning == mark.warning && old.metadata == mark.metadata;
           })) continue;
+      for (const auto &candidate : out.quickFixes) {
+        const bool overlaps = std::any_of(candidate.edits.cbegin(), candidate.edits.cend(), [&](const auto &e) {
+          return (e.begin <= mark.end && mark.begin <= e.end);
+        });
+        const bool exists = std::any_of(mark.quickFixes.cbegin(), mark.quickFixes.cend(), [&](const auto &q) {
+          return q.id == candidate.id && q.title == candidate.title;
+        });
+        if (overlaps && !exists) mark.quickFixes.push_back(candidate);
+      }
       out.diagnostics << mark;
       if (mark.metadata)
         ++metadataIssues;
-      else if (mark.error)
+      else if (isLint) {
+        if (mark.error)
+          ++errors;
+      } else if (mark.error)
         ++errors;
       else if (mark.warning)
         ++scriptWarnings;
@@ -1055,6 +1232,30 @@ void SqlDiagnosticController::setQuerySafetyPolicy(const quesail::QuerySafetyPol
   waiting_ = false;
   invalidate();
 }
+void SqlDiagnosticController::setStaticLintEnabled(bool enabled) {
+  if (staticLintEnabled_ == enabled)
+    return;
+  staticLintEnabled_ = enabled;
+  waiting_ = false;
+  invalidate();
+}
+void SqlDiagnosticController::setDisabledLintRules(const QStringList &rules) {
+  QStringList normalized;
+  for (const QString &r : rules) {
+    const QString trimmed = r.trimmed();
+    if (!trimmed.isEmpty() && !normalized.contains(trimmed))
+      normalized.append(trimmed);
+  }
+  if (disabledLintRules_ == normalized)
+    return;
+  disabledLintRules_ = std::move(normalized);
+  waiting_ = false;
+  invalidate();
+}
+void SqlDiagnosticController::setDocumentSnapshotProvider(
+    std::function<SqlDocumentSnapshotPtr()> provider) {
+  snapshotProvider_ = std::move(provider);
+}
 void SqlDiagnosticController::invalidate() {
   ++revision_;
   if (cancel_)
@@ -1081,7 +1282,8 @@ void SqlDiagnosticController::launch() {
   if (suspended_ || running_ || kind_ == quesail::DatabaseKind::Unknown)
     return;
   auto *task = new CheckTask;
-  task->source = source_();
+  task->docSnapshot = snapshotProvider_ ? snapshotProvider_() : SqlDocumentSnapshotPtr{};
+  task->source = task->docSnapshot ? task->docSnapshot->text() : source_();
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
   task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, snapshot_);
@@ -1092,6 +1294,8 @@ void SqlDiagnosticController::launch() {
   task->snapshot = snapshot_;
   task->related = related_;
   task->safety = safety_;
+  task->staticLint = staticLintEnabled_;
+  task->disabledLintRules = disabledLintRules_;
   connect(
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {

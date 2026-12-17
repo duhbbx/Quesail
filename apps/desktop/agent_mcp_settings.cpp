@@ -1385,11 +1385,18 @@ private:
             choice->setObjectName("mcpDefaultPermissionChoice");
             choice->setCheckable(true);
             choice->setChecked(mode == agentDefaultPermission(policy_));
-            choice->setStyleSheet(
-                "QPushButton { background:#fff; border:1px solid #d3e0eb; border-radius:6px; padding:6px 3px; }"
-                "QPushButton:hover { background:#eef5fa; }"
-                "QPushButton:checked { color:#194c7c; background:#dcecfb; border-color:#9ec3e1; font-weight:600; }"
-                "QPushButton:focus { border-color:#4986b5; }");
+            bindThemeRefresh(choice, [choice] {
+                const auto &c = quesail::activeThemeSpec().colors;
+                choice->setStyleSheet(
+                    QStringLiteral(
+                        "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:6px 3px; }"
+                        "QPushButton:hover { background:%4; border-color:%5; }"
+                        "QPushButton:checked { color:%6; background:%7; border-color:%8; font-weight:600; }"
+                        "QPushButton:focus { border-color:%5; }"
+                        "QPushButton:disabled { color:%9; background:%10; }")
+                        .arg(c.bgSurface, c.textPrimary, c.border, c.bgHover, c.borderFocus,
+                             c.accentText, c.accentSoft, c.accentBorder, c.textDisabled, c.bgDisabled));
+            });
             defaultPermission->addButton(choice, int(mode));
             permissionRow->addWidget(choice, 1);
         }
@@ -1430,7 +1437,11 @@ private:
         layout->addWidget(filterPosition);
         auto *filterBar = new QFrame;
         filterBar->setObjectName("mcpPermissionFilters");
-        filterBar->setStyleSheet("QFrame#mcpPermissionFilters { background:#fbfcfe; }");
+        bindThemeRefresh(filterBar, [filterBar] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            filterBar->setStyleSheet(
+                QStringLiteral("QFrame#mcpPermissionFilters { background:%1; }").arg(c.bgCanvas));
+        });
         auto *filters = new QHBoxLayout(filterBar);
         filters->setContentsMargins(0, 3, 0, 5);
         auto *search = new TextInput;

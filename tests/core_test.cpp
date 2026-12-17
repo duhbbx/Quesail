@@ -2482,6 +2482,67 @@ private slots:
         QCOMPARE(QString::fromStdString(legacy.indexes.front().name), QString("ordered_key"));
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
     }
+    void plannerCatalogHistogramsMcvIncludeAndPartitionsRoundTrip() {
+        using namespace quesail;
+        sql::optimizer::TableStatistics tbl;
+        tbl.database = "app";
+        tbl.schema = "public";
+        tbl.name = "events";
+        tbl.rows = 10000;
+        tbl.averageRowBytes = 128;
+        tbl.source = sql::optimizer::StatisticsSource::ServerCatalog;
+        sql::optimizer::ColumnStatistics col;
+        col.name = "status";
+        col.distinct = 4.0;
+        col.nullFraction = 0.01;
+        col.averageBytes = 12.0;
+        col.mcv = {{"ok", 0.75}, {"err", 0.24}};
+        col.histogram = {{0.0, 100.0, 0.5, 2.0}, {100.0, 500.0, 0.5, 2.0}};
+        tbl.columns.push_back(col);
+        sql::optimizer::IndexStatistics idx;
+        idx.name = "idx_events_status_inc";
+        idx.columns = {"status"};
+        idx.includeColumns = {"payload", "created_at"};
+        idx.ordered = true;
+        tbl.indexes.push_back(idx);
+        sql::optimizer::PartitionStatistics part;
+        part.column = "created_at";
+        part.totalPartitions = 2;
+        part.partitions = {
+            {"events_2025", 2025.0, 2026.0, {}},
+            {"events_2026", 2026.0, 2027.0, {"2026"}}
+        };
+        tbl.partitioning = part;
+
+        const QJsonObject saved = plannerTableJson(tbl);
+        const auto roundTrip = plannerTableFromJson(saved);
+        QCOMPARE(roundTrip.columns.size(), std::size_t(1));
+        QCOMPARE(roundTrip.columns[0].mcv.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(roundTrip.columns[0].mcv[0].value), QString("ok"));
+        QCOMPARE(roundTrip.columns[0].histogram.size(), std::size_t(2));
+        QCOMPARE(roundTrip.columns[0].histogram[1].upper, 500.0);
+        QCOMPARE(roundTrip.indexes.size(), std::size_t(1));
+        QCOMPARE(roundTrip.indexes[0].includeColumns.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(roundTrip.indexes[0].includeColumns[1]), QString("created_at"));
+        QVERIFY(roundTrip.partitioning.has_value());
+        QCOMPARE(roundTrip.partitioning->totalPartitions, std::size_t(2));
+        QCOMPARE(roundTrip.partitioning->partitions[0].lowerInclusive, std::optional<double>(2025.0));
+
+        // Reject invalid out-of-range MCV frequency
+        QJsonObject invalidMcv = saved;
+        auto cols = invalidMcv["columns"].toArray();
+        auto col0 = cols[0].toObject();
+        col0.insert("mcv", QJsonArray{QJsonObject{{"value", "bad"}, {"frequency", 1.5}}});
+        cols[0] = col0;
+        invalidMcv["columns"] = cols;
+        bool threw = false;
+        try {
+            (void)plannerTableFromJson(invalidMcv);
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+    }
     void tiDbPartialIndexCatalogAndDesigner() {
         using namespace quesail;
         bool configured = false;
@@ -3556,8 +3617,16 @@ private slots:
         using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();
         for(int i=0;i<20;++i)db->execute(QString("CREATE TABLE meta_bulk_%1(n int)").arg(i),{},token);
         struct CountingDb final:Database{Database& delegate;int count=0;CountingDb(Database& value):delegate(value){}QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{++count;return delegate.execute(sql,limits,cancel);}QStringList tables()override{return delegate.tables();}QString serverVersion()override{return delegate.serverVersion();}} counter(*db);
-        auto snapshot=collectMetadata(counter,profile_,{},token);QVERIFY(snapshot.tablesComplete);QCOMPARE(counter.count,5);
-        for(int i=0;i<20;++i)db->execute(QString("DROP TABLE meta_bulk_%1").arg(i),{},token);
+        auto cleanupBulk = [&] {
+            for (int i = 0; i < 20; ++i)
+                db->execute(QString("DROP TABLE IF EXISTS meta_bulk_%1").arg(i), {}, token);
+        };
+        struct ScopeDrop {
+            decltype(cleanupBulk) fn;
+            ~ScopeDrop() { fn(); }
+        } dropOnExit{cleanupBulk};
+        auto snapshot=collectMetadata(counter,profile_,{},token);QVERIFY(snapshot.tablesComplete);QCOMPARE(counter.count,6);
+        cleanupBulk();
         auto future=profile_;future.database=dir_.filePath("future-cache.sqlite");{QFile empty(future.database);QVERIFY(empty.open(QIODevice::WriteOnly));}{auto owned=connectDatabase(future);owned->execute("PRAGMA user_version=99",{},token);}QFile file(future.database);QVERIFY(file.open(QIODevice::ReadOnly));auto before=file.readAll();file.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,MetadataStore{future.database});QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),before);
     }
     void metadataCompletenessExpiryAndIdentityAreConservative(){
@@ -4095,6 +4164,27 @@ private slots:
             sc::LanguageOptions language;
             language.extension = sc::SqlExtension::Vastbase;
             QVERIFY(sc::checkSqlScript(sc::Dialect::PostgreSQL, source, language).ok());
+        }
+        {
+            const std::string pg = "/* outer /* nested */ comment */ SELECT E'a\\'b', $$body$$, a <-> b, j->>'k';";
+            const auto r = sql::lex(pg, sql::Dialect::PostgreSQL);
+            QVERIFY(r.diagnostics.empty());
+            QVERIFY(!r.tokens.empty() && r.tokens.front().kind == sql::TokenKind::Comment);
+            QCOMPARE(pg.substr(r.tokens.front().begin, r.tokens.front().end - r.tokens.front().begin),
+                     std::string("/* outer /* nested */ comment */"));
+            const std::string h2 = "SET MODE MSSQLServer; SELECT [col];";
+            const auto h2Toks = sql::lex(h2, sql::Dialect::H2);
+            QVERIFY(h2Toks.diagnostics.empty() && !h2Toks.tokens.empty() && h2Toks.tokens.back().h2BracketIdentifiers);
+            const std::string ora = "SELECT q'[hello]' FROM dual;";
+            const auto oraToks = sql::lex(ora, sql::Dialect::Oracle);
+            QVERIFY(oraToks.diagnostics.empty());
+            QVERIFY(std::any_of(oraToks.tokens.begin(), oraToks.tokens.end(), [&](const auto &tok) {
+                return tok.kind == sql::TokenKind::String &&
+                       ora.substr(tok.begin, tok.end - tok.begin) == "q'[hello]'";
+            }));
+            const std::string cr = "SELECT 1:::int, b'a\\'b';";
+            const auto crToks = sql::lex(cr, sql::Dialect::CockroachDb);
+            QVERIFY(crToks.diagnostics.empty());
         }
     }
     void polarDbHintStatementSources() {

@@ -6,9 +6,12 @@
 
 namespace quesail::sql::compiler::model_detail {
 
-auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
+auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableDefinition {
     TableDefinition result;
-    const bool diagnoseExclusions = use == OutputUse::CheckExclusions;
+    const bool diagnoseExclusions = !quiet && use == OutputUse::CheckExclusions;
+    const auto charge = [&](std::size_t count) {
+      if (!quiet) chargeColumns(count);
+    };
     // Only pass catalog comments through a CTE or derived table when the
     // slot has a single direct source. An output name is not proof of origin.
     const auto inheritComment = [&](const ColumnBinding &binding) {
@@ -21,18 +24,18 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
       // an optional description must never make a valid query fail.
       if (comment.empty() || comment.size() > c.options.limits.sourceBytes - inheritedCommentBytes) return;
       result.columns.back().comment = comment;
-      inheritedCommentBytes += comment.size();
+      if (!quiet) inheritedCommentBytes += comment.size();
     };
     if (m.googleSqlValueTable && !m.setOperation && m.googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
       auto type = googleSqlEarlyValueType(m);
       if (type.structured && !type.arrayDimensions) {
-        chargeColumns(type.structured->fields.size());
+        charge(type.structured->fields.size());
         for (std::size_t i = 0; i < type.structured->fields.size(); ++i) {
           const auto &field = type.structured->fields[i];
           result.columns.push_back({type.structured->names[i], valueCategory(field), std::make_shared<const SqlType>(field)});
         }
       } else {
-        chargeColumns(1);
+        charge(1);
         result.arityKnown = result.complete = type.family != TypeFamily::Unknown || type.arrayDimensions ||
             !type.opaqueName.empty();
         result.columns.push_back({{}, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
@@ -40,7 +43,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
       return result;
     }
     if (m.h2Explain) {
-      chargeColumns(1);
+      charge(1);
       auto type = catalogTypeFromText(Dialect::H2, "CHARACTER VARYING").value_or(SqlType{});
       result.columns.push_back({"PLAN", ValueType::String, std::make_shared<const SqlType>(std::move(type))});
       return result;
@@ -53,7 +56,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         result.arityKnown = result.complete = false;
         return result;
       }
-      chargeColumns(1);
+      charge(1);
       result.columns.push_back({"info", ValueType::String});
       return result;
     }
@@ -65,13 +68,13 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
             format = *selected;
       const auto type = format == PgExplainFormat::Json ? "json" : format == PgExplainFormat::Xml ? "xml" : "text";
       auto sql = catalogTypeFromText(Dialect::PostgreSQL, type).value_or(SqlType{});
-      chargeColumns(1);
+      charge(1);
       result.columns.push_back({"QUERY PLAN", valueCategory(sql),
                                 std::make_shared<const SqlType>(std::move(sql))});
       return result;
     }
     if (m.sqlServerOutput && m.sqlServerOutput->mode != SqlServerOutputMode::Browse) {
-      chargeColumns(1);
+      charge(1);
       auto type = sqlServerSerializedType(*m.sqlServerOutput);
       const auto category = valueCategory(type);
       result.columns.push_back({{}, category, std::make_shared<const SqlType>(std::move(type))});
@@ -118,14 +121,14 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         result.complete &= expansion.complete;
         result.arityKnown &= expansion.arityKnown;
         if (diagnoseExclusions && expansion.arityKnown) lastExcludedStar = e.origin;
-      } else if (e.kind == ExprKind::Star && e.localRecordMember) {
-        if (e.localRecord) {
-          const auto &columns = e.localRecord->columns;
+      } else if (e.kind == ExprKind::Star && e.extraOrEmpty().localRecordMember) {
+        if (e.extraOrEmpty().localRecord) {
+          const auto &columns = e.extraOrEmpty().localRecord->columns;
           chargeColumns(columns.size());
           result.columns.insert(result.columns.end(), columns.begin(), columns.end());
         }
-        result.complete &= e.localRecord && e.localRecord->complete;
-        result.arityKnown &= e.localRecord && e.localRecord->arityKnown;
+        result.complete &= e.extraOrEmpty().localRecord && e.extraOrEmpty().localRecord->complete;
+        result.arityKnown &= e.extraOrEmpty().localRecord && e.extraOrEmpty().localRecord->arityKnown;
         if (result.columns.size() > c.options.limits.columnsPerQuery)
           limit("derived output column limit exceeded");
       } else if (e.kind == ExprKind::Star) {
@@ -172,7 +175,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         result.complete &= modifiers.complete;
         result.arityKnown &= modifiers.complete;
         if (prefix.empty()) {
-          chargeColumns(joined->columns.size());
+          charge(joined->columns.size());
           for (const auto &col : joined->columns) {
             if (col.hidden) continue;
             if (!col.bindings.empty() &&
@@ -203,7 +206,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
           foundTable = !m.tables.empty();
         } else
           for (std::size_t i = 0; i < m.tables.size(); ++i) {
-            if (!matchesTable(m, i, prefix, e.informixLocation.get()))
+            if (!matchesTable(m, i, prefix, e.dialectOrEmpty().informixLocation.get()))
               continue;
             const auto &t = m.tables[i];
             if (prefix.empty() && m.firebirdReturning && t.rowVersion) continue;
@@ -214,7 +217,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
               completeStar = false;
               continue;
             }
-            chargeColumns(t.definition->columns.size());
+            charge(t.definition->columns.size());
             const bool absent = t.rowVersion && dmlRowVersionMayBeMissing(m, *t.rowVersion);
             for (std::size_t col = 0; col < t.definition->columns.size(); ++col) {
               if (t.definition->columns[col].hidden || omittedSlot(i, col) ||
@@ -274,12 +277,12 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
                            "wildcard exclusion column not found: " + column.name.back());
           }
         }
-        if (result.columns.size() > c.options.limits.columnsPerQuery)
+        if (!quiet && result.columns.size() > c.options.limits.columnsPerQuery)
           limit("derived output column limit exceeded");
       } else {
-        if (result.columns.size() >= c.options.limits.columnsPerQuery)
+        if (!quiet && result.columns.size() >= c.options.limits.columnsPerQuery)
           limit("derived output column count limit exceeded");
-        chargeColumns(1);
+        charge(1);
         std::string name = p.alias;
         if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
                             e.kind == ExprKind::TrinoRowField)) {
@@ -348,13 +351,35 @@ auto Lowering::output(const ModelSelect &m, OutputUse use) -> TableDefinition {
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
         result.columns.push_back({std::move(name),
             typedCategory == ValueType::Unknown ? e.type : typedCategory, sqlType});
-        if (e.kind == ExprKind::Name && e.binding && e.coalescedBindings.empty())
+        if (e.kind == ExprKind::Name && e.binding && e.extraOrEmpty().coalescedBindings.empty())
           inheritComment(*e.binding);
       }
     }
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
       c.report(DiagnosticCode::InvalidQueryShape, lastExcludedStar, "wildcard exclusions leave an empty projection");
     return result;
+  }
+
+void Lowering::refreshDerivedTableDefinition(QueryId root) {
+    if (!root || root > c.model.queries.size()) return;
+    auto &query = c.model.queries[root - 1];
+    if (!query.derivedTableDefinition || !query.source || query.source > c.model.queries.size()) return;
+    const auto &source = c.model.queries[query.source - 1];
+    const bool pgView = activeProfile() == DialectProfile{Dialect::PostgreSQL} &&
+        query.ddl && (query.ddl->object == ObjectKind::View || query.ddl->object == ObjectKind::MaterializedView);
+    const auto &descriptor = pgView && source.setOperation && source.setOperation->recursive
+        ? c.model.queries.at(source.setOperation->left - 1) : source;
+    const auto use = pgView ? OutputUse::PostgresView : OutputUse::Relation;
+    auto refreshed = output(descriptor, use, true);
+    if (refreshed.columns.size() != query.derivedTableDefinition->columns.size()) return;
+    auto updated = *query.derivedTableDefinition;
+    for (std::size_t i = 0; i < updated.columns.size(); ++i) {
+      if (refreshed.columns[i].type != ValueType::Unknown)
+        updated.columns[i].type = refreshed.columns[i].type;
+      if (refreshed.columns[i].sqlType && (use != OutputUse::PostgresView || !updated.columns[i].sqlType))
+        updated.columns[i].sqlType = refreshed.columns[i].sqlType;
+    }
+    query.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(updated));
   }
 
 auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Lookup {
@@ -393,7 +418,7 @@ auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Loo
     std::vector<ColumnBinding> hiddenRowids;
     for (auto i : frame.visible) {
       const auto &t = m.tables[i];
-      if (qualified && !matchesTable(m, i, prefix, e.informixLocation.get()))
+      if (qualified && !matchesTable(m, i, prefix, e.dialectOrEmpty().informixLocation.get()))
         continue;
       // PostgreSQL resolves the relation name before looking up the field.
       // SQLite and MySQL can instead match the table/column pair.
@@ -524,7 +549,7 @@ void Lowering::bindCouchbaseDeclarations(ModelSelect &m, const Visible &visible,
 void Lowering::bindCouchbaseName(ModelSelect &m, ModelExpression &e, const Visible &visible, const Frames &outer) {
     if (e.name.empty() || e.localSymbol) return;
     const auto setBinding = [&](const ModelSelect &query, std::size_t index, std::size_t firstField) {
-      e.couchbaseName = CouchbaseNameBinding{index, firstField, query.id, CouchbaseNameBinding::Kind::Document};
+      e.dialectMut().couchbaseName = CouchbaseNameBinding{index, firstField, query.id, CouchbaseNameBinding::Kind::Document};
       const auto &table = query.tables[index];
       if (e.kind == ExprKind::Star || !table.definition || e.name.size() > firstField + 1) return;
       const bool readsValue = firstField == e.name.size() && table.couchbaseSource &&
@@ -542,7 +567,7 @@ void Lowering::bindCouchbaseName(ModelSelect &m, ModelExpression &e, const Visib
     const auto findName = [&](const ModelSelect &query, const Visible &inputs) {
       if (const auto locals = couchbaseLocalNames.find(query.id); locals != couchbaseLocalNames.end()) {
         if (const auto name = locals->second.find(e.name.front()); name != locals->second.end()) {
-          e.couchbaseName = CouchbaseNameBinding{name->second, 1, query.id, CouchbaseNameBinding::Kind::Variable};
+          e.dialectMut().couchbaseName = CouchbaseNameBinding{name->second, 1, query.id, CouchbaseNameBinding::Kind::Variable};
           return true;
         }
       }
@@ -646,7 +671,7 @@ void Lowering::lowerDorisPath(ModelSelect &query, ExprId id, const DorisPath &pa
 
 auto Lowering::bindStructuredColumnPath(const Frame &frame, ModelExpression &expression,
                                 DorisPath *doris) -> bool {
-    const bool clickHouse = bool(expression.clickHouseNameRanges);
+    const bool clickHouse = bool(expression.clickHouseOrEmpty().nameRanges);
     ModelExpression receiver;
     const auto count = std::min<std::size_t>(4, expression.name.size() - 1);
     receiver.name.assign(expression.name.begin(), expression.name.begin() + count);
@@ -669,7 +694,7 @@ auto Lowering::bindStructuredColumnPath(const Frame &frame, ModelExpression &exp
       }
       if (candidate.bindings.empty()) continue;
       if (candidate.bindings.size() != 1) {
-        const auto &ranges = clickHouse ? *expression.clickHouseNameRanges : *expression.trinoNameRanges;
+        const auto &ranges = clickHouse ? *expression.clickHouseOrEmpty().nameRanges : *expression.dialectOrEmpty().trinoNameRanges;
         c.report(DiagnosticCode::AmbiguousColumn, {ranges.front().begin, ranges[receiver.name.size() - 1].end},
                  (clickHouse ? "ambiguous ClickHouse tuple column: " : "ambiguous Trino row column: ") +
                  receiver.name.back());
@@ -678,12 +703,12 @@ auto Lowering::bindStructuredColumnPath(const Frame &frame, ModelExpression &exp
       if (receiver.name.size() == 1 && frame.shape) {
         for (const auto &column : frame.shape->columns) {
           if (columnEquals(column.name, receiver.name.front()) && column.bindings.size() > 1) {
-            expression.coalescedBindings = column.bindings;
+            expression.extraMut().coalescedBindings = column.bindings;
             break;
           }
         }
       }
-      if (expression.coalescedBindings.empty()) expression.binding = candidate.bindings.front();
+      if (expression.extraOrEmpty().coalescedBindings.empty()) expression.binding = candidate.bindings.front();
       const auto parts = static_cast<std::uint8_t>(receiver.name.size());
       if (doris) {
         doris->receiverParts = parts;
@@ -693,8 +718,8 @@ auto Lowering::bindStructuredColumnPath(const Frame &frame, ModelExpression &exp
           if (source && binding.column < source->columns.size())
             expression.type = source->columns[binding.column].type;
         }
-      } else if (clickHouse) expression.clickHouseTupleColumnParts = parts;
-      else expression.trinoRowColumnParts = parts;
+      } else if (clickHouse) expression.clickHouseMut().tupleColumnParts = parts;
+      else expression.dialectMut().trinoRowColumnParts = parts;
       return true;
     }
     return false;
@@ -723,7 +748,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         type.timeZone = TimeZoneKind::With;
         return std::make_shared<const SqlType>(std::move(type));
       }();
-      e.routineType = e.name.front() == "sysdate" ? date : timestamp;
+      e.extraMut().routineType = e.name.front() == "sysdate" ? date : timestamp;
       e.kind = ExprKind::Call;
       e.routineKind = RoutineKind::Scalar;
       e.routineResolved = true;
@@ -757,10 +782,10 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
     }
     // A colon explicitly selects a Firebird record variable. An unadorned
     // qualifier can instead refer to a SQL table or RETURNING row version.
-    const bool firebirdImplicitRecord = m.context.firebirdPsql && e.localRecordMember &&
+    const bool firebirdImplicitRecord = m.context.firebirdPsql && e.extraOrEmpty().localRecordMember &&
         m.context.environment == SemanticEnvironment::Sql && e.kind == ExprKind::Name;
-    const auto iterand = e.oracleIteratorSymbol;
-    if (e.duckDbLambdaSymbol || e.name.empty() ||
+    const auto iterand = e.oracleOrEmpty().iteratorSymbol;
+    if (e.duckDbOrEmpty().lambdaSymbol || e.name.empty() ||
         (iterand && outer.empty() && m.context.localPolicy == LocalNamePolicy::PreferLocals) ||
         (e.localSymbol && !firebirdImplicitRecord &&
         m.context.localPolicy == LocalNamePolicy::PreferLocals))
@@ -768,7 +793,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
     auto local = e.localSymbol;
     const auto bindSequence = [&] {
       if (!detail::oracleSequenceProfile(activeProfile()) ||
-          e.kind != ExprKind::Name || local || iterand || e.localRecord || e.name.size() < 2 || e.name.size() > 3 ||
+          e.kind != ExprKind::Name || local || iterand || e.extraOrEmpty().localRecord || e.name.size() < 2 || e.name.size() > 3 ||
           !isOracleSequenceMember(e.name.back())) return false;
       if (returningColumn) {
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "Oracle RETURNING row versions cannot qualify a sequence");
@@ -806,7 +831,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         if (source != it->visible.end()) {
           const auto &table = it->query->tables[*source];
           if (!qualified && !star) {
-            e.rowBinding = RowBinding{*source, it->query->id};
+            e.extraMut().rowBinding = RowBinding{*source, it->query->id};
             return;
           }
           if (qualified && table.definition && table.definition->complete) {
@@ -832,7 +857,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           found.complete && found.bindings.empty() && bindStructuredColumnPath(*it, e, doris))
         return;
       if (!star && qualified && found.complete && found.bindings.empty() &&
-          (e.trinoNameRanges || (e.clickHouseNameRanges && !found.qualifier)) &&
+          (e.dialectOrEmpty().trinoNameRanges || (e.clickHouseOrEmpty().nameRanges && !found.qualifier)) &&
           bindStructuredColumnPath(*it, e)) return;
       if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty()) {
         if (found.qualifier) {
@@ -852,8 +877,8 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       if (qualified && !found.qualifier)
         continue;
       if (qualified && (star || !found.complete || !found.bindings.empty()) &&
-          !local && !iterand && !e.localRecordMember)
-        e.qualifierDeclaration = found.qualifierDeclaration;
+          !local && !iterand && !e.extraOrEmpty().localRecordMember)
+        e.extraMut().qualifierDeclaration = found.qualifierDeclaration;
       // ROWID belongs to a row source. ROWNUM belongs to the query block.
       // Never manufacture either column in the catalog or expand it in SELECT *.
       if (oracleImplicit && !qualified && e.name.back() == "ROWNUM" && found.bindings.empty()) {
@@ -879,9 +904,11 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       }
       if (firebirdImplicitRecord && found.qualifier) {
         local = e.localSymbol = 0;
-        e.localRecordMember = false;
-        e.localRecordMembers = 0;
-        e.localRecord.reset();
+        if (auto *extra = e.ext.get()) {
+          extra->localRecordMember = false;
+          extra->localRecordMembers = 0;
+          extra->localRecord.reset();
+        }
         e.type = ValueType::Unknown;
       }
       const auto bindRow = [&] {
@@ -904,7 +931,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           }
         }
         if (!matched) return false;
-        e.rowBinding = RowBinding{*matched, it->query->id};
+        e.extraMut().rowBinding = RowBinding{*matched, it->query->id};
         return true;
       };
       if (outputUsage.enabled() && star && qualified) {
@@ -917,14 +944,14 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         }
       }
       if (star) {
-        if (e.localRecordMember && m.context.localPolicy == LocalNamePolicy::ErrorOnConflict)
+        if (e.extraOrEmpty().localRecordMember && m.context.localPolicy == LocalNamePolicy::ErrorOnConflict)
           c.report(DiagnosticCode::AmbiguousColumn, e.origin,
                    "procedural record conflicts with relation: " + e.name.front());
         else if (e.value == "POSTGRES_WHOLE_ROW" && qualified) {
           const std::vector<std::string> qualifier(e.name.begin(), e.name.end() - 1);
           for (const auto index : it->visible) {
             if (!matchesTable(*it->query, index, qualifier)) continue;
-            e.rowBinding = RowBinding{index, it->query->id};
+            e.extraMut().rowBinding = RowBinding{index, it->query->id};
             break;
           }
         } else if (e.name.size() == 2) bindRow();
@@ -935,7 +962,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           const auto &table = it->query->tables.at(tableIndex);
           if (!table.oracleFlashback || !table.oracleFlashback->versions ||
               (qualified && !matchesTable(*it->query, tableIndex, prefix))) continue;
-          e.oracleVersionColumn = true;
+          e.oracleMut().versionColumn = true;
           e.type = valueCategory(*versionColumn);
           return;
         }
@@ -993,9 +1020,11 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
           return;
         }
         e.localSymbol = 0;
-        e.localRecordMember = false;
-        e.localRecordMembers = 0;
-        e.localRecord.reset();
+        if (auto *extra = e.ext.get()) {
+          extra->localRecordMember = false;
+          extra->localRecordMembers = 0;
+          extra->localRecord.reset();
+        }
       }
       // SQLite applies USING/NATURAL to a shared short qualifier too.
       // Use the join's actual output (including right/full join semantics)
@@ -1016,7 +1045,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         }
         if (merged && !merged->bindings.empty()) {
           if (merged->bindings.size() == 1) e.binding = merged->bindings.front();
-          else e.coalescedBindings = merged->bindings;
+          else e.extraMut().coalescedBindings = merged->bindings;
           e.type = merged->type;
           return;
         }
@@ -1027,13 +1056,15 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         return;
       }
       if (found.bindings.size() == 1) {
-        e.oracleIteratorSymbol = 0;
-        e.oracleCollectionValue.reset();
+        if (e.oracle()) {
+          e.oracleMut().iteratorSymbol = 0;
+          e.oracleMut().collectionValue.reset();
+        }
         if (!qualified && it->shape)
           for (const auto &col : it->shape->columns)
             if (columnEquals(col.name, e.name.back()) &&
                 col.bindings.size() > 1) {
-              e.coalescedBindings = col.bindings;
+              e.extraMut().coalescedBindings = col.bindings;
               e.type = col.type;
               return;
             }
@@ -1063,7 +1094,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
     if (local || iterand)
       return;
     if (bindSequence()) return;
-    if (e.localRecord && e.localRecord->complete) {
+    if (e.extraOrEmpty().localRecord && e.extraOrEmpty().localRecord->complete) {
       c.report(DiagnosticCode::UnknownColumn, e.origin,
                "field not found in procedural record: " + e.name.back());
       return;
@@ -1125,7 +1156,7 @@ void Lowering::bindOracleRecordConstructor(ModelSelect &query, ModelExpression &
       c.report(DiagnosticCode::UnsupportedVersion, call.origin, "record qualified expressions require Oracle 18 or later");
       return;
     }
-    call.oracleRecordConstructor = routine.oracleRecordType;
+    call.oracleMut().recordConstructor = routine.oracleRecordType;
     const auto &fields = *routine.parameters;
     std::vector<bool> initialized(fields.size());
     std::unordered_map<std::string_view, std::size_t> offsets;
@@ -1148,7 +1179,7 @@ void Lowering::bindOracleRecordConstructor(ModelSelect &query, ModelExpression &
         else if (std::find(initialized.begin(), initialized.end(), false) == initialized.end())
           c.report(DiagnosticCode::RoutineArgumentCount, argument.origin, "OTHERS has no remaining record fields");
         else {
-          argument.oracleRecordOthers = true;
+          argument.oracleMut().recordOthers = true;
           const auto &value = query.expressions.at(argument.operands.front());
           if (value.kind == ExprKind::Null)
             for (std::size_t field = 0; field < fields.size(); ++field)
@@ -1213,7 +1244,7 @@ void Lowering::validateSqlServerTableArguments(const ModelStatement &query, cons
         continue;
       }
       if (value->kind == ExprKind::Default) continue;
-      if (output || value->kind != ExprKind::Parameter || value->sqlServerScalar || value->localSymbol) {
+      if (output || value->kind != ExprKind::Parameter || value->sqlServerOrEmpty().scalar || value->localSymbol) {
         c.report(DiagnosticCode::InvalidQueryShape, value->origin,
                  "parameter @" + formal.name + " requires a read-only table input");
       } else if (table && ((!table->declaredType && !table->readOnly) ||
@@ -1301,7 +1332,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
         (call->nameQuoted.empty() || !call->nameQuoted.front())) {
       const auto spelling = asciiUpper(name.front());
       if (mySqlJsonFunction(activeProfile(), spelling) || mySqlJsonAggregate(activeProfile(), spelling) ||
-          call->mySqlJsonValue) {
+          call->mysqlOrEmpty().jsonValue) {
         const auto op = builtinOperator(activeProfile(), name, call->nameQuoted, arguments);
         return op ? op->fixedResult : ValueType::Unknown;
       }
@@ -1369,23 +1400,23 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
               : "a scalar SQL macro cannot be used as a FROM row source");
       }
       if(call) {
-        if (macro) call->oracleMacroExpansion = macro;
+        if (macro) call->oracleMut().macroExpansion = macro;
         if (macroFormals)
           *macroFormals = macro && !matched ? routine.parameters : nullptr;
         const auto kind = macro == OracleSqlMacroKind::Table ? RoutineKind::TableFunction :
             routine.procedure ? RoutineKind::Procedure : routine.kind;
         if(!matched) {
           call->routineKind=kind;call->routineVolatility=routine.volatility;
-          call->routineSchema=routine.schema;call->routineType=sqlType;
-          call->oracleCollectionValue=routine.oracleResultCollection;
+          call->extraMut().routineSchema=routine.schema;call->extraMut().routineType=sqlType;
+          call->oracleMut().collectionValue=routine.oracleResultCollection;
         } else {
-          if(!call->routineType || !sqlType || *call->routineType!=*sqlType)call->routineType.reset();
+          if(!call->extraOrEmpty().routineType || !sqlType || *call->extraOrEmpty().routineType!=*sqlType)call->extraMut().routineType.reset();
           if(call->routineKind!=kind)call->routineKind=RoutineKind::Unknown;
           if(call->routineVolatility==FunctionVolatility::Unknown || routine.volatility==FunctionVolatility::Unknown)
             call->routineVolatility=FunctionVolatility::Unknown;
           else if(static_cast<int>(routine.volatility)>static_cast<int>(call->routineVolatility))call->routineVolatility=routine.volatility;
-          if(call->routineSchema!=routine.schema)call->routineSchema.clear();
-          if(call->oracleCollectionValue!=routine.oracleResultCollection)call->oracleCollectionValue.reset();
+          if(call->extraOrEmpty().routineSchema!=routine.schema)call->extraMut().routineSchema.clear();
+          if(call->oracleOrEmpty().collectionValue!=routine.oracleResultCollection)call->oracleMut().collectionValue.reset();
         }
         call->routineResolved=true;
       }
@@ -1418,8 +1449,8 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
           return result;
         }
         if (routine.oracleAssociativeType && call) {
-          call->oracleAssociativeConstructor = routine.oracleAssociativeType;
-          call->oracleAssociativeIndex = routine.oracleAssociativeIndex;
+          call->oracleMut().associativeConstructor = routine.oracleAssociativeType;
+          call->oracleMut().associativeIndex = routine.oracleAssociativeIndex;
           merge(routine);
           return result;
         }
@@ -1434,12 +1465,12 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
       }
       if (call && !procedure && names.environment != SemanticEnvironment::Sql && c.options.extension == SqlExtension::None)
         if (auto systemCollection = oracleSystemCollection(name)) {
-          call->oracleCollectionValue = std::move(systemCollection);
+          call->oracleMut().collectionValue = std::move(systemCollection);
           call->routineKind = RoutineKind::Scalar;
           call->routineResolved = true;
           SqlType type;
           type.opaqueName = name;
-          call->routineType = std::make_shared<const SqlType>(std::move(type));
+          call->extraMut().routineType = std::make_shared<const SqlType>(std::move(type));
           return ValueType::Unknown;
         }
     }
@@ -1507,8 +1538,8 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
           }
         }
         if (named.empty() || builtin->nativeFormals) {
-          call->routineSchema = "pg_catalog";
-          call->routineType = builtin->nativeResult;
+          call->extraMut().routineSchema = "pg_catalog";
+          call->extraMut().routineType = builtin->nativeResult;
           call->routineKind = builtin->kind;
           call->routineVolatility = builtin->volatility;
           call->routineResolved = true;
@@ -1584,7 +1615,7 @@ auto Lowering::validateRoutine(const std::vector<std::string> &name,
 auto Lowering::bindAlias(ModelSelect &m, ModelExpression &expression,
                  const Visible &visible, std::shared_ptr<const Shape> shape,
                  bool inputFirst, bool groupInputOnly) -> bool {
-    if (expression.kind != ExprKind::Name || expression.name.size() != 1 || expression.exasolLocalAlias ||
+    if (expression.kind != ExprKind::Name || expression.name.size() != 1 || expression.dialectOrEmpty().exasolLocalAlias ||
         (expression.localSymbol &&
          m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return false;
@@ -1624,17 +1655,18 @@ auto Lowering::bindAlias(ModelSelect &m, ModelExpression &expression,
           if (columnEquals(fields[field].name, expression.name.front())) {
             ++matches;
             expression.outputColumn = index;
-            expression.expandedOutputField = std::uint32_t(field + 1);
+            expression.extraMut().expandedOutputField = std::uint32_t(field + 1);
             expression.type = fields[field].type;
           }
       } else {
         const auto &label = implicit && p.alias.empty() ? implicit->at(index) : p.alias;
         if (label.empty() || !columnEquals(label, expression.name[0])) continue;
-        if (implicit && matches == 1 && expression.outputColumn && !expression.expandedOutputField &&
+        if (implicit && matches == 1 && expression.outputColumn && !expression.extraOrEmpty().expandedOutputField &&
             postgresSameTarget(m, *expression.outputColumn, index)) continue;
         ++matches;
         expression.outputColumn = index;
-        expression.expandedOutputField = 0;
+        if (expression.extraOrEmpty().expandedOutputField)
+          expression.extraMut().expandedOutputField = 0;
         expression.type = m.expressions[p.expression].type;
       }
     }
@@ -1706,15 +1738,15 @@ void Lowering::bindOracleMacroOperands(ModelSelect &query, const ModelExpression
                    "DBMS_TF.TABLE_T requires a table, view, synonym or CTE name");
           continue;
         }
-        operand.oracleMacroOperand = std::make_shared<const OracleMacroOperand>(
+        operand.oracleMut().macroOperand = std::make_shared<const OracleMacroOperand>(
             OracleMacroOperand{kind, bindOracleMacroRelation(operand, ctes)});
       } else if (kind == Kind::ColumnNames) {
         // The macro decides how to use these names. The native database allows
         // descriptors to contain names absent from a particular input table.
-        operand.oracleMacroOperand = std::make_shared<const OracleMacroOperand>(OracleMacroOperand{kind, {}});
+        operand.oracleMut().macroOperand = std::make_shared<const OracleMacroOperand>(OracleMacroOperand{kind, {}});
         const bool valid = operand.kind == ExprKind::Call && operand.name.size() == 1 &&
             operand.name.front() == "COLUMNS" && (operand.nameQuoted.empty() || !operand.nameQuoted.front()) &&
-            !operand.operands.empty() && !operand.distinct && !operand.withinGroup &&
+            !operand.operands.empty() && !operand.distinct && !operand.extraOrEmpty().withinGroup &&
             std::all_of(operand.operands.begin(), operand.operands.end(), [&](auto id) {
               const auto &name = query.expressions.at(id);
               return name.kind == ExprKind::Name && name.name.size() == 1;
@@ -1730,7 +1762,8 @@ auto Lowering::bindSqliteBooleanName(ModelSelect &m, ModelExpression &e, const V
                              const Frames &outer, const std::shared_ptr<const Shape> &shape) -> bool {
     if (c.dialect != Dialect::SQLite || e.kind != ExprKind::Boolean)
       return false;
-    e.unresolvedBooleanName = false;
+    if (e.extraOrEmpty().unresolvedBooleanName)
+      e.extraMut().unresolvedBooleanName = false;
     e.type = ValueType::Boolean;
     auto candidate = e;
     candidate.kind = ExprKind::Name;
@@ -1740,7 +1773,7 @@ auto Lowering::bindSqliteBooleanName(ModelSelect &m, ModelExpression &e, const V
     const auto inspect = [&](const Frame &frame) {
       const auto found = lookup(frame, candidate);
       if (!found.complete) {
-        e.unresolvedBooleanName = true;
+        e.extraMut().unresolvedBooleanName = true;
         e.type = ValueType::Unknown;
         return true;
       }
@@ -1762,8 +1795,8 @@ void Lowering::setPostgresComposite(ModelExpression &expression, std::shared_ptr
     try {
       const bool array = type.arrayDimensions != 0;
       expression.sqlType = c.model.types.intern(std::move(type), c.options.limits.types);
-      expression.postgresCompositeResult = std::move(shape);
-      expression.postgresCompositeArray = array;
+      expression.postgresMut().compositeResult = std::move(shape);
+      expression.postgresMut().compositeArray = array;
     } catch (const std::length_error &error) {
       limit(error.what());
     } catch (const std::invalid_argument &) {
@@ -1781,25 +1814,25 @@ void Lowering::bindPostgresCompositeExpression(ModelSelect &query, ModelExpressi
         if (field != shape->columns.end()) bindPostgresCompositeType(expression, field->sqlType.get());
       }
     } else if (expression.kind == ExprKind::Subscript) {
-      if (!input.postgresCompositeArray || !input.sqlType) return;
+      if (!input.postgresOrEmpty().compositeArray || !input.sqlType) return;
       auto type = c.model.types.get(input.sqlType);
       if (std::all_of(expression.value.begin(), expression.value.end(),
                       [](char axis) { return axis == char(SubscriptKind::Index); }))
         type.arrayDimensions = 0;
-      setPostgresComposite(expression, input.postgresCompositeResult, std::move(type));
+      setPostgresComposite(expression, input.postgresOrEmpty().compositeResult, std::move(type));
     } else {
       const ModelExpression *element = nullptr;
       for (const auto id : expression.operands) {
         const auto &value = query.expressions.at(id);
         if (value.kind == ExprKind::Null) continue;
-        if (!value.postgresCompositeResult || !value.sqlType ||
-            (element && element->postgresCompositeResult != value.postgresCompositeResult)) return;
+        if (!value.postgresOrEmpty().compositeResult || !value.sqlType ||
+            (element && element->postgresOrEmpty().compositeResult != value.postgresOrEmpty().compositeResult)) return;
         element = &value;
       }
       if (element) {
         auto type = c.model.types.get(element->sqlType);
         type.arrayDimensions = 1;
-        setPostgresComposite(expression, element->postgresCompositeResult, std::move(type));
+        setPostgresComposite(expression, element->postgresOrEmpty().compositeResult, std::move(type));
       }
     }
   }
@@ -1935,7 +1968,7 @@ auto Lowering::bindSqlServerColumnMethod(ModelSelect &query, ExprId id, SourceRa
                "ambiguous SQL Server invocation matches both a column method and a user-defined function");
       return true;
     }
-    if (call.distinct || call.window || call.withinGroup || call.aggregateInputOrder) {
+    if (call.distinct || call.extraOrEmpty().window || call.extraOrEmpty().withinGroup || call.extraOrEmpty().aggregateInputOrder) {
       c.report(DiagnosticCode::InvalidQueryShape, call.origin,
                "SQL Server column methods do not accept aggregate or window clauses");
       return true;
@@ -1981,7 +2014,7 @@ void Lowering::bindDb2OrderOf(const ModelSelect &query, ModelExpression &express
                "Db2 ORDER OF must name a source in the current FROM clause");
       return;
     }
-    expression.rowBinding = match;
+    expression.extraMut().rowBinding = match;
   }
 
 void Lowering::bindDb2iRecordNumber(ModelSelect &query, ModelExpression &expression,
@@ -1994,15 +2027,15 @@ void Lowering::bindDb2iRecordNumber(ModelSelect &query, ModelExpression &express
     const auto match = [&](const ModelSelect &owner, const Visible &relations) {
       for (const auto table : relations) {
         if (!matchesTable(owner, table, expression.name)) continue;
-        if (expression.rowBinding) {
-          expression.rowBinding.reset();
+        if (expression.extraOrEmpty().rowBinding) {
+          expression.extraMut().rowBinding.reset();
           c.report(DiagnosticCode::AmbiguousColumn, expression.origin,
                    "Db2 for i RRN table designator matches multiple row sources");
           return true;
         }
-        expression.rowBinding = RowBinding{table, owner.id};
+        expression.extraMut().rowBinding = RowBinding{table, owner.id};
       }
-      return expression.rowBinding.has_value();
+      return expression.extraOrEmpty().rowBinding.has_value();
     };
     if (match(query, visible)) return;
     for (auto scope = outer.rbegin(); scope != outer.rend(); ++scope)
@@ -2040,7 +2073,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         checkStop(c);
       const auto [id, proceduralIndex, returningColumn] = work.back();
       work.pop_back();
-      if (m.expressions[id].oracleMacroOperand || m.expressions[id].exasolLocalAlias) continue;
+      if (m.expressions[id].oracleOrEmpty().macroOperand || m.expressions[id].dialectOrEmpty().exasolLocalAlias) continue;
       if (!proceduralIndex && outputAlias && nestedAliases &&
           bindAlias(m, m.expressions[id], visible, shape, inputFirst, groupInputOnly))
         continue;
@@ -2060,12 +2093,14 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         // OLD/NEW qualify a SQL column, including one in a correlated
         // subquery. A lexical PL/SQL variable cannot provide a row version.
         e.localSymbol = 0;
-        e.localRecord.reset();
-        e.localRecordMember = false;
-        e.localRecordMembers = 0;
+        if (auto *extra = e.ext.get()) {
+          extra->localRecord.reset();
+          extra->localRecordMember = false;
+          extra->localRecordMembers = 0;
+        }
         e.type = ValueType::Unknown;
       }
-      const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleListAgg &&
+      const bool collectionSubscript = e.kind == ExprKind::Call && !e.oracleOrEmpty().listAgg &&
           bindOracleCollectionSubscript(m, e, proceduralIndex || oracleOutputDestination);
       if (!collectionSubscript) bindOracleExceptionStatus(m, e);
       const auto boundReceiver = e.kind == ExprKind::SqlServerTypeMethod && e.value == "column" ? 1 : 0;
@@ -2078,15 +2113,15 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       if (postgresTypes && (e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::Subscript ||
                             e.kind == ExprKind::ArrayConstructor))
         compositeWork.push_back(id);
-      if (e.duckDbLambdaSymbol && e.name.size() > 1) {
+      if (e.duckDbOrEmpty().lambdaSymbol && e.name.size() > 1) {
         const auto qualifies = [&](const Frame &frame) {
           const auto match = lookup(frame, e);
           return match.qualifier && (!match.complete || !match.bindings.empty());
         };
         if (qualifies({&m, visible, shape}) || std::any_of(outer.begin(), outer.end(), qualifies))
-          e.duckDbLambdaSymbol = 0;
-        else if (e.clickHouseNameRanges)
-          e.clickHouseTupleColumnParts = 1;
+          e.duckDbMut().lambdaSymbol = 0;
+        else if (e.clickHouseOrEmpty().nameRanges)
+          e.clickHouseMut().tupleColumnParts = 1;
       }
       const auto nested = pending.queries.find(id);
       if (nested != pending.queries.end()) {
@@ -2109,7 +2144,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
               c.report(DiagnosticCode::DuplicateAlias, e.origin,
                        "cursor SELECT requires distinct field names: " + field.name);
           }
-          e.oracleIteratorRow = std::make_shared<const TableDefinition>(std::move(result));
+          e.oracleMut().iteratorRow = std::make_shared<const TableDefinition>(std::move(result));
           continue;
         }
         std::size_t arity=id==root?expectedColumns:1;
@@ -2135,12 +2170,12 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       const bool collectionMember =
           collectionSubscript ||
           ((e.kind == ExprKind::Name || e.kind == ExprKind::Call) && bindOracleCollectionMethod(m, e, visible, outer));
-      if (e.postgresJson) {
+      if (e.postgresOrEmpty().json) {
         if (e.castType) e.type = typeCategory(e.castType->name, c.dialect);
-        else if (e.postgresJson->function == PostgresJsonFunction::Exists) e.type = ValueType::Boolean;
-        else if (e.postgresJson->function == PostgresJsonFunction::Value) e.type = ValueType::String;
-      } else if (e.sqlServerTriggerTest) {
-        const auto &test = *e.sqlServerTriggerTest;
+        else if (e.postgresOrEmpty().json->function == PostgresJsonFunction::Exists) e.type = ValueType::Boolean;
+        else if (e.postgresOrEmpty().json->function == PostgresJsonFunction::Value) e.type = ValueType::String;
+      } else if (e.sqlServerOrEmpty().triggerTest) {
+        const auto &test = *e.sqlServerOrEmpty().triggerTest;
         e.type = test.column ? ValueType::Boolean : ValueType::Binary;
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
@@ -2163,15 +2198,15 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
                        "UPDATE(column) cannot reference a computed SQL Server column");
             auto bound = std::make_shared<SqlServerTriggerTest>(test);
             bound->subjectColumn = match;
-            e.sqlServerTriggerTest = std::move(bound);
+            e.sqlServerMut().triggerTest = std::move(bound);
           } else if (subject.complete) {
             c.report(DiagnosticCode::UnknownColumn, test.columnOrigin,
                      "column not found on the SQL Server trigger subject: " + *test.column);
           }
         }
-      } else if (e.sqlServerFullText) {
+      } else if (e.sqlServerOrEmpty().fullText) {
         e.type = ValueType::Boolean;
-      } else if (e.mySqlFullText) {
+      } else if (e.mysqlOrEmpty().fullText) {
         e.type = ValueType::Decimal;
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
@@ -2179,8 +2214,8 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
-      } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue && !e.h2IncomingValue &&
-                 !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns &&
+      } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.postgresOrEmpty().openGaussIncomingValue && !e.dialectOrEmpty().h2IncomingValue &&
+                 !e.oracleOrEmpty().listAgg && !e.mysqlOrEmpty().groupConcat && !e.duckDbOrEmpty().columns &&
                  !collectionMember) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;
         // Column operands have not been bound yet. Delay the single
@@ -2194,7 +2229,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
                                    false, &m, rowSourceCall && id == root,
                                    c.dialect == Dialect::Oracle ? &macroFormals : nullptr);
         }
-        if (e.sqlServerJsonClause && e.castType)
+        if (e.sqlServerOrEmpty().jsonClause && e.castType)
           e.type = valueCategory(resolveDeclaredType(*e.castType, Dialect::SQLServer, TypeUse::Cast).type);
         if (macroFormals) bindOracleMacroOperands(m, e, *macroFormals, ctes);
       }
@@ -2202,7 +2237,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       // optional double-quoted string fallback without changing its spelling.
       const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
-      if (c.options.extension == SqlExtension::ClickHouse && !e.duckDbLambdaSymbol &&
+      if (c.options.extension == SqlExtension::ClickHouse && !e.duckDbOrEmpty().lambdaSymbol &&
           e.kind == ExprKind::Name && !e.name.empty()) {
         const auto scalar = ctes.findScalar(e.name.front(), e.origin.begin);
         if (scalar.scope) {
@@ -2221,8 +2256,8 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
             }
           }
           if (!relation) {
-            e.clickHouseScalar = scalar;
-            if (e.name.size() > 1) e.clickHouseTupleColumnParts = 1;
+            e.clickHouseMut().scalar = scalar;
+            if (e.name.size() > 1) e.clickHouseMut().tupleColumnParts = 1;
             continue;
           }
         }
@@ -2230,8 +2265,8 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       if (proceduralIndex && !returningColumn && e.kind == ExprKind::Name && !collectionMember) {
         // The SQL compiler delegates the subscript expression to PL/SQL.
         // Even an identically named SQL column cannot stand in for a local.
-        e.oracleProceduralIndex = true;
-        if (!e.localSymbol && !e.oracleIteratorSymbol && (e.name.size() == 1 || (e.localRecord && e.localRecord->complete)))
+        e.oracleMut().proceduralIndex = true;
+        if (!e.localSymbol && !e.oracleOrEmpty().iteratorSymbol && (e.name.size() == 1 || (e.extraOrEmpty().localRecord && e.extraOrEmpty().localRecord->complete)))
           c.report(DiagnosticCode::UnknownColumn, e.origin,
                    "undeclared PL/SQL subscript identifier: " + e.name.back());
       } else if (!quotedFilename && !collectionMember && !bindSqliteBooleanName(m, e, visible, outer, shape) &&
@@ -2249,8 +2284,8 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
           const auto forbidden = [&](const auto &ref) {
             return ref.scope != m.id && postgresPaginationScopes.count(ref.scope);
           };
-          if ((e.binding && forbidden(*e.binding)) || (e.rowBinding && forbidden(*e.rowBinding)) ||
-              std::any_of(e.coalescedBindings.begin(), e.coalescedBindings.end(), forbidden))
+          if ((e.binding && forbidden(*e.binding)) || (e.extraOrEmpty().rowBinding && forbidden(*e.extraOrEmpty().rowBinding)) ||
+              std::any_of(e.extraOrEmpty().coalescedBindings.begin(), e.extraOrEmpty().coalescedBindings.end(), forbidden))
             c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                      "PostgreSQL pagination subquery cannot read the row being limited");
         }
@@ -2275,11 +2310,11 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
           bindPostgresCompositeType(e, type);
         }
       } else if (postgresTypes && e.localSymbol) {
-        if (e.localRecordMember && e.localRecord && e.kind != ExprKind::Star) {
-          const auto field = std::find_if(e.localRecord->columns.begin(), e.localRecord->columns.end(),
+        if (e.extraOrEmpty().localRecordMember && e.extraOrEmpty().localRecord && e.kind != ExprKind::Star) {
+          const auto field = std::find_if(e.extraOrEmpty().localRecord->columns.begin(), e.extraOrEmpty().localRecord->columns.end(),
                                           [&](const auto &column) { return column.name == e.name.back(); });
-          if (field != e.localRecord->columns.end()) bindPostgresCompositeType(e, field->sqlType.get());
-        } else if (!e.localRecordMember) {
+          if (field != e.extraOrEmpty().localRecord->columns.end()) bindPostgresCompositeType(e, field->sqlType.get());
+        } else if (!e.extraOrEmpty().localRecordMember) {
           const auto local = std::find_if(names.localSymbols().begin(), names.localSymbols().end(),
                                           [&](const auto &symbol) { return symbol.symbol == e.localSymbol; });
           if (local != names.localSymbols().end() && local->sqlType) {

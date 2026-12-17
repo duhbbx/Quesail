@@ -92,7 +92,7 @@ std::optional<std::size_t> sqlServerChoicePosition(const ModelStatement &q, cons
 
 static bool portableIntegerColumn(const ModelExpression &arg, const ModelProgram *model) {
   if (model && arg.kind == ExprKind::Name && arg.binding && !arg.localSymbol &&
-      !arg.outputColumn && arg.coalescedBindings.empty()) {
+      !arg.outputColumn && arg.extraOrEmpty().coalescedBindings.empty()) {
     const auto &type = model->types.get(arg.sqlType);
     return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
            (type.bits == 16 || type.bits == 32 || type.bits == 64) && !type.structured &&
@@ -125,8 +125,8 @@ std::optional<IntegerExtremum> integerExtremum(DialectProfile profile, const Mod
   const auto policy = extremumNulls(profile);
   if (policy == ExtremumNulls::Unspecified) return {};
   if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
-      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.aggregateInputOrder ||
-      call.window || call.oracleMacroExpansion || call.oracleCollectionSubscript || call.operands.empty()) return {};
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.distinct || call.extraOrEmpty().aggregateInputOrder ||
+      call.extraOrEmpty().window || call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript || call.operands.empty()) return {};
   const auto name = asciiUpper(call.name.front());
   if (!extremumName(profile, name)) return {};
   IntegerExtremum facts;
@@ -151,8 +151,8 @@ std::optional<LiteralNullResult> oracleLiteralNullResult(DialectProfile profile,
                                                          const ModelExpression &call) {
   if (profile.dialect != Dialect::Oracle || call.kind != ExprKind::Call || call.name.size() != 1 ||
       call.routineResolved || (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
-      call.oracleMacroExpansion || call.oracleCollectionSubscript || call.window || call.distinct ||
-      call.aggregateInputOrder || call.operands.size() < 2) return {};
+      call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript || call.extraOrEmpty().window || call.distinct ||
+      call.extraOrEmpty().aggregateInputOrder || call.operands.size() < 2) return {};
   const auto name = asciiUpper(call.name.front());
   if (!oracleNullFunctionName(profile, name)) return {};
   const bool compare = name == "NULLIF";
@@ -177,7 +177,7 @@ std::optional<LiteralDecode> literalDecode(DialectProfile profile, const ModelSt
   if (profile.dialect != Dialect::Oracle || (!dameng && profile.extension != SqlExtension::None) ||
       call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "DECODE" ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.routineResolved ||
-      call.window || call.distinct || call.oracleMacroExpansion || call.oracleCollectionSubscript ||
+      call.extraOrEmpty().window || call.distinct || call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript ||
       call.operands.size() < 3 || (!dameng && call.operands.size() > 255)) return {};
 
   // Verify even the skipped arms. A volatile expression, conversion or
@@ -212,8 +212,8 @@ std::optional<ExprId> literalNullChoice(DialectProfile profile, const ModelState
   const bool mysql = profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None;
   if (!mysql && !tsql && (profile.dialect != Dialect::Oracle || !(dameng || profile.extension == SqlExtension::None))) return {};
   if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
-      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.window || call.distinct ||
-      call.oracleMacroExpansion || call.oracleCollectionSubscript) return {};
+      (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.extraOrEmpty().window || call.distinct ||
+      call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript) return {};
   const auto name = asciiUpper(call.name.front());
   if (mysql) return mysqlLiteralChoice(q, call, name);
   const bool choose = !tsql && !dameng && name == "NVL2";

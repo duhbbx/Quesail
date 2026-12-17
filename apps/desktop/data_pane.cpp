@@ -6,6 +6,7 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
+#include "cell_inspector_drawer.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "env_watermark_overlay.hpp"
@@ -31,6 +32,7 @@
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QScrollArea>
+#include <QSplitter>
 #include <QDialogButtonBox>
 #include <QPushButton>
 #include <QJsonArray>
@@ -1835,6 +1837,9 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     fkJumpButton_->setProperty("overflowExcluded", true);
     fkJumpButton_->setToolTip("打开外键关联的目标表并按引用键值过滤定位");
     fkJumpButton_->hide();
+    inspectorBtn_ = button("行转列检视", "dataResultInspector", Icon::Transpose);
+    inspectorBtn_->setCheckable(true);
+    inspectorBtn_->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板");
     QToolButton* newTableQuery = nullptr;
     if (!quesail::isMongoFamily(driver_) && !quesail::isCqlFamily(driver_) && !quesail::isGraphDatabase(driver_))
         newTableQuery = button("新建查询", "dataNewTableQuery", Icon::Query);
@@ -1979,7 +1984,47 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         dialog.exec();
     });
     layout->addWidget(filter);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);layout->addWidget(grid,1);
+    bodySplitter_ = new QSplitter(Qt::Horizontal, this);
+    bodySplitter_->setObjectName(QStringLiteral("dataBodySplitter"));
+    bodySplitter_->setChildrenCollapsible(false);
+    bodySplitter_->setHandleWidth(1);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
+    bodySplitter_->addWidget(grid);
+
+    transposedGrid_ = quesail::ui::createTransposedResultGrid(bodySplitter_);
+    transposedGrid_->setObjectName(QStringLiteral("dataTransposedGrid"));
+    quesail::ui::configureResultGrid(transposedGrid_);
+    quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freezeTransposedFieldColumns_);
+    transposedGrid_->hide();
+    bodySplitter_->addWidget(transposedGrid_);
+
+    inspectorDrawer_ = new quesail::ui::CellInspectorDrawer(bodySplitter_);
+    inspectorDrawer_->setObjectName(QStringLiteral("dataCellInspectorDrawer"));
+    inspectorDrawer_->hide();
+    bodySplitter_->addWidget(inspectorDrawer_);
+    bodySplitter_->setStretchFactor(0, 1);
+    bodySplitter_->setStretchFactor(1, 1);
+    bodySplitter_->setStretchFactor(2, 0);
+    layout->addWidget(bodySplitter_, 1);
+
+    connect(inspectorBtn_, &QToolButton::toggled, this, [this](bool checked) {
+        if (checked)
+            finishCellEditing();
+        syncTransposedGrid();
+        if (inspectorDrawer_) {
+            inspectorDrawer_->setVisible(checked);
+            if (checked) {
+                if (bodySplitter_)
+                    bodySplitter_->setSizes({0, qMax(400, width() - 340), 340});
+                updateSelectionInspector();
+            }
+        }
+    });
+    connect(inspectorDrawer_, &quesail::ui::CellInspectorDrawer::closeRequested, this, [this] {
+        // Closing the detail drawer keeps the table transposed until inspectorBtn_ is clicked again.
+        if (inspectorDrawer_)
+            inspectorDrawer_->hide();
+    });
     grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
     grid->viewport()->installEventFilter(this);
     quesail::ui::retainResultColumnVisibility(*grid);
@@ -2015,8 +2060,13 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             model->setHighlightedMatchValue(std::nullopt);
         }
         updateActions();
+        updateSelectionInspector();
     });
     connect(grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
+    connect(model, &QAbstractItemModel::modelReset, this, [this] {
+        syncTransposedGrid();
+        updateSelectionInspector();
+    });
     connect(add,&QToolButton::clicked,this,[this]{finishCellEditing();model->addRow();auto index=model->index(model->rowCount()-1,0);grid->setCurrentIndex(index);grid->scrollTo(index);});
     connect(remove, &QToolButton::clicked, this, [this] { finishCellEditing(); model->deleteRows(selectedRowsForDeletion()); });
     connect(commit, &QToolButton::clicked, this, &DataPane::commitChanges);
@@ -2180,7 +2230,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             duplicateRowsAct->setObjectName(QStringLiteral("duplicateDataRowsAsNew"));
             duplicateRowsAct->setEnabled(!busy_ && model->canAddRow() && hasCopyable);
         }
-        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Tables, "转置视图", this, [this] {
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Transpose, "转置视图", this, [this] {
             quesail::ui::showTransposedResultDialog(grid);
         })->setObjectName(QStringLiteral("dataViewTransposed"));
         if (const QString comment = quesail::ui::columnCommentAt(*model, index.column()); !comment.isEmpty()) {
@@ -2374,6 +2424,8 @@ void DataPane::updateActions() {
     autoRefreshButton_->setEnabled(loaded || autoRefresh_->isActive());
     columns_->setEnabled(loaded && !busy_ && model->columnCount() > 0);
     columnJump_->setEnabled(columns_->isEnabled());
+    if (inspectorBtn_)
+        inspectorBtn_->setEnabled(loaded && !busy_ && model->columnCount() > 0);
     for (auto* button : objectButtons_)
         button->setEnabled(!busy_ && !blocked);
     if (genericTableStructure_) {
@@ -3268,6 +3320,8 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
         .arg(result.request.offset + result.result.rows.size())
         .arg(result.hasMore ? quesail::trText(QStringLiteral("，还有更多")) : QString()));
     updateActions();
+    syncTransposedGrid();
+    updateSelectionInspector();
 }
 void DataPane::showCell(){auto index=grid->currentIndex();if(!index.isValid())return;auto value=model->rows[index.row()].values[index.column()];quesail::ui::Dialog dialog(this);dialog.setWindowTitle(model->schema.columns[index.column()].name);dialog.resize(760,530);QVBoxLayout layout(&dialog);QPlainTextEdit text; text.setReadOnly(true);QString content;if(nullValue(value))content="NULL";else if(value.userType()==QMetaType::QByteArray)content=QString::fromLatin1(value.toByteArray().toHex(' '));else{content=value.toString();QJsonParseError error;auto json=QJsonDocument::fromJson(content.toUtf8(),&error);if(error.error==QJsonParseError::NoError)content=QString::fromUtf8(json.toJson(QJsonDocument::Indented));}text.setPlainText(content);layout.addWidget(&text);quesail::ui::PushButton close("关闭");layout.addWidget(&close);connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();}
 QJsonObject DataPane::sessionState() const {
@@ -3629,4 +3683,116 @@ void DataPane::previewForeignKeyRow(const quesail::FkJumpTarget &target, const Q
 
     if (jumpRequested)
         emit foreignKeyJumpRequested(target, value);
+}
+
+void DataPane::setFreezeTransposedFieldColumns(bool freeze) {
+    freezeTransposedFieldColumns_ = freeze;
+    if (transposedGrid_)
+        quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freeze);
+}
+
+void DataPane::syncTransposedGrid() {
+    if (!transposedGrid_)
+        return;
+    const bool active = inspectorBtn_ && inspectorBtn_->isChecked();
+    if (!active) {
+        transposedGrid_->hide();
+        if (grid)
+            grid->show();
+        return;
+    }
+
+    QAbstractTableModel *prevModel = transposedModel_;
+    transposedModel_.clear();
+    if (auto *oldSel = transposedGrid_->selectionModel(); oldSel && oldSel->parent() == transposedGrid_)
+        oldSel->deleteLater();
+    transposedGrid_->setModel(nullptr);
+    if (prevModel)
+        prevModel->deleteLater();
+
+    auto *transposed = quesail::ui::createTransposedResultModel(model, 1000, transposedGrid_);
+    transposedModel_ = transposed;
+    transposedGrid_->setModel(transposed);
+
+    bool hasTypes = false;
+    bool hasComments = false;
+    if (transposed) {
+        const int fieldCount = transposed->rowCount();
+        for (int r = 0; r < fieldCount; ++r) {
+            if (!transposed->index(r, 1).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasTypes = true;
+            if (!transposed->index(r, 2).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasComments = true;
+            if (hasTypes && hasComments)
+                break;
+        }
+    }
+    transposedGrid_->setColumnHidden(1, !hasTypes);
+    transposedGrid_->setColumnHidden(2, !hasComments);
+    transposedGrid_->setColumnWidth(0, 180);
+    quesail::ui::setTransposedResultGridFreezeFieldColumns(transposedGrid_, freezeTransposedFieldColumns_);
+    quesail::ui::syncTransposedResultGridFrozenColumns(transposedGrid_);
+
+    if (auto *sel = transposedGrid_->selectionModel()) {
+        connect(sel, &QItemSelectionModel::currentChanged, this,
+                [this](const QModelIndex &cur, const QModelIndex &) {
+                    if (!grid || !model || !cur.isValid())
+                        return;
+                    const int fieldRow = cur.row();
+                    if (fieldRow < 0 || fieldRow >= model->columnCount() || model->rowCount() <= 0)
+                        return;
+                    const int srcRow = cur.column() >= 3
+                        ? qBound(0, cur.column() - 3, model->rowCount() - 1)
+                        : qMax(0, grid->currentIndex().row());
+                    const QModelIndex targetIdx = model->index(srcRow, fieldRow);
+                    if (targetIdx.isValid() && grid->currentIndex() != targetIdx) {
+                        grid->setCurrentIndex(targetIdx);
+                        updateSelectionInspector();
+                    }
+                });
+    }
+
+    if (grid)
+        grid->hide();
+    transposedGrid_->show();
+    if (model && model->rowCount() > 0 && model->columnCount() > 0 &&
+        grid && !grid->currentIndex().isValid()) {
+        grid->setCurrentIndex(model->index(0, 0));
+    }
+    quesail::ui::syncTransposedResultGridFrozenColumns(transposedGrid_);
+}
+
+void DataPane::updateSelectionInspector() {
+    if (!inspectorDrawer_ || !inspectorDrawer_->isVisible() || !model || !grid)
+        return;
+    QModelIndex cur = grid->currentIndex();
+    if (!cur.isValid() && model->rowCount() > 0 && model->columnCount() > 0)
+        cur = model->index(0, 0);
+    if (!cur.isValid() || cur.row() < 0 || cur.row() >= model->rows.size() || model->schema.columns.isEmpty()) {
+        inspectorDrawer_->clear();
+        return;
+    }
+
+    const int colCount = model->schema.columns.size();
+    QStringList cols;
+    QVector<QVariant> rowVals;
+    QStringList colComments;
+    QStringList colTypes;
+    cols.reserve(colCount);
+    rowVals.reserve(colCount);
+    colComments.reserve(colCount);
+    colTypes.reserve(colCount);
+
+    const auto &rowValues = model->rows.at(cur.row()).values;
+    for (int c = 0; c < colCount; ++c) {
+        const auto &colDef = model->schema.columns.at(c);
+        cols.append(colDef.name);
+        rowVals.append(c < rowValues.size() ? rowValues.at(c) : QVariant());
+        colComments.append(colDef.comment);
+        colTypes.append(colDef.type);
+    }
+    const QString focusedType = (cur.column() >= 0 && cur.column() < colTypes.size())
+        ? colTypes.at(cur.column())
+        : QString();
+    inspectorDrawer_->inspectRow(cols, rowVals, cur.column(), focusedType, colComments, colTypes);
 }

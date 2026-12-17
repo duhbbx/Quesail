@@ -459,6 +459,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
   auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
   const auto initialExtension = c.options.extension;
+  std::size_t inferredQueries = 0;
+  std::size_t inferredBindings = 0;
   for (const auto &statement : c.statements) {
     const auto errors = c.diagnostics.size();
     const auto root = [&] {
@@ -523,7 +525,12 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       if (query.sqlServerExecute)
         query.sqlServerExecute->embeddedBatch = analyzeSqlServerDynamicBatch(c, query, &script, remainingEmbeddedBytes);
     }
-    if (c.diagnostics.size() == errors)
+    const bool observeOk = c.diagnostics.size() == errors;
+    inferSqlTypes(c, bindingOrder, inferredQueries, inferredBindings);
+    inferredQueries = c.model.queries.size();
+    inferredBindings = bindingOrder.size();
+    lower.refreshDerivedTableDefinition(root);
+    if (observeOk)
       if (auto error = script.observe(c.model, root)) {
         c.report(error->code, error->range, error->message);
         if (error->code == DiagnosticCode::ResourceLimit)
@@ -531,7 +538,6 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       }
   }
   validateModelSemantics(c, bindingOrder);
-  inferSqlTypes(c, bindingOrder);
   if (c.dialect == Dialect::SQLServer) validateSqlServerSwitchPartitions(c);
   if (c.dialect == Dialect::QuestDb) validateQuestDbTimeJoins(c, bindingOrder);
   if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)
@@ -574,17 +580,17 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       };
       for (const auto &value : query.expressions) {
         if ((++visited & 255u) == 0) checkStop(c);
-        if (value.oracleSubscriptReceiver)
-          checkIndexType(value.oracleSubscriptReceiver->index, value.operands.back());
-        else if (value.oracleCollectionMethod && !value.operands.empty())
+        if (value.oracleOrEmpty().subscriptReceiver)
+          checkIndexType(value.oracleOrEmpty().subscriptReceiver->index, value.operands.back());
+        else if (value.oracleOrEmpty().collectionMethod && !value.operands.empty())
           checkIndex(value.localSymbol, value.operands.front());
-        if (value.oracleAssociativeIndex)
+        if (value.oracleOrEmpty().associativeIndex)
           for (const auto choice : value.operands) {
             const auto &element = query.expressions.at(choice);
             if (element.kind == ExprKind::OracleAssociativeChoice)
-              checkIndexType(*value.oracleAssociativeIndex, element.operands.front());
-            else if (element.oracleAssociativeIteration)
-              validateOracleAssociativeIteration(c, query, element, value.oracleAssociativeIndex.get());
+              checkIndexType(*value.oracleOrEmpty().associativeIndex, element.operands.front());
+            else if (element.oracleOrEmpty().associativeIteration)
+              validateOracleAssociativeIteration(c, query, element, value.oracleOrEmpty().associativeIndex.get());
           }
       }
       if (query.oracleCollectionProcedure)

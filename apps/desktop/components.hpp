@@ -85,6 +85,8 @@ inline bool placeEditorHint(QWidget *hint, const QRect &caret, int gap) {
 }
 class DiagnosticCard final : public PopupSurface {
     QLabel *title_, *body_, *footer_;
+    QWidget *fixBar_ = nullptr;
+    QHBoxLayout *fixLayout_ = nullptr;
     QTimer expiry_;
     QString fullMessage_;
     QString appliedThemeSig_;
@@ -111,6 +113,13 @@ public:
             layout->addWidget(label);
         }
         body_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        fixBar_ = new QWidget(this);
+        fixBar_->setObjectName("diagnosticQuickFixBar");
+        fixLayout_ = new QHBoxLayout(fixBar_);
+        fixLayout_->setContentsMargins(0, 0, 0, 0);
+        fixLayout_->setSpacing(6);
+        fixBar_->hide();
+        layout->addWidget(fixBar_);
         auto *copy = new QPushButton("复制详情", this);
         copy->setObjectName("copySqlDiagnostic");
         copy->setFocusPolicy(Qt::NoFocus);
@@ -132,7 +141,8 @@ public:
                           "QLabel#diagnosticCardFooter{color:%2;font-size:11px;}")
                           .arg(c.textPrimary, c.textMuted));
     }
-    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret) {
+    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
+                 const QVector<QPair<QString, std::function<void()>>> &fixes = {}) {
         applyCardTheme();
         const auto &c = activeThemeSpec().colors;
         const QString titleColor = error ? c.danger : c.warning;
@@ -144,6 +154,26 @@ public:
         fullMessage_ = body.left(32768);
         body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
         footer_->setText(footer);
+        if (fixBar_ && fixLayout_) {
+            while (QLayoutItem *item = fixLayout_->takeAt(0)) {
+                if (QWidget *w = item->widget()) w->deleteLater();
+                delete item;
+            }
+            const int maxFixes = qMin(fixes.size(), 3);
+            for (int i = 0; i < maxFixes; ++i) {
+                auto *btn = new QPushButton(fixes.at(i).first, fixBar_);
+                btn->setFocusPolicy(Qt::NoFocus);
+                btn->setProperty("i18nSkip", true);
+                const auto cb = fixes.at(i).second;
+                connect(btn, &QPushButton::clicked, this, [this, cb] {
+                    hide();
+                    if (cb) cb();
+                });
+                fixLayout_->addWidget(btn);
+            }
+            fixLayout_->addStretch(1);
+            fixBar_->setVisible(maxFixes > 0);
+        }
         auto *screen = QGuiApplication::screenAt(caret.center());
         const int width = qMax(160, qMin(440, screen ? screen->availableGeometry().width() - 32 : 440));
         setFixedWidth(width);
@@ -466,7 +496,18 @@ inline QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
     painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), 1.55, 1.55);
     return QIcon(canvas);
 }
+void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
+void syncNativeAppAppearance(const quesail::ThemeSpec &spec);
+QStringList registerBundledAndCustomUiFonts(const QString &dataDirectory = {});
+QStringList bundledUiFontFamilies();
+QString importCustomUiFontFile(const QString &sourcePath, const QString &dataDirectory, QString *error = nullptr);
+QString currentUiFontFamily();
+int currentUiFontSizePx();
+void setActiveUiFont(const QString &family, int sizePx);
+QString resolvedUiFontFamilyCss(const QString &preferredFamily);
 #ifdef Q_OS_MACOS
+void syncMacWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
+void syncMacAppAppearance(const quesail::ThemeSpec &spec);
 void syncNativeMouseButtons(QWidget *anchor = nullptr, bool flushEvents = true);
 void installNativeMouseSyncFilter(QCoreApplication *app);
 void injectNativeRightMouseDownForTest(QWidget *target, const QPoint &localPos);
@@ -1726,8 +1767,9 @@ inline ThemePalette themePalette(ThemeMode mode) {
 
 inline QString menuStyleSheet(const quesail::ThemeSpec &spec) {
     const auto &c = spec.colors;
+    const int basePx = currentUiFontSizePx();
     return QStringLiteral(
-               "QMenu { background:%1; border:1px solid %2; border-radius:%3px; padding:5px; font-size:13px; color:%4; }\n"
+               "QMenu { background:%1; border:1px solid %2; border-radius:%3px; padding:5px; font-size:%11px; color:%4; }\n"
                "QMenu::item { padding:4px 26px 4px 10px; margin:1px 0px; border-radius:5px; color:%4; }\n"
                "QMenu::item:selected { background:%5; color:%6; }\n"
                "QMenu::item:disabled { color:%7; }\n"
@@ -1735,7 +1777,7 @@ inline QString menuStyleSheet(const quesail::ThemeSpec &spec) {
                "QMenu::right-arrow { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:7px; }\n"
                "QMenu::indicator { width:14px; height:14px; }\n"
                "QMenu::separator { height:1px; background:%8; margin:5px 8px; }\n"
-               "QMenu#toolbarPopup { background:transparent; border:1px solid transparent; padding:6px; font-size:12px; }\n"
+               "QMenu#toolbarPopup { background:transparent; border:1px solid transparent; padding:6px; font-size:%12px; }\n"
                "QMenu#toolbarPopup::item { color:%4; border-radius:5px; padding:6px 24px 6px 10px; margin:1px 0px; }\n"
                "QMenu#toolbarPopup::item:selected { background:%9; color:%10; }\n"
                "QMenu#toolbarPopup::item:disabled { color:%7; }\n"
@@ -1743,7 +1785,9 @@ inline QString menuStyleSheet(const quesail::ThemeSpec &spec) {
         .arg(c.menuPopupBg, c.border)
         .arg(popupCornerRadius)
         .arg(c.textPrimary, c.menuPopupSelectedBg, c.menuPopupSelectedFg, c.textDisabled,
-             c.borderSubtle, c.toolbarPopupSelectedBg, c.toolbarPopupSelectedFg);
+             c.borderSubtle, c.toolbarPopupSelectedBg, c.toolbarPopupSelectedFg)
+        .arg(basePx + 1)
+        .arg(basePx);
 }
 
 inline QString menuStyleSheet(ThemeMode mode) {
@@ -1881,6 +1925,10 @@ inline QString themeCacheKey(const quesail::ThemeSpec &spec) {
     key.reserve(512);
     key += spec.id;
     key += spec.isDark ? QLatin1String("|D|") : QLatin1String("|L|");
+    key += currentUiFontFamily();
+    key += QLatin1Char('|');
+    key += QString::number(currentUiFontSizePx());
+    key += QLatin1Char('|');
     for (const QString *tok : {
              &c.bgCanvas, &c.bgSurface, &c.bgSubtle, &c.bgHover, &c.border, &c.textPrimary,
              &c.textSecondary, &c.textMuted, &c.accent, &c.accentHover, &c.borderFocus,
@@ -1904,16 +1952,18 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QPalette pal;
     };
     static QHash<QString, CachedThemeAssets> cache;
+    const int basePx = currentUiFontSizePx();
     const QString cacheKey = themeCacheKey(spec);
     auto it = cache.constFind(cacheKey);
     if (it == cache.constEnd()) {
         const auto menuCss = menuStyleSheet(spec);
+        const QString fontCss = resolvedUiFontFamilyCss(currentUiFontFamily());
         const auto &c = spec.colors;
         const auto &ed = spec.editor;
         CachedThemeAssets assets;
         assets.css = (QStringLiteral(R"(
         QMainWindow, QDialog { background:%2; color:%7; }
-        QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:%7; }
+        QWidget { font-family:%42; font-size:%39px; color:%7; }
         QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
         QToolButton:hover, QPushButton:hover { background:%5; border-color:%6; }
         QToolButton:disabled, QPushButton:disabled { color:%15; }
@@ -1923,7 +1973,6 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#stopQuery { color:%24; }
         QToolButton#stopQuery:disabled { color:%15; }
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
-        QComboBox[connectionPicker="true"]:enabled { background:%21; border-color:%22; color:%7; }
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:%12; }
         QFrame[unifiedSearchBox="true"] { background:%3; border:1px solid %6; border-radius:5px; min-height:24px; }
         QFrame[unifiedSearchBox="true"][searchFocused="true"] { border-color:%12; }
@@ -1977,11 +2026,11 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QListWidget[categoryList="true"]::item { padding:12px 10px; }
         QListWidget[categoryList="true"]::item:selected { background:%13; color:%20; }
         QTabWidget::tab-bar { alignment:left; }
-        QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
+        QToolButton#closeWorkspaceTab { font-size:%40px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:%14; border-bottom:1px solid %28; }
         QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:4px 4px; }
         QWidget#globalToolbar QToolButton { border-radius:6px; min-width:38px; padding:4px 4px; }
-        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:%21; border-color:%22; color:%23; }
+        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:%5; border-color:%6; color:%7; }
         QWidget#globalToolbar QToolButton:hover { background:%5; border-color:%6; }
         QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
         QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
@@ -1993,7 +2042,8 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#queryToolbarMore { background:%2; border:1px solid %6; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%22; }
         QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
-        QWidget#queryViewToolbar QToolButton:checked { background:%21; border-color:%22; }
+        QWidget#queryViewToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
+        QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QToolButton[primary="true"] { background:%10; color:white; }
         QToolButton[primary="true"]:disabled { background:%18; color:%19; }
         QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:6px; min-height:20px; padding:5px 14px; color:%7; }
@@ -2046,7 +2096,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QStatusBar { background:%35; border-top:1px solid %6; color:%8; }
         QStatusBar::item { border:0; }
         QLabel#muted { color:%9; }
-        QLabel#brand { font-size:18px; font-weight:600; letter-spacing:-0.2px; }
+        QLabel#brand { font-size:%41px; font-weight:600; letter-spacing:-0.2px; }
         QLabel#sectionTitle { font-weight:600; }
         QWidget#appHeader { background:%3; border-bottom:1px solid %17; }
         QWidget#queryViewToolbar, QWidget#objectsToolbar, QWidget#queryToolbar, QWidget#tableToolbar, QWidget#dataToolbar, QWidget#dataFilterToolbar, QWidget#erToolbar, QWidget#erViewToolbar, QWidget#dictionaryHeader, QWidget#resultHeader { background:%35; border-bottom:1px solid %17; }
@@ -2066,7 +2116,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#snippetEditorHint { color:%9; border-bottom:1px solid %17; }
         QWidget#snippetEditorToolbar QToolButton:checked { background:%21; border-color:%22; color:%23; }
         QFrame#objectBrowserDetails, QWidget#dictionaryInspector { background:%4; border-left:1px solid %17; }
-        QLabel#objectInspectorName { font-size:15px; font-weight:650; color:%7; }
+        QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }
         QScrollBar:vertical { width:7px; background:%36; }
@@ -2081,16 +2131,36 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
                                       c.borderSubtle, c.accentDisabledBg, c.accentDisabledFg, c.textSelected,
                                       c.accentSoft, c.accentBorder, c.accentText, c.danger, c.dangerHover,
                                       c.tabSelectedText, c.tabSelectedBorder, c.borderToolbar, c.bgPressed)
-                                 .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
-                                      ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle, c.warning);
+                                      .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
+                                           ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle, c.warning)
+                                      .arg(basePx)
+                                      .arg(basePx + 3)
+                                      .arg(basePx + 6)
+                                      .arg(fontCss);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }
     if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
         if (app->property("_quesailAppliedThemeKey").toString() != cacheKey) {
             app->setProperty("_quesailAppliedThemeKey", cacheKey);
+            QFont appFont = app->font();
+            const QString preferredFamily = currentUiFontFamily().trimmed();
+            if (!preferredFamily.isEmpty()) {
+                appFont.setFamily(preferredFamily);
+            } else {
+#ifdef Q_OS_WIN
+                appFont.setFamily(QStringLiteral("Microsoft YaHei UI"));
+#elif defined(Q_OS_MACOS)
+                appFont.setFamily(QStringLiteral("PingFang SC"));
+#else
+                appFont.setFamily(QStringLiteral("Noto Sans CJK SC"));
+#endif
+            }
+            appFont.setPixelSize(basePx);
+            app->setFont(appFont);
             app->setPalette(it->pal);
             app->setStyleSheet(it->css);
+            syncNativeAppAppearance(spec);
         }
     }
     if (widget && widget->property("_quesailAppliedThemeKey").toString() != cacheKey) {
@@ -2098,6 +2168,9 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         widget->setProperty("quesailThemeId", spec.id);
         widget->setPalette(it->pal);
         widget->setStyleSheet(it->css);
+    }
+    if (widget) {
+        syncNativeWindowTitleBar(widget->window(), spec);
     }
 }
 

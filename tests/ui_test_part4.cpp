@@ -6238,6 +6238,15 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QTRY_VERIFY_WITH_TIMEOUT(fieldsTable && fieldsTable->rowCount() == 2 &&
                                  fieldsTable->item(0, 0)->text() == QStringLiteral("id"),
                              5000);
+    for (int r = 0; r < fieldsTable->rowCount(); ++r) {
+        for (int c = 0; c < fieldsTable->columnCount(); ++c)
+            QVERIFY(fieldsTable->cellWidget(r, c) == nullptr);
+    }
+    if (auto *ruleItem = fieldsTable->item(1, 2)) {
+        ruleItem->setData(Qt::UserRole, QStringLiteral("series"));
+        ruleItem->setText(trText(QStringLiteral("文本加序号")));
+        QCOMPARE(ruleItem->data(Qt::UserRole).toString(), QStringLiteral("series"));
+    }
     pane->findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->setText(QStringLiteral("3"));
     runBtn->click();
     {
@@ -6280,6 +6289,10 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QCOMPARE(connSelect->currentData().toString(), es.id);
     QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("orders-gen"));
     QTRY_VERIFY_WITH_TIMEOUT(fieldsTable->rowCount() == 3, 5000);
+    for (int r = 0; r < fieldsTable->rowCount(); ++r) {
+        for (int c = 0; c < fieldsTable->columnCount(); ++c)
+            QVERIFY(fieldsTable->cellWidget(r, c) == nullptr);
+    }
     pane->findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("4"));
     runBtn->click();
     QTRY_VERIFY_WITH_TIMEOUT(bulkWrites == 1 && !lastBulkBody.isEmpty(), 5000);
@@ -6670,4 +6683,544 @@ void UiTest::unifiedJsonCodeViewFeatures() {
         {});
     QVERIFY(!drawerEdit->jsonFeaturesEnabled());
     QVERIFY(drawerToolbar->isHidden());
+}
+
+void UiTest::elasticsearchChartTabRelayoutsWithoutClipping() {
+    using namespace quesail;
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    ProfileStore store(localStorePath(dataDir));
+    auto workspace = store.loadWorkspace();
+
+    ConnectionProfile es;
+    es.id = QStringLiteral("es-chart-tab-test");
+    es.name = QStringLiteral("ES Chart Test");
+    es.driver = DatabaseKind::Elasticsearch;
+    es.host = QStringLiteral("127.0.0.1");
+    es.port = 9200;
+    es.credentialSource = CredentialSource::Passwordless;
+    workspace.connections.append(es);
+    store.saveWorkspace(workspace);
+
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+
+    window.newQuery({}, es.id, {});
+    auto *esPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(esPane && esPane->resultTabs && esPane->chartView);
+
+    const int chartIdx = esPane->resultTabs->indexOf(esPane->chartView);
+    QVERIFY(chartIdx >= 0);
+    QVERIFY(!esPane->resultTabs->isTabVisible(chartIdx));
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("status"), QStringLiteral("hits")};
+    outcome.result.rows = {{QStringLiteral("200"), QStringLiteral("42")},
+                           {QStringLiteral("500"), QStringLiteral("3")}};
+    esPane->applyOutcome(outcome, QStringLiteral("2 行"), &es);
+    QTest::qWait(20);
+
+    auto *bar = esPane->resultTabs->tabBar();
+    QVERIFY(bar);
+    QVERIFY(esPane->resultTabs->isTabVisible(chartIdx));
+    QVERIFY2(bar->width() >= bar->tabRect(chartIdx).right() - 1,
+             qPrintable(QStringLiteral("tabBar width=%1, chart tabRect right=%2")
+                            .arg(bar->width())
+                            .arg(bar->tabRect(chartIdx).right())));
+}
+
+void UiTest::sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar() {
+    using namespace quesail;
+    ConnectionProfile sshProfile;
+    sshProfile.id = QStringLiteral("ssh-ui-polish-test");
+    sshProfile.name = QStringLiteral("SSH UI Polish");
+    sshProfile.driver = DatabaseKind::Ssh;
+    sshProfile.ssh.host = QStringLiteral("127.0.0.1");
+    sshProfile.ssh.port = 22;
+    sshProfile.ssh.user = QStringLiteral("root");
+
+    SshPane pane(sshProfile, 1, {}, [] {}, {}, false, nullptr, false, {}, SshViewMode::TerminalOnly);
+    pane.resize(960, 560);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    auto *notice = pane.findChild<QLabel *>(QStringLiteral("sshNotice"));
+    QVERIFY(notice);
+    QVERIFY(!notice->isVisibleTo(&pane));
+
+    auto *terminal = static_cast<SshTerminal *>(pane.findChild<QPlainTextEdit *>(QStringLiteral("sshTerminal")));
+    QVERIFY(terminal);
+    QCOMPARE(terminal->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+    QVERIFY(terminal->document());
+    QCOMPARE(terminal->font().pixelSize(), terminal->document()->defaultFont().pixelSize());
+
+    // Compact container margins on SshPane root layout
+    auto layouts = pane.findChildren<QVBoxLayout *>();
+    QVERIFY(!layouts.isEmpty());
+    bool foundCompactRootMargin = false;
+    for (auto *lay : layouts) {
+        if (lay->contentsMargins().left() > 0 && lay->contentsMargins().left() <= 6) {
+            foundCompactRootMargin = true;
+            break;
+        }
+    }
+    QVERIFY(foundCompactRootMargin);
+
+    // Client-side semantic syntax highlighting on plain uncolored shell lines
+    const auto &spec = quesail::activeThemeSpec();
+    terminal->output("root@app-server:~# ls -la /etc/caddy\r\n"
+                     "ERROR failed to reach 172.18.0.5 at /usr/bin/docker-proxy database_structure.sql\r\n"
+                     "\x1b[38;2;12;34;56mSERVER_ANSI_ERROR\x1b[0m\r\n");
+
+    const auto findFormatForToken = [&](const QString &needle) -> QTextCharFormat {
+        QTextCursor hit = terminal->document()->find(needle);
+        if (hit.isNull())
+            return {};
+        QTextCursor probe(terminal->document());
+        probe.setPosition(hit.selectionStart() + 1);
+        return probe.charFormat();
+    };
+
+    const QTextCharFormat userFmt = findFormatForToken(QStringLiteral("root@app-server"));
+    const QTextCharFormat cmdFmt = findFormatForToken(QStringLiteral("ls"));
+    const QTextCharFormat errFmt = findFormatForToken(QStringLiteral("ERROR"));
+    const QTextCharFormat ipFmt = findFormatForToken(QStringLiteral("172.18.0.5"));
+    const QTextCharFormat pathFmt = findFormatForToken(QStringLiteral("/usr/bin/docker-proxy"));
+    const QTextCharFormat extFmt = findFormatForToken(QStringLiteral("database_structure.sql"));
+    const QTextCharFormat ansiFmt = findFormatForToken(QStringLiteral("SERVER_ANSI_ERROR"));
+
+    QCOMPARE(userFmt.foreground().color(), QColor(spec.editor.stringLiteral));
+    QCOMPARE(cmdFmt.foreground().color(), QColor(spec.editor.keyword));
+    QCOMPARE(errFmt.foreground().color(), QColor(spec.colors.danger));
+    QCOMPARE(ipFmt.foreground().color(), QColor(spec.editor.number));
+    QCOMPARE(pathFmt.foreground().color(), QColor(spec.editor.functionName));
+    QCOMPARE(extFmt.foreground().color(), QColor(spec.editor.quotedIdentifier));
+    // Server-supplied ANSI color must never be overridden by client syntax highlighting
+    QCOMPARE(ansiFmt.foreground().color(), QColor::fromRgb(12, 34, 56));
+
+    // Alternate screen (vim/top) must not run client semantic highlighting
+    terminal->output("\x1b[?1049h\x1b[2J\x1b[1;1HERROR plain_alt_screen\r\n");
+    const QTextCharFormat altErrFmt = findFormatForToken(QStringLiteral("plain_alt_screen"));
+    QVERIFY(altErrFmt.foreground().style() == Qt::NoBrush || altErrFmt.foreground().color() != QColor(spec.colors.danger));
+    terminal->output("\x1b[?1049l");
+}
+
+void UiTest::workspaceTabsDoubleClickInlineRenameAndPersistence() {
+    using namespace quesail::ui;
+    WorkspaceTabs tabs;
+    tabs.resize(800, 240);
+    tabs.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+
+    auto *tabA = new QWidget;
+    auto *tabB = new QWidget;
+    const int idxA = tabs.insertWorkspace(tabA, {}, QStringLiteral("查询 1 *"));
+    const int idxB = tabs.insertWorkspace(tabB, {}, QStringLiteral("本机 SSH"));
+    QVERIFY(idxA == 0 && idxB == 1);
+
+    QString renamedSignalTitle;
+    int renamedSignalIdx = -1;
+    QObject::connect(&tabs, &WorkspaceTabs::tabRenamed, &tabs, [&](int idx, const QString &title) {
+        renamedSignalIdx = idx;
+        renamedSignalTitle = title;
+    });
+
+    // Double-clicking tab 0 opens inline editor with trailing dirty " *" stripped
+    tabs.beginInlineRename(idxA);
+    auto *editor = tabs.tabBar()->findChild<QLineEdit *>(QStringLiteral("workspaceTabRenameEditor"));
+    QVERIFY(editor && editor->isVisible());
+    QCOMPARE(editor->text(), QStringLiteral("查询 1"));
+
+    editor->setText(QStringLiteral("生产报表"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY(!tabs.isRenamingTab());
+    QCOMPARE(renamedSignalIdx, idxA);
+    QCOMPARE(renamedSignalTitle, QStringLiteral("生产报表"));
+    QCOMPARE(tabs.customTabTitle(idxA), QStringLiteral("生产报表"));
+    QCOMPARE(tabs.tabText(idxA), QStringLiteral("生产报表 *"));
+
+    // Escape cancels rename without changing title
+    tabs.beginInlineRename(idxB);
+    QVERIFY(editor->isVisible());
+    QCOMPARE(editor->text(), QStringLiteral("本机 SSH"));
+    editor->setText(QStringLiteral("不应该生效"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY(!tabs.isRenamingTab());
+    QCOMPARE(tabs.tabText(idxB), QStringLiteral("本机 SSH"));
+    QCOMPARE(tabs.customTabTitle(idxB), QString());
+
+    // Pinned tabs do not open inline rename editor
+    tabs.setPinned(idxB, true);
+    const int pinnedIdxB = tabs.indexOf(tabB);
+    QVERIFY(tabs.isPinned(pinnedIdxB));
+    tabs.beginInlineRename(pinnedIdxB);
+    QVERIFY(!tabs.isRenamingTab());
+}
+
+void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
+    using namespace quesail;
+    quesail::setCurrentThemeId(QStringLiteral("dark"));
+    QWidget dummyHost;
+    quesail::ui::applyTheme(&dummyHost, quesail::ui::ThemeMode::Dark);
+    const QString css = dummyHost.styleSheet();
+    const auto &darkColors = quesail::activeThemeSpec().colors;
+
+    QVERIFY(!css.contains(QStringLiteral("QComboBox[connectionPicker=\"true\"]:enabled")));
+    QVERIFY(css.contains(QStringLiteral("QWidget#globalToolbar QToolButton[categorySelected=\"true\"] { background:%1;")
+                             .arg(darkColors.bgHover)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#queryViewToolbar QToolButton:checked { background:%1;")
+                             .arg(darkColors.bgHover)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%1;")
+                             .arg(darkColors.bgHover)));
+
+    // Dedicated Transpose icon should be non-null and distinct from Columns
+    const QIcon transposeIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Transpose, false);
+    const QIcon columnsIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Columns, false);
+    QVERIFY(!transposeIcon.pixmap(24, 24).isNull());
+    QVERIFY(transposeIcon.pixmap(24, 24).toImage() != columnsIcon.pixmap(24, 24).toImage());
+
+    // Full-table row/column transposition inside QueryPane
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(pane && pane->table);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("name")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR(64)")};
+    outcome.result.rows = {
+        {1, QStringLiteral("Alice")},
+        {2, QStringLiteral("Bob")},
+        {3, QStringLiteral("Carol")},
+    };
+    pane->applyOutcome(outcome, QStringLiteral("3 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *inspectorBtn = pane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
+    auto *rawGrid = pane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    auto *transposedGrid = pane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *drawer = pane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(inspectorBtn && rawGrid && transposedGrid && drawer);
+    QVERIFY(rawGrid->isVisibleTo(pane));
+    QVERIFY(!transposedGrid->isVisibleTo(pane));
+
+    inspectorBtn->click();
+    QTest::qWait(20);
+
+    QVERIFY(!rawGrid->isVisibleTo(pane));
+    QVERIFY(transposedGrid->isVisibleTo(pane));
+    QVERIFY(drawer->isVisibleTo(pane));
+    QVERIFY(transposedGrid->model());
+    QCOMPARE(transposedGrid->model()->rowCount(), 2);
+    QCOMPARE(transposedGrid->model()->columnCount(), 6); // 字段名, 类型, 注释, 行 1..3
+    QVERIFY(!transposedGrid->isColumnHidden(1));         // types exist
+    QVERIFY(transposedGrid->isColumnHidden(2));          // no comments -> hidden
+
+    QCOMPARE(transposedGrid->model()->index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("id"));
+    QCOMPARE(transposedGrid->model()->index(1, 0).data(Qt::DisplayRole).toString(), QStringLiteral("name"));
+    QCOMPARE(transposedGrid->model()->index(1, 3).data(Qt::DisplayRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(transposedGrid->model()->index(1, 4).data(Qt::DisplayRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(transposedGrid->model()->index(1, 5).data(Qt::DisplayRole).toString(), QStringLiteral("Carol"));
+
+    // Selecting cell in transposedGrid syncs raw grid & drawer to that row/column
+    transposedGrid->setCurrentIndex(transposedGrid->model()->index(1, 4));
+    QCOMPARE(rawGrid->currentIndex().row(), 1);
+    QCOMPARE(rawGrid->currentIndex().column(), 1);
+
+    // Toggle back restores raw grid
+    inspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(rawGrid->isVisibleTo(pane));
+    QVERIFY(!transposedGrid->isVisibleTo(pane));
+
+    quesail::setCurrentThemeId(QStringLiteral("light"));
+}
+
+void UiTest::dataPaneTransposeFrozenColumnsAndInspectorDetails() {
+    using namespace quesail;
+
+    // 1. Preference default & round-trip persistence
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QVERIFY(settings.freezeTransposedFieldColumns);
+    settings.freezeTransposedFieldColumns = false;
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    const ApplicationSettings loaded = loadApplicationSettings(localStorePath(prefDir.path()));
+    QVERIFY(!loaded.freezeTransposedFieldColumns);
+
+    // 2. CellInspectorDrawer displays real column types instead of cell preview values
+    quesail::ui::CellInspectorDrawer drawer;
+    drawer.inspectRow(
+        {QStringLiteral("CUSTOMER_ID"), QStringLiteral("FULL_NAME"), QStringLiteral("CREATED_AT")},
+        {36, QStringLiteral("陈若宁"), QStringLiteral("2026-12-16 02:44:11")},
+        0,
+        QStringLiteral("BIGINT"),
+        {QStringLiteral("主键"), QStringLiteral("姓名"), QStringLiteral("时间")},
+        {QStringLiteral("BIGINT"), QStringLiteral("VARCHAR(64)"), QStringLiteral("TIMESTAMP")});
+    auto *drawerTable = drawer.findChild<QTableView *>(QStringLiteral("cellInspectorTransposeTable"));
+    QVERIFY(drawerTable && drawerTable->model());
+    QCOMPARE(drawerTable->model()->index(0, 2).data(Qt::DisplayRole).toString(), QStringLiteral("BIGINT"));
+    QCOMPARE(drawerTable->model()->index(1, 2).data(Qt::DisplayRole).toString(), QStringLiteral("VARCHAR(64)"));
+    QCOMPARE(drawerTable->model()->index(2, 2).data(Qt::DisplayRole).toString(), QStringLiteral("TIMESTAMP"));
+
+    // 3. QueryPane: closing detail drawer does NOT revert transpose; frozen field/type columns work
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *qPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(qPane);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("name")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR(64)")};
+    outcome.result.rows = {{1, QStringLiteral("Alice")}, {2, QStringLiteral("Bob")}};
+    qPane->applyOutcome(outcome, QStringLiteral("2 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *qInspectorBtn = qPane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
+    auto *qRawGrid = qPane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    auto *qTransposedGrid = qPane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *qDrawer = qPane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(qInspectorBtn && qRawGrid && qTransposedGrid && qDrawer);
+
+    qInspectorBtn->click();
+    QTest::qWait(20);
+    auto *qFrozen = qTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
+    QVERIFY(qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qRawGrid->isVisibleTo(qPane));
+    QVERIFY(qDrawer->isVisibleTo(qPane));
+    QVERIFY(qFrozen && qFrozen->isVisibleTo(qTransposedGrid));
+    QVERIFY(!qFrozen->isColumnHidden(0));
+    QVERIFY(!qFrozen->isColumnHidden(1));
+    QVERIFY(qFrozen->isColumnHidden(2));
+
+    // Close drawer: drawer hides, but transposed table & checked button remain
+    auto *qCloseBtn = qDrawer->findChild<QToolButton *>(QStringLiteral("cellInspectorClose"));
+    QVERIFY(qCloseBtn);
+    qCloseBtn->click();
+    QTest::qWait(20);
+    QVERIFY(!qDrawer->isVisibleTo(qPane));
+    QVERIFY(qInspectorBtn->isChecked());
+    QVERIFY(qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qRawGrid->isVisibleTo(qPane));
+
+    // Preference toggle disables/enables frozen columns live
+    qPane->setFreezeTransposedFieldColumns(false);
+    QVERIFY(!qFrozen->isVisibleTo(qTransposedGrid));
+    qPane->setFreezeTransposedFieldColumns(true);
+    QVERIFY(qFrozen->isVisibleTo(qTransposedGrid));
+
+    // Clicking toolbar transpose button restores raw table
+    qInspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(qRawGrid->isVisibleTo(qPane));
+    QVERIFY(!qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qInspectorBtn->isChecked());
+
+    // 4. DataPane: full-table row/column transpose + frozen columns + drawer close behavior
+    auto *service = window.findChild<QueryService *>();
+    QVERIFY(service);
+    ProfileStore store(localStorePath(dataDir));
+    const auto ws = store.loadWorkspace();
+    QVERIFY(!ws.connections.isEmpty());
+    const ConnectionProfile profile = ws.connections.first();
+    CatalogNode ordersNode;
+    ordersNode.kind = QStringLiteral("table");
+    ordersNode.object = ordersNode.name = QStringLiteral("orders");
+
+    DataPane dataPane(profile, ordersNode, *service, [profile] { return std::optional{profile}; });
+    dataPane.resize(1020, 620);
+    dataPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dataPane));
+    dataPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(dataPane.isLoaded(), 5000);
+
+    auto *dInspectorBtn = dataPane.findChild<QToolButton *>(QStringLiteral("dataResultInspector"));
+    auto *dRawGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    auto *dTransposedGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataTransposedGrid"));
+    auto *dDrawer = dataPane.findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("dataCellInspectorDrawer"));
+    QVERIFY(dInspectorBtn && dRawGrid && dTransposedGrid && dDrawer);
+    QVERIFY(dInspectorBtn->isEnabled());
+
+    dInspectorBtn->click();
+    QTest::qWait(20);
+    auto *dFrozen = dTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
+    QVERIFY(dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dRawGrid->isVisibleTo(&dataPane));
+    QVERIFY(dDrawer->isVisibleTo(&dataPane));
+    QVERIFY(dFrozen && dFrozen->isVisibleTo(dTransposedGrid));
+    QVERIFY(dTransposedGrid->model() && dTransposedGrid->model()->rowCount() >= 2);
+    QVERIFY(dTransposedGrid->model()->columnCount() >= 4);
+
+    // Drawer table in DataPane shows real column types
+    auto *dDrawerTable = dDrawer->findChild<QTableView *>(QStringLiteral("cellInspectorTransposeTable"));
+    QVERIFY(dDrawerTable && dDrawerTable->model());
+    QVERIFY(!dDrawerTable->model()->index(0, 2).data(Qt::DisplayRole).toString().isEmpty());
+
+    // Closing drawer keeps DataPane transposed until dataResultInspector is clicked again
+    auto *dCloseBtn = dDrawer->findChild<QToolButton *>(QStringLiteral("cellInspectorClose"));
+    QVERIFY(dCloseBtn);
+    dCloseBtn->click();
+    QTest::qWait(20);
+    QVERIFY(!dDrawer->isVisibleTo(&dataPane));
+    QVERIFY(dInspectorBtn->isChecked());
+    QVERIFY(dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dRawGrid->isVisibleTo(&dataPane));
+
+    dInspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(dRawGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dInspectorBtn->isChecked());
+}
+
+void UiTest::explicitColumnQueryEditingPreferenceAndWorkflow() {
+    using namespace quesail;
+
+    // 1. Default value, persistence, export/import round-trip
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QVERIFY(settings.allowExplicitColumnQueryEditing);
+    const QByteArray bundle = exportSanitizedSettingsBundle(settings);
+    ApplicationSettings imported;
+    imported.allowExplicitColumnQueryEditing = false;
+    QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+    QVERIFY(imported.allowExplicitColumnQueryEditing);
+
+    settings.allowExplicitColumnQueryEditing = false;
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    QVERIFY(!loadApplicationSettings(localStorePath(prefDir.path())).allowExplicitColumnQueryEditing);
+
+    // 2. Preferences UI switch checks default and toggles value
+    QWidget host;
+    ApplicationSettingsEditor editor(&host, localStorePath(prefDir.path()), ApplicationSettings{});
+    QTimer::singleShot(0, &host, [&] {
+        auto *dialog = host.findChild<QDialog *>(QStringLiteral("applicationSettings"));
+        QVERIFY(dialog && dialog->isVisible());
+        auto *toggle = dialog->findChild<QCheckBox *>(QStringLiteral("settingsAllowExplicitColumnQueryEditing"));
+        QVERIFY(toggle);
+        QVERIFY(toggle->isChecked());
+        toggle->setChecked(false);
+        auto *box = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(box);
+        QAbstractButton *acceptBtn = nullptr;
+        for (auto *btn : box->buttons()) {
+            if (box->buttonRole(btn) == QDialogButtonBox::AcceptRole) {
+                acceptBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(acceptBtn);
+        acceptBtn->click();
+    });
+    QVERIFY(editor.open(sql::compiler::Dialect::SQLite, {}, 0, {}));
+    QVERIFY(!editor.settings().allowExplicitColumnQueryEditing);
+
+    // 3. End-to-end MainWindow workflow with SQLite fixture
+    QTemporaryDir directory;
+    const QString dataDir = withSqliteFixture(directory.path());
+    ConnectionProfile dbProfile;
+    dbProfile.id = QStringLiteral("sqlite-fixture");
+    dbProfile.driver = DatabaseKind::SQLite;
+    dbProfile.database = quesail::test::sqliteFixture(directory.path());
+    {
+        const auto cancel = cancellation();
+        auto db = connectDatabase(dbProfile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE explicit_customers (customer_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, email TEXT)",
+            {}, cancel).error.isEmpty());
+        QVERIFY(db->execute(
+            "INSERT INTO explicit_customers (customer_id, full_name, email) VALUES "
+            "(1, 'Alice', 'alice@example.com'), (2, 'Bob', 'bob@test.org')",
+            {}, cancel).error.isEmpty());
+    }
+
+    {
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane && pane->editor);
+
+        pane->editor->setPlainText(QStringLiteral("SELECT customer_id, email FROM explicit_customers WHERE email LIKE '%a%';"));
+        auto *runBtn = pane->findChild<QToolButton *>(QStringLiteral("runQuery"));
+        QVERIFY(runBtn);
+        QSignalSpy finished(&window, &MainWindow::queryFinished);
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editingResultRows(), 5000);
+
+        auto *rowEditor = pane->findChild<CachedQueryRowsEditor *>(QStringLiteral("queryResultEditor"));
+        QVERIFY(rowEditor && rowEditor->model());
+        QCOMPARE(rowEditor->model()->rowCount(), 1);
+        QVERIFY(rowEditor->model()->setData(rowEditor->model()->index(0, 1), QStringLiteral("alice.ui@example.com"), Qt::EditRole));
+        auto *commitBtn = rowEditor->findChild<QToolButton *>(QStringLiteral("commitCachedQueryRows"));
+        QVERIFY(commitBtn && commitBtn->isEnabled());
+        commitBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pane->committingResultEdits() && !pane->hasResultEdits(), 5000);
+
+        const auto cancel = cancellation();
+        auto db = connectDatabase(dbProfile);
+        const auto check = db->execute("SELECT customer_id, full_name, email FROM explicit_customers ORDER BY customer_id", {}, cancel);
+        QCOMPARE(check.rows.size(), 2);
+        QCOMPARE(check.rows[0][1].toString(), QStringLiteral("Alice"));
+        QCOMPARE(check.rows[0][2].toString(), QStringLiteral("alice.ui@example.com"));
+        QVERIFY(window.close());
+    }
+
+    // 4. Disabling preference blocks explicit-column editing while keeping SELECT * editable
+    ApplicationSettings disabledSettings = loadApplicationSettings(localStorePath(dataDir));
+    disabledSettings.allowExplicitColumnQueryEditing = false;
+    saveApplicationSettings(localStorePath(dataDir), disabledSettings);
+
+    {
+        MainWindow window(dataDir);
+        window.resize(1100, 760);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane && pane->editor);
+        auto *runBtn = pane->findChild<QToolButton *>(QStringLiteral("runQuery"));
+        QVERIFY(runBtn);
+
+        QSignalSpy finished(&window, &MainWindow::queryFinished);
+        pane->editor->setPlainText(QStringLiteral("SELECT customer_id, email FROM explicit_customers;"));
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QTest::qWait(50);
+        QVERIFY(!pane->editingResultRows());
+
+        pane->editor->setPlainText(QStringLiteral("SELECT * FROM explicit_customers;"));
+        runBtn->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editingResultRows(), 5000);
+        QVERIFY(window.close());
+    }
 }

@@ -17,7 +17,7 @@ bool SparkSqlParser::nameToken() const {
 }
 
 std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
-  if (at("<=>")) return {"<=>", precedence("=")};
+  if (at("<=>")) return {"<=>", Parser::precedence("=")};
   if (at("%") || at("DIV")) return {asciiUpper(current().value), 90};
   return Parser::binaryOperator();
 }

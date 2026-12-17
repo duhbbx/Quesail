@@ -442,6 +442,7 @@ class MainWindow final : public QMainWindow {
     void refreshPaneTheme(QWidget *pane);
     void syncActiveTabAppearance(QWidget *pane);
     void applyActiveTheme(const QString &themeSetting, bool persist = true);
+    void applyActiveUiFont(const QString &family, int sizePx);
     void applyActiveLanguage(quesail::UiLanguage lang, bool persist = true);
     void retranslateUi();
     void refreshDynamicLanguageLabels();

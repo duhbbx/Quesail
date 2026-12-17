@@ -433,7 +433,8 @@ class Printer {
     else fail("unknown identity override mode", DiagnosticCode::InvalidQueryShape);
   }
 
-  void db2BusinessPortion(const ModelStatement &q, const std::optional<Db2BusinessPortion> &portion) {
+  template <class Portion>
+  void db2BusinessPortion(const ModelStatement &q, const Portion &portion) {
     if (!portion) return;
     if (!db2() || targetExtension != SqlExtension::None)
       fail("Db2 BUSINESS_TIME period writes require native application-time semantics");

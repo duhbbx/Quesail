@@ -119,6 +119,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.hoverDdlPreview = flag("hoverDdlPreview", true);
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
+    s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
+    s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
@@ -293,7 +295,31 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
     s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
+    s.sqlStaticLintEnabled = flag("sqlStaticLintEnabled", true);
+    s.sqlInlayHintsEnabled = flag("sqlInlayHintsEnabled", true);
+    {
+        s.sqlLintDisabledRules.clear();
+        const auto arrVal = root.value("sqlLintDisabledRules");
+        if (arrVal.isArray()) {
+            const auto arr = arrVal.toArray();
+            for (const auto &v : arr) {
+                const QString r = v.toString().trimmed();
+                if (!r.isEmpty() && !s.sqlLintDisabledRules.contains(r))
+                    s.sqlLintDisabledRules.append(r);
+                if (s.sqlLintDisabledRules.size() >= 128)
+                    break;
+            }
+        } else if (arrVal.isString()) {
+            for (const QString &part : arrVal.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const QString r = part.trimmed();
+                if (!r.isEmpty() && !s.sqlLintDisabledRules.contains(r))
+                    s.sqlLintDisabledRules.append(r);
+            }
+        }
+    }
     s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
+    s.smartFullwidthPunctuation = flag("smartFullwidthPunctuation", true);
+    s.autoCloseBracketsAndQuotes = flag("autoCloseBracketsAndQuotes", true);
     s.completionQualifyWithAlias = flag("completionQualifyWithAlias", false);
     s.completionSequenceNames = flag("completionSequenceNames", true);
     s.completionPrefixOnly = flag("completionPrefixOnly", false);
@@ -315,6 +341,13 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     const auto fontFamily = root.value("editorFontFamily");
     if (!fontFamily.isUndefined() && (!fontFamily.isString() || !validFontFamily(fontFamily.toString())))
         throw std::runtime_error("SQL 字体设置无效");
+    {
+        const auto uf = root.value(QStringLiteral("uiFontFamily"));
+        if (!uf.isUndefined() && (!uf.isString() || !validFontFamily(uf.toString())))
+            throw std::runtime_error("界面字体设置无效");
+        s.uiFontFamily = uf.toString().trimmed();
+    }
+    s.uiFontSize = number("uiFontSize", 12, 10, 20);
     s.editorFontFamily = fontFamily.toString().trimmed();
     s.editorFontSize = number("editorFontSize", 12, 8, 24);
     auto &console = s.databaseConsole;
@@ -383,6 +416,10 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
     if (s.queryStatementLimit < 1 || s.queryStatementLimit > quesail::sql::maxQueryStatements ||
         s.sqlFileStatementLimit < 1 || s.sqlFileStatementLimit > quesail::maxSqlFileStatements)
         throw std::runtime_error("SQL 语句数量上限超出范围");
+    if (!validFontFamily(s.uiFontFamily))
+        throw std::runtime_error("界面字体设置无效");
+    if (s.uiFontSize < 10 || s.uiFontSize > 20)
+        throw std::runtime_error("界面字号设置超出范围");
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
     if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
@@ -454,6 +491,8 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"hoverDdlPreview", s.hoverDdlPreview},
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
+                     {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
+                     {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"damengVarcharUnit", s.damengVarcharUnit},
@@ -566,7 +605,12 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
                      {"completionAcceptOnEnter", s.completionAcceptOnEnter},
+                     {"sqlStaticLintEnabled", s.sqlStaticLintEnabled},
+                     {"sqlInlayHintsEnabled", s.sqlInlayHintsEnabled},
+                     {"sqlLintDisabledRules", QJsonArray::fromStringList(s.sqlLintDisabledRules)},
                      {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
+                     {"smartFullwidthPunctuation", s.smartFullwidthPunctuation},
+                     {"autoCloseBracketsAndQuotes", s.autoCloseBracketsAndQuotes},
                      {"completionQualifyWithAlias", s.completionQualifyWithAlias},
                      {"completionSequenceNames", s.completionSequenceNames},
                      {"completionPrefixOnly", s.completionPrefixOnly},
@@ -574,6 +618,8 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"completionTriggerDelayMs", s.completionTriggerDelayMs},
                      {"editorLineSpacing", s.editorLineSpacing},
                      {"completionBehaviorVersion", 2},
+                     {"uiFontFamily", s.uiFontFamily.trimmed()},
+                     {"uiFontSize", qBound(10, s.uiFontSize, 20)},
                      {"editorFontFamily", s.editorFontFamily.trimmed()},
                      {"editorFontSize", s.editorFontSize},
                      {"editorIndentWidth", s.editorIndentWidth},
@@ -689,6 +735,8 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
+    obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
     obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
     obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
@@ -764,12 +812,17 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("lastFileDialogDirectory"), settings.lastFileDialogDirectory.trimmed());
     obj.insert(QStringLiteral("displayTimezone"), settings.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : settings.displayTimezone.trimmed());
     obj.insert(QStringLiteral("defaultTablePageSize"), qBound(10, settings.defaultTablePageSize, 10000));
+    obj.insert(QStringLiteral("uiFontFamily"), settings.uiFontFamily.trimmed());
+    obj.insert(QStringLiteral("uiFontSize"), qBound(10, settings.uiFontSize, 20));
     obj.insert(QStringLiteral("gridFontFamily"), settings.gridFontFamily.trimmed());
     obj.insert(QStringLiteral("gridFontSize"), qBound(8, settings.gridFontSize, 24));
     obj.insert(QStringLiteral("lastExportFormat"), settings.lastExportFormat);
     obj.insert(QStringLiteral("appLockEnabled"), settings.appLockEnabled);
     obj.insert(QStringLiteral("appLockOnColdStart"), settings.appLockOnColdStart);
     obj.insert(QStringLiteral("appLockIdleMinutes"), settings.appLockIdleMinutes);
+    obj.insert(QStringLiteral("sqlStaticLintEnabled"), settings.sqlStaticLintEnabled);
+    obj.insert(QStringLiteral("sqlInlayHintsEnabled"), settings.sqlInlayHintsEnabled);
+    obj.insert(QStringLiteral("sqlLintDisabledRules"), QJsonArray::fromStringList(settings.sqlLintDisabledRules));
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
 
@@ -806,6 +859,13 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         if (!t.isEmpty())
             target.themeMode = quesail::normalizeThemeSetting(t);
     }
+    if (obj.contains(QStringLiteral("uiFontFamily"))) {
+        const QString uf = obj.value(QStringLiteral("uiFontFamily")).toString().trimmed();
+        if (validFontFamily(uf))
+            target.uiFontFamily = uf;
+    }
+    if (obj.contains(QStringLiteral("uiFontSize")))
+        target.uiFontSize = qBound(10, obj.value(QStringLiteral("uiFontSize")).toInt(target.uiFontSize), 20);
     if (obj.contains(QStringLiteral("editorFontSize")))
         target.editorFontSize = qBound(8, obj.value(QStringLiteral("editorFontSize")).toInt(target.editorFontSize), 32);
     if (obj.contains(QStringLiteral("editorIndentWidth")))
@@ -837,6 +897,10 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
     if (obj.contains(QStringLiteral("showGridColumnComments")))
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    if (obj.contains(QStringLiteral("freezeTransposedFieldColumns")))
+        target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
+    if (obj.contains(QStringLiteral("allowExplicitColumnQueryEditing")))
+        target.allowExplicitColumnQueryEditing = obj.value(QStringLiteral("allowExplicitColumnQueryEditing")).toBool(target.allowExplicitColumnQueryEditing);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
     if (obj.contains(QStringLiteral("autoReloadExternalScripts")))
@@ -1037,6 +1101,30 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.appLockOnColdStart = obj.value(QStringLiteral("appLockOnColdStart")).toBool(target.appLockOnColdStart);
     if (obj.contains(QStringLiteral("appLockIdleMinutes")))
         target.appLockIdleMinutes = qBound(1, obj.value(QStringLiteral("appLockIdleMinutes")).toInt(target.appLockIdleMinutes), 1440);
+    if (obj.contains(QStringLiteral("sqlStaticLintEnabled")))
+        target.sqlStaticLintEnabled = obj.value(QStringLiteral("sqlStaticLintEnabled")).toBool(target.sqlStaticLintEnabled);
+    if (obj.contains(QStringLiteral("sqlInlayHintsEnabled")))
+        target.sqlInlayHintsEnabled = obj.value(QStringLiteral("sqlInlayHintsEnabled")).toBool(target.sqlInlayHintsEnabled);
+    if (obj.contains(QStringLiteral("sqlLintDisabledRules"))) {
+        QStringList rules;
+        const auto rv = obj.value(QStringLiteral("sqlLintDisabledRules"));
+        if (rv.isArray()) {
+            for (const auto &v : rv.toArray()) {
+                const QString r = v.toString().trimmed();
+                if (!r.isEmpty() && !rules.contains(r))
+                    rules.append(r);
+                if (rules.size() >= 128)
+                    break;
+            }
+        } else if (rv.isString()) {
+            for (const QString &part : rv.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const QString r = part.trimmed();
+                if (!r.isEmpty() && !rules.contains(r))
+                    rules.append(r);
+            }
+        }
+        target.sqlLintDisabledRules = rules;
+    }
     return true;
 }
 
@@ -1210,6 +1298,8 @@ QVector<PreferenceSearchEntry> buildBuiltinPreferenceSearchCatalog() {
           QStringLiteral("font"), QStringLiteral("null"), QStringLiteral("compact"), QStringLiteral("header")}},
         {QStringLiteral("appearance.theme"), QStringLiteral("Appearance"), QStringLiteral("Theme & High Contrast"),
          {QStringLiteral("theme"), QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("contrast")}},
+        {QStringLiteral("appearance.uiFont"), QStringLiteral("Appearance"), QStringLiteral("UI Font & Size"),
+         {QStringLiteral("ui"), QStringLiteral("font"), QStringLiteral("size"), QStringLiteral("inter"), QStringLiteral("xihai")}},
         {QStringLiteral("ai.features"), QStringLiteral("AI Assistant"), QStringLiteral("AI Assistant Toggle"),
          {QStringLiteral("ai"), QStringLiteral("assistant"), QStringLiteral("llm")}},
     };

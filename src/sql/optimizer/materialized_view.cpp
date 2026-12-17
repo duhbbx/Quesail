@@ -63,7 +63,7 @@ void verifyBaseTables(const ModelStatement &q) {
   }
 }
 const ColumnBinding *directColumn(const ModelStatement &q, const ModelExpression &e) {
-  if (e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty() ||
+  if (e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
       !e.binding || e.binding->scope != q.id || e.binding->table >= q.tables.size())
     return nullptr;
   const auto &table = q.tables.at(e.binding->table);
@@ -191,8 +191,8 @@ using AggregateKey = std::pair<Aggregate, ColumnKey>;
 
 std::optional<AggregateKey> aggregateKey(const ModelProgram &program, const ModelStatement &q,
                                          const ModelExpression &e) {
-  if (e.kind != ExprKind::Call || e.distinct || e.window || e.operands.size() != 1 ||
-      (e.routineResolved && (e.routineSchema != "pg_catalog" || e.routineKind != RoutineKind::Aggregate)))
+  if (e.kind != ExprKind::Call || e.distinct || e.extraOrEmpty().window || e.operands.size() != 1 ||
+      (e.routineResolved && (e.extraOrEmpty().routineSchema != "pg_catalog" || e.routineKind != RoutineKind::Aggregate)))
     return {};
   const auto builtin = builtinOperator(Dialect::PostgreSQL, e.name, e.nameQuoted, e.operands.size());
   if (!builtin || builtin->kind != RoutineKind::Aggregate) return {};
@@ -583,7 +583,7 @@ std::optional<ModelProgram> flattenProjectedStar(const ModelProgram &model,const
     default:
       decline(source.origin,"derived star query requires direct fields and native aggregate expressions");
     }
-    if (source.query || source.window || source.binding || source.outputColumn || source.localSymbol)
+    if (source.query || source.extraOrEmpty().window || source.binding || source.outputColumn || source.localSymbol)
       decline(source.origin,"derived star query uses a dependent expression");
     auto copy=source;
     for (auto &operand:copy.operands) operand=self(self,operand,depth+1);

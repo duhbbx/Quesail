@@ -171,7 +171,7 @@ void validateClickHouseFill(Compilation &compilation, const ModelStatement &quer
         work.pop_back();
         if (!id || !visited.insert(id).second) continue;
         const auto &expression = query.expressions.at(id);
-        if (expression.binding || !expression.coalescedBindings.empty()) {
+        if (expression.binding || !expression.extraOrEmpty().coalescedBindings.empty()) {
           error(bound, "WITH FILL bounds must be constant expressions");
           break;
         }

@@ -635,7 +635,7 @@ bool PostgreSQLParser::optionBoolean() {
   take();
   return word == "TRUE" || word == "ON";
 }
-Statement Parser::copyStatement() {
+Statement Parser::defaultCopyStatement() {
   fail("COPY requires the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::copyStatement() {
@@ -822,7 +822,7 @@ std::optional<Diagnostic> copyOptionError(const ModelCopy &options, SourceRange 
     return invalid("COPY NULL marker cannot contain a delimiter, quote, or line break");
   return {};
 }
-Statement Parser::vacuumStatement() {
+Statement Parser::defaultVacuumStatement() {
   fail("VACUUM syntax is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::vacuumStatement() {
@@ -959,7 +959,7 @@ bool PostgreSQLParser::functionNameToken() const {
   return kind==PostgreSqlKeywordClass::Ordinary || kind==PostgreSqlKeywordClass::TypeFunction;
 }
 bool PostgreSQLParser::typeNameToken() const {
-  if (functionNameToken()) return true;
+  if (Parser::functionNameToken()) return true;
   if (current().kind!=TokenKind::Word) return false;
   static const std::set<std::string> systemTypes={
       "BIGINT","BIT","BOOLEAN","CHAR","CHARACTER","DEC","DECIMAL","FLOAT","INT",
@@ -1168,7 +1168,7 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
 }
 void PostgreSQLParser::queryTail(SelectStatement &s) {
   if (at("FOR") && rowLockGrammar(context_.dialect, context_.options).keyStrengths) {
-    lockingRead(s);
+    Parser::lockingRead(s);
     pagination(s);
     if (at("FOR")) fail("locking clauses must appear together on one side of pagination");
   } else {
@@ -1391,6 +1391,6 @@ std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
 int PostgreSQLParser::precedence(std::string_view op) const {
   if (op == "BETWEEN" || op == "IN" || op == "LIKE" || op == "ILIKE")
     return 60;
-  return Parser::precedence(op);
+  return Parser::defaultPrecedence(op);
 }
 } // namespace quesail::sql::compiler

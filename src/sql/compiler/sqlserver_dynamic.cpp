@@ -9,8 +9,8 @@
 namespace quesail::sql::compiler {
 namespace {
 const SqlType *declaredType(const ModelStatement &call, const ModelExpression &expression) {
-  if (expression.sqlServerScalar && call.context.sqlServerScalars)
-    return call.context.sqlServerScalars->at(*expression.sqlServerScalar).type.get();
+  if (expression.sqlServerOrEmpty().scalar && call.context.sqlServerScalars)
+    return call.context.sqlServerScalars->at(*expression.sqlServerOrEmpty().scalar).type.get();
   if (expression.localSymbol)
     for (const auto &symbol : call.context.localSymbols())
       if (symbol.symbol == expression.localSymbol) return symbol.sqlType.get();
@@ -18,7 +18,7 @@ const SqlType *declaredType(const ModelStatement &call, const ModelExpression &e
 }
 
 bool canSupplyUnicodeSql(const ModelStatement &call, const ModelExpression &expression) {
-  if (expression.kind == ExprKind::String) return expression.unicodeString;
+  if (expression.kind == ExprKind::String) return expression.extraOrEmpty().unicodeString;
   if (expression.kind != ExprKind::Parameter && expression.kind != ExprKind::Variable) return false;
   const auto *type = declaredType(call, expression);
   if (!type || type->family == TypeFamily::Unknown) return true;

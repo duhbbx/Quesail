@@ -37,10 +37,11 @@ QuerySessionController::QuerySessionController(
     quesail::QueryService &service, ConnectionController &connections,
     const QVector<quesail::ConnectionProfile> &profiles, QTabWidget &tabs,
     WorkspaceAccess workspace, const quesail::QuerySafetyPolicy& safetyPolicy,
-    const int &queryStatementLimit, QWidget *owner)
+    const int &queryStatementLimit, const bool &allowExplicitColumnQueryEditing, QWidget *owner)
     : QObject(owner), service_(service), connections_(connections), profiles_(profiles),
       tabs_(tabs), workspace_(std::move(workspace)), owner_(owner), safetyPolicy_(safetyPolicy),
-      queryStatementLimit_(queryStatementLimit), safety_(this) {
+      queryStatementLimit_(queryStatementLimit), allowExplicitColumnQueryEditing_(allowExplicitColumnQueryEditing),
+      safety_(this) {
     parameterChecks_.setMaxThreadCount(2);
     liveSafetyTimer_.setSingleShot(true);
     connect(&liveSafetyTimer_, &QTimer::timeout, this, &QuerySessionController::checkLiveSafety);
@@ -359,6 +360,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.traceStatements = mode == Mode::Run;
     options.trackResultSource = pane.kind == quesail::WorkspaceTabKind::Query &&
         !pane.sessionContextChanged && !target.readOnly;
+    options.allowExplicitColumnResultEditing = allowExplicitColumnQueryEditing_;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
     if (mode == Mode::Run && action == quesail::TransactionAction::None &&

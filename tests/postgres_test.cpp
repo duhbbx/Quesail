@@ -1268,7 +1268,7 @@ private slots:
         const auto &exact=arity->model.types.get(root.expressions[root.projections[0].expression].sqlType);
         QCOMPARE(exact.family,TypeFamily::Integer);QCOMPARE(exact.bits,std::optional<int>(32));
         const auto &ambiguous=root.expressions[root.projections[1].expression];
-        QVERIFY(!ambiguous.routineType);
+        QVERIFY(!ambiguous.extraOrEmpty().routineType);
         QCOMPARE(arity->model.types.get(ambiguous.sqlType).family,TypeFamily::Unknown);
         auto invalid=compile(Dialect::PostgreSQL,"SELECT public.metadata_sum()",{},&catalog,context);QVERIFY(!invalid->ok());QCOMPARE(invalid->diagnostics[0].code,DiagnosticCode::RoutineArgumentCount);
         invalid=compile(Dialect::PostgreSQL,"SELECT absent FROM public.metadata_pg_owned",{},&catalog,context);QVERIFY(!invalid->ok());QCOMPARE(invalid->diagnostics[0].code,DiagnosticCode::UnknownColumn);

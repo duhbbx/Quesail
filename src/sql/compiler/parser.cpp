@@ -1,19 +1,10 @@
-#include "doris_signature.hpp"
-#include "clickhouse_arrays.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "date_function.hpp"
-#include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
-#include "mysql_variables.hpp"
 #include "local_scope.hpp"
-#include "oracle_collection.hpp"
 #include "parser.hpp"
 #include "stack_budget.hpp"
-#include "postgresql_keywords.hpp"
-#include "sqlserver_session.hpp"
-#include "sqlserver_syntax.hpp"
 #include "sql_literal.hpp"
-#include "trino_binary.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -214,8 +205,7 @@ struct DepthGuard {
 } // namespace
 bool needsIdentifierDelimiter(Dialect dialect, const std::string &upper) {
   if (dialect == Dialect::PostgreSQL) {
-    const auto kind = postgresKeywordClass(upper);
-    return kind == PostgreSqlKeywordClass::Reserved || kind == PostgreSqlKeywordClass::TypeFunction;
+    return detail::isPostgresReservedOrTypeFunctionKeyword(upper);
   }
   if (isMySqlDialect(dialect)) {
     if (upper == "VALUE") return false;
@@ -245,6 +235,20 @@ Parser::Parser(Compilation &c) : context_(c) {
   for (const auto &token : c.tokens)
     if (token.kind != TokenKind::Comment)
       tokens_.push_back(token);
+  if (c.options.expectedTokensCursor.has_value() && !tokens_.empty()) {
+    const std::size_t target = *c.options.expectedTokensCursor;
+    c.expectedTokens.cursorOffset = target;
+    recordingExpected_ = true;
+    expectedTokenIndex_ = tokens_.size() - 1;
+    for (std::size_t i = 0; i < tokens_.size(); ++i) {
+      if (tokens_[i].kind == TokenKind::End ||
+          (tokens_[i].range.begin <= target && target <= tokens_[i].range.end) ||
+          tokens_[i].range.begin >= target) {
+        expectedTokenIndex_ = i;
+        break;
+      }
+    }
+  }
 }
 void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   if(tokens.empty() || tokens.back().kind!=TokenKind::End || tokens.size()-1>context_.options.limits.tokens)
@@ -273,6 +277,8 @@ const Token &Parser::previous() const {
   return tokens_.at(cursor_ ? cursor_ - 1 : 0);
 }
 bool Parser::at(std::string_view value, std::size_t ahead) const {
+  if (recordingExpected_ && ahead == 0 && cursor_ == expectedTokenIndex_)
+    recordExpectedSpelling(value);
   const auto &t = tokens_[std::min(cursor_ + ahead, tokens_.size() - 1)];
   return t.kind == TokenKind::Word
              ? asciiUpper(t.value) == value
@@ -317,7 +323,8 @@ void Parser::expect(std::string_view value) {
   if (!eat(value))
     fail("expected '" + std::string(value) + "'", DiagnosticCode::ExpectedToken, std::string(value));
 }
-[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code, std::string expected) const {
+void Parser::reportDiagnostic(DiagnosticCode code, SourceRange range, std::string message,
+                              std::string expected) const {
   const auto &token = current();
   std::string found;
   if (code == DiagnosticCode::ExpectedToken) {
@@ -329,7 +336,10 @@ void Parser::expect(std::string_view value) {
              (token.kind == TokenKind::Word && token.value.size() <= 48 && reserved(token.value)))
       found = token.value;
   }
-  context_.report(code, token.range, std::move(message), std::move(expected), std::move(found));
+  context_.report(code, range, std::move(message), std::move(expected), std::move(found));
+}
+[[noreturn]] void Parser::fail(std::string message, DiagnosticCode code, std::string expected) const {
+  reportDiagnostic(code, current().range, std::move(message), std::move(expected));
   throw ParseFailure{};
 }
 bool Parser::unreservedNameAhead(std::size_t ahead) const {
@@ -338,6 +348,8 @@ bool Parser::unreservedNameAhead(std::size_t ahead) const {
   return token.kind == TokenKind::Identifier || (token.kind == TokenKind::Word && !reserved(token.value));
 }
 bool Parser::nameToken() const {
+  if (recordingExpected_ && cursor_ == expectedTokenIndex_)
+    recordExpectedIdentifier();
   return current().kind == TokenKind::Identifier ||
          (current().kind == TokenKind::Word &&
           !(dmlGrammar().mysql && at("XOR")) &&
@@ -347,6 +359,8 @@ bool Parser::nameToken() const {
            (context_.dialect == Dialect::SQLite && (at("TRUE") || at("FALSE") || at("KEY") || at("VALUE")))));
 }
 NamePart Parser::namePart(bool qualified) {
+  if (recordingExpected_ && cursor_ == expectedTokenIndex_)
+    recordExpectedIdentifier();
   // MySQL qualified identifiers and PostgreSQL attr_name admit keywords after
   // a dot. Keep other dialects conservative until their name rules are modeled.
   const bool qualifiedKeyword =
@@ -387,7 +401,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
   // The longer grammar belongs only to value expressions, never to DELETE
   // targets, relation names or ordinary MySQL identifiers.
   const bool dorisPath = columnExpression && isDorisGrammar(context_.options.extension);
-  if (dorisPath) limit = 4 + std::min<std::size_t>(detail::dorisCollectionLimit, context_.options.limits.nesting);
+  if (dorisPath) limit = 4 + std::min<std::size_t>(detail::dorisCollectionPathLimit(), context_.options.limits.nesting);
   bool oracleRecord = false;
   const bool db2iSystemQualification = !allowStar && context_.options.extension == SqlExtension::Db2ForISystem;
   const auto tupleOrdinalAhead = [&] {
@@ -414,7 +428,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
     }
     if (context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None &&
         name.size() <= 2 && current().kind == TokenKind::Word && !nameToken() &&
-        oracleCollectionMethodSpec(asciiUpper(current().value))) {
+        detail::hasOracleCollectionMethod(asciiUpper(current().value))) {
       std::vector<std::string> receiver;
       for (const auto &part : name)
         receiver.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
@@ -555,7 +569,21 @@ void Parser::groupingClause(Statement &s) {
     auto id=expression();requireScalar(id);return Sets{{id}};
   };
   Sets expanded{{}};
-  do {expanded=product(expanded,element(0));}while(eat(","));
+  do {
+    const auto elemBegin = current().range.begin;
+    if (auto err = recoverMissingExpression(elemBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
+      expanded = product(expanded, Sets{{*err}});
+      continue;
+    }
+    try {
+      expanded = product(expanded, element(0));
+    } catch (const ParseFailure &) {
+      if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      const auto errId = makeErrorExpr({elemBegin, current().range.begin});
+      expanded = product(expanded, Sets{{errId}});
+      syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/true);
+    }
+  } while (eat(","));
   if(at("WITH") && at("ROLLUP", 1)) {
     take();
     take();
@@ -625,7 +653,7 @@ std::pair<std::string, int> Parser::binaryOperator() const {
     return {current().value, 90};
   return {"", -1};
 }
-int Parser::precedence(std::string_view op) const {
+int Parser::defaultPrecedence(std::string_view op) const {
   if (op == "OR")
     return 10;
   if (op == "AND")
@@ -665,7 +693,7 @@ int Parser::postgresqlNonAssociativeLevel(ExprId id) const {
   // rather than a recursive a_expr. PostgreSQL permits chains after them.
   if (e.kind!=ExprKind::Binary) return -1;
   if (e.value=="LIKE" || e.value=="NOT LIKE" || e.value=="ILIKE" || e.value=="NOT ILIKE" ||
-      postgresSimilarMatchOperator(e.value)) return 60;
+      detail::isPostgresSimilarMatchOperator(e.value)) return 60;
   if (e.value=="IS DISTINCT FROM" || e.value=="IS NOT DISTINCT FROM") return 40;
   if (e.value=="=" || e.value=="<>" || e.value=="<" || e.value==">" || e.value=="<=" || e.value==">=") return 50;
   return -1;
@@ -700,6 +728,8 @@ QualifiedName Parser::collationName() {
   return {namePart()};
 }
 ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosingCollation) {
+  if (recordingExpected_ && cursor_ == expectedTokenIndex_)
+    recordExpectedExpression();
   if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
@@ -1032,7 +1062,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (precedence < minimum || precedence < 0)
       break;
     if (postgresqlRestricted && (op=="LIKE" || op=="ILIKE" || op=="AND" || op=="OR" ||
-                                 postgresSimilarMatchOperator(op)))
+                                 detail::isPostgresSimilarMatchOperator(op)))
       fail("this operator requires parentheses in a PostgreSQL BETWEEN lower bound");
     if (context_.dialect==Dialect::PostgreSQL && postgresqlNonAssociativeLevel(left)==precedence)
       fail("non-associative PostgreSQL operators require parentheses");
@@ -1093,7 +1123,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (context_.dialect==Dialect::SQLite && op=="GLOB" && at("ESCAPE"))
       fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
     std::vector<ExprId> operands{left, right};
-    const bool escaped = (op == "LIKE" || op == "ILIKE" || postgresSimilarMatchOperator(op)) && eat("ESCAPE");
+    const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
     left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary,
                  {begin, previous().range.end},
@@ -1368,6 +1398,8 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   return node(std::move(value));
 }
 ExprId Parser::primary() {
+  if (recordingExpected_ && cursor_ == expectedTokenIndex_)
+    recordExpectedExpression();
   if (!oracleIteratorScopes_.empty()) noteOracleIteratorLocals();
   if (postgresPublicationFilterTable_ && completionNameAhead()) {
     noteTableColumn(*postgresPublicationFilterTable_);
@@ -1482,9 +1514,9 @@ ExprId Parser::primary() {
     const auto payload = std::string_view(token.value).substr(2, token.value.size() - 3);
     const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoUnicodeBinaryWhitespace);
     const bool unicodeWhitespace = status == FeatureStatus::Available;
-    auto bytes = trinoBinaryLiteralDigits(payload, unicodeWhitespace);
+    auto bytes = detail::parseTrinoBinaryLiteralDigits(payload, unicodeWhitespace);
     if (!bytes) {
-      if (!unicodeWhitespace && trinoBinaryLiteralDigits(payload, true))
+      if (!unicodeWhitespace && detail::parseTrinoBinaryLiteralDigits(payload, true))
         fail("this binary literal whitespace requires Trino 377 or later",
              status == FeatureStatus::Unavailable ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::UnsupportedVersion);
       fail("binary literals require pairs of hexadecimal digits");
@@ -1683,7 +1715,7 @@ ExprId Parser::primary() {
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();
     if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
-        token.kind == TokenKind::Variable && isCanonicalMySqlUserVariable(token.value) && eat(":=")) {
+        token.kind == TokenKind::Variable && detail::isMySqlCanonicalUserVariable(token.value) && eat(":=")) {
       // MySQL parses this at a user-variable reference, then reads a full
       // expression on its right, even inside another operator's operand.
       const auto assigned = expression();
@@ -1815,7 +1847,7 @@ ExprId Parser::primary() {
     call.sqlServerTriggerTest = std::move(syntax);
     return node(std::move(call));
   }
-  const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT")) && at("(",1);
+  const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT") || at("LEFT") || at("RIGHT")) && at("(",1);
   const auto redshiftFunction = redshift && current().kind == TokenKind::Word && at("(", 1)
       ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;
   const bool redshiftNativeCall = redshiftFunction && redshiftFunction->nativeProfile == SqlExtension::Redshift;
@@ -2043,7 +2075,7 @@ ExprId Parser::primary() {
       if (context_.dialect == Dialect::Oracle && (distinct || all || at("*"))) {
         const DialectProfile profile{context_.dialect, context_.options.extension};
         if ((profile.extension == SqlExtension::None || profile.extension == SqlExtension::Dameng) &&
-            (extremumName(profile, nativeName) || oracleNullFunctionName(profile, nativeName)))
+            (extremumName(profile, nativeName) || detail::isOracleNullFunction(profile, nativeName)))
           fail(nativeName + " requires positional scalar arguments");
       }
       const auto firstArgumentToken = cursor_;
@@ -2057,7 +2089,7 @@ ExprId Parser::primary() {
       } visibility{lambdaVisibleFrom_, lambdaVisibleFrom_};
       const bool arrayLambda = context_.options.extension == SqlExtension::ClickHouse &&
           name.size() == 1 && !name.front().quoted &&
-          clickHouseArrayFunction(context_.ast.identifier(name.front().identifier)) && clickHouseLambdaAhead();
+          detail::isClickHouseArrayFunction(context_.ast.identifier(name.front().identifier)) && clickHouseLambdaAhead();
       if (context_.options.extension == SqlExtension::DuckDb && !lambdaScopes_.empty() && !name.empty()) {
         const auto &function = context_.ast.identifier(name.back().identifier);
         for (std::size_t count : {0u, 1u, 2u}) {
@@ -2084,6 +2116,30 @@ ExprId Parser::primary() {
         std::unordered_set<std::string> namedArguments;
         const bool postgresSubstring = postgresSpecial && usesCoreSqlGrammar(context_.options.extension) &&
                                        nativeName == "SUBSTRING" && !distinct && !all;
+        bool argRecovered = false;
+        const auto parseNextArg = [&](bool firstArg) {
+          const auto argBegin = current().range.begin;
+          if (!firstArg || !arrayLambda) {
+            if (auto err = recoverMissingExpression(argBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
+              argRecovered = true;
+              args.push_back(*err);
+              return;
+            }
+          }
+          try {
+            if (firstArg && arrayLambda) {
+              if (all || distinct) fail("an array lambda does not allow an aggregate quantifier");
+              args.push_back(lambdaExpression());
+            } else {
+              args.push_back(callArgument(name, args.size(), namedArguments, false));
+            }
+          } catch (const ParseFailure &) {
+            if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+            argRecovered = true;
+            args.push_back(makeErrorExpr({argBegin, current().range.begin}));
+            syncInsideParens(/*stopAtComma=*/true);
+          }
+        };
         {
           struct RestoreSubstringDepth {
             std::size_t &depth;
@@ -2091,14 +2147,9 @@ ExprId Parser::primary() {
             ~RestoreSubstringDepth() { depth = original; }
           } restore{postgresSubstringInputDepth_, postgresSubstringInputDepth_};
           if (postgresSubstring) postgresSubstringInputDepth_ = depth_ + 1;
-          if (arrayLambda) {
-            if (all || distinct) fail("an array lambda does not allow an aggregate quantifier");
-            args.push_back(lambdaExpression());
-          } else {
-            args.push_back(callArgument(name, args.size(), namedArguments, false));
-          }
+          parseNextArg(true);
         }
-        if (postgresSubstring && namedArguments.empty()) {
+        if (!argRecovered && postgresSubstring && namedArguments.empty()) {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM", "FOR", "SIMILAR"};
           if (at("FROM") || at("FOR") || at("SIMILAR")) {
             std::string form;
@@ -2147,7 +2198,13 @@ ExprId Parser::primary() {
               break;
             }
           }
-          args.push_back(callArgument(name, args.size(), namedArguments, false));
+          parseNextArg(false);
+        }
+        if (argRecovered) {
+          eat(")");
+          Expr call{ExprKind::Call, {token.range.begin, previous().range.end}, "", std::move(name), std::move(args)};
+          call.distinct = distinct;
+          return node(std::move(call));
         }
         if (context_.dialect == Dialect::PostgreSQL && eat("ORDER")) {
           expect("BY");
@@ -2368,8 +2425,7 @@ ExprId Parser::primary() {
       (dmlGrammar().mysql && (at("XOR") || at("REGEXP") || at("RLIKE"))))
     fail("expected expression", DiagnosticCode::ExpectedToken, "expression");
   if (context_.dialect==Dialect::PostgreSQL && current().kind==TokenKind::Word &&
-      (postgresKeywordClass(asciiUpper(current().value))==PostgreSqlKeywordClass::Reserved ||
-       postgresKeywordClass(asciiUpper(current().value))==PostgreSqlKeywordClass::TypeFunction))
+      detail::isPostgresReservedOrTypeFunctionKeyword(asciiUpper(current().value)))
     fail("this PostgreSQL keyword cannot be used as an unquoted scalar column name");
   fail("expected expression; unsupported or incomplete syntax",
        DiagnosticCode::UnsupportedSyntax);
@@ -2614,7 +2670,7 @@ ClickHouseSampleRatio Parser::clickHouseSampleRatio() {
   return ratio;
 }
 
-void Parser::namedTableReference(TableSource &table, bool allowWildcard, NameCompletionKind role) {
+void Parser::defaultNamedTableReference(TableSource &table, bool allowWildcard, NameCompletionKind role) {
   // T-SQL database..object keeps an omitted schema slot. Restrict it to
   // relation references. Other name grammars have separate rules.
   if (context_.dialect == Dialect::SQLServer && at(".", 1) && at(".", 2)) {
@@ -2993,7 +3049,12 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") || at("UNION") ||
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
-      if (!emptyPostgresTarget) projections(s.projections,true);
+      if (!emptyPostgresTarget)
+        projections(s.projections, true, nested);
+      else if (recordingExpected_ && cursor_ == expectedTokenIndex_) {
+        recordExpectedExpression();
+        recordExpectedIdentifier();
+      }
       selectAfterProjections(s, nested || ((embedded || setOperand) && !setDestinationAllowed));
       if (oracleBulkSelectAhead()) {
         if (nested || embedded || setOperand)
@@ -3003,65 +3064,118 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       }
       if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Projection);
     }
+    const auto recoverClause = [&](auto &&body, ExprId *errorSlot = nullptr, std::size_t clauseBegin = 0) {
+      try {
+        body();
+      } catch (const ParseFailure &) {
+        if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+        statementRecovered_ = true;
+        syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+        if (errorSlot && !*errorSlot)
+          *errorSlot = makeErrorExpr({clauseBegin, current().range.begin});
+      }
+    };
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");
-    if (!fromFirst && eat("FROM"))
-      fromClause(s);
-    historicalReadClause(s);
-    afterSelectFrom(s);
-    if (s.tables.empty() && !requiredFromMessage().empty())
+    const bool emptyTailAtFailedFrom =
+        !fromFirst && s.projections.size() == 1 &&
+        context_.ast.expression(s.projections.front().expression).kind == ExprKind::Error &&
+        at("FROM") &&
+        context_.ast.expression(s.projections.front().expression).range.begin == current().range.begin &&
+        (cursor_ + 1 >= tokens_.size() || tokens_[cursor_ + 1].kind == TokenKind::End ||
+         at(";", 1) || (nested && at(")", 1)));
+    if (emptyTailAtFailedFrom) {
+      take();
+    } else if (!fromFirst && eat("FROM"))
+      recoverClause([&] { fromClause(s); });
+    recoverClause([&] {
+      historicalReadClause(s);
+      afterSelectFrom(s);
+    });
+    if (!statementRecovered_ && s.tables.empty() && !requiredFromMessage().empty())
       fail(std::string(requiredFromMessage()));
     if (context_.options.extension == SqlExtension::ClickHouse && eat("PREWHERE")) {
       if (s.tables.empty()) fail("PREWHERE requires FROM");
-      s.prewhere = expression();
-      requireScalar(s.prewhere);
+      const auto clauseBegin = previous().range.begin;
+      recoverClause([&] {
+        s.prewhere = expression();
+        requireScalar(s.prewhere);
+      }, &s.prewhere, clauseBegin);
     }
     if (eat("WHERE")) {
-      s.where = expression();
-      requireScalar(s.where);
+      const auto clauseBegin = previous().range.begin;
+      if (auto err = recoverMissingExpression(clauseBegin, /*stopAtComma=*/false, /*stopAtCloseParen=*/nested)) {
+        s.where = *err;
+      } else {
+        recoverClause([&] {
+          s.where = expression();
+          requireScalar(s.where);
+        }, &s.where, clauseBegin);
+      }
     }
-    hierarchyClause(s);
-    rowPreferenceClause(s);
+    recoverClause([&] {
+      hierarchyClause(s);
+      rowPreferenceClause(s);
+    });
     const auto havingClause = [&] {
       if (!eat("HAVING")) return;
       if (s.having) fail("duplicate HAVING clause");
-      s.having = expression();
-      requireScalar(s.having);
+      const auto clauseBegin = previous().range.begin;
+      if (auto err = recoverMissingExpression(clauseBegin, /*stopAtComma=*/false, /*stopAtCloseParen=*/nested)) {
+        s.having = *err;
+      } else {
+        recoverClause([&] {
+          s.having = expression();
+          requireScalar(s.having);
+        }, &s.having, clauseBegin);
+      }
     };
     if (context_.dialect == Dialect::Oracle) havingClause();
     if (eat("GROUP")) {
-      expect("BY");
-      if (context_.dialect == Dialect::Oracle && at("ALL")) {
-        if (featureStatus(context_.dialect, context_.options, SqlFeature::OracleGroupingAll) != FeatureStatus::Available)
-          fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
-        s.groupByAll = eat("ALL");
-      } else {
-        s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric) && eat("ALL");
-      }
-      if ((at("ALL") || at("DISTINCT")) &&
-          hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
-        if (featureStatus(context_.dialect, context_.options, SqlFeature::PostgresGroupingQuantifier) ==
-            FeatureStatus::RequiresNewerVersion)
-          fail("GROUP BY ALL or DISTINCT requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
-        const auto quantifier = at("ALL") ? GroupingQuantifier::All : GroupingQuantifier::Distinct;
-        s.groupQuantifier = GroupingSetQuantifier{quantifier, take().range};
-      }
-      if (!s.groupByAll) {
-        if (!dialectGroupingClause(s)) groupingClause(s);
-      } else if (at(",")) {
-        fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
-      }
+      recoverClause([&] {
+        if (!expectRecoverable("BY")) {
+          syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+          return;
+        }
+        if (context_.dialect == Dialect::Oracle && at("ALL")) {
+          if (featureStatus(context_.dialect, context_.options, SqlFeature::OracleGroupingAll) != FeatureStatus::Available)
+            fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
+          s.groupByAll = eat("ALL");
+        } else {
+          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric) && eat("ALL");
+        }
+        if ((at("ALL") || at("DISTINCT")) &&
+            hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
+          if (featureStatus(context_.dialect, context_.options, SqlFeature::PostgresGroupingQuantifier) ==
+              FeatureStatus::RequiresNewerVersion)
+            fail("GROUP BY ALL or DISTINCT requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
+          const auto quantifier = at("ALL") ? GroupingQuantifier::All : GroupingQuantifier::Distinct;
+          s.groupQuantifier = GroupingSetQuantifier{quantifier, take().range};
+        }
+        if (!s.groupByAll) {
+          if (!dialectGroupingClause(s)) groupingClause(s);
+        } else if (at(",")) {
+          fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
+        }
+      });
     }
-    beforeSelectHaving(s);
+    recoverClause([&] { beforeSelectHaving(s); });
     havingClause();
     const auto qualifyClause = [&] {
       if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) || !eat("QUALIFY")) return;
-      s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
-      requireScalar(s.qualify);
+      const auto clauseBegin = previous().range.begin;
+      if (auto err = recoverMissingExpression(clauseBegin, /*stopAtComma=*/false, /*stopAtCloseParen=*/nested)) {
+        s.qualify = *err;
+      } else {
+        recoverClause([&] {
+          s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
+          requireScalar(s.qualify);
+        }, &s.qualify, clauseBegin);
+      }
     };
     if (context_.dialect == Dialect::GoogleSql) qualifyClause();
-    windowClause(s);
+    recoverClause([&] { windowClause(s); });
     if (context_.dialect != Dialect::GoogleSql) qualifyClause();
-    selectAfterBody(s);
+    recoverClause([&] { selectAfterBody(s); });
   }
   s.range.begin = begin;
   s.range.end = previous().range.end;
@@ -3099,8 +3213,19 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          "wrapper",
          DiagnosticCode::UnsupportedSyntax);
   const bool writtenOuterPage = at("ORDER") || at("LIMIT");
-  beforeSelectOrder(s);
-  orderBy(s);
+  const auto recoverTailClause = [&](auto &&body) {
+    try {
+      body();
+    } catch (const ParseFailure &) {
+      if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      statementRecovered_ = true;
+      syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+    }
+  };
+  recoverTailClause([&] {
+    beforeSelectOrder(s);
+    orderBy(s);
+  });
   if (context_.dialect == Dialect::Firebird && s.setOperation)
     for (const auto &order : s.orderBy) {
       const auto &value = context_.ast.expression(order.expression);
@@ -3142,7 +3267,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   } else if (context_.dialect == Dialect::Db2 && embedded) {
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
-    queryTail(s);
+    recoverTailClause([&] { queryTail(s); });
   }
   if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
@@ -3176,7 +3301,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     if (last->valuesQuery)
       fail("SQLite queries ending in VALUES cannot have ORDER BY or LIMIT");
   }
-  if (!compound)
+  if (!compound && !statementRecovered_)
     resolveWindows(s);
   if (!embedded && !nested && !setOperand) {
     queryOutputTail(s);
@@ -3187,7 +3312,153 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     endStatement(nested);
   return s;
 }
-ExprId Parser::limitValue() {
+bool Parser::recoveryBudgetRemaining() const {
+  return context_.diagnostics.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics);
+}
+ExprId Parser::makeErrorExpr(SourceRange range) {
+  statementRecovered_ = true;
+  if (range.end < range.begin) range.end = range.begin;
+  return node({ExprKind::Error, range, {}, {}, {}});
+}
+bool Parser::expectRecoverable(std::string_view spelling) {
+  if (eat(spelling))
+    return true;
+  if (!recoveryEnabled_ || !recoveryBudgetRemaining())
+    fail("expected '" + std::string(spelling) + "'", DiagnosticCode::ExpectedToken, std::string(spelling));
+  reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
+                   "expected '" + std::string(spelling) + "'", std::string(spelling));
+  statementRecovered_ = true;
+  return false;
+}
+bool Parser::atJoinBoundary() const {
+  return at("JOIN") || at("INNER") || at("LEFT") || at("RIGHT") || at("FULL") ||
+         at("CROSS") || at("NATURAL") || at("STRAIGHT_JOIN") || at("APPLY") || at("OUTER");
+}
+bool Parser::atSelectClauseBoundary() const {
+  if (current().kind == TokenKind::End || at(";") || at(")")) return true;
+  return at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") ||
+         at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") ||
+         at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
+         at("EXCEPT") || at("FOR") || at("INTO");
+}
+void Parser::syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen) {
+  std::size_t parenDepth = 0;
+  while (current().kind != TokenKind::End) {
+    if ((cursor_ & 63u) == 0) checkStop(context_);
+    if (at(";")) break;
+    if (at("(")) {
+      ++parenDepth;
+      take();
+      continue;
+    }
+    if (at(")")) {
+      if (parenDepth == 0) {
+        if (stopAtCloseParen) break;
+        take();
+        continue;
+      }
+      --parenDepth;
+      take();
+      continue;
+    }
+    if (parenDepth == 0) {
+      if (stopAtComma && at(",")) break;
+      if (atSelectClauseBoundary()) break;
+    }
+    take();
+  }
+}
+void Parser::syncToJoinOrClauseBoundary(bool stopAtComma) {
+  std::size_t parenDepth = 0;
+  while (current().kind != TokenKind::End) {
+    if ((cursor_ & 63u) == 0) checkStop(context_);
+    if (at(";")) break;
+    if (at("(")) {
+      ++parenDepth;
+      take();
+      continue;
+    }
+    if (at(")")) {
+      if (parenDepth == 0) break;
+      --parenDepth;
+      take();
+      continue;
+    }
+    if (parenDepth == 0) {
+      if (stopAtComma && at(",")) break;
+      if (atJoinBoundary() || atSelectClauseBoundary()) break;
+    }
+    take();
+  }
+}
+std::optional<ExprId> Parser::recoverMissingExpression(std::size_t begin, bool stopAtComma,
+                                                       bool stopAtCloseParen) {
+  if (recordingExpected_ && cursor_ == expectedTokenIndex_) {
+    recordExpectedExpression();
+    recordExpectedIdentifier();
+  }
+  if (!recoveryEnabled_ || !recoveryBudgetRemaining())
+    return std::nullopt;
+  if (nameToken() || (current().kind == TokenKind::Word && at("(", 1)))
+    return std::nullopt;
+  const bool boundary = current().kind == TokenKind::End || at(";") ||
+                        (stopAtComma && at(",")) || (stopAtCloseParen && at(")")) ||
+                        atSelectClauseBoundary() || atJoinBoundary();
+  if (!boundary)
+    return std::nullopt;
+  reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
+                   "expected expression", "expression");
+  return makeErrorExpr({begin, current().range.begin});
+}
+void Parser::recordExpectedSpelling(std::string_view spelling) const {
+  if (spelling.empty())
+    return;
+  const unsigned char first = static_cast<unsigned char>(spelling.front());
+  const bool isKeyword = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z');
+  if (isKeyword) {
+    if (seenExpectedKeywords_.size() >= 256)
+      return;
+    const std::string upper = asciiUpper(spelling);
+    if (seenExpectedKeywords_.insert(upper).second)
+      context_.expectedTokens.keywords.push_back(upper);
+  } else {
+    if (seenExpectedSymbols_.size() >= 256)
+      return;
+    std::string sym(spelling);
+    if (seenExpectedSymbols_.insert(sym).second)
+      context_.expectedTokens.symbols.push_back(std::move(sym));
+  }
+}
+void Parser::recordExpectedIdentifier() const {
+  context_.expectedTokens.expectsIdentifier = true;
+}
+void Parser::recordExpectedExpression() const {
+  context_.expectedTokens.expectsExpression = true;
+}
+void Parser::recordExpectedTypeName() const {
+  context_.expectedTokens.expectsTypeName = true;
+}
+void Parser::syncInsideParens(bool stopAtComma) {
+  std::size_t parenDepth = 0;
+  while (current().kind != TokenKind::End) {
+    if ((cursor_ & 63u) == 0) checkStop(context_);
+    if (at(";")) break;
+    if (at("(")) {
+      ++parenDepth;
+      take();
+      continue;
+    }
+    if (at(")")) {
+      if (parenDepth == 0) break;
+      --parenDepth;
+      take();
+      continue;
+    }
+    if (parenDepth == 0 && stopAtComma && at(",")) break;
+    take();
+  }
+}
+ExprId Parser::defaultLimitValue() {
   if (current().kind != TokenKind::Number &&
       current().kind != TokenKind::Parameter)
     fail("expected nonnegative integer or parameter for row limit");
@@ -3265,6 +3536,12 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
   }
 }
 void Parser::parse() {
+  struct RestoreRecovery {
+    bool &flag;
+    bool previous;
+    ~RestoreRecovery() { flag = previous; }
+  } restoreRecovery{recoveryEnabled_, recoveryEnabled_};
+  recoveryEnabled_ = true;
   struct RestoreExtension {
     SqlExtension &active;
     SqlExtension initial;
@@ -3277,22 +3554,7 @@ void Parser::parse() {
   std::size_t quotesClassifiedThrough = 0;
   auto sourceToken = context_.tokens.begin();
   const auto quoteSetting = [&](std::size_t index) {
-    const auto word = [&](std::size_t offset, std::string_view name) {
-      return offset < tokens_.size() && tokens_[offset].kind == TokenKind::Word &&
-             asciiUpper(tokens_[offset].value) == name;
-    };
-    if (!word(index, "SET")) return false;
-    bool changesQuoting = false;
-    for (++index; index + 1 < tokens_.size() && tokens_[index].kind == TokenKind::Word; index += 2) {
-      if ((index & 255u) == 0) checkStop(context_);
-      const auto *setting = sqlServerSetSpelling(tokens_[index].value, false);
-      if (!setting) return false;
-      changesQuoting |= setting->option == SqlServerSetOption::QuotedIdentifier ||
-                        setting->option == SqlServerSetOption::AnsiDefaults;
-      if (word(index + 1, "ON") || word(index + 1, "OFF")) return changesQuoting;
-      if (tokens_[index + 1].kind != TokenKind::Symbol || tokens_[index + 1].value != ",") return false;
-    }
-    return false;
+    return detail::isSqlServerQuoteChangingSet(tokens_, index, context_);
   };
   while (current().kind != TokenKind::End) {
     if (eat(";"))
@@ -3324,10 +3586,12 @@ void Parser::parse() {
         fail("SQL Server GO client batch boundaries require a separate script model",DiagnosticCode::UnsupportedSyntax);
       if (batchExclusive)
         fail("SQL Server schema/view definition requires a separate batch");
+      statementRecovered_ = false;
       beforeStatementParsed();
       auto parsed=statement();
+      parsed.recovered = statementRecovered_;
       if (context_.dialect==Dialect::SQLServer && parsed.ddl &&
-          sqlServerDefinitionRequiresBatch(parsed.kind,parsed.ddl->object)) {
+          detail::isSqlServerBatchExclusiveDdl(parsed.kind,parsed.ddl->object)) {
         if (!context_.statements.empty())
           fail("SQL Server schema/view definition must begin a separate batch");
         if (parsed.ddl->object==ObjectKind::Schema &&
@@ -3336,14 +3600,17 @@ void Parser::parse() {
         batchExclusive=true;
       }
       if (parsed.sqlServerSet && context_.options.extension != SqlExtension::Babelfish)
-        quotedIdentifier = sqlServerSessionChange(*parsed.sqlServerSet, SqlServerSetOption::QuotedIdentifier)
+        quotedIdentifier = detail::sqlServerQuotedIdentifierChange(*parsed.sqlServerSet)
                                .value_or(quotedIdentifier);
       if (context_.dialect == Dialect::H2) {
         parsed.h2ActiveMode = context_.options.extension;
         if (parsed.h2SetMode) context_.options.extension = parsed.h2SetMode->extension;
       }
       afterStatementParsed(parsed);
-      context_.statements.push_back(std::move(parsed));
+      if (parsed.recovered)
+        context_.recoveredStatements.push_back(std::move(parsed));
+      else
+        context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as
       // valid.

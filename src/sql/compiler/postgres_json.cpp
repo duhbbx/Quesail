@@ -296,7 +296,7 @@ bool validFallbackRoot(const ModelExpression &e) {
   case ExprKind::Call: {
     if (callKind(e, Dialect::PostgreSQL) == RoutineKind::Aggregate ||
         callKind(e, Dialect::PostgreSQL) == RoutineKind::Window ||
-        e.postgresJson || e.name.empty() || e.value == "KEYWORD") return false;
+        e.postgresOrEmpty().json || e.name.empty() || e.value == "KEYWORD") return false;
     if (e.name.size() != 1 || (!e.nameQuoted.empty() && e.nameQuoted.front())) return true;
     const auto name = asciiUpper(e.name.front());
     return name != "COALESCE" && name != "NULLIF" && name != "GREATEST" && name != "LEAST";
@@ -442,7 +442,7 @@ void validatePostgresJsonSemantics(Compilation &c) {
       validateJsonTableColumns(c, q, json);
     }
     for (const auto &e : q.expressions) {
-      if (e.postgresJsonPredicate) {
+      if (e.postgresOrEmpty().jsonPredicate) {
         checkStop(c);
         const auto &input = q.expressions.at(e.operands.front());
         const auto &type = c.model.types.get(input.sqlType);
@@ -452,9 +452,9 @@ void validatePostgresJsonSemantics(Compilation &c) {
           c.report(DiagnosticCode::InvalidQueryShape, input.origin,
                    "IS JSON requires JSON, JSONB, character text or UTF-8 bytea");
       }
-      if (!e.postgresJson) continue;
+      if (!e.postgresOrEmpty().json) continue;
       checkStop(c);
-      const auto &json = *e.postgresJson;
+      const auto &json = *e.postgresOrEmpty().json;
       const auto &path = q.expressions.at(e.operands[1]);
       const auto &pathType = c.model.types.get(path.sqlType);
       validateDocument(c, q, e.operands[0], json.inputFormat);

@@ -3,12 +3,25 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QObject>
 #include <QTimer>
 #include <QVector>
 #include <atomic>
 #include <functional>
 #include <memory>
+
+struct SqlTextEdit {
+  int begin = 0, end = 0; // UTF-16 document positions, half-open
+  QString replacement;
+};
+struct SqlQuickFix {
+  QString id, title;
+  bool isPreferred = false;
+  QVector<SqlTextEdit> edits;
+};
+Q_DECLARE_METATYPE(SqlTextEdit)
+Q_DECLARE_METATYPE(SqlQuickFix)
 
 struct SqlEditorDiagnostic {
   int begin = 0, end = 0; // UTF-16 document positions, half-open
@@ -17,6 +30,10 @@ struct SqlEditorDiagnostic {
   bool metadata = false;
   bool safety = false;
   bool warning = false;
+  quesail::sql::compiler::DiagnosticSeverity severity =
+      quesail::sql::compiler::DiagnosticSeverity::Error;
+  QString ruleId;
+  QVector<SqlQuickFix> quickFixes;
 };
 // Advisory styling only. These spans never contribute errors, warnings,
 // status counts or gutter marks. All positions are UTF-16 and half-open.
@@ -40,6 +57,7 @@ struct SqlCheckResult {
   QVector<SqlUnreferencedOutput> unreferencedOutputs = {};
   QVector<SqlNavigationReference> navigation = {};
   QVector<SqlAliasReference> aliases = {};
+  QVector<SqlQuickFix> quickFixes = {};
 };
 Q_DECLARE_METATYPE(SqlCheckResult)
 QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>&,
@@ -51,7 +69,10 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               quesail::MetadataSnapshotPtr snapshot = {},
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {},
-                              const QVector<quesail::MetadataSnapshotPtr> &related = {});
+                              const QVector<quesail::MetadataSnapshotPtr> &related = {},
+                              bool staticLint = true,
+                              const QStringList &disabledLintRules = {},
+                              SqlDocumentSnapshotPtr docSnapshot = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -66,12 +87,18 @@ public:
   void setSuspended(bool suspended);
   void setMetadataSnapshot(quesail::MetadataSnapshotPtr, QVector<quesail::MetadataSnapshotPtr> related = {});
   void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
+  void setStaticLintEnabled(bool enabled);
+  bool staticLintEnabled() const { return staticLintEnabled_; }
+  void setDisabledLintRules(const QStringList &rules);
+  QStringList disabledLintRules() const { return disabledLintRules_; }
+  void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
 signals:
   void updated(const SqlCheckResult &);
 
 private:
   void launch();
   std::function<QString()> source_;
+  std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
   QTimer timer_, expiry_;
   void scheduleExpiry();
   quesail::MetadataSnapshotPtr snapshot_;
@@ -85,5 +112,7 @@ private:
   bool waiting_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;
   bool suspended_ = false;
+  bool staticLintEnabled_ = true;
+  QStringList disabledLintRules_;
   quesail::QuerySafetyPolicy safety_;
 };

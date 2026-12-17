@@ -3,6 +3,7 @@
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
@@ -12,6 +13,7 @@ class Builder {
   std::map<QueryId, RelId> queries;
   std::map<QueryId, RelId> workingSeeds;
   std::map<QueryId, bool> outerDependencies;
+  std::unordered_map<QueryId, std::size_t> cteReferenceCounts;
   std::set<QueryId> active;
   std::size_t depth = 0;
   RelId append(RelNode node) {
@@ -67,11 +69,11 @@ class Builder {
       work.pop_back();
       if (!visited.insert(id).second) continue;
       const auto &function=expression(q,id);
-      if (function.kind!=ExprKind::Window || !function.window) {
+      if (function.kind!=ExprKind::Window || !function.extraOrEmpty().window) {
         work.insert(work.end(),function.operands.begin(),function.operands.end());
         continue;
       }
-      const auto &window=*function.window;
+      const auto &window=*function.extraOrEmpty().window;
       const bool ordered=window.partitions || !window.ordering.empty();
       std::string signature=std::to_string(window.partitions)+";";
       bool share=window.partitions+window.ordering.size()<function.operands.size();
@@ -79,7 +81,7 @@ class Builder {
         context.stop();
         const auto &key=expression(q,function.operands[i+1]);
         if (key.kind!=ExprKind::Name || !key.binding || key.binding->scope!=q.id || key.localSymbol ||
-            !key.coalescedBindings.empty() || key.outputColumn) {
+            !key.extraOrEmpty().coalescedBindings.empty() || key.outputColumn) {
           share=false;
           break;
         }
@@ -200,7 +202,7 @@ class Builder {
       for (const auto &e:current.expressions) {
         context.stop();
         if ((e.binding && outer.count(e.binding->scope)) ||
-            std::any_of(e.coalescedBindings.begin(),e.coalescedBindings.end(),
+            std::any_of(e.extraOrEmpty().coalescedBindings.begin(),e.extraOrEmpty().coalescedBindings.end(),
                         [&](const auto &column){ return outer.count(column.scope); }))
           return true;
         // Without a complete catalog an unbound name may use an outer
@@ -244,8 +246,8 @@ class Builder {
         !q.namedWindows.empty() || q.projections.size()!=1)
       return {};
     const auto &value=expression(q,q.projections.front().expression);
-    if (value.kind!=ExprKind::Call || value.name.empty() || value.distinct || value.window ||
-        (value.routineResolved && (value.routineSchema!="pg_catalog" ||
+    if (value.kind!=ExprKind::Call || value.name.empty() || value.distinct || value.extraOrEmpty().window ||
+        (value.routineResolved && (value.extraOrEmpty().routineSchema!="pg_catalog" ||
          value.routineKind!=RoutineKind::TableFunction)))
       return {};
     const bool series=value.name.back()=="generate_series";
@@ -369,6 +371,18 @@ class Builder {
           n.outputs.push_back({q.id, r.table, col.name});
       if (n.outputs.empty())
         n.outputs.push_back({q.id, r.table, "*"});
+      if (t.query && !t.workingTableOf) {
+        if (const auto rc = cteReferenceCounts.find(t.query);
+            rc != cteReferenceCounts.end()) {
+          n.cteReferenceCount = rc->second;
+          if (t.cteMaterialization == CteMaterialization::Default &&
+              n.cteReferenceCount >= 2 && !n.correlated && !t.ordinalityColumn &&
+              !n.inputs.empty() &&
+              n.outputs.size() == plan.nodes.at(n.inputs.front()).outputs.size()) {
+            n.materialized = true;
+          }
+        }
+      }
       const auto result = append(std::move(n));
       if (t.pivot || t.unpivot) {
         RelNode transformed;
@@ -392,7 +406,7 @@ class Builder {
         sample.inputs={result};
         sample.outputs=plan.nodes[result].outputs;
         sample.origin=q.origin;
-        sample.sampling=t.sampling;
+        if (t.sampling) sample.sampling=*t.sampling;
         return append(std::move(sample));
       }
       return result;
@@ -424,6 +438,19 @@ class Builder {
 public:
   Builder(PlannerContext &c) : context(c), plan(c.result.logical) {
     plan.nodes.emplace_back();
+    std::set<QueryId> cteQueries;
+    for (const auto &q : plan.program.queries) {
+      for (const auto &cte : q.ctes) {
+        if (cte.query)
+          cteQueries.insert(cte.query);
+      }
+    }
+    for (const auto &q : plan.program.queries) {
+      for (const auto &tbl : q.tables) {
+        if (tbl.query && !tbl.workingTableOf && cteQueries.count(tbl.query))
+          ++cteReferenceCounts[tbl.query];
+      }
+    }
   }
   RelId run(QueryId id) {
     context.stop();
@@ -462,24 +489,24 @@ public:
       context.fail(q.origin, "H2 row functions require the native query planner");
     if (isMySqlDialect(plan.program.sourceDialect) &&
         std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return !expression.mySqlLiteralIntroducer.empty() || expression.kind == ExprKind::BinaryLiteral ||
+          return !expression.mysqlOrEmpty().literalIntroducer.empty() || expression.kind == ExprKind::BinaryLiteral ||
                  (expression.kind == ExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
         }))
       context.fail(q.origin, "MySQL binary, character-set and JSON path expressions require native evaluation");
     const auto fullText = std::find_if(q.expressions.begin(), q.expressions.end(),
-                                      [](const auto &e) { return e.mySqlFullText.has_value(); });
+                                      [](const auto &e) { return e.mysqlOrEmpty().fullText.has_value(); });
     if (fullText != q.expressions.end())
       context.fail(fullText->origin, "MATCH AGAINST selectivity and ranking require the server's full-text index; use native EXPLAIN");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return expression.jsonConstructor && expression.jsonConstructor->aggregate;
+          return expression.extraOrEmpty().jsonConstructor && expression.extraOrEmpty().jsonConstructor->aggregate;
         }))
       context.fail(q.origin, "SQL Server JSON aggregates require native aggregation and JSON serialization");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return bool(expression.sqlServerJsonClause);
+          return bool(expression.sqlServerOrEmpty().jsonClause);
         }))
       context.fail(q.origin, "JSON function clauses require native SQL Server evaluation");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return bool(expression.duckDbColumns);
+          return bool(expression.duckDbOrEmpty().columns);
         }))
       context.fail(q.origin, "DuckDB COLUMNS requires native column expansion");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
@@ -487,7 +514,7 @@ public:
         }))
       context.fail(q.origin, "DuckDB lambdas require native list evaluation");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return expression.postgresJson || expression.postgresJsonPredicate;
+          return expression.postgresOrEmpty().json || expression.postgresOrEmpty().jsonPredicate;
         }))
       context.fail(q.origin, "PostgreSQL SQL/JSON expressions require native JSON evaluation");
     if (hasFeatureGrammar(plan.program.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
@@ -555,7 +582,7 @@ public:
         context.fail(expression.origin, "Db2 inherited sort keys require native planning");
       if (expression.kind == ExprKind::OracleRemoteCall)
         context.fail(expression.origin, "Oracle remote calls require a native database link session");
-      if (expression.oracleMacroExpansion)
+      if (expression.oracleOrEmpty().macroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");
     }
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {

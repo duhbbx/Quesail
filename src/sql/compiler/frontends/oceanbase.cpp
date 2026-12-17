@@ -2,7 +2,11 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {
-OceanBaseParser::OceanBaseParser(Compilation &c) : MySQLParser(c) {}
+OceanBaseParser::OceanBaseParser(Compilation &c) : MySQLParser(c) {
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<OceanBaseParser &>(p).inspectionStatement(); };
+  hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const OceanBaseParser &>(p).dialectExplainAhead(); };
+  hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<OceanBaseParser &>(p).dialectExplain(); };
+}
 
 Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
   auto grammar = MySQLParser::ddlGrammar();

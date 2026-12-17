@@ -42,7 +42,7 @@ void IgniteParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
@@ -131,7 +131,7 @@ void IgniteParser::validateDialectStatement(const Statement &statement) {
 
 void Ignite2Parser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
 }
 

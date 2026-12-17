@@ -37,6 +37,16 @@ QHash<QString, ThemeSpec> &customThemesStorage() {
     return storage;
 }
 
+ThemeSpec &activeThemeCacheStorage() {
+    static ThemeSpec cached;
+    return cached;
+}
+
+bool &activeThemeCacheValidStorage() {
+    static bool valid = false;
+    return valid;
+}
+
 void ensureThemeResourcesInitialized() {
     static const bool initialized = [] {
         initQuesailThemesResource();
@@ -483,11 +493,37 @@ void setCurrentThemeId(const QString &id) {
     const QString resolved = resolveThemeId(id, false);
     QMutexLocker locker(&themeMutex());
     currentThemeIdStorage() = resolved;
+    activeThemeCacheValidStorage() = false;
 }
 
 ThemeSpec activeThemeSpec() {
-    const QString id = currentThemeId();
-    return themeSpecById(id);
+    QMutexLocker locker(&themeMutex());
+    if (activeThemeCacheValidStorage())
+        return activeThemeCacheStorage();
+    const QString key = currentThemeIdStorage().trimmed().toLower();
+    ThemeSpec resolved;
+    bool found = false;
+    if (!key.isEmpty()) {
+        const auto &customs = customThemesStorage();
+        const auto it = customs.constFind(key);
+        if (it != customs.constEnd()) {
+            resolved = it.value();
+            found = true;
+        } else {
+            for (const ThemeSpec &spec : builtinThemeSpecs()) {
+                if (spec.id == key) {
+                    resolved = spec;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!found)
+        resolved = builtinThemeSpecs().first();
+    activeThemeCacheStorage() = resolved;
+    activeThemeCacheValidStorage() = true;
+    return resolved;
 }
 
 bool parseThemeSpecJson(const QByteArray &jsonBytes, ThemeSpec &outSpec, QString *error) {
@@ -603,6 +639,7 @@ bool registerCustomThemeJson(const QByteArray &jsonBytes, QString *outId, QStrin
         *outId = parsed.id;
     QMutexLocker locker(&themeMutex());
     customThemesStorage().insert(parsed.id, std::move(parsed));
+    activeThemeCacheValidStorage() = false;
     return true;
 }
 
@@ -649,6 +686,7 @@ void resetCustomThemes() {
     customThemesStorage().clear();
     if (!builtinThemeIds().contains(currentThemeIdStorage()))
         currentThemeIdStorage() = QStringLiteral("light");
+    activeThemeCacheValidStorage() = false;
 }
 
 double computeWcagContrastRatioRgb(int r1, int g1, int b1, int r2, int g2, int b2) {

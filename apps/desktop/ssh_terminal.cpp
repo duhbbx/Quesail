@@ -1,8 +1,8 @@
 #include "ssh_terminal.hpp"
-#include <QUrl>
-#include <QDir>
 #include "application_settings.hpp"
 #include "components.hpp"
+#include <QUrl>
+#include <QDir>
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 
@@ -11,6 +11,7 @@
 #include <QContextMenuEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QFontMetricsF>
 #include <QInputMethodEvent>
 #include <QInputMethod>
 #include <QKeyEvent>
@@ -20,10 +21,12 @@
 #include <QPalette>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QTextBlock>
 #include <QWheelEvent>
 #include <vterm.h>
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <limits>
 #include <utility>
@@ -33,10 +36,323 @@ constexpr int maxColumns = 300;
 constexpr int maxRows = 120;
 constexpr int maxHistoryCharacters = 1024 * 1024;
 constexpr int maxMatches = 1000;
-const QRgb ansiPalette[] = {
-    0x202833, 0xb53f49, 0x277a47, 0x98631d, 0x246bb0, 0x804e9a, 0x16807d, 0xc4cdd6,
-    0x667789, 0xe16269, 0x52a86a, 0xc48d3e, 0x518bd1, 0xa772c5, 0x39a6a7, 0xf1f4f8,
+constexpr int maxSyntaxLineLength = 1024;
+
+QFont resolvedTerminalFont() {
+    const QFont sysFixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    const QString family = QFontInfo(sysFixed).family();
+    QFont mono(family.isEmpty() ? sysFixed.family() : family);
+    mono.setStyleHint(QFont::Monospace);
+    mono.setFixedPitch(true);
+    mono.setPixelSize(qBound(11, quesail::ui::currentUiFontSizePx(), 24));
+    return mono;
+}
+
+struct TerminalHighlightFormats {
+    QTextCharFormat promptUserHost;
+    QTextCharFormat promptPath;
+    QTextCharFormat promptHash;
+    QTextCharFormat promptDollar;
+    QTextCharFormat command;
+    QTextCharFormat flag;
+    QTextCharFormat stringLit;
+    QTextCharFormat path;
+    QTextCharFormat number;
+    QTextCharFormat fileExt;
+    QTextCharFormat error;
+    QTextCharFormat warning;
+    QTextCharFormat statusOk;
+    QTextCharFormat muted;
 };
+
+QTextCharFormat makeFgFormat(const QTextCharFormat &base, const QString &colorToken, bool bold = false) {
+    QTextCharFormat fmt = base;
+    if (!colorToken.isEmpty())
+        fmt.setForeground(QColor(colorToken));
+    if (bold)
+        fmt.setFontWeight(QFont::Bold);
+    return fmt;
+}
+
+TerminalHighlightFormats buildTerminalHighlightFormats(const QTextCharFormat &base) {
+    const auto &spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &e = spec.editor;
+    TerminalHighlightFormats f;
+    f.promptUserHost = makeFgFormat(base, e.stringLiteral, true);
+    f.promptPath = makeFgFormat(base, e.functionName, true);
+    f.promptHash = makeFgFormat(base, c.warning, true);
+    f.promptDollar = makeFgFormat(base, c.textMuted, false);
+    f.command = makeFgFormat(base, e.keyword, true);
+    f.flag = makeFgFormat(base, e.identifierSchema, false);
+    f.stringLit = makeFgFormat(base, e.stringLiteral, false);
+    f.path = makeFgFormat(base, e.functionName, false);
+    f.number = makeFgFormat(base, e.number, false);
+    f.fileExt = makeFgFormat(base, e.quotedIdentifier, false);
+    f.error = makeFgFormat(base, c.danger, true);
+    f.warning = makeFgFormat(base, c.warning, true);
+    f.statusOk = makeFgFormat(base, c.success, false);
+    f.muted = makeFgFormat(base, c.textMuted, false);
+    return f;
+}
+
+bool isQuoteOpenerBoundary(const QString &text, int pos) {
+    if (pos == 0)
+        return true;
+    const QChar prev = text.at(pos - 1);
+    return prev.isSpace() || prev == QLatin1Char('=') || prev == QLatin1Char(':') ||
+           prev == QLatin1Char('(') || prev == QLatin1Char('[') || prev == QLatin1Char(',');
+}
+
+int findClosingQuote(const QString &text, int openPos, QChar quote) {
+    for (int i = openPos + 1; i < text.size(); ++i) {
+        if (text.at(i) == QLatin1Char('\\') && quote == QLatin1Char('"')) {
+            ++i;
+            continue;
+        }
+        if (text.at(i) == quote)
+            return i;
+    }
+    return -1;
+}
+
+bool isIpOrCidrOrPort(const QString &tok) {
+    static const QRegularExpression re(QStringLiteral(R"(^(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2}|:\d{1,5})?$)"));
+    return re.match(tok).hasMatch();
+}
+
+bool isTimestampOrDate(const QString &tok) {
+    static const QRegularExpression re(QStringLiteral(R"(^(?:\d{2}:\d{2}:\d{2}(?:\.\d+)?|\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2})?)$)"));
+    return re.match(tok).hasMatch();
+}
+
+bool isUnixPath(const QString &tok) {
+    if (tok.size() < 2)
+        return false;
+    return (tok.startsWith(QLatin1Char('/')) && !tok.startsWith(QStringLiteral("//"))) ||
+           tok.startsWith(QStringLiteral("./")) || tok.startsWith(QStringLiteral("../")) ||
+           tok.startsWith(QStringLiteral("~/"));
+}
+
+bool isCliFlag(const QString &tok) {
+    if (tok.size() < 2 || tok.at(0) != QLatin1Char('-'))
+        return false;
+    if (tok == QStringLiteral("--") || tok == QStringLiteral("-"))
+        return false;
+    const QChar second = tok.at(1);
+    return second == QLatin1Char('-') || second.isLetter();
+}
+
+bool hasHighlightedExtension(const QString &tok) {
+    static const QStringList exts = {
+        QStringLiteral(".tar.xz"), QStringLiteral(".tar.gz"), QStringLiteral(".tar.bz2"),
+        QStringLiteral(".tgz"),    QStringLiteral(".sql"),    QStringLiteral(".json"),
+        QStringLiteral(".yaml"),   QStringLiteral(".yml"),    QStringLiteral(".toml"),
+        QStringLiteral(".conf"),   QStringLiteral(".cnf"),    QStringLiteral(".log"),
+        QStringLiteral(".sh"),     QStringLiteral(".py"),     QStringLiteral(".js"),
+        QStringLiteral(".ts"),     QStringLiteral(".zip"),    QStringLiteral(".gz"),
+        QStringLiteral(".xz"),     QStringLiteral(".xml"),    QStringLiteral(".service"),
+        QStringLiteral(".socket"), QStringLiteral(".pid"),    QStringLiteral(".env")
+    };
+    const QString lower = tok.toLower();
+    for (const QString &ext : exts) {
+        if (lower.endsWith(ext) && lower.size() > ext.size())
+            return true;
+    }
+    return false;
+}
+
+QString stripPunctuation(const QString &tok) {
+    int start = 0;
+    int end = tok.size();
+    while (start < end && QStringLiteral("()[]<>,.:;\"'").contains(tok.at(start)))
+        ++start;
+    while (end > start && QStringLiteral("()[]<>,.:;\"'!?").contains(tok.at(end - 1)))
+        --end;
+    return tok.mid(start, end - start);
+}
+
+bool inWordSet(const QString &word, const QStringList &set) {
+    for (const QString &candidate : set) {
+        if (word.compare(candidate, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+QTextCharFormat classifyOutputToken(const QString &rawTok, const TerminalHighlightFormats &f, const QTextCharFormat &base) {
+    if (isCliFlag(rawTok))
+        return f.flag;
+    const QString core = stripPunctuation(rawTok);
+    if (core.isEmpty())
+        return base;
+
+    static const QStringList errorWords = {
+        QStringLiteral("error"), QStringLiteral("err"), QStringLiteral("fatal"),
+        QStringLiteral("failed"), QStringLiteral("failure"), QStringLiteral("panic"),
+        QStringLiteral("exception"), QStringLiteral("denied"), QStringLiteral("refused"),
+        QStringLiteral("critical"), QStringLiteral("crit"), QStringLiteral("segfault"),
+        QStringLiteral("killed"), QStringLiteral("traceback")
+    };
+    static const QStringList warnWords = {
+        QStringLiteral("warn"), QStringLiteral("warning"), QStringLiteral("timeout"),
+        QStringLiteral("deprecated"), QStringLiteral("retry")
+    };
+    static const QStringList okWords = {
+        QStringLiteral("ok"), QStringLiteral("active"), QStringLiteral("running"),
+        QStringLiteral("listen"), QStringLiteral("listening"), QStringLiteral("established"),
+        QStringLiteral("healthy"), QStringLiteral("success"), QStringLiteral("succeeded"),
+        QStringLiteral("connected"), QStringLiteral("welcome")
+    };
+
+    if (inWordSet(core, errorWords))
+        return f.error;
+    if (inWordSet(core, warnWords))
+        return f.warning;
+    if (inWordSet(core, okWords))
+        return f.statusOk;
+    if (isUnixPath(core))
+        return f.path;
+    if (isIpOrCidrOrPort(core) || isTimestampOrDate(core))
+        return f.number;
+    if (hasHighlightedExtension(core))
+        return f.fileExt;
+    bool allDigits = true;
+    for (int i = 0; i < core.size(); ++i) {
+        const QChar ch = core.at(i);
+        if (!ch.isDigit() && ch != QLatin1Char('.') && ch != QLatin1Char('%')) {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits && core.at(0).isDigit() && !core.endsWith(QLatin1Char('.')))
+        return f.number;
+    return base;
+}
+
+template <typename EmitFn>
+void highlightCommandTokens(const QString &text, int startPos, const TerminalHighlightFormats &f,
+                            const QTextCharFormat &base, EmitFn &&emitSlice) {
+    bool expectCommand = true;
+    int pos = startPos;
+    const int len = text.size();
+    while (pos < len) {
+        if (text.at(pos).isSpace()) {
+            int end = pos + 1;
+            while (end < len && text.at(end).isSpace())
+                ++end;
+            emitSlice(pos, end - pos, base);
+            pos = end;
+            continue;
+        }
+        const QChar ch = text.at(pos);
+        if ((ch == QLatin1Char('"') || ch == QLatin1Char('\'')) && isQuoteOpenerBoundary(text, pos)) {
+            const int close = findClosingQuote(text, pos, ch);
+            const int end = close >= 0 ? close + 1 : len;
+            emitSlice(pos, end - pos, f.stringLit);
+            expectCommand = false;
+            pos = end;
+            continue;
+        }
+        int end = pos;
+        while (end < len && !text.at(end).isSpace())
+            ++end;
+        const QString tok = text.mid(pos, end - pos);
+        if (tok == QStringLiteral("|") || tok == QStringLiteral("&&") ||
+            tok == QStringLiteral("||") || tok == QStringLiteral(";")) {
+            emitSlice(pos, end - pos, f.muted);
+            expectCommand = true;
+        } else if (isCliFlag(tok)) {
+            emitSlice(pos, end - pos, f.flag);
+        } else if (expectCommand) {
+            emitSlice(pos, end - pos, f.command);
+            expectCommand = (tok == QStringLiteral("sudo") || tok == QStringLiteral("env"));
+        } else if (isUnixPath(tok)) {
+            emitSlice(pos, end - pos, f.path);
+        } else {
+            emitSlice(pos, end - pos, classifyOutputToken(tok, f, base));
+        }
+        pos = end;
+    }
+}
+
+template <typename EmitFn>
+void highlightPlainSegment(const QString &text, const QTextCharFormat &base, bool atLineStart, EmitFn &&emitSlice) {
+    const TerminalHighlightFormats f = buildTerminalHighlightFormats(base);
+    int pos = 0;
+
+    if (atLineStart) {
+        static const QRegularExpression colonPromptRe(
+            QStringLiteral(R"(^([A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(:)([^\s#$>]+)([#$>])(?:\s|$))"));
+        static const QRegularExpression bracketPromptRe(
+            QStringLiteral(R"(^(\[)([A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(\s+)([^\]\s]+)(\])([#$>])(?:\s|$))"));
+        if (const auto m = colonPromptRe.match(text); m.hasMatch()) {
+            emitSlice(m.capturedStart(1), m.capturedLength(1), f.promptUserHost);
+            emitSlice(m.capturedStart(2), m.capturedLength(2), f.muted);
+            emitSlice(m.capturedStart(3), m.capturedLength(3), f.promptPath);
+            const bool isRoot = text.mid(m.capturedStart(4), m.capturedLength(4)) == QStringLiteral("#");
+            emitSlice(m.capturedStart(4), m.capturedLength(4), isRoot ? f.promptHash : f.promptDollar);
+            pos = m.capturedEnd(4);
+            highlightCommandTokens(text, pos, f, base, emitSlice);
+            return;
+        }
+        if (const auto m = bracketPromptRe.match(text); m.hasMatch()) {
+            emitSlice(m.capturedStart(1), m.capturedLength(1), f.muted);
+            emitSlice(m.capturedStart(2), m.capturedLength(2), f.promptUserHost);
+            emitSlice(m.capturedStart(3), m.capturedLength(3), base);
+            emitSlice(m.capturedStart(4), m.capturedLength(4), f.promptPath);
+            emitSlice(m.capturedStart(5), m.capturedLength(5), f.muted);
+            const bool isRoot = text.mid(m.capturedStart(6), m.capturedLength(6)) == QStringLiteral("#");
+            emitSlice(m.capturedStart(6), m.capturedLength(6), isRoot ? f.promptHash : f.promptDollar);
+            pos = m.capturedEnd(6);
+            highlightCommandTokens(text, pos, f, base, emitSlice);
+            return;
+        }
+    }
+
+    const int len = text.size();
+    while (pos < len) {
+        if (text.at(pos).isSpace()) {
+            int end = pos + 1;
+            while (end < len && text.at(end).isSpace())
+                ++end;
+            emitSlice(pos, end - pos, base);
+            pos = end;
+            continue;
+        }
+        const QChar ch = text.at(pos);
+        if ((ch == QLatin1Char('"') || ch == QLatin1Char('\'')) && isQuoteOpenerBoundary(text, pos)) {
+            const int close = findClosingQuote(text, pos, ch);
+            if (close > pos) {
+                emitSlice(pos, close + 1 - pos, f.stringLit);
+                pos = close + 1;
+                continue;
+            }
+        }
+        if (ch == QLatin1Char('[') && (pos == 0 || text.at(pos - 1).isSpace())) {
+            const int close = text.indexOf(QLatin1Char(']'), pos + 1);
+            if (close > pos + 1 && close - pos <= 64) {
+                const QString inner = text.mid(pos + 1, close - pos - 1);
+                if (inWordSet(inner, {QStringLiteral("error"), QStringLiteral("err"), QStringLiteral("fail"), QStringLiteral("failed")}))
+                    emitSlice(pos, close + 1 - pos, f.error);
+                else if (inWordSet(inner, {QStringLiteral("warn"), QStringLiteral("warning")}))
+                    emitSlice(pos, close + 1 - pos, f.warning);
+                else if (inWordSet(inner, {QStringLiteral("ok"), QStringLiteral("active"), QStringLiteral("pass")}))
+                    emitSlice(pos, close + 1 - pos, f.statusOk);
+                else
+                    emitSlice(pos, close + 1 - pos, f.muted);
+                pos = close + 1;
+                continue;
+            }
+        }
+        int end = pos;
+        while (end < len && !text.at(end).isSpace())
+            ++end;
+        const QString tok = text.mid(pos, end - pos);
+        emitSlice(pos, end - pos, classifyOutputToken(tok, f, base));
+        pos = end;
+    }
+}
 
 VTermModifier modifiers(Qt::KeyboardModifiers keys) {
 #ifdef Q_OS_MAC
@@ -81,7 +397,7 @@ void appendCodepoint(QString &text, uint32_t value) {
 
 class SshTerminal::Emulator {
 public:
-    struct Run { QString text; QTextCharFormat format; };
+    struct Run { QString text; QTextCharFormat format; bool plainDefault = false; };
     using Line = QVector<Run>;
     struct Buffer { QTextDocument *document; int rows = 0; };
 
@@ -90,6 +406,40 @@ public:
         reset(terminal->cells());
     }
     ~Emulator() { vterm_free(term); }
+
+    void applyThemePalette() {
+        if (!state)
+            return;
+        const auto &spec = quesail::activeThemeSpec();
+        const auto &c = spec.colors;
+        const auto &e = spec.editor;
+        const auto bright = [&spec](const QColor &base) {
+            return spec.isDark ? base.lighter(122) : base.darker(115);
+        };
+        const QColor normalColors[8] = {
+            QColor(spec.isDark ? c.bgCanvas : c.textPrimary),
+            QColor(c.danger),
+            QColor(c.success),
+            QColor(c.warning),
+            QColor(c.accent),
+            QColor(e.quotedIdentifier),
+            QColor(e.functionName),
+            QColor(spec.isDark ? c.textSecondary : c.border)
+        };
+        for (int index = 0; index < 8; ++index) {
+            const QColor &nc = normalColors[index];
+            VTermColor value;
+            vterm_color_rgb(&value, uint8_t(nc.red()), uint8_t(nc.green()), uint8_t(nc.blue()));
+            vterm_state_set_palette_color(state, index, &value);
+
+            const QColor bc = (index == 0) ? QColor(c.textMuted)
+                            : (index == 7) ? QColor(spec.isDark ? c.textPrimary : c.bgSurface)
+                                           : bright(nc);
+            VTermColor brightValue;
+            vterm_color_rgb(&brightValue, uint8_t(bc.red()), uint8_t(bc.green()), uint8_t(bc.blue()));
+            vterm_state_set_palette_color(state, index + 8, &brightValue);
+        }
+    }
 
     void reset(const QSize &size) {
         if (term) vterm_free(term);
@@ -160,18 +510,18 @@ public:
         vterm_screen_enable_altscreen(screen, 1);
         vterm_screen_set_damage_merge(screen, VTERM_DAMAGE_ROW);
         vterm_screen_reset(screen, 1);
-        for (int index = 0; index < int(sizeof(ansiPalette) / sizeof(*ansiPalette)); ++index) {
-            const auto color = ansiPalette[index];
-            VTermColor value;
-            vterm_color_rgb(&value, qRed(color), qGreen(color), qBlue(color));
-            vterm_state_set_palette_color(state, index, &value);
-        }
+        applyThemePalette();
         applyPaletteFromTerminalTheme();
     }
 
     void applyPaletteFromTerminalTheme() {
         if (!state)
             return;
+        if (terminal_->terminalTheme_.id == QLatin1String("quesail-dark") ||
+            terminal_->terminalTheme_.id == QLatin1String("quesail-light")) {
+            applyThemePalette();
+            return;
+        }
         const auto &pal = terminal_->terminalTheme_.ansiPalette;
         if (pal.size() < 16)
             return;
@@ -208,7 +558,7 @@ public:
         if (auto &callback = terminal_->directoryReported) callback(url.host(), QDir::cleanPath(path));
     }
 
-    Line formatLine(const VTermScreenCell *cells, int columns, int minimum) const {
+    Line formatLine(const VTermScreenCell *cells, int columns, int minimum, bool applySyntax = true) const {
         while (columns > minimum) {
             const auto &cell = cells[columns - 1];
             if (cell.chars[0] || !VTERM_COLOR_IS_DEFAULT_BG(&cell.bg) || cell.attrs.reverse) break;
@@ -225,6 +575,9 @@ public:
             };
             const bool defaultFg = VTERM_COLOR_IS_DEFAULT_FG(&cell.fg);
             const bool defaultBg = VTERM_COLOR_IS_DEFAULT_BG(&cell.bg);
+            const bool plainDefault = !cell.attrs.reverse && defaultFg && defaultBg &&
+                                      !cell.attrs.bold && !cell.attrs.italic &&
+                                      !cell.attrs.underline && !cell.attrs.strike;
             if (cell.attrs.reverse) {
                 format.setForeground(defaultBg ? terminal_->palette().base() : QBrush(color(cell.bg)));
                 format.setBackground(defaultFg ? terminal_->palette().text() : QBrush(color(cell.fg)));
@@ -236,7 +589,8 @@ public:
             if (cell.attrs.italic) format.setFontItalic(true);
             if (cell.attrs.underline) format.setFontUnderline(true);
             if (cell.attrs.strike) format.setFontStrikeOut(true);
-            if (line.isEmpty() || line.last().format != format) line.append({{}, format});
+            if (line.isEmpty() || line.last().format != format || line.last().plainDefault != plainDefault)
+                line.append({{}, format, plainDefault});
             auto &text = line.last().text;
             if (cell.attrs.conceal || !cell.chars[0]) text += cell.width > 1 ? QString(cell.width, ' ') : QStringLiteral(" ");
             else for (const auto value : cell.chars) {
@@ -244,7 +598,36 @@ public:
                 appendCodepoint(text, value);
             }
         }
+        if (applySyntax && !alternateActive && !line.isEmpty())
+            return highlightPlainRuns(line);
         return line;
+    }
+
+    Line highlightPlainRuns(const Line &raw) const {
+        Line out;
+        out.reserve(raw.size());
+        bool atLineStart = true;
+        auto pushSlice = [&out](const QString &slice, const QTextCharFormat &fmt) {
+            if (slice.isEmpty())
+                return;
+            if (!out.isEmpty() && out.last().format == fmt)
+                out.last().text += slice;
+            else
+                out.append({slice, fmt, false});
+        };
+        for (const auto &run : raw) {
+            if (!run.plainDefault || run.text.size() > maxSyntaxLineLength) {
+                pushSlice(run.text, run.format);
+                atLineStart = false;
+                continue;
+            }
+            highlightPlainSegment(run.text, run.format, atLineStart,
+                                  [&run, &pushSlice](int start, int len, const QTextCharFormat &fmt) {
+                                      pushSlice(run.text.mid(start, len), fmt);
+                                  });
+            atLineStart = false;
+        }
+        return out;
     }
 
     Buffer normal, alternate;
@@ -258,7 +641,8 @@ private:
     static QTextDocument *makeDocument(SshTerminal *parent) {
         auto *document = new QTextDocument(parent);
         document->setDocumentLayout(new QPlainTextDocumentLayout(document));
-        document->setDefaultFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        document->setDefaultFont(resolvedTerminalFont());
+        document->setDocumentMargin(2.0);
         document->setUndoRedoEnabled(false);
         return document;
     }
@@ -274,8 +658,7 @@ SshTerminal::SshTerminal(QWidget* parent)
     setReadOnly(true);
     setTabChangesFocus(false);
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    setFont(fixed);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setMouseTracking(true);
     setCursorWidth(0);
     blink_.setObjectName("sshCursorBlink");
@@ -299,6 +682,7 @@ SshTerminal::SshTerminal(QWidget* parent)
         quesail::activeThemeSpec().isDark ? QStringLiteral("quesail-dark")
                                           : QStringLiteral("quesail-light"));
     emulator_ = std::make_unique<Emulator>(this);
+    applyTerminalAppearance();
     applyTerminalTheme();
     quesail::ui::bindThemeRefresh(this, [this] {
         if (terminalTheme_.id == QLatin1String("quesail-dark") ||
@@ -306,19 +690,45 @@ SshTerminal::SshTerminal(QWidget* parent)
             terminalTheme_ = quesail::ui::sshTerminalThemeById(
                 quesail::activeThemeSpec().isDark ? QStringLiteral("quesail-dark")
                                                   : QStringLiteral("quesail-light"));
-            applyTerminalTheme();
         }
+        applyTerminalAppearance();
+        applyTerminalTheme();
     });
     render();
 }
 
 SshTerminal::~SshTerminal() = default;
 
+void SshTerminal::applyTerminalAppearance() {
+    const QFont mono = resolvedTerminalFont();
+    setFont(mono);
+    setStyleSheet(QStringLiteral("QPlainTextEdit#sshTerminal { font-family: \"%1\"; font-size: %2px; padding: 3px 5px; }")
+                      .arg(QFontInfo(mono).family())
+                      .arg(mono.pixelSize()));
+    if (!emulator_)
+        return;
+    for (auto *doc : {emulator_->normal.document, emulator_->alternate.document}) {
+        if (doc) {
+            doc->setDefaultFont(mono);
+            doc->setDocumentMargin(2.0);
+        }
+    }
+    emulator_->applyThemePalette();
+    emulator_->dirtyRow = 0;
+    syncTerminalSize();
+    render();
+}
+
 QSize SshTerminal::cells() const {
-    const auto metrics = fontMetrics();
-    const auto margin = int(document()->documentMargin() * 2);
-    return {qBound(1, (viewport()->width() - margin) / qMax(1, metrics.horizontalAdvance('M')), maxColumns),
-            qBound(1, (viewport()->height() - margin) / qMax(1, metrics.height()), maxRows)};
+    const QFont activeFont = document() ? document()->defaultFont() : font();
+    const QFontMetricsF metrics(activeFont);
+    const qreal charWidth = qMax<qreal>(1.0, metrics.horizontalAdvance(QLatin1Char('M')));
+    const qreal lineHeight = qMax<qreal>(1.0, metrics.lineSpacing());
+    const qreal margin = (document() ? document()->documentMargin() : 2.0) * 2.0;
+    const qreal availWidth = qMax<qreal>(0.0, viewport()->width() - margin - 4.0);
+    const qreal availHeight = qMax<qreal>(0.0, viewport()->height() - margin - 2.0);
+    return {qBound(1, int(std::floor(availWidth / charWidth)), maxColumns),
+            qBound(1, int(std::floor(availHeight / lineHeight)), maxRows)};
 }
 
 void SshTerminal::setSender(std::function<void(QByteArray)> send) {
@@ -342,7 +752,8 @@ QVariant SshTerminal::inputMethodQuery(Qt::InputMethodQuery query) const {
         auto rect = cursorRect(position_);
         rect.setWidth(qMax(2, rect.width()));
         rect.translate(viewport()->mapTo(this, QPoint{}));
-        rect.translate(fontMetrics().horizontalAdvance(preedit_.left(preeditCursor_)), 0);
+        const QFontMetricsF metrics(document() ? document()->defaultFont() : font());
+        rect.translate(int(std::round(metrics.horizontalAdvance(preedit_.left(preeditCursor_)))), 0);
         return rect;
     }
     case Qt::ImSurroundingText: case Qt::ImCurrentSelection: return QString{};
@@ -383,7 +794,7 @@ void SshTerminal::render() {
     // Shell scrollback excludes unused trailing rows. Alternate screens keep their full grid.
     if (!engine.alternateActive) while (visibleRows > caret.row + 1) {
         readRow(visibleRows - 1);
-        const auto line = engine.formatLine(cells, cols, 0);
+        const auto line = engine.formatLine(cells, cols, 0, false);
         if (!line.isEmpty()) break;
         --visibleRows;
     }
@@ -430,7 +841,7 @@ void SshTerminal::render() {
     const auto cursorBlock = doc->findBlockByNumber(screenStart + qBound(0, caret.row, visibleRows - 1));
     readRow(caret.row);
     int offset = 0;
-    const auto prefix = engine.formatLine(cells, qBound(0, caret.col, cols), qBound(0, caret.col, cols));
+    const auto prefix = engine.formatLine(cells, qBound(0, caret.col, cols), qBound(0, caret.col, cols), false);
     for (const auto &run : prefix) offset += run.text.size();
     position_ = QTextCursor(cursorBlock);
     position_.setPosition(cursorBlock.position() + qMin(offset, cursorBlock.length() - 1));
@@ -692,23 +1103,23 @@ void SshTerminal::paintEvent(QPaintEvent* event) {
     caret.setWidth(2);
     if (!viewport()->rect().intersects(caret)) return;
     QPainter painter(viewport());
+    const QFontMetricsF metrics(document() ? document()->defaultFont() : font());
     if (!preedit_.isEmpty()) {
-        const auto metrics = fontMetrics();
         auto area = caret;
-        area.setWidth(metrics.horizontalAdvance(preedit_) + 2);
+        area.setWidth(int(std::ceil(metrics.horizontalAdvance(preedit_))) + 2);
         painter.fillRect(area, palette().base());
-        auto composingFont = font();
+        auto composingFont = document() ? document()->defaultFont() : font();
         composingFont.setUnderline(true);
         painter.setFont(composingFont);
         painter.setPen(palette().text().color());
         painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, preedit_);
-        area.setLeft(caret.x() + metrics.horizontalAdvance(preedit_.left(preeditCursor_)));
+        area.setLeft(caret.x() + int(std::round(metrics.horizontalAdvance(preedit_.left(preeditCursor_)))));
         area.setWidth(2);
         painter.fillRect(area, palette().text());
         return;
     }
     if (!cursorOn_ || !emulator_->cursorVisible || textCursor().hasSelection()) return;
-    const int width = fontMetrics().horizontalAdvance('M');
+    const int width = qMax(1, int(std::round(metrics.horizontalAdvance(QLatin1Char('M')))));
     int shape = emulator_->cursorShape;
     switch (cursorStyle_) {
     case SshCursorStyle::Remote: break;
@@ -728,8 +1139,7 @@ void SshTerminal::paintEvent(QPaintEvent* event) {
     }
 }
 
-void SshTerminal::resizeEvent(QResizeEvent* event) {
-    QPlainTextEdit::resizeEvent(event);
+void SshTerminal::syncTerminalSize() {
     if (!emulator_) return;
     const auto size = cells();
     int rows = 0, cols = 0;
@@ -741,6 +1151,16 @@ void SshTerminal::resizeEvent(QResizeEvent* event) {
     render();
     if (!compiledSemanticRules_.isEmpty())
         scheduleSemanticHighlights(quesail::ui::kSshSemanticDebounceMs);
+}
+
+void SshTerminal::resizeEvent(QResizeEvent* event) {
+    QPlainTextEdit::resizeEvent(event);
+    syncTerminalSize();
+}
+
+void SshTerminal::showEvent(QShowEvent* event) {
+    QPlainTextEdit::showEvent(event);
+    syncTerminalSize();
 }
 
 void SshTerminal::focusInEvent(QFocusEvent* event) {
@@ -883,8 +1303,9 @@ bool SshTerminal::sendMouse(QMouseEvent* event, bool pressed) {
     const auto line = cursorForPosition(point).block().blockNumber();
     const int row = line - (document()->blockCount() - (emulator_->alternateActive ? emulator_->alternate.rows : emulator_->normal.rows));
     if (row < 0) return false;
-    const int col = qBound(0, (point.x() - int(document()->documentMargin()) + horizontalScrollBar()->value()) /
-                           qMax(1, fontMetrics().horizontalAdvance('M')), cells().width() - 1);
+    const QFontMetricsF metrics(document() ? document()->defaultFont() : font());
+    const int col = qBound(0, int((point.x() - document()->documentMargin() + horizontalScrollBar()->value()) /
+                           qMax<qreal>(1.0, metrics.horizontalAdvance(QLatin1Char('M')))), cells().width() - 1);
     vterm_mouse_move(emulator_->term, row, col, mod);
     const int button = event->button() == Qt::LeftButton ? 1 : event->button() == Qt::MiddleButton ? 2 :
                        event->button() == Qt::RightButton ? 3 : 0;

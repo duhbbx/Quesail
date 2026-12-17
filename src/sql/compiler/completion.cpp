@@ -224,6 +224,23 @@ void Completer::add(std::string label, std::string insert, std::string detail,
     const auto match = nameMatch(candidate, wanted, fuzzyIdentifier(kind) && !parameterPrefix, !rawColumn);
     if (!match) return;
     priority+=*match;
+    if (*match >= 0 && !options.recentUsage.empty() &&
+        (kind == CompletionKind::Column || kind == CompletionKind::Table ||
+         kind == CompletionKind::View || kind == CompletionKind::MaterializedView ||
+         kind == CompletionKind::Function)) {
+      int usage = 0;
+      auto checkKey = [&](std::string_view k) {
+        if (k.empty()) return;
+        if (const auto it = options.recentUsage.find(std::string(k)); it != options.recentUsage.end())
+          usage = std::max(usage, it->second);
+        if (const auto it = options.recentUsage.find(fold(std::string(k))); it != options.recentUsage.end())
+          usage = std::max(usage, it->second);
+      };
+      checkKey(candidate);
+      if (const auto dot = candidate.rfind('.'); dot != std::string_view::npos)
+        checkKey(candidate.substr(dot + 1));
+      if (usage > 0) priority += std::min(prefix.empty() ? 6 : 4, usage);
+    }
     const bool relation = kind == CompletionKind::Table || kind == CompletionKind::View ||
                           kind == CompletionKind::MaterializedView || kind == CompletionKind::Alias;
     if (dialect == Dialect::SQLServer && (kind == CompletionKind::Database || kind == CompletionKind::Schema) &&
@@ -357,10 +374,10 @@ auto Completer::plainPreludeRead(const std::vector<Token> &list, std::size_t beg
           case ExprKind::Parameter: {
             const auto &read = query.expressions[id];
             const auto &locals = query.context.sqlServerScalars;
-            if (dialect != Dialect::SQLServer || !read.sqlServerScalar || !locals ||
-                *read.sqlServerScalar >= locals->size() ||
+            if (dialect != Dialect::SQLServer || !read.sqlServerOrEmpty().scalar || !locals ||
+                *read.sqlServerOrEmpty().scalar >= locals->size() ||
                 !sqlServerScalarNameEquals(query.context, read.value,
-                                           locals->at(*read.sqlServerScalar).variable.name))
+                                           locals->at(*read.sqlServerOrEmpty().scalar).variable.name))
               return false;
             boundBatchReads.emplace(read.origin.begin, read.origin.end);
             break;
@@ -1057,6 +1074,26 @@ auto Completer::scan() -> bool {
         return false;
       }
     }
+    if (supportsJsonArrowCompletion() && recoverLiteral) {
+      for (const auto &d : outer.diagnostics) {
+        const auto at = d.range.begin;
+        if (at >= cursor || d.range.end != source.size() ||
+            d.message != "unterminated quoted token")
+          continue;
+        if (source[at] != '\'' || !jsonArrowAt(significant, at))
+          continue;
+        auto litEnd = cursor;
+        while (litEnd < source.size() && replacementWordByte(litEnd))
+          ++litEnd;
+        auto closed = source;
+        closed.insert(litEnd, 1, '\'');
+        result = Completer(dialect, std::move(closed), cursor, catalog, names,
+                           options, true, false).run();
+        if (result.replacement.end > litEnd)
+          --result.replacement.end;
+        return false;
+      }
+    }
     if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && recoverLiteral) {
       for (const auto &d : outer.diagnostics) {
         const auto at = d.range.begin;
@@ -1125,6 +1162,26 @@ auto Completer::scan() -> bool {
           duckDbColumnLiteral = t.range;
           break;
         }
+        if (t.kind == TokenKind::String && source[t.range.begin] == '\'' &&
+            jsonArrowAt(significant, t.range.begin)) {
+          const bool unterminated = std::any_of(outer.diagnostics.begin(), outer.diagnostics.end(),
+              [&](const Diagnostic &err) { return err.range.begin == t.range.begin; });
+          std::size_t litEnd = t.range.end;
+          if (unterminated) {
+            litEnd = cursor;
+            while (litEnd < source.size() && replacementWordByte(litEnd)) ++litEnd;
+            if (recoverLiteral) {
+              auto closed = source;
+              closed.insert(litEnd, 1, '\'');
+              result = Completer(dialect, std::move(closed), cursor, catalog, names,
+                                 options, true, false).run();
+              if (result.replacement.end > litEnd) --result.replacement.end;
+              return false;
+            }
+          }
+          jsonKeyLiteral = SourceRange{t.range.begin, litEnd};
+          break;
+        }
         if (preparedSource(significant, t) || trinoImmediateSource(significant, t) ||
             (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
@@ -1181,12 +1238,13 @@ auto Completer::scan() -> bool {
       return end;
     };
     bool afterClosingQuote = false, quotedVariable = false, recoverLookahead = false;
-    result.replacement = duckDbColumnLiteral.value_or(SourceRange{cursor, cursor});
+    result.replacement = duckDbColumnLiteral.value_or(jsonKeyLiteral.value_or(SourceRange{cursor, cursor}));
     for (const auto &t : tokens) {
       if (t.range.begin > cursor || t.range.end < cursor ||
           (t.range.begin == cursor && t.kind != TokenKind::Identifier))
         continue;
       if (duckDbColumnLiteral && t.range.begin == duckDbColumnLiteral->begin) break;
+      if (jsonKeyLiteral && t.range.begin == jsonKeyLiteral->begin) break;
       if (opaqueAtCursor(t) ||
           (t.kind == TokenKind::Number && t.range.begin < cursor)) {
         result.suppressed = true;
@@ -1233,6 +1291,7 @@ auto Completer::scan() -> bool {
     for (const auto &d : lexed.diagnostics) {
       const auto at = base + d.range.begin;
       if (duckDbColumnLiteral && at == duckDbColumnLiteral->begin) continue;
+      if (jsonKeyLiteral && at == jsonKeyLiteral->begin) continue;
       if (at >= cursor)
         continue;
       const auto ch = source[at];
@@ -1360,7 +1419,7 @@ auto Completer::scan() -> bool {
         return false;
       }
       prefix = part.tokens.front().value;
-    } else if ((quotedPrefix || duckDbColumnLiteral) && !prefix.empty()) {
+    } else if ((quotedPrefix || duckDbColumnLiteral || jsonKeyLiteral) && !prefix.empty()) {
       const char close = prefix[0] == '[' ? ']' : prefix[0];
       prefix.erase(0, 1);
       std::string unescaped;
@@ -1940,11 +1999,13 @@ void Completer::scopes() {
       fragment.replace(localBegin, localEnd - localBegin, replacementToken);
       fragment += documentSuffix;
       NameCompletionProbe probe{localProbe};
-      parsed = compileWithNameCompletion(dialect, std::move(fragment), options.language, catalog, names, probe);
+      LanguageOptions probeLanguage = options.language;
+      probeLanguage.expectedTokensCursor = localBegin;
+      parsed = compileWithNameCompletion(dialect, std::move(fragment), probeLanguage, catalog, names, probe);
       if (auto retry = detail::recoverQueryTail(*parsed, probe)) {
         stop();
         NameCompletionProbe retryProbe{localProbe};
-        auto recovered = compileWithNameCompletion(dialect, std::move(*retry), options.language,
+        auto recovered = compileWithNameCompletion(dialect, std::move(*retry), probeLanguage,
                                                    catalog, names, retryProbe);
         if (recovered->syntaxValid && !recovered->model.empty()) {
           parsed = std::move(recovered);
@@ -1994,7 +2055,7 @@ void Completer::scopes() {
         for (const auto &q : p->queries) {
           for (const auto &access : q.expressions) {
             stop();
-            if (!access.clickHouseTupleReceiver) continue;
+            if (!access.clickHouseOrEmpty().tupleReceiver) continue;
             bool argument = false;
             if (access.kind == ExprKind::ClickHouseTupleElement && access.operands.size() >= 2) {
               const auto &key = q.expressions.at(access.operands[1]);
@@ -2002,11 +2063,11 @@ void Completer::scopes() {
               if (argument) {
                 if (key.kind != ExprKind::Name || key.name.size() != 1 || key.name.front() != identifierMarker) continue;
               } else if (key.kind != ExprKind::String || key.value != identifierMarker) continue;
-            } else if (!access.clickHouseTupleColumnParts || access.name.empty() ||
+            } else if (!access.clickHouseOrEmpty().tupleColumnParts || access.name.empty() ||
                        access.name.back() != identifierMarker) continue;
-            const auto &receiver = p->types.get(access.clickHouseTupleReceiver);
+            const auto &receiver = p->types.get(access.clickHouseOrEmpty().tupleReceiver);
             if (!receiver.structured) continue;
-            const bool mapPath = access.clickHouseTupleColumnParts &&
+            const bool mapPath = access.clickHouseOrEmpty().tupleColumnParts &&
                                  receiver.structured->kind == StructuredTypeKind::Map;
             if (!mapPath && receiver.structured->kind != StructuredTypeKind::Row) continue;
             clickHouseTupleCompletion = receiver.structured;
@@ -2051,7 +2112,7 @@ void Completer::scopes() {
             program = p;
             chosen = &q;
             oracleRecordMember = e.kind == ExprKind::OracleRecordField;
-            trinoField = e.kind == ExprKind::TrinoRowField || e.trinoRowColumnParts ? &e : nullptr;
+            trinoField = e.kind == ExprKind::TrinoRowField || e.dialectOrEmpty().trinoRowColumnParts ? &e : nullptr;
             compositeInput = (oracleRecordMember || e.kind == ExprKind::PostgresCompositeField)
                 ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
@@ -2175,7 +2236,7 @@ void Completer::scopes() {
         receiver = program->types.get(chosen->expressions.at(trinoField->operands.front()).sqlType);
       } else {
         const auto *binding = trinoField->binding ? &*trinoField->binding :
-            trinoField->coalescedBindings.empty() ? nullptr : &trinoField->coalescedBindings.front();
+            trinoField->extraOrEmpty().coalescedBindings.empty() ? nullptr : &trinoField->extraOrEmpty().coalescedBindings.front();
         if (binding) {
           const auto &table = program->at(binding->scope - 1).tables.at(binding->table).definition;
           if (table) {
@@ -2183,7 +2244,7 @@ void Completer::scopes() {
             if (column.sqlType) receiver = *column.sqlType;
           }
         }
-        for (std::size_t i = trinoField->trinoRowColumnParts; i + 1 < trinoField->name.size(); ++i) {
+        for (std::size_t i = trinoField->dialectOrEmpty().trinoRowColumnParts; i + 1 < trinoField->name.size(); ++i) {
           if (receiver.arrayDimensions || !receiver.structured ||
               receiver.structured->kind != StructuredTypeKind::Row) break;
           const auto &row = *receiver.structured;
@@ -2235,8 +2296,8 @@ void Completer::scopes() {
       };
       if (oracleRecordMember) {
         const auto &input = *compositeInput;
-        auto shape = input.oracleSubscriptReceiver ? input.oracleSubscriptReceiver->elementRecord
-            : findProceduralRecordField(input.localRecord, input.name.begin(), input.name.end()).nested;
+        auto shape = input.oracleOrEmpty().subscriptReceiver ? input.oracleOrEmpty().subscriptReceiver->elementRecord
+            : findProceduralRecordField(input.extraOrEmpty().localRecord, input.name.begin(), input.name.end()).nested;
         const auto at = program == ordinary ? localProbe : probeBegin;
         const bool bulkSelect = !chosen->oracleBulkSelectInto.empty();
         const auto &targets = bulkSelect ? chosen->oracleBulkSelectInto : chosen->returningInto;
@@ -2321,7 +2382,7 @@ void Completer::scopes() {
     }
     if (dialect == Dialect::Oracle && routineQueryContext)
       oracleCollectionIndexSite = std::any_of(chosen->expressions.begin(), chosen->expressions.end(), [&](const auto &e) {
-        if (!e.oracleCollectionSubscript) return false;
+        if (!e.oracleOrEmpty().collectionSubscript) return false;
         const auto span = chosen->expressions.at(e.operands.back()).origin;
         return span.begin <= at && at < span.end;
       });
@@ -2539,10 +2600,162 @@ void Completer::scopes() {
       q = &program->queries[*q->scope.parent - 1];
     }
     if (chosen && chosen->inspection) return;
+    // When syntax recovery produced a partial AST with FROM/CTE scope, prefer
+    // it over token-level heuristic scanning; fall back to partialScope only if
+    // AST recovery yielded no visible relations or CTEs.
+    if (visible.empty() && parsed && !parsed->syntaxValid && !parsed->recoveredStatements.empty() &&
+        !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
+      recoveredAstScope(*parsed, at);
     // A token-based partial scope is a fallback for syntactically unfinished
     // queries. It never escapes the nearest SELECT parenthesis scope.
     if (visible.empty() && !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       partialScope();
+    detectJsonOperatorSite();
+    resolveGenericRowCompletion();
+  }
+
+void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
+    const auto canonical = [&](const NamePart &part) {
+      return canonicalIdentifier(dialect, compiled.ast.identifier(part.identifier), part.quoted);
+    };
+    const auto spanSize = [](const SelectStatement &q) {
+      return q.range.end >= q.range.begin ? q.range.end - q.range.begin : std::size_t(-1);
+    };
+    const SelectStatement *rootMatch = nullptr;
+    for (const auto &stmt : compiled.recoveredStatements) {
+      if (stmt.range.begin <= at && (stmt.range.end == 0 || at <= stmt.range.end)) {
+        if (!rootMatch || spanSize(stmt) <= spanSize(*rootMatch)) rootMatch = &stmt;
+      }
+    }
+    if (!rootMatch) {
+      for (auto it = compiled.recoveredStatements.rbegin(); it != compiled.recoveredStatements.rend(); ++it) {
+        if (it->range.begin <= at && (!it->tables.empty() || !it->ctes.empty())) {
+          rootMatch = &*it;
+          break;
+        }
+      }
+    }
+    const SelectStatement *target = rootMatch;
+    for (QueryId id = 1; id <= compiled.ast.queryCount(); ++id) {
+      stop();
+      const auto &q = compiled.ast.query(id);
+      if (q.range.begin <= at && at <= q.range.end && (!q.tables.empty() || !q.ctes.empty())) {
+        if (!target || spanSize(q) < spanSize(*target)) target = &q;
+      }
+    }
+    if (!target) return;
+    const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
+    std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cteDefs;
+    const auto pushCol = [](TableDefinition &def, std::string colName) {
+      if (colName.empty()) return;
+      ColumnDefinition col;
+      col.name = std::move(colName);
+      def.columns.push_back(std::move(col));
+    };
+    const auto recordCtes = [&](const std::vector<CommonTableExpression> &list) {
+      for (const auto &cte : list) {
+        if (cte.range.end >= at) continue;
+        const auto name = canonical(cte.name);
+        if (name.empty() || name == identifierMarker) continue;
+        ctes.push_back(name);
+        auto def = std::make_shared<TableDefinition>();
+        if (!cte.columns.empty()) {
+          for (const auto &col : cte.columns) pushCol(*def, canonical(col));
+        } else if (cte.query && cte.query <= compiled.ast.queryCount()) {
+          const auto &cteQuery = compiled.ast.query(cte.query);
+          for (const auto &proj : cteQuery.projections) {
+            if (proj.alias) {
+              pushCol(*def, canonical(*proj.alias));
+              continue;
+            }
+            if (!proj.expression || proj.expression > compiled.ast.size()) continue;
+            const auto &expr = compiled.ast.expression(proj.expression);
+            if (expr.kind == ExprKind::Name && !expr.name.empty()) {
+              pushCol(*def, canonical(expr.name.back()));
+            } else if (expr.kind == ExprKind::Star && catalog) {
+              for (const auto &src : cteQuery.tables) {
+                std::vector<std::string> parts;
+                for (const auto &part : src.name) parts.push_back(canonical(part));
+                if (!parts.empty()) {
+                  if (auto found = catalog->findTable(names, parts)) {
+                    for (const auto &col : found->columns) def->columns.push_back(col);
+                  }
+                }
+              }
+            }
+          }
+        }
+        def->arityKnown = !def->columns.empty();
+        def->complete = !def->columns.empty();
+        cteDefs.emplace(relationKey(name), std::move(def));
+      }
+    };
+    if (rootMatch && rootMatch != target) recordCtes(rootMatch->ctes);
+    recordCtes(target->ctes);
+
+    std::vector<bool> allowedTables(target->tables.size(), true);
+    const Relation *matchedCondition = nullptr;
+    std::size_t bestSpan = std::size_t(-1);
+    for (const auto &rel : target->relations) {
+      if (!rel.condition || rel.condition > compiled.ast.size()) continue;
+      const auto r = compiled.ast.expression(rel.condition).range;
+      if (r.begin <= at && at <= r.end && (r.end - r.begin) < bestSpan) {
+        bestSpan = r.end - r.begin;
+        matchedCondition = &rel;
+      }
+    }
+    if (matchedCondition) {
+      std::fill(allowedTables.begin(), allowedTables.end(), false);
+      auto markSubtree = [&](auto &self, RelationId id, std::size_t depth) -> void {
+        if (!id || id > target->relations.size() || depth > 128) return;
+        const auto &rel = target->relations[id - 1];
+        if (!rel.left && !rel.right) {
+          if (rel.table < allowedTables.size()) allowedTables[rel.table] = true;
+          return;
+        }
+        self(self, rel.left, depth + 1);
+        self(self, rel.right, depth + 1);
+      };
+      markSubtree(markSubtree, matchedCondition->left, 0);
+      markSubtree(markSubtree, matchedCondition->right, 0);
+    } else if (!target->tables.empty() && at >= target->tables.front().range.begin) {
+      for (std::size_t idx = 0; idx < target->tables.size(); ++idx) {
+        if (target->tables[idx].range.end > at) allowedTables[idx] = false;
+      }
+    }
+
+    std::unordered_map<std::string, std::size_t> shadowed;
+    for (std::size_t idx = 0; idx < target->tables.size(); ++idx) {
+      if (!allowedTables[idx]) continue;
+      const auto &src = target->tables[idx];
+      stop();
+      ModelTable table;
+      for (const auto &part : src.name) table.name.push_back(canonical(part));
+      if (src.alias) {
+        table.alias = canonical(*src.alias);
+        table.aliasOrigin = src.alias->range;
+      }
+      const auto alias = table.alias.empty() ? (table.name.empty() ? std::string{} : table.name.back())
+                                             : table.alias;
+      if (alias.empty() || alias == identifierMarker) continue;
+      if (table.name.size() == 1) {
+        if (const auto it = cteDefs.find(relationKey(table.name.front())); it != cteDefs.end())
+          table.definition = it->second;
+      }
+      if (!table.definition && catalog && !table.name.empty()) {
+        if (auto found = catalog->findTable(names, table.name))
+          table.definition = std::make_shared<const TableDefinition>(std::move(*found));
+      }
+      const auto shortName = relationKey(alias);
+      const auto [prior, fresh] = shadowed.emplace(shortName, visible.size());
+      VisibleRelation next{alias, std::move(table), false, 0};
+      if (fresh) {
+        visible.push_back(std::move(next));
+      } else {
+        visible[prior->second] = std::move(next);
+      }
+    }
+    if (!visible.empty() || !ctes.empty()) result.parsedScope = true;
   }
 
 auto Completer::rowFunctionArgumentClosings() -> std::size_t {
@@ -2592,18 +2805,18 @@ auto Completer::rowFunctionArgumentClosings() -> std::size_t {
 void Completer::findOracleMacroOperand(const ModelStatement &query, std::size_t at) {
     for (const auto &call : query.expressions) {
       stop();
-      if (!call.oracleMacroExpansion || call.origin.begin>at || at>=call.origin.end) continue;
+      if (!call.oracleOrEmpty().macroExpansion || call.origin.begin>at || at>=call.origin.end) continue;
       for (const auto id : call.operands) {
         const auto &operand=oracleMacroActual(query,id);
-        if (!operand.oracleMacroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
-        oracleMacroOperand=operand.oracleMacroOperand->kind;
+        if (!operand.oracleOrEmpty().macroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
+        oracleMacroOperand=operand.oracleOrEmpty().macroOperand->kind;
         if (oracleMacroOperand==OracleMacroOperandKind::ColumnNames && operand.kind==ExprKind::Call) {
           oracleMacroColumnList=std::any_of(operand.operands.begin(),operand.operands.end(), [&](auto column) {
             const auto range=query.expressions.at(column).origin;
             return range.begin<=at && at<range.end;
           });
           for (const auto arg : call.operands) {
-            const auto &descriptor=oracleMacroActual(query,arg).oracleMacroOperand;
+            const auto &descriptor=oracleMacroActual(query,arg).oracleOrEmpty().macroOperand;
             if (descriptor && descriptor->relation) oracleMacroInputTables.push_back(descriptor->relation.get());
           }
         }
@@ -2715,7 +2928,8 @@ auto Completer::run() -> CompletionResult {
         result.suppressed = true;
         return result;
       }
-      const bool memberSite = bool(dorisStructCompletion) || bool(clickHouseTupleCompletion);
+      const bool memberSite = bool(dorisStructCompletion) || bool(clickHouseTupleCompletion) ||
+                              jsonOperatorSite.active || genericStructCompletion;
       if (memberSite) {
         punctuationCompletion = true;
         expect = Expect::FixedKeywords;
@@ -2744,8 +2958,24 @@ auto Completer::run() -> CompletionResult {
       // No expression lookup here: the probe itself is a declared name,
       // so catalog/fuzzy matches can include the text just typed.
       const bool aliasKeywordsOnly = typingAlias && expect == Expect::Expression;
+      aliasExpectedTokens.reset();
+      if (aliasKeywordsOnly && result.replacement.begin >= base &&
+          result.replacement.end >= result.replacement.begin) {
+        const std::size_t localBegin = result.replacement.begin - base;
+        const std::size_t localEnd = result.replacement.end - base;
+        if (localEnd <= code.size()) {
+          std::string stripped = code;
+          stripped.erase(localBegin, localEnd - localBegin);
+          aliasExpectedTokens = expectedTokensAtCursor(
+              dialect, std::move(stripped), localBegin, options.language);
+        }
+      }
       if (sessionVariable) {
         mySqlSessionVariables();
+      } else if (jsonOperatorSite.active) {
+        jsonOperatorChoices();
+      } else if (genericStructCompletion) {
+        columns();
       } else if (dorisStructCompletion) {
         dorisStructChoices();
       } else if (clickHouseTupleCompletion) {
@@ -2830,8 +3060,10 @@ auto Completer::run() -> CompletionResult {
                               (mysql(dialect) && !prefix.empty() && qualifier.empty())))
           variables();
       } else if (expect != Expect::Type && expect != Expect::CreateObject && expect != Expect::QueryStart && expect != Expect::ObjectDeclaration && expect != Expect::InspectionKeyword && expect != Expect::FixedKeywords &&
-                 expect != Expect::SelectContinuation) {
+                 expect != Expect::SelectContinuation && expect != Expect::PredicateOperator) {
         if (!oracleCollectionIndexSite) {
+          if (expect == Expect::Expression && qualifier.empty() && !parameterPrefix && !quotedPrefix)
+            suggestJoinOnConditions();
           outputAliases();
           columns();
         }

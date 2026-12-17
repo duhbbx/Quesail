@@ -164,9 +164,11 @@ void UiTest::calciteEditorSyntaxAndCompletionFollowAnalysisContext() {
     editor.setPlainText("SELECT * FROM (VALUES (1,2,3)) s(id,q1,q2) "
                         "UNPIVOT INCLUDE NULLS (total FOR label IN (q1,q2)) u");
     QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("未发现问题"),3000);
-    QVERIFY(editor.diagnostics().isEmpty());
+    QVERIFY(std::none_of(editor.diagnostics().cbegin(), editor.diagnostics().cend(),
+                         [](const auto &d) { return d.ruleId.isEmpty(); }));
     editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
-    QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(editor.diagnostics().cbegin(), editor.diagnostics().cend(),
+                                         [](const auto &d) { return d.ruleId.isEmpty(); }), 3000);
     editor.setDiagnosticContext(quesail::DatabaseKind::OceanBaseOracle);
     editor.setPlainText("SELECT rownu");
     editor.moveCursor(QTextCursor::End);
@@ -2759,6 +2761,59 @@ void UiTest::sqlConversionVersionsAreIndependent() {
     QCOMPARE(stage, 3);
 }
 
+void UiTest::sqlConversionShowsFidelityReportAndCanonicalMatrix() {
+    using namespace quesail::sql::compiler;
+    const QString source = QStringLiteral("SELECT IFNULL(NULL, 1);");
+    int stage = 0;
+    QString failure;
+    QTimer poll;
+    poll.setInterval(15);
+    connect(&poll, &QTimer::timeout, this, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "sqlConversionDialog") return;
+        auto *dialect = dialog->findChild<QComboBox *>("conversionTargetDialect");
+        auto *matrix = dialog->findChild<QCheckBox *>("conversionCanonicalFunctionMatrix");
+        auto *fidelity = dialog->findChild<QLabel *>("conversionFidelitySummary");
+        auto *start = dialog->findChild<QToolButton *>("convertSqlNow");
+        auto *output = dialog->findChild<QPlainTextEdit *>("conversionOutput");
+        auto *changes = dialog->findChild<QListWidget *>("conversionChanges");
+        if (!dialect || !matrix || !fidelity || !start || !output || !changes) {
+            failure = "missing canonical matrix or fidelity controls";
+            dialog->reject();
+            return;
+        }
+        if (!start->isEnabled()) return;
+        if (stage == 0) {
+            dialect->setCurrentIndex(dialect->findData(int(Dialect::PostgreSQL)));
+            matrix->setChecked(true);
+            stage = 1;
+            start->click();
+        } else {
+            if (!output->toPlainText().contains("COALESCE", Qt::CaseInsensitive)) {
+                failure = "canonical matrix did not rewrite IFNULL to COALESCE";
+            } else if (fidelity->text().isEmpty() || changes->count() == 0) {
+                failure = "missing fidelity summary or entry in changes list";
+            } else {
+                stage = 2;
+            }
+            dialog->accept();
+        }
+    });
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, this, [&] {
+        failure = "canonical conversion fidelity test timed out";
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    poll.start();
+    deadline.start(8000);
+    showSqlConversion(nullptr, Dialect::MySQL, source);
+    poll.stop();
+    deadline.stop();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(stage, 2);
+}
+
 void UiTest::localOptimizationUsesTheQueryServerVersion() {
     using namespace quesail::sql::compiler;
     ServerVersionOptions versions;
@@ -2803,6 +2858,118 @@ void UiTest::localOptimizationUsesTheQueryServerVersion() {
         context, {}, {}, {}, {}, {}, quesail::DatabaseKind::PostgreSQL, versions);
     QVERIFY2(failure.isEmpty(), qPrintable(failure));
     QCOMPARE(stage, 2);
+}
+
+void UiTest::localOptimizationComparesLiveExplainPlan() {
+    using namespace quesail::sql::compiler;
+    NameResolutionContext context;
+    context.dialect = Dialect::PostgreSQL;
+    int stage = 0;
+    QString failure;
+    QTimer poll;
+    poll.setInterval(15);
+    connect(&poll, &QTimer::timeout, this, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "sqlOptimizationDialog") return;
+        auto *start = dialog->findChild<QToolButton *>("optimizeSqlNow");
+        auto *explainInput = dialog->findChild<QPlainTextEdit *>("optimizationLiveExplainInput");
+        auto *compareBtn = dialog->findChild<QToolButton *>("compareLiveExplainNow");
+        auto *compareStatus = dialog->findChild<QLabel *>("optimizationLiveCompareStatus");
+        auto *compareFindings = dialog->findChild<QListWidget *>("optimizationLiveCompareFindings");
+        if (!start || !explainInput || !compareBtn || !compareStatus || !compareFindings) {
+            failure = "missing live explain comparison controls";
+            dialog->reject();
+            return;
+        }
+        if (!start->isEnabled()) return;
+        if (stage == 0) {
+            stage = 1;
+            start->click();
+        } else {
+            if (!compareBtn->isEnabled()) {
+                failure = "compareLiveExplainNow remained disabled after analysis";
+                dialog->reject();
+                return;
+            }
+            explainInput->setPlainText(QStringLiteral(
+                "[{\"Plan\":{\"Node Type\":\"Seq Scan\",\"Relation Name\":\"users\","
+                "\"Plan Rows\":1000,\"Actual Rows\":50000,\"Total Cost\":125.0}}]"));
+            compareBtn->click();
+            if (compareStatus->text().isEmpty() || compareFindings->count() == 0) {
+                failure = "live EXPLAIN compare did not populate status or findings";
+            } else {
+                stage = 2;
+            }
+            dialog->accept();
+        }
+    });
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, this, [&] {
+        failure = "live EXPLAIN comparison test timed out";
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    poll.start();
+    deadline.start(8000);
+    showSqlOptimization(nullptr, Dialect::PostgreSQL,
+        "SELECT u.id FROM (VALUES (1)) u(id);",
+        context, {}, {}, {}, {}, {}, quesail::DatabaseKind::PostgreSQL, {});
+    poll.stop();
+    deadline.stop();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(stage, 2);
+}
+
+void UiTest::sqlDocumentSnapshotSharesArtifactsAcrossConsumers() {
+    using namespace quesail::sql::compiler;
+    SqlEditor editor;
+    editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, "app", "public", false, {});
+    const QString sql = QStringLiteral("SELECT '中文' AS label, id FROM users;\nSELECT total FROM orders;");
+    editor.setPlainText(sql);
+
+    const auto snap1 = editor.documentSnapshot();
+    const auto snap2 = editor.documentSnapshot();
+    QVERIFY(snap1 != nullptr);
+    QCOMPARE(snap1.get(), snap2.get());
+    QCOMPARE(snap1->revision(), snap2->revision());
+
+    LanguageOptions opts;
+    const auto outline1 = snap1->outline(opts);
+    const auto outline2 = snap1->outline(opts);
+    QVERIFY(outline1 != nullptr);
+    QCOMPARE(outline1.get(), outline2.get());
+    QCOMPARE(snap1->outlineComputations(), std::uint64_t(1));
+
+    const NameResolutionContext ctx{"app", "public", Dialect::PostgreSQL};
+    const auto comp1 = snap1->syntaxCompilation(opts, ctx);
+    QVERIFY(comp1 != nullptr);
+    QCOMPARE(snap1->syntaxComputations(), std::uint64_t(1));
+
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    const auto checked = checkEditorSql(sql, quesail::DatabaseKind::PostgreSQL, "app", "public",
+                                        cancel, {}, false, {}, {}, true, {}, snap1);
+    QVERIFY(checked.diagnostics.isEmpty());
+    // checkEditorSql reuses the shared syntax compilation when language options match,
+    // or caches a matching syntaxCompilation variant cleanly on the snapshot.
+    const auto countAfterCheck = snap1->syntaxComputations();
+    QVERIFY(countAfterCheck >= std::uint64_t(1));
+    const auto checkedAgain = checkEditorSql(sql, quesail::DatabaseKind::PostgreSQL, "app", "public",
+                                             cancel, {}, false, {}, {}, true, {}, snap1);
+    QVERIFY(checkedAgain.diagnostics.isEmpty());
+    QCOMPARE(snap1->syntaxComputations(), countAfterCheck);
+
+    // Multi-byte UTF-8 byte offset -> UTF-16 offset accuracy around '中文'
+    const QByteArray utf8 = snap1->utf8();
+    const int labelByteOffset = utf8.indexOf("label");
+    QVERIFY(labelByteOffset > 0);
+    QCOMPARE(snap1->utf16OffsetForByte(std::size_t(labelByteOffset)), sql.indexOf("label"));
+
+    // Editing invalidates snapshot and increments revision
+    editor.setPlainText(sql + QStringLiteral("\nSELECT 1;"));
+    const auto snap3 = editor.documentSnapshot();
+    QVERIFY(snap3 != nullptr);
+    QVERIFY(snap3.get() != snap1.get());
+    QVERIFY(snap3->revision() != snap1->revision());
 }
 
 void UiTest::queryToolbarHitTargetsFollowTheVisibleTab() {
@@ -3460,6 +3627,12 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
     auto *settings = window.findChild<QAction *>("applicationSettingsAction");
     QVERIFY(pane);
     QVERIFY(settings);
+    const auto restoreUiFont = qScopeGuard([] { quesail::ui::setActiveUiFont({}, 12); });
+    const auto bundled = quesail::ui::bundledUiFontFamilies();
+    QVERIFY(bundled.contains(QStringLiteral("Inter")));
+    QVERIFY(bundled.contains(QStringLiteral("LXGW Neo XiHei")));
+    QVERIFY(quesail::ui::resolvedUiFontFamilyCss(QString{}).contains(QStringLiteral("LXGW Neo XiHei")));
+    QVERIFY(quesail::ui::resolvedUiFontFamilyCss(QStringLiteral("Inter")).startsWith(QStringLiteral("\"Inter\",")));
     const auto oldFont = pane->editor->font();
     const auto oldText = pane->editor->toPlainText();
     QString chosen;
@@ -3481,6 +3654,20 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
                 break;
             }
         dialog->findChild<QSpinBox *>("settingsEditorFontSize")->setValue(19);
+        auto *uiFamilies = dialog->findChild<QComboBox *>("settingsUiFontFamily");
+        auto *uiSize = dialog->findChild<QSpinBox *>("settingsUiFontSize");
+        auto *uiImport = dialog->findChild<QPushButton *>("settingsImportUiFont");
+        if (!uiFamilies || !uiSize || !uiImport) {
+            dialog->reject();
+            return;
+        }
+        const int xihaiIdx = uiFamilies->findData(QStringLiteral("LXGW Neo XiHei"));
+        if (xihaiIdx < 0) {
+            dialog->reject();
+            return;
+        }
+        uiFamilies->setCurrentIndex(xihaiIdx);
+        uiSize->setValue(14);
         previewMatches = preview->font().pointSize() == 19 &&
             preview->font().family().compare(chosen, Qt::CaseInsensitive) == 0 &&
             pane->editor->font() == oldFont;
@@ -3489,7 +3676,12 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
     settings->trigger();
     QVERIFY(!chosen.isEmpty());
     QVERIFY(previewMatches);
-    QCOMPARE(loadApplicationSettings(quesail::localStorePath(dir.path())).editorFontFamily, chosen);
+    const auto savedPrefs = loadApplicationSettings(quesail::localStorePath(dir.path()));
+    QCOMPARE(savedPrefs.editorFontFamily, chosen);
+    QCOMPARE(savedPrefs.uiFontFamily, QStringLiteral("LXGW Neo XiHei"));
+    QCOMPARE(savedPrefs.uiFontSize, 14);
+    QCOMPARE(quesail::ui::currentUiFontFamily(), QStringLiteral("LXGW Neo XiHei"));
+    QCOMPARE(quesail::ui::currentUiFontSizePx(), 14);
     QCOMPARE(pane->editor->font().pointSize(), 19);
     QCOMPARE(pane->editor->font().family().compare(chosen, Qt::CaseInsensitive), 0);
     QCOMPARE(pane->editor->toPlainText(), oldText);

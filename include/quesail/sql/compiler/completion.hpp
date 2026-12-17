@@ -1,6 +1,7 @@
 #pragma once
-#include "compiler.hpp"
+#include "catalog.hpp"
 #include "formatter.hpp"
+#include <unordered_map>
 namespace quesail::sql::compiler {
 enum class CompletionKind {
   Keyword,
@@ -41,6 +42,8 @@ struct CompletionOptions {
   bool suggestSequenceNames = true;
   // Automatic popups must leave Enter available when naming a new alias.
   bool automatic = false;
+  // Optional lower-case object/column MRU weights from host session history.
+  std::unordered_map<std::string, int> recentUsage = {};
 };
 struct CompletionResult {
   std::vector<CompletionItem> items;

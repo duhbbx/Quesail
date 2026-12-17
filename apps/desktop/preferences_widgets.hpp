@@ -146,6 +146,7 @@ protected:
 inline void applyPreferencesTheme(QDialog& dialog) {
     const auto spec = quesail::activeThemeSpec();
     const auto &c = spec.colors;
+    const int basePx = currentUiFontSizePx();
     applyTheme(&dialog, spec);
     dialog.setStyleSheet(dialog.styleSheet() + QStringLiteral(R"(
         QDialog#applicationSettings, QWidget#settingsContent { background:%1; }
@@ -154,14 +155,14 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QListWidget#settingsCategories::item { padding:9px 9px; margin:2px 0; border:1px solid transparent; border-radius:7px; color:%4; }
         QListWidget#settingsCategories::item:hover { background:%5; }
         QListWidget#settingsCategories::item:selected { background:%6; border-color:%7; color:%8; }
-        QLabel#settingsPageTitle { font-size:20px; font-weight:650; color:%4; }
+        QLabel#settingsPageTitle { font-size:%18px; font-weight:650; color:%4; }
         QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:7px; padding:5px 8px; min-height:20px; color:%4; }
         QLineEdit#settingsSearch:focus { border-color:%10; background:%11; }
         QScrollArea#preferenceScroll, QWidget#settingsPage { background:%1; border:0; }
         QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:%1; }
-        QLabel#preferenceSection { font-size:13px; font-weight:650; color:%12; padding:1px 2px; }
+        QLabel#preferenceSection { font-size:%19px; font-weight:650; color:%12; padding:1px 2px; }
         QLabel#preferenceLabel { font-weight:500; color:%4; }
-        QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:11px; color:%13; }
+        QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:%20px; color:%13; }
         QLabel#aiEmptyProfiles { background:%9; color:%13; border:1px dashed %3; border-radius:7px; padding:10px; }
         QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:%11; border:1px solid %3; border-radius:6px; color:%4; }
         QTreeWidget#aiProfileList::item, QTreeWidget#mcpToolList::item { padding:3px 5px; }
@@ -197,7 +198,10 @@ inline void applyPreferencesTheme(QDialog& dialog) {
                              .arg(c.bgCanvas, c.bgSubtle, c.border, c.textPrimary, c.bgHover,
                                   c.accentSoft, c.accentBorder, c.accentText, c.bgPanelHeader,
                                   c.borderFocus, c.bgSurface, c.textSecondary, c.textMuted,
-                                  c.textDisabled, c.borderSubtle, c.accent, c.accentHover));
+                                  c.textDisabled, c.borderSubtle, c.accent, c.accentHover)
+                             .arg(basePx + 8)
+                             .arg(basePx + 1)
+                             .arg(qMax(10, basePx - 1)));
 }
 
 } // namespace quesail::ui

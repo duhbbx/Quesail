@@ -7,6 +7,7 @@
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
 #include <QApplication>
 #include <QClipboard>
@@ -182,11 +183,12 @@ public:
         result.diagnostics = c->diagnostics;
       else {
         result = opt::optimize(c->model, &combined, request.options);
-        if (result.ok() && request.dialect==sc::Dialect::PostgreSQL) {
+        const sc::DialectProfile planProfile{request.dialect, quesail::compilerExtensionFor(request.kind)};
+        if (result.ok() && opt::supportsPlanSqlGeneration(planProfile)) {
           sc::GenerationOptions generation;
           generation.maxBytes=256*1024;
           generation.shouldStop=language.shouldStop;
-          auto preview=opt::generatePlanSql(result,generation);
+          auto preview=opt::generatePlanSql(result,planProfile,generation);
           if (preview.ok()) {
             sc::FormatOptions format;
             format.language=language;
@@ -232,6 +234,12 @@ class Dialog final : public quesail::ui::Dialog {
   QStandardItemModel *statistics;
   QPlainTextEdit *report;
   SqlReadOnlyView *planSql=nullptr;
+  QPlainTextEdit *liveExplainInput = nullptr;
+  quesail::ui::Button *compareLiveBtn = nullptr;
+  QLabel *liveCompareStatus = nullptr;
+  QListWidget *liveCompareFindings = nullptr;
+  opt::PhysicalPlan lastBestPlan;
+  bool hasLastBestPlan = false;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
   bool loaded = false;
@@ -259,13 +267,94 @@ class Dialog final : public quesail::ui::Dialog {
     advice->clear();
     rules->clear();
     report->clear();
+    loaded = false;
+    hasLastBestPlan = false;
+    lastBestPlan = {};
+    if (compareLiveBtn)
+      compareLiveBtn->setEnabled(false);
+    if (liveCompareFindings)
+      liveCompareFindings->clear();
+    if (liveCompareStatus)
+      liveCompareStatus->setText("粘贴目标数据库 EXPLAIN 输出后点击「对比实库计划」。");
     if (planSql) {
       planSql->setSourceSql({});
-      planSql->setPlaceholderText("分析后显示可生成的 PostgreSQL 计划 SQL。");
+      planSql->setPlaceholderText("分析后显示可生成的优化计划 SQL。");
     }
     reportBytes.clear();
     status->setText(
         "更改后请重新分析。成本为通用相对单位，缺少统计时使用假设值。");
+  }
+  void compareLiveExplain() {
+    if (!liveCompareStatus || !liveCompareFindings || !liveExplainInput)
+      return;
+    liveCompareFindings->clear();
+    if (!loaded || !hasLastBestPlan || !lastBestPlan.root) {
+      liveCompareStatus->setText("请先运行本地 SQL 分析，再对比实库 EXPLAIN。");
+      return;
+    }
+    const auto text = liveExplainInput->toPlainText().trimmed();
+    if (text.isEmpty()) {
+      liveCompareStatus->setText("请粘贴来自目标数据库的 EXPLAIN / EXPLAIN ANALYZE 输出。");
+      return;
+    }
+    const auto livePlan =
+        opt::parseLiveExplain(base.dialect, text.toUtf8().toStdString());
+    if (!livePlan.parsed || livePlan.roots.empty()) {
+      liveCompareStatus->setText("未能解析该 EXPLAIN 输出；请确认粘贴了完整的 JSON 或文本计划。");
+      return;
+    }
+    const auto cmp = opt::compareEstimatedAndLivePlan(lastBestPlan, livePlan);
+    auto severityLabel = [](opt::PlanDiffSeverity s) -> QString {
+      switch (s) {
+      case opt::PlanDiffSeverity::Info:
+        return quesail::trText(QStringLiteral("提示"));
+      case opt::PlanDiffSeverity::Warning:
+        return quesail::trText(QStringLiteral("警告"));
+      case opt::PlanDiffSeverity::Critical:
+        return quesail::trText(QStringLiteral("严重"));
+      }
+      return {};
+    };
+    auto diffKindLabel = [](opt::PlanDiffKind k) -> QString {
+      switch (k) {
+      case opt::PlanDiffKind::AccessPathMismatch:
+        return quesail::trText(QStringLiteral("访问路径差异"));
+      case opt::PlanDiffKind::CardinalityDrift:
+        return quesail::trText(QStringLiteral("基数估计偏差"));
+      case opt::PlanDiffKind::JoinAlgorithmMismatch:
+        return quesail::trText(QStringLiteral("连接算法差异"));
+      case opt::PlanDiffKind::MissingLiveIndexUsage:
+        return quesail::trText(QStringLiteral("未命中索引"));
+      }
+      return {};
+    };
+    liveCompareStatus->setText(
+        quesail::trText(QStringLiteral("%1 · 共 %2 项差异%3"))
+            .arg(cmp.compatible
+                     ? quesail::trText(QStringLiteral("本地估计与实库执行计划基本一致"))
+                     : quesail::trText(QStringLiteral("检测到本地估计与实库执行存在差异")))
+            .arg(qulonglong(cmp.findings.size()))
+            .arg(cmp.summary.empty()
+                     ? QString{}
+                     : QStringLiteral(" · ") + QString::fromStdString(cmp.summary)));
+    for (const auto &f : cmp.findings) {
+      if (liveCompareFindings->count() >= 512)
+        break;
+      new QListWidgetItem(
+          quesail::trText(QStringLiteral("[%1 · %2] %3\n本地：%4\n实库：%5\n建议：%6"))
+              .arg(severityLabel(f.severity),
+                   diffKindLabel(f.kind),
+                   name(f.object),
+                   name(f.localDetail),
+                   name(f.liveDetail),
+                   name(f.recommendation)),
+          liveCompareFindings);
+    }
+    if (cmp.findings.empty()) {
+      new QListWidgetItem(
+          quesail::trText(QStringLiteral("未检测到明显访问路径、连接算法或基数偏差。")),
+          liveCompareFindings);
+    }
   }
   opt::MemoryStatistics manual() {
     auto out = base.manual;
@@ -314,8 +403,13 @@ class Dialog final : public quesail::ui::Dialog {
       if (!w.id || w.id >= plan.nodes.size() || w.depth > 128)
         continue;
       const auto &n = plan.nodes[w.id];
+      QString opLabel = name(opt::physicalKindName(n.kind));
+      if (n.kind == opt::PhysicalKind::IndexScan && n.indexOnly)
+        opLabel = QStringLiteral("Index Only Scan");
+      if (n.backwardIndexScan)
+        opLabel += QStringLiteral(" (Backward)");
       auto *item = new QTreeWidgetItem(QStringList{
-          name(opt::physicalKindName(n.kind)),
+          opLabel,
           name(n.object) + (n.index.empty() ? "" : " / " + name(n.index)),
           QString::number(n.rows, 'g', 7),
           QString::number(n.total.score(weights), 'g', 7),
@@ -354,12 +448,19 @@ class Dialog final : public quesail::ui::Dialog {
       return;
     }
     loaded = true;
+    lastBestPlan = result.best;
+    hasLastBestPlan = (result.best.root != 0);
+    if (compareLiveBtn)
+      compareLiveBtn->setEnabled(hasLastBestPlan);
+    if (hasLastBestPlan && liveExplainInput &&
+        !liveExplainInput->toPlainText().trimmed().isEmpty())
+      compareLiveExplain();
     tree(best, result.best, result.weights);
     tree(baseline, result.baseline, result.weights);
     if (planSql) {
       planSql->setSourceSql(preview);
       if (!previewError.isEmpty())
-        planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成 PostgreSQL SQL。\n%1")).arg(previewError));
+        planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成目标方言 SQL。\n%1")).arg(previewError));
     }
 
     {
@@ -607,15 +708,41 @@ public:
     tabs->addTab(baseline, "基线计划");
     tabs->addTab(advice, "建议 / 诊断");
     tabs->addTab(rules, "规则轨迹");
-    if (base.dialect==sc::Dialect::PostgreSQL) {
+    const sc::DialectProfile planProfile{base.dialect, quesail::compilerExtensionFor(base.kind)};
+    if (opt::supportsPlanSqlGeneration(planProfile)) {
       planSql=new SqlReadOnlyView;
-      planSql->setDialect(sc::Dialect::PostgreSQL);
+      planSql->setDialect(base.dialect);
       planSql->setObjectName("optimizationPlanSql");
       planSql->setFormatStyle(base.formatting);
       const auto sqlTab = tabs->addTab(planSql->withActions(),"计划 SQL");
       tabs->setTabToolTip(sqlTab,"显示启发式改写后的逻辑计划 SQL。");
     }
     tabs->addTab(report, "报告 JSON");
+    auto *liveComparePane = new QWidget;
+    auto *liveLayout = new QVBoxLayout(liveComparePane);
+    liveLayout->setContentsMargins(6, 6, 6, 6);
+    auto *liveIntro = new QLabel(
+        "粘贴来自实库的 EXPLAIN / EXPLAIN (FORMAT JSON) 输出，与本地优化器候选计划对比索引访问、连接算法及基数偏差。");
+    liveIntro->setWordWrap(true);
+    liveLayout->addWidget(liveIntro);
+    liveExplainInput = new QPlainTextEdit;
+    liveExplainInput->setObjectName("optimizationLiveExplainInput");
+    liveExplainInput->setPlaceholderText("在此粘贴实库 EXPLAIN 输出（JSON 或文本）");
+    liveLayout->addWidget(liveExplainInput, 1);
+    auto *liveBar = new QHBoxLayout;
+    compareLiveBtn = new quesail::ui::Button("对比实库计划", "compareLiveExplainNow");
+    compareLiveBtn->setEnabled(false);
+    liveCompareStatus = new QLabel;
+    liveCompareStatus->setWordWrap(true);
+    liveCompareStatus->setObjectName("optimizationLiveCompareStatus");
+    liveBar->addWidget(compareLiveBtn);
+    liveBar->addWidget(liveCompareStatus, 1);
+    liveLayout->addLayout(liveBar);
+    liveCompareFindings = new QListWidget;
+    liveCompareFindings->setWordWrap(true);
+    liveCompareFindings->setObjectName("optimizationLiveCompareFindings");
+    liveLayout->addWidget(liveCompareFindings, 1);
+    tabs->addTab(liveComparePane, "实库 EXPLAIN 对比");
     splitter->addWidget(tabs);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 1);
@@ -639,6 +766,8 @@ public:
     footer->addWidget(close);
     layout->addLayout(footer);
     connect(analyze, &QToolButton::clicked, this, [this] { start(); });
+    if (compareLiveBtn)
+      connect(compareLiveBtn, &QToolButton::clicked, this, [this] { compareLiveExplain(); });
     connect(save, &QToolButton::clicked, this, [this] { start(true); });
     connect(cancel, &QToolButton::clicked, this, [this] {
       invalidate();

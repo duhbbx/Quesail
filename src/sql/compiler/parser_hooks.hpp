@@ -1,0 +1,158 @@
+#pragma once
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
+namespace quesail::sql::compiler {
+
+class Parser;
+
+struct DialectCapabilities {
+  bool nullOrdering = false;
+  bool fullJoin = true;
+  bool tableAliasWithAS = true;
+  bool allowsGlobalTemporaryTables = false;
+  bool supportsGeneratedIdentity = false;
+};
+
+struct ParserStmtHooks {
+  void (*beforeStatementParsed)(Parser &) = nullptr;
+  void (*afterStatementParsed)(Parser &, const Statement &) = nullptr;
+  void (*finishDialectStatement)(Parser &, Statement &) = nullptr;
+  Statement (*inspectionStatement)(Parser &) = nullptr;
+  bool (*dialectExplainAhead)(const Parser &) = nullptr;
+  Statement (*dialectExplain)(Parser &) = nullptr;
+  bool (*dialectPreparedAhead)(const Parser &) = nullptr;
+  Statement (*dialectPrepared)(Parser &) = nullptr;
+  Statement (*pragmaStatement)(Parser &) = nullptr;
+  Statement (*vacuumStatement)(Parser &) = nullptr;
+  Statement (*postgresMaintenanceStatement)(Parser &) = nullptr;
+  Statement (*postgresPublicationStatement)(Parser &) = nullptr;
+  Statement (*postgresSubscriptionStatement)(Parser &) = nullptr;
+  Statement (*copyStatement)(Parser &) = nullptr;
+  Statement (*triggerStatement)(Parser &) = nullptr;
+  Statement (*packageStatement)(Parser &) = nullptr;
+  bool (*sessionStatementAhead)(const Parser &) = nullptr;
+  Statement (*sessionStatement)(Parser &) = nullptr;
+  bool (*privilegeStatementAhead)(const Parser &) = nullptr;
+  Statement (*privilegeStatement)(Parser &) = nullptr;
+  bool (*callAhead)(const Parser &) = nullptr;
+  Statement (*callStatement)(Parser &) = nullptr;
+  Statement (*update)(Parser &) = nullptr;
+  void (*beforeWriteReturning)(Parser &, Statement &) = nullptr;
+  void (*writeStatementTail)(Parser &, Statement &) = nullptr;
+  bool (*setTransactionCharacteristicsAhead)(const Parser &) = nullptr;
+  bool (*dialectTransactionCharacteristic)(Parser &, TransactionSyntax &) = nullptr;
+  void (*noteTransactionOptions)(Parser &, const TransactionSyntax &) = nullptr;
+  Statement (*refreshMaterializedView)(Parser &) = nullptr;
+  void (*dmlTop)(Parser &, Statement &) = nullptr;
+  void (*dialectInsertSourcePrefix)(Parser &, Statement &) = nullptr;
+  bool (*dialectInsertValues)(Parser &, Statement &) = nullptr;
+  std::optional<NativeUpsertMode> (*nativeUpsertMode)(const Parser &) = nullptr;
+  void (*nativeUpsertTail)(Parser &, Statement &) = nullptr;
+};
+
+struct ParserQueryHooks {
+  bool (*specializedSelect)(Parser &, SelectStatement &) = nullptr;
+  void (*selectBeforeQuantifier)(Parser &, SelectStatement &) = nullptr;
+  void (*selectAfterProjections)(Parser &, SelectStatement &, bool) = nullptr;
+  bool (*customWildcardProjection)(Parser &, Projection &, std::size_t) = nullptr;
+  bool (*historicalReadAhead)(const Parser &) = nullptr;
+  void (*historicalReadClause)(Parser &, SelectStatement &) = nullptr;
+  void (*afterSelectFrom)(Parser &, SelectStatement &) = nullptr;
+  bool (*dialectGroupingClause)(Parser &, SelectStatement &) = nullptr;
+  void (*beforeSelectHaving)(Parser &, SelectStatement &) = nullptr;
+  void (*fromPrimarySuffix)(Parser &, TableSource &) = nullptr;
+  std::optional<JoinKind> (*dialectJoinOperator)(Parser &, Relation &) = nullptr;
+  void (*beforeJoinCondition)(Parser &, Relation &) = nullptr;
+  bool (*dialectJoinCondition)(Parser &, Relation &) = nullptr;
+  void (*hierarchyClause)(Parser &, SelectStatement &) = nullptr;
+  void (*rowPreferenceClause)(Parser &, Statement &) = nullptr;
+  void (*selectAfterBody)(Parser &, SelectStatement &) = nullptr;
+  void (*beforeSelectOrder)(Parser &, SelectStatement &) = nullptr;
+  void (*lockingRead)(Parser &, SelectStatement &) = nullptr;
+  void (*queryOutputTail)(Parser &, Statement &) = nullptr;
+  void (*namedTableReference)(Parser &, TableSource &, bool, NameCompletionKind) = nullptr;
+  void (*tableRevision)(Parser &, TableSource &, bool) = nullptr;
+  void (*tableRevisionAfterAlias)(Parser &, TableSource &, bool) = nullptr;
+  bool (*dialectRowSourceAhead)(const Parser &) = nullptr;
+  TableSource (*dialectRowSource)(Parser &) = nullptr;
+  std::optional<TableSource> (*dialectLateralJoin)(Parser &) = nullptr;
+  void (*implicitRowSource)(Parser &, TableSource &, const std::unordered_set<std::string> &) = nullptr;
+  ExprId (*limitValue)(Parser &) = nullptr;
+  std::string_view (*requiredFromMessage)(const Parser &) = nullptr;
+};
+
+struct ParserExprHooks {
+  bool (*functionNameToken)(const Parser &) = nullptr;
+  bool (*typeNameToken)(const Parser &) = nullptr;
+  bool (*contextualIdentifier)(const Parser &, std::string_view) = nullptr;
+  bool (*bareProjectionAliasToken)(const Parser &) = nullptr;
+  int (*precedence)(const Parser &, std::string_view) = nullptr;
+  ExprId (*dialectPredicate)(Parser &, ExprId, int) = nullptr;
+  bool (*scalarWithAhead)(const Parser &) = nullptr;
+};
+
+struct ParserDdlHooks {
+  void (*createVirtualTable)(Parser &, DdlSyntax &) = nullptr;
+  bool (*allowsCreateOrReplace)(const Parser &, ObjectKind) = nullptr;
+  bool (*customInlineIndexAhead)(const Parser &, std::size_t) = nullptr;
+  BasicTableIndex<NamePart> (*customInlineIndex)(Parser &, const DdlSyntax &) = nullptr;
+  void (*customIndexTail)(Parser &, DdlSyntax &) = nullptr;
+  bool (*customConstraintColumns)(Parser &, BasicConstraint<NamePart, QualifiedName> &) = nullptr;
+  void (*customConstraintTail)(Parser &, BasicConstraint<NamePart, QualifiedName> &) = nullptr;
+  bool (*takeGlobalIndexPrefix)(Parser &, DdlSyntax &) = nullptr;
+  void (*columnTypeOptions)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
+  bool (*customColumnGeneration)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
+  bool (*customColumnType)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
+  bool (*customGeneratedAs)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &, IdentityKind) = nullptr;
+  bool (*customIdentityOptions)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
+  void (*createTableQueryTail)(Parser &, DdlSyntax &) = nullptr;
+  void (*materializedViewQueryTail)(Parser &, DdlSyntax &) = nullptr;
+  void (*layoutKeyColumns)(Parser &, const DdlSyntax &, std::vector<NamePart> &) = nullptr;
+  void (*validateColumnType)(Parser &, const BasicTypeSpec<QualifiedName> &) = nullptr;
+  void (*dialectTableHints)(Parser &) = nullptr;
+  IndexElement (*mysqlIndexKey)(Parser &, const DdlSyntax &, bool, bool, bool) = nullptr;
+  bool (*createDialectNamespace)(Parser &, DdlSyntax &) = nullptr;
+  void (*alterDialectPrefix)(Parser &, DdlSyntax &) = nullptr;
+  bool (*alterDialectTableAction)(Parser &, const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) = nullptr;
+  bool (*alterDialectTableOption)(Parser &, DdlSyntax &) = nullptr;
+  bool (*alterColumnTypeOption)(Parser &, BasicAlterAction<NamePart, QualifiedName> &) = nullptr;
+  void (*materializedViewOptions)(Parser &, DdlSyntax &) = nullptr;
+  void (*commentDialectTarget)(Parser &, DdlSyntax &) = nullptr;
+  bool (*dropDialectDdl)(Parser &, DdlSyntax &) = nullptr;
+  void (*sequenceOptions)(Parser &, DdlSyntax &, bool) = nullptr;
+};
+
+struct ParserTypeHooks {
+  void (*typePrefix)(Parser &, BasicTypeSpec<QualifiedName> &) = nullptr;
+  bool (*allowsNumericTypeModifier)(const Parser &, const BasicTypeSpec<QualifiedName> &, std::string_view) = nullptr;
+};
+
+struct ParserHooks {
+  ParserStmtHooks stmt;
+  ParserQueryHooks query;
+  ParserExprHooks expr;
+  ParserDdlHooks ddl;
+  ParserTypeHooks type;
+};
+
+namespace detail {
+std::size_t dorisCollectionPathLimit();
+bool isClickHouseArrayFunction(std::string_view name);
+bool isMySqlCanonicalUserVariable(std::string_view name);
+bool hasOracleCollectionMethod(std::string_view name);
+bool isOracleNullFunction(DialectProfile profile, std::string_view name);
+bool isPostgresReservedOrTypeFunctionKeyword(std::string_view upper);
+bool isPostgresSimilarMatchOperator(std::string_view op);
+bool isSqlServerQuoteChangingSet(const std::vector<Token> &tokens, std::size_t index, Compilation &context);
+std::optional<bool> sqlServerQuotedIdentifierChange(const SqlServerSet &syntax);
+bool isSqlServerBatchExclusiveDdl(StatementKind kind, ObjectKind object);
+std::optional<std::string> parseTrinoBinaryLiteralDigits(std::string_view payload, bool unicodeWhitespace);
+} // namespace detail
+
+} // namespace quesail::sql::compiler

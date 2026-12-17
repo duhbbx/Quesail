@@ -265,6 +265,25 @@ void statistics(std::ostream &out, const std::vector<TableStatistics> &tables) {
         out << ",\"nullFraction\":" << *c.nullFraction;
       if (c.averageBytes)
         out << ",\"averageBytes\":" << *c.averageBytes;
+      if (!c.mcv.empty()) {
+        out << ",\"mcv\":[";
+        for (std::size_t m = 0; m < c.mcv.size(); ++m) {
+          if (m) out << ',';
+          out << "{\"value\":" << json(c.mcv[m].value) << ",\"frequency\":" << c.mcv[m].frequency << '}';
+        }
+        out << ']';
+      }
+      if (!c.histogram.empty()) {
+        out << ",\"histogram\":[";
+        for (std::size_t h = 0; h < c.histogram.size(); ++h) {
+          if (h) out << ',';
+          out << "{\"lower\":" << c.histogram[h].lower
+              << ",\"upper\":" << c.histogram[h].upper
+              << ",\"frequency\":" << c.histogram[h].frequency
+              << ",\"distinct\":" << c.histogram[h].distinct << '}';
+        }
+        out << ']';
+      }
       out << '}';
     }
     out << "],\"indexes\":[";
@@ -286,7 +305,13 @@ void statistics(std::ostream &out, const std::vector<TableStatistics> &tables) {
         out << ",\"pages\":" << *index.pages;
       out << '}';
     }
-    out << "]}";
+    if (t.partitioning) {
+      out << "],\"partitioning\":{\"column\":" << json(t.partitioning->column)
+          << ",\"totalPartitions\":" << t.partitioning->totalPartitions << '}';
+      out << '}';
+    } else {
+      out << "]}";
+    }
   }
   out << ']';
 }
@@ -345,6 +370,49 @@ void plan(std::ostream &out, const PhysicalPlan &p) {
     }
     if (n.assumedIterations)
       out << ",\"assumedIterations\":" << *n.assumedIterations;
+    if (n.indexOnly)
+      out << ",\"indexOnly\":true";
+    if (n.backwardIndexScan)
+      out << ",\"backwardIndexScan\":true";
+    if (!n.indexSeekColumns.empty()) {
+      out << ",\"indexSeekColumns\":[";
+      for (std::size_t i = 0; i < n.indexSeekColumns.size(); ++i) {
+        if (i) out << ',';
+        out << json(n.indexSeekColumns[i]);
+      }
+      out << ']';
+    }
+    if (n.indexResidualPredicates > 0)
+      out << ",\"indexResidualPredicates\":" << n.indexResidualPredicates;
+    if (n.totalPartitions > 0)
+      out << ",\"totalPartitions\":" << n.totalPartitions
+          << ",\"scannedPartitions\":" << n.scannedPartitions;
+    if (n.cteMaterialized)
+      out << ",\"cteMaterialized\":true";
+    if (n.topNPerGroupLimit)
+      out << ",\"topNPerGroupLimit\":" << *n.topNPerGroupLimit;
+    const bool emitOrderKeys = std::any_of(n.orderKeys.begin(), n.orderKeys.end(),
+        [](const OrderKey &k) { return k.descending || !k.nullOrdering.empty(); });
+    if (n.distribution.kind != DistributionKind::Any) {
+      out << ",\"distribution\":{\"kind\":" << json(distributionKindName(n.distribution.kind))
+          << ",\"keys\":[";
+      for (std::size_t i = 0; i < n.distribution.keys.size(); ++i) {
+        if (i) out << ',';
+        column(out, n.distribution.keys[i]);
+      }
+      out << "]}";
+    }
+    if (emitOrderKeys) {
+      out << ",\"orderKeys\":[";
+      for (std::size_t i = 0; i < n.orderKeys.size(); ++i) {
+        if (i) out << ',';
+        out << "{\"column\":";
+        column(out, n.orderKeys[i].column);
+        out << ",\"descending\":" << (n.orderKeys[i].descending ? "true" : "false")
+            << ",\"nullOrdering\":" << json(n.orderKeys[i].nullOrdering) << '}';
+      }
+      out << ']';
+    }
     out << '}';
     for (auto it = n.inputs.rbegin(); it != n.inputs.rend(); ++it)
       work.push_back(*it);

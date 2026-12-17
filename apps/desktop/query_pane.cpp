@@ -18,6 +18,7 @@
 #include <algorithm>
 #include "message_dialog.hpp"
 #include <QActionGroup>
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -265,6 +266,36 @@ void QueryPane::connectControls() {
             &QueryPane::requestConversion);
     connect(editor, &SqlEditor::optimizationRequested, this,
             &QueryPane::requestOptimization);
+    if (problemsPane) {
+        connect(editor, &SqlEditor::diagnosticsChanged, this, [this] {
+            problemsPane->setDiagnostics(editor->diagnostics(), editor->document(), editor->isReadOnly());
+            const int idx = resultTabs->indexOf(problemsPane);
+            if (idx >= 0) {
+                const int n = problemsPane->totalCount();
+                resultTabs->setTabText(idx, n > 0 ? quesail::trText(QStringLiteral("问题 (%1)")).arg(n)
+                                                  : quesail::trText(QStringLiteral("问题")));
+            }
+        });
+        connect(problemsPane, &SqlProblemsPane::navigateRequested, this, [this](int begin, int) {
+            if (!editor || !editor->document())
+                return;
+            const int maxPos = qMax(0, editor->document()->characterCount() - 1);
+            QTextCursor tc(editor->document());
+            tc.setPosition(qBound(0, begin, maxPos));
+            editor->setTextCursor(tc);
+            editor->centerCursor();
+            editor->setFocus();
+        });
+        connect(problemsPane, &SqlProblemsPane::fixAllRequested, this, [this] {
+            if (editor)
+                editor->applyAllQuickFixes();
+        });
+        connect(problemsPane, &SqlProblemsPane::applyQuickFixRequested, this,
+                [this](const SqlQuickFix &fix) {
+            if (editor)
+                editor->applyQuickFix(fix);
+        });
+    }
     connect(connection, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] { emit contextChangeRequested(QueryContextPart::Connection); });
     connect(databaseContext, QOverload<int>::of(&QComboBox::activated), this,
@@ -525,16 +556,29 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
     });
     if (page->inspectorBtn && page->inspectorDrawer) {
         connect(page->inspectorBtn, &QToolButton::toggled, page, [this, page](bool checked) {
+            syncTransposedGrid(page);
             page->inspectorDrawer->setVisible(checked);
             if (checked) {
-                if (page->bodySplitter)
-                    page->bodySplitter->setSizes({qMax(400, width() - 340), 340});
+                if (page->bodySplitter) {
+                    QList<int> sizes(page->bodySplitter->count(), 0);
+                    QWidget *mainView = (page->transposedGrid && page->transposedGrid->isVisible())
+                        ? static_cast<QWidget *>(page->transposedGrid)
+                        : static_cast<QWidget *>(page->grid);
+                    const int mainIdx = page->bodySplitter->indexOf(mainView);
+                    const int drawerIdx = page->bodySplitter->indexOf(page->inspectorDrawer);
+                    if (mainIdx >= 0)
+                        sizes[mainIdx] = qMax(400, width() - 340);
+                    if (drawerIdx >= 0)
+                        sizes[drawerIdx] = 340;
+                    page->bodySplitter->setSizes(sizes);
+                }
                 updateSelectionInspector(page->grid);
             }
         });
         connect(page->inspectorDrawer, &quesail::ui::CellInspectorDrawer::closeRequested, page, [page] {
-            if (page->inspectorBtn)
-                page->inspectorBtn->setChecked(false);
+            // Closing the detail drawer keeps the table transposed until inspectorBtn is clicked again.
+            if (page->inspectorDrawer)
+                page->inspectorDrawer->hide();
         });
     }
     if (page->piiMaskBtn) {
@@ -548,6 +592,7 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
                 page->model->setResult(page->unmaskedResult);
             if (page->isPrimary && chartView && resultTabs->currentWidget() == chartView)
                 chartView->setResult(page->model->displayedResult());
+            syncTransposedGrid(page);
             updateSelectionInspector(page->grid);
         });
     }
@@ -757,7 +802,90 @@ void QueryPane::applyMongoViewMode(const QString &mode) {
     }
     if (jsonActive)
         refreshMongoJsonView();
+    if (primaryPage_->inspectorBtn && primaryPage_->inspectorBtn->isChecked()) {
+        if (jsonActive)
+            primaryPage_->inspectorBtn->setChecked(false);
+        else
+            syncTransposedGrid(primaryPage_);
+    }
     updatePageColumnActions(primaryPage_);
+}
+
+void QueryPane::syncTransposedGrid(QueryResultPage *page) {
+    if (!page || !page->initialized || !page->transposedGrid)
+        return;
+    const bool active = page->inspectorBtn && page->inspectorBtn->isChecked();
+    const bool mongoJsonVisible = page->isPrimary && page->mongoJsonPanel && page->mongoJsonPanel->isVisible();
+    if (!active) {
+        page->transposedGrid->hide();
+        if (page->grid)
+            page->grid->setVisible(!mongoJsonVisible);
+        return;
+    }
+
+    QAbstractTableModel *prevModel = page->transposedModel;
+    page->transposedModel.clear();
+    if (auto *oldSel = page->transposedGrid->selectionModel(); oldSel && oldSel->parent() == page->transposedGrid)
+        oldSel->deleteLater();
+    page->transposedGrid->setModel(nullptr);
+    if (prevModel)
+        prevModel->deleteLater();
+
+    auto *srcModel = page->grid ? page->grid->model() : nullptr;
+    auto *transposed = quesail::ui::createTransposedResultModel(srcModel, 500, page->transposedGrid);
+    page->transposedModel = transposed;
+    page->transposedGrid->setModel(transposed);
+
+    bool hasTypes = false;
+    bool hasComments = false;
+    if (transposed) {
+        const int fieldCount = transposed->rowCount();
+        for (int r = 0; r < fieldCount; ++r) {
+            if (!transposed->index(r, 1).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasTypes = true;
+            if (!transposed->index(r, 2).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasComments = true;
+            if (hasTypes && hasComments)
+                break;
+        }
+    }
+    page->transposedGrid->setColumnHidden(1, !hasTypes);
+    page->transposedGrid->setColumnHidden(2, !hasComments);
+    page->transposedGrid->setColumnWidth(0, 180);
+    quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freezeTransposedFieldColumns_);
+    quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
+
+    if (auto *sel = page->transposedGrid->selectionModel()) {
+        const QPointer<QueryResultPage> pageGuard(page);
+        connect(sel, &QItemSelectionModel::currentChanged, page,
+                [this, pageGuard](const QModelIndex &cur, const QModelIndex &) {
+                    if (!pageGuard || !pageGuard->grid || !pageGuard->grid->model() || !cur.isValid())
+                        return;
+                    auto *gridModel = pageGuard->grid->model();
+                    const int fieldRow = cur.row();
+                    if (fieldRow < 0 || fieldRow >= gridModel->columnCount() || gridModel->rowCount() <= 0)
+                        return;
+                    const int srcRow = cur.column() >= 3
+                        ? qBound(0, cur.column() - 3, gridModel->rowCount() - 1)
+                        : qMax(0, pageGuard->grid->currentIndex().row());
+                    const QModelIndex targetIdx = gridModel->index(srcRow, fieldRow);
+                    if (targetIdx.isValid() && pageGuard->grid->currentIndex() != targetIdx) {
+                        pageGuard->grid->setCurrentIndex(targetIdx);
+                        updateSelectionInspector(pageGuard->grid);
+                    }
+                });
+    }
+
+    if (page->isPrimary && page->mongoJsonPanel)
+        page->mongoJsonPanel->hide();
+    if (page->grid)
+        page->grid->hide();
+    page->transposedGrid->show();
+    if (srcModel && srcModel->rowCount() > 0 && srcModel->columnCount() > 0 &&
+        page->grid && !page->grid->currentIndex().isValid()) {
+        page->grid->setCurrentIndex(srcModel->index(0, 0));
+    }
+    quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
 }
 
 void QueryPane::refreshMongoJsonView() {
@@ -917,8 +1045,10 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
         }
         QString colTypeHint;
         QStringList colComments;
+        QStringList colTypes;
         if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
             const auto &types = rm->result().columnTypes;
+            colTypes = types;
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
             colComments = rm->columnComments();
@@ -926,10 +1056,20 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             if (cur.column() >= 0 && cur.column() < dm->schema.columns.size())
                 colTypeHint = dm->schema.columns.at(cur.column()).type;
             colComments.reserve(dm->schema.columns.size());
-            for (const auto &col : dm->schema.columns)
+            colTypes.reserve(dm->schema.columns.size());
+            for (const auto &col : dm->schema.columns) {
                 colComments.append(col.comment);
+                colTypes.append(col.type);
+            }
         }
-        page->inspectorDrawer->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
+        if (colTypes.size() < colCount) {
+            colTypes.reserve(colCount);
+            for (int c = colTypes.size(); c < colCount; ++c) {
+                const QString hdr = grid->model()->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+                colTypes.append(hdr.section(QLatin1Char('\n'), 1, 1).trimmed());
+            }
+        }
+        page->inspectorDrawer->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments, colTypes);
     }
 }
 
@@ -1056,7 +1196,8 @@ void QueryPane::updateResultTabVisibility() {
     const bool showSqlTabs = !quesail::supportsSearchIndexManagement(statementDriver_);
     QWidget *current = resultTabs->currentWidget();
     bool currentHidden = false;
-    for (QWidget *sqlTab : {static_cast<QWidget *>(analysis),
+    for (QWidget *sqlTab : {static_cast<QWidget *>(problemsPane),
+                            static_cast<QWidget *>(analysis),
                             static_cast<QWidget *>(astView),
                             generatedSqlPage_,
                             static_cast<QWidget *>(planView)}) {
@@ -1077,6 +1218,7 @@ void QueryPane::updateResultTabVisibility() {
         if (fallback && resultTabs->indexOf(fallback) >= 0)
             resultTabs->setCurrentWidget(fallback);
     }
+    relayoutResultTabBar();
 }
 
 void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
@@ -1415,7 +1557,10 @@ void QueryPane::resetResultDetails() {
     if (chartView) {
         chartView->clear();
         resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+        relayoutResultTabBar();
     }
+    for (auto *page : resultPages())
+        syncTransposedGrid(page);
 }
 
 QTableView* QueryPane::activeResultGrid() const {
@@ -2053,6 +2198,7 @@ void QueryPane::replacePageResultModel(QueryResultPage *page, QAbstractItemModel
     if (row >= 0 && column >= 0)
         page->grid->setCurrentIndex(replacement->index(row, column));
     hookGridSelection(page->grid);
+    syncTransposedGrid(page);
     vertical->setValue(top);
     horizontal->setValue(left);
 }
@@ -2315,6 +2461,14 @@ void QueryPane::setShowColumnComments(bool show) {
             if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
                 rm->setShowColumnComments(show);
         }
+    }
+}
+
+void QueryPane::setFreezeTransposedFieldColumns(bool freeze) {
+    freezeTransposedFieldColumns_ = freeze;
+    for (auto *page : resultPages()) {
+        if (page && page->initialized && page->transposedGrid)
+            quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freeze);
     }
 }
 
@@ -3017,7 +3171,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     const QSignalBlocker pauseSelection(resultTabs);
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *widget = resultTabs->widget(i);
-        if (widget == primaryPage_ || widget == messages || widget == analysis || widget == astView ||
+        if (widget == primaryPage_ || widget == messages || widget == problemsPane || widget == analysis || widget == astView ||
             widget == generatedSqlPage_ || widget == planView || widget == chartView ||
             pinnedResultTabs_.contains(widget))
             continue;
@@ -3120,9 +3274,33 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         resultTabs->setCurrentWidget(planView);
     showReturnedDefinition(outcome);
     updateResultTabBar();
+    relayoutResultTabBar();
     lastQueryError_ = outcome.result.cancelled ? QStringLiteral("查询已停止") : outcome.result.error;
     updateMongoViewControls();
     refreshMongoJsonView();
+    if (primaryPage_)
+        syncTransposedGrid(primaryPage_);
+}
+
+void QueryPane::relayoutResultTabBar() {
+    if (!resultTabs || !resultTabs->tabBar())
+        return;
+    const QPointer<QTabWidget> tabsGuard(resultTabs);
+    const auto relayout = [tabsGuard]() {
+        if (!tabsGuard)
+            return;
+        auto *bar = tabsGuard->tabBar();
+        if (!bar)
+            return;
+        bar->updateGeometry();
+        tabsGuard->updateGeometry();
+        QEvent req(QEvent::LayoutRequest);
+        QCoreApplication::sendEvent(tabsGuard, &req);
+        bar->adjustSize();
+        bar->update();
+    };
+    relayout();
+    QTimer::singleShot(0, resultTabs, relayout);
 }
 
 void QueryPane::updateResultTabBar() {
@@ -3131,6 +3309,7 @@ void QueryPane::updateResultTabBar() {
     for (int i = 0; i < resultTabs->count(); ++i)
         visiblePages += resultTabs->isTabVisible(i);
     resultTabs->tabBar()->setVisible(visiblePages > 1);
+    relayoutResultTabBar();
 }
 
 void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
@@ -3145,9 +3324,11 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
         }
         model->setResult(batch);
         previewing_ = true;
-        if (kind == quesail::WorkspaceTabKind::Query && primaryPage_)
+        if (kind == quesail::WorkspaceTabKind::Query && primaryPage_) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_),
                                    !customPrimaryResultTitle_.isEmpty() ? customPrimaryResultTitle_ : QStringLiteral("结果 1"));
+            relayoutResultTabBar();
+        }
         if (primaryPage_)
             resultTabs->setCurrentWidget(primaryPage_);
     } else {

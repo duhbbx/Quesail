@@ -1,0 +1,12 @@
+Bundled Open-Source UI Fonts (SIL Open Font License 1.1)
+============================================================
+
+1. Inter (v4.1 — Inter-Regular.ttf, Inter-SemiBold.ttf)
+   - Upstream: https://github.com/rsms/inter
+   - Copyright: The Inter Project Authors
+   - License: SIL Open Font License, Version 1.1 (OFL-1.1)
+
+2. LXGW Neo XiHei / 霞鹜新晰黑 (LXGWNeoXiHei.ttf)
+   - Upstream: https://github.com/lxgw/LxgwNeoXiHei
+   - Copyright: Lxgw / LXGW Neo XiHei Authors
+   - License: SIL Open Font License, Version 1.1 (OFL-1.1)

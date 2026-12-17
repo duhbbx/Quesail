@@ -1,5 +1,5 @@
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/model_ir.hpp"
 #include <string_view>
 
 namespace quesail::sql::compiler {

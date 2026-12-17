@@ -93,7 +93,7 @@ Parser::DmlGrammar DamengParser::dmlGrammar() const {
 }
 
 ExprId DamengParser::limitValue() {
-  if (!eat("(")) return Parser::limitValue();
+  if (!eat("(")) return Parser::defaultLimitValue();
   const auto value = expression();
   requireScalar(value);
   expect(")");
@@ -108,7 +108,7 @@ void DamengParser::selectPrefix(SelectStatement &query) {
   }
   if (!eat("TOP")) return;
   query.limit.syntax = LimitSyntax::Top;
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (eat("PERCENT")) query.limit.unit = RowLimitUnit::Percent;
   if (eat("WITH")) {
     expect("TIES");
@@ -122,7 +122,7 @@ void DamengParser::beforeSelectOrder(SelectStatement &query) {
 
 void DamengParser::queryTail(SelectStatement &query) {
   if (at("FOR")) {
-    lockingRead(query);
+    Parser::lockingRead(query);
     pagination(query);
   } else {
     Parser::queryTail(query);
@@ -183,9 +183,9 @@ void DamengParser::pagination(SelectStatement &query) {
     limitOffset(query, true, false);
   } else if (eat("OFFSET")) {
     // DM8 recognizes both OFFSET n LIMIT m and the standard OFFSET n ROWS.
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     if (eat("LIMIT")) {
-      query.limit.count = limitValue();
+      query.limit.count = Parser::limitValue();
       query.limit.syntax = LimitSyntax::LimitOffset;
     } else {
       if (!eat("ROW")) expect("ROWS");

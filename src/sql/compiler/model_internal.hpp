@@ -133,6 +133,14 @@ struct PendingExpressions {
   std::unordered_map<ExprId, ExprId> dorisPaths;
   std::unordered_map<ExprId, SourceRange> sqlServerReceivers;
 };
+struct RestoreNamespace {
+  NameResolutionContext &names;
+  std::optional<std::string> database, schema;
+  ~RestoreNamespace() {
+    if (database) names.database = std::move(*database);
+    if (schema) names.schema = std::move(*schema);
+  }
+};
 
 class Lowering {
 
@@ -151,6 +159,7 @@ public:
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr);
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id);
+  void refreshDerivedTableDefinition(QueryId root);
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatchResults();
 
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> takeMySqlExpressionWrites() {
@@ -509,7 +518,7 @@ private:
                                       std::vector<DuckDbFieldName> &names);
   void prepareDuckDbColumns(ModelSelect &query);
   enum class OutputUse { Shape, Relation, CheckExclusions, PostgresView };
-  TableDefinition output(const ModelSelect &m, OutputUse use = OutputUse::Shape);
+  TableDefinition output(const ModelSelect &m, OutputUse use = OutputUse::Shape, bool quiet = false);
   struct Lookup {
     std::vector<ColumnBinding> bindings;
     bool qualifier = false, complete = true, ambiguousQualifier = false;
@@ -543,10 +552,10 @@ private:
 
 
   void bindRedshiftSuperAttributes(ModelExpression &expression, std::size_t receiverParts) {
-    expression.redshiftSuperColumnParts = static_cast<std::uint8_t>(receiverParts);
-    if (!expression.redshiftSourcePath) return;
+    expression.dialectMut().redshiftSuperColumnParts = static_cast<std::uint8_t>(receiverParts);
+    if (!expression.dialectOrEmpty().redshiftSourcePath) return;
     for (auto i = receiverParts; i < expression.name.size(); ++i)
-      if (!expression.nameQuoted[i]) expression.name[i] = expression.redshiftSourcePath->at(i);
+      if (!expression.nameQuoted[i]) expression.name[i] = expression.dialectOrEmpty().redshiftSourcePath->at(i);
   }
   bool bindRedshiftSuperPath(const Frame &frame, ModelExpression &expression);
   struct DorisPath {
@@ -639,6 +648,29 @@ private:
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
             bool rowSourceCall = false, bool oracleOutputDestination = false);
+  std::vector<BasicIndexHint<std::string>> lowerIndexHints(const TableSource &source);
+  std::shared_ptr<BasicCockroachTableHints<std::string>> lowerCockroachHints(
+      const BasicCockroachTableHints<NamePart> &source);
+  std::vector<BasicSqlServerTableHint<std::string>> lowerSqlServerHints(const TableSource &source);
+  void lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
+                         std::shared_ptr<ModelTrigger> &trigger,
+                         Ctes &derbyTriggerTables, std::string &triggerSchema,
+                         RestoreNamespace &restoreNamespace);
+  void lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
+                        const std::vector<TableSource> &tables,
+                        std::size_t tableOffset,
+                        std::unordered_map<ExprId, ExprId> &ids,
+                        const Ctes &ctes, const Frames &outer,
+                        Ctes *mySqlQueryCtes, PendingExpressions &pendingQueries);
+  void lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
+                           const std::unordered_map<ExprId, ExprId> &ids,
+                           const std::shared_ptr<ModelTrigger> &trigger,
+                           const Ctes &ctes, PendingExpressions &pendingQueries);
+  void validateDdlBlock(const SelectStatement &s, ModelSelect &m,
+                        const Visible &visible,
+                        const std::shared_ptr<const Shape> &visibleShape,
+                        const Ctes &ctes, const Frames &outer,
+                        PendingExpressions &pendingQueries);
 };
 
 } // namespace quesail::sql::compiler::model_detail

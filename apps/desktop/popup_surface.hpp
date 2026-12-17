@@ -86,6 +86,8 @@ inline void stylePopupList(QAbstractItemView &view) {
     new PopupListSurface(view);
 }
 
+void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
+
 // 这段代码是一个 Qt 事件过滤器，核心作用是：在 QMenu 即将被"打磨"（Polish）完成、准备显示之前，
 // 拦截它并调用 preparePopupWindow() 对菜单的弹出窗口做统一定制
 // 它是一个全局的、对所有 QMenu（含 Qt 内置菜单）生效的弹出窗口预处理钩子，
@@ -99,9 +101,13 @@ class MenuPopupStyle final : public QObject {
   protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         // Includes menus created by Qt, such as submenus and line edit menus.
-        if (event->type() == QEvent::Polish) {
+        const auto type = event->type();
+        if (type == QEvent::Polish) {
             if (auto *menu = qobject_cast<QMenu *>(watched))
                 preparePopupWindow(*menu);
+        } else if (type == QEvent::Show || type == QEvent::WinIdChange) {
+            if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow() && !qobject_cast<QMenu *>(w))
+                syncNativeWindowTitleBar(w, quesail::activeThemeSpec());
         }
         return false;
     }

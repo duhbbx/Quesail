@@ -8,7 +8,7 @@ void Printer::arrayIndexExpression(const ModelStatement &q, const IndexElement &
     const auto &cast = expression(q, key.expression);
     const bool encoding = cast.kind == ExprKind::Convert && cast.value == "CAST CHARACTER SET";
     if (!key.mysqlExpressionKey || (!encoding && cast.kind != ExprKind::Cast) ||
-        !cast.castType || cast.operands.size() != 1 || cast.window || cast.distinct ||
+        !cast.castType || cast.operands.size() != 1 || cast.extraOrEmpty().window || cast.distinct ||
         expression(q, cast.operands.front()).kind == ExprKind::Star ||
         cast.castType->name.size() != 1 || (!cast.castType->nameQuoted.empty() && cast.castType->nameQuoted.front()))
       fail("多值键需要一个有效的 CAST 表达式", DiagnosticCode::InvalidQueryShape);

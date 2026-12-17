@@ -782,6 +782,18 @@ void WorkbenchRegressionTest::testCompletionBeforeClause() {
     QTRY_VERIFY(popup->isVisible() && field().isValid());
     popup->setCurrentIndex(field());
     QTest::keyClick(&editor, Qt::Key_Tab);
+    QCOMPARE(editor.toPlainText(), prefix + "SELECT COUNT(name) FROM users");
+
+    // With auto-close disabled, completion must still respect the following FROM clause without closing ')'.
+    editor.setAutoCloseBracketsAndQuotesEnabled(false);
+    editor.setPlainText(prefix + "SELECT COUNT FROM users");
+    cursor = editor.textCursor();
+    cursor.setPosition(int(prefix.size()) + 12);
+    editor.setTextCursor(cursor);
+    QTest::keyClicks(&editor, "(");
+    QTRY_VERIFY(popup->isVisible() && field().isValid());
+    popup->setCurrentIndex(field());
+    QTest::keyClick(&editor, Qt::Key_Tab);
     QCOMPARE(editor.toPlainText(), prefix + "SELECT COUNT(name FROM users");
 }
 

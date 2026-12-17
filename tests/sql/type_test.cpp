@@ -1665,7 +1665,7 @@ void postgresNumericResolution() {
     const auto &call = query.expressions.at(query.projections.at(i).expression);
     for (std::size_t j = 0; j < 2; ++j) {
       const auto &arg = query.expressions.at(call.operands.at(j));
-      check(arg.rowBinding && arg.rowBinding->scope == query.id && arg.rowBinding->table == (i ^ j),
+      check(arg.extraOrEmpty().rowBinding && arg.extraOrEmpty().rowBinding->scope == query.id && arg.extraOrEmpty().rowBinding->table == (i ^ j),
             "conditional whole-row argument lost its alias binding");
     }
   }
@@ -2189,6 +2189,72 @@ void mysqlNumericArithmetic() {
   check(!cross.ok(),"cross-dialect integer division guessed rounding or signedness");
 
 }
+void phase1TypeCategoryParity() {
+  const auto verifyParity = [](const Compilation &c, const char *label) {
+    for (const auto &q : c.model.queries) {
+      for (std::size_t id = 1; id < q.expressions.size(); ++id) {
+        const auto &e = q.expressions[id];
+        if (!e.sqlType) continue;
+        const auto &sqlType = c.model.types.get(e.sqlType);
+        if (sqlType.family == TypeFamily::Unknown && sqlType.opaqueName.empty() &&
+            !sqlType.structured && !sqlType.arrayDimensions)
+          continue;
+        const auto expected = valueCategory(sqlType);
+        check(e.type == expected, label);
+      }
+    }
+  };
+  {
+    const auto c = parse(Dialect::PostgreSQL,
+        "SELECT 1 + 2, 1 + 2.5, 1 < 2, 1 IN (1, 2), 1 BETWEEN 0 AND 2, "
+        "CASE WHEN 1 = 1 THEN 1 ELSE 2.5 END, CAST('1' AS INT), TRIM(' a '), "
+        "COUNT(*), COALESCE(NULL, 1), NULLIF(1, 2);");
+    verifyParity(*c, "PostgreSQL Expr.type parity with SqlType");
+    const ValueType expected[] = {
+        ValueType::Integer, ValueType::Decimal, ValueType::Boolean,
+        ValueType::Boolean, ValueType::Boolean, ValueType::Decimal,
+        ValueType::Integer, ValueType::String, ValueType::Integer,
+        ValueType::Integer, ValueType::Integer};
+    const auto &q = c->model.front();
+    for (std::size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+      check(q.expressions.at(q.projections.at(i).expression).type == expected[i],
+            "PostgreSQL inferred projection category");
+  }
+  {
+    const auto c = parse(Dialect::MySQL, "SELECT IF(1 = 1, 1, 2.5), COALESCE(NULL, 'a');");
+    verifyParity(*c, "MySQL Expr.type parity with SqlType");
+    const auto &q = c->model.front();
+    check(q.expressions.at(q.projections.at(0).expression).type == ValueType::Decimal &&
+          q.expressions.at(q.projections.at(1).expression).type == ValueType::String,
+          "MySQL conditional category parity");
+  }
+  {
+    const auto c = parse(Dialect::SQLServer, "SELECT ISNULL(NULL, 1), ISNULL(NULL, NULL);");
+    verifyParity(*c, "SQL Server Expr.type parity with SqlType");
+    const auto &q = c->model.front();
+    check(q.expressions.at(q.projections.at(0).expression).type == ValueType::Integer &&
+          q.expressions.at(q.projections.at(1).expression).type == ValueType::Integer,
+          "SQL Server ISNULL category parity");
+  }
+  {
+    const auto c = parse(Dialect::Oracle, "SELECT NVL2(NULL, 1, 2.5) FROM dual;");
+    verifyParity(*c, "Oracle Expr.type parity with SqlType");
+    const auto &q = c->model.front();
+    check(q.expressions.at(q.projections.at(0).expression).type == ValueType::Decimal,
+          "Oracle NVL2 category parity");
+  }
+  {
+    const auto c = parse(Dialect::PostgreSQL,
+        "CREATE VIEW v AS SELECT 1 + 2 AS s, CAST('x' AS VARCHAR(10)) AS t; SELECT s, t FROM v;");
+    verifyParity(*c, "Multi-statement view type parity");
+    check(c->model.roots.size() == 2, "expected 2 root statements");
+    const auto &select = c->model.queries.at(c->model.roots.back() - 1);
+    const auto &sType = c->model.types.get(select.expressions.at(select.projections.at(0).expression).sqlType);
+    const auto &tType = c->model.types.get(select.expressions.at(select.projections.at(1).expression).sqlType);
+    check(sType.family == TypeFamily::Integer && tType.family == TypeFamily::VarCharacter && tType.length == 10,
+          "CREATE VIEW -> SELECT incremental type propagation");
+  }
+}
 int main(){try{
   damengIntervalDomains();
   oracleCalendar();
@@ -2219,6 +2285,6 @@ int main(){try{
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();
-  canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();
+  canonicalArena();declaredDomains();catalogTypeParsing();typedCastsAndOwnership();qualifiedNativeTypes();aggregateResultDomains();db2AggregateDomains();postgresNumericResolution();postgresParameterTypes();sqlServerNumericArithmetic();mysqlNumericArithmetic();castDialectContracts();typedLiterals();intervalAndExtractContexts();intervalDeclarationContexts();storedNullabilityConstraints();nullableScopes();routineTypeContexts();scriptTypesAndLimits();phase1TypeCategoryParity();
   std::cout<<"PASS canonical type contexts, declarations, casts, scopes, script updates and budgets\n";return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL SQL types: "<<e.what()<<'\n';return 1;}}

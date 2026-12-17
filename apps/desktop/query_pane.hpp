@@ -40,6 +40,7 @@
 #include <QUuid>
 #include <algorithm>
 #include "query_messages.hpp"
+#include "sql_problems_pane.hpp"
 enum class QueryContextPart { Connection, Database, Schema };
 class EditorSqlTools;
 class CachedQueryRowsEditor;
@@ -89,7 +90,9 @@ public:
 
     QSplitter *bodySplitter = nullptr;
     quesail::ui::ObjectGrid *grid = nullptr;
+    quesail::ui::ObjectGrid *transposedGrid = nullptr;
     ResultModel *model = nullptr;
+    QPointer<QAbstractTableModel> transposedModel;
     QWidget *mongoJsonPanel = nullptr;
     QToolButton *mongoJsonCopyAll = nullptr, *mongoJsonFormatBtn = nullptr;
     QLabel *mongoJsonStatus = nullptr;
@@ -193,9 +196,9 @@ public:
             headerLayout->addWidget(mongoViewSwitchBar);
         }
 
-        inspectorBtn = makeButton("行转列检视", "queryResultInspector", Icon::Columns);
+        inspectorBtn = makeButton("行转列检视", "queryResultInspector", Icon::Transpose);
         inspectorBtn->setCheckable(true);
-        inspectorBtn->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
+        inspectorBtn->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板");
         headerLayout->addWidget(inspectorBtn);
 
         pinBtn = makeButton("固定结果", "pinQueryResult", Icon::Save);
@@ -300,6 +303,13 @@ public:
         grid->setModel(model);
         bodySplitter->addWidget(grid);
 
+        transposedGrid = quesail::ui::createTransposedResultGrid();
+        transposedGrid->setObjectName(isPinned ? QStringLiteral("pinnedTransposedResultTable")
+                                               : QStringLiteral("transposedResultTable"));
+        quesail::ui::configureResultGrid(transposedGrid);
+        transposedGrid->hide();
+        bodySplitter->addWidget(transposedGrid);
+
         if (isPrimary) {
             mongoJsonPanel = new QWidget(bodySplitter);
             mongoJsonPanel->setObjectName("mongoJsonPanel");
@@ -337,11 +347,12 @@ public:
         inspectorDrawer->hide();
         bodySplitter->addWidget(inspectorDrawer);
         bodySplitter->setStretchFactor(0, 1);
+        bodySplitter->setStretchFactor(1, 1);
         if (isPrimary) {
-            bodySplitter->setStretchFactor(1, 1);
-            bodySplitter->setStretchFactor(2, 0);
+            bodySplitter->setStretchFactor(2, 1);
+            bodySplitter->setStretchFactor(3, 0);
         } else {
-            bodySplitter->setStretchFactor(1, 0);
+            bodySplitter->setStretchFactor(2, 0);
         }
         root->addWidget(bodySplitter, 1);
 
@@ -443,6 +454,7 @@ class QueryPane : public WorkspacePane {
     void toggleAutoCommit(bool enabled);
     void showReturnedDefinition(const quesail::QueryOutcome &);
     void updateResultTabBar();
+    void relayoutResultTabBar();
     quesail::DatabaseKind statementDriver_ = quesail::DatabaseKind::Unknown;
     quesail::sql::Dialect statementDialect_ = quesail::sql::Dialect::SQLite;
     QWidget *generatedSqlPage_;
@@ -470,8 +482,10 @@ class QueryPane : public WorkspacePane {
     bool piiMaskedByDefault_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
+    bool freezeTransposedFieldColumns_ = true;
     QString customPrimaryResultTitle_;
     void wireResultPage(QueryResultPage *);
+    void syncTransposedGrid(QueryResultPage *);
     void retranslatePageControls(QueryResultPage *);
     QVector<QueryResultPage *> resultPages() const;
     QueryResultPage *pageForGrid(const QTableView *) const;
@@ -580,6 +594,8 @@ public:
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
     void setMinimalIdentifierQuoting(bool minimal);
     void setShowColumnComments(bool show);
+    void setFreezeTransposedFieldColumns(bool freeze);
+    bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
     void setDefaultQueryRunCurrent(bool enabled) { defaultQueryRunCurrent_ = enabled; }
     bool defaultQueryRunCurrent() const { return defaultQueryRunCurrent_; }
     const std::optional<quesail::QueryDataSource> &dataSource() const { return primaryPage_->dataSource; }
@@ -621,6 +637,7 @@ public:
     ResultModel* model;
     quesail::ui::ObjectGrid* table;
     QueryMessages* messages;
+    SqlProblemsPane* problemsPane = nullptr;
     QPlainTextEdit* analysis;
     SqlReadOnlyView* generatedSql;
     SqlAstView* astView;
@@ -757,6 +774,10 @@ public:
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
+        if (auto* bar = resultTabs->tabBar()) {
+            bar->setExpanding(false);
+            bar->setUsesScrollButtons(true);
+        }
         primaryPage_ = new QueryResultPage(true, false, query, definition, resultTabs);
         table = primaryPage_->grid;
         model = primaryPage_->model;
@@ -766,6 +787,8 @@ public:
         analysis=new QPlainTextEdit;analysis->setObjectName("queryAnalysis");analysis->setReadOnly(true);analysis->setMaximumBlockCount(400);analysis->setPlaceholderText("运行 SQL 后查看本地方言解析结果。");
         resultTabs->addTab(primaryPage_, quesail::ui::quickActionIcon(Icon::Tables, false), quesail::trText(QStringLiteral("数据")));
         resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), quesail::trText(QStringLiteral("消息")));
+        problemsPane = new SqlProblemsPane(resultTabs);
+        resultTabs->addTab(problemsPane, quesail::ui::quickActionIcon(Icon::Info, false), quesail::trText(QStringLiteral("问题")));
         resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false), quesail::trText(QStringLiteral("SQL 分析")));
         astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("语法树")));
         generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");
@@ -786,7 +809,7 @@ public:
         };
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
-            for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(analysis),
+            for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(problemsPane), static_cast<QWidget*>(analysis),
                                static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView),
                                static_cast<QWidget*>(chartView)})
                 resultTabs->setTabVisible(resultTabs->indexOf(page), false);

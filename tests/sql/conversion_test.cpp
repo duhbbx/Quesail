@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -896,9 +897,9 @@ void oracleReverseWindowPosition() {
   require(parsed->ok(), "reversed window failed target parsing");
   const auto &q = parsed->model.front();
   const auto &window = q.expressions.at(q.projections.front().expression);
-  require(window.window && window.windowNullTreatment && !window.windowValuePosition &&
-          window.windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
-  const auto &spec = *window.window;
+  require(window.extraOrEmpty().window && window.extraOrEmpty().windowNullTreatment && !window.extraOrEmpty().windowValuePosition &&
+          window.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore, "reverse transfer lost NULL policy");
+  const auto &spec = *window.extraOrEmpty().window;
   require(spec.ordering.size() == 2 && spec.ordering[0].descending &&
               !spec.ordering[1].descending && spec.ordering[1].nulls == "FIRST" &&
               spec.start == WindowBound::Preceding && spec.end == WindowBound::Following &&
@@ -1966,9 +1967,9 @@ int main() {
             predicate |= value.kind == ExprKind::MariaDbTriggerPredicate && value.value == "INSERTING" &&
                 type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull;
             nullableOld |= value.localSymbol == compiled.ast.mySqlTrigger->oldRow &&
-                value.localRecordMember && type.nullability == Nullability::Nullable;
+                value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
             nullableNew |= value.localSymbol == compiled.ast.mySqlTrigger->newRow &&
-                value.localRecordMember && type.nullability == Nullability::Nullable;
+                value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
           }
       require(predicate && nullableOld && nullableNew,
               "MariaDB trigger event predicates and absent row versions lost their model types");
@@ -2890,7 +2891,7 @@ int main() {
       const auto &q = bound->model.at(bound->model.roots.back() - 1);
       const auto &reference = q.expressions.at(q.projections.front().expression);
       const auto &type = bound->model.types.get(reference.sqlType);
-      require(bound->ok() && reference.sqlServerScalar && type.precision == 8 && type.scale == 2,
+      require(bound->ok() && reference.sqlServerOrEmpty().scalar && type.precision == 8 && type.scale == 2,
               "batch scalar reference lost its declared type");
       NameResolutionContext names;
       names.sqlServerScalarsComplete = true;
@@ -4785,7 +4786,7 @@ END;
       const auto &filter=query.expressions.at(query.projections.front().expression);
       const auto &call=query.expressions.at(filter.operands.front());
       const auto &type=compiled->model.types.get(call.sqlType);
-      require(call.withinGroup && call.withinGroup->descending && call.withinGroup->nulls=="FIRST" &&
+      require(call.extraOrEmpty().withinGroup && call.extraOrEmpty().withinGroup->descending && call.extraOrEmpty().withinGroup->nulls=="FIRST" &&
               call.operands.size()==1 && type.family==TypeFamily::Integer && type.bits==16 &&
               type.nullability==Nullability::Nullable,"ordered aggregate lost direction or its input type");
       const auto normalized=good(pg,pg,mode);
@@ -5828,9 +5829,9 @@ END;
       for (const auto &node : collectionMethods.model.nodes)
         for (const auto &query : node.code.queries)
           for (const auto &expression : query.expressions) {
-            if (expression.oracleCollectionMethod == OracleCollectionMethod::First)
+            if (expression.oracleOrEmpty().collectionMethod == OracleCollectionMethod::First)
               textIndex = node.code.types.get(expression.sqlType).family == TypeFamily::VarCharacter;
-            if (expression.oracleCollectionMethod == OracleCollectionMethod::Count) {
+            if (expression.oracleOrEmpty().collectionMethod == OracleCollectionMethod::Count) {
               const auto &type = node.code.types.get(expression.sqlType);
               integerCount = type.family == TypeFamily::Integer && type.bits == 32;
             }
@@ -6945,6 +6946,202 @@ END;
     const auto skipReport = good(my, pg, "SELECT 1;", smallReport);
     require(!skipReport.modelReportTruncated && skipReport.modelJson.empty(),
             "conversion without a model must skip serialization");
+    {
+      // Phase 4: Strict atomic mode vs BestEffortAnnotated per-statement conversion & M -> Canonical -> N
+      const std::string mixedScript =
+          "SELECT 1 AS a;\n"
+          "SELECT /* broken */ 1 + ;\n"
+          "SELECT NULLS_LAST_COL FROM t ORDER BY NULLS_LAST_COL NULLS LAST;";
+      ConversionOptions strictOpts;
+      const auto strictRes = convertSql(pg, my, mixedScript, strictOpts);
+      require(!strictRes.ok() && strictRes.sql.empty() && !strictRes.partial(),
+              "Strict conversion mode must leave sql empty on error");
+
+      ConversionOptions bestEffortOpts;
+      bestEffortOpts.mode = ConversionMode::BestEffortAnnotated;
+      const auto partialRes = convertSql(pg, my, mixedScript, bestEffortOpts);
+      require(!partialRes.ok() && partialRes.partial(),
+              "BestEffortAnnotated must report partial result when some statements fail");
+      require(partialRes.equivalentStatements == 1 && partialRes.manualStatements == 2 &&
+                  partialRes.statementOutcomes.size() == 3,
+              "BestEffortAnnotated statement disposition counts mismatch");
+      require(partialRes.sql.find("SELECT 1 AS `a`;") != std::string::npos &&
+                  partialRes.sql.find("[Quesail Migration: Manual review required]") != std::string::npos &&
+                  partialRes.sql.find("/* broken */") == std::string::npos &&
+                  partialRes.sql.find("* /") != std::string::npos,
+              "BestEffortAnnotated did not preserve converted SQL and comment-escaped fallback blocks");
+      require(partialRes.statementOutcomes[0].disposition == ConversionDisposition::Equivalent &&
+                  partialRes.statementOutcomes[1].disposition == ConversionDisposition::ManualRequired &&
+                  partialRes.statementOutcomes[2].disposition == ConversionDisposition::ManualRequired,
+              "statementOutcomes dispositions did not match per-statement results");
+
+      // Cross-dialect canonical IFNULL -> COALESCE normalization for SQLite -> Oracle / PostgreSQL
+      const auto sqliteToPg = good(sq, pg, "SELECT IFNULL(NULL, 7);");
+      require(sqliteToPg.sql.find("COALESCE") != std::string::npos &&
+                  sqliteToPg.equivalentStatements == 1 &&
+                  sqliteToPg.statementOutcomes.size() == 1 &&
+                  sqliteToPg.statementOutcomes.front().disposition == ConversionDisposition::Equivalent,
+              "canonical IFNULL -> COALESCE normalization failed for SQLite -> PostgreSQL");
+    }
+    {
+      // Phase 11: Canonical function & DDL matrix + structured fidelity report
+      const auto matrix = listCanonicalFunctionMatrix();
+      require(matrix.size() >= 20, "canonical function matrix must expose >= 20 functions");
+      require(lookupCanonicalFunctionMapping({Dialect::Oracle, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "NVL", 2)
+                  .has_value(),
+              "NVL mapping for Oracle -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({Dialect::SQLServer, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "ISNULL", 2)
+                  .has_value(),
+              "ISNULL mapping for SQL Server -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({my, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "NOW", 0)
+                  .has_value(),
+              "NOW mapping for MySQL -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({pg, SqlExtension::None},
+                                             {Dialect::SQLServer, SqlExtension::None}, "CHAR_LENGTH", 1)
+                  .has_value(),
+              "CHAR_LENGTH mapping for PostgreSQL -> SQL Server missing");
+      const auto locatePg = lookupCanonicalFunctionMapping(
+          {my, SqlExtension::None}, {pg, SqlExtension::None}, "LOCATE", 2);
+      require(locatePg && locatePg->targetName == "STRPOS" &&
+                  locatePg->argOrder == std::vector<std::size_t>({1, 0}),
+              "LOCATE -> STRPOS argument order mismatch");
+
+      // Strict default (enableCanonicalFunctionMatrix == false) must still reject unproved functions
+      // while reporting FidelityLevel::Unsupported.
+      ConversionOptions strictDefault;
+      const auto strictNow = convertSql(my, pg, "SELECT NOW();", strictDefault);
+      require(!strictNow.ok() && strictNow.fidelity.overall == FidelityLevel::Unsupported &&
+                  strictNow.fidelity.unsupportedCount >= 1 &&
+                  !strictNow.fidelity.summary().empty(),
+              "strict mode failure must populate Unsupported fidelity report");
+      const auto strictCharLen =
+          convertSql(pg, Dialect::SQLServer, "SELECT CHAR_LENGTH('abc');", strictDefault);
+      require(!strictCharLen.ok() && strictCharLen.fidelity.overall == FidelityLevel::Unsupported,
+              "PG -> SQL Server CHAR_LENGTH strict default must fail with Unsupported fidelity");
+
+      ConversionOptions matrixOpts;
+      matrixOpts.enableCanonicalFunctionMatrix = true;
+
+      // MySQL -> PostgreSQL
+      const auto myToPg = good(
+          my, pg,
+          "SELECT IFNULL(a, 0), NOW(), IF(a > 0, 1, 2), LOCATE('x', s) FROM t;",
+          matrixOpts);
+      require(myToPg.sql.find("COALESCE") != std::string::npos &&
+                  myToPg.sql.find("CURRENT_TIMESTAMP") != std::string::npos &&
+                  myToPg.sql.find("CASE WHEN") != std::string::npos &&
+                  myToPg.sql.find("STRPOS(\"s\", 'x')") != std::string::npos,
+              ("MySQL -> PostgreSQL canonical matrix rewrites failed: " + myToPg.sql).c_str());
+      require(!myToPg.fidelity.entries.empty() &&
+                  myToPg.fidelity.overall == FidelityLevel::Approximate &&
+                  myToPg.fidelity.approximateCount >= 1,
+              "MySQL -> PostgreSQL fidelity report counts mismatch");
+
+      // SQL Server -> PostgreSQL
+      const auto msToPg = good(
+          Dialect::SQLServer, pg,
+          "SELECT ISNULL(a, 0), GETDATE(), LEN(s), CHARINDEX('x', s), IIF(a > 0, 1, 2) FROM t;",
+          matrixOpts);
+      require(msToPg.sql.find("COALESCE") != std::string::npos &&
+                  msToPg.sql.find("CURRENT_TIMESTAMP") != std::string::npos &&
+                  msToPg.sql.find("CHAR_LENGTH") != std::string::npos &&
+                  msToPg.sql.find("STRPOS(\"s\", 'x')") != std::string::npos &&
+                  msToPg.sql.find("CASE WHEN") != std::string::npos,
+              ("SQL Server -> PostgreSQL canonical matrix rewrites failed: " + msToPg.sql).c_str());
+      require(msToPg.fidelity.overall == FidelityLevel::Approximate &&
+                  msToPg.fidelity.approximateCount >= 2,
+              "SQL Server -> PostgreSQL fidelity level should be Approximate");
+
+      // Oracle -> SQLite
+      const auto oraToSqlite = good(
+          Dialect::Oracle, sq,
+          "SELECT NVL(a, 0), SUBSTR(s, 1, 3), INSTR(s, 'a') FROM t;",
+          matrixOpts);
+      require(oraToSqlite.sql.find("COALESCE") != std::string::npos &&
+                  oraToSqlite.sql.find("SUBSTR") != std::string::npos &&
+                  oraToSqlite.sql.find("INSTR") != std::string::npos,
+              ("Oracle -> SQLite canonical matrix rewrites failed: " + oraToSqlite.sql).c_str());
+
+      // PostgreSQL -> SQL Server
+      const auto pgToMs = good(
+          pg, Dialect::SQLServer,
+          "SELECT CHAR_LENGTH(s), CURRENT_DATE, STRPOS(s, 'a') FROM t;",
+          matrixOpts);
+      require(pgToMs.sql.find("LEN(") != std::string::npos &&
+                  pgToMs.sql.find("GETDATE()") != std::string::npos &&
+                  pgToMs.sql.find("CHARINDEX('a'") != std::string::npos,
+              ("PostgreSQL -> SQL Server canonical matrix rewrites failed: " + pgToMs.sql).c_str());
+
+      // Cross-dialect DDL via matrix: PG -> SQLite & MySQL -> PG
+      const auto pgDdlToSqlite = good(
+          pg, sq,
+          "CREATE TABLE users (id SERIAL PRIMARY KEY, active BOOLEAN, payload JSONB, bio TEXT);",
+          matrixOpts);
+      require(pgDdlToSqlite.sql.find("INTEGER") != std::string::npos &&
+                  pgDdlToSqlite.sql.find("BOOLEAN") != std::string::npos &&
+                  pgDdlToSqlite.sql.find("TEXT") != std::string::npos &&
+                  !pgDdlToSqlite.fidelity.entries.empty(),
+              "PG -> SQLite DDL matrix failed");
+
+      const auto myDdlToPg = good(
+          my, pg,
+          "CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, price DECIMAL(10, 2), note TEXT) "
+          "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+          matrixOpts);
+      require(myDdlToPg.sql.find("GENERATED BY DEFAULT AS IDENTITY") != std::string::npos &&
+                  myDdlToPg.sql.find("ENGINE") == std::string::npos &&
+                  myDdlToPg.sql.find("CHARSET") == std::string::npos &&
+                  myDdlToPg.fidelity.approximateCount >= 1,
+              "MySQL -> PostgreSQL DDL matrix failed");
+
+      // Phase 16B: Canonical Conversion Matrix v2 (date/time, regex, JSON path, UPSERT)
+      const auto myV2ToPg = good(
+          my, pg,
+          "SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s'), "
+          "DATEDIFF(d1, d2), YEAR(created_at), MONTH(created_at), DAY(created_at), "
+          "JSON_EXTRACT(doc, '$.user.name'), "
+          "REGEXP_REPLACE(name, '[0-9]+', '') FROM items;",
+          matrixOpts);
+      require(myV2ToPg.sql.find("TO_CHAR") != std::string::npos &&
+                  myV2ToPg.sql.find("EXTRACT(YEAR FROM") != std::string::npos &&
+                  myV2ToPg.sql.find("JSON_EXTRACT_PATH_TEXT") != std::string::npos &&
+                  myV2ToPg.sql.find("REGEXP_REPLACE") != std::string::npos &&
+                  myV2ToPg.fidelity.approximateCount >= 1,
+              ("MySQL -> PostgreSQL matrix v2 failed: " + myV2ToPg.sql).c_str());
+
+      const auto myIgnoreToPg = good(
+          my, pg,
+          "INSERT IGNORE INTO items (id, note) VALUES (1, 'ok');",
+          matrixOpts);
+      require(myIgnoreToPg.sql.find("ON CONFLICT") != std::string::npos &&
+                  myIgnoreToPg.sql.find("DO NOTHING") != std::string::npos &&
+                  myIgnoreToPg.fidelity.approximateCount >= 1,
+              ("MySQL INSERT IGNORE -> PG ON CONFLICT failed: " + myIgnoreToPg.sql).c_str());
+
+      const auto pgNothingToMy = good(
+          pg, my,
+          "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO NOTHING;",
+          matrixOpts);
+      require(pgNothingToMy.sql.find("INSERT IGNORE") != std::string::npos &&
+                  pgNothingToMy.fidelity.approximateCount >= 1,
+              ("PG ON CONFLICT DO NOTHING -> MySQL INSERT IGNORE failed: " + pgNothingToMy.sql).c_str());
+
+      const auto pgUpsertToMy = good(
+          pg, my,
+          "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO UPDATE SET note = 'x';",
+          matrixOpts);
+      require(pgUpsertToMy.sql.find("ON DUPLICATE KEY UPDATE") != std::string::npos &&
+                  pgUpsertToMy.fidelity.approximateCount >= 1,
+              ("PG ON CONFLICT DO UPDATE -> MySQL failed: " + pgUpsertToMy.sql).c_str());
+
+      // Strict mode must continue rejecting unsafe cross-dialect UPSERT without matrix
+      ConversionOptions strictOpts;
+      strictOpts.enableCanonicalFunctionMatrix = false;
+      bad(pg, my, "INSERT INTO items (id, note) VALUES (1, 'ok') ON CONFLICT (id) DO NOTHING;", strictOpts);
+    }
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });
     require(async.get() == converted.sql,

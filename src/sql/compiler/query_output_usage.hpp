@@ -192,12 +192,12 @@ public:
       for (const auto &expr : q.expressions) {
         if (!step()) return;
         if (expr.binding) use(*expr.binding);
-        for (const auto &column : expr.coalescedBindings) {
+        for (const auto &column : expr.extraOrEmpty().coalescedBindings) {
           if (!step()) return;
           use(column);
         }
-        if (expr.rowBinding) {
-          const auto &row = *expr.rowBinding;
+        if (expr.extraOrEmpty().rowBinding) {
+          const auto &row = *expr.extraOrEmpty().rowBinding;
           if (const auto *input = source(row.scope, row.table)) whole(*input);
         }
       }

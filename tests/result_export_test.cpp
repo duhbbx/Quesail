@@ -9124,6 +9124,149 @@ private slots:
             QVERIFY(!isolation.outOfProcessImplemented);
         }
     }
+
+    void explicitColumnQueryResultEditingAndProjectionGuard() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("sqlite-explicit-cols");
+        profile.name = QStringLiteral("SQLite Explicit Cols");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = dir.filePath(QStringLiteral("explicit.sqlite"));
+        {
+            QFile touch(profile.database);
+            QVERIFY(touch.open(QIODevice::WriteOnly));
+        }
+        const auto cancel = cancellation();
+
+        auto db = connectDatabase(profile);
+        QVERIFY(db);
+        QVERIFY(db->execute(
+            "CREATE TABLE CUSTOMERS ("
+            "CUSTOMER_ID INTEGER PRIMARY KEY, "
+            "FULL_NAME TEXT NOT NULL, "
+            "EMAIL TEXT, "
+            "CITY TEXT, "
+            "CREATED_AT TEXT)",
+            {}, cancel).error.isEmpty());
+        QVERIFY(db->execute(
+            "INSERT INTO CUSTOMERS (CUSTOMER_ID, FULL_NAME, EMAIL, CITY, CREATED_AT) VALUES "
+            "(1, 'Alice', 'alice@example.com', 'Shanghai', '2026-12-11'), "
+            "(2, 'Bob', 'bob@test.org', 'Beijing', '2026-12-12')",
+            {}, cancel).error.isEmpty());
+
+        // 1. All columns listed explicitly
+        const QString allColsSql = QStringLiteral(
+            "select CUSTOMER_ID, FULL_NAME, EMAIL, CITY, CREATED_AT from CUSTOMERS WHERE EMAIL like '%a%' ;");
+        const auto allColsRes = db->execute(allColsSql, {}, cancel);
+        QVERIFY(allColsRes.error.isEmpty());
+        QCOMPARE(allColsRes.rows.size(), 1);
+        const auto allColsSource = queryDataSource(*db, profile, allColsSql, cancel, &allColsRes, true);
+        QVERIFY(allColsSource && allColsSource->editableSnapshot);
+        QVERIFY(!allColsSource->editableSnapshot->table.node.tableProperties.contains(QStringLiteral("projectedColumns")));
+        {
+            DataRowChange update;
+            update.state = DataRowState::Modified;
+            update.original = allColsRes.rows.front();
+            update.values = allColsRes.rows.front();
+            update.values[2] = QStringLiteral("alice2@example.com");
+            update.touched.insert(2);
+            const auto committed = commitDataChanges(profile, allColsSource->editableSnapshot->table, {update}, cancel);
+            QVERIFY2(committed.error.isEmpty(), qPrintable(committed.error));
+            QCOMPARE(committed.updated, 1);
+        }
+
+        // 2. Projected subset containing PK, qualified columns, and reordered columns
+        const QString subsetSql = QStringLiteral(
+            "SELECT EMAIL, CUSTOMERS.CUSTOMER_ID FROM CUSTOMERS ORDER BY CUSTOMER_ID");
+        QVERIFY(!queryDataSource(*db, profile, subsetSql, cancel, &allColsRes, true)); // ORDER BY rejected
+        const QString cleanSubsetSql = QStringLiteral(
+            "SELECT EMAIL, CUSTOMERS.CUSTOMER_ID FROM CUSTOMERS");
+        const auto subsetRes = db->execute(cleanSubsetSql, {}, cancel);
+        QVERIFY(subsetRes.error.isEmpty());
+        QCOMPARE(subsetRes.rows.size(), 2);
+        const auto subsetSource = queryDataSource(*db, profile, cleanSubsetSql, cancel, &subsetRes, true);
+        QVERIFY(subsetSource && subsetSource->editableSnapshot);
+        QVERIFY(subsetSource->editableSnapshot->table.node.tableProperties.value(QStringLiteral("projectedColumns")).toBool());
+        QCOMPARE(subsetSource->editableSnapshot->table.columns.size(), 2);
+        QCOMPARE(subsetSource->editableSnapshot->table.columns[0].name, QStringLiteral("EMAIL"));
+        QCOMPARE(subsetSource->editableSnapshot->table.columns[1].name, QStringLiteral("CUSTOMER_ID"));
+        {
+            int row1Idx = -1, row2Idx = -1;
+            for (int i = 0; i < subsetRes.rows.size(); ++i) {
+                if (subsetRes.rows[i][1].toInt() == 1) row1Idx = i;
+                if (subsetRes.rows[i][1].toInt() == 2) row2Idx = i;
+            }
+            QVERIFY(row1Idx >= 0 && row2Idx >= 0);
+
+            DataRowChange update;
+            update.state = DataRowState::Modified;
+            update.original = subsetRes.rows[row1Idx];
+            update.values = subsetRes.rows[row1Idx];
+            update.values[0] = QStringLiteral("alice.projected@example.com");
+            update.touched.insert(0);
+
+            DataRowChange del;
+            del.state = DataRowState::Deleted;
+            del.original = subsetRes.rows[row2Idx];
+            del.values = subsetRes.rows[row2Idx];
+
+            const auto committed = commitDataChanges(profile, subsetSource->editableSnapshot->table, {update, del}, cancel);
+            QVERIFY2(committed.error.isEmpty(), qPrintable(committed.error));
+            QCOMPARE(committed.updated, 1);
+            QCOMPARE(committed.deleted, 1);
+
+            const auto verify = db->execute("SELECT CUSTOMER_ID, FULL_NAME, EMAIL, CITY, CREATED_AT FROM CUSTOMERS", {}, cancel);
+            QCOMPARE(verify.rows.size(), 1);
+            QCOMPARE(verify.rows[0][0].toInt(), 1);
+            QCOMPARE(verify.rows[0][1].toString(), QStringLiteral("Alice"));
+            QCOMPARE(verify.rows[0][2].toString(), QStringLiteral("alice.projected@example.com"));
+            QCOMPARE(verify.rows[0][3].toString(), QStringLiteral("Shanghai"));
+            QCOMPARE(verify.rows[0][4].toString(), QStringLiteral("2026-12-11"));
+        }
+
+        // 3. Missing PK and non-pure projections must be rejected
+        const auto noPkSql = QStringLiteral("SELECT FULL_NAME, EMAIL FROM CUSTOMERS");
+        const auto noPkRes = db->execute(noPkSql, {}, cancel);
+        QVERIFY(!queryDataSource(*db, profile, noPkSql, cancel, &noPkRes, true));
+
+        for (const QString& badSql : {
+                 QStringLiteral("SELECT CUSTOMER_ID AS id, EMAIL FROM CUSTOMERS"),
+                 QStringLiteral("SELECT CUSTOMER_ID id, EMAIL FROM CUSTOMERS"),
+                 QStringLiteral("SELECT CUSTOMER_ID, UPPER(EMAIL) FROM CUSTOMERS"),
+                 QStringLiteral("SELECT CUSTOMER_ID, CUSTOMER_ID FROM CUSTOMERS"),
+                 QStringLiteral("SELECT DISTINCT CUSTOMER_ID, EMAIL FROM CUSTOMERS"),
+                 QStringLiteral("SELECT *, EMAIL FROM CUSTOMERS"),
+             }) {
+            const auto badRes = db->execute(badSql, {}, cancel);
+            QVERIFY2(!queryDataSource(*db, profile, badSql, cancel, &badRes, true), qPrintable(badSql));
+        }
+        QVERIFY(!queryDataSource(*db, profile, QStringLiteral("SELECT other.CUSTOMER_ID, other.EMAIL FROM CUSTOMERS"),
+                                 cancel, &allColsRes, true));
+
+        // 4. Disabled flag disables explicit column editing while keeping SELECT * editable
+        const auto allColsRefreshed = db->execute(allColsSql, {}, cancel);
+        QVERIFY(!queryDataSource(*db, profile, allColsSql, cancel, &allColsRefreshed, false));
+        const auto starSql = QStringLiteral("SELECT * FROM CUSTOMERS");
+        const auto starRes = db->execute(starSql, {}, cancel);
+        const auto starSource = queryDataSource(*db, profile, starSql, cancel, &starRes, false);
+        QVERIFY(starSource && starSource->editableSnapshot);
+
+        // 5. Schema drift guard rejects commit when a projected column is dropped
+        QVERIFY(db->execute("ALTER TABLE CUSTOMERS DROP COLUMN EMAIL", {}, cancel).error.isEmpty());
+        DataRowChange driftUpdate;
+        driftUpdate.state = DataRowState::Modified;
+        driftUpdate.original = {QStringLiteral("alice.projected@example.com"), 1};
+        driftUpdate.values = {QStringLiteral("alice.drift@example.com"), 1};
+        driftUpdate.touched.insert(0);
+        const auto drifted = commitDataChanges(profile, subsetSource->editableSnapshot->table, {driftUpdate}, cancel);
+        QCOMPARE(drifted.error, QStringLiteral("结果来源表已改变，请重新运行查询再编辑"));
+
+        TableDefinition withoutIdentity = subsetSource->editableSnapshot->table;
+        withoutIdentity.node.tableProperties.remove(QStringLiteral("queryEditIdentity"));
+        const auto driftedCompat = commitDataChanges(profile, withoutIdentity, {driftUpdate}, cancel);
+        QCOMPARE(driftedCompat.error, QStringLiteral("表结构已改变，请重新加载后编辑"));
+    }
 };
 
 QTEST_APPLESS_MAIN(ResultExportTest)

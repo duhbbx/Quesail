@@ -3,6 +3,7 @@
 #include "quesail/sql/compiler/literal_facts.hpp"
 #include "mysql_variables.hpp"
 #include <set>
+#include <unordered_set>
 namespace quesail::sql::compiler {
 std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &, ModelStatement &,
                                                           Dialect target, const LanguageOptions &);
@@ -319,4 +320,35 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &, Dialect,
                      Dialect, std::vector<Diagnostic> &);
 GeneratedSql emitRoutine(const RoutineModel &, Dialect,
                          const ConversionOptions &);
+namespace detail {
+void applyCanonicalFunctionMatrix(const ModelProgram &model,
+                                  ModelStatement &q,
+                                  Dialect source,
+                                  Dialect target,
+                                  DialectProfile targetProfile,
+                                  std::size_t statementNumber,
+                                  std::size_t nodeLimit,
+                                  std::vector<Diagnostic> &errors,
+                                  std::unordered_set<ExprId> &rewrittenIds,
+                                  std::vector<FidelityEntry> &fidelityEntries);
+bool applyCanonicalDdlColumnMatrix(ModelStatement &q,
+                                   BasicColumnSpec<std::string, std::vector<std::string>> &col,
+                                   Dialect source,
+                                   Dialect target,
+                                   DialectProfile targetProfile,
+                                   std::size_t statementNumber,
+                                   std::vector<FidelityEntry> &fidelityEntries);
+void stripUnsupportedDdlMetadataForMatrix(ModelStatement &q,
+                                         Dialect source,
+                                         Dialect target,
+                                         std::size_t statementNumber,
+                                         std::vector<FidelityEntry> &fidelityEntries);
+bool applyCanonicalUpsertMatrix(ModelStatement &q,
+                                Dialect source,
+                                Dialect target,
+                                std::size_t statementNumber,
+                                std::vector<FidelityEntry> &fidelityEntries);
+void finalizeConversionFidelity(ConversionResult &result,
+                                std::vector<FidelityEntry> matrixEntries);
+} // namespace detail
 } // namespace quesail::sql::compiler

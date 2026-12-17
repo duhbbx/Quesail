@@ -281,19 +281,20 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
             hint(query.rowNumberRange->last, ParameterType::Integer, "ROWS TO");
         }
         for (const auto& expression : query.expressions) {
-            if (expression.kind == ExprKind::Parameter && expression.castInputHint)
+            if (expression.kind == ExprKind::Parameter && expression.extraOrEmpty().castInputHint)
                 hint(ExprId(&expression - query.expressions.data()),
-                     category(model.types.get(expression.castInputHint)), "显式类型转换", true);
+                     category(model.types.get(expression.extraOrEmpty().castInputHint)), "显式类型转换", true);
             const auto& args = expression.operands;
             if (args.empty()) continue;
-            if (expression.mysqlGroupConcat) {
-                const auto count = expression.mysqlGroupConcat->limitOperandCount();
+            if (const auto& groupConcat = expression.mysqlOrEmpty().groupConcat) {
+                const auto count = groupConcat->limitOperandCount();
                 for (auto i = args.size() - count; i < args.size(); ++i)
                     hint(args[i], ParameterType::Integer, "GROUP_CONCAT LIMIT");
             }
             if (expression.kind == ExprKind::TypeAnnotation && expression.castType) {
                 hint(args.front(), expressionType(ExprId(&expression - query.expressions.data())), "类型标注", true);
-            } else if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) && expression.castType) {
+            } else if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) &&
+                       expression.castType) {
                 if (isDorisGrammar(profile.extension) && expression.kind == ExprKind::Convert &&
                     expression.value == "TRY_CAST") {
                     // A failed conversion is a valid use of TRY_CAST. The

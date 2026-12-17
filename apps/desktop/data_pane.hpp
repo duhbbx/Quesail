@@ -7,16 +7,21 @@
 #include "quesail/fk_navigation.hpp"
 #include "quesail/table_actions.hpp"
 #include <QAbstractTableModel>
+#include <QPointer>
 #include <functional>
 #include <optional>
 
 namespace quesail { class QueryService; }
-namespace quesail::ui { class ObjectGrid; }
+namespace quesail::ui {
+class CellInspectorDrawer;
+class ObjectGrid;
+}
 
 class QAction;
 class QComboBox;
 class QEvent;
 class QLineEdit;
+class QSplitter;
 class QToolButton;
 class QTimer;
 class QLabel;
@@ -181,6 +186,8 @@ public:
     void stopAutomaticRefresh();
     void setDefaultPkSortDescending(bool descending);
     void setShowColumnComments(bool show);
+    void setFreezeTransposedFieldColumns(bool freeze);
+    bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
     void setInitialFocusMode(const QString &mode);
     QString initialFocusMode() const { return initialFocusMode_; }
     QWidget *preferredInitialFocusWidget() const;
@@ -248,6 +255,12 @@ private:
 
     DataGridModel *model;
     quesail::ui::ObjectGrid *grid;
+    QSplitter *bodySplitter_ = nullptr;
+    quesail::ui::ObjectGrid *transposedGrid_ = nullptr;
+    QPointer<QAbstractTableModel> transposedModel_;
+    quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;
+    QToolButton *inspectorBtn_ = nullptr;
+    bool freezeTransposedFieldColumns_ = true;
     QToolButton *refresh, *add, *remove, *commit, *discard, *stop, *first,
         *previous, *next, *apply;
     QComboBox *filterColumn, *filterOp, *sortColumn, *direction, *pageSize;
@@ -286,4 +299,6 @@ private:
     QVector<quesail::FkJumpTarget> currentCellForeignKeyTargets(QVariant *cellValueOut = nullptr) const;
     void previewForeignKeyRow(const quesail::FkJumpTarget &target, const QVariant &value);
     void triggerForeignKeyAtCurrentCell(bool previewOnly);
+    void syncTransposedGrid();
+    void updateSelectionInspector();
 };

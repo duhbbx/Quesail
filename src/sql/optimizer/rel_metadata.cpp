@@ -348,8 +348,8 @@ struct RelMetadataQuery::Impl {
       return {};
     }
     const auto &e = modelExpression(plan, ref);
-    if (e.query || e.window || e.localSymbol || e.unresolvedBooleanName ||
-        !e.coalescedBindings.empty() || e.outputColumn) return {};
+    if (e.query || e.extraOrEmpty().window || e.localSymbol || e.extraOrEmpty().unresolvedBooleanName ||
+        !e.extraOrEmpty().coalescedBindings.empty() || e.outputColumn) return {};
     if (e.kind == ExprKind::Name) {
       if (!input || !e.binding) return {};
       const auto &bind = *e.binding;
@@ -373,7 +373,7 @@ struct RelMetadataQuery::Impl {
       const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
       if (!builtin || builtin->volatility != FunctionVolatility::Immutable ||
           (e.routineResolved && (plan.program.sourceDialect != Dialect::PostgreSQL ||
-                                 e.routineSchema != "pg_catalog" || e.routineKind != builtin->kind ||
+                                 e.extraOrEmpty().routineSchema != "pg_catalog" || e.routineKind != builtin->kind ||
                                  e.routineVolatility != FunctionVolatility::Immutable))) return {};
       if (builtin->kind == RoutineKind::Aggregate) {
         const auto before = input ? aggregateInput(input) : std::nullopt;
@@ -986,11 +986,11 @@ struct RelMetadataQuery::Impl {
       const auto ref = project.keys[i];
       if (ref.query != aggregate->query) continue;
       const auto &call = modelExpression(plan, ref);
-      if (call.kind != ExprKind::Call || call.window || call.distinct || call.operands.size() != 1)
+      if (call.kind != ExprKind::Call || call.extraOrEmpty().window || call.distinct || call.operands.size() != 1)
         continue;
       const auto op = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
       if (!op || op->kind != RoutineKind::Aggregate || (op->name != "MIN" && op->name != "MAX") ||
-          (call.routineResolved && (call.routineSchema != "pg_catalog" ||
+          (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||
             call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
         continue;
       const ExpressionRef argument{ref.query, call.operands.front()};

@@ -255,10 +255,10 @@ inline constexpr std::string_view mySqlLiteralCharsets[] = {
 std::string mySqlLiteralCharacterSet(std::string_view introducer);
 void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
-void inferSqlTypes(Compilation &, const std::vector<QueryId> &);
+void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
+                   std::size_t startQuery = 0, std::size_t startBinding = 0);
 BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void validateGroupingSemantics(Compilation &);
-void inferModelTypes(ModelSelect &, DialectProfile);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
 std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &);
@@ -537,6 +537,12 @@ std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, cons
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 
+} // namespace quesail::sql::compiler
+
+#include "parser_hooks.hpp"
+
+namespace quesail::sql::compiler {
+
 class Parser {
 public:
   explicit Parser(Compilation &context);
@@ -553,6 +559,8 @@ public:
 
 protected:
   Compilation &context_;
+  DialectCapabilities caps_;
+  ParserHooks hooks_;
   std::vector<Token> tokens_;
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0;
   std::size_t caseDepth_ = 0;
@@ -577,6 +585,29 @@ protected:
   const DdlSyntax *tiDbPartialIndex_ = nullptr;
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
+  bool recoveryEnabled_ = false;
+  bool statementRecovered_ = false;
+  bool recoveryBudgetRemaining() const;
+  ExprId makeErrorExpr(SourceRange range);
+  void reportDiagnostic(DiagnosticCode code, SourceRange range, std::string message,
+                        std::string expected = {}) const;
+  bool expectRecoverable(std::string_view spelling);
+  bool atJoinBoundary() const;
+  bool atSelectClauseBoundary() const;
+  void syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen);
+  void syncToJoinOrClauseBoundary(bool stopAtComma);
+  void syncInsideParens(bool stopAtComma);
+  std::optional<ExprId> recoverMissingExpression(std::size_t begin, bool stopAtComma,
+                                                 bool stopAtCloseParen);
+
+  bool recordingExpected_ = false;
+  std::size_t expectedTokenIndex_ = 0;
+  mutable std::unordered_set<std::string> seenExpectedKeywords_;
+  mutable std::unordered_set<std::string> seenExpectedSymbols_;
+  void recordExpectedSpelling(std::string_view spelling) const;
+  void recordExpectedIdentifier() const;
+  void recordExpectedExpression() const;
+  void recordExpectedTypeName() const;
   std::size_t projectionExpressionDepth_ = 0;
   std::size_t postgresSubstringInputDepth_ = 0;
   const Token &current() const;
@@ -598,10 +629,15 @@ protected:
                          std::string expected = {}) const;
   bool unreservedNameAhead(std::size_t ahead) const;
   virtual bool nameToken() const;
-  virtual bool functionNameToken() const { return nameToken(); }
-  virtual bool typeNameToken() const { return nameToken(); }
-  virtual bool contextualIdentifier(std::string_view) const { return false; }
-  virtual bool bareProjectionAliasToken() const { return nameToken(); }
+  bool functionNameToken() const { return hooks_.expr.functionNameToken ? hooks_.expr.functionNameToken(*this) : nameToken(); }
+  bool defaultFunctionNameToken() const { return nameToken(); }
+  bool typeNameToken() const {
+    if (recordingExpected_ && cursor_ == expectedTokenIndex_) recordExpectedTypeName();
+    return hooks_.expr.typeNameToken ? hooks_.expr.typeNameToken(*this) : nameToken();
+  }
+  bool defaultTypeNameToken() const { return nameToken(); }
+  bool contextualIdentifier(std::string_view word) const { return hooks_.expr.contextualIdentifier ? hooks_.expr.contextualIdentifier(*this, word) : false; }
+  bool bareProjectionAliasToken() const { return hooks_.expr.bareProjectionAliasToken ? hooks_.expr.bareProjectionAliasToken(*this) : nameToken(); }
   bool trailingProjectionAlias() const;
   NamePart namePart(bool qualified = false);
   NamePart declaredAlias();
@@ -761,10 +797,11 @@ protected:
   };
   virtual DdlGrammar ddlGrammar() const = 0;
   virtual void validateDialectStatement(const Statement &) {}
-  virtual void finishDialectStatement(Statement &) {}
-  virtual void beforeStatementParsed() {}
-  virtual void afterStatementParsed(const Statement &) {}
-  virtual Statement inspectionStatement();
+  void finishDialectStatement(Statement & s) { if (hooks_.stmt.finishDialectStatement) hooks_.stmt.finishDialectStatement(*this, s); }
+  void beforeStatementParsed() { if (hooks_.stmt.beforeStatementParsed) hooks_.stmt.beforeStatementParsed(*this); }
+  void afterStatementParsed(const Statement & s) { if (hooks_.stmt.afterStatementParsed) hooks_.stmt.afterStatementParsed(*this, s); }
+  Statement inspectionStatement() { return hooks_.stmt.inspectionStatement ? hooks_.stmt.inspectionStatement(*this) : defaultInspectionStatement(); }
+  Statement defaultInspectionStatement();
   Statement tableLockStatement();
   Statement mysqlSessionLocks();
   Statement mysqlHandler();
@@ -790,12 +827,14 @@ protected:
   TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
   Statement h2CallTable();
   Statement postgresExplain();
-  virtual bool dialectExplainAhead() const { return false; }
-  virtual Statement dialectExplain();
+  bool dialectExplainAhead() const { return hooks_.stmt.dialectExplainAhead && hooks_.stmt.dialectExplainAhead(*this); }
+  Statement dialectExplain() { return hooks_.stmt.dialectExplain ? hooks_.stmt.dialectExplain(*this) : defaultDialectExplain(); }
+  Statement defaultDialectExplain();
   Statement tiDbRecovery();
   Statement postgresPrepared();
-  virtual bool dialectPreparedAhead() const { return false; }
-  virtual Statement dialectPrepared();
+  bool dialectPreparedAhead() const { return hooks_.stmt.dialectPreparedAhead && hooks_.stmt.dialectPreparedAhead(*this); }
+  Statement dialectPrepared() { return hooks_.stmt.dialectPrepared ? hooks_.stmt.dialectPrepared(*this) : defaultDialectPrepared(); }
+  Statement defaultDialectPrepared();
   Statement postgresCursor();
   bool sqlServerCursorAhead() const;
   Statement sqlServerCursor();
@@ -848,26 +887,35 @@ protected:
   bool sqlServerLocalTableDefinition_ = false;
   void oracleErrorLogging(Statement &);
   Statement oracleMultiInsert();
-  virtual Statement pragmaStatement();
+  Statement pragmaStatement() { return hooks_.stmt.pragmaStatement ? hooks_.stmt.pragmaStatement(*this) : defaultPragmaStatement(); }
+  Statement defaultPragmaStatement();
   Statement sqliteMaintenanceStatement();
-  virtual Statement vacuumStatement();
-  virtual Statement postgresMaintenanceStatement();
-  virtual Statement postgresPublicationStatement();
-  virtual Statement postgresSubscriptionStatement();
+  Statement vacuumStatement() { return hooks_.stmt.vacuumStatement ? hooks_.stmt.vacuumStatement(*this) : defaultVacuumStatement(); }
+  Statement defaultVacuumStatement();
+  Statement postgresMaintenanceStatement() { return hooks_.stmt.postgresMaintenanceStatement ? hooks_.stmt.postgresMaintenanceStatement(*this) : defaultPostgresMaintenanceStatement(); }
+  Statement defaultPostgresMaintenanceStatement();
+  Statement postgresPublicationStatement() { return hooks_.stmt.postgresPublicationStatement ? hooks_.stmt.postgresPublicationStatement(*this) : defaultPostgresPublicationStatement(); }
+  Statement defaultPostgresPublicationStatement();
+  Statement postgresSubscriptionStatement() { return hooks_.stmt.postgresSubscriptionStatement ? hooks_.stmt.postgresSubscriptionStatement(*this) : defaultPostgresSubscriptionStatement(); }
+  Statement defaultPostgresSubscriptionStatement();
   const QualifiedName *postgresPublicationFilterTable_ = nullptr;
-  virtual Statement copyStatement();
-  virtual void createVirtualTable(DdlSyntax &);
+  Statement copyStatement() { return hooks_.stmt.copyStatement ? hooks_.stmt.copyStatement(*this) : defaultCopyStatement(); }
+  Statement defaultCopyStatement();
+  void createVirtualTable(DdlSyntax & ddl) { return hooks_.ddl.createVirtualTable ? hooks_.ddl.createVirtualTable(*this, ddl) : defaultCreateVirtualTable(ddl); }
+  void defaultCreateVirtualTable(DdlSyntax & ddl);
   TriggerDefiner storedObjectDefiner();
   RoleAccount mySqlRoleAccount(bool allowCurrentUser = false);
-  virtual Statement triggerStatement();
-  virtual Statement packageStatement();
+  Statement triggerStatement() { return hooks_.stmt.triggerStatement ? hooks_.stmt.triggerStatement(*this) : defaultTriggerStatement(); }
+  Statement defaultTriggerStatement();
+  Statement packageStatement() { return hooks_.stmt.packageStatement ? hooks_.stmt.packageStatement(*this) : defaultPackageStatement(); }
+  Statement defaultPackageStatement();
   Statement compatiblePackageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
-  virtual void typePrefix(BasicTypeSpec<QualifiedName> &) {}
+  void typePrefix(BasicTypeSpec<QualifiedName> & t) { if (hooks_.type.typePrefix) hooks_.type.typePrefix(*this, t); }
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   bool warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &);
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
-  virtual bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &, std::string_view) const { return false; }
+  bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> & t, std::string_view m) const { return hooks_.type.allowsNumericTypeModifier ? hooks_.type.allowsNumericTypeModifier(*this, t, m) : false; }
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   bool mysqlEngineOrCommentOption(DdlSyntax &);
@@ -877,33 +925,35 @@ protected:
   void spannerKeyword(std::string_view keyword, std::size_t ahead = 0);
   void createDdl(Statement &, DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
-  virtual bool allowsGlobalTemporaryTables() const { return false; }
-  virtual bool allowsCreateOrReplace(ObjectKind) const { return false; }
+  bool allowsGlobalTemporaryTables() const { return caps_.allowsGlobalTemporaryTables; }
+  bool allowsCreateOrReplace(ObjectKind kind) const { return hooks_.ddl.allowsCreateOrReplace ? hooks_.ddl.allowsCreateOrReplace(*this, kind) : false; }
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }
-  virtual bool customInlineIndexAhead(std::size_t = 0) const { return false; }
-  virtual BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) { return {}; }
-  virtual void customIndexTail(DdlSyntax &) {}
+  bool customInlineIndexAhead(std::size_t offset = 0) const { return hooks_.ddl.customInlineIndexAhead ? hooks_.ddl.customInlineIndexAhead(*this, offset) : false; }
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax & ddl) { return hooks_.ddl.customInlineIndex ? hooks_.ddl.customInlineIndex(*this, ddl) : BasicTableIndex<NamePart>{}; }
+  void customIndexTail(DdlSyntax & ddl) { if (hooks_.ddl.customIndexTail) hooks_.ddl.customIndexTail(*this, ddl); }
   BasicTablePartition<NamePart> mysqlPartitionSpec(bool temporary);
   BasicConstraint<NamePart, QualifiedName>
   constraintSpec(std::optional<NamePart> column = {});
   bool constraintStart() const;
-  virtual bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) { return false; }
-  virtual void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {}
-  virtual bool takeGlobalIndexPrefix(DdlSyntax &) { return false; }
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> & c) { return hooks_.ddl.customConstraintColumns ? hooks_.ddl.customConstraintColumns(*this, c) : false; }
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> & c) { if (hooks_.ddl.customConstraintTail) hooks_.ddl.customConstraintTail(*this, c); }
+  bool takeGlobalIndexPrefix(DdlSyntax & ddl) { return hooks_.ddl.takeGlobalIndexPrefix ? hooks_.ddl.takeGlobalIndexPrefix(*this, ddl) : false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
-  virtual void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) {}
-  virtual bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
-  virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
-  virtual bool customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &, IdentityKind) { return false; }
-  virtual bool supportsGeneratedIdentity() const;
-  virtual bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> & c) { if (hooks_.ddl.columnTypeOptions) hooks_.ddl.columnTypeOptions(*this, c); }
+  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customColumnGeneration ? hooks_.ddl.customColumnGeneration(*this, c) : false; }
+  bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customColumnType ? hooks_.ddl.customColumnType(*this, c) : false; }
+  bool customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> & c, IdentityKind k) { return hooks_.ddl.customGeneratedAs ? hooks_.ddl.customGeneratedAs(*this, c, k) : false; }
+  bool supportsGeneratedIdentity() const { return caps_.supportsGeneratedIdentity || ddlGrammar().postgres || ddlGrammar().oracle || ddlGrammar().h2; }
+  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customIdentityOptions ? hooks_.ddl.customIdentityOptions(*this, c) : false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
-  virtual void createTableQueryTail(DdlSyntax &);
-  virtual void materializedViewQueryTail(DdlSyntax &);
-  virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
-  virtual void nativeUpsertTail(Statement &) {}
+  void createTableQueryTail(DdlSyntax & ddl) { return hooks_.ddl.createTableQueryTail ? hooks_.ddl.createTableQueryTail(*this, ddl) : defaultCreateTableQueryTail(ddl); }
+  void defaultCreateTableQueryTail(DdlSyntax & ddl);
+  void materializedViewQueryTail(DdlSyntax & ddl) { return hooks_.ddl.materializedViewQueryTail ? hooks_.ddl.materializedViewQueryTail(*this, ddl) : defaultMaterializedViewQueryTail(ddl); }
+  void defaultMaterializedViewQueryTail(DdlSyntax & ddl);
+  std::optional<NativeUpsertMode> nativeUpsertMode() const { return hooks_.stmt.nativeUpsertMode ? hooks_.stmt.nativeUpsertMode(*this) : std::nullopt; }
+  void nativeUpsertTail(Statement & s) { if (hooks_.stmt.nativeUpsertTail) hooks_.stmt.nativeUpsertTail(*this, s); }
   void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
                    bool updateSet = false);
   BasicColumnSpec<NamePart, QualifiedName>
@@ -911,14 +961,17 @@ protected:
   void dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &);
   void dorisColumnChange(const QualifiedName &, BasicAlterAction<NamePart, QualifiedName> &,
                          std::optional<SourceRange> group = {});
-  virtual void layoutKeyColumns(const DdlSyntax &, std::vector<NamePart> &columns) { columnList(columns); }
+  void layoutKeyColumns(const DdlSyntax &ddl, std::vector<NamePart> &columns) {
+    if (hooks_.ddl.layoutKeyColumns) { hooks_.ddl.layoutKeyColumns(*this, ddl, columns); return; }
+    columnList(columns);
+  }
   bool vendorTableOption(DdlSyntax &);
   void olapProperties(std::vector<std::pair<std::string, std::string>> &,
                       std::vector<SourceRange> *ranges = nullptr,
                       std::optional<DorisIndexType> method = {},
                       std::optional<InspectionKind> policy = {});
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
-  virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
+  void validateColumnType(const BasicTypeSpec<QualifiedName> & type) { if (hooks_.ddl.validateColumnType) hooks_.ddl.validateColumnType(*this, type); }
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
   void ifNotExists(DdlSyntax &);
@@ -928,49 +981,53 @@ protected:
   bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
-  virtual ExprId dialectPredicate(ExprId, int) { return 0; }
-  virtual void dmlTop(Statement &);
-  virtual void dialectTableHints() {}
-  virtual void dialectInsertSourcePrefix(Statement &) {}
-  virtual bool dialectInsertValues(Statement &) { return false; }
+  ExprId dialectPredicate(ExprId lhs, int minPrec) { return hooks_.expr.dialectPredicate ? hooks_.expr.dialectPredicate(*this, lhs, minPrec) : 0; }
+  void dmlTop(Statement & s) { return hooks_.stmt.dmlTop ? hooks_.stmt.dmlTop(*this, s) : defaultDmlTop(s); }
+  void defaultDmlTop(Statement & s);
+  void dialectTableHints() { if (hooks_.ddl.dialectTableHints) hooks_.ddl.dialectTableHints(*this); }
+  void dialectInsertSourcePrefix(Statement & s) { if (hooks_.stmt.dialectInsertSourcePrefix) hooks_.stmt.dialectInsertSourcePrefix(*this, s); }
+  bool dialectInsertValues(Statement & s) { return hooks_.stmt.dialectInsertValues ? hooks_.stmt.dialectInsertValues(*this, s) : false; }
   Statement h2MergeInto(bool replace = false);
   const TableSource *h2DuplicateKeyTarget_ = nullptr;
-  virtual bool specializedSelect(SelectStatement &) { return false; }
-  virtual void selectBeforeQuantifier(SelectStatement &) {}
+  bool specializedSelect(SelectStatement & s) { return hooks_.query.specializedSelect ? hooks_.query.specializedSelect(*this, s) : false; }
+  void selectBeforeQuantifier(SelectStatement & s) { if (hooks_.query.selectBeforeQuantifier) hooks_.query.selectBeforeQuantifier(*this, s); }
   virtual void selectPrefix(SelectStatement &statement);
-  virtual void selectAfterProjections(SelectStatement &, bool) {}
-  void projections(std::vector<Projection> &, bool selectList = false);
-  virtual bool customWildcardProjection(Projection &, std::size_t) { return false; }
-  virtual bool historicalReadAhead() const { return false; }
-  virtual void historicalReadClause(SelectStatement &) {}
+  void selectAfterProjections(SelectStatement & s, bool b) { if (hooks_.query.selectAfterProjections) hooks_.query.selectAfterProjections(*this, s, b); }
+  void projections(std::vector<Projection> &, bool selectList = false, bool nested = false);
+  bool customWildcardProjection(Projection & p, std::size_t o) { return hooks_.query.customWildcardProjection ? hooks_.query.customWildcardProjection(*this, p, o) : false; }
+  bool historicalReadAhead() const { return hooks_.query.historicalReadAhead ? hooks_.query.historicalReadAhead(*this) : false; }
+  void historicalReadClause(SelectStatement & s) { if (hooks_.query.historicalReadClause) hooks_.query.historicalReadClause(*this, s); }
   RelationId relation(Statement &, Relation);
-  virtual void afterSelectFrom(SelectStatement &) {}
-  virtual bool dialectGroupingClause(SelectStatement &) { return false; }
-  virtual void beforeSelectHaving(SelectStatement &) {}
-  virtual void fromPrimarySuffix(TableSource &) {}
-  virtual std::optional<JoinKind> dialectJoinOperator(Relation &) { return std::nullopt; }
-  virtual void beforeJoinCondition(Relation &) {}
-  virtual bool dialectJoinCondition(Relation &) { return false; }
+  void afterSelectFrom(SelectStatement & s) { if (hooks_.query.afterSelectFrom) hooks_.query.afterSelectFrom(*this, s); }
+  bool dialectGroupingClause(SelectStatement & s) { return hooks_.query.dialectGroupingClause ? hooks_.query.dialectGroupingClause(*this, s) : false; }
+  void beforeSelectHaving(SelectStatement & s) { if (hooks_.query.beforeSelectHaving) hooks_.query.beforeSelectHaving(*this, s); }
+  void fromPrimarySuffix(TableSource & t) { if (hooks_.query.fromPrimarySuffix) hooks_.query.fromPrimarySuffix(*this, t); }
+  std::optional<JoinKind> dialectJoinOperator(Relation & r) { return hooks_.query.dialectJoinOperator ? hooks_.query.dialectJoinOperator(*this, r) : std::nullopt; }
+  void beforeJoinCondition(Relation & r) { if (hooks_.query.beforeJoinCondition) hooks_.query.beforeJoinCondition(*this, r); }
+  bool dialectJoinCondition(Relation & r) { return hooks_.query.dialectJoinCondition ? hooks_.query.dialectJoinCondition(*this, r) : false; }
   void distinctOnClause(SelectStatement &);
-  virtual void hierarchyClause(SelectStatement &) {}
-  virtual void rowPreferenceClause(Statement &) {}
-  virtual void selectAfterBody(SelectStatement &) {}
-  virtual void beforeSelectOrder(SelectStatement &) {}
+  void hierarchyClause(SelectStatement & s) { if (hooks_.query.hierarchyClause) hooks_.query.hierarchyClause(*this, s); }
+  void rowPreferenceClause(Statement & s) { if (hooks_.query.rowPreferenceClause) hooks_.query.rowPreferenceClause(*this, s); }
+  void selectAfterBody(SelectStatement & s) { if (hooks_.query.selectAfterBody) hooks_.query.selectAfterBody(*this, s); }
+  void beforeSelectOrder(SelectStatement & s) { if (hooks_.query.beforeSelectOrder) hooks_.query.beforeSelectOrder(*this, s); }
   virtual void pagination(SelectStatement &statement);
-  virtual void lockingRead(SelectStatement &) {}
+  void lockingRead(SelectStatement & s) { if (hooks_.query.lockingRead) hooks_.query.lockingRead(*this, s); }
   RowLockStrength postgresRowLockStrength();
-  virtual void queryOutputTail(Statement &) {}
+  void queryOutputTail(Statement & s) { if (hooks_.query.queryOutputTail) hooks_.query.queryOutputTail(*this, s); }
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
-  virtual bool tableAliasWithAS() const { return true; }
+  bool tableAliasWithAS() const { return caps_.tableAliasWithAS; }
   virtual bool customAliasBoundary() const { return false; }
-  virtual void namedTableReference(TableSource &, bool allowWildcard, NameCompletionKind);
-  virtual void tableRevision(TableSource &, bool) {}
-  virtual void tableRevisionAfterAlias(TableSource &, bool) {}
-  virtual bool dialectRowSourceAhead() const { return false; }
-  virtual TableSource dialectRowSource();
-  virtual std::optional<TableSource> dialectLateralJoin() { return std::nullopt; }
-  virtual void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) {}
-  virtual Statement update();
+  void namedTableReference(TableSource & t, bool allowWildcard, NameCompletionKind kind) { return hooks_.query.namedTableReference ? hooks_.query.namedTableReference(*this, t, allowWildcard, kind) : defaultNamedTableReference(t, allowWildcard, kind); }
+  void defaultNamedTableReference(TableSource & t, bool allowWildcard, NameCompletionKind kind);
+  void tableRevision(TableSource & t, bool rowSource) { if (hooks_.query.tableRevision) hooks_.query.tableRevision(*this, t, rowSource); }
+  void tableRevisionAfterAlias(TableSource & t, bool rowSource) { if (hooks_.query.tableRevisionAfterAlias) hooks_.query.tableRevisionAfterAlias(*this, t, rowSource); }
+  bool dialectRowSourceAhead() const { return hooks_.query.dialectRowSourceAhead ? hooks_.query.dialectRowSourceAhead(*this) : false; }
+  TableSource dialectRowSource() { return hooks_.query.dialectRowSource ? hooks_.query.dialectRowSource(*this) : defaultDialectRowSource(); }
+  TableSource defaultDialectRowSource();
+  std::optional<TableSource> dialectLateralJoin() { return hooks_.query.dialectLateralJoin ? hooks_.query.dialectLateralJoin(*this) : std::nullopt; }
+  void implicitRowSource(TableSource & t, const std::unordered_set<std::string> & seen) { if (hooks_.query.implicitRowSource) hooks_.query.implicitRowSource(*this, t, seen); }
+  Statement update() { return hooks_.stmt.update ? hooks_.stmt.update(*this) : defaultUpdate(); }
+  Statement defaultUpdate();
   void columnList(std::vector<NamePart> &, bool declareAliases = false);
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void returning(Statement &);
@@ -988,21 +1045,24 @@ protected:
   bool queryAhead(std::size_t ahead = 0) const;
   bool mysqlParenthesizedScalarQueryAhead();
   std::optional<NamePart> alias(bool table);
-  virtual bool fullJoin() const { return true; }
-  virtual bool nullOrdering() const { return false; }
-  virtual std::string_view requiredFromMessage() const { return {}; }
+  bool fullJoin() const { return caps_.fullJoin; }
+  bool nullOrdering() const { return caps_.nullOrdering; }
+  std::string_view requiredFromMessage() const { return hooks_.query.requiredFromMessage ? hooks_.query.requiredFromMessage(*this) : std::string_view{}; }
   virtual std::pair<std::string, int> binaryOperator() const;
-  virtual int precedence(std::string_view op) const;
+  int precedence(std::string_view op) const { return hooks_.expr.precedence ? hooks_.expr.precedence(*this, op) : defaultPrecedence(op); }
+  int defaultPrecedence(std::string_view op) const;
   void limitOffset(SelectStatement &statement, bool comma, bool all);
   void offsetFetch(SelectStatement &statement, bool requireOrder);
   void orderBy(Statement &);
   OrderItem orderItem();
   ExprId arrayConstructor(bool named);
-  virtual ExprId limitValue();
+  ExprId limitValue() { return hooks_.query.limitValue ? hooks_.query.limitValue(*this) : defaultLimitValue(); }
+  ExprId defaultLimitValue();
 
 private:
-  virtual bool callAhead() const { return at("CALL"); }
-  virtual Statement callStatement();
+  bool callAhead() const { return hooks_.stmt.callAhead ? hooks_.stmt.callAhead(*this) : at("CALL"); }
+  Statement callStatement() { return hooks_.stmt.callStatement ? hooks_.stmt.callStatement(*this) : defaultCallStatement(); }
+  Statement defaultCallStatement();
   Statement sqlServerExecuteStatement();
   void sqlServerDynamicCallHeader(Statement &);
   std::vector<SqlServerResultDefinition> sqlServerResultDefinitions();
@@ -1014,19 +1074,23 @@ private:
   void sqlServerStatisticsKeywords(std::initializer_list<std::string_view>);
   Statement postgresStatisticsStatement();
   bool transactionAhead() const;
-  virtual bool sessionStatementAhead() const { return false; }
-  virtual bool privilegeStatementAhead() const { return false; }
-  virtual Statement privilegeStatement();
-  virtual Statement sessionStatement();
-  virtual void beforeWriteReturning(Statement &) {}
-  virtual void writeStatementTail(Statement &) {}
+  bool sessionStatementAhead() const { return hooks_.stmt.sessionStatementAhead && hooks_.stmt.sessionStatementAhead(*this); }
+  bool privilegeStatementAhead() const { return hooks_.stmt.privilegeStatementAhead && hooks_.stmt.privilegeStatementAhead(*this); }
+  Statement privilegeStatement() { return hooks_.stmt.privilegeStatement ? hooks_.stmt.privilegeStatement(*this) : defaultPrivilegeStatement(); }
+  Statement defaultPrivilegeStatement();
+  Statement sessionStatement() { return hooks_.stmt.sessionStatement ? hooks_.stmt.sessionStatement(*this) : defaultSessionStatement(); }
+  Statement defaultSessionStatement();
+protected:
+  void beforeWriteReturning(Statement & s) { if (hooks_.stmt.beforeWriteReturning) hooks_.stmt.beforeWriteReturning(*this, s); }
+private:
+  void writeStatementTail(Statement & s) { if (hooks_.stmt.writeStatementTail) hooks_.stmt.writeStatementTail(*this, s); }
   void oracleTransactionOptions(TransactionSyntax &);
   Statement oracleSessionStatement();
   Statement oracleRoutineAlter();
   Statement transactionStatement();
-  virtual bool setTransactionCharacteristicsAhead() const { return false; }
-  virtual bool dialectTransactionCharacteristic(TransactionSyntax &) { return false; }
-  virtual void noteTransactionOptions(const TransactionSyntax &) {}
+  bool setTransactionCharacteristicsAhead() const { return hooks_.stmt.setTransactionCharacteristicsAhead && hooks_.stmt.setTransactionCharacteristicsAhead(*this); }
+  bool dialectTransactionCharacteristic(TransactionSyntax & t) { return hooks_.stmt.dialectTransactionCharacteristic ? hooks_.stmt.dialectTransactionCharacteristic(*this, t) : false; }
+  void noteTransactionOptions(const TransactionSyntax & t) { if (hooks_.stmt.noteTransactionOptions) hooks_.stmt.noteTransactionOptions(*this, t); }
   void transactionCharacteristics(TransactionSyntax &, bool start);
   Statement preparedStatement();
   Statement roleStatement();
@@ -1039,7 +1103,7 @@ private:
   bool sqlServerLegacyHintAhead(std::size_t = 0) const;
   void sqlServerTableHints(TableSource &, SqlServerHintSite);
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
-  virtual bool scalarWithAhead() const { return false; }
+  bool scalarWithAhead() const { return hooks_.expr.scalarWithAhead ? hooks_.expr.scalarWithAhead(*this) : false; }
   std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos,
                                                 ClickHouseScalars *scalars = nullptr);
   void postgresCteTraversal(CommonTableExpression &);
@@ -1084,7 +1148,8 @@ private:
                                                                  bool subpartition, bool named);
   OraclePartitionQuantity<NamePart> oraclePartitionQuantity();
   std::vector<NamePart> oraclePartitionTablespaces();
-  virtual IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter, bool alreadyMultiValued);
+  IndexElement mysqlIndexKey(const DdlSyntax & owner, bool special, bool alter, bool alreadyMultiValued) { return hooks_.ddl.mysqlIndexKey ? hooks_.ddl.mysqlIndexKey(*this, owner, special, alter, alreadyMultiValued) : defaultMysqlIndexKey(owner, special, alter, alreadyMultiValued); }
+  IndexElement defaultMysqlIndexKey(const DdlSyntax & owner, bool special, bool alter, bool alreadyMultiValued);
   ExprId tiDbIndexPredicate(const DdlSyntax &owner);
   void tableIndexMethod(BasicTableIndex<NamePart> &);
   bool mysqlUniqueIndexAhead(std::size_t offset = 0) const;
@@ -1094,16 +1159,17 @@ private:
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
-  virtual bool createDialectNamespace(DdlSyntax &) { return false; }
-  virtual void alterDialectPrefix(DdlSyntax &) {}
-  virtual bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) { return false; }
-  virtual bool alterDialectTableOption(DdlSyntax &) { return false; }
+  bool createDialectNamespace(DdlSyntax & ddl) { return hooks_.ddl.createDialectNamespace ? hooks_.ddl.createDialectNamespace(*this, ddl) : false; }
+  void alterDialectPrefix(DdlSyntax & ddl) { if (hooks_.ddl.alterDialectPrefix) hooks_.ddl.alterDialectPrefix(*this, ddl); }
+  bool alterDialectTableAction(const DdlSyntax & ddl, BasicAlterAction<NamePart, QualifiedName> & a) { return hooks_.ddl.alterDialectTableAction ? hooks_.ddl.alterDialectTableAction(*this, ddl, a) : false; }
+  bool alterDialectTableOption(DdlSyntax & ddl) { return hooks_.ddl.alterDialectTableOption ? hooks_.ddl.alterDialectTableOption(*this, ddl) : false; }
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
-  virtual bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &) { return false; }
+  bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> & a) { return hooks_.ddl.alterColumnTypeOption ? hooks_.ddl.alterColumnTypeOption(*this, a) : false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);
   void postgresInheritanceClause(DdlSyntax &);
-  virtual Statement refreshMaterializedView();
+  Statement refreshMaterializedView() { return hooks_.stmt.refreshMaterializedView ? hooks_.stmt.refreshMaterializedView(*this) : defaultRefreshMaterializedView(); }
+  Statement defaultRefreshMaterializedView();
   Statement postgresExtensionStatement();
   void postgresPartitionLink(DdlSyntax &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
@@ -1131,7 +1197,7 @@ private:
   void postgresAlterView(DdlSyntax &);
   void viewDefinition(Statement &, DdlSyntax &);
   void spannerViewDefinition(Statement &, DdlSyntax &);
-  virtual void materializedViewOptions(DdlSyntax &) {}
+  void materializedViewOptions(DdlSyntax & ddl) { if (hooks_.ddl.materializedViewOptions) hooks_.ddl.materializedViewOptions(*this, ddl); }
   void sqlServerAlterIndex(DdlSyntax &);
   SqlServerIndexWait sqlServerLowPriorityWait();
   void sqlServerTableSwitch(DdlSyntax &);
@@ -1141,13 +1207,14 @@ private:
   ExprId sqlServerSequenceValue();
   bool mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &);
   Statement mySqlInnoDbTablespace();
-  virtual void commentDialectTarget(DdlSyntax &) {}
-  virtual bool dropDialectDdl(DdlSyntax &) { return false; }
+  void commentDialectTarget(DdlSyntax & ddl) { if (hooks_.ddl.commentDialectTarget) hooks_.ddl.commentDialectTarget(*this, ddl); }
+  bool dropDialectDdl(DdlSyntax & ddl) { return hooks_.ddl.dropDialectDdl ? hooks_.ddl.dropDialectDdl(*this, ddl) : false; }
   void dropDdl(DdlSyntax &);
   std::optional<ObjectKind> routineDdlObject();
   void truncateDdl(DdlSyntax &);
   void renameDdl(DdlSyntax &);
-  virtual void sequenceOptions(DdlSyntax &, bool alter = false);
+  void sequenceOptions(DdlSyntax & ddl, bool alter = false) { return hooks_.ddl.sequenceOptions ? hooks_.ddl.sequenceOptions(*this, ddl, alter) : defaultSequenceOptions(ddl, alter); }
+  void defaultSequenceOptions(DdlSyntax & ddl, bool alter);
   void mysqlPartition(DdlSyntax &);
   void mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>> &,
                                  std::optional<PartitionMethod> &, std::optional<std::size_t>,

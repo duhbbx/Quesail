@@ -1,5 +1,5 @@
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/model_ir.hpp"
 
 namespace quesail::sql::compiler {
 std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &,

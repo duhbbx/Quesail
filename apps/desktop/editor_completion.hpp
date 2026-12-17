@@ -1,6 +1,7 @@
 #pragma once
 #include "quesail/metadata_cache.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QHash>
 #include <QObject>
 #include <QTimer>
@@ -18,6 +19,28 @@ struct EditorCompletionResult {
   QString status;
   bool canUseMetadataRefresh = false;
 };
+
+struct EditorSignatureParameter {
+  QString label;
+  QString type;
+  QString documentation;
+  bool optional = false;
+  bool variadic = false;
+};
+struct EditorSignatureItem {
+  QString label;
+  QString documentation;
+  QString returnType;
+  QVector<EditorSignatureParameter> parameters;
+};
+struct EditorSignatureHelp {
+  QVector<EditorSignatureItem> signatures;
+  int activeSignature = 0;
+  int activeParameter = 0;
+  int callBegin = 0;
+  int callEnd = 0;
+};
+Q_DECLARE_METATYPE(EditorSignatureHelp)
 
 enum class SearchCompletionScope {
   Auto,
@@ -76,20 +99,25 @@ public:
   void setSuggestSequenceNames(bool enabled);
   void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
+  void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
   static bool isInsideCteColumnList(const QString &sql, int cursorOffset);
   static QString normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
                                               const QString &insertText, const QString &itemKind);
   void request(Activation = Activation::Automatic);
+  void requestSignatureHelp(bool immediate = false);
+  void invalidateSignatureHelp();
 signals:
   void ready(const EditorCompletionResult &);
+  void signatureHelpReady(quint64 generation, const EditorSignatureHelp &);
   void metadataWaitingChanged(bool waiting);
   void cleared();
 
 private:
   Read read_;
+  std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
   QVector<QPair<QString,QString>> snippets_;
   QHash<QString, QString> abbreviations_;
-  QTimer timer_, metadataDelay_;
+  QTimer timer_, metadataDelay_, signatureTimer_;
   bool metadataPending_ = false, canRefresh_ = false, waitingVisible_ = false;
   void updateMetadataWait();
   quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
@@ -104,6 +132,10 @@ private:
   quesail::sql::compiler::KeywordCase keywordCase_ = quesail::sql::compiler::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0;
+  std::uint64_t signatureGeneration_ = 0;
+  bool signatureRequested_ = false;
+  bool signatureRunning_ = false;
+  void startSignatureHelp();
   bool running_ = false, requested_ = false, activeRequest_ = false;
   int autoTriggerDelayMs_ = 150;
   int insertionStart_ = 0, insertionEnd_ = 0;

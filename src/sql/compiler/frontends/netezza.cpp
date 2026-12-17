@@ -54,7 +54,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
   const auto bound = [&] {
     if (at("RETENTION_START_TIMESTAMP"))
       fail("RETENTION_START_TIMESTAMP is only valid as the lower bound of AS OF, BETWEEN or FROM");
-    const auto value = expression(precedence("AND") + 1);
+    const auto value = expression(Parser::precedence("AND") + 1);
     requireScalar(value);
     return value;
   };
@@ -70,7 +70,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
 }
 
 void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource) {
-  tableRevision(source, rowSource);
+  Parser::tableRevision(source, rowSource);
 }
 
 
@@ -209,7 +209,7 @@ Statement NetezzaParser::statistics() {
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
   expect("STATISTICS");
-  auto &maintenance = statement.netezzaMaintenance.emplace();
+  auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   if (eat("ON")) {
     maintenance.table = referencedName(NameCompletionKind::Table);
     if (at("(")) columnList(maintenance.columns);
@@ -223,7 +223,7 @@ Statement NetezzaParser::groom() {
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
   expect("TABLE");
-  auto &maintenance = statement.netezzaMaintenance.emplace();
+  auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   maintenance.table = referencedName(NameCompletionKind::Table);
   maintenance.groom = NetezzaGroomMode::Default;
   if (eat("RECORDS")) {
@@ -264,8 +264,8 @@ void NetezzaParser::validateDialectStatement(const Statement &statement) {
 }
 
 void validateNetezza(Compilation &c, const ModelStatement &statement, const ScriptContext &catalog) {
-  if (statement.netezzaMaintenance) {
-    const auto &command = *statement.netezzaMaintenance;
+  if (const auto *maintenance = statement.ext<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>()) {
+    const auto &command = *maintenance;
     if (command.table.empty()) return;
     const auto table = catalog.findTable(statement.context, command.table);
     if (!table) {

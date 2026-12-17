@@ -61,7 +61,7 @@ void VerticaParser::projectionRange(BasicVerticaProjection<NamePart> &projection
   expect("RANGE");
   if (!includeOn) return;
   expect("BETWEEN");
-  projection.lower = expression(precedence("AND") + 1);
+  projection.lower = expression(Parser::precedence("AND") + 1);
   requireScalar(projection.lower);
   expect("AND");
   projection.upper = expression();
@@ -236,7 +236,7 @@ void validateVerticaProjectionSemantics(Compilation &c) {
       if (!id || checked[id]) continue;
       checked[id] = true;
       const auto &bound = query.expressions.at(id);
-      if (bound.kind == ExprKind::Parameter || bound.query || bound.window ||
+      if (bound.kind == ExprKind::Parameter || bound.query || bound.extraOrEmpty().window ||
           bound.routineVolatility == FunctionVolatility::Volatile) {
         c.report(DiagnosticCode::InvalidQueryShape, bound.origin,
                  "Vertica projection partition range bounds require literals or stable expressions");

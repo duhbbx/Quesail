@@ -515,14 +515,14 @@ void TrinoParser::pagination(SelectStatement &query) {
     fail("a second row limit requires an outer Trino query");
   offer({"OFFSET", "LIMIT", "FETCH FIRST", "FETCH NEXT"});
   if (eat("OFFSET")) {
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
     offer({"LIMIT", "FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("LIMIT")) {
     offer({"ALL"});
-    if (!eat("ALL")) query.limit.count = limitValue();
+    if (!eat("ALL")) query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::LimitOffset;
     if (at("OFFSET")) fail("Trino OFFSET must precede LIMIT");
   } else {

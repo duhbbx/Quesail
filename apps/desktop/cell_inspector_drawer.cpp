@@ -527,11 +527,13 @@ void CellInspectorDrawer::inspectRow(const QStringList &columns,
                                      const QVector<QVariant> &rowValues,
                                      int focusedColumn,
                                      const QString &columnTypeHint,
-                                     const QStringList &columnComments) {
+                                     const QStringList &columnComments,
+                                     const QStringList &columnTypes) {
     columns_ = columns;
     rowValues_ = rowValues;
     columnTypeHint_ = columnTypeHint;
     columnComments_ = columnComments;
+    columnTypes_ = columnTypes;
 
     const int count = qMax(columns_.size(), rowValues_.size());
     if (count == 0) {
@@ -551,7 +553,10 @@ void CellInspectorDrawer::inspectRow(const QStringList &columns,
         if (val.isValid() && !val.isNull())
             ++nonNullCount;
 
-        const QString hint = (i == focusedColumn_) ? columnTypeHint_ : QString();
+        const QString explicitType = columnTypes_.value(i).trimmed();
+        const QString hint = !explicitType.isEmpty()
+            ? explicitType
+            : ((i == focusedColumn_) ? columnTypeHint_.trimmed() : QString());
         const CellInspection info = inspectCellValue(val, hint, kMaxTransposePreviewBytes);
 
         auto *fieldItem = new QStandardItem(colName);
@@ -560,8 +565,10 @@ void CellInspectorDrawer::inspectRow(const QStringList &columns,
         auto *valueItem = new QStandardItem(singleLineCellPreview(val, info));
         valueItem->setData(val, Qt::UserRole);
 
-        const QString typeSummary = info.summary.isEmpty() ? info.kindLabel : info.summary;
-        auto *summaryItem = new QStandardItem(typeSummary);
+        const QString typeDisplay = !hint.isEmpty() ? hint : info.kindLabel;
+        auto *summaryItem = new QStandardItem(typeDisplay);
+        if (!typeDisplay.isEmpty())
+            summaryItem->setToolTip(typeDisplay);
 
         const QString rawComment = columnComments_.value(i);
         const QString singleLineComment = rawComment.simplified();
@@ -604,6 +611,7 @@ void CellInspectorDrawer::clear() {
     focusedColumn_ = 0;
     columnTypeHint_.clear();
     columnComments_.clear();
+    columnTypes_.clear();
     currentFormattedText_.clear();
     currentRawValue_.clear();
     currentColumnName_.clear();
@@ -668,7 +676,10 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
                                 ? columns_.at(columnIndex)
                                 : QStringLiteral("col_%1").arg(columnIndex + 1);
     const QVariant val = columnIndex < rowValues_.size() ? rowValues_.at(columnIndex) : QVariant();
-    const QString hint = (columnIndex == focusedColumn_) ? columnTypeHint_ : QString();
+    const QString explicitType = columnTypes_.value(columnIndex).trimmed();
+    const QString hint = !explicitType.isEmpty()
+        ? explicitType
+        : ((columnIndex == focusedColumn_) ? columnTypeHint_.trimmed() : QString());
     const CellInspection info = inspectCellValue(val, hint);
 
     applyKindBadgeStyle(info.kind, info.kindLabel);

@@ -183,7 +183,7 @@ inline void validateExpression(Compilation &c, const ModelStatement &q,
       const auto kind = callKind(e, c.dialect);
       if (kind == RoutineKind::Aggregate || kind == RoutineKind::Window)
         error("生成列表达式不能使用窗口函数或聚合函数");
-      else if (mysql && (!e.routineSchema.empty() || e.name.size() > 1))
+      else if (mysql && (!e.extraOrEmpty().routineSchema.empty() || e.name.size() > 1))
         error("生成列表达式不能调用存储函数");
       else if ((mysql || c.dialect == Dialect::TiDB || (maria && column.stored)) &&
                nonDeterministic(e, c.dialect))

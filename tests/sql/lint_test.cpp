@@ -1,0 +1,406 @@
+#include "quesail/sql/optimizer/lint.hpp"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+using namespace quesail::sql;
+namespace c = compiler;
+namespace o = optimizer;
+
+namespace {
+
+void check(bool cond, const std::string &msg) {
+  if (!cond) throw std::runtime_error(msg);
+}
+
+std::string applyEdits(std::string sql, const std::vector<c::TextEdit> &edits) {
+  auto sorted = edits;
+  std::sort(sorted.begin(), sorted.end(), [](const c::TextEdit &a, const c::TextEdit &b) {
+    return a.range.begin != b.range.begin ? a.range.begin > b.range.begin : a.range.end > b.range.end;
+  });
+  for (const auto &e : sorted)
+    sql.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+  return sql;
+}
+
+const c::Diagnostic *findRule(const std::vector<c::Diagnostic> &diags, const std::string &ruleId) {
+  for (const auto &d : diags)
+    if (d.ruleId == ruleId) return &d;
+  return nullptr;
+}
+
+} // namespace
+
+int main() {
+  try {
+    c::MemoryCatalog cat;
+    c::TableDefinition users{
+        "app", "public", "users",
+        {{"id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::NotNull}), true},
+         {"age", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::Nullable}), false},
+         {"username", c::ValueType::String, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::VarCharacter, c::Nullability::Nullable}), false},
+         {"created_at", c::ValueType::String, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Date, c::Nullability::Nullable}), false}}};
+    users.primaryKey = {"id"};
+    users.primaryKeyKnown = true;
+    cat.tables.push_back(users);
+
+    c::TableDefinition orders{
+        "app", "public", "orders",
+        {{"order_id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::NotNull}), true},
+         {"user_id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::Nullable}), false},
+         {"status", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::Nullable}), false}}};
+    orders.primaryKey = {"order_id"};
+    orders.primaryKeyKnown = true;
+    cat.tables.push_back(orders);
+
+    c::TableDefinition events{
+        "app", "public", "events",
+        {{"event_id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::NotNull}), true},
+         {"tenant_id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::NotNull}), false},
+         {"user_id", c::ValueType::Integer, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Integer, c::Nullability::Nullable}), false},
+         {"created_at", c::ValueType::String, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::Date, c::Nullability::Nullable}), false},
+         {"code", c::ValueType::String, std::make_shared<c::SqlType>(c::SqlType{c::TypeFamily::VarCharacter, c::Nullability::Nullable}), false}}};
+    events.primaryKey = {"event_id"};
+    events.primaryKeyKnown = true;
+    events.indexPrefixes = {{"tenant_id", "user_id", "created_at"}, {"code"}};
+    cat.tables.push_back(events);
+
+    const c::NameResolutionContext ctx{"app", "public", c::Dialect::PostgreSQL};
+    auto runLint = [&](c::Dialect d, const std::string &sql, o::LintOptions opts = {}) {
+      c::NameResolutionContext dCtx{"app", "public", d};
+      const auto comp = c::compile(d, sql, {}, &cat, dCtx);
+      check(comp && comp->syntaxValid, "Lint test query failed to parse: " + sql);
+      return o::lintSql(d, sql, *comp, &cat, dCtx, opts);
+    };
+
+    // 1. lint.dml_without_where
+    {
+      const auto d1 = runLint(c::Dialect::PostgreSQL, "DELETE FROM users");
+      const auto *r1 = findRule(d1, "lint.dml_without_where");
+      check(r1 && r1->severity == c::DiagnosticSeverity::Warning, "DELETE without WHERE must warn");
+      const auto d2 = runLint(c::Dialect::PostgreSQL, "UPDATE users SET age = 1");
+      check(findRule(d2, "lint.dml_without_where") != nullptr, "UPDATE without WHERE must warn");
+      const auto d3 = runLint(c::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1");
+      check(findRule(d3, "lint.dml_without_where") == nullptr, "DELETE with WHERE must not trigger dml_without_where");
+    }
+
+    // 2. lint.select_star + Quick-Fix expansion
+    {
+      const std::string sql = "SELECT * FROM users";
+      const auto diags = runLint(c::Dialect::PostgreSQL, sql);
+      const auto *r = findRule(diags, "lint.select_star");
+      check(r && r->severity == c::DiagnosticSeverity::Hint && !r->quickFixes.empty(),
+            "SELECT * must emit Hint with expand quick fix");
+      const std::string fixed = applyEdits(sql, r->quickFixes.front().edits);
+      const auto recomp = c::compile(c::Dialect::PostgreSQL, fixed, {}, &cat, ctx);
+      check(recomp && recomp->ok() && fixed.find('*') == std::string::npos,
+            "SELECT * lint Quick-Fix must compile without '*'");
+    }
+
+    // 3. lint.non_sargable_predicate via RexArena::simplify + OptimizerDialectPolicy
+    {
+      const std::string sql = "SELECT id FROM users WHERE age + 1 = 10";
+      const auto diags = runLint(c::Dialect::PostgreSQL, sql);
+      const auto *r = findRule(diags, "lint.non_sargable_predicate");
+      check(r && r->severity == c::DiagnosticSeverity::Warning && !r->quickFixes.empty(),
+            "Arithmetic predicate on column must trigger non_sargable_predicate with Quick-Fix");
+      const std::string fixed = applyEdits(sql, r->quickFixes.front().edits);
+      check(fixed.find("age = 9") != std::string::npos,
+            "RexSimplify should fold 'age + 1 = 10' -> 'age = 9', got: " + fixed);
+      const auto recomp = c::compile(c::Dialect::PostgreSQL, fixed, {}, &cat, ctx);
+      check(recomp && recomp->ok(), "Rewritten arithmetic predicate must compile");
+
+      const std::string yearSql = "SELECT id FROM users WHERE YEAR(created_at) = 2026";
+      const auto yDiags = runLint(c::Dialect::MySQL, yearSql);
+      const auto *yr = findRule(yDiags, "lint.non_sargable_predicate");
+      check(yr && !yr->quickFixes.empty(),
+            "YEAR(created_at) = 2026 must emit non_sargable_predicate with Quick-Fix");
+      const std::string yFixed = applyEdits(yearSql, yr->quickFixes.front().edits);
+      check(yFixed.find("2026-01-01") != std::string::npos && yFixed.find("2027-01-01") != std::string::npos,
+            "YEAR(created_at) = 2026 should rewrite via RexSimplify to half-open range, got: " + yFixed);
+    }
+
+    // 4. lint.or_chain_to_in via RexArena::simplify -> InList + renderSql
+    {
+      const std::string sql = "SELECT order_id FROM orders WHERE status = 1 OR status = 2 OR status = 3";
+      const auto diags = runLint(c::Dialect::PostgreSQL, sql);
+      const auto *r = findRule(diags, "lint.or_chain_to_in");
+      check(r && r->severity == c::DiagnosticSeverity::Info && !r->quickFixes.empty(),
+            "3+ OR equalities must trigger or_chain_to_in with IN-list Quick-Fix");
+      const std::string fixed = applyEdits(sql, r->quickFixes.front().edits);
+      check(fixed.find("IN (1, 2, 3)") != std::string::npos,
+            "OR chain should simplify via RexArena to IN (1, 2, 3), got: " + fixed);
+      const auto recomp = c::compile(c::Dialect::PostgreSQL, fixed, {}, &cat, ctx);
+      check(recomp && recomp->ok(), "OR->IN Quick-Fix output must compile cleanly");
+    }
+
+    // 5. lint.constant_filter via RexArena::simplify
+    {
+      const std::string sqlTrue = "SELECT id FROM users WHERE 1 = 1";
+      const auto dTrue = runLint(c::Dialect::PostgreSQL, sqlTrue);
+      const auto *rt = findRule(dTrue, "lint.constant_filter");
+      check(rt && rt->severity == c::DiagnosticSeverity::Warning && !rt->quickFixes.empty(),
+            "WHERE 1 = 1 must warn constant_filter with removal Quick-Fix");
+      const std::string fixed = applyEdits(sqlTrue, rt->quickFixes.front().edits);
+      check(fixed == "SELECT id FROM users", "Constant WHERE removal got: " + fixed);
+
+      const std::string sqlFalse = "SELECT id FROM users WHERE age = 1 AND age = 2";
+      const auto dFalse = runLint(c::Dialect::PostgreSQL, sqlFalse);
+      check(findRule(dFalse, "lint.constant_filter") != nullptr,
+            "Contradictory WHERE must warn constant_filter via RexSimplify");
+    }
+
+    // 6. lint.null_comparison + Quick-Fix
+    {
+      const std::string sql = "SELECT id FROM users WHERE age = NULL";
+      const auto diags = runLint(c::Dialect::PostgreSQL, sql);
+      const auto *r = findRule(diags, "lint.null_comparison");
+      check(r && r->severity == c::DiagnosticSeverity::Warning && !r->quickFixes.empty(),
+            "= NULL must warn null_comparison with IS NULL Quick-Fix");
+      const std::string fixed = applyEdits(sql, r->quickFixes.front().edits);
+      check(fixed == "SELECT id FROM users WHERE age IS NULL", "Null comparison fix got: " + fixed);
+      const auto recomp = c::compile(c::Dialect::PostgreSQL, fixed, {}, &cat, ctx);
+      check(recomp && recomp->ok(), "IS NULL rewrite must compile cleanly");
+    }
+
+    // 7. lint.cross_join_implicit
+    {
+      const auto diags = runLint(c::Dialect::PostgreSQL, "SELECT u.id FROM users u, orders o");
+      const auto *r = findRule(diags, "lint.cross_join_implicit");
+      check(r && r->severity == c::DiagnosticSeverity::Warning, "Comma join must warn cross_join_implicit");
+      const auto explicitCross = runLint(c::Dialect::PostgreSQL, "SELECT u.id FROM users u CROSS JOIN orders o");
+      check(findRule(explicitCross, "lint.cross_join_implicit") == nullptr,
+            "Explicit CROSS JOIN must not trigger cross_join_implicit");
+    }
+
+    // 8. lint.leading_wildcard_like
+    {
+      const auto diags = runLint(c::Dialect::PostgreSQL, "SELECT id FROM users WHERE username LIKE '%alice'");
+      const auto *r = findRule(diags, "lint.leading_wildcard_like");
+      check(r && r->severity == c::DiagnosticSeverity::Info,
+            "LIKE '%alice' must emit leading_wildcard_like Info");
+    }
+
+    // 9. lint.unused_cte
+    {
+      const auto diags = runLint(c::Dialect::PostgreSQL,
+                                 "WITH dead_cte AS (SELECT id FROM users), live_cte AS (SELECT id FROM users) SELECT id FROM live_cte");
+      const auto *r = findRule(diags, "lint.unused_cte");
+      check(r && r->severity == c::DiagnosticSeverity::Hint && r->message.find("dead_cte") != std::string::npos,
+            "Unreferenced CTE must emit unused_cte Hint");
+    }
+
+    // 10. lint.order_by_ordinal + Quick-Fix
+    {
+      const std::string sql = "SELECT username AS uname FROM users ORDER BY 1";
+      const auto diags = runLint(c::Dialect::PostgreSQL, sql);
+      const auto *r = findRule(diags, "lint.order_by_ordinal");
+      check(r && r->severity == c::DiagnosticSeverity::Hint && !r->quickFixes.empty(),
+            "ORDER BY 1 must emit order_by_ordinal Hint with Quick-Fix");
+      const std::string fixed = applyEdits(sql, r->quickFixes.front().edits);
+      check(fixed == "SELECT username AS uname FROM users ORDER BY uname",
+            "ORDER BY ordinal fix got: " + fixed);
+    }
+
+    // 11. disabledRules + maxDiagnostics filtering
+    {
+      o::LintOptions opts;
+      opts.disabledRules.insert("lint.select_star");
+      const auto diags = runLint(c::Dialect::PostgreSQL, "SELECT * FROM users WHERE age = NULL", opts);
+      check(findRule(diags, "lint.select_star") == nullptr &&
+                findRule(diags, "lint.null_comparison") != nullptr,
+            "disabledRules must suppress only suppressed rules");
+    }
+
+    // 12. formatColumnLineage via RelMetadataQuery::columnOrigins
+    {
+      const std::string linSql = "WITH active AS (SELECT u.id, u.username FROM users u) SELECT a.username FROM active a";
+      const auto comp = c::compile(c::Dialect::PostgreSQL, linSql, {}, &cat, ctx);
+      check(comp && comp->ok() && !comp->model.roots.empty(), "Lineage query must compile");
+      const auto &rootStmt = comp->model.at(comp->model.roots.front() - 1);
+      const auto lin = o::formatColumnLineage(rootStmt, 0, comp->model);
+      check(lin && lin->find("users.username") != std::string::npos,
+            "formatColumnLineage must trace through CTE back to users.username");
+    }
+
+    // 13. lint.implicit_type_conversion + quote/unquote Quick-Fixes
+    {
+      const std::string strNumSql = "SELECT id FROM users WHERE username = 123";
+      const auto d1 = runLint(c::Dialect::PostgreSQL, strNumSql);
+      const auto *r1 = findRule(d1, "lint.implicit_type_conversion");
+      check(r1 && r1->severity == c::DiagnosticSeverity::Warning && !r1->quickFixes.empty(),
+            "String column compared to number must trigger implicit_type_conversion with Quick-Fix");
+      check(applyEdits(strNumSql, r1->quickFixes.front().edits) == "SELECT id FROM users WHERE username = '123'",
+            "Quote literal Quick-Fix must wrap 123 in quotes");
+
+      const std::string numStrSql = "SELECT id FROM users WHERE age = '42'";
+      const auto d2 = runLint(c::Dialect::PostgreSQL, numStrSql);
+      const auto *r2 = findRule(d2, "lint.implicit_type_conversion");
+      check(r2 && r2->severity == c::DiagnosticSeverity::Warning && !r2->quickFixes.empty(),
+            "Integer column compared to numeric string must trigger implicit_type_conversion");
+      check(applyEdits(numStrSql, r2->quickFixes.front().edits) == "SELECT id FROM users WHERE age = 42",
+            "Unquote literal Quick-Fix must produce age = 42");
+
+      const auto d3 = runLint(c::Dialect::PostgreSQL, "SELECT id FROM users WHERE created_at = 20260101");
+      check(findRule(d3, "lint.implicit_type_conversion") != nullptr,
+            "Date column compared to number must warn implicit_type_conversion");
+    }
+
+    // 14. lint.index_prefix_mismatch
+    {
+      const auto dBad = runLint(c::Dialect::PostgreSQL, "SELECT event_id FROM events WHERE user_id = 7");
+      const auto *rb = findRule(dBad, "lint.index_prefix_mismatch");
+      check(rb && rb->severity == c::DiagnosticSeverity::Info &&
+                rb->message.find("tenant_id") != std::string::npos,
+            "Filtering non-leading composite index column must warn index_prefix_mismatch");
+
+      const auto dOk = runLint(c::Dialect::PostgreSQL,
+                               "SELECT event_id FROM events WHERE tenant_id = 1 AND user_id = 7");
+      check(findRule(dOk, "lint.index_prefix_mismatch") == nullptr,
+            "Filtering leading composite index column alongside second key must not warn");
+
+      const auto dLead = runLint(c::Dialect::PostgreSQL, "SELECT event_id FROM events WHERE code = 'ok'");
+      check(findRule(dLead, "lint.index_prefix_mismatch") == nullptr,
+            "Filtering column that leads an index must not warn");
+    }
+
+    // 15. lint.deep_offset_pagination
+    {
+      const auto dDeep = runLint(c::Dialect::PostgreSQL,
+                                 "SELECT id FROM users ORDER BY id LIMIT 20 OFFSET 5000");
+      const auto *rd = findRule(dDeep, "lint.deep_offset_pagination");
+      check(rd && rd->severity == c::DiagnosticSeverity::Info,
+            "OFFSET >= 1000 must emit deep_offset_pagination Info");
+      const auto dShallow = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT id FROM users ORDER BY id LIMIT 20 OFFSET 20");
+      check(findRule(dShallow, "lint.deep_offset_pagination") == nullptr,
+            "Small OFFSET < 1000 must not emit deep_offset_pagination");
+    }
+
+    // 16. lint.group_by_non_aggregated + fix.add_to_group_by + PK exemption
+    {
+      const std::string gbSql = "SELECT age, username, COUNT(*) FROM users GROUP BY age";
+      const auto dGb = runLint(c::Dialect::PostgreSQL, gbSql);
+      const auto *rg = findRule(dGb, "lint.group_by_non_aggregated");
+      check(rg && rg->severity == c::DiagnosticSeverity::Warning && !rg->quickFixes.empty(),
+            "Ungrouped SELECT column must emit group_by_non_aggregated with Quick-Fix");
+      const std::string fixed = applyEdits(gbSql, rg->quickFixes.front().edits);
+      check(fixed == "SELECT age, username, COUNT(*) FROM users GROUP BY age, username",
+            "add_to_group_by Quick-Fix got: " + fixed);
+      const auto recomp = c::compile(c::Dialect::PostgreSQL, fixed, {}, &cat, ctx);
+      check(recomp && recomp->ok(), "add_to_group_by output must compile cleanly");
+
+      const auto dPk = runLint(c::Dialect::PostgreSQL,
+                               "SELECT id, username, COUNT(*) FROM users GROUP BY id");
+      check(findRule(dPk, "lint.group_by_non_aggregated") == nullptr,
+            "Primary-key grouped query must not flag functionally determined columns");
+    }
+
+    // 17. lint.unused_cte -> fix.remove_unused_cte (single and multi CTE)
+    {
+      const std::string multi = "WITH dead AS (SELECT id FROM users), live AS (SELECT id FROM users) SELECT id FROM live";
+      const auto dMulti = runLint(c::Dialect::PostgreSQL, multi);
+      const auto *rm = findRule(dMulti, "lint.unused_cte");
+      check(rm && !rm->quickFixes.empty() && rm->quickFixes.front().id == "fix.remove_unused_cte",
+            "Unused CTE in multi-CTE query must expose fix.remove_unused_cte");
+      const std::string fixedMulti = applyEdits(multi, rm->quickFixes.front().edits);
+      const auto rcMulti = c::compile(c::Dialect::PostgreSQL, fixedMulti, {}, &cat, ctx);
+      check(rcMulti && rcMulti->ok() && fixedMulti.find("dead") == std::string::npos,
+            "Multi-CTE removal must compile and drop dead CTE, got: " + fixedMulti);
+
+      const std::string single = "WITH dead AS (SELECT id FROM users) SELECT id FROM users";
+      const auto dSingle = runLint(c::Dialect::PostgreSQL, single);
+      const auto *rs = findRule(dSingle, "lint.unused_cte");
+      check(rs && !rs->quickFixes.empty() && rs->quickFixes.front().id == "fix.remove_unused_cte",
+            "Unused sole CTE must expose fix.remove_unused_cte");
+      const std::string fixedSingle = applyEdits(single, rs->quickFixes.front().edits);
+      const auto rcSingle = c::compile(c::Dialect::PostgreSQL, fixedSingle, {}, &cat, ctx);
+      check(rcSingle && rcSingle->ok() && fixedSingle.find("WITH") == std::string::npos,
+            "Single-CTE removal must compile and remove WITH clause, got: " + fixedSingle);
+    }
+
+    // 18. Inline suppression comments (-- quesail-lint-disable-next-line / disable-line / block / string non-suppression)
+    {
+      const auto s1 = runLint(c::Dialect::PostgreSQL,
+                              "-- quesail-lint-disable-next-line lint.select_star\nSELECT * FROM users");
+      check(findRule(s1, "lint.select_star") == nullptr,
+            "disable-next-line must suppress specified rule on following line");
+
+      const auto s2 = runLint(c::Dialect::PostgreSQL,
+                              "SELECT * FROM users -- quesail-lint-disable-line all");
+      check(findRule(s2, "lint.select_star") == nullptr,
+            "disable-line all must suppress rules on same line");
+
+      const auto s3 = runLint(c::Dialect::PostgreSQL,
+                              "/* quesail-lint-disable-next-line lint.null_comparison */\nSELECT id FROM users WHERE age = NULL");
+      check(findRule(s3, "lint.null_comparison") == nullptr,
+            "Block comment disable-next-line must suppress rule");
+
+      const auto sLit = runLint(c::Dialect::PostgreSQL,
+                                "SELECT * FROM users WHERE username = '-- quesail-lint-disable-line all'");
+      check(findRule(sLit, "lint.select_star") != nullptr,
+            "Directive inside string literal must NEVER suppress lint rules");
+    }
+
+    // 19. Phase 20A: INSERT column list / arity, DISTINCT ORDER BY, duplicate alias, UNION arity
+    {
+      // 19a. lint.insert_without_column_list + fix.insert_add_column_list
+      const std::string insNoCols = "INSERT INTO orders VALUES (1, 2, 3)";
+      const auto dIns1 = runLint(c::Dialect::PostgreSQL, insNoCols);
+      const auto *rInsCols = findRule(dIns1, "lint.insert_without_column_list");
+      check(rInsCols && rInsCols->severity == c::DiagnosticSeverity::Hint &&
+                !rInsCols->quickFixes.empty() && rInsCols->quickFixes.front().id == "fix.insert_add_column_list",
+            "INSERT without column list must offer fix.insert_add_column_list");
+      const std::string insFixed = applyEdits(insNoCols, rInsCols->quickFixes.front().edits);
+      check(insFixed == "INSERT INTO orders (order_id, user_id, status) VALUES (1, 2, 3)",
+            "fix.insert_add_column_list got: " + insFixed);
+      const auto dInsFixed = runLint(c::Dialect::PostgreSQL, insFixed);
+      check(findRule(dInsFixed, "lint.insert_without_column_list") == nullptr,
+            "INSERT with explicit column list must not warn");
+
+      // 19b. lint.insert_column_value_mismatch
+      const auto dInsBad = runLint(c::Dialect::PostgreSQL, "INSERT INTO orders (order_id, user_id) VALUES (1)");
+      check(findRule(dInsBad, "lint.insert_column_value_mismatch") != nullptr,
+            "INSERT with fewer values than target columns must warn");
+      check(findRule(dIns1, "lint.insert_column_value_mismatch") == nullptr,
+            "INSERT matching table column count must not trigger arity mismatch");
+
+      // 19c. lint.distinct_order_by_mismatch
+      const auto dDistBad = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT DISTINCT age FROM users ORDER BY username");
+      check(findRule(dDistBad, "lint.distinct_order_by_mismatch") != nullptr,
+            "SELECT DISTINCT ordering by non-projected column must warn");
+      const auto dDistOk = runLint(c::Dialect::PostgreSQL,
+                                   "SELECT DISTINCT age, username FROM users ORDER BY username");
+      check(findRule(dDistOk, "lint.distinct_order_by_mismatch") == nullptr,
+            "SELECT DISTINCT ordering by projected column must not warn");
+
+      // 19d. lint.duplicate_projection_alias
+      const auto dDup = runLint(c::Dialect::PostgreSQL,
+                                "SELECT id AS x, age AS x FROM users");
+      check(findRule(dDup, "lint.duplicate_projection_alias") != nullptr,
+            "Duplicate SELECT output alias must warn");
+      const auto dUnique = runLint(c::Dialect::PostgreSQL,
+                                   "SELECT id AS x, age AS y FROM users");
+      check(findRule(dUnique, "lint.duplicate_projection_alias") == nullptr,
+            "Distinct SELECT output aliases must not warn");
+
+      // 19e. lint.union_branch_arity_mismatch
+      const auto dUnionBad = runLint(c::Dialect::PostgreSQL,
+                                     "SELECT id FROM users UNION SELECT order_id, user_id FROM orders");
+      check(findRule(dUnionBad, "lint.union_branch_arity_mismatch") != nullptr,
+            "UNION branch arity mismatch must warn");
+      const auto dUnionOk = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT id FROM users UNION SELECT order_id FROM orders");
+      check(findRule(dUnionOk, "lint.union_branch_arity_mismatch") == nullptr,
+            "Matched UNION branch arity must not warn");
+    }
+
+    std::cout << "PASS SQL static lint engine (all rules, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "FAIL lint test: " << e.what() << '\n';
+    return 1;
+  }
+}

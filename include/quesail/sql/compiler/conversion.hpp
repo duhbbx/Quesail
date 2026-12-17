@@ -687,7 +687,24 @@ ScriptCheckResult checkSqlScript(Dialect,std::string,LanguageOptions = {},
 struct QualifierMapping {
   std::vector<std::string> source, target;
 };
+enum class ConversionMode {
+  Strict,
+  BestEffortAnnotated,
+};
+enum class ConversionDisposition {
+  Equivalent,
+  Degraded,
+  ManualRequired,
+};
+struct ConvertedStatementOutcome {
+  std::size_t statement = 0; // One-based script statement number.
+  SourceRange origin;
+  ConversionDisposition disposition = ConversionDisposition::Equivalent;
+  std::string sql;
+  std::vector<Diagnostic> diagnostics;
+};
 struct ConversionOptions {
+  ConversionMode mode = ConversionMode::Strict;
   LanguageOptions language;
   GenerationOptions generation;
   std::vector<QualifierMapping> qualifiers;
@@ -705,6 +722,7 @@ struct ConversionOptions {
   // The model report is optional and has a separate limit from generated SQL.
   // Set zero when only the converted SQL and change list are needed.
   std::size_t maxModelBytes = 2 * 1024 * 1024;
+  bool enableCanonicalFunctionMatrix = false;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
@@ -721,16 +739,50 @@ struct ConversionChange {
   SourceRange origin;
   std::string before, after;
 };
+enum class FidelityLevel {
+  Exact,
+  SemanticallyEquivalent,
+  Approximate,
+  ManualReviewRequired,
+  Unsupported
+};
+struct FidelityEntry {
+  FidelityLevel level = FidelityLevel::Exact;
+  std::size_t statement = 0;
+  std::string category;
+  std::string sourceConstruct;
+  std::string targetConstruct;
+  std::string detail;
+  SourceRange range{};
+};
+struct ConversionFidelityReport {
+  FidelityLevel overall = FidelityLevel::Exact;
+  std::size_t exactCount = 0;
+  std::size_t equivalentCount = 0;
+  std::size_t approximateCount = 0;
+  std::size_t manualReviewCount = 0;
+  std::size_t unsupportedCount = 0;
+  std::vector<FidelityEntry> entries;
+  std::string summary() const;
+};
 struct ConversionResult {
   Dialect source = Dialect::PostgreSQL, target = Dialect::MySQL;
   std::string sql, modelJson;
   std::vector<Diagnostic> diagnostics;
   std::vector<std::string> notes;
   std::vector<ConversionChange> changes;
+  std::vector<ConvertedStatementOutcome> statementOutcomes;
+  std::size_t equivalentStatements = 0;
+  std::size_t degradedStatements = 0;
+  std::size_t manualStatements = 0;
   bool changesTruncated = false;
   bool modelReportTruncated = false;
   bool targetValidated = false;
+  ConversionFidelityReport fidelity;
   bool ok() const { return targetValidated && diagnostics.empty(); }
+  bool partial() const {
+    return !sql.empty() && (!diagnostics.empty() || degradedStatements > 0 || manualStatements > 0);
+  }
 };
 // Atomic, offline conversion: any unsafe construct leaves sql empty. Original
 // source and target dialect identities are retained in the result/report.

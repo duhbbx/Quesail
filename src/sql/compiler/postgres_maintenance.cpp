@@ -137,7 +137,7 @@ std::string_view pgReindexTargetName(PgReindexTarget target) {
   return {};
 }
 
-Statement Parser::refreshMaterializedView() {
+Statement Parser::defaultRefreshMaterializedView() {
   Statement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();
@@ -168,7 +168,7 @@ Statement Parser::refreshMaterializedView() {
   return statement;
 }
 
-Statement Parser::postgresMaintenanceStatement() {
+Statement Parser::defaultPostgresMaintenanceStatement() {
   fail("PostgreSQL maintenance requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::postgresMaintenanceStatement() {

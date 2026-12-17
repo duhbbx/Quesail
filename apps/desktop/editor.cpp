@@ -1,4 +1,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
@@ -22,6 +25,7 @@
 #include <QAbstractItemView>
 #include <QFontDatabase>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QHelpEvent>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -41,6 +45,7 @@
 #include <QTextLayout>
 #include <QToolTip>
 #include <QTreeView>
+#include <limits>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -154,6 +159,13 @@ constexpr auto sqlLocalFont = "quesailSqlLocalFont";
 constexpr auto sqlLocalIndent = "quesailSqlLocalIndent";
 constexpr auto sqlAppearanceWatch = "quesailSqlAppearanceWatch";
 
+bool isCandidateFullwidthSqlPunctuation(QChar ch) {
+  const auto uc = ch.unicode();
+  return uc == 0xFF1B || uc == 0xFF0C || uc == 0xFF08 || uc == 0xFF09 ||
+         uc == 0xFF1D || uc == 0xFF1C || uc == 0xFF1E || uc == 0xFF1A ||
+         uc == 0x2018 || uc == 0x2019 || uc == 0x201C || uc == 0x201D;
+}
+
 void refreshSqlTextAppearance(QWidget &widget) {
   QFont font = widget.property(sqlLocalFont).value<QFont>();
   int indent = qMax(1, widget.property(sqlLocalIndent).toInt());
@@ -223,6 +235,173 @@ bool isManualCompletionShortcut(const QKeyEvent *event) {
     return true;
   return false;
 }
+
+bool isManualSignatureShortcut(const QKeyEvent *event) {
+  if (event->key() != Qt::Key_Space) return false;
+  const auto modifiers = event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+  return modifiers == (Qt::ControlModifier | Qt::ShiftModifier)
+#ifdef Q_OS_MACOS
+      || modifiers == (Qt::MetaModifier | Qt::ShiftModifier)
+#endif
+      ;
+}
+
+class SqlSignaturePopup final : public QFrame {
+public:
+  explicit SqlSignaturePopup(QWidget *parent = nullptr) : QFrame(parent) {
+    setObjectName("sqlSignaturePopup");
+    setFrameShape(QFrame::NoFrame);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setFocusPolicy(Qt::NoFocus);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(4);
+
+    signatureLabel_ = new QLabel(this);
+    signatureLabel_->setObjectName("sqlSignatureHeader");
+    signatureLabel_->setTextFormat(Qt::RichText);
+    signatureLabel_->setWordWrap(true);
+    signatureLabel_->setProperty("i18nSkip", true);
+    layout->addWidget(signatureLabel_);
+
+    docLabel_ = new QLabel(this);
+    docLabel_->setObjectName("sqlSignatureDoc");
+    docLabel_->setTextFormat(Qt::PlainText);
+    docLabel_->setWordWrap(true);
+    docLabel_->setProperty("i18nSkip", true);
+    layout->addWidget(docLabel_);
+
+    applyTheme();
+  }
+
+  void setSqlFont(const QFont &font) {
+    sqlFont_ = font;
+    if (signatureLabel_) signatureLabel_->setFont(sqlFont_);
+  }
+
+  void applyTheme() {
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QString sig = c.textPrimary + QLatin1Char('|') + c.textMuted + QLatin1Char('|') + c.accent;
+    if (themeSig_ != sig) {
+      themeSig_ = sig;
+      setStyleSheet(QStringLiteral(
+          "QLabel#sqlSignatureHeader{background:transparent;border:0;color:%1;}"
+          "QLabel#sqlSignatureDoc{background:transparent;border:0;color:%2;font-size:11px;}")
+                        .arg(c.textPrimary, c.textMuted));
+    }
+    render();
+  }
+
+  void setHelp(const EditorSignatureHelp &help) {
+    help_ = help;
+    if (help_.signatures.isEmpty()) {
+      overloadIndex_ = 0;
+      return;
+    }
+    overloadIndex_ = qBound(0, help_.activeSignature, help_.signatures.size() - 1);
+    render();
+  }
+
+  void cycleOverload(int delta) {
+    if (help_.signatures.size() <= 1) return;
+    const int n = help_.signatures.size();
+    overloadIndex_ = ((overloadIndex_ + delta) % n + n) % n;
+    render();
+  }
+
+  int activeParameter() const { return help_.activeParameter; }
+  int activeOverload() const { return overloadIndex_; }
+  QString signatureText() const { return plainText_; }
+  bool hasSignatures() const { return !help_.signatures.isEmpty(); }
+
+protected:
+  void paintEvent(QPaintEvent *) override { quesail::ui::paintPopupSurface(*this); }
+
+private:
+  void render() {
+    if (help_.signatures.isEmpty()) {
+      plainText_.clear();
+      if (signatureLabel_) signatureLabel_->clear();
+      if (docLabel_) {
+        docLabel_->clear();
+        docLabel_->hide();
+      }
+      return;
+    }
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto &sig = help_.signatures.at(overloadIndex_);
+    QString html;
+    QString plain;
+    if (help_.signatures.size() > 1) {
+      const QString badge = QStringLiteral("[%1/%2] ").arg(overloadIndex_ + 1).arg(help_.signatures.size());
+      plain += badge;
+      html += QStringLiteral("<span style=\"color:%1;font-weight:600;\">%2</span>")
+                  .arg(c.textMuted, badge.toHtmlEscaped());
+    }
+    const int openParen = sig.label.indexOf(QLatin1Char('('));
+    if (openParen < 0 || sig.parameters.isEmpty()) {
+      plain += sig.label;
+      html += sig.label.toHtmlEscaped();
+    } else {
+      const QString head = sig.label.left(openParen + 1);
+      plain += head;
+      html += head.toHtmlEscaped();
+      for (int i = 0; i < sig.parameters.size(); ++i) {
+        if (i > 0) {
+          plain += QStringLiteral(", ");
+          html += QStringLiteral(", ");
+        }
+        const auto &p = sig.parameters.at(i);
+        QString paramStr;
+        if (p.variadic) paramStr += QStringLiteral("...");
+        if (p.optional) paramStr += QLatin1Char('[');
+        paramStr += p.label;
+        if (!p.type.isEmpty()) paramStr += QStringLiteral(": ") + p.type;
+        if (p.optional) paramStr += QLatin1Char(']');
+        plain += paramStr;
+        if (i == help_.activeParameter) {
+          html += QStringLiteral("<span style=\"color:%1;font-weight:700;text-decoration:underline;\">%2</span>")
+                      .arg(c.accent, paramStr.toHtmlEscaped());
+        } else {
+          html += paramStr.toHtmlEscaped();
+        }
+      }
+      plain += QLatin1Char(')');
+      html += QStringLiteral(")");
+      if (!sig.returnType.isEmpty()) {
+        const QString tail = QStringLiteral(" -> ") + sig.returnType;
+        plain += tail;
+        html += tail.toHtmlEscaped();
+      }
+    }
+    plainText_ = plain;
+    if (signatureLabel_) signatureLabel_->setText(html);
+
+    QString docText;
+    if (help_.activeParameter >= 0 && help_.activeParameter < sig.parameters.size()) {
+      const auto &activeP = sig.parameters.at(help_.activeParameter);
+      if (!activeP.documentation.isEmpty())
+        docText = activeP.label + QStringLiteral(": ") + activeP.documentation;
+    }
+    if (!sig.documentation.isEmpty()) {
+      if (!docText.isEmpty()) docText += QStringLiteral("\n");
+      docText += sig.documentation;
+    }
+    if (docLabel_) {
+      docLabel_->setText(docText);
+      docLabel_->setVisible(!docText.isEmpty());
+    }
+  }
+
+  EditorSignatureHelp help_;
+  int overloadIndex_ = 0;
+  QString plainText_, themeSig_;
+  QFont sqlFont_;
+  QLabel *signatureLabel_ = nullptr;
+  QLabel *docLabel_ = nullptr;
+};
 } // namespace
 
 QFont sqlTextFont(const QString &family, int size) {
@@ -949,7 +1128,8 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
-      completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)) {
+      completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)),
+      signaturePopup_(new SqlSignaturePopup(completionHost ? completionHost : this)) {
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
@@ -971,19 +1151,24 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         return textSnapshot();
       },
       this);
+  diagnosticController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
           [this](const SqlCheckResult &result) {
             unreferencedOutputs_ = result.unreferencedOutputs;
             navigation_ = result.navigation;
             aliasReferences_ = result.aliases;
             localDiagnostics_ = result.diagnostics;
+            localQuickFixes_ = result.quickFixes;
             diagnosticStatus_ = result.status;
             const auto sync = property("metadataSyncState").toString();
             if (!largeDocument_ && !sync.isEmpty())
               diagnosticStatus_ += QStringLiteral(" · ") + quesail::trText(sync);
             refreshDiagnostics();
           });
-  connect(this, &QPlainTextEdit::textChanged, this, [this] { setLiveSafetyMarks({}); });
+  connect(this, &QPlainTextEdit::textChanged, this, [this] {
+    setLiveSafetyMarks({});
+    astSelectionStack_.clear();
+  });
   completionController_ = new SqlCompletionController(
       [this] {
         return std::pair<QString, int>{document()->characterCount() > sqlSelectionLimit + 1
@@ -991,13 +1176,20 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
                                        textCursor().position()};
       },
       this);
+  completionController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+    if (!applyingAstSelection_)
+      astSelectionStack_.clear();
     if (!largeDocument_)
       completionController_->invalidate();
+    if (signaturePopup_ && signaturePopup_->isVisible() && !isReadOnly() && !largeDocument_)
+      completionController_->requestSignatureHelp(true);
   });
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.
   connect(this, &QPlainTextEdit::selectionChanged, this, [this] {
+    if (!applyingAstSelection_)
+      astSelectionStack_.clear();
     if (!aliasReferences_.isEmpty()) scheduleEditorSelections();
     if (textCursor().hasSelection())
       dismissCompletion();
@@ -1009,6 +1201,23 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     if (completionList_) completionList_->hide();
   });
 
+  auto *sigPopup = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+  sigPopup->setSqlFont(font());
+  sigPopup->hide();
+  connect(completionController_, &SqlCompletionController::signatureHelpReady, this,
+          [this](quint64, const EditorSignatureHelp &help) {
+            auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+            if (!sig || isReadOnly() || largeDocument_ || !isVisible() || !hasFocus() ||
+                textCursor().hasSelection() || help.signatures.isEmpty()) {
+              dismissSignatureHelp();
+              return;
+            }
+            sig->setSqlFont(font());
+            sig->setHelp(help);
+            positionSignaturePopup();
+          });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
+  connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
   // The list is a child of the editor or its container. It can receive clicks without
   // opening a Qt::Popup, which grabs mouse events for the entire window.
   auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data());
@@ -1086,6 +1295,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
 }
 SqlEditor::~SqlEditor() {
   delete completionList_.data();
+  delete signaturePopup_.data();
 }
 
 bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
@@ -1137,6 +1347,79 @@ bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
 void SqlEditor::dismissCompletion() {
   completionController_->invalidate();
   if (completionList_) completionList_->hide();
+  dismissSignatureHelp();
+}
+
+void SqlEditor::showSignatureHelp() {
+  if (isReadOnly() || largeDocument_) return;
+  setFocus();
+  completionController_->requestSignatureHelp(true);
+}
+
+void SqlEditor::dismissSignatureHelp() {
+  if (completionController_) completionController_->invalidateSignatureHelp();
+  if (signaturePopup_) signaturePopup_->hide();
+}
+
+bool SqlEditor::signatureHelpVisible() const {
+  return signaturePopup_ && signaturePopup_->isVisible();
+}
+
+int SqlEditor::signatureActiveParameter() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->activeParameter();
+  return -1;
+}
+
+int SqlEditor::signatureActiveOverload() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->activeOverload();
+  return -1;
+}
+
+QString SqlEditor::signaturePopupText() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->signatureText();
+  return {};
+}
+
+void SqlEditor::positionSignaturePopup() {
+  auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+  if (!sig || !sig->hasSignatures()) return;
+  auto *host = sig->parentWidget();
+  const bool overlay = host != this;
+  const QRect viewportBounds(viewport()->mapTo(host, QPoint{}), viewport()->size());
+  auto area = viewportBounds;
+  if (overlay) {
+    area.setTop(host->rect().top());
+    area.setBottom(host->rect().bottom());
+  }
+  area.adjust(2, 2, -2, -2);
+  const auto caret = cursorRect().translated(viewportBounds.topLeft());
+  const auto caretBounds = viewportBounds.adjusted(-2, 0, 2, 0);
+  if (viewportBounds.height() < caret.height() || viewportBounds.width() <= 0 ||
+      !caretBounds.intersects(caret)) {
+    sig->hide();
+    return;
+  }
+  const int maxW = qBound(180, area.width(), 520);
+  sig->setMaximumWidth(maxW);
+  sig->adjustSize();
+  const QSize hint = sig->sizeHint();
+  const int w = qBound(160, hint.width(), maxW);
+  const int h = hint.height();
+  const int gap = 4;
+  const int above = caret.top() - gap - area.top();
+  const int below = area.bottom() - caret.bottom() - gap;
+  // Prefer placing above the caret line so completionList_ below never collides.
+  const bool placeAbove = (above >= h) || (completionVisible() && above >= 36) || above > below;
+  const int x = qBound(area.left(), caret.left(), qMax(area.left(), area.right() - w + 1));
+  int y = placeAbove ? qMax(area.top(), caret.top() - gap - h) : (caret.bottom() + gap + 1);
+  if (!placeAbove && y + h > area.bottom())
+    y = qMax(area.top(), area.bottom() - h + 1);
+  sig->setGeometry(x, y, w, h);
+  sig->show();
+  sig->raise();
 }
 
 void SqlEditor::setCompletionWaiting(bool waiting) {
@@ -1224,21 +1507,36 @@ void SqlEditor::showCompletionList() {
 void SqlEditor::resizeEvent(QResizeEvent *event) {
   SqlTextView::resizeEvent(event);
   if (completionList_ && completionList_->isVisible()) showCompletionList();
+  if (signaturePopup_ && signaturePopup_->isVisible()) positionSignaturePopup();
   if (completionLoading_ && completionLoading_->isVisible()) setCompletionWaiting(true);
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
-  const auto ed = quesail::activeThemeSpec().editor;
-  bool problem = false, note = false, safety = false;
+  const auto spec = quesail::activeThemeSpec();
+  const auto &c = spec.colors;
+  const auto &ed = spec.editor;
+  bool problem = false, warn = false, safety = false, info = false, hint = false;
   for (const auto &mark : diagnostics_)
     if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
-      problem |= mark.error || mark.metadata;
-      note |= !mark.error && !mark.metadata;
+      const bool sevErr = mark.error || mark.metadata ||
+          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error;
+      const bool sevWarn = !sevErr &&
+          (mark.warning || mark.safety ||
+           mark.severity == quesail::sql::compiler::DiagnosticSeverity::Warning);
+      const bool sevHint = !sevErr && !sevWarn &&
+          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Hint;
+      const bool sevInfo = !sevErr && !sevWarn && !sevHint;
+      problem |= sevErr;
+      warn |= sevWarn;
+      info |= sevInfo;
+      hint |= sevHint;
       safety |= mark.safety;
     }
   const auto center = top + fontMetrics().height() / 2.0;
-  if (problem || note) {
-    const QColor color(problem ? ed.gutterErrorMarker : ed.gutterWarningMarker);
+  if (problem || warn || info || hint) {
+    const QColor color(problem ? ed.gutterErrorMarker
+                               : warn ? ed.gutterWarningMarker
+                                      : info ? c.accent : c.textMuted);
     painter.setPen(color);
     painter.setBrush(color);
     if (safety && !problem) {
@@ -1280,7 +1578,10 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
       painter.restore();
     }
   }
-  return QColor(problem ? ed.gutterErrorMarker : note ? ed.warningUnderline : ed.gutterMarker);
+  return QColor(problem ? ed.gutterErrorMarker
+                        : warn ? ed.warningUnderline
+                               : info ? c.accent
+                                      : hint ? c.textMuted : ed.gutterMarker);
 }
 
 void SqlEditor::markerClicked(const QTextBlock &block, Qt::KeyboardModifiers modifiers) {
@@ -1301,7 +1602,9 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
   SqlTextView::paintEvent(event);
-  const auto ed = quesail::activeThemeSpec().editor;
+  const auto spec = quesail::activeThemeSpec();
+  const auto &c = spec.colors;
+  const auto &ed = spec.editor;
   if(debugLine_>0 && !debugError_.isEmpty()){
     auto block=document()->findBlockByNumber(debugLine_-1);
     if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor(ed.errorBg));hint.setPen(QColor(ed.errorText));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
@@ -1332,12 +1635,21 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       if (mark.end <= block.position() ||
           mark.begin >= block.position() + block.length())
         continue;
-      const bool severe = mark.error || mark.metadata;
-      const bool thinWave = severe || mark.warning;
-      QPen underline(QColor(severe ? ed.errorUnderline : ed.warningUnderline),
-                     thinWave ? 1.3 : 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-      if (!severe)
+      using Sev = quesail::sql::compiler::DiagnosticSeverity;
+      const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
+      const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
+      const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
+      const bool infoOnly = !severe && !warn && !hintOnly;
+      const bool thinWave = severe || warn || infoOnly;
+      const QColor uColor(severe ? ed.errorUnderline
+                                 : warn ? ed.warningUnderline
+                                        : infoOnly ? c.accent : c.textMuted);
+      QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
+                     hintOnly ? Qt::DotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      if (warn)
         underline.setDashPattern({2.0, 0.8});
+      else if (infoOnly)
+        underline.setDashPattern({2.0, 1.0});
       painter.setPen(underline);
       for (int i = 0; i < block.layout()->lineCount(); ++i) {
         const auto line = block.layout()->lineAt(i);
@@ -1355,17 +1667,64 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
                                      : qMin(line.height() - 2.3, line.ascent() + 2.3);
         const auto y = geometry.top() + line.y() + offset;
-        QPainterPath wave;
-        wave.moveTo(left, y);
-        int direction = 1;
-        for (qreal x = left; x < right; x += 4) {
-          const auto next = qMin(x + 4, right);
-          wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
-          direction = -direction;
+        if (hintOnly) {
+          painter.drawLine(QPointF(left, y), QPointF(right, y));
+        } else {
+          QPainterPath wave;
+          wave.moveTo(left, y);
+          int direction = 1;
+          for (qreal x = left; x < right; x += 4) {
+            const auto next = qMin(x + 4, right);
+            wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
+            direction = -direction;
+          }
+          painter.drawPath(wave);
         }
-        painter.drawPath(wave);
       }
     }
+  }
+  if (inlayHintsEnabled_ && !inlayHints_.isEmpty() && !largeDocument_) {
+    QHash<int, QString> hintByLine;
+    for (const auto &h : inlayHints_) {
+      if (!hintByLine.contains(h.lineNumber))
+        hintByLine.insert(h.lineNumber, h.text);
+    }
+    const auto &c = quesail::activeThemeSpec().colors;
+    QFont hintFont = font();
+    hintFont.setPointSizeF(qMax<qreal>(8.0, hintFont.pointSizeF() - 1.5));
+    const QFontMetricsF hintFm(hintFont);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setFont(hintFont);
+    for (auto block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+      const auto geometry = blockBoundingGeometry(block).translated(contentOffset());
+      if (geometry.top() > viewport()->height())
+        break;
+      const auto it = hintByLine.constFind(block.blockNumber());
+      if (it == hintByLine.constEnd() || !block.layout() || block.layout()->lineCount() <= 0)
+        continue;
+      const auto lastLine = block.layout()->lineAt(block.layout()->lineCount() - 1);
+      const qreal lineEndX = geometry.left() + lastLine.cursorToX(lastLine.textStart() + lastLine.textLength());
+      const qreal pillX = lineEndX + 12.0;
+      const qreal avail = viewport()->width() - pillX - 8.0;
+      if (avail < 36.0)
+        continue;
+      const QString display = hintFm.elidedText(it.value(), Qt::ElideRight, avail - 12.0);
+      if (display.isEmpty())
+        continue;
+      const qreal textW = hintFm.horizontalAdvance(display);
+      const qreal pillH = qMin(lastLine.height(), hintFm.height() + 4.0);
+      const qreal pillY = geometry.top() + lastLine.y() + (lastLine.height() - pillH) * 0.5;
+      const QRectF pillRect(pillX, pillY, textW + 12.0, pillH);
+      QColor bg(c.bgSubtle);
+      bg.setAlpha(210);
+      painter.setPen(QPen(QColor(c.borderSubtle), 1.0));
+      painter.setBrush(bg);
+      painter.drawRoundedRect(pillRect, 4.0, 4.0);
+      painter.setPen(QColor(c.textMuted));
+      painter.drawText(pillRect.adjusted(6.0, 0.0, -6.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft, display);
+    }
+    painter.restore();
   }
 }
 void SqlEditor::setEmacsKeybindingsEnabled(bool enabled) {
@@ -1494,8 +1853,42 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
       return;
     }
   }
-  if (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier) {
-    if (renameSqlAliasAtCursor()) {
+  if ((event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier) ||
+      (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier)) {
+    if (renameSymbolAtCursor()) {
+      event->accept();
+      return;
+    }
+  }
+  if (isManualSignatureShortcut(event)) {
+    showSignatureHelp();
+    event->accept();
+    return;
+  }
+  if ((event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) ==
+          Qt::AltModifier &&
+      (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+    if (triggerQuickFix()) {
+      event->accept();
+      return;
+    }
+  }
+  if (signaturePopup_ && signaturePopup_->isVisible() &&
+      (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) == Qt::AltModifier &&
+      (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+    static_cast<SqlSignaturePopup *>(signaturePopup_.data())->cycleOverload(
+        event->key() == Qt::Key_Down ? 1 : -1);
+    positionSignaturePopup();
+    event->accept();
+    return;
+  }
+  if ((event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) ==
+      Qt::AltModifier) {
+    if (event->key() == Qt::Key_Up && expandAstSelection()) {
+      event->accept();
+      return;
+    }
+    if (event->key() == Qt::Key_Down && shrinkAstSelection()) {
       event->accept();
       return;
     }
@@ -1541,6 +1934,43 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   }
   const bool completionWasVisible = completionVisible();
+  if (handleAutoCloseKey(event))
+    return;
+  if (event->text().size() == 1 &&
+      !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+      !overwriteMode()) {
+    const QChar typedChar = event->text().at(0);
+    if (isCandidateFullwidthSqlPunctuation(typedChar)) {
+      const auto tc = textCursor();
+      QTextCursor prefixCursor(document());
+      prefixCursor.setPosition(qMin(tc.anchor(), tc.position()));
+      prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+      if (const auto converted = convertTypedFullwidthPunctuation(prefixCursor.selectedText(), typedChar)) {
+        const auto mappedKey = [&]() -> int {
+          switch (converted->unicode()) {
+          case ';': return Qt::Key_Semicolon;
+          case ',': return Qt::Key_Comma;
+          case '(': return Qt::Key_ParenLeft;
+          case ')': return Qt::Key_ParenRight;
+          case '=': return Qt::Key_Equal;
+          case '<': return Qt::Key_Less;
+          case '>': return Qt::Key_Greater;
+          case ':': return Qt::Key_Colon;
+          case '\'': return Qt::Key_Apostrophe;
+          case '"': return Qt::Key_QuoteDbl;
+          default: return event->key();
+          }
+        }();
+        const QString asciiText(*converted);
+        QKeyEvent rewritten(event->type(), mappedKey, event->modifiers(),
+                            asciiText, event->isAutoRepeat(), event->count());
+        QPlainTextEdit::keyPressEvent(&rewritten);
+        event->accept();
+        requestCompletionForText(asciiText);
+        return;
+      }
+    }
+  }
   QPlainTextEdit::keyPressEvent(event);
   if (event->key() == Qt::Key_Backspace &&
       !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
@@ -1674,8 +2104,263 @@ bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
   return true;
 }
 
+std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions>
+SqlEditor::editorCompilerContext() const {
+  const auto effKind =
+      diagnosticKind_ != quesail::DatabaseKind::Unknown ? diagnosticKind_ : quesail::DatabaseKind::PostgreSQL;
+  const auto versions = serverVersions();
+  const auto knownProfile = quesail::compilerProfileFor(effKind, versions);
+  const auto dialect = knownProfile ? knownProfile->dialect : highlightDialect_;
+  quesail::sql::compiler::LanguageOptions lang;
+  lang.extension =
+      (knownProfile && knownProfile->extension != quesail::sql::compiler::SqlExtension::None)
+          ? knownProfile->extension
+          : extension_;
+  if (effKind == quesail::DatabaseKind::SQLite)
+    quesail::configureSqliteCompiler(lang);
+  lang.setServerVersions(versions);
+  return {dialect, lang};
+}
+
+std::optional<QChar> SqlEditor::convertTypedFullwidthPunctuation(const QString &prefixText,
+                                                               QChar fullwidthChar) const {
+  if (!smartFullwidthPunctuation_ || !isCandidateFullwidthSqlPunctuation(fullwidthChar) ||
+      isReadOnly() || largeDocument_ ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return std::nullopt;
+  const auto [dialect, lang] = editorCompilerContext();
+  QString normalized = prefixText;
+  normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  const QByteArray bytes = normalized.toUtf8();
+  const QByteArray fwBytes = QString(fullwidthChar).toUtf8();
+  const auto converted = quesail::sql::compiler::convertFullwidthSqlPunctuation(
+      dialect,
+      std::string_view(bytes.constData(), std::size_t(bytes.size())),
+      std::string_view(fwBytes.constData(), std::size_t(fwBytes.size())),
+      lang);
+  if (!converted)
+    return std::nullopt;
+  return QLatin1Char(*converted);
+}
+
+bool SqlEditor::handleAutoCloseKey(QKeyEvent *event) {
+  if (!autoCloseBracketsAndQuotes_ || isReadOnly() || largeDocument_ || overwriteMode() ||
+      quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return false;
+  if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+    return false;
+
+  auto matchingClose = [](QChar ch) -> QChar {
+    switch (ch.unicode()) {
+    case '(': return QLatin1Char(')');
+    case '[': return QLatin1Char(']');
+    case '\'': return QLatin1Char('\'');
+    case '"': return QLatin1Char('"');
+    case '`': return QLatin1Char('`');
+    default: return QChar();
+    }
+  };
+  auto isCloser = [](QChar ch) {
+    const auto u = ch.unicode();
+    return u == ')' || u == ']' || u == '\'' || u == '"' || u == '`';
+  };
+
+  QTextCursor tc = textCursor();
+  const int docChars = document()->characterCount();
+
+  // Backspace deletes an immediately surrounding empty pair: (), [], '', "", ``
+  if (event->key() == Qt::Key_Backspace && !tc.hasSelection()) {
+    const int pos = tc.position();
+    if (pos > 0 && pos < docChars - 1) {
+      const QChar left = document()->characterAt(pos - 1);
+      const QChar right = document()->characterAt(pos);
+      const QChar expected = matchingClose(left);
+      if (!expected.isNull() && expected == right) {
+        tc.beginEditBlock();
+        tc.setPosition(pos - 1);
+        tc.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        tc.removeSelectedText();
+        tc.endEditBlock();
+        setTextCursor(tc);
+        dismissCompletion();
+        event->accept();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (event->text().size() != 1)
+    return false;
+  const QChar typed = event->text().at(0);
+  const QChar closer = matchingClose(typed);
+
+  // Surround current selection when typing an opener.
+  if (tc.hasSelection()) {
+    if (closer.isNull())
+      return false;
+    const int selStart = tc.selectionStart();
+    const int selEnd = tc.selectionEnd();
+    const QString selected = tc.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    tc.beginEditBlock();
+    tc.insertText(QString(typed) + selected + QString(closer));
+    tc.setPosition(selStart + 1);
+    tc.setPosition(selEnd + 1, QTextCursor::KeepAnchor);
+    tc.endEditBlock();
+    setTextCursor(tc);
+    event->accept();
+    return true;
+  }
+
+  const int pos = tc.position();
+  // Skip over matching closer immediately after cursor (unless quote is backslash-escaped).
+  if (isCloser(typed) && pos < docChars - 1 && document()->characterAt(pos) == typed) {
+    if (typed == QLatin1Char('\'') || typed == QLatin1Char('"') || typed == QLatin1Char('`')) {
+      int backslashes = 0;
+      for (int k = pos - 1; k >= 0 && document()->characterAt(k) == QLatin1Char('\\'); --k)
+        ++backslashes;
+      if ((backslashes % 2) != 0)
+        return false;
+    }
+    tc.setPosition(pos + 1);
+    setTextCursor(tc);
+    event->accept();
+    return true;
+  }
+
+  if (closer.isNull())
+    return false;
+
+  if (pos < docChars - 1) {
+    const QChar nextCh = document()->characterAt(pos);
+    if (nextCh.isLetterOrNumber() || nextCh == QLatin1Char('_'))
+      return false;
+  }
+
+  if (typed == QLatin1Char('\'') || typed == QLatin1Char('"') || typed == QLatin1Char('`')) {
+    if (pos > 0) {
+      const QChar prevCh = document()->characterAt(pos - 1);
+      if (prevCh.isLetterOrNumber() || prevCh == QLatin1Char('_')) {
+        const QChar up = prevCh.toUpper();
+        const bool stringPrefix = typed == QLatin1Char('\'') &&
+            (up == QLatin1Char('E') || up == QLatin1Char('N') || up == QLatin1Char('B') ||
+             up == QLatin1Char('X') || up == QLatin1Char('U')) &&
+            (pos == 1 || (!document()->characterAt(pos - 2).isLetterOrNumber() &&
+                          document()->characterAt(pos - 2) != QLatin1Char('_')));
+        if (!stringPrefix)
+          return false;
+      }
+    }
+  }
+
+  QTextCursor prefixCursor(document());
+  prefixCursor.setPosition(pos);
+  prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+  QString prefix = prefixCursor.selectedText();
+  prefix.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+  const QByteArray utf8Prefix = prefix.toUtf8();
+  const auto [dialect, lang] = editorCompilerContext();
+  if (quesail::sql::compiler::isInsideSqlOpaqueToken(
+          dialect, std::string_view(utf8Prefix.constData(), std::size_t(utf8Prefix.size())), lang))
+    return false;
+
+  tc.beginEditBlock();
+  tc.insertText(QString(typed) + QString(closer));
+  tc.setPosition(pos + 1);
+  tc.endEditBlock();
+  setTextCursor(tc);
+  event->accept();
+  requestCompletionForText(QString(typed));
+  return true;
+}
+
+bool SqlEditor::expandAstSelection() {
+  if (largeDocument_ || quesail::isCommandDatabase(diagnosticKind_) ||
+      quesail::supportsSearchIndexManagement(diagnosticKind_) ||
+      quesail::isMongoFamily(diagnosticKind_))
+    return false;
+  const QString snapshot = textSnapshot();
+  if (snapshot.isEmpty())
+    return false;
+  const QTextCursor tc = textCursor();
+  const int selStart = qBound(0, tc.selectionStart(), snapshot.size());
+  const int selEnd = qBound(selStart, tc.selectionEnd(), snapshot.size());
+
+  const QByteArray utf8Full = snapshot.toUtf8();
+  const std::string sql(utf8Full.constData(), std::size_t(utf8Full.size()));
+  const std::size_t byteBegin = std::size_t(snapshot.left(selStart).toUtf8().size());
+  const std::size_t byteEnd = std::size_t(snapshot.left(selEnd).toUtf8().size());
+
+  const auto [dialect, lang] = editorCompilerContext();
+  const auto chain = quesail::sql::compiler::computeAstSelectionChain(
+      dialect, sql, {byteBegin, byteEnd}, lang);
+  for (const auto &r : chain) {
+    if (r.end > sql.size() || r.begin >= r.end)
+      continue;
+    const int newStart = utf16UnitsInUtf8(utf8Full.constData(), r.begin);
+    const int newEnd = utf16UnitsInUtf8(utf8Full.constData(), r.end);
+    if (newStart <= selStart && selEnd <= newEnd && (newEnd - newStart) > (selEnd - selStart)) {
+      astSelectionStack_.push_back({tc.anchor(), tc.position()});
+      applyingAstSelection_ = true;
+      QTextCursor nextCursor(document());
+      nextCursor.setPosition(newStart);
+      nextCursor.setPosition(newEnd, QTextCursor::KeepAnchor);
+      setTextCursor(nextCursor);
+      applyingAstSelection_ = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SqlEditor::shrinkAstSelection() {
+  if (astSelectionStack_.isEmpty())
+    return false;
+  const auto prev = astSelectionStack_.takeLast();
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  const int anchor = qBound(0, prev.first, maxPos);
+  const int pos = qBound(0, prev.second, maxPos);
+  applyingAstSelection_ = true;
+  QTextCursor tc(document());
+  tc.setPosition(anchor);
+  if (anchor != pos)
+    tc.setPosition(pos, QTextCursor::KeepAnchor);
+  setTextCursor(tc);
+  applyingAstSelection_ = false;
+  return true;
+}
+
+bool SqlEditor::shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const {
+  return convertTypedFullwidthPunctuation(prefixText, QChar(0xFF1B)) == QLatin1Char(';');
+}
+
 void SqlEditor::inputMethodEvent(QInputMethodEvent *event) {
-  const auto committed = event->commitString();
+  auto committed = event->commitString();
+  if (event->preeditString().isEmpty() && !committed.isEmpty() && event->replacementLength() == 0) {
+    const QChar tailChar = committed.at(committed.size() - 1);
+    if (isCandidateFullwidthSqlPunctuation(tailChar)) {
+      const auto tc = textCursor();
+      QTextCursor prefixCursor(document());
+      prefixCursor.setPosition(qMin(tc.anchor(), tc.position()));
+      prefixCursor.setPosition(0, QTextCursor::KeepAnchor);
+      const QString prefix = prefixCursor.selectedText() + committed.left(committed.size() - 1);
+      if (const auto converted = convertTypedFullwidthPunctuation(prefix, tailChar)) {
+        committed[committed.size() - 1] = *converted;
+        QInputMethodEvent rewritten(QString(), event->attributes());
+        rewritten.setCommitString(committed, event->replacementStart(), event->replacementLength());
+        QPlainTextEdit::inputMethodEvent(&rewritten);
+        event->setAccepted(rewritten.isAccepted());
+        const bool triggerPunct = (*converted == QLatin1Char('(') || *converted == QLatin1Char(',') ||
+                                   *converted == QLatin1Char(':'));
+        requestCompletionForText(triggerPunct ? QString(*converted) : committed);
+        return;
+      }
+    }
+  }
   QPlainTextEdit::inputMethodEvent(event);
   requestCompletionForText(committed);
 }
@@ -1685,9 +2370,12 @@ bool SqlEditor::shouldAutoTriggerCompletionOnSpace(const QString &inserted,
                                                    int columnInBlock) {
   if (inserted != QLatin1String(" ") || columnInBlock < 2 || columnInBlock > blockText.size())
     return false;
-  const int end = columnInBlock - 1;
-  if (blockText.at(end - 1).isSpace())
-    return false;
+  int end = columnInBlock - 1;
+  if (blockText.at(end - 1).isSpace()) {
+    while (end > 0 && blockText.at(end - 1).isSpace())
+      --end;
+    return end > 0;
+  }
   int start = end;
   while (start > 0) {
     const QChar ch = blockText.at(start - 1);
@@ -1720,8 +2408,12 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
         document()->characterAt(caret.position() - 2) == QLatin1Char('=');
     if (inserted == "(" || inserted == "," || namedArgument) {
       completionController_->request(SqlCompletionController::Activation::ColumnList);
+      if (inserted == "(" || inserted == ",")
+        completionController_->requestSignatureHelp(true);
       return;
     }
+    if (signaturePopup_ && signaturePopup_->isVisible())
+      completionController_->requestSignatureHelp(false);
     if (quesail::supportsSearchIndexManagement(diagnosticKind_) || quesail::isMongoFamily(diagnosticKind_)) {
       if (inserted == "\"" || (completionList_ && completionList_->isVisible())) {
         completionController_->request();
@@ -1759,10 +2451,101 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
   completionController_->request();
 }
 
+struct LocalSymbolHighlightResult {
+  quesail::sql::compiler::SqlSymbolKind kind = quesail::sql::compiler::SqlSymbolKind::None;
+  QString name;
+  QVector<QPair<int, int>> ranges;
+};
+
+static LocalSymbolHighlightResult collectLocalSymbolHighlights(
+    const QString &source, int caretPos, quesail::DatabaseKind kind,
+    quesail::sql::compiler::Dialect fallbackDialect, quesail::sql::compiler::SqlExtension ext,
+    const quesail::sql::compiler::ServerVersionOptions &versions,
+    const QString &database, const QString &schema,
+    const quesail::MetadataSnapshotPtr &metadata) {
+  LocalSymbolHighlightResult result;
+  if (source.isEmpty() || source.size() > 32768 || caretPos < 0 || caretPos > source.size())
+    return result;
+  const int leftIdx = qMax(0, caretPos - 1);
+  const auto isIdentChar = [](QChar ch) {
+    return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') ||
+           ch == QLatin1Char('#') || ch == QLatin1Char('"') || ch == QLatin1Char('`') ||
+           ch == QLatin1Char(']');
+  };
+  const bool touchingWord =
+      (caretPos < source.size() && isIdentChar(source.at(caretPos))) ||
+      (caretPos > 0 && isIdentChar(source.at(leftIdx)));
+  if (!touchingWord)
+    return result;
+  const auto effKind =
+      kind != quesail::DatabaseKind::Unknown ? kind : quesail::DatabaseKind::PostgreSQL;
+  const auto knownProfile = quesail::compilerProfileFor(effKind, versions);
+  const auto dialect = knownProfile ? knownProfile->dialect : fallbackDialect;
+  quesail::sql::compiler::LanguageOptions lang;
+  lang.extension =
+      (knownProfile && knownProfile->extension != quesail::sql::compiler::SqlExtension::None)
+          ? knownProfile->extension
+          : ext;
+  if (effKind == quesail::DatabaseKind::SQLite)
+    quesail::configureSqliteCompiler(lang);
+  lang.setServerVersions(versions);
+  lang.limits.sourceBytes = 32768;
+  lang.limits.statements = 32;
+  lang.limits.diagnostics = 16;
+  const bool usableCat = metadata && metadata->usable() &&
+                         metadata->database == database && metadata->schema == schema;
+  quesail::MetadataCatalog cat(metadata);
+  const quesail::sql::compiler::NameResolutionContext ctx{
+      database.toStdString(), schema.toStdString(), dialect};
+  const QByteArray bytes = source.toUtf8();
+  const std::string utf8(bytes.constData(), std::size_t(bytes.size()));
+  const auto comp = quesail::sql::compiler::compile(
+      dialect, utf8, lang, usableCat ? &cat : nullptr, ctx);
+  if (!comp)
+    return result;
+  const std::size_t byteOffset = std::size_t(source.left(caretPos).toUtf8().size());
+  const auto sym = quesail::sql::compiler::inspectSqlSymbol(
+      dialect, utf8, *comp, usableCat ? &cat : nullptr, ctx, byteOffset);
+  result.kind = sym.kind;
+  result.name = QString::fromStdString(sym.name);
+  const auto occs = quesail::sql::compiler::collectSymbolOccurrences(
+      dialect, utf8, *comp, byteOffset);
+  if (occs.empty())
+    return result;
+  QVector<int> utf16Offsets(bytes.size() + 1);
+  int b = 0;
+  int p = 0;
+  while (b < bytes.size()) {
+    const auto lead = static_cast<unsigned char>(bytes[b]);
+    const int n = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    for (int j = 0; j < n && b < bytes.size(); ++j)
+      utf16Offsets[b++] = p;
+    p += (n == 4 ? 2 : 1);
+    utf16Offsets[b] = p;
+  }
+  result.ranges.reserve(int(occs.size()));
+  for (const auto &r : occs) {
+    if (r.begin >= r.end || r.end > std::size_t(bytes.size()))
+      continue;
+    const int start = utf16Offsets.at(int(r.begin));
+    const int end = utf16Offsets.at(int(r.end));
+    if (start < end)
+      result.ranges.push_back({start, end});
+  }
+  return result;
+}
+
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::ShortcutOverride && !isReadOnly() && !largeDocument_) {
     const auto *keyEvent = static_cast<QKeyEvent *>(event);
-    if (isManualCompletionShortcut(keyEvent) ||
+    const auto mods = keyEvent->modifiers() &
+        (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+    if (mods == Qt::AltModifier &&
+        (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)) {
+      event->accept();
+      return true;
+    }
+    if (isManualSignatureShortcut(keyEvent) || isManualCompletionShortcut(keyEvent) ||
         (!emacsKeybindings_ && keyEvent->key() == Qt::Key_D &&
          keyEvent->modifiers() == Qt::ControlModifier)) {
       event->accept();
@@ -1910,14 +2693,34 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
     const auto aliasProbe = quesail::renameSqlAliasInStatement(
         toPlainText(), textCursor().position(), QStringLiteral("__quesail_alias_probe"),
         displayDialect(highlightDialect_, extension_));
-    if (aliasProbe.valid) {
-      auto *renameAlias = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
-                                                     "重命名表别名", this, [this] {
-        renameSqlAliasAtCursor();
+    bool canRenameSymbol = aliasProbe.valid;
+    if (!canRenameSymbol && !largeDocument_ && document()->characterCount() <= 32768 && !textCursor().hasSelection()) {
+      const auto hl = collectLocalSymbolHighlights(
+          textSnapshot(), textCursor().position(), diagnosticKind_, highlightDialect_, extension_,
+          serverVersions(), diagnosticDatabase_, diagnosticSchema_, compilerMetadata_);
+      using SK = quesail::sql::compiler::SqlSymbolKind;
+      canRenameSymbol = !hl.ranges.isEmpty() &&
+          (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
+           hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+    }
+    if (canRenameSymbol) {
+      auto *renameSym = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit,
+                                                   "重命名符号", this, [this] {
+        renameSymbolAtCursor();
       });
-      renameAlias->setObjectName("editorRenameSqlAlias");
-      renameAlias->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F6));
-      renameAlias->setShortcutVisibleInContextMenu(true);
+      renameSym->setObjectName("editorRenameSqlSymbol");
+      renameSym->setShortcut(QKeySequence(Qt::Key_F2));
+      renameSym->setShortcutVisibleInContextMenu(true);
+    }
+    const auto fixes = quickFixesAtCursor();
+    if (!fixes.isEmpty()) {
+      auto *fixMenu = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Edit, "快速修复");
+      fixMenu->setObjectName("editorQuickFixMenu");
+      for (const auto &fix : fixes) {
+        auto *act = quesail::ui::addIconAction(*fixMenu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
+                                                [this, fix] { applyQuickFix(fix); });
+        act->setProperty("i18nSkip", true);
+      }
     }
   }
   const bool hasCode = !document()->isEmpty() && !selectedSqlOrAll().trimmed().isEmpty();
@@ -2043,6 +2846,32 @@ void SqlEditor::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
   diagnosticController_->setQuerySafetyPolicy(policy);
 }
+void SqlEditor::setStaticLintEnabled(bool enabled) {
+  diagnosticController_->setStaticLintEnabled(enabled);
+}
+bool SqlEditor::staticLintEnabled() const {
+  return diagnosticController_->staticLintEnabled();
+}
+void SqlEditor::setDisabledLintRules(const QStringList &rules) {
+  diagnosticController_->setDisabledLintRules(rules);
+}
+QStringList SqlEditor::disabledLintRules() const {
+  return diagnosticController_->disabledLintRules();
+}
+void SqlEditor::setInlayHintsEnabled(bool enabled) {
+  if (inlayHintsEnabled_ == enabled)
+    return;
+  inlayHintsEnabled_ = enabled;
+  refreshInlayHints();
+  viewport()->update();
+}
+QVector<QPair<int, QString>> SqlEditor::inlayHints() const {
+  QVector<QPair<int, QString>> out;
+  out.reserve(inlayHints_.size());
+  for (const auto &h : inlayHints_)
+    out.push_back({h.lineNumber, h.text});
+  return out;
+}
 void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
   if (liveSafetyMarks_.isEmpty() && marks.isEmpty()) return;
   liveSafetyMarks_ = std::move(marks);
@@ -2080,6 +2909,7 @@ void SqlEditor::refreshDiagnostics() {
     diagnosticCard_->hide();
   }
   scheduleEditorSelections();
+  refreshInlayHints();
   sqlGutter()->update();
   emit diagnosticsChanged();
   if (status != lastEmittedDiagnosticStatus_) {
@@ -2110,6 +2940,8 @@ void SqlEditor::refreshTheme() {
     highlighter_->rehighlight();
   updateEditorSelections();
   refreshGutterTheme();
+  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data()))
+    sig->applyTheme();
 }
 // Only scan a small document when the caret actually touches a block
 // keyword. Quoted text, transaction openers and comments are filtered by
@@ -2228,6 +3060,33 @@ void SqlEditor::updateEditorSelections() {
     } else {
       highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_, extension_), selections);
       highlightAliasReferences(aliasReferences_, textCursor(), maxDocPos, QColor(ed.diffHighlightBg), selections);
+      if (!textCursor().hasSelection() && document()->characterCount() <= 32768) {
+        const int rev = document()->revision();
+        const int pos = textCursor().position();
+        if (cachedSymbolHighlightRev_ != rev || cachedSymbolHighlightPos_ != pos) {
+          const auto hl = collectLocalSymbolHighlights(
+              textSnapshot(), pos, diagnosticKind_, highlightDialect_, extension_,
+              serverVersions(), diagnosticDatabase_, diagnosticSchema_, compilerMetadata_);
+          cachedSymbolHighlightRev_ = rev;
+          cachedSymbolHighlightPos_ = pos;
+          cachedSymbolHighlightRanges_.clear();
+          if (hl.ranges.size() >= 2 &&
+              hl.kind != quesail::sql::compiler::SqlSymbolKind::None) {
+            cachedSymbolHighlightRanges_ = hl.ranges;
+          }
+        }
+        const QColor symBg(ed.pairBg);
+        for (const auto &r : cachedSymbolHighlightRanges_) {
+          if (r.first < 0 || r.second <= r.first || r.second > maxDocPos)
+            continue;
+          QTextEdit::ExtraSelection sel;
+          sel.cursor = QTextCursor(document());
+          sel.cursor.setPosition(r.first);
+          sel.cursor.setPosition(r.second, QTextCursor::KeepAnchor);
+          sel.format.setBackground(symBg);
+          selections << sel;
+        }
+      }
     }
   }
   for (const auto &diagnostic : diagnostics_) {
@@ -2239,13 +3098,19 @@ void SqlEditor::updateEditorSelections() {
     mark.cursor = QTextCursor(document());
     mark.cursor.setPosition(b);
     mark.cursor.setPosition(e, QTextCursor::KeepAnchor);
+    using Sev = quesail::sql::compiler::DiagnosticSeverity;
+    const bool isLintAdvisory = !diagnostic.ruleId.isEmpty() &&
+        !diagnostic.error && !diagnostic.warning && !diagnostic.metadata && !diagnostic.safety;
     // paintEvent owns these waves so Qt does not draw a second underline.
-    if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning) {
+    if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning && !isLintAdvisory) {
       mark.format.setUnderlineStyle(diagnostic.safety ? QTextCharFormat::WaveUnderline
                                                       : QTextCharFormat::DotLine);
       mark.format.setUnderlineColor(QColor(ed.warningUnderline));
     }
-    mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata ? ed.errorBg : ed.warningBg));
+    if (diagnostic.error || diagnostic.metadata)
+      mark.format.setBackground(QColor(ed.errorBg));
+    else if (diagnostic.warning || diagnostic.safety || diagnostic.severity == Sev::Warning || !isLintAdvisory)
+      mark.format.setBackground(QColor(ed.warningBg));
     selections << mark;
   }
   if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor(ed.debugLineBg));selections<<execution;}}
@@ -2458,11 +3323,455 @@ bool SqlEditor::resolveNavigationTarget(int position, QString &schemaOut, QStrin
   return true;
 }
 
+namespace {
+struct LocalSymbolResolution {
+  quesail::sql::compiler::SymbolInfo info;
+  int defBegin = 0;
+  int defEnd = 0;
+};
+
+LocalSymbolResolution resolveLocalSymbol(const QString &sourceText,
+                                           int utf16Pos,
+                                           quesail::DatabaseKind kind,
+                                           const QString &database,
+                                           const QString &schema,
+                                           bool calciteExtensions,
+                                           const quesail::sql::compiler::ServerVersionOptions &versions,
+                                           const quesail::MetadataSnapshotPtr &metadata) {
+  LocalSymbolResolution out;
+  if (utf16Pos < 0 || utf16Pos > sourceText.size() || sourceText.size() > 65536) return out;
+  const auto known = quesail::compilerProfileFor(kind, versions);
+  const auto profile = known.value_or(quesail::sql::compiler::DialectProfile{quesail::sql::compiler::Dialect::PostgreSQL});
+  quesail::sql::compiler::LanguageOptions lang;
+  lang.calciteExtensions = calciteExtensions;
+  lang.extension = profile.extension;
+  lang.setServerVersions(versions);
+  const auto bytes = sourceText.toUtf8();
+  const auto byteOffset = std::size_t(sourceText.left(utf16Pos).toUtf8().size());
+  quesail::MetadataCatalog cat(metadata);
+  quesail::sql::compiler::NameResolutionContext ctx{database.toStdString(), schema.toStdString(), profile.dialect};
+  const auto comp = quesail::sql::compiler::compile(
+      profile.dialect, bytes.toStdString(), lang, metadata ? &cat : nullptr, ctx);
+  if (!comp) return out;
+  out.info = quesail::sql::compiler::inspectSqlSymbol(
+      profile.dialect, bytes.toStdString(), *comp, metadata ? &cat : nullptr, ctx, byteOffset);
+  if (out.info.kind == quesail::sql::compiler::SqlSymbolKind::Column && comp->syntaxValid &&
+      !comp->model.queries.empty()) {
+    std::optional<std::string> lineage;
+    for (const auto &q : comp->model.queries) {
+      for (std::size_t p = 0; p < q.projections.size(); ++p) {
+        const auto &proj = q.projections[p];
+        const bool byOffset = proj.expression < q.expressions.size() &&
+            q.expressions[proj.expression].origin.begin <= byteOffset &&
+            byteOffset <= q.expressions[proj.expression].origin.end;
+        const bool byName = !proj.alias.empty() && proj.alias == out.info.name;
+        const bool byExprName = !byName && proj.expression < q.expressions.size() &&
+            !q.expressions[proj.expression].name.empty() &&
+            q.expressions[proj.expression].name.back() == out.info.name;
+        if (byOffset || byName || byExprName) {
+          lineage = quesail::sql::optimizer::formatColumnLineage(q, p, comp->model);
+          if (lineage && !lineage->empty())
+            break;
+        }
+      }
+      if (lineage && !lineage->empty())
+        break;
+    }
+    if (lineage && !lineage->empty()) {
+      if (!out.info.documentation.empty())
+        out.info.documentation += '\n';
+      out.info.documentation += "Lineage: " + *lineage;
+    }
+  }
+  if (out.info.definitionRange.end > out.info.definitionRange.begin &&
+      out.info.definitionRange.end <= std::size_t(bytes.size())) {
+    out.defBegin = QString::fromUtf8(bytes.constData(), int(out.info.definitionRange.begin)).size();
+    out.defEnd = QString::fromUtf8(bytes.constData(), int(out.info.definitionRange.end)).size();
+  }
+  return out;
+}
+} // namespace
+
+QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
+  if (isReadOnly() || largeDocument_) return {};
+  const int pos = textCursor().position();
+  QVector<SqlQuickFix> out;
+  auto pushUnique = [&](const SqlQuickFix &f) {
+    if (f.edits.isEmpty()) return;
+    for (const auto &existing : out) {
+      if (existing.id == f.id && existing.title == f.title) return;
+    }
+    out.push_back(f);
+  };
+  for (const auto &d : diagnostics_) {
+    if (d.begin <= pos && pos <= d.end) {
+      for (const auto &f : d.quickFixes) pushUnique(f);
+    }
+  }
+  for (const auto &f : localQuickFixes_) {
+    const bool hit = std::any_of(f.edits.cbegin(), f.edits.cend(), [&](const SqlTextEdit &e) {
+      return e.begin <= pos && pos <= e.end;
+    });
+    if (hit) pushUnique(f);
+  }
+  if (out.isEmpty() && document()->characterCount() <= 65536) {
+    const auto docSnap = documentSnapshot();
+    const QString text = docSnap ? docSnap->text() : textSnapshot();
+    const auto known = quesail::compilerProfileFor(diagnosticKind_, serverVersions_);
+    const auto profile = known.value_or(quesail::sql::compiler::DialectProfile{quesail::sql::compiler::Dialect::PostgreSQL});
+    quesail::sql::compiler::LanguageOptions lang;
+    lang.extension = profile.extension;
+    lang.setServerVersions(serverVersions_);
+    const bool useDocSnap = !compilerMetadata_ && docSnap &&
+                            docSnap->dialect() == profile.dialect &&
+                            docSnap->extension() == profile.extension &&
+                            docSnap->versions() == serverVersions_ &&
+                            docSnap->text() == text;
+    const QByteArray bytes = useDocSnap ? docSnap->utf8() : text.toUtf8();
+    const auto bytePos = std::size_t(text.left(pos).toUtf8().size());
+    quesail::MetadataCatalog cat(compilerMetadata_);
+    quesail::sql::compiler::NameResolutionContext ctx{diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), profile.dialect};
+    const std::shared_ptr<const quesail::sql::compiler::Compilation> comp =
+        useDocSnap
+            ? docSnap->syntaxCompilation(lang, ctx)
+            : std::shared_ptr<const quesail::sql::compiler::Compilation>(
+                  quesail::sql::compiler::compile(
+                      profile.dialect, bytes.toStdString(), lang,
+                      compilerMetadata_ ? &cat : nullptr, ctx));
+    if (comp) {
+      const auto computed = quesail::sql::compiler::computeSqlQuickFixes(
+          profile.dialect, bytes.toStdString(), *comp, compilerMetadata_ ? &cat : nullptr, ctx, bytePos);
+      auto appendFixes = [&](const std::vector<quesail::sql::compiler::QuickFix> &fixes, bool checkCursorRange) {
+        for (const auto &f : fixes) {
+          SqlQuickFix mapped;
+          mapped.id = QString::fromStdString(f.id);
+          mapped.title = QString::fromStdString(f.title);
+          mapped.isPreferred = f.isPreferred;
+          bool overlapsPos = !checkCursorRange;
+          for (const auto &e : f.edits) {
+            if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
+            if (e.range.begin <= bytePos && bytePos <= e.range.end)
+              overlapsPos = true;
+            const int b = useDocSnap
+                              ? docSnap->utf16OffsetForByte(e.range.begin)
+                              : QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
+            const int en = useDocSnap
+                               ? docSnap->utf16OffsetForByte(e.range.end)
+                               : QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+            mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
+          }
+          if (overlapsPos)
+            pushUnique(mapped);
+        }
+      };
+      appendFixes(computed, false);
+      if (diagnosticController_->staticLintEnabled() && comp->syntaxValid) {
+        quesail::sql::optimizer::LintOptions lintOpts;
+        for (const QString &rule : diagnosticController_->disabledLintRules()) {
+          const QString trimmed = rule.trimmed();
+          if (!trimmed.isEmpty())
+            lintOpts.disabledRules.insert(trimmed.toStdString());
+        }
+        for (const auto &ld : quesail::sql::optimizer::lintSql(
+                 profile.dialect, bytes.toStdString(), *comp,
+                 compilerMetadata_ ? &cat : nullptr, ctx, lintOpts)) {
+          if (ld.range.begin <= bytePos && bytePos <= ld.range.end)
+            appendFixes(ld.quickFixes, false);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+bool SqlEditor::applyQuickFix(const SqlQuickFix &fix) {
+  if (isReadOnly() || fix.edits.isEmpty()) return false;
+  auto edits = fix.edits;
+  std::sort(edits.begin(), edits.end(), [](const SqlTextEdit &a, const SqlTextEdit &b) {
+    return a.begin != b.begin ? a.begin > b.begin : a.end > b.end;
+  });
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  QTextCursor tc = textCursor();
+  tc.beginEditBlock();
+  for (const auto &e : edits) {
+    const int b = qBound(0, e.begin, maxPos);
+    const int en = qBound(b, e.end, maxPos);
+    tc.setPosition(b);
+    tc.setPosition(en, QTextCursor::KeepAnchor);
+    tc.insertText(e.replacement);
+  }
+  tc.endEditBlock();
+  setTextCursor(tc);
+  diagnosticCard_->hide();
+  return true;
+}
+
+int SqlEditor::applyAllQuickFixes() {
+  if (isReadOnly())
+    return 0;
+  struct CandidateFix {
+    bool preferred = false;
+    int begin = 0;
+    int end = 0;
+    QVector<SqlTextEdit> edits;
+  };
+  QVector<CandidateFix> candidates;
+  auto pushFix = [&candidates](const SqlQuickFix &f) {
+    if (f.edits.isEmpty())
+      return;
+    int minBegin = std::numeric_limits<int>::max();
+    int maxEnd = 0;
+    for (const auto &e : f.edits) {
+      minBegin = qMin(minBegin, e.begin);
+      maxEnd = qMax(maxEnd, e.end);
+    }
+    candidates.push_back({f.isPreferred, minBegin, maxEnd, f.edits});
+  };
+  for (const auto &diag : diagnostics_) {
+    if (diag.quickFixes.isEmpty())
+      continue;
+    int chosen = 0;
+    for (int i = 0; i < diag.quickFixes.size(); ++i) {
+      if (diag.quickFixes.at(i).isPreferred) {
+        chosen = i;
+        break;
+      }
+    }
+    pushFix(diag.quickFixes.at(chosen));
+  }
+  if (candidates.isEmpty()) {
+    for (const auto &f : localQuickFixes_) {
+      if (f.isPreferred)
+        pushFix(f);
+    }
+  }
+  if (candidates.isEmpty())
+    return 0;
+  std::sort(candidates.begin(), candidates.end(), [](const CandidateFix &a, const CandidateFix &b) {
+    if (a.preferred != b.preferred)
+      return a.preferred > b.preferred;
+    if (a.begin != b.begin)
+      return a.begin < b.begin;
+    return a.end < b.end;
+  });
+  QVector<SqlTextEdit> acceptedEdits;
+  int appliedCount = 0;
+  const auto overlapsAccepted = [&acceptedEdits](const SqlTextEdit &e) {
+    for (const auto &existing : acceptedEdits) {
+      if (e.begin == e.end && existing.begin == existing.end) {
+        if (e.begin == existing.begin)
+          return true;
+      } else if (e.begin < existing.end && existing.begin < e.end) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const auto &cand : candidates) {
+    bool conflict = false;
+    for (const auto &e : cand.edits) {
+      if (overlapsAccepted(e)) {
+        conflict = true;
+        break;
+      }
+    }
+    if (conflict)
+      continue;
+    for (const auto &e : cand.edits)
+      acceptedEdits.push_back(e);
+    ++appliedCount;
+  }
+  if (acceptedEdits.isEmpty())
+    return 0;
+  std::sort(acceptedEdits.begin(), acceptedEdits.end(), [](const SqlTextEdit &a, const SqlTextEdit &b) {
+    return a.begin != b.begin ? a.begin > b.begin : a.end > b.end;
+  });
+  const int maxPos = qMax(0, document()->characterCount() - 1);
+  QTextCursor tc = textCursor();
+  tc.beginEditBlock();
+  for (const auto &e : acceptedEdits) {
+    const int b = qBound(0, e.begin, maxPos);
+    const int en = qBound(b, e.end, maxPos);
+    tc.setPosition(b);
+    tc.setPosition(en, QTextCursor::KeepAnchor);
+    tc.insertText(e.replacement);
+  }
+  tc.endEditBlock();
+  setTextCursor(tc);
+  diagnosticCard_->hide();
+  return appliedCount;
+}
+
+bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
+  if (isReadOnly() || largeDocument_)
+    return false;
+  const QString snap = textSnapshot();
+  const auto hl = collectLocalSymbolHighlights(
+      snap, textCursor().position(), diagnosticKind_, highlightDialect_, extension_,
+      serverVersions(), diagnosticDatabase_, diagnosticSchema_, compilerMetadata_);
+  using SK = quesail::sql::compiler::SqlSymbolKind;
+  const bool semanticRenameable = !hl.ranges.isEmpty() &&
+      (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
+       hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+  if (!semanticRenameable)
+    return renameSqlAliasAtCursor(newName);
+
+  QVector<QPair<int, int>> targets = hl.ranges;
+  std::sort(targets.begin(), targets.end(), [](const auto &a, const auto &b) {
+    return a.first != b.first ? a.first > b.first : a.second > b.second;
+  });
+  QVector<QPair<int, int>> deduped;
+  for (const auto &r : targets) {
+    if (!deduped.isEmpty() && r.second > deduped.last().first)
+      continue;
+    deduped.push_back(r);
+  }
+  QString currentDisplay = hl.name;
+  if (currentDisplay.isEmpty() && !deduped.isEmpty())
+    currentDisplay = snap.mid(deduped.last().first, deduped.last().second - deduped.last().first);
+  QString chosen = newName.trimmed();
+  if (chosen.isEmpty()) {
+    bool ok = false;
+    chosen = QInputDialog::getText(
+        this,
+        quesail::trText(QStringLiteral("重命名符号")),
+        quesail::trText(QStringLiteral("新名称：")),
+        QLineEdit::Normal,
+        currentDisplay,
+        &ok).trimmed();
+    if (!ok || chosen.isEmpty())
+      return false;
+  }
+  if (chosen == currentDisplay)
+    return false;
+
+  const auto applyDelimiters = [](const QString &orig, const QString &rep) -> QString {
+    if (rep.size() >= 2 &&
+        ((rep.startsWith(QLatin1Char('"')) && rep.endsWith(QLatin1Char('"'))) ||
+         (rep.startsWith(QLatin1Char('`')) && rep.endsWith(QLatin1Char('`'))) ||
+         (rep.startsWith(QLatin1Char('[')) && rep.endsWith(QLatin1Char(']'))))) {
+      return rep;
+    }
+    if (orig.size() >= 2) {
+      if (orig.startsWith(QLatin1Char('"')) && orig.endsWith(QLatin1Char('"')))
+        return QLatin1Char('"') + rep + QLatin1Char('"');
+      if (orig.startsWith(QLatin1Char('`')) && orig.endsWith(QLatin1Char('`')))
+        return QLatin1Char('`') + rep + QLatin1Char('`');
+      if (orig.startsWith(QLatin1Char('[')) && orig.endsWith(QLatin1Char(']')))
+        return QLatin1Char('[') + rep + QLatin1Char(']');
+    }
+    return rep;
+  };
+
+  QTextCursor tc = textCursor();
+  tc.beginEditBlock();
+  for (const auto &r : deduped) {
+    const QString origToken = snap.mid(r.first, r.second - r.first);
+    tc.setPosition(r.first);
+    tc.setPosition(r.second, QTextCursor::KeepAnchor);
+    tc.insertText(applyDelimiters(origToken, chosen));
+  }
+  tc.endEditBlock();
+  setTextCursor(tc);
+  return true;
+}
+
+void SqlEditor::refreshInlayHints() {
+  QVector<SqlInlayHint> nextHints;
+  if (inlayHintsEnabled_ && !largeDocument_ && document()->characterCount() <= 65536) {
+    QSet<int> usedLines;
+    auto appendHint = [&](int docPos, const QString &text) {
+      if (nextHints.size() >= 24)
+        return;
+      const int maxPos = qMax(0, document()->characterCount() - 1);
+      const QTextBlock block = document()->findBlock(qBound(0, docPos, maxPos));
+      if (!block.isValid())
+        return;
+      const int lineNum = block.blockNumber();
+      if (usedLines.contains(lineNum))
+        return;
+      QString compact = text;
+      compact.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+      compact = compact.trimmed();
+      if (compact.isEmpty())
+        return;
+      if (compact.size() > 72)
+        compact = compact.left(72);
+      usedLines.insert(lineNum);
+      nextHints.push_back({lineNum, compact});
+    };
+    for (const auto &qf : localQuickFixes_) {
+      if (qf.id.startsWith(QLatin1String("fix.expand_star")) && !qf.edits.isEmpty()) {
+        appendHint(qf.edits.front().begin, QStringLiteral("-> ") + qf.edits.front().replacement);
+      }
+    }
+    const QString snap = textSnapshot();
+    if (docHasInsertKeyword_ || snap.contains(QLatin1String("values"), Qt::CaseInsensitive)) {
+      const auto lexKind = displayDialect(highlightDialect_, extension_);
+      static const QRegularExpression kValuesRe(
+          QStringLiteral("\\bVALUES\\s*\\("), QRegularExpression::CaseInsensitiveOption);
+      auto it = kValuesRe.globalMatch(snap);
+      while (it.hasNext() && nextHints.size() < 24) {
+        const auto m = it.next();
+        int probePos = m.capturedEnd();
+        while (probePos < snap.size() && snap.at(probePos).isSpace())
+          ++probePos;
+        if (probePos >= snap.size() || snap.at(probePos) == QLatin1Char(')'))
+          continue;
+        const auto pair = quesail::findInsertColumnValuePair(snap, probePos, lexKind);
+        if (pair.valid && pair.columnCount > 0 && !pair.columnName.isEmpty()) {
+          appendHint(probePos,
+                     quesail::trText(QStringLiteral("参数: %1 (%2 列)"))
+                         .arg(pair.columnName)
+                         .arg(pair.columnCount));
+        }
+      }
+    }
+  }
+  const bool changed = inlayHints_.size() != nextHints.size() ||
+      !std::equal(inlayHints_.cbegin(), inlayHints_.cend(), nextHints.cbegin(),
+                  [](const SqlInlayHint &a, const SqlInlayHint &b) {
+                    return a.lineNumber == b.lineNumber && a.text == b.text;
+                  });
+  inlayHints_ = std::move(nextHints);
+  if (changed)
+    viewport()->update();
+}
+
+bool SqlEditor::triggerQuickFix() {
+  const auto fixes = quickFixesAtCursor();
+  if (fixes.isEmpty()) return false;
+  if (fixes.size() == 1) return applyQuickFix(fixes.front());
+  quesail::ui::ContextMenu menu(this);
+  menu.setObjectName("sqlQuickFixPopup");
+  for (const auto &fix : fixes) {
+    auto *act = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
+                                            [this, fix] { applyQuickFix(fix); });
+    act->setProperty("i18nSkip", true);
+  }
+  menu.exec(viewport()->mapToGlobal(cursorRect().bottomLeft()));
+  return true;
+}
+
 bool SqlEditor::triggerDefinitionJump() {
   if (largeDocument_)
     return false;
-  QString navSchema, navObject, navKind;
   const auto cursor = textCursor();
+  if (!cursor.hasSelection() && document()->characterCount() <= 65536) {
+    const auto sym = resolveLocalSymbol(textSnapshot(), cursor.position(), diagnosticKind_,
+                                        diagnosticDatabase_, diagnosticSchema_, false,
+                                        serverVersions_, compilerMetadata_);
+    if (sym.info.canJumpToDefinition && sym.defBegin >= 0) {
+      QTextCursor target = cursor;
+      target.setPosition(qBound(0, sym.defBegin, qMax(0, document()->characterCount() - 1)));
+      setTextCursor(target);
+      ensureCursorVisible();
+      diagnosticCard_->hide();
+      QToolTip::hideText();
+      return true;
+    }
+  }
+  QString navSchema, navObject, navKind;
   if (cursor.hasSelection()) {
     int start = cursor.selectionStart();
     while (start < cursor.selectionEnd() && document()->characterAt(start).isSpace()) ++start;
@@ -2557,6 +3866,21 @@ bool SqlEditor::viewportEvent(QEvent *event) {
         event->accept();
         return true;
       }
+      if (document()->characterCount() <= 65536) {
+        const auto sym = resolveLocalSymbol(textSnapshot(), cursor.position(), diagnosticKind_,
+                                            diagnosticDatabase_, diagnosticSchema_, false,
+                                            serverVersions_, compilerMetadata_);
+        if (sym.info.canJumpToDefinition && sym.defBegin >= 0) {
+          QTextCursor target = textCursor();
+          target.setPosition(qBound(0, sym.defBegin, qMax(0, document()->characterCount() - 1)));
+          setTextCursor(target);
+          ensureCursorVisible();
+          diagnosticCard_->hide();
+          QToolTip::hideText();
+          event->accept();
+          return true;
+        }
+      }
     }
   }
   if (event->type() == QEvent::ToolTip && (!diagnostics_.isEmpty() || hoverDdlPreviewEnabled_)) {
@@ -2576,18 +3900,24 @@ bool SqlEditor::viewportEvent(QEvent *event) {
     const auto text = inLineBounds ? diagnosticAtPosition(pos) : QString{};
     QToolTip::hideText();
     if (!text.isEmpty() && !completionList_->isVisible()) {
-      QStringList messages;bool error=false,metadata=false,safety=false,warning=false;
+      QStringList messages;bool error=false,metadata=false,safety=false,warning=false,lintAdvisory=false;
+      QVector<QPair<QString, std::function<void()>>> fixActions;
       for(const auto &mark:diagnostics_)if(mark.begin<=pos && pos<mark.end) {
         error|=mark.error;metadata|=mark.metadata;safety|=mark.safety;warning|=mark.warning;
+        lintAdvisory|=!mark.ruleId.isEmpty();
         if(!messages.contains(mark.message))messages<<mark.message;
+        for (const auto &f : mark.quickFixes) {
+          if (fixActions.size() < 3)
+            fixActions.push_back({f.title, [this, f] { applyQuickFix(f); }});
+        }
         if(messages.size()==3)break;
       }
       const auto title=metadata?quesail::trText(QStringLiteral("对象与元数据检查")):error?quesail::trText(QStringLiteral("SQL 语法与语义错误")):safety?quesail::trText(QStringLiteral("写入风险")):warning?quesail::trText(QStringLiteral("SQL 警告")):quesail::trText(QStringLiteral("SQL 检查说明"));
       const auto footer=quesail::trText(QString("第 %1 行 · 第 %2 列%3")).arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
         .arg(metadata ? quesail::trText(QStringLiteral(" · 依据本地目录快照")) : error || safety ? quesail::trText(QStringLiteral(" · 执行前检查"))
-                      : warning ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
+                      : (warning || lintAdvisory) ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
-        QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()));
+        QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()), fixActions);
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
       if (const auto obj = metadataObjectAt(pos)) {
         QStringList lines;
@@ -2616,6 +3946,26 @@ bool SqlEditor::viewportEvent(QEvent *event) {
                                      ? quesail::trText(QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"))
                                      : quesail::trText(QStringLiteral("Ctrl/Cmd+点击 查看视图定义")), false,
                                  QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
+      } else if (!largeDocument_ && document()->characterCount() <= 65536) {
+        const auto sym = resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_,
+                                            diagnosticDatabase_, diagnosticSchema_, false,
+                                            serverVersions_, compilerMetadata_);
+        if (sym.info.kind != quesail::sql::compiler::SqlSymbolKind::None) {
+          const QString heading = QString::fromStdString(
+              sym.info.qualifiedName.empty() ? sym.info.name : sym.info.qualifiedName);
+          QString body = QString::fromStdString(sym.info.detail);
+          if (!sym.info.documentation.empty()) {
+            if (!body.isEmpty()) body += QLatin1Char('\n');
+            body += QString::fromStdString(sym.info.documentation);
+          }
+          const QString footer = sym.info.canJumpToDefinition
+              ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
+              : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+          diagnosticCard_->present(heading, body, footer, false,
+                                   QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
+        } else {
+          diagnosticCard_->hide();
+        }
       } else {
         diagnosticCard_->hide();
       }
@@ -2642,10 +3992,15 @@ bool SqlEditor::viewportEvent(QEvent *event) {
 void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSizeOverride) {
   completionAcceptOnEnter_ = settings.completionAcceptOnEnter;
   uppercaseKeywordsOnSpace_ = settings.uppercaseKeywordsOnSpace;
+  smartFullwidthPunctuation_ = settings.smartFullwidthPunctuation;
+  autoCloseBracketsAndQuotes_ = settings.autoCloseBracketsAndQuotes;
   completionPrefixOnly_ = settings.completionPrefixOnly;
   completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
   completionController_->setSuggestSequenceNames(settings.completionSequenceNames);
   completionController_->setKeywordCase(settings.formatting.keywordCase);
+  diagnosticController_->setStaticLintEnabled(settings.sqlStaticLintEnabled);
+  diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
+  setInlayHintsEnabled(settings.sqlInlayHintsEnabled);
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
                    settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);
@@ -2676,6 +4031,8 @@ void SqlEditor::applyFontPointSize(int pt) {
   refreshSqlTextAppearance(*this);
   if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
     popup->setSqlFont(font());
+  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data()))
+    sig->setSqlFont(font());
   updateMargins();
   viewport()->update();
 }
@@ -2843,8 +4200,29 @@ QString SqlEditor::textSnapshot() const {
     snapshotDocument_ = source;
     snapshotRevision_ = source->revision();
     snapshotText_ = toPlainText();
+    documentSnapshot_.reset();
   }
   return snapshotText_;
+}
+
+SqlDocumentSnapshotPtr SqlEditor::documentSnapshot() const {
+  const QString currentText = textSnapshot();
+  if (!documentSnapshot_ ||
+      documentSnapshot_->revision() != quint64(snapshotRevision_) ||
+      documentSnapshot_->kind() != diagnosticKind_ ||
+      documentSnapshot_->dialect() != highlightDialect_ ||
+      documentSnapshot_->extension() != extension_ ||
+      !(documentSnapshot_->versions() == serverVersions_) ||
+      documentSnapshot_->text() != currentText) {
+    documentSnapshot_ = std::make_shared<SqlDocumentSnapshot>(
+        quint64(snapshotRevision_),
+        diagnosticKind_,
+        highlightDialect_,
+        extension_,
+        serverVersions_,
+        currentText);
+  }
+  return documentSnapshot_;
 }
 
 void SqlEditor::setPlainText(const QString &text) {

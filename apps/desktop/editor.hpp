@@ -1,5 +1,6 @@
 #pragma once
 #include "sql_text_view.hpp"
+#include "sql_document_snapshot.hpp"
 #include <QByteArray>
 #include <QHash>
 #include <QMap>
@@ -50,6 +51,7 @@ class QLineEdit;
 class QCheckBox;
 class QLabel;
 class QHideEvent;
+class QFrame;
 class QTreeView;
 namespace quesail::ui { class DiagnosticCard; }
 
@@ -96,6 +98,7 @@ class SqlEditor : public SqlTextView {
     mutable QString snapshotText_;
     mutable int snapshotRevision_ = -1;
     mutable const QTextDocument *snapshotDocument_ = nullptr;
+    mutable SqlDocumentSnapshotPtr documentSnapshot_;
     Q_OBJECT
 public:
     explicit SqlEditor(QWidget* parent = nullptr, QWidget* completionHost = nullptr);
@@ -108,6 +111,7 @@ public:
     bool largeDocument() const { return largeDocument_; }
     bool hasBoundedSqlSelection() const;
     QString textSnapshot() const;
+    SqlDocumentSnapshotPtr documentSnapshot() const;
     void installLargeDocument(QTextDocument *source);
     void setPlainText(const QString &text);
 
@@ -138,7 +142,17 @@ public:
 
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    void showSignatureHelp();
+    void dismissSignatureHelp();
+    bool signatureHelpVisible() const;
+    int signatureActiveParameter() const;
+    int signatureActiveOverload() const;
+    QString signaturePopupText() const;
     bool triggerDefinitionJump();
+    QVector<SqlQuickFix> quickFixesAtCursor() const;
+    bool applyQuickFix(const SqlQuickFix &fix);
+    int applyAllQuickFixes();
+    bool triggerQuickFix();
     bool findNext(bool backward=false);
     void replaceCurrent();
     void replaceAll();
@@ -160,6 +174,7 @@ public:
     static QString transformSelectedLines(const QString &text, LineTransformMode mode);
     bool convertSelectionToInList(bool quoteAllStrings = true);
     bool renameSqlAliasAtCursor(const QString &newAlias = {});
+    bool renameSymbolAtCursor(const QString &newName = {});
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();
@@ -179,6 +194,13 @@ public:
     void setEmacsKeybindingsEnabled(bool enabled);
     bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
+    void setStaticLintEnabled(bool enabled);
+    bool staticLintEnabled() const;
+    void setDisabledLintRules(const QStringList &rules);
+    QStringList disabledLintRules() const;
+    void setInlayHintsEnabled(bool enabled);
+    bool inlayHintsEnabled() const { return inlayHintsEnabled_; }
+    QVector<QPair<int, QString>> inlayHints() const;
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;
@@ -194,6 +216,15 @@ public:
                                                    int columnInBlock);
     static bool shouldAcceptCompletionOnKey(int key, Qt::KeyboardModifiers modifiers,
                                             bool acceptOnEnter = true);
+    void setSmartFullwidthPunctuationEnabled(bool enabled) { smartFullwidthPunctuation_ = enabled; }
+    bool smartFullwidthPunctuationEnabled() const { return smartFullwidthPunctuation_; }
+    void setAutoCloseBracketsAndQuotesEnabled(bool enabled) { autoCloseBracketsAndQuotes_ = enabled; }
+    bool autoCloseBracketsAndQuotesEnabled() const { return autoCloseBracketsAndQuotes_; }
+    std::optional<QChar> convertTypedFullwidthPunctuation(const QString &prefixText,
+                                                          QChar fullwidthChar) const;
+    bool shouldConvertTypedFullwidthSemicolon(const QString &prefixText) const;
+    bool expandAstSelection();
+    bool shrinkAstSelection();
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
     // Multi-cursor editing (Cmd+D / Esc)
@@ -272,6 +303,12 @@ private:
     bool completionEnabled_=true;
     bool completionAcceptOnEnter_ = true;
     bool uppercaseKeywordsOnSpace_ = false;
+    bool smartFullwidthPunctuation_ = true;
+    bool autoCloseBracketsAndQuotes_ = true;
+    bool applyingAstSelection_ = false;
+    QVector<QPair<int, int>> astSelectionStack_;
+    std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions> editorCompilerContext() const;
+    bool handleAutoCloseKey(QKeyEvent *event);
     bool completionPrefixOnly_ = false;
     int completionPrefix_=1;
     double lineSpacingFactor_ = 1.0;
@@ -282,6 +319,17 @@ private:
     QVector<SqlAliasReference> aliasReferences_;
     const SqlNavigationReference *navigationReference(int position) const;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
+    QVector<SqlQuickFix> localQuickFixes_;
+    struct SqlInlayHint {
+        int lineNumber = 0;
+        QString text;
+    };
+    QVector<SqlInlayHint> inlayHints_;
+    bool inlayHintsEnabled_ = true;
+    int cachedSymbolHighlightRev_ = -1;
+    int cachedSymbolHighlightPos_ = -1;
+    QVector<QPair<int, int>> cachedSymbolHighlightRanges_;
+    void refreshInlayHints();
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
@@ -331,6 +379,9 @@ private:
     bool selectionUpdatePending_=false;
     quesail::ui::DiagnosticCard* diagnosticCard_;
     QPointer<QTreeView> completionList_;
+    QPointer<QFrame> signaturePopup_;
+    quint64 signatureRequestId_ = 0;
+    void positionSignaturePopup();
     SqlCompletionController* completionController_;
     int completionRevision_=0;
     bool acceptCompletion(const QModelIndex&);

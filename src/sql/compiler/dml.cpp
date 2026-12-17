@@ -90,7 +90,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
   } while (eat(","));
   return result;
 }
-Statement Parser::dialectExplain() {
+Statement Parser::defaultDialectExplain() {
   fail("EXPLAIN is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::statement(bool nested) {
@@ -406,15 +406,15 @@ Statement Parser::statement(bool nested) {
     s.recursiveWith = recursive;
   }
   s.range = {begin, previous().range.end};
-  validateDialectStatement(s);
+  if (!statementRecovered_) validateDialectStatement(s);
   endStatement(nested);
   finishDialectStatement(s);
   return s;
 }
-Statement Parser::dialectPrepared() {
+Statement Parser::defaultDialectPrepared() {
   fail("prepared statement control is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
-Statement Parser::sessionStatement() {
+Statement Parser::defaultSessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
 RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
@@ -467,7 +467,7 @@ Statement Parser::roleStatement() {
   }
   return result;
 }
-Statement Parser::callStatement() {
+Statement Parser::defaultCallStatement() {
   if (context_.dialect == Dialect::TiDB)
     fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
   if (context_.dialect == Dialect::SQLite ||
@@ -499,11 +499,19 @@ QueryId Parser::storeQuery(Statement &&s) {
     fail("AST query limit exceeded", DiagnosticCode::ResourceLimit);
   return context_.ast.addQuery(std::move(s));
 }
-void Parser::projections(std::vector<Projection> &out, bool selectList) {
+void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
   const bool oracleReturning = !selectList && context_.dialect == Dialect::Oracle &&
       context_.options.extension == SqlExtension::None;
   do {
     const auto projectionBegin = current().range.begin;
+    if (selectList) {
+      if (auto err = recoverMissingExpression(projectionBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/nested)) {
+        out.push_back({*err, {}});
+        if (!at(",")) break;
+        continue;
+      }
+    }
+    try {
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
         ? sqlServerScalarAssignment() : nullptr;
@@ -615,6 +623,12 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     if (!out.empty() && bool(projection.sqlServerAssignment) != bool(out.front().sqlServerAssignment))
       fail("SQL Server SELECT variable assignments cannot be combined with a result projection");
     out.push_back(std::move(projection));
+    } catch (const ParseFailure &) {
+      if (!selectList || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      out.push_back({makeErrorExpr({projectionBegin, current().range.begin}), {}});
+      syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/nested);
+      if (!at(",")) break;
+    }
   } while (eat(","));
 }
 bool Parser::oracleBulkSelectAhead() const {
@@ -653,7 +667,9 @@ ExprId Parser::assignmentValue() {
 void Parser::assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target,
                          bool updateSet) {
   do {
+    const auto assignBegin = current().range.begin;
     Assignment assignment;
+    try {
     if (sqlServerLocalVariableAhead()) {
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->sqlServerWriteVariable = true;
@@ -744,9 +760,27 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       fail("row assignment is not supported by this dialect",
            DiagnosticCode::UnsupportedSyntax);
     out.push_back(std::move(assignment));
+    } catch (const ParseFailure &) {
+      if (!updateSet || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      assignment.value = makeErrorExpr({assignBegin, current().range.begin});
+      out.push_back(std::move(assignment));
+      std::size_t parenDepth = 0;
+      while (current().kind != TokenKind::End) {
+        if ((cursor_ & 63u) == 0) checkStop(context_);
+        if (at(";")) break;
+        if (at("(")) { ++parenDepth; take(); continue; }
+        if (at(")")) { if (parenDepth == 0) break; --parenDepth; take(); continue; }
+        if (parenDepth == 0 && (at(",") || at("FROM") || at("WHERE") || at("RETURNING") ||
+                                at("OUTPUT") || at("ORDER") || at("LIMIT"))) {
+          break;
+        }
+        take();
+      }
+      if (!at(",")) break;
+    }
   } while (eat(","));
 }
-void Parser::dmlTop(Statement &s) {
+void Parser::defaultDmlTop(Statement &s) {
   if (!dmlGrammar().output || !at("TOP"))
     return;
   expect("TOP");
@@ -929,7 +963,10 @@ void Parser::orderBy(Statement &s) {
     if (edb && s.hierarchy && s.hierarchy->orderSiblingsRange.end)
       fail("EDB hierarchy has already specified ORDER SIBLINGS BY");
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;
-    expect("BY");
+    if (!expectRecoverable("BY")) {
+      syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/false);
+      return;
+    }
     if (context_.options.extension == SqlExtension::FabricWarehouse && s.kind == StatementKind::Select) {
       if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
       if (eat("ALL")) {
@@ -942,19 +979,36 @@ void Parser::orderBy(Statement &s) {
       }
     }
     do {
-      if (context_.dialect == Dialect::Db2 && s.kind == StatementKind::Select) {
-        if (const auto inherited = db2OrderOf(false)) {
-          if (s.setOperation || s.valuesQuery)
-            fail("Db2 ORDER OF requires the FROM scope of a single subselect", DiagnosticCode::InvalidQueryShape);
-          OrderItem item;
-          item.expression = *inherited;
-          s.orderBy.push_back(std::move(item));
-          continue;
-        }
+      const auto itemBegin = current().range.begin;
+      if (auto err = recoverMissingExpression(itemBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
+        OrderItem item;
+        item.expression = *err;
+        s.orderBy.push_back(std::move(item));
+        if (!at(",")) break;
+        continue;
       }
-      auto item = orderItem();
-      if (clickHouse) clickHouseOrderFill(item);
-      s.orderBy.push_back(std::move(item));
+      try {
+        if (context_.dialect == Dialect::Db2 && s.kind == StatementKind::Select) {
+          if (const auto inherited = db2OrderOf(false)) {
+            if (s.setOperation || s.valuesQuery)
+              fail("Db2 ORDER OF requires the FROM scope of a single subselect", DiagnosticCode::InvalidQueryShape);
+            OrderItem item;
+            item.expression = *inherited;
+            s.orderBy.push_back(std::move(item));
+            continue;
+          }
+        }
+        auto item = orderItem();
+        if (clickHouse) clickHouseOrderFill(item);
+        s.orderBy.push_back(std::move(item));
+      } catch (const ParseFailure &) {
+        if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+        OrderItem item;
+        item.expression = makeErrorExpr({itemBegin, current().range.begin});
+        s.orderBy.push_back(std::move(item));
+        syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/true);
+        if (!at(",")) break;
+      }
     } while (eat(","));
     if (clickHouse) clickHouseInterpolate(s);
     if (siblings) {
@@ -1471,7 +1525,7 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     }
   } while (eat(",") || (context_.options.extension == SqlExtension::XuguDb && at("(")));
 }
-Statement Parser::update() {
+Statement Parser::defaultUpdate() {
   Statement s;
   s.kind = StatementKind::Update;
   expect("UPDATE");

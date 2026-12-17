@@ -3059,7 +3059,7 @@ auto Printer::dorisCastProjection(const ModelStatement &q) -> bool {
     for (std::size_t i = 1; i < q.expressions.size(); ++i) {
       tick();
       const auto &e = q.expressions[i];
-      if (e.query || e.window || e.distinct || e.withinGroup || e.aggregateInputOrder) return false;
+      if (e.query || e.extraOrEmpty().window || e.distinct || e.extraOrEmpty().withinGroup || e.extraOrEmpty().aggregateInputOrder) return false;
       switch (e.kind) {
       case ExprKind::Number: case ExprKind::Null: case ExprKind::Boolean:
       case ExprKind::String: case ExprKind::Parameter: case ExprKind::ArrayConstructor:

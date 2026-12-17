@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include <map>
 #include <set>
 namespace quesail::sql::optimizer {
@@ -111,6 +112,8 @@ std::optional<RelNode> mergeScalarCalcs(PlannerContext &, const RelNode &, const
 std::optional<RelNode> reduceDecimalPredicates(PlannerContext &,const RelNode &);
 bool isIdentityCalc(const LogicalPlan &, const RelNode &);
 void buildLogical(PlannerContext &);
+void lowerFilterPredicatesToRex(LogicalPlan &plan, std::size_t maxNodes = 32768,
+                                bool simplify = true);
 void lowerLogical(PlannerContext &, const compiler::ModelProgram &);
 RelId runHep(PlannerContext &);
 void searchMemo(PlannerContext &);

@@ -1,20 +1,12 @@
 #pragma once
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/rex.hpp"
 #include <chrono>
 #include <limits>
 namespace quesail::sql::optimizer {
 using RelId = std::uint32_t;
 using GroupId = std::uint32_t;
 using PlanId = std::uint32_t;
-struct ExpressionRef {
-  compiler::QueryId query = 0;
-  compiler::ExprId expression = 0;
-};
-struct ColumnRef {
-  compiler::QueryId query = 0;
-  std::size_t table = 0;
-  std::string name;
-};
 struct JoinKeyPair {
   ExpressionRef left, right;
 };
@@ -83,18 +75,43 @@ enum class PhysicalKind {
   Series,
   Match,
   Unpivot,
-  Pivot
+  Pivot,
+  Exchange
 };
 enum class StatisticsSource { Assumed, Manual, ServerCatalog };
+struct McvEntry {
+  std::string value;
+  double frequency = 0.0;
+};
+struct HistogramBucket {
+  double lower = 0.0;
+  double upper = 0.0;
+  double frequency = 0.0;
+  double distinct = 1.0;
+};
+struct PartitionRangeBound {
+  std::string name;
+  std::optional<double> lowerInclusive;
+  std::optional<double> upperExclusive;
+  std::vector<std::string> listValues;
+};
+struct PartitionStatistics {
+  std::string column;
+  std::size_t totalPartitions = 0;
+  std::vector<PartitionRangeBound> partitions;
+};
 struct ColumnStatistics {
   std::string name;
   std::optional<double> distinct, nullFraction, averageBytes;
+  std::vector<McvEntry> mcv{};
+  std::vector<HistogramBucket> histogram{};
 };
 struct IndexStatistics {
   std::string name;
   std::vector<std::string> columns;
   bool unique = false, ordered = true;
   std::optional<double> pages;
+  std::vector<std::string> includeColumns;
 };
 struct TableStatistics {
   std::string database, schema, name;
@@ -104,6 +121,7 @@ struct TableStatistics {
   std::vector<ColumnStatistics> columns;
   std::vector<IndexStatistics> indexes;
   std::string provenance;
+  std::optional<PartitionStatistics> partitioning{};
 };
 // Implementations must use immutable local data; never query a live database
 // from inside the planner. Server catalog reads belong to the caller's worker.
@@ -142,6 +160,7 @@ struct RelNode {
   compiler::SetKind setKind = compiler::SetKind::Union;
   SetAlgorithm setAlgorithm = SetAlgorithm::Native;
   std::vector<ExpressionRef> predicates;
+  std::vector<RexId> rexPredicates;
   std::vector<ColumnRef> outputs;
   std::vector<ExpressionRef> keys;
   std::vector<IntegerWidening> integerWidenings;
@@ -166,11 +185,13 @@ struct RelNode {
   std::size_t valueCount = 1;
   compiler::QueryId workingTableOf = 0;
   RelId workingSeed = 0; // Estimation context; never a child of the work-table scan.
+  std::size_t cteReferenceCount = 0;
 };
 struct LogicalPlan {
   compiler::ModelProgram program;
   std::vector<RelNode> nodes; // ID 0 reserved, owning DAG.
   RelId root = 0;
+  RexArena rex;
 };
 struct CostWeights {
   double cpu = 1, io = 100, memory = 0;
@@ -179,12 +200,29 @@ struct Cost {
   double cpu = 0, io = 0, memory = 0;
   double score(const CostWeights &weights = {}) const;
 };
+enum class DistributionKind { Any, Singleton, Hash, Broadcast };
+struct DistributionTrait {
+  DistributionKind kind = DistributionKind::Any;
+  std::vector<ColumnRef> keys;
+  bool operator==(const DistributionTrait &other) const;
+  bool operator!=(const DistributionTrait &other) const { return !(*this == other); }
+  bool operator<(const DistributionTrait &other) const;
+  bool satisfies(const DistributionTrait &required) const;
+  std::size_t approxBytes() const;
+};
+struct OrderKey {
+  ColumnRef column;
+  bool descending = false;
+  std::string nullOrdering;
+};
 struct PhysicalNode {
   PhysicalKind kind = PhysicalKind::Values;
   GroupId group = 0;
   RelId logical = 0;
   std::vector<PlanId> inputs;
   std::vector<ExpressionRef> predicates;
+  std::vector<RexId> rexPredicates;
+  DistributionTrait distribution;
   std::string object, index, description;
   double rows = 0, rowBytes = 0;
   Cost self, total;
@@ -193,6 +231,15 @@ struct PhysicalNode {
   // When a scan carries a fused projection, native source columns in output order.
   std::vector<std::size_t> scanOrdinals;
   std::optional<std::size_t> assumedIterations;
+  std::vector<OrderKey> orderKeys;
+  bool indexOnly = false;
+  bool backwardIndexScan = false;
+  std::vector<std::string> indexSeekColumns;
+  std::size_t indexResidualPredicates = 0;
+  std::size_t totalPartitions = 0;
+  std::size_t scannedPartitions = 0;
+  bool cteMaterialized = false;
+  std::optional<std::size_t> topNPerGroupLimit{};
 };
 struct PhysicalPlan {
   std::vector<PhysicalNode> nodes;
@@ -233,13 +280,13 @@ struct Advice {
   compiler::SourceRange origin;
   std::string title, detail;
 };
-enum class HepRule { FilterMerge, ProjectRemove, SortRemove, LimitMerge, DistinctRemove, SortLimitRemove, SortDuplicateKeys, FilterNullability, PruneEmpty, SimplifyOuterJoin, DecorrelateExists, RemoveUnusedOuterJoin, RewriteInSubquery, FilterAggregateTranspose, FilterSetOpTranspose, SortUnionTranspose, FilterProjectTranspose, SortConstantKeys, AggregateDuplicateKeys, AggregateRemove, JoinDeriveNotNull, AggregateCaseToFilter, AggregateMerge, ValuesReduce, FilterSortTranspose, AggregateUnionTranspose, ProjectMerge, AggregateGroupingSetsToUnion, SortJoinTranspose, AggregateProjectPullUpConstants, ProjectJoinTranspose, AggregateReduceFunctions, ProjectSetOpTranspose, UnionPullUpConstants, FilterCorrelate, FilterWindowTranspose, AggregateJoinRemove, ProjectFilterTranspose, ProjectWindowTranspose, ProjectCorrelateTranspose, SetOpToFilter, AggregateReduceFunctionsOnGroupKeys, AggregateExtractProject, AggregateFilterToFilteredAggregate, AggregateProjectMerge, CalcMerge, CalcSplit, CalcRemove, AggregateExpandDistinct, ProjectAggregateMerge, ProjectJoinJoinRemove, AggregateJoinJoinRemove, ProjectOverSumToSum0, MarkToSemiOrAntiJoin, AggregateJoinTranspose, FilterUnpivotTranspose, JoinPushTransitivePredicates, FilterDuplicatePredicates, FilterIntegerBounds, FilterIntegerPointSets, Count };
+enum class HepRule { FilterMerge, ProjectRemove, SortRemove, LimitMerge, DistinctRemove, SortLimitRemove, SortDuplicateKeys, FilterNullability, PruneEmpty, SimplifyOuterJoin, DecorrelateExists, UnnestDependentJoin, RemoveUnusedOuterJoin, RewriteInSubquery, FilterAggregateTranspose, FilterSetOpTranspose, SortUnionTranspose, FilterProjectTranspose, SortConstantKeys, AggregateDuplicateKeys, AggregateRemove, JoinDeriveNotNull, AggregateCaseToFilter, AggregateMerge, ValuesReduce, FilterSortTranspose, AggregateUnionTranspose, ProjectMerge, AggregateGroupingSetsToUnion, SortJoinTranspose, AggregateProjectPullUpConstants, ProjectJoinTranspose, AggregateReduceFunctions, ProjectSetOpTranspose, UnionPullUpConstants, FilterCorrelate, FilterWindowTranspose, AggregateJoinRemove, ProjectFilterTranspose, ProjectWindowTranspose, ProjectCorrelateTranspose, SetOpToFilter, AggregateReduceFunctionsOnGroupKeys, AggregateExtractProject, AggregateFilterToFilteredAggregate, AggregateProjectMerge, CalcMerge, CalcSplit, CalcRemove, AggregateExpandDistinct, ProjectAggregateMerge, ProjectJoinJoinRemove, AggregateJoinJoinRemove, ProjectOverSumToSum0, MarkToSemiOrAntiJoin, AggregateJoinTranspose, FilterUnpivotTranspose, JoinPushTransitivePredicates, FilterDuplicatePredicates, FilterIntegerBounds, FilterIntegerPointSets, RexSimplify, Count };
 enum class HepMatchOrder { BottomUp, TopDown };
 struct HepProgram {
   bool enabled=true;
   HepMatchOrder order=HepMatchOrder::BottomUp;
-  std::vector<HepRule> rules={HepRule::DecorrelateExists,HepRule::RewriteInSubquery,HepRule::MarkToSemiOrAntiJoin,
-      HepRule::SimplifyOuterJoin,HepRule::RemoveUnusedOuterJoin,HepRule::FilterAggregateTranspose,HepRule::FilterCorrelate,HepRule::FilterSetOpTranspose,HepRule::FilterWindowTranspose,HepRule::FilterSortTranspose,HepRule::FilterProjectTranspose,HepRule::FilterNullability,HepRule::FilterMerge,HepRule::FilterDuplicatePredicates,HepRule::FilterIntegerBounds,HepRule::FilterIntegerPointSets,HepRule::ValuesReduce,HepRule::ProjectMerge,HepRule::ProjectRemove,HepRule::ProjectFilterTranspose,HepRule::ProjectWindowTranspose,HepRule::ProjectCorrelateTranspose,HepRule::ProjectJoinTranspose,HepRule::ProjectSetOpTranspose,
+  std::vector<HepRule> rules={HepRule::DecorrelateExists,HepRule::UnnestDependentJoin,HepRule::RewriteInSubquery,HepRule::MarkToSemiOrAntiJoin,
+      HepRule::SimplifyOuterJoin,HepRule::RemoveUnusedOuterJoin,HepRule::FilterAggregateTranspose,HepRule::FilterCorrelate,HepRule::FilterSetOpTranspose,HepRule::FilterWindowTranspose,HepRule::FilterSortTranspose,HepRule::FilterProjectTranspose,HepRule::FilterNullability,HepRule::FilterMerge,HepRule::FilterDuplicatePredicates,HepRule::FilterIntegerBounds,HepRule::FilterIntegerPointSets,HepRule::RexSimplify,HepRule::ValuesReduce,HepRule::ProjectMerge,HepRule::ProjectRemove,HepRule::ProjectFilterTranspose,HepRule::ProjectWindowTranspose,HepRule::ProjectCorrelateTranspose,HepRule::ProjectJoinTranspose,HepRule::ProjectSetOpTranspose,
       HepRule::FilterUnpivotTranspose,HepRule::SortRemove,HepRule::LimitMerge,HepRule::DistinctRemove,HepRule::SetOpToFilter,HepRule::UnionPullUpConstants,HepRule::SortUnionTranspose,HepRule::SortJoinTranspose,
       HepRule::SortLimitRemove,HepRule::SortDuplicateKeys,HepRule::SortConstantKeys,HepRule::AggregateDuplicateKeys,
       HepRule::AggregateJoinRemove,HepRule::ProjectJoinJoinRemove,HepRule::AggregateJoinJoinRemove,
@@ -261,6 +308,9 @@ struct PlannerOptions {
   CostWeights weights;
   bool filterPushdown = true, joinCommutation = true, joinAssociation = true;
   bool unionMerge = true, alternateSetAlgorithms = true, joinUnionTranspose = true;
+  bool enableDistributionPlanning = false;
+  double networkByteCost = 2.0;
+  std::size_t parallelPartitions = 4;
   HepProgram heuristic;
   std::function<bool()> shouldStop;
 };
@@ -283,6 +333,10 @@ struct OptimizationResult {
   bool heuristicComplete=true;
   bool ok() const { return diagnostics.empty() && best.root != 0; }
 };
+// Build a logical plan (and lower filter predicates into LogicalPlan::rex)
+// without running the cost-based Memo/Volcano search.
+LogicalPlan buildLogicalPlan(const compiler::ModelProgram &,
+                             PlannerOptions = {});
 // SQL is parsed/bound by the caller. This layer consumes only the owning IR and
 // local statistics. Cost units are relative, never server timing predictions.
 OptimizationResult optimize(const compiler::ModelProgram &,
@@ -290,6 +344,7 @@ OptimizationResult optimize(const compiler::ModelProgram &,
                             PlannerOptions = {});
 const char *relKindName(RelKind);
 const char *physicalKindName(PhysicalKind);
+const char *distributionKindName(DistributionKind);
 const char *statisticsSourceName(StatisticsSource);
 const char *hepRuleName(HepRule);
 std::string dumpOptimization(const OptimizationResult &,

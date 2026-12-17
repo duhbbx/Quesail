@@ -3,13 +3,7 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> HighGoMySqlParser::dialectStatement() {
-  if (!eat("USE")) return {};
-  Statement statement;
-  statement.kind = StatementKind::UseSchema;
-  const auto schema = referencedName(NameCompletionKind::Schema);
-  if (schema.size() != 1) fail("HighGo USE requires one schema name");
-  statement.useSchema = schema.front();
-  return statement;
+  return parseSimpleUseSchemaStatement("HighGo USE requires one schema name");
 }
 
 void HighGoMySqlParser::validateDialectStatement(const Statement &statement) {

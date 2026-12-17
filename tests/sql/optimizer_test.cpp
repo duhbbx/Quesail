@@ -1,6 +1,8 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cmath>
@@ -831,6 +833,1288 @@ void operatorNamespaceRules() {
   check(parent.definition && !parent.definition->noDescendantsKnown,
         "foreign child left its parent eligible for local-table-only rewrites");
 }
+
+static void phase5RexAndMultiDialectTests() {
+  // 1. RexArena lowering, constant folding, algebraic simplification, and dialect rendering
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"name", sc::ValueType::String}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, name FROM app.users "
+        "WHERE (1 + 2 = 3) AND (NULL IS NULL) AND (NOT (NOT (id > 5))) AND id > 5;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 rex fixture failed compilation");
+    auto logical = opt::buildLogicalPlan(compiled->model);
+    check(logical.root != 0 && !logical.rex.empty(),
+          "buildLogicalPlan did not populate RexArena");
+    bool checkedSimplifiedFilter = false;
+    for (const auto &node : logical.nodes) {
+      if (node.kind != opt::RelKind::Filter || node.rexPredicates.empty())
+        continue;
+      checkedSimplifiedFilter = true;
+      check(node.rexPredicates.size() == 1, "single WHERE predicate expected");
+      const std::string pgSql = logical.rex.renderSql(
+          node.rexPredicates.front(),
+          opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None}),
+          [](std::size_t ord) { return "\"r1\".\"c" + std::to_string(ord + 1) + "\""; },
+          [](opt::ExpressionRef) { return std::string("FALSE"); });
+      // (1+2=3) and (NULL IS NULL) fold to TRUE and disappear; duplicate (id > 5) deduplicates!
+      check(pgSql.find("1 + 2") == std::string::npos &&
+                pgSql.find("IS NULL") == std::string::npos &&
+                pgSql.find("NOT") == std::string::npos,
+            "RexArena::simplify failed constant/boolean folding: " + pgSql);
+      check(pgSql.find("\"r1\".\"c1\"") != std::string::npos &&
+                pgSql.find("AND") == std::string::npos,
+            "RexArena::simplify failed duplicate conjunct pruning: " + pgSql);
+    }
+    check(checkedSimplifiedFilter, "no Filter node with rexPredicates found");
+
+    // Manual RexNode construction + CASE/COALESCE/FALSE short-circuiting without touching ModelProgram
+    auto &rex = logical.rex;
+    const auto cNull = rex.add({opt::RexKind::Null});
+    const auto cTrue = [&] { opt::RexNode n; n.kind = opt::RexKind::Boolean; n.boolValue = true; return rex.add(n); }();
+    const auto cFalse = [&] { opt::RexNode n; n.kind = opt::RexKind::Boolean; n.boolValue = false; return rex.add(n); }();
+    const auto c10 = [&] { opt::RexNode n; n.kind = opt::RexKind::Int64; n.intValue = 10; n.text = "10"; return rex.add(n); }();
+    const auto c20 = [&] { opt::RexNode n; n.kind = opt::RexKind::Int64; n.intValue = 20; n.text = "20"; return rex.add(n); }();
+    const auto caseNode = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Case;
+      n.args = {cFalse, c20, cTrue, c10, c20};
+      return rex.add(n);
+    }();
+    const auto simplifiedCase = rex.simplify(caseNode);
+    check(rex.get(simplifiedCase).kind == opt::RexKind::Int64 &&
+              rex.get(simplifiedCase).intValue == 10,
+          "RexArena CASE WHEN TRUE simplification failed");
+
+    const auto coalNode = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Call;
+      n.text = "COALESCE";
+      n.args = {cNull, c10, c20};
+      return rex.add(n);
+    }();
+    const auto simplifiedCoal = rex.simplify(coalNode);
+    check(rex.get(simplifiedCoal).kind == opt::RexKind::Int64 &&
+              rex.get(simplifiedCoal).intValue == 10,
+          "RexArena COALESCE NULL pruning failed");
+
+    const auto falseOrNull = [&] {
+      opt::RexNode n;
+      n.kind = opt::RexKind::IsNull;
+      n.args = {cNull};
+      return rex.add(n);
+    }();
+    check(rex.get(rex.simplify(falseOrNull)).kind == opt::RexKind::Boolean &&
+              rex.get(rex.simplify(falseOrNull)).boolValue,
+          "RexArena NULL IS NULL folding failed");
+  }
+
+  // 2. Multi-dialect OptimizerDialectPolicy + generatePlanSql across PG, MySQL, SQLite, Oracle, SQL Server
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+    sc::MemoryCatalog mysqlCatalog;
+    mysqlCatalog.tables.push_back(
+        {"app", "", "users", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, amount FROM app.users WHERE amount > 10 ORDER BY id DESC LIMIT 5 OFFSET 2;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 multi-dialect fixture failed compilation");
+    const auto result = opt::optimize(compiled->model);
+    check(result.ok(), "phase5 optimization failed");
+
+    struct TargetCheck {
+      sc::Dialect dialect;
+      std::string expectedToken;
+      std::string forbiddenToken;
+    };
+    const std::vector<TargetCheck> targets = {
+        {sc::Dialect::PostgreSQL, "LIMIT 5 OFFSET 2", ""},
+        {sc::Dialect::MySQL, "`app`.`users`", "\""},
+        {sc::Dialect::SQLite, "LIMIT 5 OFFSET 2", "`"},
+        {sc::Dialect::Oracle, "FETCH NEXT 5 ROWS ONLY", ") AS "},
+        {sc::Dialect::SQLServer, "FETCH NEXT 5 ROWS ONLY", "LIMIT "},
+    };
+    for (const auto &tc : targets) {
+      const auto generated = opt::generatePlanSql(result, {tc.dialect, sc::SqlExtension::None});
+      check(generated.ok(),
+            std::string("multi-dialect plan SQL failed for ") + sc::dialectName(tc.dialect) +
+                ": " + (generated.diagnostics.empty() ? "" : generated.diagnostics.front().message));
+      check(generated.sql.find(tc.expectedToken) != std::string::npos,
+            std::string("missing token '") + tc.expectedToken + "' in: " + generated.sql);
+      if (!tc.forbiddenToken.empty()) {
+        check(generated.sql.find(tc.forbiddenToken) == std::string::npos,
+              std::string("unexpected token '") + tc.forbiddenToken + "' in: " + generated.sql);
+      }
+      const auto &reparseCat = (tc.dialect == sc::Dialect::MySQL) ? mysqlCatalog : catalog;
+      const auto reparsed = sc::compile(tc.dialect, generated.sql, {}, &reparseCat);
+      check(reparsed->ok(),
+            std::string("generated plan SQL did not recompile cleanly under ") +
+                sc::dialectName(tc.dialect) + ": " +
+                (reparsed->diagnostics.empty() ? generated.sql : reparsed->diagnostics.front().message + " | " + generated.sql));
+    }
+
+    // Native MySQL / SQL Server / Oracle / SQLite source queries also generate Plan SQL
+    const std::vector<std::pair<sc::Dialect, std::string>> nativeQueries = {
+        {sc::Dialect::MySQL, "SELECT id, amount FROM app.users WHERE amount > 0 ORDER BY id ASC LIMIT 3 OFFSET 1;"},
+        {sc::Dialect::SQLite, "SELECT id, amount FROM app.users WHERE amount > 0 ORDER BY id ASC LIMIT 3;"},
+        {sc::Dialect::Oracle, "SELECT \"id\", \"amount\" FROM \"app\".\"users\" WHERE \"amount\" > 0 ORDER BY \"id\" ASC FETCH FIRST 3 ROWS ONLY;"},
+        {sc::Dialect::SQLServer, "SELECT TOP 3 id, amount FROM app.users WHERE amount > 0;"},
+    };
+    for (const auto &[dialect, sql] : nativeQueries) {
+      const auto &cat = (dialect == sc::Dialect::MySQL) ? mysqlCatalog : catalog;
+      const auto natComp = sc::compile(dialect, sql, {}, &cat);
+      check(natComp->ok(),
+            std::string("native query failed compile for ") + sc::dialectName(dialect) +
+                (natComp->diagnostics.empty() ? "" : ": " + natComp->diagnostics.front().message));
+      const auto natOpt = opt::optimize(natComp->model);
+      check(natOpt.ok(), std::string("native query failed optimize for ") + sc::dialectName(dialect));
+      const auto natPlanSql = opt::generatePlanSql(natOpt);
+      check(natPlanSql.ok(),
+            std::string("native plan SQL failed for ") + sc::dialectName(dialect) + ": " +
+                (natPlanSql.diagnostics.empty() ? "" : natPlanSql.diagnostics.front().message));
+      const auto natRecompile = sc::compile(dialect, natPlanSql.sql, {}, &cat);
+      check(natRecompile->ok(),
+            std::string("native plan SQL failed recompile under ") + sc::dialectName(dialect) + ": " +
+                (natRecompile->diagnostics.empty() ? natPlanSql.sql : natRecompile->diagnostics.front().message + " | " + natPlanSql.sql));
+    }
+  }
+
+  // 3. RelMetadataQuery columnOrigins & Structured Memo convergence
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "users", {{"id", sc::ValueType::Integer}, {"email", sc::ValueType::String}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "WITH u AS (SELECT id, email FROM app.users) SELECT id, email FROM u;",
+        {}, &catalog);
+    check(compiled->ok(), "phase5 lineage fixture failed compile");
+    const auto logical = opt::buildLogicalPlan(compiled->model);
+    check(logical.root != 0, "phase5 logical root invalid");
+    opt::RelMetadataQuery metadata(logical);
+    const auto *col0 = metadata.columnOrigins(logical.root, 0);
+    check(col0 && col0->complete && col0->origins.size() == 1 &&
+              col0->origins[0].table == "users" && col0->origins[0].column == "id",
+          "RelMetadataQuery::columnOrigins failed across CTE");
+  }
+}
+
+void phase6aRexSimplificationTests() {
+  using sc::TypeFamily;
+  const opt::OptimizerDialectPolicy pgPolicy =
+      opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+  auto render = [&](const opt::RexArena &rex, opt::RexId id) {
+    return rex.renderSql(
+        id, pgPolicy,
+        [](std::size_t ord) { return "c" + std::to_string(ord); },
+        [](opt::ExpressionRef) { return std::string("fallback"); });
+  };
+
+  // 1. Sargable integer transposition & overflow guard
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Integer};
+    ctx.unknownAsFalse = true;
+
+    auto mkRef = [&](std::size_t ord, const char *name) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      n.column = opt::ColumnRef{1, 0, name};
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0, "id");
+    // id + 10 > 50 -> id > 40
+    const auto p1 = rex.simplify(mkBin(">", mkBin("+", c0, mkInt(10)), mkInt(50)), ctx);
+    check(render(rex, p1) == "(c0 > 40)", "expected id + 10 > 50 -> (c0 > 40), got: " + render(rex, p1));
+
+    // 100 - id >= 20 -> id <= 80
+    const auto p2 = rex.simplify(mkBin(">=", mkBin("-", mkInt(100), c0), mkInt(20)), ctx);
+    check(render(rex, p2) == "(c0 <= 80)", "expected 100 - id >= 20 -> (c0 <= 80), got: " + render(rex, p2));
+
+    // -id < 5 -> id > -5
+    opt::RexNode negId;
+    negId.kind = opt::RexKind::Unary;
+    negId.text = "-";
+    negId.args = {c0};
+    const auto p3 = rex.simplify(mkBin("<", rex.add(std::move(negId)), mkInt(5)), ctx);
+    check(render(rex, p3) == "(c0 > -5)", "expected -id < 5 -> (c0 > -5), got: " + render(rex, p3));
+
+    // Overflow guard: id - 10 > INT64_MAX must NOT wrap
+    const std::int64_t intMax = static_cast<std::int64_t>(0x7fffffffffffffffLL);
+    const auto overflow = rex.simplify(mkBin(">", mkBin("-", c0, mkInt(10)), mkInt(intMax)), ctx);
+    check(render(rex, overflow) == "((c0 - 10) > 9223372036854775807)",
+          "expected overflow-safe skip, got: " + render(rex, overflow));
+  }
+
+  // 2. Calendar YEAR(col) = Y & DATE(col) = 'YYYY-MM-DD' half-open ranges
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Timestamp};
+    ctx.unknownAsFalse = true;
+
+    opt::RexNode col;
+    col.kind = opt::RexKind::InputRef;
+    col.inputOrdinal = 0;
+    const auto colId = rex.add(std::move(col));
+
+    auto mkCall = [&](const char *fn, opt::RexId arg) {
+      opt::RexNode c;
+      c.kind = opt::RexKind::Call;
+      c.text = fn;
+      c.args = {arg};
+      return rex.add(std::move(c));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkStr = [&](const char *s) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::String;
+      n.text = s;
+      return rex.add(std::move(n));
+    };
+    auto mkEq = [&](opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = "=";
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+
+    const auto yr = rex.simplify(mkEq(mkCall("YEAR", colId), mkInt(2024)), ctx);
+    check(render(rex, yr) == "((c0 >= '2024-01-01') AND (c0 < '2025-01-01'))",
+          "YEAR(col)=2024 rewrite failed: " + render(rex, yr));
+
+    const auto dtLeap = rex.simplify(mkEq(mkCall("DATE", colId), mkStr("2024-02-29")), ctx);
+    check(render(rex, dtLeap) == "((c0 >= '2024-02-29') AND (c0 < '2024-03-01'))",
+          "DATE(col) leap-year rewrite failed: " + render(rex, dtLeap));
+
+    const auto dtBad = rex.simplify(mkEq(mkCall("DATE", colId), mkStr("2023-02-29")), ctx);
+    check(render(rex, dtBad).find("DATE(") != std::string::npos,
+          "invalid non-leap calendar date must not rewrite: " + render(rex, dtBad));
+  }
+
+  // 3. De Morgan & comparison negation + IS NULL negation
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.unknownAsFalse = true;
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkNot = [&](opt::RexId a) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Not;
+      n.text = "NOT";
+      n.args = {a};
+      return rex.add(std::move(n));
+    };
+    const auto a = mkRef(0);
+    const auto b = mkRef(1);
+    opt::RexNode orNode;
+    orNode.kind = opt::RexKind::Or;
+    orNode.args = {mkBin("=", a, mkInt(1)), mkBin("<=", b, mkInt(2))};
+    const auto dm = rex.simplify(mkNot(rex.add(std::move(orNode))), ctx);
+    check(render(rex, dm) == "((c0 <> 1) AND (c1 > 2))",
+          "De Morgan pushdown failed: " + render(rex, dm));
+
+    opt::RexNode isNullNode;
+    isNullNode.kind = opt::RexKind::IsNull;
+    isNullNode.args = {a};
+    const auto notIsNull = rex.simplify(mkNot(rex.add(std::move(isNullNode))), ctx);
+    check(render(rex, notIsNull) == "(c0 IS NOT NULL)",
+          "NOT (IS NULL) pushdown failed: " + render(rex, notIsNull));
+  }
+
+  // 4. CNF factor extraction, absorption, and OR -> InList
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkStr = [&](const char *s) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::String;
+      n.text = s;
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkAnd = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::And;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+    auto mkOr = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Or;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0), c1 = mkRef(1), c2 = mkRef(2);
+    const auto aEq1 = mkBin("=", c0, mkInt(1));
+    const auto bGt5 = mkBin(">", c1, mkInt(5));
+    const auto cLt10 = mkBin("<", c2, mkInt(10));
+    const auto factored = rex.simplify(mkOr({mkAnd({aEq1, bGt5}), mkAnd({aEq1, cLt10})}), ctx);
+    check(render(rex, factored) == "((c0 = 1) AND ((c1 > 5) OR (c2 < 10)))",
+          "CNF factor extraction failed: " + render(rex, factored));
+
+    const auto absorbed = rex.simplify(mkOr({aEq1, mkAnd({aEq1, bGt5})}), ctx);
+    check(render(rex, absorbed) == "(c0 = 1)",
+          "absorption failed: " + render(rex, absorbed));
+
+    const auto inChain = rex.simplify(
+        mkOr({mkBin("=", c2, mkStr("a")), mkBin("=", c2, mkStr("b")), mkBin("=", c2, mkStr("c"))}),
+        ctx);
+    check(render(rex, inChain) == "(c2 IN ('a', 'b', 'c'))",
+          "OR equality -> InList failed: " + render(rex, inChain));
+  }
+
+  // 5. Constant propagation, RangeSet reduction, and nonNullInputs folding
+  {
+    opt::RexArena rex;
+    opt::RexSimplifyContext ctx;
+    ctx.inputTypes = {TypeFamily::Integer, TypeFamily::Integer, TypeFamily::String};
+    ctx.nonNullInputs = {true, false, true};
+    ctx.unknownAsFalse = true;
+
+    auto mkRef = [&](std::size_t ord) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::InputRef;
+      n.inputOrdinal = ord;
+      return rex.add(std::move(n));
+    };
+    auto mkInt = [&](std::int64_t v) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Int64;
+      n.intValue = v;
+      n.text = std::to_string(v);
+      return rex.add(std::move(n));
+    };
+    auto mkBin = [&](const char *op, opt::RexId l, opt::RexId r) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::Binary;
+      n.text = op;
+      n.args = {l, r};
+      return rex.add(std::move(n));
+    };
+    auto mkAnd = [&](std::vector<opt::RexId> args) {
+      opt::RexNode n;
+      n.kind = opt::RexKind::And;
+      n.args = std::move(args);
+      return rex.add(std::move(n));
+    };
+
+    const auto c0 = mkRef(0), c1 = mkRef(1);
+    const auto prop = rex.simplify(
+        mkAnd({mkBin("=", c0, mkInt(5)), mkBin("=", mkBin("+", c0, c1), mkInt(12))}), ctx);
+    check(render(rex, prop) == "((c0 = 5) AND (c1 = 7))",
+          "constant propagation + transposition failed: " + render(rex, prop));
+
+    const auto rng = rex.simplify(
+        mkAnd({mkBin(">", c0, mkInt(10)), mkBin(">=", c0, mkInt(5)),
+               mkBin("<=", c0, mkInt(20)), mkBin("<>", c0, mkInt(3))}),
+        ctx);
+    check(render(rex, rng) == "((c0 >= 11) AND (c0 <= 20))",
+          "RangeSet integer bound tightening failed: " + render(rex, rng));
+
+    opt::RexNode inNode;
+    inNode.kind = opt::RexKind::InList;
+    inNode.args = {c0, mkInt(1), mkInt(5), mkInt(10)};
+    const auto inPruned = rex.simplify(
+        mkAnd({rex.add(std::move(inNode)), mkBin(">", c0, mkInt(4)), mkBin("<>", c0, mkInt(5))}),
+        ctx);
+    check(render(rex, inPruned) == "(c0 = 10)",
+          "RangeSet InList pruning failed: " + render(rex, inPruned));
+
+    const auto contra = rex.simplify(mkAnd({mkBin(">", c0, mkInt(10)), mkBin("<", c0, mkInt(5))}), ctx);
+    check(rex.get(contra).kind == opt::RexKind::Boolean && !rex.get(contra).boolValue,
+          "RangeSet contradiction did not fold to FALSE");
+
+    opt::RexNode isNull0;
+    isNull0.kind = opt::RexKind::IsNull;
+    isNull0.args = {c0};
+    check(rex.get(rex.simplify(rex.add(std::move(isNull0)), ctx)).boolValue == false,
+          "nonNullInputs IS NULL fold failed");
+
+    opt::RexNode coal;
+    coal.kind = opt::RexKind::Call;
+    coal.text = "COALESCE";
+    coal.args = {c0, mkInt(0)};
+    check(render(rex, rex.simplify(rex.add(std::move(coal)), ctx)) == "c0",
+          "nonNullInputs COALESCE fold failed");
+  }
+
+  // 6. End-to-end optimize() + generatePlanSql(): Filter-Project computed expression inlining
+  {
+    sc::MemoryCatalog catalog;
+    catalog.tables.push_back(
+        {"", "app", "items", {{"id", sc::ValueType::Integer}, {"qty", sc::ValueType::Integer}}});
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT x FROM (SELECT id + 10 AS x FROM app.items) sub WHERE x > 50;",
+        {}, &catalog);
+    check(compiled->ok(), "Filter-Project inlining fixture failed compile");
+    const auto result = opt::optimize(compiled->model);
+    check(result.ok(), "Filter-Project inlining optimize failed");
+    const auto generated = opt::generatePlanSql(result);
+    check(generated.ok(),
+          std::string("Filter-Project inlining SQL failed: ") +
+              (generated.diagnostics.empty() ? "" : generated.diagnostics.front().message));
+    check(generated.sql.find("40") != std::string::npos,
+          "expected pushed simplified bound 40 in Plan SQL, got: " + generated.sql);
+  }
+}
+
+void phase6bPhysicalAndAdviceTests() {
+  auto reachableNodes = [](const opt::PhysicalPlan &plan) {
+    std::vector<const opt::PhysicalNode *> out;
+    std::vector<opt::PlanId> work;
+    std::set<opt::PlanId> seen;
+    if (plan.root)
+      work.push_back(plan.root);
+    while (!work.empty()) {
+      const auto pid = work.back();
+      work.pop_back();
+      if (!pid || pid >= plan.nodes.size() || !seen.insert(pid).second)
+        continue;
+      const auto &pn = plan.nodes[pid];
+      out.push_back(&pn);
+      for (const auto child : pn.inputs)
+        work.push_back(child);
+    }
+    return out;
+  };
+  sc::MemoryCatalog catalog;
+  catalog.tables.push_back(
+      {"", "app", "orders",
+       {{"id", sc::ValueType::Integer},
+        {"tenant_id", sc::ValueType::Integer},
+        {"created_at", sc::ValueType::Integer},
+        {"status", sc::ValueType::String},
+        {"payload", sc::ValueType::String}}});
+
+  // 1. Backward IndexScan eliminates Sort on ORDER BY id DESC
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 50000;
+    orders.columns = {{"id", 50000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics pkIdx;
+    pkIdx.name = "idx_orders_id";
+    pkIdx.columns = {"id"};
+    pkIdx.unique = true;
+    pkIdx.ordered = true;
+    orders.indexes.push_back(pkIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders ORDER BY id DESC;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b backward scan fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b backward scan optimize failed");
+    bool hasBackwardIndex = false;
+    bool hasEliminatedSort = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->backwardIndexScan &&
+          !pn->orderKeys.empty() && pn->orderKeys.front().descending)
+        hasBackwardIndex = true;
+      if (pn->kind == opt::PhysicalKind::Sort) {
+        if (pn->self.cpu == 0.0)
+          hasEliminatedSort = true;
+        else
+          check(false, "expected Sort cost to be 0 via backward IndexScan");
+      }
+    }
+    check(hasBackwardIndex, "expected backward IndexScan for ORDER BY id DESC");
+    check(hasEliminatedSort, "expected zero-cost Sort node satisfied by backward IndexScan");
+    const std::string dump = opt::dumpOptimization(result);
+    check(dump.find("\"backwardIndexScan\":true") != std::string::npos,
+          "dumpOptimization missing backwardIndexScan");
+  }
+
+  // 2. Multi-column composite index seek (tenant_id, created_at)
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 100000;
+    orders.columns = {{"id", 100000, 0.0, 8}, {"tenant_id", 200, 0.0, 8},
+                      {"created_at", 10000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics compIdx;
+    compIdx.name = "idx_orders_tenant_created";
+    compIdx.columns = {"tenant_id", "created_at"};
+    compIdx.ordered = true;
+    orders.indexes.push_back(compIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders WHERE tenant_id = 7 AND created_at > 100;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b multi-col seek fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b multi-col seek optimize failed");
+    bool matchedBoth = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan &&
+          pn->index == "idx_orders_tenant_created" &&
+          pn->indexSeekColumns == std::vector<std::string>{"tenant_id", "created_at"})
+        matchedBoth = true;
+    }
+    check(matchedBoth, "expected multi-column indexSeekColumns = {tenant_id, created_at}");
+  }
+
+  // 3. Covering IndexOnlyScan with includeColumns beats heap fetch I/O
+  {
+    opt::MemoryStatistics heapStats, coverStats;
+    opt::TableStatistics baseTable;
+    baseTable.schema = "app";
+    baseTable.name = "orders";
+    baseTable.rows = 100000;
+    baseTable.columns = {{"id", 100000, 0.0, 8}, {"status", 5, 0.0, 16}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics plainIdx;
+    plainIdx.name = "idx_orders_status";
+    plainIdx.columns = {"status"};
+    plainIdx.ordered = true;
+    baseTable.indexes.push_back(plainIdx);
+    heapStats.tables.push_back(baseTable);
+
+    baseTable.indexes[0].includeColumns = {"id"};
+    coverStats.tables.push_back(baseTable);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, status FROM app.orders WHERE status = 'paid';",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b covering index fixture failed compile");
+    const auto heapRes = opt::optimize(compiled->model, &heapStats);
+    const auto coverRes = opt::optimize(compiled->model, &coverStats);
+    check(heapRes.ok() && coverRes.ok(), "phase6b covering optimize failed");
+    bool sawCovering = false;
+    for (const auto *pn : reachableNodes(coverRes.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->indexOnly)
+        sawCovering = true;
+    }
+    check(sawCovering, "expected IndexOnlyScan (indexOnly=true) with includeColumns");
+    check(coverRes.best.nodes[coverRes.best.root].total.io <
+              heapRes.best.nodes[heapRes.best.root].total.io,
+          "covering IndexOnlyScan did not achieve strictly lower I/O cost");
+    check(opt::dumpOptimization(coverRes).find("\"indexOnly\":true") != std::string::npos,
+          "dumpOptimization missing indexOnly");
+  }
+
+  // 4. End-to-end Sargable RexSimplify unlock: id + 10 > 50 -> IndexScan on id
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "app";
+    orders.name = "orders";
+    orders.rows = 100000;
+    orders.columns = {{"id", 100000, 0.0, 8}, {"payload", 5000, 0.0, 128}};
+    opt::IndexStatistics pkIdx;
+    pkIdx.name = "idx_orders_id";
+    pkIdx.columns = {"id"};
+    pkIdx.unique = true;
+    pkIdx.ordered = true;
+    orders.indexes.push_back(pkIdx);
+    stats.tables.push_back(orders);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id FROM app.orders WHERE id + 10 > 50;",
+        {}, &catalog);
+    check(compiled->ok(), "phase6b sargable unlock fixture failed compile");
+    const auto result = opt::optimize(compiled->model, &stats);
+    check(result.ok(), "phase6b sargable unlock optimize failed");
+    bool pickedIndex = false;
+    for (const auto *pn : reachableNodes(result.best)) {
+      if (pn->kind == opt::PhysicalKind::IndexScan && pn->index == "idx_orders_id")
+        pickedIndex = true;
+    }
+    check(pickedIndex, "expected Sargable transposition (id + 10 > 50 -> id > 40) to unlock IndexScan");
+  }
+
+  // 5. Multi-dialect Calc fusion (MySQL) & ORDER BY + INCLUDE IndexCandidate advice
+  {
+    sc::MemoryCatalog mysqlCat;
+    mysqlCat.tables.push_back(
+        {"app", "", "orders",
+         {{"id", sc::ValueType::Integer}, {"tenant_id", sc::ValueType::Integer}}});
+    const auto myCompiled = sc::compile(
+        sc::Dialect::MySQL,
+        "SELECT id FROM app.orders WHERE tenant_id = 1;",
+        {}, &mysqlCat);
+    check(myCompiled->ok(), "phase6b MySQL Calc fixture failed compile");
+    const auto myRes = opt::optimize(myCompiled->model);
+    check(myRes.ok(), "phase6b MySQL Calc optimize failed");
+    const auto myDump = opt::dumpOptimization(myRes);
+    check(myDump.find("ProjectToCalc") != std::string::npos ||
+              myDump.find("\"Calc\"") != std::string::npos,
+          "expected MySQL Calc fusion rule in multi-dialect optimizer");
+
+    const auto advCompiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, payload FROM app.orders WHERE tenant_id = 1 ORDER BY created_at;",
+        {}, &catalog);
+    check(advCompiled->ok(), "phase6b ORDER BY advice fixture failed compile");
+    const auto advRes = opt::optimize(advCompiled->model);
+    check(advRes.ok(), "phase6b ORDER BY advice optimize failed");
+    bool sawOrderIncludeAdvice = false;
+    for (const auto &a : advRes.advice) {
+      if (a.kind == opt::AdviceKind::IndexCandidate &&
+          a.title.find("tenant_id, created_at") != std::string::npos &&
+          a.detail.find("INCLUDE (id, payload)") != std::string::npos)
+        sawOrderIncludeAdvice = true;
+    }
+    check(sawOrderIncludeAdvice, "expected ORDER BY composite key + INCLUDE covering advice");
+  }
+}
+
+void phase10OptimizerUpgradesTests() {
+  // 1. Expanded OptimizerDialectPolicy (Dameng, Kingbase/PG, openGauss, OceanBase, TiDB, DuckDB, ClickHouse)
+  {
+    const auto dm = opt::optimizerDialectPolicy({sc::Dialect::Oracle, sc::SqlExtension::Dameng});
+    check(dm.supportsPlanSql && dm.engineFamily == "dameng" && dm.requiresDualForTablelessSelect,
+          "Dameng optimizer policy mismatch");
+    const auto og = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::OpenGauss});
+    check(og.supportsPlanSql && og.engineFamily == "opengauss" && og.supportsCteMaterializedHint,
+          "openGauss optimizer policy mismatch");
+    const auto kb = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::None});
+    check(kb.supportsPlanSql && kb.engineFamily == "postgresql" && kb.supportsParallelScan,
+          "Kingbase/PostgreSQL optimizer policy mismatch");
+    const auto obMysql = opt::optimizerDialectPolicy({sc::Dialect::OceanBase, sc::SqlExtension::None});
+    check(obMysql.supportsPlanSql && obMysql.storageLayout == opt::StorageLayout::HybridHtap &&
+              obMysql.engineFamily == "oceanbase-mysql",
+          "OceanBase MySQL optimizer policy mismatch");
+    const auto obOra = opt::optimizerDialectPolicy({sc::Dialect::Oracle, sc::SqlExtension::OceanBaseOracle});
+    check(obOra.supportsPlanSql && obOra.storageLayout == opt::StorageLayout::HybridHtap &&
+              obOra.engineFamily == "oceanbase-oracle",
+          "OceanBase Oracle optimizer policy mismatch");
+    const auto tidb = opt::optimizerDialectPolicy({sc::Dialect::TiDB, sc::SqlExtension::None});
+    check(tidb.supportsPlanSql && tidb.storageLayout == opt::StorageLayout::HybridHtap &&
+              tidb.engineFamily == "tidb",
+          "TiDB optimizer policy mismatch");
+    const auto duck = opt::optimizerDialectPolicy({sc::Dialect::PostgreSQL, sc::SqlExtension::DuckDb});
+    check(!duck.supportsPlanSql && duck.storageLayout == opt::StorageLayout::Columnar &&
+              duck.scanIoMultiplier < 0.5 && duck.engineFamily == "duckdb",
+          "DuckDB optimizer policy mismatch");
+    const auto ch = opt::optimizerDialectPolicy({sc::Dialect::MySQL, sc::SqlExtension::ClickHouse});
+    check(ch.supportsPlanSql && ch.storageLayout == opt::StorageLayout::Columnar &&
+              ch.scanIoMultiplier < 0.5 && ch.engineFamily == "clickhouse",
+          "ClickHouse optimizer policy mismatch");
+
+    // Verify Plan SQL generation for newly enabled policies
+    sc::MemoryCatalog policyCat;
+    policyCat.tables.push_back({"", "public", "orders", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Decimal}}});
+    const auto pgCompiledPolicy = sc::compile(
+        sc::Dialect::PostgreSQL, "SELECT id, amount FROM public.orders WHERE amount > 10 ORDER BY id LIMIT 5;",
+        {}, &policyCat);
+    check(pgCompiledPolicy->ok(), "policy catalog query failed compile");
+    const auto baseOpt = opt::optimize(pgCompiledPolicy->model);
+    check(baseOpt.ok(), "base query failed optimize");
+    for (const auto prof : {
+             sc::DialectProfile{sc::Dialect::Oracle, sc::SqlExtension::Dameng},
+             sc::DialectProfile{sc::Dialect::PostgreSQL, sc::SqlExtension::OpenGauss},
+             sc::DialectProfile{sc::Dialect::OceanBase, sc::SqlExtension::None},
+             sc::DialectProfile{sc::Dialect::Oracle, sc::SqlExtension::OceanBaseOracle},
+             sc::DialectProfile{sc::Dialect::TiDB, sc::SqlExtension::None},
+             sc::DialectProfile{sc::Dialect::MySQL, sc::SqlExtension::ClickHouse}}) {
+      const auto gen = opt::generatePlanSql(baseOpt, prof);
+      check(gen.ok() && !gen.sql.empty(),
+            std::string("Plan SQL generation failed for engine ") +
+                std::string(opt::optimizerDialectPolicy(prof).engineFamily) +
+                ": " + (gen.diagnostics.empty() ? "empty" : gen.diagnostics.front().message));
+    }
+
+    // Columnar DuckDB scan I/O cost must be strictly lower than row-store PostgreSQL scan I/O
+    opt::MemoryStatistics scanStats;
+    scanStats.tables.push_back({"", "", "orders", 100000.0, 128.0});
+    const auto pgCompiled = sc::compile(sc::Dialect::PostgreSQL, "SELECT id FROM orders;");
+    sc::LanguageOptions duckOpts;
+    duckOpts.extension = sc::SqlExtension::DuckDb;
+    const auto duckCompiled = sc::compile(sc::Dialect::PostgreSQL, "SELECT id FROM orders;", duckOpts);
+    check(pgCompiled->ok() && duckCompiled->ok(), "DuckDB/PG scan fixture failed");
+    const auto pgScanPlan = opt::optimize(pgCompiled->model, &scanStats);
+    const auto duckScanPlan = opt::optimize(duckCompiled->model, &scanStats);
+    check(pgScanPlan.ok() && duckScanPlan.ok(), "scan plans failed");
+    check(duckScanPlan.best.nodes[duckScanPlan.best.root].total.io <
+              pgScanPlan.best.nodes[pgScanPlan.best.root].total.io,
+          "DuckDB columnar scan I/O multiplier did not reduce I/O vs row-store PG");
+  }
+
+  // 2. MCV + Equi-height Histogram selectivity & access-path differentiation
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {
+        {"id", sc::ValueType::Integer},
+        {"status", sc::ValueType::String},
+        {"amount", sc::ValueType::Decimal}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics ts{"", "", "orders", 100000.0, 64.0};
+    opt::ColumnStatistics statusCol;
+    statusCol.name = "status";
+    statusCol.distinct = 10.0;
+    statusCol.nullFraction = 0.0;
+    statusCol.mcv = {{"active", 0.90}, {"pending", 0.08}};
+    opt::ColumnStatistics amountCol;
+    amountCol.name = "amount";
+    amountCol.distinct = 5000.0;
+    amountCol.nullFraction = 0.0;
+    amountCol.histogram = {
+        {0.0, 200.0, 0.25, 1000.0},
+        {200.0, 400.0, 0.25, 1000.0},
+        {400.0, 800.0, 0.25, 1500.0},
+        {800.0, 1000.0, 0.25, 1500.0},
+    };
+    ts.columns = {statusCol, amountCol};
+    ts.indexes.push_back({"idx_orders_status", {"status"}, false, true, 80.0});
+    stats.tables.push_back(ts);
+
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "catalog PG query failed: " + sql);
+      return c->model;
+    };
+    const auto activePlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE status = 'active';"), &stats);
+    const auto rarePlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE status = 'rare';"), &stats);
+    check(activePlan.ok() && rarePlan.ok(), "MCV queries failed optimize");
+    const double activeRows = activePlan.best.nodes[activePlan.best.root].rows;
+    const double rareRows = rarePlan.best.nodes[rarePlan.best.root].rows;
+    check(std::abs(activeRows - 90000.0) < 5000.0,
+          "MCV hot-value estimate off: " + std::to_string(activeRows));
+    check(rareRows < 1000.0,
+          "MCV rare-value estimate too high: " + std::to_string(rareRows));
+
+    const auto findScanKind = [](const opt::PhysicalPlan &p) {
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= p.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = p.nodes[id];
+        if (pn.kind == opt::PhysicalKind::IndexScan) return opt::PhysicalKind::IndexScan;
+        if (pn.kind == opt::PhysicalKind::TableScan) return opt::PhysicalKind::TableScan;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return opt::PhysicalKind::Empty;
+    };
+    check(findScanKind(activePlan.best) == opt::PhysicalKind::TableScan,
+          "90% MCV equality incorrectly chose IndexScan over TableScan");
+    check(findScanKind(rarePlan.best) == opt::PhysicalKind::IndexScan,
+          "0.25% non-MCV equality failed to choose IndexScan");
+
+    const auto gtPlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE amount > 900;"), &stats);
+    const auto btwPlan = opt::optimize(
+        compilePg("SELECT id FROM orders WHERE amount BETWEEN 200 AND 400;"), &stats);
+    check(gtPlan.ok() && btwPlan.ok(), "histogram range queries failed optimize");
+    const double gtRows = gtPlan.best.nodes[gtPlan.best.root].rows;
+    const double btwRows = btwPlan.best.nodes[btwPlan.best.root].rows;
+    check(std::abs(gtRows - 12500.0) < 500.0,
+          "histogram > 900 estimate expected ~12500, got " + std::to_string(gtRows));
+    check(std::abs(btwRows - 25000.0) < 500.0,
+          "histogram BETWEEN 200 AND 400 estimate expected ~25000, got " + std::to_string(btwRows));
+  }
+
+  // 3. CTE Auto-Materialization (>= 2 references) vs single-use inline vs NOT MATERIALIZED
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {{"id", sc::ValueType::Integer}, {"amount", sc::ValueType::Decimal}}});
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "CTE SQL failed compile: " + sql);
+      return c->model;
+    };
+
+    const auto singlePlan = opt::optimize(
+        compilePg("WITH c AS (SELECT id, amount FROM orders) SELECT id FROM c WHERE amount > 10;"));
+    const auto multiPlan = opt::optimize(
+        compilePg("WITH c AS (SELECT id, amount FROM orders) "
+                  "SELECT a.id, b.amount FROM c a JOIN c b ON a.id = b.id;"));
+    const auto forcedInlinePlan = opt::optimize(
+        compilePg("WITH c AS NOT MATERIALIZED (SELECT id, amount FROM orders) "
+                  "SELECT a.id, b.amount FROM c a JOIN c b ON a.id = b.id;"));
+    check(singlePlan.ok() && multiPlan.ok() && forcedInlinePlan.ok(), "CTE plans failed optimize");
+
+    const auto hasMaterializedSubquery = [](const opt::OptimizationResult &res) {
+      std::vector<opt::PlanId> work;
+      if (res.best.root) work.push_back(res.best.root);
+      std::vector<bool> seen(res.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= res.best.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = res.best.nodes[id];
+        if (pn.kind == opt::PhysicalKind::Subquery && pn.cteMaterialized)
+          return true;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return false;
+    };
+    check(!hasMaterializedSubquery(singlePlan), "single-use Default CTE must stay inlined");
+    check(hasMaterializedSubquery(multiPlan), "shared 2-use Default CTE must auto-materialize");
+    check(!hasMaterializedSubquery(forcedInlinePlan), "NOT MATERIALIZED CTE hint was ignored");
+  }
+
+  // 4. Top-N per Group pushdown (ROW_NUMBER() OVER (PARTITION BY dept_id ...) WHERE rn <= 3)
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "emp", {
+        {"id", sc::ValueType::Integer},
+        {"dept_id", sc::ValueType::Integer},
+        {"salary", sc::ValueType::Decimal}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics emp{"", "", "emp", 100000.0, 48.0};
+    opt::ColumnStatistics deptCol;
+    deptCol.name = "dept_id";
+    deptCol.distinct = 100.0;
+    emp.columns = {deptCol};
+    stats.tables.push_back(emp);
+
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT id, dept_id, rn FROM ("
+        "SELECT id, dept_id, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC) AS rn FROM emp"
+        ") ranked WHERE rn <= 3;",
+        {}, &cat);
+    check(compiled->ok(), "Top-N per group query failed compile");
+    const auto topPlan = opt::optimize(compiled->model, &stats);
+    check(topPlan.ok(), "Top-N per group optimize failed");
+    std::optional<std::size_t> foundTopN;
+    {
+      std::vector<opt::PlanId> work;
+      if (topPlan.best.root) work.push_back(topPlan.best.root);
+      std::vector<bool> seen(topPlan.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= topPlan.best.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = topPlan.best.nodes[id];
+        if (pn.kind == opt::PhysicalKind::Window && pn.topNPerGroupLimit) {
+          foundTopN = pn.topNPerGroupLimit;
+          break;
+        }
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+    }
+    check(foundTopN && *foundTopN == 3, "Top-N per group physical window pushdown not chosen");
+    check(topPlan.best.nodes[topPlan.best.root].rows <= 350.0,
+          "Top-N per group output rows expected <= 300, got " +
+              std::to_string(topPlan.best.nodes[topPlan.best.root].rows));
+  }
+
+  // 5. Static Partition Pruning
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "events", {
+        {"id", sc::ValueType::Integer},
+        {"month_id", sc::ValueType::Integer},
+        {"payload", sc::ValueType::String}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics ev{"", "", "events", 120000.0, 128.0};
+    opt::PartitionStatistics ps;
+    ps.column = "month_id";
+    ps.totalPartitions = 12;
+    for (int m = 1; m <= 12; ++m)
+      ps.partitions.push_back({"p" + std::to_string(m), double(m), double(m + 1), {}});
+    ev.partitioning = ps;
+    stats.tables.push_back(ev);
+
+    const auto compilePg = [&](const std::string &sql) {
+      auto c = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+      check(c->ok(), "partition query failed compile: " + sql);
+      return c->model;
+    };
+    const auto unpruned = opt::optimize(compilePg("SELECT id FROM events;"), &stats);
+    const auto eqPruned = opt::optimize(compilePg("SELECT id FROM events WHERE month_id = 3;"), &stats);
+    const auto rangePruned = opt::optimize(
+        compilePg("SELECT id FROM events WHERE month_id BETWEEN 2 AND 4;"), &stats);
+    check(unpruned.ok() && eqPruned.ok() && rangePruned.ok(), "partition plans failed optimize");
+
+    const auto scanParts = [](const opt::PhysicalPlan &p) -> std::pair<std::size_t, std::size_t> {
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!id || id >= p.nodes.size() || seen[id]) continue;
+        seen[id] = true;
+        const auto &pn = p.nodes[id];
+        if (pn.kind == opt::PhysicalKind::TableScan || pn.kind == opt::PhysicalKind::IndexScan)
+          return {pn.scannedPartitions, pn.totalPartitions};
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return {0, 0};
+    };
+    check(scanParts(unpruned.best) == std::make_pair<std::size_t, std::size_t>(12, 12),
+          "unpruned partition count mismatch");
+    check(scanParts(eqPruned.best) == std::make_pair<std::size_t, std::size_t>(1, 12),
+          "month_id = 3 should prune to 1/12 partitions");
+    check(scanParts(rangePruned.best) == std::make_pair<std::size_t, std::size_t>(3, 12),
+          "month_id BETWEEN 2 AND 4 should prune to 3/12 partitions");
+    check(eqPruned.best.nodes[eqPruned.best.root].total.io <
+              unpruned.best.nodes[unpruned.best.root].total.io,
+          "partition-pruned scan I/O was not reduced vs unpruned scan");
+  }
+
+  // 6. Live EXPLAIN parsing (PG JSON/Text, MySQL JSON, SQLite EQP) & PlanComparisonReport
+  {
+    sc::MemoryCatalog cat;
+    cat.tables.push_back({"", "", "orders", {{"id", sc::ValueType::Integer}, {"status", sc::ValueType::String}}});
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders{"", "", "orders", 10000.0, 64.0};
+    orders.columns.push_back({"id", 10000.0, 0.0, 4.0});
+    orders.indexes.push_back({"idx_orders_id", {"id"}, true, true, 12.0});
+    stats.tables.push_back(orders);
+    const auto compiled = sc::compile(
+        sc::Dialect::PostgreSQL, "SELECT id FROM orders WHERE id = 42;", {}, &cat);
+    check(compiled->ok(), "live explain test query failed compile");
+    const auto localRes = opt::optimize(compiled->model, &stats);
+    check(localRes.ok(), "live explain local plan failed");
+
+    const std::string pgJsonExplain = R"([
+      {
+        "Plan": {
+          "Node Type": "Seq Scan",
+          "Relation Name": "orders",
+          "Plan Rows": 100,
+          "Actual Rows": 50000,
+          "Actual Loops": 1,
+          "Total Cost": 420.5
+        }
+      }
+    ])";
+    const auto pgParsed = opt::parseLiveExplain(sc::Dialect::PostgreSQL, pgJsonExplain);
+    check(pgParsed.parsed && pgParsed.analyzeData && pgParsed.roots.size() == 1,
+          "PG JSON EXPLAIN failed to parse");
+    const auto report = opt::compareEstimatedAndLivePlan(localRes.best, pgParsed, 5.0);
+    check(!report.compatible, "Expected plan mismatch report to be incompatible");
+    bool hasMissingIdx = false, hasDriftCritical = false;
+    for (const auto &f : report.findings) {
+      if (f.kind == opt::PlanDiffKind::MissingLiveIndexUsage)
+        hasMissingIdx = true;
+      if (f.kind == opt::PlanDiffKind::CardinalityDrift &&
+          f.severity == opt::PlanDiffSeverity::Critical)
+        hasDriftCritical = true;
+    }
+    check(hasMissingIdx && hasDriftCritical,
+          "Expected MissingLiveIndexUsage and Critical CardinalityDrift findings");
+
+    const std::string mysqlJsonExplain = R"({
+      "query_block": {
+        "select_id": 1,
+        "nested_loop": [
+          {"table": {"table_name": "orders", "access_type": "ALL", "rows_examined_per_scan": 10000}},
+          {"table": {"table_name": "items", "access_type": "ref", "key": "idx_items_order", "rows_examined_per_scan": 25}}
+        ]
+      }
+    })";
+    const auto mysqlParsed = opt::parseLiveExplain(sc::Dialect::MySQL, mysqlJsonExplain);
+    check(mysqlParsed.parsed && mysqlParsed.roots.size() == 1 &&
+              mysqlParsed.roots.front().children.size() == 2,
+          "MySQL EXPLAIN FORMAT=JSON failed to parse");
+
+    const std::string sqliteEqp = "SCAN orders\nSEARCH items USING INDEX idx_items_order (order_id=?)";
+    const auto sqliteParsed = opt::parseLiveExplain(sc::Dialect::SQLite, sqliteEqp);
+    check(sqliteParsed.parsed && sqliteParsed.roots.size() == 2 &&
+              sqliteParsed.roots[0].sequentialScan && sqliteParsed.roots[1].usesIndex,
+          "SQLite EXPLAIN QUERY PLAN failed to parse");
+  }
+}
+
+void phase18UnificationDistributionAndUnnestingTests() {
+  sc::MemoryCatalog catalog;
+  catalog.tables.push_back({"", "public", "orders",
+      {{"id", sc::ValueType::Integer}, {"customer_id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+  catalog.tables.push_back({"", "public", "items",
+      {{"id", sc::ValueType::Integer}, {"order_id", sc::ValueType::Integer}, {"amount", sc::ValueType::Integer}}});
+
+  const auto compilePg = [&](const std::string &sql) {
+    const auto compiled = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &catalog);
+    check(compiled->ok(), "phase18 fixture failed compile: " + sql);
+    return compiled->model;
+  };
+
+  // 18A: Memo::estimate unified on rexPredicates (MCV, constant folding to 0 rows, pushed filter)
+  {
+    opt::MemoryStatistics stats;
+    opt::TableStatistics orders;
+    orders.schema = "public";
+    orders.name = "orders";
+    orders.rows = 10000;
+    orders.columns = {
+        {"id", 10000.0, 0.0, {}},
+        {"customer_id", 100.0, 0.0, {}, {opt::McvEntry{"42", 0.35}}, {}},
+        {"amount", 500.0, 0.0, {}}
+    };
+    stats.tables.push_back(orders);
+
+    const auto mcvOpt = opt::optimize(
+        compilePg("SELECT id FROM public.orders WHERE customer_id = 42 AND amount > 0;"), &stats);
+    check(mcvOpt.ok(), "18A MCV estimation failed");
+    const double estRows = mcvOpt.best.nodes.at(mcvOpt.best.root).rows;
+    check(estRows > 0.0 && estRows < 4000.0,
+          "18A Rex MCV cardinality estimate out of expected range");
+    bool hasRexFilter = false;
+    for (const auto &rel : mcvOpt.logical.nodes) {
+      if ((rel.kind == opt::RelKind::Filter || rel.kind == opt::RelKind::Calc) &&
+          !rel.rexPredicates.empty())
+        hasRexFilter = true;
+    }
+    check(hasRexFilter, "18A logical Filter/Calc did not populate rexPredicates");
+
+    const auto falseOpt = opt::optimize(
+        compilePg("SELECT id FROM public.orders WHERE 1 = 0;"), &stats);
+    check(falseOpt.ok() && falseOpt.best.nodes.at(falseOpt.best.root).rows == 0.0,
+          "18A constant false Rex predicate did not estimate 0 rows");
+  }
+
+  // 18B: DistributionTrait & PhysicalKind::Exchange
+  {
+    opt::MemoryStatistics largeStats;
+    largeStats.tables.push_back({"", "public", "orders", 100000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 100000.0, 0.0, {}}, {"customer_id", 5000.0, 0.0, {}}}, {}});
+    largeStats.tables.push_back({"", "public", "items", 100000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 100000.0, 0.0, {}}, {"order_id", 50000.0, 0.0, {}}}, {}});
+
+    const auto joinModel = compilePg(
+        "SELECT o.id, i.amount FROM public.orders o JOIN public.items i ON o.id = i.order_id;");
+
+    const auto reachableNodes = [](const opt::PhysicalPlan &p) {
+      std::vector<opt::PhysicalNode> out;
+      std::vector<opt::PlanId> work;
+      if (p.root) work.push_back(p.root);
+      std::vector<bool> seen(p.nodes.size(), false);
+      while (!work.empty()) {
+        const auto pid = work.back();
+        work.pop_back();
+        if (!pid || pid >= p.nodes.size() || seen[pid]) continue;
+        seen[pid] = true;
+        out.push_back(p.nodes[pid]);
+        for (const auto child : p.nodes[pid].inputs) work.push_back(child);
+      }
+      return out;
+    };
+
+    // Default enableDistributionPlanning=false produces zero Exchange nodes.
+    {
+      const auto singleNode = opt::optimize(joinModel, &largeStats);
+      check(singleNode.ok(), "18B single-node plan failed");
+      const auto nodes = reachableNodes(singleNode.best);
+      const bool anyExchange = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &n) { return n.kind == opt::PhysicalKind::Exchange; });
+      check(!anyExchange, "18B default plan unexpectedly inserted Exchange nodes");
+    }
+
+    // Enabled on two large unpartitioned tables -> Hash Exchange on join inputs + Singleton at root.
+    {
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto distOpt = opt::optimize(joinModel, &largeStats, distOpts);
+      check(distOpt.ok(), "18B distributed large-large plan failed");
+      std::size_t hashExchanges = 0;
+      std::size_t singletonExchanges = 0;
+      for (const auto &pn : reachableNodes(distOpt.best)) {
+        if (pn.kind == opt::PhysicalKind::Exchange) {
+          if (pn.distribution.kind == opt::DistributionKind::Hash) ++hashExchanges;
+          if (pn.distribution.kind == opt::DistributionKind::Singleton) ++singletonExchanges;
+        }
+      }
+      check(hashExchanges == 2 && singletonExchanges == 1,
+            "18B large-large HashJoin did not insert expected Hash + Singleton exchanges");
+      const std::string dumped = opt::dumpOptimization(distOpt);
+      check(dumped.find("\"distribution\"") != std::string::npos,
+            "18B JSON dump missing distribution metadata");
+    }
+
+    // Large + tiny table -> Broadcast Exchange on tiny side (cheaper than shuffling both).
+    {
+      opt::MemoryStatistics skewStats = largeStats;
+      skewStats.tables[1].rows = 20.0;
+      skewStats.tables[1].columns[0].distinct = 20.0;
+      skewStats.tables[1].columns[1].distinct = 20.0;
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto bcastOpt = opt::optimize(joinModel, &skewStats, distOpts);
+      check(bcastOpt.ok(), "18B distributed broadcast plan failed");
+      const auto nodes = reachableNodes(bcastOpt.best);
+      const bool hasBroadcast = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &pn) {
+            return pn.kind == opt::PhysicalKind::Exchange &&
+                   pn.distribution.kind == opt::DistributionKind::Broadcast;
+          });
+      const bool hasHashShuffle = std::any_of(nodes.begin(), nodes.end(),
+          [](const opt::PhysicalNode &pn) {
+            return pn.kind == opt::PhysicalKind::Exchange &&
+                   pn.distribution.kind == opt::DistributionKind::Hash;
+          });
+      check(hasBroadcast && !hasHashShuffle,
+            "18B large-tiny join did not choose Broadcast over two-sided Hash shuffle");
+    }
+
+    // Co-located pre-partitioned tables -> zero Hash exchanges below join (only root Singleton).
+    {
+      opt::MemoryStatistics partStats = largeStats;
+      partStats.tables[0].partitioning = opt::PartitionStatistics{"id", 8, {}};
+      partStats.tables[1].partitioning = opt::PartitionStatistics{"order_id", 8, {}};
+      opt::PlannerOptions distOpts;
+      distOpts.enableDistributionPlanning = true;
+      const auto colocatedOpt = opt::optimize(joinModel, &partStats, distOpts);
+      check(colocatedOpt.ok(), "18B co-located partitioned join failed");
+      std::size_t hashExchanges = 0;
+      std::size_t singletonExchanges = 0;
+      for (const auto &pn : reachableNodes(colocatedOpt.best)) {
+        if (pn.kind == opt::PhysicalKind::Exchange) {
+          if (pn.distribution.kind == opt::DistributionKind::Hash) ++hashExchanges;
+          if (pn.distribution.kind == opt::DistributionKind::Singleton) ++singletonExchanges;
+        }
+      }
+      check(hashExchanges == 0 && singletonExchanges == 1,
+            "18B co-located HashJoin inserted unnecessary Hash exchanges");
+    }
+  }
+
+  // 18C: HepRule::UnnestDependentJoin (scalar aggregate subquery, LATERAL, COUNT-bug guard)
+  {
+    opt::MemoryStatistics joinStats;
+    joinStats.tables.push_back({"", "public", "orders", 5000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"id", 5000.0, 0.0, {}}, {"amount", 500.0, 0.0, {}}}, {}});
+    joinStats.tables.push_back({"", "public", "items", 20000.0, 64.0,
+        opt::StatisticsSource::Manual, false, {{"order_id", 5000.0, 0.0, {}}, {"amount", 500.0, 0.0, {}}}, {}});
+
+    const auto hasUnnestRule = [](const opt::OptimizationResult &res) {
+      return std::any_of(res.rules.begin(), res.rules.end(), [](const opt::RuleEvent &ev) {
+        return ev.rule == "HepUnnestDependentJoin";
+      });
+    };
+    const auto hasHashJoin = [](const opt::OptimizationResult &res) {
+      std::vector<opt::PlanId> work;
+      if (res.best.root) work.push_back(res.best.root);
+      std::vector<bool> seen(res.best.nodes.size(), false);
+      while (!work.empty()) {
+        const auto pid = work.back();
+        work.pop_back();
+        if (!pid || pid >= res.best.nodes.size() || seen[pid]) continue;
+        seen[pid] = true;
+        const auto &pn = res.best.nodes[pid];
+        if (pn.kind == opt::PhysicalKind::HashJoin) return true;
+        for (const auto child : pn.inputs) work.push_back(child);
+      }
+      return false;
+    };
+
+    // Scalar aggregate AVG subquery -> unnested to HashJoin.
+    {
+      const auto avgModel = compilePg(
+          "SELECT o.id FROM public.orders o "
+          "WHERE o.amount > (SELECT AVG(i.amount) FROM public.items i WHERE i.order_id = o.id);");
+      const auto optRes = opt::optimize(avgModel, &joinStats);
+      check(optRes.ok(), "18C correlated AVG subquery optimization failed");
+      check(hasUnnestRule(optRes), "18C HepUnnestDependentJoin did not fire for AVG subquery");
+      check(hasHashJoin(optRes), "18C unnested AVG subquery did not plan a HashJoin");
+    }
+
+    // LATERAL join -> RelKind::Correlate unnested to RelKind::Join / HashJoin.
+    {
+      const auto latModel = compilePg(
+          "SELECT o.id, l.amount FROM public.orders o "
+          "JOIN LATERAL (SELECT i.amount FROM public.items i WHERE i.order_id = o.id) l ON true;");
+      const auto optRes = opt::optimize(latModel, &joinStats);
+      check(optRes.ok(), "18C LATERAL join optimization failed");
+      check(hasUnnestRule(optRes), "18C HepUnnestDependentJoin did not fire for LATERAL join");
+      check(hasHashJoin(optRes), "18C unnested LATERAL join did not plan a HashJoin");
+    }
+
+    // Strict COUNT-bug guard: COUNT(*) scalar subquery MUST NOT be unnested!
+    {
+      const auto countModel = compilePg(
+          "SELECT o.id FROM public.orders o "
+          "WHERE o.amount > (SELECT COUNT(*) FROM public.items i WHERE i.order_id = o.id);");
+      const auto optRes = opt::optimize(countModel, &joinStats);
+      check(optRes.ok(), "18C correlated COUNT(*) subquery optimization failed");
+      check(!hasUnnestRule(optRes),
+            "18C HepUnnestDependentJoin violated COUNT-bug safety guard on COUNT(*)");
+    }
+  }
+}
+
 int main() {
   try {
     sqlGlotPredicateSimplification();
@@ -958,7 +2242,7 @@ int main() {
     }
     {
       auto model=parse("SELECT COUNT(*) OVER(ROWS UNBOUNDED PRECEDING EXCLUDE TIES);");
-      auto &window=*model.queries.front().expressions.at(model.front().projections.front().expression).window;
+      auto &window=*model.queries.front().expressions.at(model.front().projections.front().expression).extraMut().window;
       window.exclusion=static_cast<sc::WindowExclusion>(99);check(!opt::optimize(model).ok(),"invalid window exclusion accepted in public optimizer IR");
       window.exclusion=sc::WindowExclusion::None;window.ordering.push_back({false,std::string(65536,'x')});opt::PlannerOptions bounded;bounded.maxBytes=32768;
       check(!opt::optimize(model,nullptr,bounded).ok(),"window payload escaped optimizer byte budget");
@@ -1955,6 +3239,11 @@ int main() {
     const auto sequence = sc::compile(sc::Dialect::MariaDB, "SELECT NEXT VALUE FOR invoice_seq;");
     check(sequence->ok() && !opt::optimize(sequence->model).ok(),
           "MariaDB sequence advancement was accepted for local replanning");
+    phase5RexAndMultiDialectTests();
+    phase6aRexSimplificationTests();
+    phase6bPhysicalAndAdviceTests();
+    phase10OptimizerUpgradesTests();
+    phase18UnificationDistributionAndUnnestingTests();
     std::cout << "PASS optimizer: relational lowering, memo, rules, costs, "
                  "indexes, barriers, resource limits\n";
     return 0;

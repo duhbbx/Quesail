@@ -149,8 +149,8 @@ namespace {
 bool nativeDateCall(const ModelProgram &program, const ModelExpression &call) {
   return program.sourceDialect == Dialect::Oracle && program.sourceExtension == SqlExtension::Dameng &&
          call.kind == ExprKind::Call && call.name.size() == 1 && !call.routineResolved &&
-         (call.nameQuoted.empty() || !call.nameQuoted.front()) && !call.distinct && !call.aggregateInputOrder &&
-         !call.window && !call.oracleMacroExpansion && !call.oracleCollectionSubscript;
+         (call.nameQuoted.empty() || !call.nameQuoted.front()) && !call.distinct && !call.extraOrEmpty().aggregateInputOrder &&
+         !call.extraOrEmpty().window && !call.oracleOrEmpty().macroExpansion && !call.oracleOrEmpty().collectionSubscript;
 }
 } // namespace
 

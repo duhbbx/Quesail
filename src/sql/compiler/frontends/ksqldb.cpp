@@ -576,7 +576,7 @@ void KsqlDbParser::queryTail(SelectStatement &query) {
   }
   if (eat("LIMIT")) {
     query.limit.syntax = LimitSyntax::LimitOffset;
-    query.limit.count = limitValue();
+    query.limit.count = Parser::limitValue();
   }
 }
 

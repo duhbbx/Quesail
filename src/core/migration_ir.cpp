@@ -2,9 +2,12 @@
 #include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 
-#include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
+#include <vector>
 
 namespace quesail {
 namespace {
@@ -285,59 +288,247 @@ QString extractParenSection(const QString &text, int openPos, int *closePosOut =
     return {};
 }
 
-template <typename Fn>
-QString transformCodeOutsideStrings(const QString &sql, Fn fn) {
-    QString out;
-    out.reserve(sql.size());
-    int pos = 0;
-    const int len = sql.size();
-    while (pos < len) {
-        const int nextQuote = sql.indexOf(QLatin1Char('\''), pos);
-        if (nextQuote < 0) {
-            out.append(fn(sql.mid(pos)));
-            break;
-        }
-        if (nextQuote > pos)
-            out.append(fn(sql.mid(pos, nextQuote - pos)));
-        int endQuote = nextQuote + 1;
-        while (endQuote < len) {
-            if (sql[endQuote] == QLatin1Char('\'')) {
-                if (endQuote + 1 < len && sql[endQuote + 1] == QLatin1Char('\''))
-                    endQuote += 2;
-                else {
-                    ++endQuote;
-                    break;
-                }
-            } else {
-                ++endQuote;
-            }
-        }
-        out.append(sql.mid(nextQuote, endQuote - nextQuote));
-        pos = endQuote;
+
+struct ByteEdit {
+    size_t begin = 0;
+    size_t end = 0;
+    QString replacement;
+};
+
+QString applyByteEdits(const QByteArray &bytes, std::vector<ByteEdit> edits) {
+    if (edits.empty())
+        return QString::fromUtf8(bytes);
+    std::sort(edits.begin(), edits.end(), [](const ByteEdit &a, const ByteEdit &b) {
+        if (a.begin != b.begin)
+            return a.begin < b.begin;
+        return a.end < b.end;
+    });
+    QByteArray out;
+    out.reserve(bytes.size());
+    size_t cursor = 0;
+    for (const auto &e : edits) {
+        if (e.begin < cursor || e.end < e.begin || e.end > size_t(bytes.size()))
+            continue;
+        out.append(bytes.constData() + cursor, int(e.begin - cursor));
+        out.append(e.replacement.toUtf8());
+        cursor = e.end;
     }
-    return out;
+    if (cursor < size_t(bytes.size()))
+        out.append(bytes.constData() + cursor, int(size_t(bytes.size()) - cursor));
+    return QString::fromUtf8(out);
 }
 
-QString replaceRegexOutsideStrings(const QString &sql, const QRegularExpression &rx,
-                                   const std::function<QString(const QRegularExpressionMatch &)> &replacer,
-                                   bool *changedOut = nullptr) {
-    if (changedOut)
-        *changedOut = false;
-    return transformCodeOutsideStrings(sql, [&](const QString &segment) -> QString {
-        QString rebuilt;
-        int last = 0;
-        for (auto it = rx.globalMatch(segment); it.hasNext();) {
-            const auto m = it.next();
-            rebuilt.append(segment.mid(last, m.capturedStart() - last));
-            const QString rep = replacer(m);
-            if (rep != m.captured(0) && changedOut)
-                *changedOut = true;
-            rebuilt.append(rep);
-            last = m.capturedEnd();
+int utf16OffsetForByte(const QByteArray &bytes, size_t bytePos) {
+    const size_t clamped = std::min(bytePos, size_t(bytes.size()));
+    return QString::fromUtf8(bytes.constData(), int(clamped)).size();
+}
+
+struct LexView {
+    QByteArray bytes;
+    sql::Dialect dialect = sql::Dialect::PostgreSQL;
+    std::vector<sql::Token> sig;
+
+    LexView(const QString &text, DatabaseKind kind)
+        : bytes(text.toUtf8()), dialect(scriptDialect(kind)) {
+        const auto lexed = sql::lex({bytes.constData(), size_t(bytes.size())}, dialect);
+        sig.reserve(lexed.tokens.size());
+        for (const auto &t : lexed.tokens) {
+            if (t.kind != sql::TokenKind::Comment)
+                sig.push_back(t);
         }
-        rebuilt.append(segment.mid(last));
-        return rebuilt;
-    });
+    }
+
+    size_t size() const { return sig.size(); }
+    bool empty() const { return sig.empty(); }
+
+    QString raw(size_t idx) const {
+        if (idx >= sig.size())
+            return {};
+        const auto &t = sig[idx];
+        return QString::fromUtf8(bytes.constData() + t.begin, int(t.end - t.begin));
+    }
+
+    QString upper(size_t idx) const { return raw(idx).toUpper(); }
+
+    bool isWord(size_t idx, const char *kw) const {
+        return idx < sig.size() && sig[idx].kind == sql::TokenKind::Word &&
+               raw(idx).compare(QLatin1String(kw), Qt::CaseInsensitive) == 0;
+    }
+
+    bool isSymbol(size_t idx, const char *sym) const {
+        return idx < sig.size() && sig[idx].kind == sql::TokenKind::Symbol &&
+               raw(idx) == QLatin1String(sym);
+    }
+
+    bool isIdentLike(size_t idx) const {
+        return idx < sig.size() &&
+               (sig[idx].kind == sql::TokenKind::Word || sig[idx].kind == sql::TokenKind::Identifier);
+    }
+
+    QString identText(size_t idx) const { return unquoteIdentToken(raw(idx)); }
+
+    QString sliceBytes(size_t begin, size_t end) const {
+        const size_t sz = size_t(bytes.size());
+        const size_t b = std::min(begin, sz);
+        const size_t e = std::min(std::max(b, end), sz);
+        return QString::fromUtf8(bytes.constData() + b, int(e - b));
+    }
+
+    QString sliceTokens(size_t startIdx, size_t endIdx) const {
+        if (startIdx >= sig.size() || startIdx >= endIdx)
+            return {};
+        const size_t clampedEnd = std::min(endIdx, sig.size());
+        return sliceBytes(sig[startIdx].begin, sig[clampedEnd - 1].end);
+    }
+
+    QString sliceFromToken(size_t startIdx) const {
+        if (startIdx >= sig.size())
+            return {};
+        return sliceBytes(sig[startIdx].begin, size_t(bytes.size()));
+    }
+
+    size_t skipParen(size_t openIdx) const {
+        if (!isSymbol(openIdx, "("))
+            return openIdx;
+        int depth = 0;
+        for (size_t k = openIdx; k < sig.size(); ++k) {
+            if (isSymbol(k, "("))
+                ++depth;
+            else if (isSymbol(k, ")")) {
+                --depth;
+                if (depth == 0)
+                    return k;
+            }
+        }
+        return sig.size();
+    }
+
+    bool readQualifiedName(size_t &idx, QString &schemaOut, QString &nameOut,
+                           int maxParts = 4, size_t endLimit = SIZE_MAX) const {
+        schemaOut.clear();
+        nameOut.clear();
+        const size_t limit = std::min(endLimit, sig.size());
+        if (idx >= limit || !isIdentLike(idx))
+            return false;
+        QStringList parts;
+        parts.append(identText(idx++));
+        while (parts.size() < maxParts && idx + 1 < limit && isSymbol(idx, ".") && isIdentLike(idx + 1)) {
+            parts.append(identText(idx + 1));
+            idx += 2;
+        }
+        if (parts.isEmpty() || parts.last().isEmpty())
+            return false;
+        nameOut = parts.last();
+        if (parts.size() >= 2)
+            schemaOut = parts.at(parts.size() - 2);
+        return true;
+    }
+
+    QString readSignedNumber(size_t &idx) const {
+        if (idx >= sig.size())
+            return {};
+        if ((isSymbol(idx, "-") || isSymbol(idx, "+")) && idx + 1 < sig.size() &&
+            sig[idx + 1].kind == sql::TokenKind::Number) {
+            const QString num = (isSymbol(idx, "-") ? QStringLiteral("-") : QString{}) + raw(idx + 1);
+            idx += 2;
+            return num;
+        }
+        if (sig[idx].kind == sql::TokenKind::Number) {
+            return raw(idx++);
+        }
+        return {};
+    }
+
+    QString unquoteStringToken(size_t idx) const {
+        if (idx >= sig.size() || sig[idx].kind != sql::TokenKind::String)
+            return {};
+        QString s = raw(idx);
+        if (s.size() >= 2 && (s[0] == QLatin1Char('N') || s[0] == QLatin1Char('n')) && s[1] == QLatin1Char('\''))
+            s.remove(0, 1);
+        if (s.size() >= 2 && s.startsWith(QLatin1Char('\'')) && s.endsWith(QLatin1Char('\'')))
+            s = s.mid(1, s.size() - 2).replace(QStringLiteral("''"), QStringLiteral("'"));
+        return s;
+    }
+
+    size_t skipTsqlPreambleStart() const {
+        size_t i = 0;
+        while (i < sig.size()) {
+            if (isWord(i, "GO")) {
+                ++i;
+                if (isSymbol(i, ";"))
+                    ++i;
+                continue;
+            }
+            if (isWord(i, "SET") && i + 2 < sig.size() &&
+                (isWord(i + 1, "ANSI_NULLS") || isWord(i + 1, "QUOTED_IDENTIFIER") || isWord(i + 1, "NOCOUNT")) &&
+                (isWord(i + 2, "ON") || isWord(i + 2, "OFF"))) {
+                i += 3;
+                if (isSymbol(i, ";"))
+                    ++i;
+                continue;
+            }
+            break;
+        }
+        return i;
+    }
+};
+
+std::unique_ptr<sql::compiler::Compilation> tryCompileStatement(DatabaseKind kind, const QString &sql) {
+    const auto dialect = compilerDialectFor(kind);
+    if (!dialect)
+        return {};
+    try {
+        sql::compiler::LanguageOptions opts;
+        if (const auto profile = compilerProfileFor(kind))
+            opts.extension = profile->extension;
+        return sql::compiler::compile(*dialect, sql.toStdString(), opts);
+    } catch (...) {
+        return {};
+    }
+}
+
+void splitQualifiedFromAst(const sql::compiler::ASTContext &ast,
+                           const sql::compiler::QualifiedName &qn,
+                           QString &schemaOut,
+                           QString &nameOut) {
+    schemaOut.clear();
+    nameOut.clear();
+    if (qn.empty())
+        return;
+    nameOut = QString::fromStdString(ast.identifier(qn.back().identifier));
+    if (qn.size() >= 2)
+        schemaOut = QString::fromStdString(ast.identifier(qn[qn.size() - 2].identifier));
+}
+
+bool startsWithBeginOrDeclare(const QString &sql, DatabaseKind kind) {
+    const LexView lv(sql, kind);
+    return !lv.empty() && (lv.isWord(0, "BEGIN") || lv.isWord(0, "DECLARE"));
+}
+
+QString rewriteNewOldDotToColon(const QString &sql, DatabaseKind kind) {
+    const LexView lv(sql, kind);
+    std::vector<ByteEdit> edits;
+    for (size_t i = 0; i + 1 < lv.size(); ++i) {
+        if ((lv.isWord(i, "NEW") || lv.isWord(i, "OLD")) && lv.isSymbol(i + 1, ".")) {
+            if (i > 0 && lv.isSymbol(i - 1, ":"))
+                continue;
+            edits.push_back({lv.sig[i].begin, lv.sig[i].end,
+                             QLatin1Char(':') + lv.upper(i)});
+        }
+    }
+    return applyByteEdits(lv.bytes, std::move(edits));
+}
+
+QString rewriteColonNewOldToBare(const QString &sql, DatabaseKind kind) {
+    const LexView lv(sql, kind);
+    std::vector<ByteEdit> edits;
+    for (size_t i = 0; i + 1 < lv.size(); ++i) {
+        if (lv.isSymbol(i, ":") && (lv.isWord(i + 1, "NEW") || lv.isWord(i + 1, "OLD"))) {
+            edits.push_back({lv.sig[i].begin, lv.sig[i + 1].end, lv.upper(i + 1)});
+            ++i;
+        }
+    }
+    return applyByteEdits(lv.bytes, std::move(edits));
 }
 
 QString normalizeBracketAndBacktickIdentsOutsideStrings(const QString &sql, DatabaseKind targetKind) {
@@ -502,67 +693,53 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
     if (sourceKind == K::SQLServer) {
         classifySqlServerBody(text, body);
         text = stripSqlServerUnicodePrefix(text);
-        static const QRegularExpression noCountRx(
-            QStringLiteral(R"(\bSET\s+NOCOUNT\s+(?:ON|OFF)\b\s*;?)"),
-            QRegularExpression::CaseInsensitiveOption);
-        text = replaceRegexOutsideStrings(text, noCountRx, [](const QRegularExpressionMatch &) { return QString{}; });
-        static const QRegularExpression isNullRx(
-            QStringLiteral(R"(\bISNULL\s*\()"), QRegularExpression::CaseInsensitiveOption);
-        text = replaceRegexOutsideStrings(text, isNullRx, [](const QRegularExpressionMatch &) {
-            return QStringLiteral("COALESCE(");
-        });
+        const LexView lv(text, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i < lv.size(); ++i) {
+            if (lv.isWord(i, "SET") && i + 2 < lv.size() && lv.isWord(i + 1, "NOCOUNT") &&
+                (lv.isWord(i + 2, "ON") || lv.isWord(i + 2, "OFF"))) {
+                size_t endByte = lv.sig[i + 2].end;
+                if (i + 3 < lv.size() && lv.isSymbol(i + 3, ";"))
+                    endByte = lv.sig[i + 3].end;
+                edits.push_back({lv.sig[i].begin, endByte, {}});
+                i += (i + 3 < lv.size() && lv.isSymbol(i + 3, ";")) ? 3 : 2;
+                continue;
+            }
+            if (lv.isWord(i, "ISNULL") && i + 1 < lv.size() && lv.isSymbol(i + 1, "(")) {
+                edits.push_back({lv.sig[i].begin, lv.sig[i + 1].end, QStringLiteral("COALESCE(")});
+                ++i;
+            }
+        }
+        text = applyByteEdits(lv.bytes, std::move(edits));
     }
     if (usesOracleStyleDdl(sourceKind)) {
-        static const QRegularExpression nvlRx(QStringLiteral(R"(\bNVL\s*\()"),
-                                              QRegularExpression::CaseInsensitiveOption);
-        text = replaceRegexOutsideStrings(text, nvlRx, [](const QRegularExpressionMatch &) {
-            return QStringLiteral("COALESCE(");
-        });
+        const LexView lv(text, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i + 1 < lv.size(); ++i) {
+            if (lv.isWord(i, "NVL") && lv.isSymbol(i + 1, "(")) {
+                edits.push_back({lv.sig[i].begin, lv.sig[i + 1].end, QStringLiteral("COALESCE(")});
+                ++i;
+            }
+        }
+        text = applyByteEdits(lv.bytes, std::move(edits));
     }
     if (isMySqlFamily(sourceKind)) {
-        static const QRegularExpression ifNullRx(QStringLiteral(R"(\bIFNULL\s*\()"),
-                                                 QRegularExpression::CaseInsensitiveOption);
-        text = replaceRegexOutsideStrings(text, ifNullRx, [](const QRegularExpressionMatch &) {
-            return QStringLiteral("COALESCE(");
-        });
+        const LexView lv(text, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i + 1 < lv.size(); ++i) {
+            if (lv.isWord(i, "IFNULL") && lv.isSymbol(i + 1, "(")) {
+                edits.push_back({lv.sig[i].begin, lv.sig[i + 1].end, QStringLiteral("COALESCE(")});
+                ++i;
+            }
+        }
+        text = applyByteEdits(lv.bytes, std::move(edits));
     }
     body.sql = text.trimmed();
     if (sourceKind != K::SQLServer && !usesOracleStyleDdl(sourceKind) &&
         !usesPostgresStyleDdl(sourceKind) && !isMySqlFamily(sourceKind))
         return body;
 
-    static const QRegularExpression tsqlTimeCallRx(
-        QStringLiteral(R"(\b(?:GETDATE|SYSDATETIME|GETUTCDATE|SYSUTCDATETIME)\s*\(\s*\))"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression oracleTimeCallRx(
-        QStringLiteral(R"(\b(?:SYSDATE|SYSTIMESTAMP)\b)"), QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression mysqlTimeCallRx(
-        QStringLiteral(R"(\b(?:NOW|UTC_TIMESTAMP)\s*\(\s*(?:\d+\s*)?\))"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression nonExecLiteralRx(
-        QStringLiteral(R"sql('(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/)sql"));
-    static const QRegularExpression quotedIdentRx(
-        QStringLiteral(R"sql("(?:""|[^"])*"|\[(?:[^\]]|\]\])*\])sql"));
-
-    QVector<QPair<int, int>> nonExecSpans;
-    QString mask = body.sql;
-    for (auto it = nonExecLiteralRx.globalMatch(body.sql); it.hasNext();) {
-        const auto m = it.next();
-        nonExecSpans.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedEnd())});
-        mask.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), QLatin1Char(' ')));
-    }
-    for (auto it = quotedIdentRx.globalMatch(mask); it.hasNext();) {
-        const auto m = it.next();
-        mask.replace(m.capturedStart(), m.capturedLength(), QString(m.capturedLength(), QLatin1Char(' ')));
-    }
-
-    auto insideNonExec = [&](int pos) {
-        for (const auto &span : nonExecSpans) {
-            if (pos >= span.first && pos < span.second)
-                return true;
-        }
-        return false;
-    };
+    const LexView lv(body.sql, sourceKind);
     auto overlapsExisting = [&](int start, int length) {
         const int end = start + length;
         for (const auto &c : body.temporalCalls) {
@@ -571,40 +748,85 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
         }
         return false;
     };
+    auto addSpanIf = [&](size_t byteBegin, size_t byteEnd, const DefaultExprIR &ir) {
+        const int uStart = utf16OffsetForByte(lv.bytes, byteBegin);
+        const int uEnd = utf16OffsetForByte(lv.bytes, byteEnd);
+        const int uLen = uEnd - uStart;
+        if (uLen > 0 && !overlapsExisting(uStart, uLen))
+            body.temporalCalls.append({uStart, uLen, ir});
+    };
 
     // Sequence expressions inside routine bodies (NEXT VALUE FOR / nextval('...') / qual.NEXTVAL)
-    static const QRegularExpression routineSeqRx(
-        QStringLiteral(
-            R"sql((?:\bNEXT\s+VALUE\s+FOR\s+(?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)|\bnextval\s*\(\s*\(*\s*'(?:''|[^'])*'(?:\s*::[A-Za-z_][A-Za-z0-9_ ()\[\]"]*)?\s*\)*\s*\)|(?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[A-Za-z_][\w$#]*)\s*\.\s*){1,2}"?NEXTVAL"?\b))sql"),
-        QRegularExpression::CaseInsensitiveOption);
-    for (auto it = routineSeqRx.globalMatch(body.sql); it.hasNext();) {
-        const auto m = it.next();
-        const int start = static_cast<int>(m.capturedStart());
-        const int len = static_cast<int>(m.capturedLength());
-        if (insideNonExec(start) || overlapsExisting(start, len))
+    for (size_t i = 0; i < lv.size(); ++i) {
+        if (lv.isWord(i, "NEXT") && i + 3 < lv.size() &&
+            lv.isWord(i + 1, "VALUE") && lv.isWord(i + 2, "FOR")) {
+            size_t k = i + 3;
+            QString sch, seq;
+            if (lv.readQualifiedName(k, sch, seq, 2)) {
+                const QString rawExpr = lv.sliceBytes(lv.sig[i].begin, lv.sig[k - 1].end);
+                const DefaultExprIR ir = parseDefaultExprToIr(rawExpr, sourceKind);
+                if (ir.kind == DefaultExprKind::SequenceNextVal)
+                    addSpanIf(lv.sig[i].begin, lv.sig[k - 1].end, ir);
+                i = k - 1;
+                continue;
+            }
+        }
+        if (lv.isWord(i, "nextval") && i + 2 < lv.size() && lv.isSymbol(i + 1, "(")) {
+            const size_t closeIdx = lv.skipParen(i + 1);
+            if (closeIdx < lv.size()) {
+                const QString rawExpr = lv.sliceBytes(lv.sig[i].begin, lv.sig[closeIdx].end);
+                const DefaultExprIR ir = parseDefaultExprToIr(rawExpr, sourceKind);
+                if (ir.kind == DefaultExprKind::SequenceNextVal)
+                    addSpanIf(lv.sig[i].begin, lv.sig[closeIdx].end, ir);
+                i = closeIdx;
+                continue;
+            }
+        }
+        if (i >= 2 && lv.isSymbol(i - 1, ".") && lv.isIdentLike(i - 2) &&
+            (lv.isWord(i, "NEXTVAL") ||
+             (lv.sig[i].kind == sql::TokenKind::Identifier &&
+              lv.identText(i).compare(QLatin1String("NEXTVAL"), Qt::CaseInsensitive) == 0))) {
+            size_t startIdx = i - 2;
+            if (startIdx >= 2 && lv.isSymbol(startIdx - 1, ".") && lv.isIdentLike(startIdx - 2))
+                startIdx -= 2;
+            const QString rawExpr = lv.sliceBytes(lv.sig[startIdx].begin, lv.sig[i].end);
+            const DefaultExprIR ir = parseDefaultExprToIr(rawExpr, sourceKind);
+            if (ir.kind == DefaultExprKind::SequenceNextVal)
+                addSpanIf(lv.sig[startIdx].begin, lv.sig[i].end, ir);
             continue;
-        const QString rawExpr = body.sql.mid(start, len);
-        const DefaultExprIR ir = parseDefaultExprToIr(rawExpr, sourceKind);
-        if (ir.kind == DefaultExprKind::SequenceNextVal)
-            body.temporalCalls.append({start, len, ir});
+        }
     }
 
     if (sourceKind == K::SQLServer || usesOracleStyleDdl(sourceKind) || isMySqlFamily(sourceKind)) {
-        const auto &timeCallRx = (sourceKind == K::SQLServer)
-                                     ? tsqlTimeCallRx
-                                     : (isMySqlFamily(sourceKind) ? mysqlTimeCallRx : oracleTimeCallRx);
-        auto calls = timeCallRx.globalMatch(mask);
-        while (calls.hasNext()) {
-            const auto call = calls.next();
-            const int start = static_cast<int>(call.capturedStart());
-            const int len = static_cast<int>(call.capturedLength());
-            if (overlapsExisting(start, len))
-                continue;
-            const QString cap = call.captured();
-            DefaultExprIR timeIr = parseDefaultExprToIr(cap, sourceKind);
-            if (cap.toUpper().startsWith(QLatin1String("UTC_TIMESTAMP")))
-                timeIr.kind = DefaultExprKind::CurrentUtcTimestamp;
-            body.temporalCalls.append({start, len, timeIr});
+        for (size_t i = 0; i < lv.size(); ++i) {
+            if (sourceKind == K::SQLServer) {
+                if ((lv.isWord(i, "GETDATE") || lv.isWord(i, "SYSDATETIME") ||
+                     lv.isWord(i, "GETUTCDATE") || lv.isWord(i, "SYSUTCDATETIME")) &&
+                    i + 2 < lv.size() && lv.isSymbol(i + 1, "(") && lv.isSymbol(i + 2, ")")) {
+                    const QString rawExpr = lv.sliceBytes(lv.sig[i].begin, lv.sig[i + 2].end);
+                    addSpanIf(lv.sig[i].begin, lv.sig[i + 2].end,
+                              parseDefaultExprToIr(rawExpr, sourceKind));
+                    i += 2;
+                }
+            } else if (isMySqlFamily(sourceKind)) {
+                if ((lv.isWord(i, "NOW") || lv.isWord(i, "UTC_TIMESTAMP")) &&
+                    i + 1 < lv.size() && lv.isSymbol(i + 1, "(")) {
+                    const size_t closeIdx = lv.skipParen(i + 1);
+                    if (closeIdx < lv.size() &&
+                        (closeIdx == i + 2 || (closeIdx == i + 3 && lv.sig[i + 2].kind == sql::TokenKind::Number))) {
+                        const QString rawExpr = lv.sliceBytes(lv.sig[i].begin, lv.sig[closeIdx].end);
+                        DefaultExprIR timeIr = parseDefaultExprToIr(rawExpr, sourceKind);
+                        if (lv.isWord(i, "UTC_TIMESTAMP"))
+                            timeIr.kind = DefaultExprKind::CurrentUtcTimestamp;
+                        addSpanIf(lv.sig[i].begin, lv.sig[closeIdx].end, timeIr);
+                        i = closeIdx;
+                    }
+                }
+            } else if (lv.isWord(i, "SYSDATE") || lv.isWord(i, "SYSTIMESTAMP")) {
+                const QString rawExpr = lv.raw(i);
+                addSpanIf(lv.sig[i].begin, lv.sig[i].end,
+                          parseDefaultExprToIr(rawExpr, sourceKind));
+            }
         }
     }
 
@@ -621,16 +843,21 @@ QString renderRoutineBody(const RoutineBodyIR &body, DatabaseKind targetKind) {
 }
 
 QString terminateDmsqlBlock(QString body) {
-    static const QRegularExpression endRx(
-        QStringLiteral(R"(\bEND\s*;?\s*$)"), QRegularExpression::CaseInsensitiveOption);
-    const auto end = endRx.match(body);
-    if (end.hasMatch()) {
-        QString beforeEnd = body.left(end.capturedStart()).trimmed();
-        if (beforeEnd.endsWith(QStringLiteral("BEGIN"), Qt::CaseInsensitive))
-            beforeEnd += QStringLiteral("\n  NULL;");
-        else if (!beforeEnd.endsWith(QLatin1Char(';')))
-            beforeEnd += QLatin1Char(';');
-        return beforeEnd + QStringLiteral("\nEND;");
+    const LexView lv(body, K::Dameng);
+    if (!lv.empty()) {
+        size_t endIdx = lv.size();
+        if (lv.isSymbol(lv.size() - 1, ";") && lv.size() >= 2 && lv.isWord(lv.size() - 2, "END"))
+            endIdx = lv.size() - 2;
+        else if (lv.isWord(lv.size() - 1, "END"))
+            endIdx = lv.size() - 1;
+        if (endIdx < lv.size()) {
+            QString beforeEnd = lv.sliceBytes(0, lv.sig[endIdx].begin).trimmed();
+            if (endIdx > 0 && lv.isWord(endIdx - 1, "BEGIN"))
+                beforeEnd += QStringLiteral("\n  NULL;");
+            else if (!beforeEnd.endsWith(QLatin1Char(';')))
+                beforeEnd += QLatin1Char(';');
+            return beforeEnd + QStringLiteral("\nEND;");
+        }
     }
     body = body.trimmed();
     if (!body.endsWith(QLatin1Char(';')))
@@ -664,12 +891,22 @@ int countTriggerBodyStatements(const QString &bodySql, DatabaseKind sourceKind) 
 }
 
 QString rewriteMysqlSetRowAssignments(const QString &body, bool oracleColonPrefix) {
-    static const QRegularExpression setRowRx(
-        QStringLiteral("(?i)\\bSET\\s+(NEW|OLD)\\s*\\.\\s*([`\"\\[]?[^`\"\\[\\].\\s=]+[`\"\\]]?)\\s*="));
-    return replaceRegexOutsideStrings(body, setRowRx, [oracleColonPrefix](const QRegularExpressionMatch &m) {
-        const QString prefix = oracleColonPrefix ? QStringLiteral(":") : QString();
-        return prefix + m.captured(1).toUpper() + QLatin1Char('.') + m.captured(2) + QStringLiteral(" :=");
-    });
+    const LexView lv(body, K::MySQL);
+    std::vector<ByteEdit> edits;
+    for (size_t i = 0; i + 4 < lv.size(); ++i) {
+        if (lv.isWord(i, "SET") &&
+            (lv.isWord(i + 1, "NEW") || lv.isWord(i + 1, "OLD")) &&
+            lv.isSymbol(i + 2, ".") &&
+            lv.isIdentLike(i + 3) &&
+            lv.isSymbol(i + 4, "=")) {
+            const QString prefix = oracleColonPrefix ? QStringLiteral(":") : QString();
+            const QString replacement = prefix + lv.upper(i + 1) + QLatin1Char('.') +
+                                        lv.raw(i + 3) + QStringLiteral(" :=");
+            edits.push_back({lv.sig[i].begin, lv.sig[i + 4].end, replacement});
+            i += 4;
+        }
+    }
+    return applyByteEdits(lv.bytes, std::move(edits));
 }
 
 QString ensurePgTriggerFunctionBody(QString body, bool rowLevel, const QStringList &events) {
@@ -713,89 +950,153 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
 
     QString work = ir.rawSource;
 
-    // Strip PostgreSQL explicit type casts on literals/sequences (e.g. 'active'::character varying, nextval('s'::regclass)).
-    static const QRegularExpression pgCastRx(
-        QStringLiteral(R"(::[A-Za-z_][A-Za-z0-9_ ]*(?:\([^)]*\))?(?:\[\])*)"));
-    if (isPostgresFamily(sourceKind) || work.contains(QStringLiteral("::")))
-        work.remove(pgCastRx);
+    // Strip PostgreSQL explicit type casts on literals/sequences outside strings
+    // (e.g. 'active'::character varying, nextval('s'::regclass)).
+    if (isPostgresFamily(sourceKind) || work.contains(QStringLiteral("::"))) {
+        const LexView lv(work, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i + 1 < lv.size(); ++i) {
+            if (!lv.isSymbol(i, "::"))
+                continue;
+            if (!lv.isIdentLike(i + 1))
+                continue;
+            size_t k = i + 2;
+            while (k < lv.size() && lv.isIdentLike(k) &&
+                   (lv.isWord(k, "VARYING") || lv.isWord(k, "PRECISION") ||
+                    lv.isWord(k, "ZONE") || lv.isWord(k, "WITH") ||
+                    lv.isWord(k, "WITHOUT") || lv.isWord(k, "TIME"))) {
+                ++k;
+            }
+            if (k < lv.size() && lv.isSymbol(k, "(")) {
+                const size_t closeIdx = lv.skipParen(k);
+                if (closeIdx < lv.size())
+                    k = closeIdx + 1;
+            }
+            while (k + 1 < lv.size() && lv.isSymbol(k, "[") && lv.isSymbol(k + 1, "]"))
+                k += 2;
+            edits.push_back({lv.sig[i].begin, lv.sig[k - 1].end, {}});
+            i = k - 1;
+        }
+        work = applyByteEdits(lv.bytes, std::move(edits));
+    }
     work = stripOuterBalancedParens(work);
 
-    // 1. Sequence NEXTVAL defaults across dialects
-    static const QRegularExpression sqlServerNextValRx(
-        QStringLiteral("^NEXT\\s+VALUE\\s+FOR\\s+(.+)$"), QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = sqlServerNextValRx.match(work); m.hasMatch()) {
-        const auto [sch, seq] = splitQualifiedNameParts(m.captured(1));
-        if (!seq.isEmpty()) {
-            ir.kind = DefaultExprKind::SequenceNextVal;
-            ir.sequenceSchema = sch;
-            ir.sequenceName = seq;
-            return ir;
-        }
-    }
-
-    static const QRegularExpression pgNextValRx(
-        QStringLiteral(R"(^nextval\s*\(\s*\(*\s*'((?:''|[^'])*)'\s*\)*\s*\)$)"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = pgNextValRx.match(work); m.hasMatch()) {
-        QString seqText = m.captured(1);
-        seqText.replace(QStringLiteral("''"), QStringLiteral("'"));
-        const auto [sch, seq] = splitQualifiedNameParts(seqText);
-        if (!seq.isEmpty()) {
-            ir.kind = DefaultExprKind::SequenceNextVal;
-            ir.sequenceSchema = sch;
-            ir.sequenceName = seq;
-            return ir;
-        }
-    }
-
-    static const QRegularExpression oraNextValRx(
-        QStringLiteral(R"(^(.+)\."?NEXTVAL"?$)"), QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = oraNextValRx.match(work); m.hasMatch()) {
-        const auto [sch, seq] = splitQualifiedNameParts(m.captured(1));
-        if (!seq.isEmpty()) {
-            ir.kind = DefaultExprKind::SequenceNextVal;
-            ir.sequenceSchema = sch;
-            ir.sequenceName = seq;
-            return ir;
-        }
-    }
-
-    // 2. UUID generation functions
-    const QString upper = work.toUpper();
-    if (upper.contains(QStringLiteral("SYS_GUID")) ||
-        upper.contains(QStringLiteral("NEWID(")) || upper.contains(QStringLiteral("NEWSEQUENTIALID(")) ||
-        upper.contains(QStringLiteral("GEN_RANDOM_UUID")) || upper.contains(QStringLiteral("UUID("))) {
-        ir.kind = DefaultExprKind::Uuid;
+    const LexView lv(work, sourceKind);
+    if (lv.empty()) {
+        ir.kind = DefaultExprKind::RawExpression;
         ir.value = work;
         return ir;
     }
 
-    // 3. Temporal keywords / functions (strip optional fractional precision e.g. CURRENT_TIMESTAMP(6), NOW(6))
-    static const QRegularExpression emptyOrPrecCallRx(QStringLiteral(R"(\s*\(\s*(?:\d+\s*)?\)$)"));
-    QString timeFunction = upper;
-    timeFunction.replace(emptyOrPrecCallRx, QStringLiteral("()"));
-    if (sourceKind == K::SQLServer && (timeFunction == QLatin1String("SYSUTCDATETIME()") ||
-                                      timeFunction == QLatin1String("GETUTCDATE()"))) {
+    // 1. Sequence NEXTVAL defaults across dialects
+    if (lv.size() >= 4 && lv.isWord(0, "NEXT") && lv.isWord(1, "VALUE") && lv.isWord(2, "FOR")) {
+        size_t k = 3;
+        QString sch, seq;
+        if (lv.readQualifiedName(k, sch, seq) && k == lv.size()) {
+            ir.kind = DefaultExprKind::SequenceNextVal;
+            ir.sequenceSchema = sch;
+            ir.sequenceName = seq;
+            return ir;
+        }
+    }
+
+    if (lv.isWord(0, "nextval") && lv.size() >= 4 && lv.isSymbol(1, "(") &&
+        lv.skipParen(1) == lv.size() - 1) {
+        size_t innerStart = 2;
+        size_t innerEnd = lv.size() - 1;
+        while (innerStart + 1 < innerEnd && lv.isSymbol(innerStart, "(") &&
+               lv.skipParen(innerStart) == innerEnd - 1) {
+            ++innerStart;
+            --innerEnd;
+        }
+        if (innerStart + 1 == innerEnd && lv.sig[innerStart].kind == sql::TokenKind::String) {
+            const auto [sch, seq] = splitQualifiedNameParts(lv.unquoteStringToken(innerStart));
+            if (!seq.isEmpty()) {
+                ir.kind = DefaultExprKind::SequenceNextVal;
+                ir.sequenceSchema = sch;
+                ir.sequenceName = seq;
+                return ir;
+            }
+        }
+    }
+
+    if (lv.size() >= 3 && lv.isSymbol(lv.size() - 2, ".") &&
+        (lv.isWord(lv.size() - 1, "NEXTVAL") ||
+         (lv.sig[lv.size() - 1].kind == sql::TokenKind::Identifier &&
+          lv.identText(lv.size() - 1).compare(QLatin1String("NEXTVAL"), Qt::CaseInsensitive) == 0))) {
+        size_t k = 0;
+        QString sch, seq;
+        if (lv.readQualifiedName(k, sch, seq, 4, lv.size() - 2) &&
+            k == lv.size() - 2 && !seq.isEmpty()) {
+            ir.kind = DefaultExprKind::SequenceNextVal;
+            ir.sequenceSchema = sch;
+            ir.sequenceName = seq;
+            return ir;
+        }
+    }
+
+    // Check compiler expression AST for normalized SQL functions/literals where useful
+    if (const auto compiled = tryCompileStatement(sourceKind, QStringLiteral("SELECT ") + work)) {
+        if (!compiled->statements.empty()) {
+            const auto &q = compiled->statements.front();
+            if (!q.projections.empty() && q.projections.front().expression != 0 &&
+                q.projections.front().expression <= compiled->ast.size()) {
+                const auto &e = compiled->ast.expression(q.projections.front().expression);
+                if (e.kind == sql::compiler::ExprKind::Null ||
+                    e.kind == sql::compiler::ExprKind::Boolean) {
+                    ir.kind = DefaultExprKind::Literal;
+                    ir.value = work;
+                    return ir;
+                }
+            }
+        }
+    }
+
+    // 2. UUID generation functions (scan tokens outside strings/quoted identifiers)
+    for (size_t i = 0; i < lv.size(); ++i) {
+        if (lv.sig[i].kind != sql::TokenKind::Word)
+            continue;
+        const QString w = lv.upper(i);
+        if (w == QLatin1String("SYS_GUID") ||
+            ((w == QLatin1String("NEWID") || w == QLatin1String("NEWSEQUENTIALID") ||
+              w == QLatin1String("GEN_RANDOM_UUID") || w == QLatin1String("UUID") ||
+              w == QLatin1String("UUID_GENERATE_V4")) &&
+             i + 1 < lv.size() && lv.isSymbol(i + 1, "("))) {
+            ir.kind = DefaultExprKind::Uuid;
+            ir.value = work;
+            return ir;
+        }
+    }
+
+    // 3. Temporal keywords / functions (including optional precision e.g. NOW(6))
+    const bool emptyZeroArgCall =
+        (lv.size() == 3 && lv.sig[0].kind == sql::TokenKind::Word &&
+         lv.isSymbol(1, "(") && lv.isSymbol(2, ")")) ||
+        (lv.size() == 4 && lv.sig[0].kind == sql::TokenKind::Word &&
+         lv.isSymbol(1, "(") && lv.sig[2].kind == sql::TokenKind::Number &&
+         lv.isSymbol(3, ")"));
+    const QString headWord = lv.sig[0].kind == sql::TokenKind::Word ? lv.upper(0) : QString{};
+    if ((lv.size() == 1 || emptyZeroArgCall) &&
+        (headWord == QLatin1String("GETUTCDATE") || headWord == QLatin1String("SYSUTCDATETIME") ||
+         headWord == QLatin1String("UTC_TIMESTAMP"))) {
         ir.kind = DefaultExprKind::CurrentUtcTimestamp;
         return ir;
     }
-    if (timeFunction == QLatin1String("GETUTCDATE()") || timeFunction == QLatin1String("SYSUTCDATETIME()")) {
-        ir.kind = DefaultExprKind::CurrentUtcTimestamp;
-        return ir;
-    }
-    if (timeFunction == QLatin1String("CURRENT_TIMESTAMP") || timeFunction == QLatin1String("CURRENT_TIMESTAMP()") ||
-        timeFunction == QLatin1String("NOW()") || timeFunction == QLatin1String("GETDATE()") ||
-        timeFunction == QLatin1String("SYSDATETIME()") || timeFunction == QLatin1String("SYSDATETIMEOFFSET()") ||
-        timeFunction == QLatin1String("SYSDATE") || timeFunction == QLatin1String("SYSTIMESTAMP") ||
-        timeFunction == QLatin1String("LOCALTIMESTAMP") || timeFunction == QLatin1String("LOCALTIMESTAMP()")) {
+    if ((lv.size() == 1 || emptyZeroArgCall) &&
+        (headWord == QLatin1String("CURRENT_TIMESTAMP") || headWord == QLatin1String("NOW") ||
+         headWord == QLatin1String("GETDATE") || headWord == QLatin1String("SYSDATETIME") ||
+         headWord == QLatin1String("SYSDATETIMEOFFSET") || headWord == QLatin1String("SYSDATE") ||
+         headWord == QLatin1String("SYSTIMESTAMP") || headWord == QLatin1String("LOCALTIMESTAMP"))) {
         ir.kind = DefaultExprKind::CurrentTimestamp;
         return ir;
     }
-    if (upper == QLatin1String("CURRENT_DATE") || upper == QLatin1String("CURRENT_DATE()")) {
+    if ((lv.size() == 1 || emptyZeroArgCall) &&
+        (headWord == QLatin1String("CURRENT_DATE") || headWord == QLatin1String("CURDATE"))) {
         ir.kind = DefaultExprKind::CurrentDate;
         return ir;
     }
-    if (upper == QLatin1String("CURRENT_TIME") || upper == QLatin1String("CURRENT_TIME()")) {
+    if ((lv.size() == 1 || emptyZeroArgCall) &&
+        (headWord == QLatin1String("CURRENT_TIME") || headWord == QLatin1String("CURTIME"))) {
         ir.kind = DefaultExprKind::CurrentTime;
         return ir;
     }
@@ -804,18 +1105,31 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
     if (sourceKind == K::SQLServer)
         work = stripSqlServerUnicodePrefix(work);
 
-    static const QRegularExpression mysqlBitLitRx(
-        QStringLiteral("^b'([01])'$"), QRegularExpression::CaseInsensitiveOption);
-    if (const auto bm = mysqlBitLitRx.match(work); bm.hasMatch()) {
+    if (work.compare(QLatin1String("b'0'"), Qt::CaseInsensitive) == 0) {
         ir.kind = DefaultExprKind::Literal;
-        ir.value = bm.captured(1);
+        ir.value = QStringLiteral("0");
+        return ir;
+    }
+    if (work.compare(QLatin1String("b'1'"), Qt::CaseInsensitive) == 0) {
+        ir.kind = DefaultExprKind::Literal;
+        ir.value = QStringLiteral("1");
         return ir;
     }
 
-    static const QRegularExpression simpleLiteralRx(
-        QStringLiteral("^(?:-?\\d+(?:\\.\\d+)?|'(?:''|[^'])*'|NULL|TRUE|FALSE)$"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (simpleLiteralRx.match(work).hasMatch()) {
+    const LexView litLv(work, sourceKind);
+    bool isSimpleLiteral = false;
+    if (litLv.size() == 1) {
+        const auto k = litLv.sig[0].kind;
+        if (k == sql::TokenKind::Number || k == sql::TokenKind::String ||
+            litLv.isWord(0, "NULL") || litLv.isWord(0, "TRUE") || litLv.isWord(0, "FALSE")) {
+            isSimpleLiteral = true;
+        }
+    } else if (litLv.size() == 2 && litLv.isSymbol(0, "-") &&
+               litLv.sig[1].kind == sql::TokenKind::Number) {
+        isSimpleLiteral = true;
+    }
+
+    if (isSimpleLiteral) {
         ir.kind = DefaultExprKind::Literal;
         ir.value = work;
     } else {
@@ -904,64 +1218,200 @@ SequenceSpecIR parseSequenceDdlToIr(const QString &ddl, DatabaseKind sourceKind)
     if (trimmed.isEmpty())
         return spec;
 
-    static const QRegularExpression headRx(
-        QStringLiteral("^\\s*(?:CREATE(?:\\s+OR\\s+REPLACE)?|ALTER)\\s+SEQUENCE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?((?:(?:[`\"\\[]?[^`\"\\[\\].\\s;]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s;]+[`\"\\]]?)([\\s\\S]*)$"),
-        QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpressionMatch hm = headRx.match(trimmed);
-    if (!hm.hasMatch())
+    const LexView lv(trimmed, sourceKind);
+    size_t i = 0;
+    if (lv.isWord(i, "CREATE")) {
+        ++i;
+        if (lv.isWord(i, "OR") && lv.isWord(i + 1, "REPLACE"))
+            i += 2;
+    } else if (lv.isWord(i, "ALTER")) {
+        ++i;
+    } else {
         return spec;
-
-    const auto [sch, seq] = splitQualifiedNameParts(hm.captured(1));
-    if (seq.isEmpty())
+    }
+    if (!lv.isWord(i, "SEQUENCE"))
         return spec;
+    ++i;
+    if (lv.isWord(i, "IF") && lv.isWord(i + 1, "NOT") && lv.isWord(i + 2, "EXISTS"))
+        i += 3;
 
+    if (!lv.readQualifiedName(i, spec.schema, spec.name) || spec.name.isEmpty())
+        return spec;
     spec.parsed = true;
-    spec.schema = sch;
-    spec.name = seq;
-    QString rest = hm.captured(2);
-    if (rest.endsWith(QLatin1Char(';')))
-        rest.chop(1);
 
-    if (const auto m = QRegularExpression(
-            QStringLiteral("\\bAS\\s+(BIGINT|INTEGER|INT|SMALLINT|TINYINT|NUMBER(?:\\s*\\([^)]*\\))?|NUMERIC(?:\\s*\\([^)]*\\))?|DECIMAL(?:\\s*\\([^)]*\\))?)\\b"),
-            QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.dataType = m.captured(1).simplified().toUpper();
+    // Try SQL compiler DDL AST first for sequence name & options when available
+    if (const auto compiled = tryCompileStatement(sourceKind, trimmed)) {
+        if (!compiled->statements.empty() && compiled->statements.front().ddl &&
+            compiled->statements.front().ddl->object == sql::compiler::ObjectKind::Sequence) {
+            const auto &ddlAst = *compiled->statements.front().ddl;
+            if (!ddlAst.name.empty())
+                splitQualifiedFromAst(compiled->ast, ddlAst.name, spec.schema, spec.name);
+            if (!ddlAst.postgresSequenceType.empty())
+                spec.dataType = QString::fromStdString(ddlAst.postgresSequenceType).simplified().toUpper();
+            for (const auto &[optKind, exprId] : ddlAst.sequenceOptions) {
+                QString valStr;
+                if (exprId > 0 && exprId <= compiled->ast.size()) {
+                    const auto sv = compiled->source.slice(compiled->ast.expression(exprId).range);
+                    if (!sv.empty())
+                        valStr = QString::fromUtf8(sv.data(), int(sv.size())).trimmed();
+                }
+                using SOK = sql::compiler::SequenceOptionKind;
+                switch (optKind) {
+                case SOK::Start:
+                case SOK::Restart:
+                    if (!valStr.isEmpty())
+                        spec.startWith = valStr;
+                    break;
+                case SOK::Increment:
+                    if (!valStr.isEmpty())
+                        spec.incrementBy = valStr;
+                    break;
+                case SOK::Minimum:
+                    if (!valStr.isEmpty()) {
+                        spec.minValue = valStr;
+                        spec.noMinValue = false;
+                    }
+                    break;
+                case SOK::NoMinimum:
+                    spec.noMinValue = true;
+                    break;
+                case SOK::Maximum:
+                    if (!valStr.isEmpty()) {
+                        spec.maxValue = valStr;
+                        spec.noMaxValue = false;
+                    }
+                    break;
+                case SOK::NoMaximum:
+                    spec.noMaxValue = true;
+                    break;
+                case SOK::Cache:
+                    if (!valStr.isEmpty()) {
+                        spec.cacheSize = valStr;
+                        spec.noCache = false;
+                    }
+                    break;
+                case SOK::NoCache:
+                    spec.noCache = true;
+                    break;
+                case SOK::Cycle:
+                    spec.cycle = true;
+                    break;
+                case SOK::NoCycle:
+                    spec.cycle = false;
+                    break;
+                case SOK::Order:
+                    spec.ordered = true;
+                    break;
+                case SOK::NoOrder:
+                    spec.ordered = false;
+                    break;
+                }
+            }
+        }
     }
-    if (const auto m = QRegularExpression(QStringLiteral("\\b(?:START|RESTART)\\s+WITH\\s+(-?\\d+)\\b"),
-                                          QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.startWith = m.captured(1);
-    }
-    if (const auto m = QRegularExpression(QStringLiteral("\\bINCREMENT\\s+BY\\s+(-?\\d+)\\b"),
-                                          QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.incrementBy = m.captured(1);
-    }
-    if (QRegularExpression(QStringLiteral("\\bNO\\s*MINVALUE\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.noMinValue = true;
-    } else if (const auto m = QRegularExpression(QStringLiteral("\\bMINVALUE\\s+(-?\\d+)\\b"),
-                                                 QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.minValue = m.captured(1);
-    }
-    if (QRegularExpression(QStringLiteral("\\bNO\\s*MAXVALUE\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.noMaxValue = true;
-    } else if (const auto m = QRegularExpression(QStringLiteral("\\bMAXVALUE\\s+(-?\\d+)\\b"),
-                                                 QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.maxValue = m.captured(1);
-    }
-    if (QRegularExpression(QStringLiteral("\\bNO\\s*CACHE\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.noCache = true;
-    } else if (const auto m = QRegularExpression(QStringLiteral("\\bCACHE\\s+(\\d+)\\b"),
-                                                 QRegularExpression::CaseInsensitiveOption).match(rest); m.hasMatch()) {
-        spec.cacheSize = m.captured(1);
-    }
-    if (QRegularExpression(QStringLiteral("\\bNO\\s*CYCLE\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.cycle = false;
-    } else if (QRegularExpression(QStringLiteral("\\bCYCLE\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.cycle = true;
-    }
-    if (QRegularExpression(QStringLiteral("\\bNO\\s*ORDER\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.ordered = false;
-    } else if (QRegularExpression(QStringLiteral("\\bORDER\\b"), QRegularExpression::CaseInsensitiveOption).match(rest).hasMatch()) {
-        spec.ordered = true;
+
+    // Complete sequence attributes from token stream (cross-dialect keywords like TINYINT, NOCACHE, NOCYCLE, NOORDER)
+    while (i < lv.size()) {
+        if (lv.isSymbol(i, ";")) {
+            ++i;
+            continue;
+        }
+        if (lv.isWord(i, "AS") && i + 1 < lv.size()) {
+            const QString ty = lv.upper(i + 1);
+            if (ty == QLatin1String("BIGINT") || ty == QLatin1String("INTEGER") ||
+                ty == QLatin1String("INT") || ty == QLatin1String("SMALLINT") ||
+                ty == QLatin1String("TINYINT") || ty == QLatin1String("NUMBER") ||
+                ty == QLatin1String("NUMERIC") || ty == QLatin1String("DECIMAL")) {
+                size_t k = i + 2;
+                if (k < lv.size() && lv.isSymbol(k, "(")) {
+                    const size_t closeIdx = lv.skipParen(k);
+                    if (closeIdx < lv.size())
+                        k = closeIdx + 1;
+                }
+                if (spec.dataType.isEmpty())
+                    spec.dataType = lv.sliceTokens(i + 1, k).simplified().toUpper();
+                i = k;
+                continue;
+            }
+        }
+        if ((lv.isWord(i, "START") || lv.isWord(i, "RESTART")) &&
+            i + 1 < lv.size() && lv.isWord(i + 1, "WITH")) {
+            size_t k = i + 2;
+            const QString num = lv.readSignedNumber(k);
+            if (!num.isEmpty() && !spec.startWith)
+                spec.startWith = num;
+            i = k;
+            continue;
+        }
+        if (lv.isWord(i, "INCREMENT") && i + 1 < lv.size() && lv.isWord(i + 1, "BY")) {
+            size_t k = i + 2;
+            const QString num = lv.readSignedNumber(k);
+            if (!num.isEmpty() && !spec.incrementBy)
+                spec.incrementBy = num;
+            i = k;
+            continue;
+        }
+        if (lv.isWord(i, "NOMINVALUE") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "MINVALUE"))) {
+            spec.noMinValue = true;
+            i += lv.isWord(i, "NO") ? 2 : 1;
+            continue;
+        }
+        if (lv.isWord(i, "MINVALUE")) {
+            size_t k = i + 1;
+            const QString num = lv.readSignedNumber(k);
+            if (!num.isEmpty() && !spec.noMinValue)
+                spec.minValue = num;
+            i = k;
+            continue;
+        }
+        if (lv.isWord(i, "NOMAXVALUE") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "MAXVALUE"))) {
+            spec.noMaxValue = true;
+            i += lv.isWord(i, "NO") ? 2 : 1;
+            continue;
+        }
+        if (lv.isWord(i, "MAXVALUE")) {
+            size_t k = i + 1;
+            const QString num = lv.readSignedNumber(k);
+            if (!num.isEmpty() && !spec.noMaxValue)
+                spec.maxValue = num;
+            i = k;
+            continue;
+        }
+        if (lv.isWord(i, "NOCACHE") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "CACHE"))) {
+            spec.noCache = true;
+            i += lv.isWord(i, "NO") ? 2 : 1;
+            continue;
+        }
+        if (lv.isWord(i, "CACHE")) {
+            size_t k = i + 1;
+            if (k < lv.size() && lv.sig[k].kind == sql::TokenKind::Number && !spec.noCache) {
+                spec.cacheSize = lv.raw(k);
+                ++k;
+            }
+            i = k;
+            continue;
+        }
+        if (lv.isWord(i, "NOCYCLE") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "CYCLE"))) {
+            spec.cycle = false;
+            i += lv.isWord(i, "NO") ? 2 : 1;
+            continue;
+        }
+        if (lv.isWord(i, "CYCLE")) {
+            spec.cycle = true;
+            ++i;
+            continue;
+        }
+        if (lv.isWord(i, "NOORDER") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "ORDER"))) {
+            spec.ordered = false;
+            i += lv.isWord(i, "NO") ? 2 : 1;
+            continue;
+        }
+        if (lv.isWord(i, "ORDER")) {
+            spec.ordered = true;
+            ++i;
+            continue;
+        }
+        ++i;
     }
 
     return spec;
@@ -1079,32 +1529,39 @@ QString renderSequenceIr(const SequenceSpecIR &spec, DatabaseKind targetKind,
 // ============================================================================
 namespace {
 
-QVector<CustomTypeFieldIR> parseFieldEntries(const QString &innerBody) {
+QVector<CustomTypeFieldIR> parseFieldEntries(const QString &innerBody, DatabaseKind sourceKind) {
     QVector<CustomTypeFieldIR> fields;
     for (const QString &entry : splitTopLevelCommas(innerBody)) {
         const QString t = entry.trimmed();
         if (t.isEmpty())
             continue;
-        if (QRegularExpression(QStringLiteral("^(?:CONSTRAINT|PRIMARY\\s+KEY|UNIQUE|CHECK|INDEX|FOREIGN\\s+KEY)\\b"),
-                               QRegularExpression::CaseInsensitiveOption)
-                .match(t)
-                .hasMatch()) {
+        const LexView lv(t, sourceKind);
+        if (lv.empty())
+            continue;
+        if (lv.isWord(0, "CONSTRAINT") || lv.isWord(0, "UNIQUE") ||
+            lv.isWord(0, "CHECK") || lv.isWord(0, "INDEX") ||
+            (lv.isWord(0, "PRIMARY") && lv.isWord(1, "KEY")) ||
+            (lv.isWord(0, "FOREIGN") && lv.isWord(1, "KEY"))) {
             continue;
         }
-        static const QRegularExpression fieldRx(
-            QStringLiteral("^(\\[[^\\]]+\\]|\"[^\"]+\"|`[^`]+`|[A-Za-z_][A-Za-z0-9_$#]*)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\([^)]*\\))?)(.*)$"),
-            QRegularExpression::CaseInsensitiveOption);
-        const QRegularExpressionMatch fm = fieldRx.match(t);
-        if (!fm.hasMatch())
+        if (!lv.isIdentLike(0) || lv.size() < 2 || lv.sig[1].kind != sql::TokenKind::Word)
             continue;
         CustomTypeFieldIR field;
-        field.name = unquoteIdentToken(fm.captured(1));
-        field.sourceType = fm.captured(2).simplified();
-        const QString tail = fm.captured(3);
-        field.nullable = !QRegularExpression(QStringLiteral("\\bNOT\\s+NULL\\b"),
-                                             QRegularExpression::CaseInsensitiveOption)
-                              .match(tail)
-                              .hasMatch();
+        field.name = lv.identText(0);
+        size_t typeEnd = 2;
+        if (typeEnd < lv.size() && lv.isSymbol(typeEnd, "(")) {
+            const size_t closeIdx = lv.skipParen(typeEnd);
+            if (closeIdx < lv.size())
+                typeEnd = closeIdx + 1;
+        }
+        field.sourceType = lv.sliceTokens(1, typeEnd).simplified();
+        field.nullable = true;
+        for (size_t k = typeEnd; k + 1 < lv.size(); ++k) {
+            if (lv.isWord(k, "NOT") && lv.isWord(k + 1, "NULL")) {
+                field.nullable = false;
+                break;
+            }
+        }
         fields.push_back(std::move(field));
     }
     return fields;
@@ -1119,113 +1576,149 @@ CustomTypeSpecIR parseCustomTypeDdlToIr(const QString &ddl, DatabaseKind sourceK
     if (spec.rawSource.isEmpty())
         return spec;
 
+    const LexView lv(spec.rawSource, sourceKind);
+    size_t i = 0;
+    if (!lv.isWord(i, "CREATE"))
+        return spec;
+    ++i;
+    if (lv.isWord(i, "OR") && lv.isWord(i + 1, "REPLACE"))
+        i += 2;
+
     // 1. CREATE DOMAIN <name> AS <base>
-    static const QRegularExpression domainRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?DOMAIN\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+AS\\s+([^;\\r\\n]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = domainRx.match(spec.rawSource); m.hasMatch()) {
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        spec.parsed = !nm.isEmpty();
-        spec.kind = CustomTypeKind::ScalarAlias;
-        spec.schema = sch;
-        spec.name = nm;
-        spec.baseType = m.captured(2).simplified();
+    if (lv.isWord(i, "DOMAIN")) {
+        ++i;
+        if (lv.readQualifiedName(i, spec.schema, spec.name) && lv.isWord(i, "AS") && i + 1 < lv.size()) {
+            size_t endIdx = lv.size();
+            for (size_t k = i + 1; k < lv.size(); ++k) {
+                if (lv.isSymbol(k, ";")) {
+                    endIdx = k;
+                    break;
+                }
+            }
+            if (endIdx > i + 1) {
+                spec.parsed = !spec.name.isEmpty();
+                spec.kind = CustomTypeKind::ScalarAlias;
+                spec.baseType = lv.sliceTokens(i + 1, endIdx).simplified();
+                return spec;
+            }
+        }
         return spec;
     }
 
+    if (!lv.isWord(i, "TYPE"))
+        return spec;
+    ++i;
+    QString sch, nm;
+    if (!lv.readQualifiedName(i, sch, nm) || nm.isEmpty())
+        return spec;
+
     // 2. CREATE TYPE <name> AS ENUM (...)
-    static const QRegularExpression enumRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TYPE\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?)\\s+AS\\s+ENUM\\s*\\("),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = enumRx.match(spec.rawSource); m.hasMatch()) {
-        const int openPos = spec.rawSource.indexOf(QLatin1Char('('), m.capturedStart());
-        const QString inner = extractParenSection(spec.rawSource, openPos);
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        if (!nm.isEmpty() && !inner.isEmpty()) {
-            spec.parsed = true;
-            spec.kind = CustomTypeKind::Enum;
-            spec.schema = sch;
-            spec.name = nm;
-            for (const QString &rawVal : splitTopLevelCommas(inner)) {
-                QString v = rawVal.trimmed();
-                if (v.size() >= 2 && v.startsWith(QLatin1Char('\'')) && v.endsWith(QLatin1Char('\'')))
-                    v = v.mid(1, v.size() - 2).replace(QStringLiteral("''"), QStringLiteral("'"));
-                if (!v.isEmpty())
-                    spec.enumValues.append(v);
+    if (lv.isWord(i, "AS") && lv.isWord(i + 1, "ENUM") && lv.isSymbol(i + 2, "(")) {
+        const size_t openIdx = i + 2;
+        const size_t closeIdx = lv.skipParen(openIdx);
+        if (closeIdx < lv.size()) {
+            const QString inner = lv.sliceBytes(lv.sig[openIdx].end, lv.sig[closeIdx].begin);
+            if (!inner.trimmed().isEmpty()) {
+                spec.parsed = true;
+                spec.kind = CustomTypeKind::Enum;
+                spec.schema = sch;
+                spec.name = nm;
+                for (const QString &rawVal : splitTopLevelCommas(inner)) {
+                    QString v = rawVal.trimmed();
+                    if (v.size() >= 2 && v.startsWith(QLatin1Char('\'')) && v.endsWith(QLatin1Char('\'')))
+                        v = v.mid(1, v.size() - 2).replace(QStringLiteral("''"), QStringLiteral("'"));
+                    if (!v.isEmpty())
+                        spec.enumValues.append(v);
+                }
+                return spec;
             }
-            return spec;
         }
     }
 
     // 3. CREATE TYPE <name> FROM <base> [NULL | NOT NULL]
-    static const QRegularExpression scalarAliasRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TYPE\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+FROM\\s+([^;]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = scalarAliasRx.match(spec.rawSource); m.hasMatch()) {
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        QString rawBase = m.captured(2).trimmed();
-        spec.nullable = !QRegularExpression(QStringLiteral("\\bNOT\\s+NULL\\s*$"),
-                                            QRegularExpression::CaseInsensitiveOption)
-                             .match(rawBase)
-                             .hasMatch();
-        rawBase.remove(QRegularExpression(QStringLiteral("\\s+(?:NOT\\s+)?NULL\\s*$"),
-                                          QRegularExpression::CaseInsensitiveOption));
-        spec.parsed = !nm.isEmpty();
-        spec.kind = CustomTypeKind::ScalarAlias;
-        spec.schema = sch;
-        spec.name = nm;
-        spec.baseType = rawBase.simplified();
-        return spec;
+    if (lv.isWord(i, "FROM") && i + 1 < lv.size()) {
+        size_t endIdx = lv.size();
+        for (size_t k = i + 1; k < lv.size(); ++k) {
+            if (lv.isSymbol(k, ";")) {
+                endIdx = k;
+                break;
+            }
+        }
+        if (endIdx > i + 1) {
+            if (endIdx >= i + 3 && lv.isWord(endIdx - 2, "NOT") && lv.isWord(endIdx - 1, "NULL")) {
+                spec.nullable = false;
+                endIdx -= 2;
+            } else if (endIdx >= i + 2 && lv.isWord(endIdx - 1, "NULL")) {
+                spec.nullable = true;
+                endIdx -= 1;
+            }
+            if (endIdx > i + 1) {
+                spec.parsed = true;
+                spec.kind = CustomTypeKind::ScalarAlias;
+                spec.schema = sch;
+                spec.name = nm;
+                spec.baseType = lv.sliceTokens(i + 1, endIdx).simplified();
+                return spec;
+            }
+        }
     }
 
     // 4. CREATE [OR REPLACE] TYPE <name> AS TABLE (...)
-    static const QRegularExpression tvpRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TYPE\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?)\\s+AS\\s+TABLE\\s*\\("),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = tvpRx.match(spec.rawSource); m.hasMatch()) {
-        const int openPos = spec.rawSource.indexOf(QLatin1Char('('), m.capturedStart());
-        const QString inner = extractParenSection(spec.rawSource, openPos);
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        if (!nm.isEmpty() && !inner.isEmpty()) {
+    if (lv.isWord(i, "AS") && lv.isWord(i + 1, "TABLE") && lv.isSymbol(i + 2, "(")) {
+        const size_t openIdx = i + 2;
+        const size_t closeIdx = lv.skipParen(openIdx);
+        if (closeIdx < lv.size()) {
+            const QString inner = lv.sliceBytes(lv.sig[openIdx].end, lv.sig[closeIdx].begin);
+            if (!inner.trimmed().isEmpty()) {
+                spec.parsed = true;
+                spec.kind = CustomTypeKind::TableType;
+                spec.schema = sch;
+                spec.name = nm;
+                spec.fields = parseFieldEntries(inner, sourceKind);
+                return spec;
+            }
+        }
+    }
+
+    // 5. CREATE [OR REPLACE] TYPE <name> (AS|IS) [OBJECT] (...)
+    if (lv.isWord(i, "AS") || lv.isWord(i, "IS")) {
+        size_t j = i + 1;
+        if (lv.isWord(j, "OBJECT"))
+            ++j;
+        if (lv.isSymbol(j, "(")) {
+            const size_t closeIdx = lv.skipParen(j);
+            if (closeIdx < lv.size()) {
+                const QString inner = lv.sliceBytes(lv.sig[j].end, lv.sig[closeIdx].begin);
+                if (!inner.trimmed().isEmpty()) {
+                    spec.parsed = true;
+                    spec.kind = CustomTypeKind::Composite;
+                    spec.schema = sch;
+                    spec.name = nm;
+                    spec.fields = parseFieldEntries(inner, sourceKind);
+                    return spec;
+                }
+            }
+        }
+    }
+
+    // 6. CREATE [OR REPLACE] TYPE <name> (AS|IS) TABLE OF <elem>
+    if ((lv.isWord(i, "AS") || lv.isWord(i, "IS")) &&
+        lv.isWord(i + 1, "TABLE") && lv.isWord(i + 2, "OF") && i + 3 < lv.size()) {
+        size_t endIdx = lv.size();
+        for (size_t k = i + 3; k < lv.size(); ++k) {
+            if (lv.isSymbol(k, ";")) {
+                endIdx = k;
+                break;
+            }
+        }
+        if (endIdx > i + 3) {
             spec.parsed = true;
             spec.kind = CustomTypeKind::TableType;
             spec.schema = sch;
             spec.name = nm;
-            spec.fields = parseFieldEntries(inner);
+            spec.baseType = lv.sliceTokens(i + 3, endIdx).simplified();
             return spec;
         }
-    }
-
-    // 5. CREATE [OR REPLACE] TYPE <name> AS OBJECT (...) or AS (...)
-    static const QRegularExpression compRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TYPE\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s(]+[`\"\\]]?)\\s+(?:AS|IS)\\s+(?:OBJECT\\s*)?\\("),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = compRx.match(spec.rawSource); m.hasMatch()) {
-        const int openPos = spec.rawSource.indexOf(QLatin1Char('('), m.capturedStart());
-        const QString inner = extractParenSection(spec.rawSource, openPos);
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        if (!nm.isEmpty() && !inner.isEmpty()) {
-            spec.parsed = true;
-            spec.kind = CustomTypeKind::Composite;
-            spec.schema = sch;
-            spec.name = nm;
-            spec.fields = parseFieldEntries(inner);
-            return spec;
-        }
-    }
-
-    // 6. CREATE [OR REPLACE] TYPE <name> AS TABLE OF <elem>
-    static const QRegularExpression tableOfRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TYPE\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+(?:AS|IS)\\s+TABLE\\s+OF\\s+([^;]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto m = tableOfRx.match(spec.rawSource); m.hasMatch()) {
-        const auto [sch, nm] = splitQualifiedNameParts(m.captured(1));
-        spec.parsed = !nm.isEmpty();
-        spec.kind = CustomTypeKind::TableType;
-        spec.schema = sch;
-        spec.name = nm;
-        spec.baseType = m.captured(2).simplified();
-        return spec;
     }
 
     return spec;
@@ -1438,11 +1931,12 @@ IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *cluste
     if (canonical == QLatin1String("CLUSTERED COLUMNSTORE") ||
         canonical == QLatin1String("NONCLUSTERED COLUMNSTORE") ||
         canonical == QLatin1String("COLUMNSTORE") ||
-        canonical.contains(QLatin1String("COLUMNSTORE")) ||
-        canonical.contains(QLatin1String("COLUMNAR"))) {
+        canonical == QLatin1String("CLUSTERED COLUMNAR") ||
+        canonical == QLatin1String("NONCLUSTERED COLUMNAR") ||
+        canonical == QLatin1String("COLUMNAR")) {
         if (clusteredOut)
-            *clusteredOut = canonical.contains(QLatin1String("CLUSTERED")) &&
-                            !canonical.contains(QLatin1String("NONCLUSTERED"));
+            *clusteredOut = (canonical == QLatin1String("CLUSTERED COLUMNSTORE") ||
+                             canonical == QLatin1String("CLUSTERED COLUMNAR"));
         return IndexStorageType::ColumnStore;
     }
     if (upper.contains(QLatin1String("HASH")))
@@ -1900,14 +2394,64 @@ void compareIndexSemantics(SemanticAudit &audit, const IndexIR &expected, const 
 }
 
 ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind) {
-    static const QRegularExpression header(
-        QStringLiteral(R"sql(^\s*CREATE\s+(?:OR\s+(?:REPLACE|ALTER)\s+)?VIEW\s+((?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+))(\s+WITH\s+SCHEMABINDING)?\s+AS\s+([\s\S]+)$)sql"),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto match = header.match(withoutLeadingComments(ddl, sourceKind));
-    if (!match.hasMatch())
+    const QString cleaned = withoutLeadingComments(ddl, sourceKind);
+    ViewSpecIR ir;
+
+    // Primary path: compiler DDL AST when available
+    if (const auto compiled = tryCompileStatement(sourceKind, cleaned)) {
+        if (!compiled->statements.empty() && compiled->statements.front().ddl &&
+            compiled->statements.front().ddl->object == sql::compiler::ObjectKind::View) {
+            const auto &st = compiled->statements.front();
+            const auto &ddlAst = *st.ddl;
+            splitQualifiedFromAst(compiled->ast, ddlAst.name, ir.schema, ir.name);
+            for (const auto attr : ddlAst.sqlServerViewAttributes) {
+                if (attr == sql::compiler::SqlServerViewAttribute::SchemaBinding)
+                    ir.schemaBound = true;
+            }
+            if (st.source > 0 && st.source <= compiled->ast.queryCount()) {
+                const auto sv = compiled->source.slice(compiled->ast.query(st.source).range);
+                if (!sv.empty())
+                    ir.query = QString::fromUtf8(sv.data(), int(sv.size())).trimmed();
+            }
+            if (!ir.name.isEmpty() && !ir.query.isEmpty())
+                return ir;
+        }
+    }
+
+    // Fallback: token scan on CREATE [OR (REPLACE|ALTER)] VIEW [IF NOT EXISTS] <qual> [(cols)] [WITH SCHEMABINDING] AS <query>
+    const LexView lv(cleaned, sourceKind);
+    size_t i = 0;
+    if (!lv.isWord(i, "CREATE"))
         return {};
-    const auto [schema, name] = splitQualifiedNameParts(match.captured(1));
-    return {schema, name, match.captured(3).trimmed(), !match.captured(2).isEmpty()};
+    ++i;
+    if (lv.isWord(i, "OR") && (lv.isWord(i + 1, "REPLACE") || lv.isWord(i + 1, "ALTER")))
+        i += 2;
+    if (!lv.isWord(i, "VIEW"))
+        return {};
+    ++i;
+    if (lv.isWord(i, "IF") && lv.isWord(i + 1, "NOT") && lv.isWord(i + 2, "EXISTS"))
+        i += 3;
+
+    if (!lv.readQualifiedName(i, ir.schema, ir.name) || ir.name.isEmpty())
+        return {};
+    if (lv.isSymbol(i, "(")) {
+        const size_t closeIdx = lv.skipParen(i);
+        if (closeIdx >= lv.size())
+            return {};
+        i = closeIdx + 1;
+    }
+    if (lv.isWord(i, "WITH")) {
+        ++i;
+        while (i < lv.size() && !lv.isWord(i, "AS")) {
+            if (lv.isWord(i, "SCHEMABINDING"))
+                ir.schemaBound = true;
+            ++i;
+        }
+    }
+    if (!lv.isWord(i, "AS") || i + 1 >= lv.size())
+        return {};
+    ir.query = lv.sliceFromToken(i + 1).trimmed();
+    return ir.query.isEmpty() ? ViewSpecIR{} : ir;
 }
 
 QString renderViewFromIr(const ViewSpecIR &view, const QString &targetQuery, DatabaseKind targetKind) {
@@ -1920,68 +2464,109 @@ QString renderViewFromIr(const ViewSpecIR &view, const QString &targetQuery, Dat
 TriggerHeaderIR parseTriggerHeaderToIr(const QString &ddl, DatabaseKind sourceKind) {
     TriggerHeaderIR ir;
     ir.sourceKind = sourceKind;
-    QString work = ddl.trimmed();
-    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT)\\s+(?:ON|OFF)\\s*;?\\s*$")));
-    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*GO\\s*;?\\s*$")));
-    work = withoutLeadingComments(work, sourceKind);
+    const LexView lv(ddl, sourceKind);
+    size_t i = lv.skipTsqlPreambleStart();
+    if (i >= lv.size())
+        return ir;
 
-    ir.usesRowSetPseudoTables = QRegularExpression(QStringLiteral("\\b(?:INSERTED|DELETED)\\b"),
-                                                   QRegularExpression::CaseInsensitiveOption)
-                                    .match(work)
-                                    .hasMatch();
-    ir.usesOracleNewOld = QRegularExpression(QStringLiteral(":(?:NEW|OLD)\\b"),
-                                             QRegularExpression::CaseInsensitiveOption)
-                              .match(work)
-                              .hasMatch();
+    for (size_t k = i; k < lv.size(); ++k) {
+        if (lv.isIdentLike(k)) {
+            const QString id = lv.identText(k).toUpper();
+            if (id == QLatin1String("INSERTED") || id == QLatin1String("DELETED"))
+                ir.usesRowSetPseudoTables = true;
+        }
+        if (lv.isSymbol(k, ":") && k + 1 < lv.size() &&
+            (lv.isWord(k + 1, "NEW") || lv.isWord(k + 1, "OLD"))) {
+            ir.usesOracleNewOld = true;
+        }
+    }
 
-    // T-SQL style: CREATE [OR ALTER] TRIGGER <trg> ON <tbl> (AFTER|FOR|INSTEAD OF) <events> AS <body>
-    static const QRegularExpression tsqlRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+(?:ALTER|REPLACE)\\s+)?TRIGGER\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+ON\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+(AFTER|BEFORE|FOR|INSTEAD\\s+OF)\\s+((?:INSERT|UPDATE|DELETE)(?:\\s*(?:,|OR)\\s*(?:INSERT|UPDATE|DELETE))*)\\s+AS\\s+([\\s\\S]+)$"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto tm = tsqlRx.match(work); tm.hasMatch()) {
-        const auto [tSch, tNm] = splitQualifiedNameParts(tm.captured(1));
-        const auto [tblSch, tblNm] = splitQualifiedNameParts(tm.captured(2));
-        ir.parsed = !tNm.isEmpty() && !tblNm.isEmpty();
-        ir.schema = tSch;
-        ir.name = tNm;
-        ir.tableSchema = tblSch;
-        ir.tableName = tblNm;
-        ir.timing = tm.captured(3).simplified().toUpper();
-        if (ir.timing == QLatin1String("FOR"))
-            ir.timing = QStringLiteral("AFTER");
-        const QString rawEvents = tm.captured(4).simplified().toUpper();
-        for (const QString &ev : rawEvents.split(QRegularExpression(QStringLiteral("\\s*(?:,|OR)\\s*")), Qt::SkipEmptyParts))
-            ir.events.append(ev.trimmed());
+    if (!lv.isWord(i, "CREATE"))
+        return ir;
+    ++i;
+    if (lv.isWord(i, "OR") && (lv.isWord(i + 1, "ALTER") || lv.isWord(i + 1, "REPLACE")))
+        i += 2;
+    if (!lv.isWord(i, "TRIGGER"))
+        return ir;
+    ++i;
+
+    const bool hasIfNotExists = lv.isWord(i, "IF") && lv.isWord(i + 1, "NOT") && lv.isWord(i + 2, "EXISTS");
+    if (hasIfNotExists)
+        i += 3;
+
+    if (!lv.readQualifiedName(i, ir.schema, ir.name) || ir.name.isEmpty())
+        return ir;
+
+    auto readTiming = [&](size_t &idx) -> QString {
+        if (lv.isWord(idx, "AFTER") || lv.isWord(idx, "BEFORE") || lv.isWord(idx, "FOR")) {
+            const QString w = lv.upper(idx++);
+            return w == QLatin1String("FOR") ? QStringLiteral("AFTER") : w;
+        }
+        if (lv.isWord(idx, "INSTEAD") && lv.isWord(idx + 1, "OF")) {
+            idx += 2;
+            return QStringLiteral("INSTEAD OF");
+        }
+        return {};
+    };
+    auto readEvents = [&](size_t &idx) -> QStringList {
+        QStringList evs;
+        while (idx < lv.size()) {
+            if (lv.isWord(idx, "INSERT") || lv.isWord(idx, "UPDATE") || lv.isWord(idx, "DELETE")) {
+                evs.append(lv.upper(idx++));
+                if (lv.isSymbol(idx, ",") || lv.isWord(idx, "OR")) {
+                    ++idx;
+                    continue;
+                }
+            }
+            break;
+        }
+        return evs;
+    };
+
+    // T-SQL style: CREATE [OR ALTER] TRIGGER <trg> ON <tbl> (AFTER|BEFORE|FOR|INSTEAD OF) <events> AS <body>
+    if (!hasIfNotExists && lv.isWord(i, "ON")) {
+        ++i;
+        if (!lv.readQualifiedName(i, ir.tableSchema, ir.tableName) || ir.tableName.isEmpty())
+            return ir;
+        ir.timing = readTiming(i);
+        if (ir.timing.isEmpty())
+            return ir;
+        ir.events = readEvents(i);
+        if (ir.events.isEmpty() || !lv.isWord(i, "AS") || i + 1 >= lv.size())
+            return ir;
+        ir.parsed = true;
         ir.rowLevel = false;
-        ir.body = lowerRoutineBody(tm.captured(5), sourceKind);
+        ir.body = lowerRoutineBody(lv.sliceFromToken(i + 1), sourceKind);
         if (sourceKind == K::SQLServer)
             ir.usesRowSetPseudoTables = ir.body.usesTransitionRows;
         return ir;
     }
 
     // Standard SQL / Oracle / MySQL / SQLite / PG style:
-    // CREATE [OR REPLACE] TRIGGER <trg> (BEFORE|AFTER|INSTEAD OF) <events> ON <tbl> [FOR EACH ROW] <body>
-    static const QRegularExpression stdRx(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?TRIGGER\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)\\s+(BEFORE|AFTER|INSTEAD\\s+OF)\\s+((?:INSERT|UPDATE|DELETE)(?:\\s+(?:OR)\\s+(?:INSERT|UPDATE|DELETE))*)\\s+ON\\s+((?:(?:[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?\\.)?)[`\"\\[]?[^`\"\\[\\].\\s]+[`\"\\]]?)(?:\\s+FOR\\s+EACH\\s+(ROW|STATEMENT))?\\s*([\\s\\S]+)$"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (const auto sm = stdRx.match(work); sm.hasMatch()) {
-        const auto [tSch, tNm] = splitQualifiedNameParts(sm.captured(1));
-        const auto [tblSch, tblNm] = splitQualifiedNameParts(sm.captured(4));
-        ir.parsed = !tNm.isEmpty() && !tblNm.isEmpty();
-        ir.schema = tSch;
-        ir.name = tNm;
-        ir.timing = sm.captured(2).simplified().toUpper();
-        const QString rawEvents = sm.captured(3).simplified().toUpper();
-        for (const QString &ev : rawEvents.split(QRegularExpression(QStringLiteral("\\s+OR\\s+")), Qt::SkipEmptyParts))
-            ir.events.append(ev.trimmed());
-        ir.tableSchema = tblSch;
-        ir.tableName = tblNm;
-        ir.rowLevel = sm.captured(5).compare(QStringLiteral("ROW"), Qt::CaseInsensitive) == 0 ||
-                      (sm.captured(5).isEmpty() && !usesOracleStyleDdl(sourceKind));
-        ir.body = lowerRoutineBody(sm.captured(6), sourceKind);
+    // CREATE [OR REPLACE] TRIGGER [IF NOT EXISTS] <trg> (BEFORE|AFTER|INSTEAD OF) <events> ON <tbl> [FOR EACH ROW|STATEMENT] <body>
+    ir.timing = readTiming(i);
+    if (ir.timing.isEmpty())
         return ir;
-    }
+    ir.events = readEvents(i);
+    if (ir.events.isEmpty() || !lv.isWord(i, "ON"))
+        return ir;
+    ++i;
+    if (!lv.readQualifiedName(i, ir.tableSchema, ir.tableName) || ir.tableName.isEmpty())
+        return ir;
 
+    bool explicitRowLevel = false;
+    bool rowLevelVal = true;
+    if (lv.isWord(i, "FOR") && lv.isWord(i + 1, "EACH") &&
+        (lv.isWord(i + 2, "ROW") || lv.isWord(i + 2, "STATEMENT"))) {
+        explicitRowLevel = true;
+        rowLevelVal = lv.isWord(i + 2, "ROW");
+        i += 3;
+    }
+    if (i >= lv.size())
+        return ir;
+    ir.parsed = true;
+    ir.rowLevel = explicitRowLevel ? rowLevelVal : !usesOracleStyleDdl(sourceKind);
+    ir.body = lowerRoutineBody(lv.sliceFromToken(i), sourceKind);
     return ir;
 }
 
@@ -2006,17 +2591,10 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
     if (usesOracleStyleDdl(targetKind)) {
         if (isMySqlFamily(ir.sourceKind))
             body = rewriteMysqlSetRowAssignments(body, true);
-        if (!ir.usesOracleNewOld) {
-            body = replaceRegexOutsideStrings(
-                body,
-                QRegularExpression(QStringLiteral("(?<!:)\\b(NEW|OLD)\\."), QRegularExpression::CaseInsensitiveOption),
-                [](const QRegularExpressionMatch &m) { return QLatin1Char(':') + m.captured(1).toUpper() + QLatin1Char('.'); });
-        }
-        if (!QRegularExpression(QStringLiteral("^(?:BEGIN|DECLARE)\\b"), QRegularExpression::CaseInsensitiveOption)
-                 .match(body)
-                 .hasMatch()) {
+        if (!ir.usesOracleNewOld)
+            body = rewriteNewOldDotToColon(body, targetKind);
+        if (!startsWithBeginOrDeclare(body, targetKind))
             body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
-        }
         if (ir.usesRowSetPseudoTables) {
             addIrNote(notes, QStringLiteral("触发器引用 INSERTED / DELETED 行集，需按目标库重写并验证多行语句的行为"));
             if (bodyStmtCount > 1) {
@@ -2046,12 +2624,8 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
     }
 
     if (targetKind == K::SQLServer) {
-        if (ir.usesOracleNewOld) {
-            body = replaceRegexOutsideStrings(
-                body,
-                QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
-                [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
-        }
+        if (ir.usesOracleNewOld)
+            body = rewriteColonNewOldToBare(body, targetKind);
         if (bodyStmtCount > 1) {
             addIrNote(notes, quesail::trText(QStringLiteral("触发器体包含 %1 条语句，请在 SQL Server 中核验行集与事务控制")).arg(bodyStmtCount));
         }
@@ -2063,12 +2637,8 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
 
     // PostgreSQL / KingbaseES / OpenGauss / GaussDB: emit PL/pgSQL trigger function + CREATE TRIGGER ... EXECUTE FUNCTION
     if (isPostgresFamily(targetKind)) {
-        if (ir.usesOracleNewOld) {
-            body = replaceRegexOutsideStrings(
-                body,
-                QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
-                [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
-        }
+        if (ir.usesOracleNewOld)
+            body = rewriteColonNewOldToBare(body, targetKind);
         if (isMySqlFamily(ir.sourceKind))
             body = rewriteMysqlSetRowAssignments(body, false);
 
@@ -2128,12 +2698,8 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
     }
 
     // MySQL / OceanBase (MySQL mode) / SQLite
-    if (ir.usesOracleNewOld) {
-        body = replaceRegexOutsideStrings(
-            body,
-            QRegularExpression(QStringLiteral(":(NEW|OLD)\\b"), QRegularExpression::CaseInsensitiveOption),
-            [](const QRegularExpressionMatch &m) { return m.captured(1).toUpper(); });
-    }
+    if (ir.usesOracleNewOld)
+        body = rewriteColonNewOldToBare(body, targetKind);
     if (isMySqlFamily(targetKind)) {
         if (!ir.rowLevel || ir.usesRowSetPseudoTables) {
             addIrNote(notes, QStringLiteral("MySQL / OceanBase (MySQL 模式) 仅支持行级触发器 (FOR EACH ROW) 与 NEW/OLD 行变量，不支持语句级 INSERTED / DELETED 过渡表"));
@@ -2167,101 +2733,217 @@ RoutineHeaderIR parseRoutineHeaderToIr(const QString &ddl, DatabaseKind sourceKi
     ir.isFunction = isFunction;
     ir.sourceKind = sourceKind;
 
-    QString work = ddl.trimmed();
-    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*SET\\s+(?:ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT)\\s+(?:ON|OFF)\\s*;?\\s*$")));
-    work.remove(QRegularExpression(QStringLiteral("(?mi)^\\s*GO\\s*;?\\s*$")));
-    work = withoutLeadingComments(work, sourceKind);
+    const LexView lv(ddl, sourceKind);
+    size_t i = lv.skipTsqlPreambleStart();
+    if (!lv.isWord(i, "CREATE"))
+        return ir;
+    ++i;
+    if (lv.isWord(i, "OR") && (lv.isWord(i + 1, "ALTER") || lv.isWord(i + 1, "REPLACE")))
+        i += 2;
 
-    static const QRegularExpression procRx(
-        QStringLiteral(R"sql(^\s*CREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?(PROCEDURE|PROC|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+))(?=\s|\()([\s\S]*?)\b(?:AS|IS|BEGIN)\b([\s\S]+)$)sql"),
-        QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpressionMatch pm = procRx.match(work);
-    if (!pm.hasMatch())
+    if (lv.isWord(i, "FUNCTION")) {
+        ir.isFunction = true;
+    } else if (lv.isWord(i, "PROCEDURE") || lv.isWord(i, "PROC")) {
+        ir.isFunction = false;
+    } else {
+        return ir;
+    }
+    ++i;
+    if (lv.isWord(i, "IF") && lv.isWord(i + 1, "NOT") && lv.isWord(i + 2, "EXISTS"))
+        i += 3;
+
+    if (!lv.readQualifiedName(i, ir.schema, ir.name) || ir.name.isEmpty())
         return ir;
 
-    const auto [sch, nm] = splitQualifiedNameParts(pm.captured(2));
-    if (nm.isEmpty())
+    const size_t scanStart = i;
+    size_t introIdx = lv.size();
+    int depth = 0;
+    for (size_t k = scanStart; k < lv.size(); ++k) {
+        if (lv.isSymbol(k, "(")) {
+            ++depth;
+        } else if (lv.isSymbol(k, ")")) {
+            if (depth > 0)
+                --depth;
+        } else if (depth == 0 && (lv.isWord(k, "AS") || lv.isWord(k, "IS") || lv.isWord(k, "BEGIN"))) {
+            introIdx = k;
+            break;
+        }
+    }
+    if (introIdx >= lv.size())
+        return ir;
+
+    size_t bodyTokStart = lv.isWord(introIdx, "BEGIN") ? introIdx : introIdx + 1;
+    if (bodyTokStart >= lv.size())
         return ir;
 
     ir.parsed = true;
-    ir.isFunction = pm.captured(1).compare(QLatin1String("FUNCTION"), Qt::CaseInsensitive) == 0;
-    ir.schema = sch;
-    ir.name = nm;
-    QString headerTail = pm.captured(3).trimmed();
-    QString body = pm.captured(4).trimmed();
-    if (work.contains(QRegularExpression(QStringLiteral("\\bBEGIN\\b([\\s\\S]+)$"), QRegularExpression::CaseInsensitiveOption)) &&
-        !body.startsWith(QStringLiteral("BEGIN"), Qt::CaseInsensitive) &&
-        pm.captured(0).contains(QRegularExpression(QStringLiteral("\\)\\s*BEGIN\\b"), QRegularExpression::CaseInsensitiveOption))) {
-        body = QStringLiteral("BEGIN\n") + body;
-    }
+    QString body = lv.sliceFromToken(bodyTokStart).trimmed();
 
-    if (const auto retM = QRegularExpression(
-            QStringLiteral("\\bRETURNS?\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\([^)]*\\))?)\\b"),
-            QRegularExpression::CaseInsensitiveOption).match(headerTail); retM.hasMatch()) {
-        ir.returnType = retM.captured(1).simplified();
-        headerTail.remove(retM.capturedStart(), retM.capturedLength());
-        headerTail = headerTail.trimmed();
-    }
-
-    if (headerTail.startsWith(QLatin1Char('(')) && headerTail.endsWith(QLatin1Char(')')))
-        headerTail = headerTail.mid(1, headerTail.size() - 2).trimmed();
-
-    for (const QString &rawParam : splitTopLevelCommas(headerTail)) {
-        QString item = rawParam.trimmed();
-        if (item.isEmpty())
-            continue;
-        RoutineParamIR param;
-        param.mode = QStringLiteral("IN");
-
-        if (item.startsWith(QLatin1Char('@'))) {
-            static const QRegularExpression tsParamRx(
-                QStringLiteral(R"sql(^@([A-Za-z_][A-Za-z0-9_]*)\s+((?:(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)\s*\.\s*)?(?:"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[\w$#]+)(?:\s*\([^)]*\))?)([\s\S]*)$)sql"),
-                QRegularExpression::CaseInsensitiveOption);
-            if (const auto m = tsParamRx.match(item); m.hasMatch()) {
-                param.name = m.captured(1);
-                param.sourceType = m.captured(2).simplified();
-                QString tail = m.captured(3).trimmed();
-                if (QRegularExpression(QStringLiteral("\\b(?:OUT|OUTPUT)\\b"), QRegularExpression::CaseInsensitiveOption).match(tail).hasMatch())
-                    param.mode = QStringLiteral("IN OUT");
-                if (QRegularExpression(QStringLiteral("\\bREADONLY\\b"), QRegularExpression::CaseInsensitiveOption).match(tail).hasMatch())
-                    param.readOnly = true;
-                tail.remove(QRegularExpression(QStringLiteral("\\b(?:READONLY|OUT|OUTPUT)\\b"), QRegularExpression::CaseInsensitiveOption));
-                tail = tail.trimmed();
-                if (tail.startsWith(QLatin1Char('=')))
-                    param.defaultValue = tail.mid(1).trimmed();
-                if (!tail.isEmpty() && !tail.startsWith(QLatin1Char('=')))
-                    ir.hasComplexControlFlow = true;
-                ir.params.push_back(std::move(param));
-            } else {
-                ir.hasComplexControlFlow = true;
-            }
-        } else {
-            static const QRegularExpression stdParamRx(
-                QStringLiteral("^([`\"\\[]?[^`\"\\[\\]\\s]+[`\"\\]]?)(?:\\s+(IN\\s+OUT|INOUT|IN|OUT))?\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\([^)]*\\))?)(.*)$"),
-                QRegularExpression::CaseInsensitiveOption);
-            if (const auto m = stdParamRx.match(item); m.hasMatch()) {
-                param.name = unquoteIdentToken(m.captured(1));
-                const QString mod = m.captured(2).simplified().toUpper();
-                if (mod == QLatin1String("INOUT") || mod == QLatin1String("IN OUT"))
-                    param.mode = QStringLiteral("IN OUT");
-                else if (mod == QLatin1String("OUT"))
-                    param.mode = QStringLiteral("OUT");
-                param.sourceType = m.captured(3).simplified();
-                QString tail = m.captured(4).trimmed();
-                if (const auto defM = QRegularExpression(QStringLiteral("^(?:DEFAULT|:=)\\s*(.+)$"),
-                                                         QRegularExpression::CaseInsensitiveOption).match(tail); defM.hasMatch()) {
-                    param.defaultValue = defM.captured(1).trimmed();
+    size_t paramStart = scanStart;
+    size_t paramEnd = introIdx;
+    if (lv.isSymbol(scanStart, "(")) {
+        const size_t closeIdx = lv.skipParen(scanStart);
+        if (closeIdx < introIdx) {
+            paramStart = scanStart + 1;
+            paramEnd = closeIdx;
+            for (size_t k = closeIdx + 1; k < introIdx; ++k) {
+                if ((lv.isWord(k, "RETURNS") || lv.isWord(k, "RETURN")) && k + 1 < introIdx) {
+                    size_t retEnd = k + 2;
+                    if (retEnd < introIdx && lv.isSymbol(retEnd, "(")) {
+                        const size_t rc = lv.skipParen(retEnd);
+                        if (rc < introIdx)
+                            retEnd = rc + 1;
+                    }
+                    ir.returnType = lv.sliceTokens(k + 1, retEnd).simplified();
+                    break;
                 }
-                ir.params.push_back(std::move(param));
+            }
+        }
+    } else {
+        for (size_t k = scanStart; k < introIdx; ++k) {
+            if ((lv.isWord(k, "RETURNS") || lv.isWord(k, "RETURN")) && k + 1 < introIdx) {
+                size_t retEnd = k + 2;
+                if (retEnd < introIdx && lv.isSymbol(retEnd, "(")) {
+                    const size_t rc = lv.skipParen(retEnd);
+                    if (rc < introIdx)
+                        retEnd = rc + 1;
+                }
+                ir.returnType = lv.sliceTokens(k + 1, retEnd).simplified();
+                paramEnd = k;
+                break;
             }
         }
     }
 
-    ir.hasComplexControlFlow |= QRegularExpression(
-        QStringLiteral("\\b(?:READONLY|TRY\\b|CATCH\\b|THROW\\b|RAISERROR|SCOPE_IDENTITY|OUTPUT\\s+INSERTED|PIPE\\s+ROW|BULK\\s+COLLECT|FORALL)\\b"),
-        QRegularExpression::CaseInsensitiveOption)
-        .match(work)
-        .hasMatch();
+    auto parseParamSlice = [&](size_t s, size_t e) {
+        if (s >= e)
+            return;
+        RoutineParamIR param;
+        param.mode = QStringLiteral("IN");
+
+        const bool isTsqlAt = lv.raw(s).startsWith(QLatin1Char('@'));
+        if (isTsqlAt) {
+            size_t k = s;
+            if (lv.isSymbol(k, "@") && k + 1 < e && lv.sig[k + 1].kind == sql::TokenKind::Word) {
+                param.name = lv.raw(k + 1);
+                k += 2;
+            } else {
+                param.name = lv.raw(k).mid(1);
+                ++k;
+            }
+            if (param.name.isEmpty()) {
+                ir.hasComplexControlFlow = true;
+                return;
+            }
+            if (k < e && lv.isWord(k, "AS"))
+                ++k;
+            QString tSch, tNm;
+            const size_t typeStart = k;
+            if (!lv.readQualifiedName(k, tSch, tNm, 2)) {
+                ir.hasComplexControlFlow = true;
+                return;
+            }
+            if (k < e && lv.isSymbol(k, "(")) {
+                const size_t rc = lv.skipParen(k);
+                if (rc < e)
+                    k = rc + 1;
+            }
+            param.sourceType = lv.sliceTokens(typeStart, k).simplified();
+
+            std::optional<size_t> eqPos;
+            bool unexpectedTail = false;
+            for (size_t t = k; t < e; ++t) {
+                if (lv.isWord(t, "OUT") || lv.isWord(t, "OUTPUT")) {
+                    param.mode = QStringLiteral("IN OUT");
+                } else if (lv.isWord(t, "READONLY")) {
+                    param.readOnly = true;
+                } else if (lv.isSymbol(t, "=") && !eqPos) {
+                    eqPos = t;
+                    break;
+                } else {
+                    unexpectedTail = true;
+                }
+            }
+            if (eqPos) {
+                size_t defEnd = e;
+                while (defEnd > *eqPos + 1 &&
+                       (lv.isWord(defEnd - 1, "OUTPUT") || lv.isWord(defEnd - 1, "OUT") ||
+                        lv.isWord(defEnd - 1, "READONLY"))) {
+                    if (lv.isWord(defEnd - 1, "READONLY"))
+                        param.readOnly = true;
+                    else
+                        param.mode = QStringLiteral("IN OUT");
+                    --defEnd;
+                }
+                if (defEnd > *eqPos + 1)
+                    param.defaultValue = lv.sliceTokens(*eqPos + 1, defEnd).trimmed();
+            } else if (unexpectedTail) {
+                ir.hasComplexControlFlow = true;
+            }
+            ir.params.push_back(std::move(param));
+            return;
+        }
+
+        // Standard / Oracle / PostgreSQL / MySQL parameter
+        size_t k = s;
+        if (!lv.isIdentLike(k))
+            return;
+        param.name = lv.identText(k++);
+        if (k < e && lv.isWord(k, "IN") && k + 1 < e && lv.isWord(k + 1, "OUT")) {
+            param.mode = QStringLiteral("IN OUT");
+            k += 2;
+        } else if (k < e && lv.isWord(k, "INOUT")) {
+            param.mode = QStringLiteral("IN OUT");
+            ++k;
+        } else if (k < e && lv.isWord(k, "OUT")) {
+            param.mode = QStringLiteral("OUT");
+            ++k;
+        } else if (k < e && lv.isWord(k, "IN")) {
+            param.mode = QStringLiteral("IN");
+            ++k;
+        }
+        if (k >= e || lv.sig[k].kind != sql::TokenKind::Word)
+            return;
+        const size_t typeStart = k++;
+        if (k < e && lv.isSymbol(k, "(")) {
+            const size_t rc = lv.skipParen(k);
+            if (rc < e)
+                k = rc + 1;
+        }
+        param.sourceType = lv.sliceTokens(typeStart, k).simplified();
+        if (k + 1 <= e && (lv.isWord(k, "DEFAULT") || lv.isSymbol(k, ":=")) && k + 1 < e)
+            param.defaultValue = lv.sliceTokens(k + 1, e).trimmed();
+        ir.params.push_back(std::move(param));
+    };
+
+    if (paramStart < paramEnd) {
+        size_t itemStart = paramStart;
+        int pDepth = 0;
+        for (size_t k = paramStart; k < paramEnd; ++k) {
+            if (lv.isSymbol(k, "(")) {
+                ++pDepth;
+            } else if (lv.isSymbol(k, ")")) {
+                if (pDepth > 0)
+                    --pDepth;
+            } else if (pDepth == 0 && lv.isSymbol(k, ",")) {
+                parseParamSlice(itemStart, k);
+                itemStart = k + 1;
+            }
+        }
+        parseParamSlice(itemStart, paramEnd);
+    }
+
+    for (size_t k = scanStart; k < lv.size(); ++k) {
+        if (lv.isWord(k, "READONLY") || lv.isWord(k, "TRY") || lv.isWord(k, "CATCH") ||
+            lv.isWord(k, "THROW") || lv.isWord(k, "RAISERROR") || lv.isWord(k, "SCOPE_IDENTITY") ||
+            lv.isWord(k, "FORALL") ||
+            (lv.isWord(k, "OUTPUT") && k + 1 < lv.size() && lv.isWord(k + 1, "INSERTED")) ||
+            (lv.isWord(k, "PIPE") && k + 1 < lv.size() && lv.isWord(k + 1, "ROW")) ||
+            (lv.isWord(k, "BULK") && k + 1 < lv.size() && lv.isWord(k + 1, "COLLECT"))) {
+            ir.hasComplexControlFlow = true;
+            break;
+        }
+    }
 
     ir.body = lowerRoutineBody(body, sourceKind);
     ir.hasComplexControlFlow |= ir.body.usesExceptionHandling || ir.body.usesTransactionControl ||
@@ -2283,17 +2965,37 @@ QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
         paramNames.insert(p.name.toLower());
 
     if (ir.sourceKind == K::SQLServer && targetKind != K::SQLServer) {
-        static const QRegularExpression atVarRx(QStringLiteral("@([A-Za-z_][A-Za-z0-9_]*)"));
-        body = replaceRegexOutsideStrings(body, atVarRx, [&paramNames](const QRegularExpressionMatch &m) {
-            const QString n = m.captured(1);
-            return (paramNames.contains(n.toLower()) ? QStringLiteral("p_") : QStringLiteral("v_")) + n;
-        });
-        static const QRegularExpression setAssignRx(
-            QStringLiteral("(?mi)^([ \\t]*)SET\\s+(v_[A-Za-z0-9_]+|p_[A-Za-z0-9_]+)\\s*="),
-            QRegularExpression::CaseInsensitiveOption);
-        body = replaceRegexOutsideStrings(body, setAssignRx, [](const QRegularExpressionMatch &m) {
-            return m.captured(1) + m.captured(2) + QStringLiteral(" :=");
-        });
+        {
+            const LexView lv(body, K::SQLServer);
+            std::vector<ByteEdit> edits;
+            for (size_t i = 0; i < lv.size(); ++i) {
+                const QString tok = lv.raw(i);
+                if (tok.size() >= 2 && tok.startsWith(QLatin1Char('@')) && tok[1] != QLatin1Char('@') &&
+                    (tok[1].isLetter() || tok[1] == QLatin1Char('_'))) {
+                    const QString n = tok.mid(1);
+                    const QString rep = (paramNames.contains(n.toLower()) ? QStringLiteral("p_") : QStringLiteral("v_")) + n;
+                    edits.push_back({lv.sig[i].begin, lv.sig[i].end, rep});
+                }
+            }
+            body = applyByteEdits(lv.bytes, std::move(edits));
+        }
+        {
+            const LexView lv(body, targetKind);
+            std::vector<ByteEdit> edits;
+            for (size_t i = 0; i + 2 < lv.size(); ++i) {
+                if (lv.isWord(i, "SET") && lv.sig[i + 1].kind == sql::TokenKind::Word &&
+                    lv.isSymbol(i + 2, "=")) {
+                    const QString varName = lv.raw(i + 1);
+                    if (varName.startsWith(QStringLiteral("v_"), Qt::CaseInsensitive) ||
+                        varName.startsWith(QStringLiteral("p_"), Qt::CaseInsensitive)) {
+                        edits.push_back({lv.sig[i].begin, lv.sig[i + 2].end,
+                                         varName + QStringLiteral(" :=")});
+                        i += 2;
+                    }
+                }
+            }
+            body = applyByteEdits(lv.bytes, std::move(edits));
+        }
     }
 
     QStringList renderedParams;
@@ -2339,11 +3041,8 @@ QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
         escalateIrStatus(status, DdlConversionStatus::Warning);
     }
 
-    if (!QRegularExpression(QStringLiteral("^\\s*(?:BEGIN|DECLARE)\\b"), QRegularExpression::CaseInsensitiveOption)
-             .match(body)
-             .hasMatch()) {
+    if (!startsWithBeginOrDeclare(body, targetKind))
         body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
-    }
 
     const QString paramBlock = renderedParams.isEmpty()
                                    ? QString{}
@@ -2354,12 +3053,17 @@ QString renderRoutineFromIr(const RoutineHeaderIR &ir, DatabaseKind targetKind,
                                       ? QStringLiteral(" RETURN %1").arg(mapColumnTypeBetweenDialects(ir.returnType, ir.sourceKind, targetKind))
                                       : QString{};
         if (targetKind == K::Dameng) {
-            static const QRegularExpression topParameterRx(
-                QStringLiteral(R"(\bTOP\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\))"),
-                QRegularExpression::CaseInsensitiveOption);
-            body = replaceRegexOutsideStrings(body, topParameterRx, [](const QRegularExpressionMatch &m) {
-                return QStringLiteral("TOP ") + m.captured(1);
-            });
+            const LexView lv(body, targetKind);
+            std::vector<ByteEdit> edits;
+            for (size_t i = 0; i + 3 < lv.size(); ++i) {
+                if (lv.isWord(i, "TOP") && lv.isSymbol(i + 1, "(") &&
+                    lv.sig[i + 2].kind == sql::TokenKind::Word && lv.isSymbol(i + 3, ")")) {
+                    edits.push_back({lv.sig[i].begin, lv.sig[i + 3].end,
+                                     QStringLiteral("TOP ") + lv.raw(i + 2)});
+                    i += 3;
+                }
+            }
+            body = applyByteEdits(lv.bytes, std::move(edits));
             body = terminateDmsqlBlock(body);
         }
         return QStringLiteral("CREATE OR REPLACE %1 %2%3%4\nAS\n%5").arg(kindWord, qName, paramBlock, retClause, body);
@@ -2389,11 +3093,15 @@ QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,
     if (sql.isEmpty())
         return {};
     if (isMySqlFamily(sourceKind) || isSqliteFamily(sourceKind)) {
-        static const QRegularExpression ifNullRx(
-            QStringLiteral(R"(\bIFNULL\s*\()"), QRegularExpression::CaseInsensitiveOption);
-        sql = replaceRegexOutsideStrings(sql, ifNullRx, [](const QRegularExpressionMatch &) {
-            return QStringLiteral("COALESCE(");
-        });
+        const LexView lv(sql, sourceKind);
+        std::vector<ByteEdit> edits;
+        for (size_t i = 0; i + 1 < lv.size(); ++i) {
+            if (lv.isWord(i, "IFNULL") && lv.isSymbol(i + 1, "(")) {
+                edits.push_back({lv.sig[i].begin, lv.sig[i + 1].end, QStringLiteral("COALESCE(")});
+                ++i;
+            }
+        }
+        sql = applyByteEdits(lv.bytes, std::move(edits));
     }
     const RoutineBodyIR body = lowerRoutineBody(sql, sourceKind);
     sql = body.sql;

@@ -226,9 +226,9 @@ struct ColumnSelectorEvaluation {
     if (e.kind == ExprKind::Null) return std::monostate{};
     if (e.kind == ExprKind::Boolean) return asciiUpper(e.value) == "TRUE";
     if (e.kind == ExprKind::String) return std::string_view(e.value);
-    if (e.kind == ExprKind::Name && e.name.size() == 1 && e.duckDbLambdaSymbol) {
-      if (e.duckDbLambdaSymbol == nameSymbol) return name;
-      if (e.duckDbLambdaSymbol == indexSymbol) return index;
+    if (e.kind == ExprKind::Name && e.name.size() == 1 && e.duckDbOrEmpty().lambdaSymbol) {
+      if (e.duckDbOrEmpty().lambdaSymbol == nameSymbol) return name;
+      if (e.duckDbOrEmpty().lambdaSymbol == indexSymbol) return index;
     }
     if (e.kind == ExprKind::Number) {
       std::int64_t value = 0;
@@ -289,7 +289,7 @@ struct ColumnSelectorEvaluation {
 std::optional<bool> duckDbColumnLambdaMatches(const ModelStatement &query, ExprId id,
                                                std::string_view name, std::size_t index, std::size_t &budget) {
   const auto &lambda = query.expressions.at(id);
-  const auto &params = *lambda.duckDbLambda;
+  const auto &params = *lambda.duckDbOrEmpty().lambda;
   if (params.empty() || params.size() > 2) return {};
   ColumnSelectorEvaluation evaluator{query, params.front().symbol, params.size() == 2 ? params.back().symbol : 0,
                                      name, static_cast<std::int64_t>(index), budget};

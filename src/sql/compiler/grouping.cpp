@@ -82,8 +82,8 @@ class Grouping {
       suffix.push_back(base->name.front());
       base = &expression(base->operands.front());
     }
-    if (!base->couchbaseName) return {};
-    const auto &binding = *base->couchbaseName;
+    if (!base->dialectOrEmpty().couchbaseName) return {};
+    const auto &binding = *base->dialectOrEmpty().couchbaseName;
     DocumentPath path{binding, {}};
     for (auto field = base->name.begin() + binding.firstField; field != base->name.end(); ++field)
       path.fields.push_back(*field);
@@ -108,7 +108,7 @@ class Grouping {
   std::optional<std::size_t> positiveJsonPredicateShape(const ModelExpression &e, std::size_t depth) {
     const auto child = fingerprint(e.operands.front(), depth + 1);
     if (!child) return {};
-    const auto &predicate = *e.postgresJsonPredicate;
+    const auto &predicate = *e.postgresOrEmpty().jsonPredicate;
     const auto kind = predicate.kind == PostgresJsonPredicateKind::Default
         ? PostgresJsonPredicateKind::Value : predicate.kind;
     const auto key = "postgres-json-predicate:" + std::to_string(int(kind)) + ':' +
@@ -128,7 +128,7 @@ class Grouping {
     // Cast identities, routine OIDs/search paths and structurally identical
     // subqueries require richer type/catalog facts. Their arena IDs or raw
     // spellings alone cannot prove that two expressions differ.
-    if (e.expandedOutputField || e.query || ((e.postgresJson || e.sqlServerJsonClause) && e.castType) ||
+    if (e.extraOrEmpty().expandedOutputField || e.query || ((e.postgresOrEmpty().json || e.sqlServerOrEmpty().jsonClause) && e.castType) ||
         e.kind == ExprKind::Cast || e.kind == ExprKind::TypeAnnotation || e.kind == ExprKind::Convert ||
         (e.kind == ExprKind::Call && e.name.size() != 1)) {
       active.erase(id);
@@ -141,47 +141,47 @@ class Grouping {
           fingerprint(q.projections[*e.outputColumn].expression, depth + 1);
     else if (const auto path = documentPath(e))
       result = documentShape(path->binding, path->fields);
-    else if (e.postgresJsonPredicate) {
+    else if (e.postgresOrEmpty().jsonPredicate) {
       result = positiveJsonPredicateShape(e, depth);
-      if (result && e.postgresJsonPredicate->negated) result = unaryNotShape(*result);
+      if (result && e.postgresOrEmpty().jsonPredicate->negated) result = unaryNotShape(*result);
     } else if (e.kind == ExprKind::Unary && e.value == "NOT") {
       if (const auto child = fingerprint(e.operands.front(), depth + 1)) result = unaryNotShape(*child);
     } else {
       std::ostringstream key;
       key << int(e.kind) << ':' << e.localSymbol << ':' << e.distinct << ':'
           << e.query << ':';
-      if (e.firebirdLiteralCharset)
-        key << "firebird-charset:" << e.firebirdLiteralCharset->name << ':';
-      if (e.withinGroup) key << "within:" << e.withinGroup->descending << ':' << e.withinGroup->nulls << ':';
-      if (e.oracleListAgg) {
-        const auto &list = *e.oracleListAgg;
+      if (e.dialectOrEmpty().firebirdLiteralCharset)
+        key << "firebird-charset:" << e.dialectOrEmpty().firebirdLiteralCharset->name << ':';
+      if (e.extraOrEmpty().withinGroup) key << "within:" << e.extraOrEmpty().withinGroup->descending << ':' << e.extraOrEmpty().withinGroup->nulls << ':';
+      if (e.oracleOrEmpty().listAgg) {
+        const auto &list = *e.oracleOrEmpty().listAgg;
         key << "listagg:" << list.arguments << ':' << list.indicator << ':' << int(list.overflow) << ':' << int(list.count) << ':';
         for (const auto &order : list.ordering) key << order.descending << ':' << order.nulls << ':';
       }
-      if (e.mysqlGroupConcat) {
-        const auto &aggregate = *e.mysqlGroupConcat;
+      if (e.mysqlOrEmpty().groupConcat) {
+        const auto &aggregate = *e.mysqlOrEmpty().groupConcat;
         key << (aggregate.jsonArray ? "json_arrayagg:" : "group_concat:") << aggregate.arguments << ':' << int(aggregate.separator) << ':'
             << aggregate.hexSeparator << ':' << int(aggregate.limit) << ':';
         for (const auto &order : aggregate.ordering)
           key << order.descending << ':' << order.parenthesizedLiteral << ':';
       }
-      if (e.aggregateInputOrder) {
-        key << "aggregate-order:" << int(e.aggregateInputOrder->placement) << ':' << e.argumentCount() << ':';
-        for (const auto &order : e.aggregateInputOrder->ordering)
+      if (e.extraOrEmpty().aggregateInputOrder) {
+        key << "aggregate-order:" << int(e.extraOrEmpty().aggregateInputOrder->placement) << ':' << e.argumentCount() << ':';
+        for (const auto &order : e.extraOrEmpty().aggregateInputOrder->ordering)
           key << order.descending << ':' << order.nulls << ':';
       }
-      if (e.oracleRoutineLink)
-        key << "remote:" << e.oracleRoutineLink->name.size() << ':' << e.oracleRoutineLink->name << ':';
-      if (e.sqlServerJsonClause)
-        key << "tsql-json-clause:" << e.sqlServerJsonClause->keyword() << ':';
-      if (e.jsonConstructor) {
-        const auto &json = *e.jsonConstructor;
+      if (e.oracleOrEmpty().routineLink)
+        key << "remote:" << e.oracleOrEmpty().routineLink->name.size() << ':' << e.oracleOrEmpty().routineLink->name << ':';
+      if (e.sqlServerOrEmpty().jsonClause)
+        key << "tsql-json-clause:" << e.sqlServerOrEmpty().jsonClause->keyword() << ':';
+      if (e.extraOrEmpty().jsonConstructor) {
+        const auto &json = *e.extraOrEmpty().jsonConstructor;
         key << "json:" << int(json.nullPolicy) << ':' << json.returningJson << ':' << json.aggregate << ':';
         if (json.ordering)
           for (const auto &order : *json.ordering) key << order.descending << ':';
       }
-      if (e.postgresJson) {
-        const auto &json = *e.postgresJson;
+      if (e.postgresOrEmpty().json) {
+        const auto &json = *e.postgresOrEmpty().json;
         key << "postgres-json:" << int(json.function) << ':' << int(json.inputFormat) << ':'
             << int(json.outputFormat) << ':' << int(json.wrapper) << ':' << int(json.quotes) << ':'
             << int(json.onEmpty) << ':' << int(json.onError) << ':';
@@ -402,7 +402,7 @@ public:
     if (c.dialect == Dialect::PostgreSQL)
       for (const auto &call : q.expressions) {
         budget();
-        if (!call.aggregateInputOrder || !call.distinct) continue;
+        if (!call.extraOrEmpty().aggregateInputOrder || !call.distinct) continue;
         auto arguments = std::set<std::size_t>{};
         bool resolved = true;
         for (std::size_t i = 0; i < call.argumentCount(); ++i) {
@@ -553,7 +553,7 @@ public:
       }
       if (!current.covered && aggregate(e)) {
         const auto &call=e.kind==ExprKind::AggregateFilter?expression(e.operands.front()):e;
-        if (call.withinGroup && call.operands.size()==2)
+        if (call.extraOrEmpty().withinGroup && call.operands.size()==2)
           work.push_back({call.operands.front(),false});
         continue;
       }
@@ -562,7 +562,7 @@ public:
         continue;
       if (auto shape = fingerprint(current.id); shape && grouped.count(*shape))
         continue;
-      if (e.postgresJsonPredicate && e.postgresJsonPredicate->negated)
+      if (e.postgresOrEmpty().jsonPredicate && e.postgresOrEmpty().jsonPredicate->negated)
         if (const auto shape = positiveJsonPredicateShape(e, 0); shape && grouped.count(*shape))
           continue;
       if (e.kind == ExprKind::Star) {
@@ -630,7 +630,7 @@ void resolveGroupingSetMultiplicity(Compilation &c, ModelSelect &q) {
       }
       const auto &e = q.expressions.at(id);
       if (e.kind != ExprKind::Name || !e.binding || e.binding->scope != q.id ||
-          e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
+          e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty())
         return; // Server expression identity is required for this grouping key.
       if (columns.emplace(e.binding->table, e.binding->column).second)
         keys.push_back(id);

@@ -120,7 +120,7 @@ void Parser::oracleErrorLogging(Statement &statement) {
   log.origin.end = previous().range.end;
 }
 
-Statement Parser::packageStatement() {
+Statement Parser::defaultPackageStatement() {
   fail("package syntax requires the Oracle frontend",DiagnosticCode::UnsupportedSyntax);
 }
 Statement OracleParser::packageStatement() { return compatiblePackageStatement(); }

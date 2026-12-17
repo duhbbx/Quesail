@@ -343,14 +343,16 @@ public:
         qRegisterMetaType<quesail::SftpDirectory>();
         commandGuard_ = std::make_shared<quesail::ui::SshCommandGuard>();
         auto* root = new QVBoxLayout(content);
-        root->setContentsMargins(12, 10, 12, 10);
-        root->setSpacing(8);
+        root->setContentsMargins(4, 3, 4, 3);
+        root->setSpacing(3);
         auto* header = new QHBoxLayout;
+        header->setContentsMargins(2, 0, 2, 0);
+        header->setSpacing(6);
         auto* icon = new QLabel;
-        icon->setPixmap(quesail::ui::quickActionIcon(Icon::Terminal).pixmap(30, 30));
+        icon->setPixmap(quesail::ui::quickActionIcon(Icon::Terminal).pixmap(22, 22));
         header->addWidget(icon);
         auto* titles = new QVBoxLayout;
-        titles->setSpacing(1);
+        titles->setSpacing(0);
         host_ = label("sshEndpoint");
         status_ = label("sshStatus");
         auto titleFont = host_->font();
@@ -359,6 +361,7 @@ public:
         titles->addWidget(host_);
         route_ = label("sshRoute");
         route_->setWordWrap(true);
+        route_->hide();
         titles->addWidget(route_);
         titles->addWidget(status_);
         header->addLayout(titles, 1);
@@ -396,6 +399,7 @@ public:
         }
         root->addWidget(tabs_, 1);
         notice_->setWordWrap(true);
+        notice_->hide();
         root->addWidget(notice_);
         watermark_ = new quesail::ui::EnvWatermarkOverlay(content_);
         watermark_->setObjectName(QStringLiteral("sshProdWatermarkOverlay"));
@@ -458,7 +462,7 @@ public:
         route_->setText(hops.join("  →  "));
         route_->setVisible(!profile_.sshJumps.isEmpty());
         terminal_->reset();
-        notice_->clear();
+        setNotice({});
         if (!connectNow) {
             status_->setText("布局已恢复 · 点击重连以连接");
             updateActions();
@@ -498,7 +502,7 @@ public:
             const auto details = QString("%1 · %2\n%3").arg(stage, endpoint(options), fingerprint);
             stop("尚未连接");
             if (mismatch) {
-                notice_->setText(quesail::trText(QStringLiteral("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n%1")).arg(details));
+                setNotice(quesail::trText(QStringLiteral("SSH 主机密钥发生变化。请核实指纹后，在连接设置中重新测试。\n%1")).arg(details));
                 return;
             }
             if (QMessageBox::question(pane_, quesail::trText(QStringLiteral("核对 SSH 主机密钥")),
@@ -517,7 +521,7 @@ public:
         QObject::connect(worker, &Worker::connectFailed, pane_, [this, generation](const QString &error) {
             if (generation != generation_) return;
             stop("连接已断开");
-            notice_->setText(error);
+            setNotice(error);
         });
         QObject::connect(worker, &Worker::shellReady, pane_, [this, generation] {
             if (generation != generation_) return;
@@ -532,12 +536,12 @@ public:
             call(shell_, [](Worker* worker) { worker->acknowledge(); });
         });
         QObject::connect(worker, &Worker::sendFailed, pane_, [this, generation](const QString &error) {
-            if (generation == generation_) notice_->setText(error);
+            if (generation == generation_) setNotice(error);
         });
         QObject::connect(worker, &Worker::shellEnded, pane_, [this, generation](const QString &message) {
             if (generation != generation_) return;
             terminal_->setSender({});
-            notice_->setText(message);
+            setNotice(message);
         });
         connectionCancel_ = quesail::cancellation();
         const auto startup = (allowStartup && viewMode_ != SshViewMode::SftpOnly && profile_.ssh.runStartupCommand)
@@ -575,7 +579,7 @@ public:
         if (!profile) return;
         if (startup) {
             if (profile->ssh.startupCommand.trimmed().isEmpty()) {
-                notice_->setText("这个连接尚未保存登录命令。");
+                setNotice("这个连接尚未保存登录命令。");
                 return;
             }
             const auto scope = quesail::sshEnvironmentLabel(profile->ssh.environment);
@@ -636,17 +640,17 @@ private:
                                                                          : QStringLiteral("复制私钥路径"));
         if (path.isEmpty()) return;
         if (!deploy) { QApplication::clipboard()->setText(path); return; }
-        if (!online_) { notice_->setText("请重新连接后再部署公钥。"); return; }
-        if (busy_) { notice_->setText("请等当前 SFTP 操作完成后再部署公钥。"); return; }
+        if (!online_) { setNotice("请重新连接后再部署公钥。"); return; }
+        if (busy_) { setNotice("请等当前 SFTP 操作完成后再部署公钥。"); return; }
         const QString resolvedKey = quesail::expandLocalPath(path);
         QFile publicKey(resolvedKey + ".pub");
         if (!publicKey.open(QIODevice::ReadOnly) || publicKey.size() > 16384) {
-            notice_->setText("无法读取所选密钥的配对公钥。");
+            setNotice("无法读取所选密钥的配对公钥。");
             return;
         }
         const auto key = publicKey.read(16385);
         const auto fingerprint = quesail::sshPublicKeyFingerprint(key);
-        if (fingerprint.isEmpty()) { notice_->setText("所选公钥无效。"); return; }
+        if (fingerprint.isEmpty()) { setNotice("所选公钥无效。"); return; }
         if (!confirmTransfer("部署 SSH 公钥", quesail::trText(QString("向 %1 的 ~/.ssh/authorized_keys 追加以下公钥，并尝试以此密钥登录。\n\n%2"))
                 .arg(host_->text(), fingerprint))) return;
         auto verification = profile_;
@@ -671,7 +675,7 @@ private:
                 *result = quesail::trText(QStringLiteral("%1 · 登录验证失败：%2")).arg(status, QString::fromUtf8(e.what()));
             }
         }, false, [this, result](const QString &error) {
-            if (error.isEmpty()) notice_->setText(*result);
+            if (error.isEmpty()) setNotice(*result);
         });
     }
 
@@ -815,7 +819,8 @@ private:
     void buildTerminal() {
         auto *page = new QWidget;
         auto *layout = new QVBoxLayout(page);
-        layout->setContentsMargins(0, 5, 0, 0);
+        layout->setContentsMargins(0, 2, 0, 0);
+        layout->setSpacing(3);
         auto *actions = new QHBoxLayout;
         quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         button(actions, "命令", "sshCommands", Icon::Terminal, [this] { showCommands(); });
@@ -1048,7 +1053,7 @@ private:
         filesTree_->uploadHere = [this](const QList<QUrl> &urls, QTreeWidgetItem *item) {
             QStringList paths;
             for (const auto &url : urls) {
-                if (!url.isLocalFile()) { notice_->setText("请拖入本地文件。"); return; }
+                if (!url.isLocalFile()) { setNotice("请拖入本地文件。"); return; }
                 paths << url.toLocalFile();
             }
             const auto target = item && item->data(0, Qt::UserRole + 1).toBool()
@@ -1165,7 +1170,7 @@ private:
     void showLocalDirectory(const QString &path) {
         const QFileInfo directory(path);
         if (!directory.isDir()) {
-            notice_->setText("请选择可用的本地目录。");
+            setNotice("请选择可用的本地目录。");
             return;
         }
         localDirectory_ = directory.absoluteFilePath();
@@ -1334,19 +1339,19 @@ private:
                 item->setData(0, Qt::UserRole + 4, entry.permissions);
                 item->setTextAlignment(1, Qt::AlignVCenter | Qt::AlignRight);
             }
-            if (result.truncated) notice_->setText("此目录只显示前 10,000 项。");
+            if (result.truncated) setNotice("此目录只显示前 10,000 项。");
         });
         QObject::connect(worker, &Worker::jobDone, pane_, [this, generation](const QString &message) {
             if (generation != generation_) return;
             const bool paused = transfer_ && transfer_->load() && !message.isEmpty();
             if (!message.isEmpty()) {
-                notice_->setText(paused ? QStringLiteral("传输已暂停，可继续传输。") : message);
+                setNotice(paused ? QStringLiteral("传输已暂停，可继续传输。") : message);
                 if (!directory_.isEmpty()) {
                     const QSignalBlocker block(folders_);
                     folders_->setCurrentItem(directoryItem(directory_));
                 }
             }
-            else if (transfer_) notice_->setText("传输完成");
+            else if (transfer_) setNotice("传输完成");
             transfer_.reset();
             setBusy(false);
             if (auto finished = std::exchange(fileCompleted_, {})) finished(message);
@@ -1360,7 +1365,7 @@ private:
                 ? QString(" · %1/s").arg(QLocale().formattedDataSize(qint64((bytes - previousTransferBytes_) * (1000.0 / interval))))
                 : QString{};
             previousTransferBytes_ = bytes;
-            notice_->setText((transferTotal_ > 0
+            setNotice((transferTotal_ > 0
                 ? quesail::trText(QStringLiteral("已传输 %1 / %2")).arg(transferred, QLocale().formattedDataSize(transferTotal_))
                 : quesail::trText(QStringLiteral("已传输 %1")).arg(transferred)) + rate);
         });
@@ -1377,7 +1382,7 @@ private:
                     delete forwardsTree_->takeTopLevelItem(row);
                     break;
                 }
-            if (!error.isEmpty()) notice_->setText(error);
+            if (!error.isEmpty()) setNotice(error);
             updateActions();
         });
         for (const auto &rule : std::as_const(profile_.ssh.portForwards)) {
@@ -1475,7 +1480,7 @@ quesail_cwd)OSC7"));
         const auto name = filesTree_->selectedItems().first()->data(0, Qt::UserRole).toString();
         if (name.isEmpty() || name == "." || name == ".." || name.contains('/') ||
             name.contains('\\') || name.contains(':')) {
-            notice_->setText("此文件名无法安全保存到本机。");
+            setNotice("此文件名无法安全保存到本机。");
             return;
         }
         const auto remote = childPath(directory_, name);
@@ -1491,14 +1496,14 @@ quesail_cwd)OSC7"));
             *result = session.readFile(remote);
         }, false, [this, result, remote, name](const QString &error) {
             if (!error.isEmpty()) return;
-            if (!readableText(result->content)) { notice_->setText("请选择 UTF-8 文本文件。"); return; }
+            if (!readableText(result->content)) { setNotice("请选择 UTF-8 文本文件。"); return; }
             QTemporaryDir draft(QDir::temp().filePath("quesail-sftp-edit-XXXXXX"));
             const auto path = draft.filePath(name);
             QSaveFile file(path);
             if (!draft.isValid() || !file.open(QIODevice::WriteOnly) ||
                 !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
                 file.write(result->content) != result->content.size() || !file.commit()) {
-                notice_->setText(quesail::trText(QStringLiteral("无法创建私有编辑文件：%1")).arg(file.errorString()));
+                setNotice(quesail::trText(QStringLiteral("无法创建私有编辑文件：%1")).arg(file.errorString()));
                 return;
             }
             draft.setAutoRemove(false);
@@ -1515,7 +1520,7 @@ quesail_cwd)OSC7"));
     void openLocalDraft() {
         if (!edit_) return;
         const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(edit_->local));
-        notice_->setText((opened ? QStringLiteral("本地编辑文件 · ") : QStringLiteral("无法打开默认编辑器 · ")) + edit_->local);
+        setNotice((opened ? QStringLiteral("本地编辑文件 · ") : QStringLiteral("无法打开默认编辑器 · ")) + edit_->local);
     }
 
     void showEditMenu() {
@@ -1536,22 +1541,22 @@ quesail_cwd)OSC7"));
     void saveRemoteEdit(bool manual, bool saveAs = false) {
         if (!edit_ || !online_ || busy_) return;
         if (edit_->endpoint != endpoint(profile_.ssh) || edit_->hostKey != profile_.ssh.hostKey) {
-            notice_->setText("SSH 目标或主机密钥已变化。编辑文件保留在本机。");
+            setNotice("SSH 目标或主机密钥已变化。编辑文件保留在本机。");
             return;
         }
         QFile draft(edit_->local);
         if (QFileInfo(draft).isSymLink() || !draft.open(QIODevice::ReadOnly) || draft.size() > 2 * 1024 * 1024) {
-            notice_->setText("无法读取编辑文件，或文件超过 2 MiB。");
+            setNotice("无法读取编辑文件，或文件超过 2 MiB。");
             return;
         }
         if (!editWatcher_->files().contains(edit_->local)) editWatcher_->addPath(edit_->local);
         const auto data = draft.read(2 * 1024 * 1024 + 1);
         if (data.size() > 2 * 1024 * 1024 || draft.error() != QFileDevice::NoError || !readableText(data)) {
-            notice_->setText("编辑文件必须是 2 MiB 以内的 UTF-8 文本。");
+            setNotice("编辑文件必须是 2 MiB 以内的 UTF-8 文本。");
             return;
         }
         if (!saveAs && data == edit_->base.content) {
-            if (manual) notice_->setText("本地文件没有修改。");
+            if (manual) setNotice("本地文件没有修改。");
             return;
         }
         auto remote = edit_->remote;
@@ -1574,7 +1579,7 @@ quesail_cwd)OSC7"));
             if (!error.isEmpty() || !edit_) return;
             if (result->conflict) {
                 editConflict_ = std::move(*result->conflict);
-                notice_->setText("远程文件已变化，已保留本地编辑。可在「远程编辑」查看差异或另存。");
+                setNotice("远程文件已变化，已保留本地编辑。可在「远程编辑」查看差异或另存。");
                 if (manual) showEditConflict();
                 return;
             }
@@ -1582,7 +1587,7 @@ quesail_cwd)OSC7"));
                 edit_->base = std::move(result->saved);
                 editConflict_.reset();
             }
-            notice_->setText(saveAs ? "已另存远程副本" : "已上传编辑");
+            setNotice(saveAs ? "已另存远程副本" : "已上传编辑");
         });
     }
 
@@ -1689,13 +1694,13 @@ quesail_cwd)OSC7"));
 
     void uploadFiles(const QStringList &paths, const QString &directory) {
         if (paths.isEmpty() || !filesTree_->canTransfer() || directory.isEmpty()) return;
-        if (paths.size() > 200) { notice_->setText("单批最多传输 200 个文件。"); return; }
+        if (paths.size() > 200) { setNotice("单批最多传输 200 个文件。"); return; }
         QVector<TransferFile> files;
         QSet<QString> names;
         for (const auto &path : paths) {
             const QFileInfo file(path);
             if (!file.isFile() || names.contains(file.fileName())) {
-                notice_->setText("请选择名称各异的普通本地文件。"); return;
+                setNotice("请选择名称各异的普通本地文件。"); return;
             }
             names.insert(file.fileName());
             files.append({file.absoluteFilePath(), childPath(directory, file.fileName()), file.size()});
@@ -1724,18 +1729,18 @@ quesail_cwd)OSC7"));
         if (!filesTree_->canTransfer() || !QFileInfo(directory).isDir()) return;
         QVector<TransferFile> files;
         const auto items = filesTree_->selectedItems();
-        if (items.size() > 200) { notice_->setText("单批最多传输 200 个文件。"); return; }
+        if (items.size() > 200) { setNotice("单批最多传输 200 个文件。"); return; }
         bool overwrite = false;
         for (const auto *item : items) {
             const auto name = item->data(0, Qt::UserRole).toString();
             if (item->data(0, Qt::UserRole + 1).toBool() ||
                 name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains(':')) {
-                notice_->setText("请选择可保存到本机的普通文件。"); return;
+                setNotice("请选择可保存到本机的普通文件。"); return;
             }
             const auto target = QDir(directory).filePath(name);
             const QFileInfo existing(target);
             if (existing.isSymLink() || (existing.exists() && !existing.isFile())) {
-                notice_->setText("本地目标已被目录或链接占用。"); return;
+                setNotice("本地目标已被目录或链接占用。"); return;
             }
             overwrite |= existing.exists();
             files.append({childPath(directory_, name), target, item->data(0, Qt::UserRole + 3).toLongLong(), existing.exists()});
@@ -1749,7 +1754,7 @@ quesail_cwd)OSC7"));
     void resumeTransfer() {
         if (!online_ || busy_ || pendingTransfer_.isEmpty()) return;
         if (pendingEndpoint_ != endpoint(profile_.ssh) || pendingHostKey_ != profile_.ssh.hostKey) {
-            notice_->setText("连接目标已变化。请切回原连接后继续传输。");
+            setNotice("连接目标已变化。请切回原连接后继续传输。");
             return;
         }
         const int completed = completedTransfers_ ? completedTransfers_->load() : 0;
@@ -1836,10 +1841,17 @@ quesail_cwd)OSC7"));
         }, true);
     }
 
+    void setNotice(const QString &text) {
+        if (!notice_)
+            return;
+        notice_->setText(text);
+        notice_->setVisible(!text.trimmed().isEmpty());
+    }
+
     void setBusy(bool busy) {
         busy_ = busy;
-        if (busy_) notice_->setText(transfer_ ? QStringLiteral("正在传输…") : QStringLiteral("正在处理…"));
-        else if (notice_->text() == "正在处理…") notice_->clear();
+        if (busy_) setNotice(transfer_ ? QStringLiteral("正在传输…") : QStringLiteral("正在处理…"));
+        else if (notice_->text() == "正在处理…") setNotice({});
         updateActions();
     }
 

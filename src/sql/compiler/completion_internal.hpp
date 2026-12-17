@@ -23,6 +23,7 @@
 #include "index_hints.hpp"
 #include "query_name_rules.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/expected_tokens.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "cockroach_index.hpp"
 #include "postgres_vector.hpp"
@@ -107,6 +108,7 @@ class Completer {
   std::vector<std::string> ctes;
   std::vector<std::string> clickHouseAliases;
   std::unique_ptr<Compilation> parsed;
+  std::optional<ExpectedTokenSet> aliasExpectedTokens;
   std::unique_ptr<ScriptContext> declarations;
   struct HistoricalObject {
     std::vector<std::string> name;
@@ -126,10 +128,20 @@ class Completer {
   std::vector<std::string> db2OrderDesignators;
   const ModelStatement *cursorQuery = nullptr;
   std::shared_ptr<const StructuredSqlType> trinoRowCompletion;
+  bool genericStructCompletion = false;
   std::shared_ptr<const StructuredSqlType> dorisStructCompletion;
   bool dorisKeyArgument = false;
   std::shared_ptr<const StructuredSqlType> clickHouseTupleCompletion;
   bool clickHouseTupleArgument = false;
+  struct JsonOperatorSite {
+    bool active = false;
+    bool quotedLiteral = false;
+    std::string receiverQualifier;
+    std::string receiverColumn;
+    std::vector<std::string> path;
+  };
+  JsonOperatorSite jsonOperatorSite;
+  std::optional<SourceRange> jsonKeyLiteral;
   const ModelStatement *usingQuery = nullptr;
   const ModelRelation *usingJoin = nullptr;
   RelationId visibleJoinRoot = 0;
@@ -190,7 +202,8 @@ class Completer {
     Type,
     CreateObject,
     Constraint, WriteColumn, ReferenceColumn, ColumnList, JoinColumn, OutputColumn,
-    CatalogObject, ObjectDeclaration, InspectionKeyword, FixedKeywords, VariableTarget, SelectContinuation, CursorName,
+    CatalogObject, ObjectDeclaration, InspectionKeyword, FixedKeywords, VariableTarget, SelectContinuation,
+    PredicateOperator, CursorName,
     CursorUpdateColumn,
     JoinedUpdateColumn,
     ScalarVariable
@@ -198,7 +211,17 @@ class Completer {
   Expect expect = Expect::Expression;
   enum class AliasClause { None, OrderBy, GroupBy, Having, Qualify };
   AliasClause aliasClause = AliasClause::None;
+  struct PredicateOperatorChoice {
+    std::string label;
+    std::string insertText;
+    std::string detail;
+    CompletionKind kind = CompletionKind::Keyword;
+    int priority = 150;
+    std::size_t cursor = std::string::npos;
+    bool isKeywordPhrase = true;
+  };
   std::vector<std::string> inspectionWords, keywordChoices;
+  std::vector<PredicateOperatorChoice> predicateOperatorChoices;
   CatalogObjectKind objectKind=CatalogObjectKind::Table;
   std::vector<std::string> columnListTarget, listColumns;
   std::unordered_map<std::string, std::string> listColumnComments;
@@ -587,6 +610,7 @@ class Completer {
   }
   void findOracleMacroOperand(const ModelStatement &query, std::size_t at);
   bool oracleMacroOperandGrammar();
+  void recoveredAstScope(const Compilation &compiled, std::size_t at);
   void partialScope();
   bool windowReferenceGrammar();
   bool windowGrammar();
@@ -792,9 +816,26 @@ class Completer {
   bool duckDbColumnSelectorGrammar();
   bool duckDbWildcardGrammar();
   bool wildcardExclusionGrammar();
+  bool supportsJsonArrowCompletion() const {
+    if (options.language.extension == SqlExtension::ClickHouse) return false;
+    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+           options.language.extension == SqlExtension::DuckDb;
+  }
+  bool jsonArrowAt(const std::vector<Token> &list, std::size_t offset) const {
+    if (!supportsJsonArrowCompletion()) return false;
+    const auto pos = std::lower_bound(list.begin(), list.end(), offset,
+        [](const Token &token, std::size_t at) { return token.range.begin < at; });
+    if (pos == list.begin()) return false;
+    const auto &prev = *std::prev(pos);
+    return prev.kind == TokenKind::Symbol && (prev.value == "->" || prev.value == "->>");
+  }
+  void detectJsonOperatorSite();
+  void jsonOperatorChoices();
+  void resolveGenericRowCompletion();
   void dorisStructChoices();
   void clickHouseTupleChoices();
   bool clickHouseSettingsGrammar();
+  bool predicateOperatorGrammar();
   bool selectContinuationGrammar(bool historicalAlias = false);
   bool dorisWildcardContinuation();
   AliasClause aliasClauseAtCursor();
@@ -1088,6 +1129,14 @@ class Completer {
   bool oracleCollectionMembers(Invocation site);
   bool db2OlapSite();
   void functions(Invocation site = Invocation::Expression);
+  void suggestJoinOnConditions();
+  struct ExpectedComparisonType {
+    ValueType category = ValueType::Unknown;
+    TypeFamily family = TypeFamily::Unknown;
+    bool isJson = false;
+  };
+  std::optional<ExpectedComparisonType> resolvePrecedingColumnType(std::size_t endIdx);
+  std::optional<ExpectedComparisonType> expectedComparisonType();
   void grammarKeyword(const std::string &word, const char *detail, int priority);
   void keywords();
 

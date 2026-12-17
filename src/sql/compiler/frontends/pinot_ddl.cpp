@@ -109,7 +109,7 @@ std::optional<std::string> literal(const ModelStatement &query, const ModelExpre
 } // namespace
 
 bool PinotParser::typeNameToken() const {
-  return at("LONG") || at("STRING") || at("BYTES") || at("BIG_DECIMAL") || Parser::typeNameToken();
+  return at("LONG") || at("STRING") || at("BYTES") || at("BIG_DECIMAL") || Parser::defaultTypeNameToken();
 }
 
 void PinotParser::requireTableDdlVersion() const {

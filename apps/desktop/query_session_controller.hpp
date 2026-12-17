@@ -35,7 +35,8 @@ public:
     QuerySessionController(quesail::QueryService &, ConnectionController &,
                            const QVector<quesail::ConnectionProfile> &,
                            QTabWidget &, WorkspaceAccess, const quesail::QuerySafetyPolicy&,
-                           const int &queryStatementLimit, QWidget *owner);
+                           const int &queryStatementLimit, const bool &allowExplicitColumnQueryEditing,
+                           QWidget *owner);
     ~QuerySessionController() override;
     static QString createLocalResultSessionId();
     void bind(QueryPane &);
@@ -103,6 +104,7 @@ private:
     QWidget *owner_;
     const quesail::QuerySafetyPolicy& safetyPolicy_;
     const int &queryStatementLimit_;
+    const bool &allowExplicitColumnQueryEditing_;
     QuerySafetyController safety_;
     QTimer liveSafetyTimer_;
     quesail::Cancellation liveSafetyCancel_;

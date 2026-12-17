@@ -570,14 +570,16 @@ target_sources(quesail_core PRIVATE
     src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
 set(quesail_desktop_ui_sources
-    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
+    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/window_appearance.cpp apps/desktop/hover_details.cpp
     apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
     apps/desktop/json_code_view.cpp
     apps/desktop/structured_code_view.cpp apps/desktop/hex_viewer.cpp apps/desktop/env_watermark_overlay.cpp
     apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp
     apps/desktop/task_center.cpp apps/desktop/operation_monitor.cpp apps/desktop/memory_monitor_dialog.cpp
-    apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp)
+    apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp
+    resources/fonts/fonts.qrc)
 add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
+set_property(TARGET quesail_desktop_ui PROPERTY AUTORCC ON)
 target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
 target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
 if(APPLE)
@@ -596,11 +598,11 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 
 set(quesail_desktop_editor_sources
-    apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
+    apps/desktop/editor.cpp apps/desktop/sql_document_snapshot.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp
     apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/cell_inspector_drawer.cpp
     apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/neo4j_graph_view.cpp
-    apps/desktop/query_messages.cpp apps/desktop/query_history_pane.cpp apps/desktop/query_parameter_dialog.cpp
+    apps/desktop/query_messages.cpp apps/desktop/sql_problems_pane.cpp apps/desktop/query_history_pane.cpp apps/desktop/query_parameter_dialog.cpp
     apps/desktop/chart_view_widget.cpp apps/desktop/lineage_plan_pane.cpp apps/desktop/visual_query_builder_pane.cpp
     apps/desktop/federated_query_pane.cpp apps/desktop/bi_dashboard_pane.cpp apps/desktop/sql_conversion.cpp
     apps/desktop/sql_optimization.cpp)
@@ -970,6 +972,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_dependencies(quesail-tests quesail-jdbc)
     endif()
     add_test(NAME quesail-core COMMAND quesail-tests)
+    add_executable(quesail-sql-conversion-diff tests/sql_conversion_diff_test.cpp)
+    target_link_libraries(quesail-sql-conversion-diff PRIVATE quesail_sql_frontend SQLite::SQLite3)
+    set_target_properties(quesail-sql-conversion-diff PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+    add_test(NAME quesail-sql-conversion-diff COMMAND quesail-sql-conversion-diff)
+    set_tests_properties(quesail-sql-conversion-diff PROPERTIES TIMEOUT 30)
     add_executable(quesail-ui-tests
         tests/ui_test.hpp
         tests/ui_test.cpp

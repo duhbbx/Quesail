@@ -2374,6 +2374,23 @@ void UiTest::mcpPreferencesShowAndSaveCapabilities() {
         scrollBar->setValue(scrollBar->maximum());
         QCOMPARE(filters->y(), 0);
         QVERIFY(filters->rect().contains(onlyAllowed->geometry()));
+        {
+            const QString prevTheme = quesail::currentThemeId();
+            const auto guardTheme = qScopeGuard([&] {
+                quesail::ui::setCurrentThemeId(prevTheme);
+                quesail::ui::notifyThemeRefreshes();
+            });
+            quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::notifyThemeRefreshes();
+            const auto darkColors = quesail::activeThemeSpec().colors;
+            for (auto *btn : defaultPermission->buttons()) {
+                const QString css = btn->styleSheet();
+                QVERIFY(!css.contains(QLatin1String("#fff"), Qt::CaseInsensitive));
+                QVERIFY(css.contains(darkColors.bgSurface, Qt::CaseInsensitive));
+            }
+            QVERIFY(!filters->styleSheet().contains(QLatin1String("#fbfcfe"), Qt::CaseInsensitive));
+            QVERIFY(filters->styleSheet().contains(darkColors.bgCanvas, Qt::CaseInsensitive));
+        }
         if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-permissions-sticky.png")));
@@ -4732,7 +4749,7 @@ void UiTest::sshTerminalRendersAnsiAndHandlesBackspace() {
     terminal.output("\x1b[");
     terminal.output("1;32mGreen\x1b[0m plain\r\n");
     const auto green = terminal.document()->find("Green");
-    QCOMPARE(green.charFormat().foreground().color(), QColor("#277a47"));
+    QCOMPARE(green.charFormat().foreground().color(), QColor(quesail::activeThemeSpec().colors.success));
     QCOMPARE(green.charFormat().fontWeight(), int(QFont::Bold));
     QVERIFY(!terminal.document()->find("plain").charFormat().hasProperty(QTextFormat::ForegroundBrush));
     terminal.output("draftX\bY\x1b[K");
@@ -5469,6 +5486,76 @@ void UiTest::querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
     QCOMPARE(references.size(), 1);
     QCOMPARE(references.front().label, QString("active_filter"));
     QTest::keyClick(draftEditor, Qt::Key_Escape);
+
+    // Milestone 7B: SQL Signature Help popup (active param, Alt+Down overload switch, Esc dismiss).
+    draftEditor->setPlainText("SELECT ROUND(1.5, ");
+    draftEditor->moveCursor(QTextCursor::End);
+    draftEditor->showSignatureHelp();
+    QTRY_VERIFY(draftEditor->signatureHelpVisible());
+    QCOMPARE(draftEditor->signatureActiveParameter(), 1);
+    QVERIFY(draftEditor->signaturePopupText().contains("ROUND("));
+    QCOMPARE(draftEditor->signatureActiveOverload(), 0);
+    QTest::keyClick(draftEditor, Qt::Key_Down, Qt::AltModifier);
+    QCOMPARE(draftEditor->signatureActiveOverload(), 1);
+    QTest::keyClick(draftEditor, Qt::Key_Escape);
+    QVERIFY(!draftEditor->signatureHelpVisible());
+
+    // Milestone 7C: CTE F12 definition jump + Quick-Fix atomic apply & single undo.
+    draftEditor->setPlainText("WITH active AS (SELECT id FROM available_accounts)\nSELECT id FROM active;");
+    auto cteCur = draftEditor->textCursor();
+    cteCur.setPosition(draftEditor->toPlainText().lastIndexOf("active") + 1);
+    draftEditor->setTextCursor(cteCur);
+    QVERIFY(draftEditor->triggerDefinitionJump());
+    QCOMPARE(draftEditor->textCursor().position(), draftEditor->toPlainText().indexOf("active"));
+
+    const QString starSql = "WITH src AS (SELECT 1 AS a, 2 AS b) SELECT * FROM src";
+    draftEditor->setPlainText(starSql);
+    auto starCur = draftEditor->textCursor();
+    starCur.setPosition(starSql.indexOf('*'));
+    draftEditor->setTextCursor(starCur);
+    const auto qfList = draftEditor->quickFixesAtCursor();
+    QVERIFY(!qfList.isEmpty());
+    QVERIFY(draftEditor->applyQuickFix(qfList.front()));
+    QCOMPARE(draftEditor->toPlainText(), QString("WITH src AS (SELECT 1 AS a, 2 AS b) SELECT a, b FROM src"));
+    draftEditor->undo();
+    QCOMPARE(draftEditor->toPlainText(), starSql);
+
+    // Milestone 8: Optimizer static SQL lint engine + RexSimplify Quick-Fix + toggle.
+    {
+        draftEditor->setStaticLintEnabled(true);
+        QVERIFY(draftEditor->staticLintEnabled());
+        const auto lintCancel = std::make_shared<std::atomic_bool>(false);
+        const auto warnCheck = checkEditorSql(
+            "DELETE FROM available_accounts", draftEditor->databaseKind(), {}, {}, lintCancel,
+            nullptr, false, draftEditor->serverVersions(), {}, true);
+        const bool hasDmlWarn = std::any_of(warnCheck.diagnostics.cbegin(), warnCheck.diagnostics.cend(),
+            [](const SqlEditorDiagnostic &d) {
+                return d.ruleId == QLatin1String("lint.dml_without_where") &&
+                       d.severity == quesail::sql::compiler::DiagnosticSeverity::Warning &&
+                       d.warning && !d.error;
+            });
+        QVERIFY(hasDmlWarn);
+        const auto suppressed = checkEditorSql(
+            "DELETE FROM available_accounts", draftEditor->databaseKind(), {}, {}, lintCancel,
+            nullptr, false, draftEditor->serverVersions(), {}, false);
+        const bool anyLint = std::any_of(suppressed.diagnostics.cbegin(), suppressed.diagnostics.cend(),
+            [](const SqlEditorDiagnostic &d) { return d.ruleId.startsWith(QLatin1String("lint.")); });
+        QVERIFY(!anyLint);
+
+        const QString nullSql = "SELECT id FROM available_accounts WHERE id = NULL";
+        draftEditor->setPlainText(nullSql);
+        auto nullCur = draftEditor->textCursor();
+        nullCur.setPosition(nullSql.indexOf("= NULL") + 2);
+        draftEditor->setTextCursor(nullCur);
+        QVERIFY(draftEditor->triggerQuickFix());
+        QCOMPARE(draftEditor->toPlainText(), QString("SELECT id FROM available_accounts WHERE id IS NULL"));
+        draftEditor->undo();
+        QCOMPARE(draftEditor->toPlainText(), nullSql);
+
+        draftEditor->setStaticLintEnabled(false);
+        QVERIFY(!draftEditor->staticLintEnabled());
+        draftEditor->setStaticLintEnabled(true);
+    }
 
     const QString unformatted = "select id from available_accounts where id=1;";
     const auto querySql = pane->editor->toPlainText();
@@ -6207,7 +6294,8 @@ void UiTest::scriptDdlDeclarationsParticipateInEditorChecks() {
   }));
   server.postgresMajor = 18;
   checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, server);
-  QVERIFY(checked.diagnostics.isEmpty());
+  QVERIFY(std::none_of(checked.diagnostics.cbegin(), checked.diagnostics.cend(),
+                       [](const auto &d) { return d.ruleId.isEmpty(); }));
   const QString oracle = "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER);";
   server = compilerServerVersions(DatabaseKind::Oracle, DatabaseVersion::Auto, DatabaseVersion::Oracle19, "19.27.0");
   checked = checkEditorSql(oracle, DatabaseKind::Oracle, {}, {}, token, {}, false, server);
@@ -6856,6 +6944,121 @@ void UiTest::allSupportedDialectsDataGeneratorSmoke() {
         QVERIFY2(!previewEditor->toPlainText().trimmed().isEmpty(),
                  qPrintable(connSelect->itemText(i)));
     }
+}
+
+void UiTest::sqlIdeProblemsRenameAndLintSettings() {
+    using namespace quesail;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // 1. ApplicationSettings round-trip & bundle export/import
+    ApplicationSettings original;
+    original.sqlStaticLintEnabled = false;
+    original.sqlInlayHintsEnabled = false;
+    original.sqlLintDisabledRules = {QStringLiteral("lint.select_star"), QStringLiteral("lint.missing_where")};
+    const QString settingsPath = dir.filePath(QStringLiteral("roundtrip-settings.json"));
+    saveApplicationSettings(settingsPath, original);
+    const ApplicationSettings reloaded = loadApplicationSettings(settingsPath);
+    QCOMPARE(reloaded.sqlStaticLintEnabled, false);
+    QCOMPARE(reloaded.sqlInlayHintsEnabled, false);
+    QCOMPARE(reloaded.sqlLintDisabledRules, original.sqlLintDisabledRules);
+
+    const QByteArray bundle = exportSanitizedSettingsBundle(original);
+    ApplicationSettings imported;
+    QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+    QCOMPARE(imported.sqlStaticLintEnabled, false);
+    QCOMPARE(imported.sqlInlayHintsEnabled, false);
+    QCOMPARE(imported.sqlLintDisabledRules, original.sqlLintDisabledRules);
+
+    // 2. checkEditorSql honors disabledLintRules
+    const QString lintSqlText = QStringLiteral("SELECT * FROM users WHERE name = NULL;");
+    const auto fullCheck = checkEditorSql(lintSqlText, DatabaseKind::PostgreSQL, {}, {}, nullptr, {}, false, {}, {}, true, {});
+    const auto hasRule = [](const QVector<SqlEditorDiagnostic> &diags, const QString &id) {
+        return std::any_of(diags.cbegin(), diags.cend(), [&](const SqlEditorDiagnostic &d) { return d.ruleId == id; });
+    };
+    QVERIFY(hasRule(fullCheck.diagnostics, QStringLiteral("lint.select_star")));
+    QVERIFY(hasRule(fullCheck.diagnostics, QStringLiteral("lint.null_comparison")));
+
+    const auto filteredCheck = checkEditorSql(lintSqlText, DatabaseKind::PostgreSQL, {}, {}, nullptr, {}, false, {}, {}, true,
+                                              {QStringLiteral("lint.select_star")});
+    QVERIFY(!hasRule(filteredCheck.diagnostics, QStringLiteral("lint.select_star")));
+    QVERIFY(hasRule(filteredCheck.diagnostics, QStringLiteral("lint.null_comparison")));
+
+    // 3. MainWindow / QueryPane + SqlProblemsPane + Fix All + atomic symbol rename
+    MainWindow window(dir.path());
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *pane = window.findChild<QueryPane *>();
+    QVERIFY(pane && pane->editor);
+    auto *problemsPane = pane->findChild<SqlProblemsPane *>(QStringLiteral("queryProblemsPane"));
+    QVERIFY(problemsPane);
+    auto *tree = problemsPane->findChild<QTreeWidget *>(QStringLiteral("problemsTree"));
+    auto *severityFilter = problemsPane->findChild<QComboBox *>(QStringLiteral("problemsSeverityFilter"));
+    auto *fixAllBtn = problemsPane->findChild<QPushButton *>(QStringLiteral("problemsFixAllBtn"));
+    QVERIFY(tree && severityFilter && fixAllBtn);
+
+    pane->editor->setDiagnosticContext(DatabaseKind::PostgreSQL);
+    const QString fixableSql = QStringLiteral("SELECT id\nFROM users\nWHERE name = NULL\nORDER BY 1;");
+    pane->editor->setPlainText(fixableSql);
+    QTRY_VERIFY2(tree->topLevelItemCount() >= 2, qPrintable(QString::number(tree->topLevelItemCount())));
+    QVERIFY(fixAllBtn->isEnabled());
+
+    // Filter to warning only should filter out info-level ORDER BY ordinal if it's info, and keep warnings; restoring "all" brings all back
+    const int totalItems = tree->topLevelItemCount();
+    const int warnIdx = severityFilter->findData(QStringLiteral("warning"));
+    QVERIFY(warnIdx >= 0);
+    severityFilter->setCurrentIndex(warnIdx);
+    QApplication::processEvents();
+    QVERIFY(tree->topLevelItemCount() <= totalItems);
+    severityFilter->setCurrentIndex(severityFilter->findData(QStringLiteral("all")));
+    QApplication::processEvents();
+    QCOMPARE(tree->topLevelItemCount(), totalItems);
+
+    // Click second problem item -> editor cursor moves to that diagnostic position
+    QTreeWidgetItem *secondItem = tree->topLevelItem(1);
+    QVERIFY(secondItem);
+    const int diagIdx = secondItem->data(0, Qt::UserRole).toInt();
+    QVERIFY(diagIdx >= 0 && diagIdx < pane->editor->diagnostics().size());
+    const int expectedBegin = pane->editor->diagnostics().at(diagIdx).begin;
+    emit tree->itemClicked(secondItem, 0);
+    QApplication::processEvents();
+    QCOMPARE(pane->editor->textCursor().position(), expectedBegin);
+
+    // Fix All applies multiple non-overlapping quick fixes and reverts in a single undo
+    fixAllBtn->click();
+    QApplication::processEvents();
+    const QString fixedSql = pane->editor->toPlainText();
+    QVERIFY2(fixedSql.contains(QLatin1String("IS NULL")) && fixedSql.contains(QLatin1String("ORDER BY id")),
+             qPrintable(fixedSql));
+    pane->editor->undo();
+    QCOMPARE(pane->editor->toPlainText(), fixableSql);
+
+    // Disabled lint rule suppression inside editor diagnostics controller
+    pane->editor->setDisabledLintRules({QStringLiteral("lint.null_comparison")});
+    QTRY_VERIFY(!hasRule(pane->editor->diagnostics(), QStringLiteral("lint.null_comparison")));
+    pane->editor->setDisabledLintRules({});
+
+    // Inlay hints appear for expandable SELECT * and clear when toggled off
+    pane->editor->setPlainText(QStringLiteral("WITH src AS (SELECT 1 AS a, 2 AS b) SELECT * FROM src;"));
+    QTRY_VERIFY(!pane->editor->inlayHints().isEmpty());
+    pane->editor->setInlayHintsEnabled(false);
+    QVERIFY(pane->editor->inlayHints().isEmpty());
+    pane->editor->setInlayHintsEnabled(true);
+    QTRY_VERIFY(!pane->editor->inlayHints().isEmpty());
+
+    // Unified symbol rename across CTE occurrences with atomic undo
+    const QString cteSql = QStringLiteral("WITH active_users AS (SELECT id FROM users) SELECT id FROM active_users;");
+    pane->editor->setPlainText(cteSql);
+    QTextCursor tc = pane->editor->textCursor();
+    tc.setPosition(6); // inside "active_users"
+    pane->editor->setTextCursor(tc);
+    QVERIFY(pane->editor->renameSymbolAtCursor(QStringLiteral("enabled_users")));
+    QCOMPARE(pane->editor->toPlainText(),
+             QStringLiteral("WITH enabled_users AS (SELECT id FROM users) SELECT id FROM enabled_users;"));
+    pane->editor->undo();
+    QCOMPARE(pane->editor->toPlainText(), cteSql);
 }
 
 QTEST_MAIN(UiTest)

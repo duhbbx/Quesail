@@ -134,7 +134,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
 
 void InformixParser::namedTableReference(TableSource &source, bool wildcard, NameCompletionKind role) {
   if (!informixLocationAhead()) {
-    Parser::namedTableReference(source, wildcard, role);
+    Parser::defaultNamedTableReference(source, wildcard, role);
     return;
   }
   auto location = informixLocation();
@@ -178,12 +178,12 @@ void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
   };
   if (at("SKIP") && bound(1)) {
     take();
-    query.limit.offset = limitValue();
+    query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
   }
   if ((at("FIRST") || at("LIMIT")) && bound(1)) {
     take();
-    query.limit.count = limitValue();
+    query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
   }
 }
@@ -192,7 +192,7 @@ void InformixParser::pagination(SelectStatement &query) {
   if (!eat("LIMIT")) return;
   if (query.limit.count)
     fail("Informix SELECT already has a row limit", DiagnosticCode::InvalidQueryShape);
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
 }
 
@@ -276,7 +276,7 @@ ExprId VerticaParser::postfix(ExprId value) {
 
 void TeradataParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
-  query.limit.count = limitValue();
+  query.limit.count = Parser::limitValue();
   if (eat("WITH")) {
     expect("TIES");
     query.limit.withTies = true;
@@ -624,7 +624,7 @@ bool ExasolParser::customTableElement(DdlSyntax &ddl) {
 
 std::string_view exasolProjectionName(const ModelProjection &projection, const ModelExpression &expression) {
   if (!projection.alias.empty()) return projection.alias;
-  if (expression.kind == ExprKind::Name && !expression.name.empty() && !expression.exasolLocalAlias)
+  if (expression.kind == ExprKind::Name && !expression.name.empty() && !expression.dialectOrEmpty().exasolLocalAlias)
     return expression.name.back();
   return {};
 }
@@ -633,12 +633,12 @@ void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
   std::vector<ExprId> references;
   for (ExprId id = 1; id < query.expressions.size(); ++id) {
     if ((id & 255u) == 0) checkStop(c);
-    if (query.expressions[id].exasolLocalAlias) references.push_back(id);
+    if (query.expressions[id].dialectOrEmpty().exasolLocalAlias) references.push_back(id);
   }
   if (references.empty()) return;
   if (query.kind != StatementKind::Select) {
     for (const auto id : references)
-      c.report(DiagnosticCode::InvalidQueryShape, *query.expressions[id].exasolLocalAlias,
+      c.report(DiagnosticCode::InvalidQueryShape, *query.expressions[id].dialectOrEmpty().exasolLocalAlias,
                "Exasol LOCAL aliases belong to a SELECT query block");
     return;
   }
@@ -663,10 +663,10 @@ void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
     const auto found = aliases.find(name);
     if (found == aliases.end()) {
       if (!containsWildcard)
-        c.report(DiagnosticCode::UnknownColumn, *expression.exasolLocalAlias,
+        c.report(DiagnosticCode::UnknownColumn, *expression.dialectOrEmpty().exasolLocalAlias,
                  "unknown Exasol LOCAL alias in this SELECT: " + name);
     } else if (found->second == count) {
-      c.report(DiagnosticCode::AmbiguousColumn, *expression.exasolLocalAlias,
+      c.report(DiagnosticCode::AmbiguousColumn, *expression.dialectOrEmpty().exasolLocalAlias,
                "ambiguous Exasol LOCAL alias: " + name);
     } else {
       expression.outputColumn = found->second;
@@ -686,7 +686,7 @@ void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
       if (!id || visited[id] == i + 1) continue;
       visited[id] = i + 1;
       const auto &expression = query.expressions[id];
-      if (expression.exasolLocalAlias && expression.outputColumn)
+      if (expression.dialectOrEmpty().exasolLocalAlias && expression.outputColumn)
         dependencies[i].push_back(id);
       work.insert(work.end(), expression.operands.begin(), expression.operands.end());
     }
@@ -713,7 +713,7 @@ void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
       if (!reference.outputColumn) continue;
       const auto target = *reference.outputColumn;
       if (states[target] == State::Visiting) {
-        c.report(DiagnosticCode::InvalidQueryShape, *reference.exasolLocalAlias,
+        c.report(DiagnosticCode::InvalidQueryShape, *reference.dialectOrEmpty().exasolLocalAlias,
                  "cyclic Exasol LOCAL alias: " + reference.name.front());
         reference.outputColumn.reset();
       } else if (states[target] == State::New) {

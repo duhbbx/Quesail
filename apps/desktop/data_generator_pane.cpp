@@ -38,6 +38,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMetaObject>
+#include <QPainter>
 #include <QPointer>
 #include <QProgressBar>
 #include <QSaveFile>
@@ -46,8 +47,10 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -90,6 +93,144 @@ QString relRuleLabelForKey(const QString &key) {
         return quesail::trText(labels.at(idx));
     return quesail::trText(QStringLiteral("数据库默认值"));
 }
+
+QString distLabelForKey(const QString &key) {
+    if (key == QLatin1String("偏低"))
+        return quesail::trText(QStringLiteral("偏低"));
+    if (key == QLatin1String("偏高"))
+        return quesail::trText(QStringLiteral("偏高"));
+    if (key == QLatin1String("钟形"))
+        return quesail::trText(QStringLiteral("钟形"));
+    return quesail::trText(QStringLiteral("均匀"));
+}
+
+QString itemKeyOrText(const QTableWidgetItem *item) {
+    if (!item)
+        return {};
+    const QString key = item->data(Qt::UserRole).toString().trimmed();
+    return key.isEmpty() ? item->text().trimmed() : key;
+}
+
+class DataGeneratorFieldDelegate final : public QStyledItemDelegate {
+public:
+    DataGeneratorFieldDelegate(QObject *parent, std::function<bool()> isRelationalLoaded)
+        : QStyledItemDelegate(parent), isRelationalLoaded_(std::move(isRelationalLoaded)) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        if (!isComboColumn(index.column())) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QString text = opt.text;
+        opt.text.clear();
+        QStyledItemDelegate::paint(painter, opt, index);
+
+        const auto spec = quesail::activeThemeSpec();
+        const bool enabled = opt.state & QStyle::State_Enabled;
+        const bool selected = opt.state & QStyle::State_Selected;
+        const QRect chevronRect(opt.rect.right() - 18, opt.rect.top(), 14, opt.rect.height());
+        const QRect textRect = opt.rect.adjusted(6, 0, -20, 0);
+        if (!text.isEmpty() && textRect.width() > 4) {
+            painter->save();
+            painter->setFont(opt.font);
+            painter->setPen(QColor(!enabled ? spec.colors.textDisabled
+                                            : selected ? spec.colors.textSelected
+                                                       : spec.colors.textPrimary));
+            const QString elided = QFontMetrics(opt.font).elidedText(text, Qt::ElideRight, textRect.width());
+            painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+            painter->restore();
+        }
+        quesail::ui::drawChevron(
+            *painter, chevronRect,
+            enabled ? QColor(spec.isDark ? spec.colors.textMuted : spec.colors.textSecondary)
+                    : QColor(spec.colors.textDisabled),
+            Qt::DownArrow, 3.2, 1.6);
+    }
+
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &,
+                          const QModelIndex &index) const override {
+        const bool rel = isRelationalLoaded_ && isRelationalLoaded_();
+        if (!isComboColumn(index.column()))
+            return new quesail::ui::TextInput(parent);
+
+        auto *combo = new quesail::ui::Select(parent);
+        if (!rel && index.column() == 1) {
+            combo->setEditable(true);
+            for (const char *t : {"keyword", "text", "long", "double", "boolean", "date", "geo_point", "ip", "array"})
+                combo->addItem(QString::fromLatin1(t));
+            return combo;
+        }
+        if (rel && index.column() == 2) {
+            const auto keys = quesail::generationRuleKeys();
+            const auto labels = quesail::generationRuleLabels();
+            for (int i = 0; i < keys.size() && i < labels.size(); ++i)
+                combo->addItem(quesail::trText(labels.at(i)), keys.at(i));
+        } else if (!rel && index.column() == 2) {
+            const auto keys = quesail::documentGenerationRuleKeys();
+            const auto labels = quesail::documentGenerationRuleLabels();
+            for (int i = 0; i < keys.size() && i < labels.size(); ++i)
+                combo->addItem(quesail::trText(labels.at(i)), keys.at(i));
+        } else if (rel && index.column() == 4) {
+            combo->addItem(quesail::trText(QStringLiteral("均匀")), QStringLiteral("均匀"));
+            combo->addItem(quesail::trText(QStringLiteral("偏低")), QStringLiteral("偏低"));
+            combo->addItem(quesail::trText(QStringLiteral("偏高")), QStringLiteral("偏高"));
+            combo->addItem(quesail::trText(QStringLiteral("钟形")), QStringLiteral("钟形"));
+        }
+        connect(combo, qOverload<int>(&QComboBox::activated), this, [this, combo](int) {
+            auto *self = const_cast<DataGeneratorFieldDelegate *>(this);
+            emit self->commitData(combo);
+            emit self->closeEditor(combo);
+        });
+        return combo;
+    }
+
+    void setEditorData(QWidget *editor, const QModelIndex &index) const override {
+        if (auto *combo = qobject_cast<QComboBox *>(editor)) {
+            const bool rel = isRelationalLoaded_ && isRelationalLoaded_();
+            if (!rel && index.column() == 1) {
+                combo->setEditText(index.data(Qt::DisplayRole).toString());
+                return;
+            }
+            const QString key = index.data(Qt::UserRole).toString().trimmed();
+            int idx = key.isEmpty() ? -1 : combo->findData(key);
+            if (idx < 0)
+                idx = combo->findText(index.data(Qt::DisplayRole).toString());
+            if (idx >= 0)
+                combo->setCurrentIndex(idx);
+            return;
+        }
+        QStyledItemDelegate::setEditorData(editor, index);
+    }
+
+    void setModelData(QWidget *editor, QAbstractItemModel *model,
+                      const QModelIndex &index) const override {
+        if (auto *combo = qobject_cast<QComboBox *>(editor)) {
+            const bool rel = isRelationalLoaded_ && isRelationalLoaded_();
+            if (!rel && index.column() == 1) {
+                const QString text = combo->currentText().trimmed();
+                model->setData(index, text, Qt::DisplayRole);
+                model->setData(index, text, Qt::UserRole);
+                return;
+            }
+            const QVariant key = combo->currentData();
+            model->setData(index, combo->currentText(), Qt::DisplayRole);
+            model->setData(index, key.isValid() ? key : combo->currentText(), Qt::UserRole);
+            return;
+        }
+        QStyledItemDelegate::setModelData(editor, model, index);
+    }
+
+private:
+    bool isComboColumn(int col) const {
+        const bool rel = isRelationalLoaded_ && isRelationalLoaded_();
+        return rel ? (col == 2 || col == 4) : (col == 1 || col == 2);
+    }
+
+    std::function<bool()> isRelationalLoaded_;
+};
 
 QVector<quesail::CatalogNode> collectRelationalTables(quesail::Database &db,
                                                       const quesail::ConnectionProfile &profile,
@@ -595,10 +736,18 @@ void DataGeneratorPane::buildUi() {
     fieldsTable_->setObjectName(QStringLiteral("dgFieldsTable"));
     fieldsTable_->setAlternatingRowColors(false);
     fieldsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    fieldsTable_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
+                                  QAbstractItemView::AnyKeyPressed);
+    fieldsTable_->setItemDelegate(new DataGeneratorFieldDelegate(fieldsTable_, [this] { return relTableLoaded_; }));
     fieldsTable_->verticalHeader()->hide();
     fieldsTable_->verticalHeader()->setDefaultSectionSize(28);
     rulesLayout->addWidget(fieldsTable_, 1);
     splitter->addWidget(rulesCard_);
+
+    previewRefreshTimer_ = new QTimer(this);
+    previewRefreshTimer_->setSingleShot(true);
+    previewRefreshTimer_->setInterval(80);
+    connect(previewRefreshTimer_, &QTimer::timeout, this, &DataGeneratorPane::refreshLocalPreviewSnippet);
 
     previewCard_ = new QFrame(splitter);
     styleCardPanel(previewCard_);
@@ -684,8 +833,44 @@ void DataGeneratorPane::buildUi() {
     connect(previewBtn_, &QToolButton::clicked, this, [this] { startGeneration(true); });
     connect(runBtn_, &QToolButton::clicked, this, [this] { startGeneration(false); });
     connect(stopBtn_, &QToolButton::clicked, this, &DataGeneratorPane::stopGeneration);
-    connect(fieldsTable_, &QTableWidget::cellChanged, this, [this](int, int) {
-        if (!loadingSchema_) refreshLocalPreviewSnippet();
+    connect(fieldsTable_, &QTableWidget::clicked, this, [this](const QModelIndex &index) {
+        if (!index.isValid() || running_)
+            return;
+        const int col = index.column();
+        const bool comboCol = relTableLoaded_ ? (col == 2 || col == 4) : (col == 1 || col == 2);
+        if (!comboCol || !(index.flags() & Qt::ItemIsEditable))
+            return;
+        if (!fieldsTable_->viewport()->findChild<QComboBox *>())
+            fieldsTable_->edit(index);
+        QTimer::singleShot(0, fieldsTable_, [table = fieldsTable_, index] {
+            if (!table || table->currentIndex() != index)
+                return;
+            if (auto *combo = table->viewport()->findChild<QComboBox *>())
+                combo->showPopup();
+        });
+    });
+    connect(fieldsTable_, &QTableWidget::cellChanged, this, [this](int row, int col) {
+        if (loadingSchema_)
+            return;
+        if (col == 2 && row >= 0) {
+            const QString ruleKey = itemKeyOrText(fieldsTable_->item(row, 2));
+            if (auto *paramItem = fieldsTable_->item(row, 3)) {
+                if (relTableLoaded_) {
+                    if (relTableDef_ && row < relTableDef_->columns.size() && paramItem->text().trimmed().isEmpty()) {
+                        const QSignalBlocker blocker(fieldsTable_);
+                        paramItem->setText(quesail::generationRuleExample(ruleKey, relTableDef_->columns.at(row)));
+                    }
+                } else {
+                    const QString fieldType = itemKeyOrText(fieldsTable_->item(row, 1));
+                    const QString ex = quesail::documentGenerationRuleExample(ruleKey, fieldType);
+                    if (!ex.isEmpty()) {
+                        const QSignalBlocker blocker(fieldsTable_);
+                        paramItem->setText(ex);
+                    }
+                }
+            }
+        }
+        scheduleLocalPreviewRefresh();
     });
     for (auto *combo : {relSizeMode_, relOutputMode_, esIdStrategy_, esRefreshPolicy_, esOutputMode_, mongoIdStrategy_, mongoOutputMode_}) {
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged),
@@ -1342,6 +1527,34 @@ void DataGeneratorPane::populateDefaultStarterFields() {
     populateDocumentFields(quesail::defaultDocumentFieldSpecs(currentDriver()));
 }
 
+void DataGeneratorPane::applyFieldsColumnWidths(bool relationalMode) {
+    if (!fieldsTable_ || !fieldsTable_->horizontalHeader())
+        return;
+    auto *hdr = fieldsTable_->horizontalHeader();
+    hdr->setSectionResizeMode(0, QHeaderView::Interactive);
+    hdr->setSectionResizeMode(1, QHeaderView::Interactive);
+    hdr->setSectionResizeMode(2, QHeaderView::Interactive);
+    hdr->setSectionResizeMode(3, QHeaderView::Stretch);
+    hdr->setSectionResizeMode(4, QHeaderView::Interactive);
+
+    fieldsTable_->resizeColumnToContents(0);
+    fieldsTable_->resizeColumnToContents(1);
+    fieldsTable_->resizeColumnToContents(2);
+    fieldsTable_->resizeColumnToContents(4);
+
+    fieldsTable_->setColumnWidth(0, qBound(110, fieldsTable_->columnWidth(0) + 12, 220));
+    fieldsTable_->setColumnWidth(1, qBound(90, fieldsTable_->columnWidth(1) + 16, 160));
+    fieldsTable_->setColumnWidth(2, qBound(120, fieldsTable_->columnWidth(2) + 28, 190));
+    fieldsTable_->setColumnWidth(4, qBound(85, fieldsTable_->columnWidth(4) + (relationalMode ? 24 : 14), 130));
+}
+
+void DataGeneratorPane::scheduleLocalPreviewRefresh() {
+    if (previewRefreshTimer_)
+        previewRefreshTimer_->start();
+    else
+        refreshLocalPreviewSnippet();
+}
+
 void DataGeneratorPane::populateRelationalTableFields(const quesail::TableDefinition &def) {
     const QSignalBlocker blocker(fieldsTable_);
     fieldsTable_->clear();
@@ -1353,16 +1566,8 @@ void DataGeneratorPane::populateRelationalTableFields(const quesail::TableDefini
         quesail::trText(QStringLiteral("规则参数")),
         quesail::trText(QStringLiteral("分布"))
     });
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
 
     const auto suggested = quesail::suggestedGenerationRules(def, currentDriver());
-    const auto ruleKeys = quesail::generationRuleKeys();
-    const auto ruleLabels = quesail::generationRuleLabels();
-
     fieldsTable_->setRowCount(def.columns.size());
     for (int r = 0; r < def.columns.size(); ++r) {
         const auto &col = def.columns.at(r);
@@ -1379,32 +1584,17 @@ void DataGeneratorPane::populateRelationalTableFields(const quesail::TableDefini
         typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable);
         fieldsTable_->setItem(r, 1, typeItem);
 
-        auto *ruleCombo = new quesail::ui::Select(fieldsTable_);
-        for (int i = 0; i < ruleKeys.size() && i < ruleLabels.size(); ++i)
-            ruleCombo->addItem(quesail::trText(ruleLabels.at(i)), ruleKeys.at(i));
-        if (const int kIdx = ruleCombo->findData(kind); kIdx >= 0)
-            ruleCombo->setCurrentIndex(kIdx);
-        connect(ruleCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, r, ruleCombo, col] {
-            const QString k = ruleCombo->currentData().toString();
-            if (auto *paramItem = fieldsTable_->item(r, 3); paramItem && paramItem->text().trimmed().isEmpty()) {
-                paramItem->setText(quesail::generationRuleExample(k, col));
-            }
-            refreshLocalPreviewSnippet();
-        });
-        fieldsTable_->setCellWidget(r, 2, ruleCombo);
+        auto *ruleItem = new QTableWidgetItem(relRuleLabelForKey(kind));
+        ruleItem->setData(Qt::UserRole, kind);
+        fieldsTable_->setItem(r, 2, ruleItem);
 
         fieldsTable_->setItem(r, 3, new QTableWidgetItem(value));
 
-        auto *distCombo = new quesail::ui::Select(fieldsTable_);
-        distCombo->addItem(quesail::trText(QStringLiteral("均匀")), QStringLiteral("均匀"));
-        distCombo->addItem(quesail::trText(QStringLiteral("偏低")), QStringLiteral("偏低"));
-        distCombo->addItem(quesail::trText(QStringLiteral("偏高")), QStringLiteral("偏高"));
-        distCombo->addItem(quesail::trText(QStringLiteral("钟形")), QStringLiteral("钟形"));
-        if (const int dIdx = distCombo->findData(dist); dIdx >= 0)
-            distCombo->setCurrentIndex(dIdx);
-        connect(distCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshLocalPreviewSnippet(); });
-        fieldsTable_->setCellWidget(r, 4, distCombo);
+        auto *distItem = new QTableWidgetItem(distLabelForKey(dist));
+        distItem->setData(Qt::UserRole, dist);
+        fieldsTable_->setItem(r, 4, distItem);
     }
+    applyFieldsColumnWidths(true);
 }
 
 void DataGeneratorPane::populateDocumentFields(const QVector<quesail::DocumentFieldSpec> &fields) {
@@ -1420,14 +1610,10 @@ void DataGeneratorPane::populateDocumentFields(const QVector<quesail::DocumentFi
         quesail::trText(QStringLiteral("规则参数")),
         quesail::trText(QStringLiteral("空值比例(%)"))
     });
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    fieldsTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
 
     for (const auto &f : fields)
         addCustomFieldRow(f);
+    applyFieldsColumnWidths(false);
 }
 
 void DataGeneratorPane::addCustomFieldRow(const quesail::DocumentFieldSpec &spec) {
@@ -1436,42 +1622,18 @@ void DataGeneratorPane::addCustomFieldRow(const quesail::DocumentFieldSpec &spec
     fieldsTable_->insertRow(r);
     fieldsTable_->setItem(r, 0, new QTableWidgetItem(spec.name));
 
-    auto *typeCombo = new quesail::ui::Select(fieldsTable_);
-    typeCombo->setEditable(true);
-    for (const char *t : {"keyword", "text", "long", "double", "boolean", "date", "geo_point", "ip", "array"})
-        typeCombo->addItem(QString::fromLatin1(t));
-    if (!spec.fieldType.isEmpty())
-        typeCombo->setEditText(spec.fieldType);
-    connect(typeCombo, &QComboBox::currentTextChanged, this, [this] { refreshLocalPreviewSnippet(); });
-    fieldsTable_->setCellWidget(r, 1, typeCombo);
+    const QString fieldType = spec.fieldType.isEmpty() ? QStringLiteral("keyword") : spec.fieldType;
+    auto *typeItem = new QTableWidgetItem(fieldType);
+    typeItem->setData(Qt::UserRole, fieldType);
+    fieldsTable_->setItem(r, 1, typeItem);
 
-    auto *ruleCombo = new quesail::ui::Select(fieldsTable_);
-    const auto keys = quesail::documentGenerationRuleKeys();
-    const auto labels = quesail::documentGenerationRuleLabels();
-    for (int i = 0; i < keys.size() && i < labels.size(); ++i)
-        ruleCombo->addItem(quesail::trText(labels.at(i)), keys.at(i));
-    if (const int kIdx = ruleCombo->findData(spec.ruleKind); kIdx >= 0)
-        ruleCombo->setCurrentIndex(kIdx);
-    connect(ruleCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, ruleCombo, typeCombo] {
-        // Locate current row dynamically in case prior rows were removed.
-        for (int row = 0; row < fieldsTable_->rowCount(); ++row) {
-            if (fieldsTable_->cellWidget(row, 2) == ruleCombo) {
-                if (auto *item = fieldsTable_->item(row, 3)) {
-                    const QString ex = quesail::documentGenerationRuleExample(
-                        ruleCombo->currentData().toString(), typeCombo->currentText());
-                    if (!ex.isEmpty()) item->setText(ex);
-                }
-                break;
-            }
-        }
-        refreshLocalPreviewSnippet();
-    });
-    fieldsTable_->setCellWidget(r, 2, ruleCombo);
+    const QString ruleKey = spec.ruleKind.isEmpty() ? QStringLiteral("series") : spec.ruleKind;
+    auto *ruleItem = new QTableWidgetItem(docRuleLabelForKey(ruleKey));
+    ruleItem->setData(Qt::UserRole, ruleKey);
+    fieldsTable_->setItem(r, 2, ruleItem);
 
     fieldsTable_->setItem(r, 3, new QTableWidgetItem(spec.ruleParam));
     fieldsTable_->setItem(r, 4, new QTableWidgetItem(QString::number(qBound(0, spec.nullPercent, 100))));
-    Q_UNUSED(relRuleLabelForKey);
-    Q_UNUSED(docRuleLabelForKey);
 }
 
 void DataGeneratorPane::removeSelectedFieldRows() {
@@ -1529,15 +1691,13 @@ quesail::DocumentGenerationSpec DataGeneratorPane::buildDocumentSpec(bool forceS
         if (!nameItem || nameItem->text().trimmed().isEmpty()) continue;
         quesail::DocumentFieldSpec f;
         f.name = nameItem->text().trimmed();
-        if (auto *typeCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 1)))
-            f.fieldType = typeCombo->currentText().trimmed();
-        else if (auto *typeItem = fieldsTable_->item(r, 1))
-            f.fieldType = typeItem->text().trimmed();
-        if (auto *ruleCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 2)))
-            f.ruleKind = ruleCombo->currentData().toString();
-        if (auto *paramItem = fieldsTable_->item(r, 3))
+        if (const auto *typeItem = fieldsTable_->item(r, 1))
+            f.fieldType = itemKeyOrText(typeItem);
+        if (const auto *ruleItem = fieldsTable_->item(r, 2))
+            f.ruleKind = itemKeyOrText(ruleItem);
+        if (const auto *paramItem = fieldsTable_->item(r, 3))
             f.ruleParam = paramItem->text().trimmed();
-        if (auto *nullItem = fieldsTable_->item(r, 4))
+        if (const auto *nullItem = fieldsTable_->item(r, 4))
             f.nullPercent = qBound(0, nullItem->text().trimmed().toInt(), 100);
         spec.fields.push_back(std::move(f));
     }
@@ -1603,12 +1763,12 @@ quesail::TableTask DataGeneratorPane::buildRelationalTask(bool preview) const {
         const auto *nameItem = fieldsTable_->item(r, 0);
         if (!nameItem) continue;
         QJsonObject entry;
-        if (auto *ruleCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 2)))
-            entry.insert(QStringLiteral("kind"), ruleCombo->currentData().toString());
-        if (auto *paramItem = fieldsTable_->item(r, 3))
+        if (const auto *ruleItem = fieldsTable_->item(r, 2))
+            entry.insert(QStringLiteral("kind"), itemKeyOrText(ruleItem));
+        if (const auto *paramItem = fieldsTable_->item(r, 3))
             entry.insert(QStringLiteral("value"), paramItem->text().trimmed());
-        if (auto *distCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 4)))
-            entry.insert(QStringLiteral("distribution"), distCombo->currentData().toString());
+        if (const auto *distItem = fieldsTable_->item(r, 4))
+            entry.insert(QStringLiteral("distribution"), itemKeyOrText(distItem));
         rules.insert(nameItem->text(), entry);
     }
     task.generationRules = rules;
@@ -2175,18 +2335,16 @@ QJsonObject DataGeneratorPane::buildPresetJson(const QString &name) const {
         if (!nameItem || nameItem->text().trimmed().isEmpty()) continue;
         QJsonObject entry;
         entry.insert(QStringLiteral("name"), nameItem->text().trimmed());
-        if (auto *typeCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 1)))
-            entry.insert(QStringLiteral("fieldType"), typeCombo->currentText().trimmed());
-        else if (auto *typeItem = fieldsTable_->item(r, 1))
-            entry.insert(QStringLiteral("fieldType"), typeItem->text().trimmed());
-        if (auto *ruleCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 2)))
-            entry.insert(QStringLiteral("ruleKind"), ruleCombo->currentData().toString());
-        if (auto *paramItem = fieldsTable_->item(r, 3))
+        if (const auto *typeItem = fieldsTable_->item(r, 1))
+            entry.insert(QStringLiteral("fieldType"), itemKeyOrText(typeItem));
+        if (const auto *ruleItem = fieldsTable_->item(r, 2))
+            entry.insert(QStringLiteral("ruleKind"), itemKeyOrText(ruleItem));
+        if (const auto *paramItem = fieldsTable_->item(r, 3))
             entry.insert(QStringLiteral("ruleParam"), paramItem->text().trimmed());
         if (relTableLoaded_) {
-            if (auto *distCombo = qobject_cast<QComboBox *>(fieldsTable_->cellWidget(r, 4)))
-                entry.insert(QStringLiteral("distribution"), distCombo->currentData().toString());
-        } else if (auto *nullItem = fieldsTable_->item(r, 4)) {
+            if (const auto *distItem = fieldsTable_->item(r, 4))
+                entry.insert(QStringLiteral("distribution"), itemKeyOrText(distItem));
+        } else if (const auto *nullItem = fieldsTable_->item(r, 4)) {
             entry.insert(QStringLiteral("nullPercent"), qBound(0, nullItem->text().trimmed().toInt(), 100));
         }
         fieldsArr.append(entry);

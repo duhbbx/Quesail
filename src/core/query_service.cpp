@@ -600,7 +600,8 @@ public:
                     if (outcome.results[r].columns.isEmpty())
                         continue;
                     if (r > lastMutationResultIndex && !resultSourceStatements.value(r).isEmpty()) {
-                        auto source = queryDataSource(*active.db, sourceProfile, resultSourceStatements[r], cancel, &outcome.results[r]);
+                        auto source = queryDataSource(*active.db, sourceProfile, resultSourceStatements[r], cancel,
+                                                      &outcome.results[r], options.allowExplicitColumnResultEditing);
                         if (source)
                             source->sourceSql = resultSourceStatements[r];
                         outcome.resultDataSources[r] = std::move(source);

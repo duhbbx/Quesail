@@ -10,7 +10,7 @@ namespace {
 bool groupsRows(const ModelStatement &query) {
   if (!query.groupBy.empty() || !query.groupingSets.empty() || query.having) return true;
   return std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
-    return !expression.window && callKind(expression, Dialect::Db2) == RoutineKind::Aggregate;
+    return !expression.extraOrEmpty().window && callKind(expression, Dialect::Db2) == RoutineKind::Aggregate;
   });
 }
 
@@ -40,8 +40,8 @@ void validateDb2iRecordNumbers(Compilation &c) {
       const auto &value = query.expressions.at(id);
       if (value.kind != ExprKind::Db2iRelativeRecordNumber) continue;
       hasRecordNumber = true;
-      if (!value.rowBinding) continue;
-      const auto &binding = *value.rowBinding;
+      if (!value.extraOrEmpty().rowBinding) continue;
+      const auto &binding = *value.extraOrEmpty().rowBinding;
       const auto &owner = c.model.at(binding.scope - 1);
       if (!recordNumberSource(c, owner.tables.at(binding.table)))
         c.report(DiagnosticCode::InvalidQueryShape, value.origin,

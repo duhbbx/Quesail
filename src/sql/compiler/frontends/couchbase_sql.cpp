@@ -228,7 +228,7 @@ int CouchbaseSqlParser::precedence(std::string_view op) const {
   if (op == "BETWEEN") return 65;
   if (op == "LIKE" || op == "ILIKE") return 60;
   if (op == "<" || op == ">" || op == "<=" || op == ">=") return 55;
-  return Parser::precedence(op);
+  return Parser::defaultPrecedence(op);
 }
 
 std::pair<std::string, int> CouchbaseSqlParser::binaryOperator() const {
@@ -240,11 +240,11 @@ std::pair<std::string, int> CouchbaseSqlParser::binaryOperator() const {
 
 ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
   const auto begin = context_.ast.expression(left).range.begin;
-  if (minimum <= precedence("IS") && eat("IS")) {
+  if (minimum <= Parser::precedence("IS") && eat("IS")) {
     const bool negate = eat("NOT");
     if (eat("DISTINCT")) {
       expect("FROM");
-      const auto right = expression(precedence("IS") + 1);
+      const auto right = expression(Parser::precedence("IS") + 1);
       return node({ExprKind::Binary, {begin, previous().range.end},
                    negate ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM", {}, {left, right}});
     }
@@ -256,10 +256,10 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
     return node({ExprKind::CouchbasePresenceTest, {begin, previous().range.end}, test, {}, {left}});
   }
   const bool negate = at("NOT") && (at("IN", 1) || at("WITHIN", 1));
-  if (minimum > precedence("IN") || (!negate && !at("IN") && !at("WITHIN"))) return 0;
+  if (minimum > Parser::precedence("IN") || (!negate && !at("IN") && !at("WITHIN"))) return 0;
   if (negate) take();
   const auto operation = std::string(negate ? "NOT " : "") + asciiUpper(take().value);
-  const auto right = expression(precedence("IN") + 1);
+  const auto right = expression(Parser::precedence("IN") + 1);
   if (context_.ast.expression(right).kind == ExprKind::Row)
     fail("Couchbase SQL++ membership takes an array expression");
   return node({ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right}});
@@ -796,7 +796,7 @@ void validateCouchbaseIndex(Compilation &c, const ModelStatement &query) {
         checkStop(c);
         const auto &value = query.expressions.at(work.back());
         work.pop_back();
-        document |= value.couchbaseName && value.couchbaseName->kind == CouchbaseNameBinding::Kind::Document;
+        document |= value.dialectOrEmpty().couchbaseName && value.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document;
         const auto op = value.kind == ExprKind::Call
             ? builtinOperator(c.dialect, value.name, value.nameQuoted, value.argumentCount()) : std::nullopt;
         const bool metadata = op && op->name == "META";

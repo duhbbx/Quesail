@@ -305,7 +305,10 @@ private slots:
     void sqlConversionDialogIsAtomicAndInvalidatesEditedResults();
     void sqlConversionUsesSelectedSqlServerNullMode();
     void sqlConversionVersionsAreIndependent();
+    void sqlConversionShowsFidelityReportAndCanonicalMatrix();
     void localOptimizationUsesTheQueryServerVersion();
+    void localOptimizationComparesLiveExplainPlan();
+    void sqlDocumentSnapshotSharesArtifactsAcrossConsumers();
     void queryToolbarHitTargetsFollowTheVisibleTab();
     void mysqlAndMariaDbTriggerNavigationMenusCreateDrafts();
     void crossDatabaseTriggerEditorsRestoreTheirOwnDrafts();
@@ -506,4 +509,11 @@ private slots:
     void allSupportedDialectsDataGeneratorSmoke();
     void invalidObjectBadgesAndBatchCompileTool();
     void unifiedJsonCodeViewFeatures();
+    void sqlIdeProblemsRenameAndLintSettings();
+    void elasticsearchChartTabRelayoutsWithoutClipping();
+    void sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar();
+    void workspaceTabsDoubleClickInlineRenameAndPersistence();
+    void calmToolbarHighlightsAndFullTableTranspose();
+    void dataPaneTransposeFrozenColumnsAndInspectorDetails();
+    void explicitColumnQueryEditingPreferenceAndWorkflow();
 };

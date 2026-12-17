@@ -1,6 +1,6 @@
 #pragma once
 
-#include "compiler.hpp"
+#include "dialect.hpp"
 
 namespace quesail::sql::compiler {
 

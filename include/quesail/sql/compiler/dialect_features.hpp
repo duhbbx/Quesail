@@ -1,5 +1,5 @@
 #pragma once
-#include "compiler.hpp"
+#include "catalog.hpp"
 #include <array>
 
 namespace quesail::sql::compiler {

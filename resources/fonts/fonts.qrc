@@ -1,0 +1,7 @@
+<RCC>
+  <qresource prefix="/fonts">
+    <file>Inter-Regular.ttf</file>
+    <file>Inter-SemiBold.ttf</file>
+    <file>LXGWNeoXiHei.ttf</file>
+  </qresource>
+</RCC>

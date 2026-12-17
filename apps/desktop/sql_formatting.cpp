@@ -550,12 +550,16 @@ struct ApplicationSettingsEditor::State {
   std::function<QString()> sample;
   std::function<void(int)> prepare;
   std::function<void()> afterClose;
-  std::function<void(const QString &, const QString &)> previewAppearance;
+  std::function<void(const QString &, const QString &, const QString &, int)> previewAppearance;
   std::function<void(const ApplicationSettings &)> applySettings;
   QString committedThemeMode;
   QString committedUiLanguage;
+  QString committedUiFontFamily;
+  int committedUiFontSize = 12;
   QString lastPreviewTheme;
   QString lastPreviewLang;
+  QString lastPreviewUiFontFamily;
+  int lastPreviewUiFontSize = 12;
   QVector<std::function<void()>> savedControls;
   bool suppressPreview = false;
   QWidget *aiPage = nullptr, *mcpPage = nullptr;
@@ -690,6 +694,59 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       languageCombo->setCurrentIndex(idx);
   }
   general->addRow("界面语言", languageCombo);
+  const QString uiFontDataDir = QFileInfo(state.path).absolutePath();
+  quesail::ui::registerBundledAndCustomUiFonts(uiFontDataDir);
+  auto *uiFontRow = new QWidget;
+  auto *uiFontLayout = new QHBoxLayout(uiFontRow);
+  uiFontLayout->setContentsMargins(0, 0, 0, 0);
+  auto *uiFontCombo = new quesail::ui::Select;
+  uiFontCombo->setObjectName("settingsUiFontFamily");
+  uiFontCombo->setAccessibleName("界面字体");
+  const auto populateUiFontCombo = [uiFontCombo](const QString &selectedFamily) {
+    const QSignalBlocker blocker(uiFontCombo);
+    uiFontCombo->clear();
+    uiFontCombo->addItem(quesail::trText(QStringLiteral("系统默认（推荐）")), QString{});
+    const QStringList bundled = quesail::ui::bundledUiFontFamilies();
+    QSet<QString> seen;
+    for (const QString &fam : bundled) {
+      if (fam.isEmpty() || seen.contains(fam))
+        continue;
+      seen.insert(fam);
+      uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（内置）")).arg(fam), fam);
+    }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const auto allFamilies = QFontDatabase::families();
+#else
+    const auto allFamilies = QFontDatabase().families();
+#endif
+    for (const QString &fam : allFamilies) {
+      if (fam.isEmpty() || seen.contains(fam))
+        continue;
+      seen.insert(fam);
+      uiFontCombo->addItem(fam, fam);
+    }
+    const QString target = selectedFamily.trimmed();
+    int idx = target.isEmpty() ? 0 : uiFontCombo->findData(target);
+    if (idx < 0 && !target.isEmpty()) {
+      uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（当前系统未安装）")).arg(target), target);
+      idx = uiFontCombo->count() - 1;
+    }
+    if (idx >= 0)
+      uiFontCombo->setCurrentIndex(idx);
+  };
+  populateUiFontCombo(settings.uiFontFamily);
+  auto *importUiFontBtn = new quesail::ui::PushButton("导入字体");
+  importUiFontBtn->setObjectName("settingsImportUiFont");
+  uiFontLayout->addWidget(uiFontCombo, 1);
+  uiFontLayout->addWidget(importUiFontBtn);
+  uiFontRow->setFocusProxy(uiFontCombo);
+  general->addRow("界面字体", uiFontRow, {}, true);
+  auto *uiFontSize = new quesail::ui::NumberInput;
+  uiFontSize->setObjectName("settingsUiFontSize");
+  uiFontSize->setRange(10, 20);
+  uiFontSize->setSuffix(QStringLiteral(" px"));
+  uiFontSize->setValue(qBound(10, settings.uiFontSize, 20));
+  general->addRow("界面字号", uiFontSize);
   general->section("工作区标签页");
   const auto tabSwitch = [&](const QString& title, const char* name, bool checked) {
     auto* control = new PreferenceSwitch(title);
@@ -826,6 +883,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   uppercaseOnSpace->setObjectName("settingsUppercaseKeywordsOnSpace");
   uppercaseOnSpace->setChecked(settings.uppercaseKeywordsOnSpace);
   editor->addRow(uppercaseOnSpace, "仅处理光标前的完整关键字，跳过注释、字符串和带引号的名称。");
+  auto *smartFullwidthPunctuation = new PreferenceSwitch("自动转换 SQL 代码区的中文全角标点");
+  smartFullwidthPunctuation->setObjectName("settingsSmartFullwidthPunctuation");
+  smartFullwidthPunctuation->setChecked(settings.smartFullwidthPunctuation);
+  editor->addRow(smartFullwidthPunctuation, "输入中文全角分号、逗号、括号和比较符号时自动转为英文半角，跳过字符串、注释和带引号的名称。");
+  auto *autoCloseBracketsAndQuotes = new PreferenceSwitch("自动闭合括号和引号");
+  autoCloseBracketsAndQuotes->setObjectName("settingsAutoCloseBracketsAndQuotes");
+  autoCloseBracketsAndQuotes->setChecked(settings.autoCloseBracketsAndQuotes);
+  editor->addRow(autoCloseBracketsAndQuotes, "输入括号或引号时自动补全右半边、支持选中文本包裹与退格成对删除，跳过注释与已有字符串内部。");
   auto *acceptOnEnter = new PreferenceSwitch("回车键接受补全");
   acceptOnEnter->setObjectName("settingsCompletionAcceptOnEnter");
   acceptOnEnter->setChecked(settings.completionAcceptOnEnter);
@@ -848,6 +913,20 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   hoverDdlPreview->setObjectName("settingsHoverDdlPreview");
   hoverDdlPreview->setChecked(settings.hoverDdlPreview);
   editor->addRow(hoverDdlPreview);
+  editor->section("静态检查与内联提示");
+  auto *sqlStaticLint = new PreferenceSwitch("启用 SQL 静态规则检查");
+  sqlStaticLint->setObjectName("settingsSqlStaticLint");
+  sqlStaticLint->setChecked(settings.sqlStaticLintEnabled);
+  editor->addRow(sqlStaticLint, "在后台语法校验基础上提示常见反模式，例如 SELECT *、缺少 WHERE 的写入或未使用的 CTE。");
+  auto *sqlInlayHints = new PreferenceSwitch("显示 SQL 内联提示");
+  sqlInlayHints->setObjectName("settingsSqlInlayHints");
+  sqlInlayHints->setChecked(settings.sqlInlayHintsEnabled);
+  editor->addRow(sqlInlayHints, "在行尾以轻量标签显示可展开的列清单或 INSERT 参数位置提示。");
+  auto *sqlLintDisabledRules = new quesail::ui::TextInput;
+  sqlLintDisabledRules->setObjectName("settingsSqlLintDisabledRules");
+  sqlLintDisabledRules->setPlaceholderText("例如 lint.select_star, lint.missing_where");
+  sqlLintDisabledRules->setText(settings.sqlLintDisabledRules.join(QStringLiteral(", ")));
+  editor->addRow("禁用的 Lint 规则", sqlLintDisabledRules, "使用逗号分隔规则 ID，列出的规则将不再提示。");
   editor->section("数据库调试");
   auto *debugKeymap = new quesail::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
@@ -908,6 +987,14 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   showGridComments->setObjectName("settingsShowGridColumnComments");
   showGridComments->setChecked(settings.showGridColumnComments);
   query->addRow(showGridComments);
+  auto *freezeTransposedColumns = new PreferenceSwitch("行转列时默认冻结字段名与类型列");
+  freezeTransposedColumns->setObjectName("settingsFreezeTransposedColumns");
+  freezeTransposedColumns->setChecked(settings.freezeTransposedFieldColumns);
+  query->addRow(freezeTransposedColumns, "开启后，横向滚动行转列结果或表数据时，字段名与类型列保持固定不动。");
+  auto *explicitColumnQueryEdit = new PreferenceSwitch("允许显式列查询编辑结果集");
+  explicitColumnQueryEdit->setObjectName("settingsAllowExplicitColumnQueryEditing");
+  explicitColumnQueryEdit->setChecked(settings.allowExplicitColumnQueryEditing);
+  query->addRow(explicitColumnQueryEdit, "开启后，单表显式列出纯列名（无别名或表达式）且包含主键列的 SELECT 查询也可直接行内编辑。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -1531,9 +1618,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QList<QWidget *> generalControls;
   for (int i = 0; i < aiSettingsCategory; ++i)
     generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
-  const auto snapshot = [generalControls, exportDirectory] {
+  const auto snapshot = [generalControls, exportDirectory, sqlLintDisabledRules] {
     QVector<std::function<void()>> restore;
     restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
+    restore.append([sqlLintDisabledRules, value = sqlLintDisabledRules->text()] { sqlLintDisabledRules->setText(value); });
     for (auto *control : generalControls) {
       if (auto *check = qobject_cast<QCheckBox *>(control))
         restore.append([check, value = check->isChecked()] { check->setChecked(value); });
@@ -1548,25 +1636,38 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   };
   state.committedThemeMode = settings.themeMode;
   state.committedUiLanguage = settings.uiLanguage;
+  state.committedUiFontFamily = settings.uiFontFamily;
+  state.committedUiFontSize = qBound(10, settings.uiFontSize, 20);
   state.lastPreviewTheme = settings.themeMode;
   state.lastPreviewLang = settings.uiLanguage;
+  state.lastPreviewUiFontFamily = settings.uiFontFamily;
+  state.lastPreviewUiFontSize = qBound(10, settings.uiFontSize, 20);
   state.savedControls = snapshot();
 
-  const auto applyLivePreview = [&state, &dialog](const QString &themeMode, const QString &uiLang) {
+  const auto applyLivePreview = [&state, &dialog](const QString &themeMode, const QString &uiLang,
+                                                  const QString &uiFontFam, int uiFontPx) {
     if (state.suppressPreview)
       return;
+    const int clampedPx = qBound(10, uiFontPx, 20);
     const bool themeChanged = (themeMode != state.lastPreviewTheme);
     const bool langChanged = (uiLang != state.lastPreviewLang);
-    if (!themeChanged && !langChanged)
+    const bool fontChanged = (uiFontFam != state.lastPreviewUiFontFamily || clampedPx != state.lastPreviewUiFontSize);
+    if (!themeChanged && !langChanged && !fontChanged)
       return;
     state.lastPreviewTheme = themeMode;
     state.lastPreviewLang = uiLang;
+    state.lastPreviewUiFontFamily = uiFontFam;
+    state.lastPreviewUiFontSize = clampedPx;
     if (state.previewAppearance) {
-      state.previewAppearance(themeMode, uiLang);
+      state.previewAppearance(themeMode, uiLang, uiFontFam, clampedPx);
     } else {
+      if (fontChanged)
+        quesail::ui::setActiveUiFont(uiFontFam, clampedPx);
       if (themeChanged) {
         const QString resolved = quesail::ui::resolveThemeId(quesail::normalizeThemeSetting(themeMode));
         quesail::ui::setCurrentThemeId(resolved);
+      }
+      if (themeChanged || fontChanged) {
         quesail::ui::applyTheme(&dialog);
         quesail::ui::applyPreferencesTheme(dialog);
       }
@@ -1599,32 +1700,79 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     std::function<void()> onHide_;
   };
 
-  const auto revertHoverPreview = [applyLivePreview, themeCombo, languageCombo] {
-    applyLivePreview(themeCombo->currentData().toString(), languageCombo->currentData().toString());
+  const auto revertHoverPreview = [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize] {
+    applyLivePreview(themeCombo->currentData().toString(), languageCombo->currentData().toString(),
+                     uiFontCombo->currentData().toString(), uiFontSize->value());
   };
   QObject::connect(themeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
                      applyLivePreview(themeCombo->itemData(idx).toString(),
-                                      languageCombo->currentData().toString());
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(themeCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
                      applyLivePreview(themeCombo->itemData(idx).toString(),
-                                      languageCombo->currentData().toString());
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(languageCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
                      applyLivePreview(themeCombo->currentData().toString(),
-                                      languageCombo->itemData(idx).toString());
+                                      languageCombo->itemData(idx).toString(),
+                                      uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(languageCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo](int idx) {
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
                      applyLivePreview(themeCombo->currentData().toString(),
-                                      languageCombo->itemData(idx).toString());
+                                      languageCombo->itemData(idx).toString(),
+                                      uiFontCombo->currentData().toString(), uiFontSize->value());
+                   });
+  QObject::connect(uiFontCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->itemData(idx).toString(), uiFontSize->value());
+                   });
+  QObject::connect(uiFontCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->itemData(idx).toString(), uiFontSize->value());
+                   });
+  QObject::connect(uiFontSize, qOverload<int>(&QSpinBox::valueChanged), &dialog,
+                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo](int px) {
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->currentData().toString(), px);
+                   });
+  QObject::connect(importUiFontBtn, &QPushButton::clicked, &dialog,
+                   [&dialog, uiFontDataDir, populateUiFontCombo, applyLivePreview,
+                    themeCombo, languageCombo, uiFontCombo, uiFontSize] {
+                     const QString chosen = QFileDialog::getOpenFileName(
+                         &dialog, quesail::trText(QStringLiteral("导入界面字体")),
+                         quesail::ui::defaultOpenDirectory(&dialog),
+                         quesail::trText(QStringLiteral("字体文件 (*.ttf *.otf *.ttc)")));
+                     if (chosen.isEmpty())
+                       return;
+                     QString error;
+                     const QString importedFamily = quesail::ui::importCustomUiFontFile(chosen, uiFontDataDir, &error);
+                     if (importedFamily.isEmpty()) {
+                       quesail::ui::MessageDialog::warning(
+                           &dialog, quesail::trText(QStringLiteral("导入字体失败")),
+                           error.isEmpty() ? quesail::trText(QStringLiteral("无法加载所选字体文件。")) : error);
+                       return;
+                     }
+                     populateUiFontCombo(importedFamily);
+                     applyLivePreview(themeCombo->currentData().toString(),
+                                      languageCombo->currentData().toString(),
+                                      uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   if (auto *v = themeCombo->view())
     v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
   if (auto *v = languageCombo->view())
+    v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
+  if (auto *v = uiFontCombo->view())
     v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
 
   const auto commitSettings = [=, &state, &dialog](bool closeDialog) -> bool {
@@ -1648,6 +1796,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.automaticUpdateCheck = updates->isChecked();
       settings.themeMode = themeCombo->currentData().toString();
       settings.uiLanguage = languageCombo->currentData().toString();
+      settings.uiFontFamily = uiFontCombo->currentData().toString().trimmed();
+      settings.uiFontSize = uiFontSize->value();
       settings.editorFontFamily = family->currentData().toString();
       settings.editorFontSize = font->value();
       settings.editorIndentWidth = indent->value();
@@ -1655,6 +1805,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorCompletion = completion->isChecked();
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
       settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();
+      settings.smartFullwidthPunctuation = smartFullwidthPunctuation->isChecked();
+      settings.autoCloseBracketsAndQuotes = autoCloseBracketsAndQuotes->isChecked();
       settings.completionQualifyWithAlias = qualifyWithAlias->isChecked();
       settings.completionSequenceNames = sequenceNames->isChecked();
       settings.completionPrefixOnly = prefixOnly->isChecked();
@@ -1662,6 +1814,19 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.completionTriggerDelayMs = completionDelay->value();
       settings.editorLineSpacing = lineSpacing->value();
       settings.hoverDdlPreview = hoverDdlPreview->isChecked();
+      settings.sqlStaticLintEnabled = sqlStaticLint->isChecked();
+      settings.sqlInlayHintsEnabled = sqlInlayHints->isChecked();
+      {
+        QStringList rules;
+        for (const QString &part : sqlLintDisabledRules->text().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+          const QString trimmed = part.trimmed();
+          if (!trimmed.isEmpty() && !rules.contains(trimmed))
+            rules.append(trimmed);
+          if (rules.size() >= 128)
+            break;
+        }
+        settings.sqlLintDisabledRules = rules;
+      }
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.queryStatementLimit = queryStatements->value();
       settings.sqlFileStatementLimit = fileStatements->value();
@@ -1669,6 +1834,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.damengVarcharUnit = damengVarcharUnit->currentData().toString();
       settings.minimalSqlIdentifierQuoting = minimalQuoting->isChecked();
       settings.showGridColumnComments = showGridComments->isChecked();
+      settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
+      settings.allowExplicitColumnQueryEditing = explicitColumnQueryEdit->isChecked();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
@@ -1716,8 +1883,12 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       state.settings = settings;
       state.committedThemeMode = settings.themeMode;
       state.committedUiLanguage = settings.uiLanguage;
+      state.committedUiFontFamily = settings.uiFontFamily;
+      state.committedUiFontSize = qBound(10, settings.uiFontSize, 20);
       state.lastPreviewTheme = settings.themeMode;
       state.lastPreviewLang = settings.uiLanguage;
+      state.lastPreviewUiFontFamily = settings.uiFontFamily;
+      state.lastPreviewUiFontSize = qBound(10, settings.uiFontSize, 20);
       state.savedControls = snapshot();
       QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
       if (state.replayGuide)
@@ -1725,7 +1896,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       if (state.applySettings)
         state.applySettings(state.settings);
       else
-        applyLivePreview(settings.themeMode, settings.uiLanguage);
+        applyLivePreview(settings.themeMode, settings.uiLanguage, settings.uiFontFamily, settings.uiFontSize);
       if (closeDialog)
         dialog.accept();
       return true;
@@ -1743,8 +1914,12 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     previewSource->setCurrentIndex(state.sample ? 0 : 1);
     state.committedThemeMode = state.settings.themeMode;
     state.committedUiLanguage = state.settings.uiLanguage;
+    state.committedUiFontFamily = state.settings.uiFontFamily;
+    state.committedUiFontSize = qBound(10, state.settings.uiFontSize, 20);
     state.lastPreviewTheme = state.settings.themeMode;
     state.lastPreviewLang = state.settings.uiLanguage;
+    state.lastPreviewUiFontFamily = state.settings.uiFontFamily;
+    state.lastPreviewUiFontSize = qBound(10, state.settings.uiFontSize, 20);
     state.suppressPreview = true;
     {
       const QString normTheme = quesail::normalizeThemeSetting(state.settings.themeMode);
@@ -1757,6 +1932,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       const int lIdx = languageCombo->findData(langKey);
       if (lIdx >= 0)
         languageCombo->setCurrentIndex(lIdx);
+      populateUiFontCombo(state.settings.uiFontFamily);
+      uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
     }
     state.suppressPreview = false;
     state.savedControls = snapshot();
@@ -1774,13 +1951,16 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     if (dialog.result() == QDialog::Accepted) {
       state.committedThemeMode = state.settings.themeMode;
       state.committedUiLanguage = state.settings.uiLanguage;
+      state.committedUiFontFamily = state.settings.uiFontFamily;
+      state.committedUiFontSize = qBound(10, state.settings.uiFontSize, 20);
       state.savedControls = snapshot();
     } else {
       state.suppressPreview = true;
       for (const auto &restore : state.savedControls)
         restore();
       state.suppressPreview = false;
-      applyLivePreview(state.committedThemeMode, state.committedUiLanguage);
+      applyLivePreview(state.committedThemeMode, state.committedUiLanguage,
+                       state.committedUiFontFamily, state.committedUiFontSize);
     }
     if (state.aiVisited)
       endAiModelsSession(state.aiPage);
@@ -1793,8 +1973,18 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
 ApplicationSettingsEditor::~ApplicationSettingsEditor() = default;
 
 void ApplicationSettingsEditor::setLiveAppearancePreviewCallback(
-    std::function<void(const QString &themeMode, const QString &uiLanguage)> callback) {
+    std::function<void(const QString &themeMode, const QString &uiLanguage,
+                       const QString &uiFontFamily, int uiFontSize)> callback) {
   state_->previewAppearance = std::move(callback);
+}
+
+void ApplicationSettingsEditor::setLiveAppearancePreviewCallback(
+    std::function<void(const QString &themeMode, const QString &uiLanguage)> callback) {
+  state_->previewAppearance = [cb = std::move(callback)](const QString &themeMode, const QString &uiLanguage,
+                                                        const QString &, int) {
+    if (cb)
+      cb(themeMode, uiLanguage);
+  };
 }
 
 void ApplicationSettingsEditor::setApplySettingsCallback(

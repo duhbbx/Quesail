@@ -45,6 +45,8 @@
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTreeWidget>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QVBoxLayout>
 #include <QVector>
 #include <algorithm>
@@ -729,9 +731,31 @@ namespace {
 class TransposedResultTableModel final : public QAbstractTableModel {
 public:
     TransposedResultTableModel(const QAbstractItemModel* source, int maxRows, QObject* parent)
-        : QAbstractTableModel(parent), source_(source) {
-        if (source_)
-            displayedRows_ = qBound(0, source_->rowCount(), qMax(1, maxRows));
+        : QAbstractTableModel(parent), source_(source), maxRows_(qMax(1, maxRows)) {
+        if (source_) {
+            displayedRows_ = qBound(0, source_->rowCount(), maxRows_);
+            connect(source_, &QAbstractItemModel::modelReset, this, &TransposedResultTableModel::refreshFromSource);
+            connect(source_, &QAbstractItemModel::layoutChanged, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::rowsInserted, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::rowsRemoved, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::columnsInserted, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::columnsRemoved, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::headerDataChanged, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::dataChanged, this,
+                    [this](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+                        if (!source_) return;
+                        if (source_->rowCount() != displayedRows_ && source_->rowCount() <= maxRows_) {
+                            refreshFromSource();
+                            return;
+                        }
+                        const int minField = qBound(0, topLeft.column(), qMax(0, rowCount() - 1));
+                        const int maxField = qBound(minField, bottomRight.column(), qMax(0, rowCount() - 1));
+                        const int minRecCol = qBound(3, 3 + topLeft.row(), qMax(3, columnCount() - 1));
+                        const int maxRecCol = qBound(minRecCol, 3 + bottomRight.row(), qMax(3, columnCount() - 1));
+                        if (rowCount() > 0 && columnCount() > 3)
+                            emit dataChanged(index(minField, minRecCol), index(maxField, maxRecCol));
+                    });
+        }
     }
 
     int rowCount(const QModelIndex& parent = {}) const override {
@@ -759,7 +783,12 @@ public:
     QVariant data(const QModelIndex& idx, int role) const override {
         if (!source_ || !idx.isValid() || idx.row() < 0 || idx.row() >= source_->columnCount())
             return {};
-        if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+        if (role == Qt::FontRole && idx.column() == 0) {
+            QFont bold;
+            bold.setBold(true);
+            return bold;
+        }
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::UserRole)
             return {};
         const int srcCol = idx.row();
         if (idx.column() == 0) {
@@ -780,17 +809,261 @@ public:
         const int srcRow = idx.column() - 3;
         if (srcRow < 0 || srcRow >= displayedRows_)
             return {};
+        if (role == Qt::UserRole) {
+            const QVariant raw = source_->data(source_->index(srcRow, srcCol), Qt::UserRole);
+            if (raw.isValid())
+                return raw;
+        }
         return source_->data(source_->index(srcRow, srcCol), Qt::DisplayRole);
     }
 
 private:
+    void refreshFromSource() {
+        beginResetModel();
+        displayedRows_ = source_ ? qBound(0, source_->rowCount(), maxRows_) : 0;
+        endResetModel();
+    }
+
     QPointer<const QAbstractItemModel> source_;
+    int maxRows_ = 50;
     int displayedRows_ = 0;
+};
+
+class TransposedResultGrid final : public ObjectGrid {
+public:
+    explicit TransposedResultGrid(QWidget* parent = nullptr)
+        : ObjectGrid(parent), frozenView_(new QTableView(this)) {
+        frozenView_->setObjectName(QStringLiteral("frozenTransposedColumnsView"));
+        frozenView_->setFocusPolicy(Qt::NoFocus);
+        frozenView_->setAlternatingRowColors(true);
+        frozenView_->setSelectionBehavior(QAbstractItemView::SelectItems);
+        frozenView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        frozenView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        frozenView_->setWordWrap(false);
+        frozenView_->setFrameShape(QFrame::NoFrame);
+        frozenView_->verticalHeader()->hide();
+        frozenView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        frozenView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        frozenView_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        frozenView_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        frozenView_->setSortingEnabled(false);
+
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+
+        if (auto* fh = frozenView_->horizontalHeader()) {
+            fh->setSectionResizeMode(QHeaderView::Interactive);
+            fh->setStretchLastSection(false);
+            fh->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            fh->setHighlightSections(false);
+            connect(fh, &QHeaderView::sectionResized, this, [this](int logical, int, int newSize) {
+                if (syncingWidth_ || logical < 0 || logical > 1)
+                    return;
+                syncingWidth_ = true;
+                setColumnWidth(logical, newSize);
+                syncingWidth_ = false;
+                updateFrozenGeometry();
+            });
+        }
+
+        if (auto* mh = horizontalHeader()) {
+            connect(mh, &QHeaderView::sectionResized, this, [this](int logical, int, int newSize) {
+                if (syncingWidth_ || !frozenView_ || logical < 0 || logical > 1)
+                    return;
+                syncingWidth_ = true;
+                frozenView_->setColumnWidth(logical, newSize);
+                syncingWidth_ = false;
+                updateFrozenGeometry();
+            });
+        }
+
+        if (auto* mv = verticalHeader()) {
+            connect(mv, &QHeaderView::sectionResized, this, [this](int logical, int, int newSize) {
+                if (frozenView_ && logical >= 0)
+                    frozenView_->setRowHeight(logical, newSize);
+            });
+        }
+
+        if (auto* vsb = verticalScrollBar(); vsb && frozenView_->verticalScrollBar()) {
+            connect(vsb, &QAbstractSlider::valueChanged, this, [this](int value) {
+                if (syncingScroll_ || !frozenView_ || !frozenView_->verticalScrollBar())
+                    return;
+                syncingScroll_ = true;
+                frozenView_->verticalScrollBar()->setValue(value);
+                syncingScroll_ = false;
+            });
+            connect(frozenView_->verticalScrollBar(), &QAbstractSlider::valueChanged, this, [this](int value) {
+                if (syncingScroll_ || !verticalScrollBar())
+                    return;
+                syncingScroll_ = true;
+                verticalScrollBar()->setValue(value);
+                syncingScroll_ = false;
+            });
+        }
+
+        viewport()->stackUnder(frozenView_);
+        bindThemeRefresh(this, [this] { applyFrozenTheme(); });
+        frozenView_->hide();
+    }
+
+    void setFreezeFieldColumns(bool freeze) {
+        if (freezeFieldColumns_ == freeze)
+            return;
+        freezeFieldColumns_ = freeze;
+        syncFrozenColumns();
+    }
+
+    bool freezeFieldColumns() const { return freezeFieldColumns_; }
+
+    void setModel(QAbstractItemModel* model) override {
+        ObjectGrid::setModel(model);
+        if (model) {
+            connect(model, &QAbstractItemModel::modelReset, this, &TransposedResultGrid::syncFrozenColumns,
+                    Qt::UniqueConnection);
+            connect(model, &QAbstractItemModel::layoutChanged, this, &TransposedResultGrid::syncFrozenColumns,
+                    Qt::UniqueConnection);
+        }
+        syncFrozenColumns();
+    }
+
+    void syncFrozenColumns() {
+        if (!frozenView_)
+            return;
+        auto* m = model();
+        if (!freezeFieldColumns_ || !m || m->columnCount() <= 0) {
+            frozenView_->hide();
+            return;
+        }
+        if (frozenView_->model() != m)
+            frozenView_->setModel(m);
+        if (selectionModel() && frozenView_->selectionModel() != selectionModel())
+            frozenView_->setSelectionModel(selectionModel());
+
+        const int cols = m->columnCount();
+        syncingWidth_ = true;
+        for (int c = 0; c < cols; ++c) {
+            const bool keep = (c == 0 || c == 1) && !isColumnHidden(c);
+            frozenView_->setColumnHidden(c, !keep);
+            if (keep)
+                frozenView_->setColumnWidth(c, columnWidth(c));
+        }
+        syncingWidth_ = false;
+
+        if (auto* vh = verticalHeader(); vh && frozenView_->verticalHeader()) {
+            frozenView_->verticalHeader()->setDefaultSectionSize(vh->defaultSectionSize());
+            const int rows = m->rowCount();
+            for (int r = 0; r < rows; ++r)
+                frozenView_->setRowHeight(r, rowHeight(r));
+        }
+
+        updateFrozenGeometry();
+        if (frozenView_->width() > 0 && isVisible()) {
+            frozenView_->show();
+            frozenView_->raise();
+        } else if (!freezeFieldColumns_) {
+            frozenView_->hide();
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        ObjectGrid::resizeEvent(event);
+        updateFrozenGeometry();
+    }
+
+    void showEvent(QShowEvent* event) override {
+        ObjectGrid::showEvent(event);
+        syncFrozenColumns();
+    }
+
+    QModelIndex moveCursor(CursorAction cursorAction, Qt::KeyboardModifiers modifiers) override {
+        const QModelIndex current = ObjectGrid::moveCursor(cursorAction, modifiers);
+        if (freezeFieldColumns_ && frozenView_ && frozenView_->isVisible() &&
+            cursorAction == MoveLeft && current.column() > 1 && horizontalScrollBar()) {
+            const int x = visualRect(current).topLeft().x();
+            if (x < frozenView_->width()) {
+                const int shifted = horizontalScrollBar()->value() - (frozenView_->width() - x);
+                horizontalScrollBar()->setValue(qMax(0, shifted));
+            }
+        }
+        return current;
+    }
+
+    void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override {
+        if (freezeFieldColumns_ && index.isValid() && index.column() < 2) {
+            const int prevH = horizontalScrollBar() ? horizontalScrollBar()->value() : 0;
+            ObjectGrid::scrollTo(index, hint);
+            if (horizontalScrollBar())
+                horizontalScrollBar()->setValue(prevH);
+            updateFrozenGeometry();
+            return;
+        }
+        ObjectGrid::scrollTo(index, hint);
+        updateFrozenGeometry();
+    }
+
+private:
+    void applyFrozenTheme() {
+        if (!frozenView_)
+            return;
+        const auto& c = quesail::activeThemeSpec().colors;
+        frozenView_->setStyleSheet(QStringLiteral(
+            "QTableView#frozenTransposedColumnsView { border:0; border-right:1px solid %1; background:%2; }")
+                                       .arg(c.border, c.bgSurface));
+    }
+
+    void updateFrozenGeometry() {
+        if (!frozenView_ || !freezeFieldColumns_ || !model())
+            return;
+        int frozenWidth = 0;
+        if (model()->columnCount() > 0 && !isColumnHidden(0))
+            frozenWidth += columnWidth(0);
+        if (model()->columnCount() > 1 && !isColumnHidden(1))
+            frozenWidth += columnWidth(1);
+
+        const int vHeaderW = (verticalHeader() && !verticalHeader()->isHidden()) ? verticalHeader()->width() : 0;
+        const int hHeaderH = (horizontalHeader() && !horizontalHeader()->isHidden()) ? horizontalHeader()->height() : 0;
+        if (frozenView_->horizontalHeader())
+            frozenView_->horizontalHeader()->setFixedHeight(qMax(0, hHeaderH));
+
+        frozenView_->setGeometry(vHeaderW + frameWidth(), frameWidth(), frozenWidth,
+                                 viewport()->height() + hHeaderH);
+        if (frozenWidth > 0 && isVisible()) {
+            frozenView_->show();
+            frozenView_->raise();
+        } else if (frozenWidth <= 0) {
+            frozenView_->hide();
+        }
+    }
+
+    QTableView* frozenView_ = nullptr;
+    bool freezeFieldColumns_ = true;
+    bool syncingWidth_ = false;
+    bool syncingScroll_ = false;
 };
 } // namespace
 
 QAbstractTableModel* createTransposedResultModel(const QAbstractItemModel* source, int maxRows, QObject* parent) {
     return new TransposedResultTableModel(source, maxRows, parent);
+}
+
+ObjectGrid* createTransposedResultGrid(QWidget* parent) {
+    return new TransposedResultGrid(parent);
+}
+
+void setTransposedResultGridFreezeFieldColumns(QTableView* grid, bool freeze) {
+    if (auto* tg = dynamic_cast<TransposedResultGrid*>(grid))
+        tg->setFreezeFieldColumns(freeze);
+}
+
+bool transposedResultGridFreezeFieldColumns(const QTableView* grid) {
+    const auto* tg = dynamic_cast<const TransposedResultGrid*>(grid);
+    return tg ? tg->freezeFieldColumns() : false;
+}
+
+void syncTransposedResultGridFrozenColumns(QTableView* grid) {
+    if (auto* tg = dynamic_cast<TransposedResultGrid*>(grid))
+        tg->syncFrozenColumns();
 }
 
 void showTransposedResultDialog(QTableView* grid) {
@@ -801,7 +1074,7 @@ void showTransposedResultDialog(QTableView* grid) {
     dialog.setWindowTitle(QStringLiteral("转置视图（含字段类型与注释）"));
     dialog.resize(860, 560);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* view = new ObjectGrid(&dialog);
+    auto* view = createTransposedResultGrid(&dialog);
     view->setObjectName(QStringLiteral("transposedResultGrid"));
     view->setEditTriggers(QAbstractItemView::NoEditTriggers);
     view->setAlternatingRowColors(true);
@@ -809,6 +1082,8 @@ void showTransposedResultDialog(QTableView* grid) {
     view->setModel(transposed);
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setDefaultSectionSize(165);
+    view->setColumnWidth(0, 180);
+    syncTransposedResultGridFrozenColumns(view);
     layout->addWidget(view, 1);
     auto* closeBtn = new PushButton(QStringLiteral("关闭"), &dialog);
     QObject::connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
@@ -955,7 +1230,7 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             if (!grid->selectionModel()->isSelected(index)) grid->setCurrentIndex(index);
             addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
                 ->setShortcut(QKeySequence(Qt::Key_F2));
-            addIconAction(menu, Icon::Tables, "转置视图", grid, [grid] {
+            addIconAction(menu, Icon::Transpose, "转置视图", grid, [grid] {
                 showTransposedResultDialog(grid);
             })->setObjectName(QStringLiteral("resultViewTransposed"));
             addIconAction(menu, Icon::Views, "表单视图", grid, [grid, index] {

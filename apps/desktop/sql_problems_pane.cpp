@@ -1,0 +1,250 @@
+#include "sql_problems_pane.hpp"
+#include "components.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
+#include <QEvent>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QPalette>
+#include <QRegularExpression>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QVBoxLayout>
+
+SqlProblemsPane::SqlProblemsPane(QWidget *parent) : QWidget(parent) {
+  setObjectName("queryProblemsPane");
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *toolbar = new QWidget(this);
+  auto *barLayout = new QHBoxLayout(toolbar);
+  barLayout->setContentsMargins(8, 4, 8, 4);
+  barLayout->setSpacing(8);
+
+  severityFilter_ = new quesail::ui::Select(toolbar);
+  severityFilter_->setObjectName("problemsSeverityFilter");
+  severityFilter_->addItem(quesail::trText(QStringLiteral("全部问题")), QStringLiteral("all"));
+  severityFilter_->addItem(quesail::trText(QStringLiteral("错误")), QStringLiteral("error"));
+  severityFilter_->addItem(quesail::trText(QStringLiteral("警告")), QStringLiteral("warning"));
+  severityFilter_->addItem(quesail::trText(QStringLiteral("建议/信息")), QStringLiteral("info"));
+  barLayout->addWidget(severityFilter_);
+
+  summaryLabel_ = new QLabel(quesail::trText(QStringLiteral("未发现问题")), toolbar);
+  summaryLabel_->setObjectName("problemsSummaryLabel");
+  barLayout->addWidget(summaryLabel_, 1);
+
+  fixAllButton_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("全部修复")), toolbar);
+  fixAllButton_->setObjectName("problemsFixAllBtn");
+  fixAllButton_->setEnabled(false);
+  barLayout->addWidget(fixAllButton_);
+
+  layout->addWidget(toolbar);
+
+  tree_ = new QTreeWidget(this);
+  tree_->setObjectName("problemsTree");
+  tree_->setRootIsDecorated(false);
+  tree_->setUniformRowHeights(true);
+  tree_->setAlternatingRowColors(true);
+  tree_->setAllColumnsShowFocus(true);
+  tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+  tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+  tree_->setHeaderLabels({
+      quesail::trText(QStringLiteral("级别")),
+      quesail::trText(QStringLiteral("位置")),
+      quesail::trText(QStringLiteral("规则")),
+      quesail::trText(QStringLiteral("说明")),
+  });
+  if (auto *header = tree_->header()) {
+    header->setStretchLastSection(true);
+    header->resizeSection(0, 76);
+    header->resizeSection(1, 72);
+    header->resizeSection(2, 180);
+  }
+  layout->addWidget(tree_, 1);
+
+  connect(severityFilter_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this](int) { rebuildTree(); });
+  connect(fixAllButton_, &QPushButton::clicked, this, &SqlProblemsPane::fixAllRequested);
+  connect(tree_, &QTreeWidget::itemClicked, this,
+          [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
+  connect(tree_, &QTreeWidget::itemActivated, this,
+          [this](QTreeWidgetItem *item, int) { navigateToItem(item); });
+  connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    QTreeWidgetItem *item = tree_->itemAt(pos);
+    if (!item)
+      return;
+    const int idx = item->data(0, Qt::UserRole).toInt();
+    if (idx < 0 || idx >= diagnostics_.size())
+      return;
+    const auto &diag = diagnostics_.at(idx);
+    quesail::ui::ContextMenu menu(this);
+    auto *jumpAct = quesail::ui::addIconAction(
+        menu, quesail::ui::QuickActionIcon::Locate, "跳转到位置", this,
+        [this, diag] { emit navigateRequested(diag.begin, diag.end); });
+    jumpAct->setObjectName("problemJumpToLocation");
+    if (!readOnly_ && !diag.quickFixes.isEmpty()) {
+      menu.addSeparator();
+      for (const auto &fix : diag.quickFixes) {
+        auto *act = quesail::ui::addIconAction(
+            menu, quesail::ui::QuickActionIcon::Edit, fix.title, this,
+            [this, fix] { emit applyQuickFixRequested(fix); });
+        act->setProperty("i18nSkip", true);
+      }
+    }
+    if (!readOnly_ && fixableCount_ > 0) {
+      menu.addSeparator();
+      auto *fixAllAct = quesail::ui::addIconAction(
+          menu, quesail::ui::QuickActionIcon::Repair, "全部修复", this,
+          [this] { emit fixAllRequested(); });
+      fixAllAct->setObjectName("problemFixAll");
+    }
+    menu.exec(tree_->viewport()->mapToGlobal(pos));
+  });
+
+  refreshTheme();
+}
+
+void SqlProblemsPane::changeEvent(QEvent *event) {
+  QWidget::changeEvent(event);
+  if (event && event->type() == QEvent::PaletteChange)
+    refreshTheme();
+}
+
+QString SqlProblemsPane::severityKey(const SqlEditorDiagnostic &d) const {
+  using Sev = quesail::sql::compiler::DiagnosticSeverity;
+  if (d.error || d.metadata || d.severity == Sev::Error)
+    return QStringLiteral("error");
+  if (d.warning || d.safety || d.severity == Sev::Warning)
+    return QStringLiteral("warning");
+  return QStringLiteral("info");
+}
+
+QString SqlProblemsPane::severityLabel(const SqlEditorDiagnostic &d) const {
+  const QString key = severityKey(d);
+  if (key == QLatin1String("error"))
+    return quesail::trText(QStringLiteral("错误"));
+  if (key == QLatin1String("warning"))
+    return quesail::trText(QStringLiteral("警告"));
+  return quesail::trText(QStringLiteral("建议"));
+}
+
+QColor SqlProblemsPane::severityColor(const QString &key) const {
+  const auto &c = quesail::activeThemeSpec().colors;
+  if (key == QLatin1String("error"))
+    return QColor(c.danger);
+  if (key == QLatin1String("warning"))
+    return QColor(c.warning);
+  return QColor(c.accent);
+}
+
+void SqlProblemsPane::setDiagnostics(const QVector<SqlEditorDiagnostic> &diagnostics,
+                                     const QTextDocument *doc,
+                                     bool readOnly) {
+  diagnostics_ = diagnostics;
+  readOnly_ = readOnly;
+  locations_.clear();
+  locations_.reserve(diagnostics_.size());
+  errorCount_ = 0;
+  warningCount_ = 0;
+  infoCount_ = 0;
+  fixableCount_ = 0;
+
+  for (const auto &d : diagnostics_) {
+    const QString key = severityKey(d);
+    if (key == QLatin1String("error"))
+      ++errorCount_;
+    else if (key == QLatin1String("warning"))
+      ++warningCount_;
+    else
+      ++infoCount_;
+
+    if (!d.quickFixes.isEmpty())
+      ++fixableCount_;
+
+    QString loc = QStringLiteral("1:1");
+    if (doc) {
+      const int maxPos = qMax(0, doc->characterCount() - 1);
+      const QTextBlock block = doc->findBlock(qBound(0, d.begin, maxPos));
+      if (block.isValid()) {
+        const int line = block.blockNumber() + 1;
+        const int col = qMax(1, d.begin - block.position() + 1);
+        loc = QStringLiteral("%1:%2").arg(line).arg(col);
+      }
+    }
+    locations_.push_back(loc);
+  }
+
+  if (diagnostics_.isEmpty()) {
+    summaryLabel_->setText(quesail::trText(QStringLiteral("未发现问题")));
+  } else {
+    summaryLabel_->setText(
+        quesail::trText(QStringLiteral("%1 处错误 · %2 处警告 · %3 处建议"))
+            .arg(errorCount_)
+            .arg(warningCount_)
+            .arg(infoCount_));
+  }
+  fixAllButton_->setEnabled(!readOnly_ && fixableCount_ > 0);
+  rebuildTree();
+}
+
+void SqlProblemsPane::rebuildTree() {
+  tree_->clear();
+  const QString filterKey = severityFilter_->currentData().toString();
+  for (int i = 0; i < diagnostics_.size(); ++i) {
+    const auto &d = diagnostics_.at(i);
+    const QString key = severityKey(d);
+    if (filterKey != QLatin1String("all") && key != filterKey)
+      continue;
+
+    QString rule = d.ruleId;
+    if (rule.isEmpty()) {
+      if (d.metadata)
+        rule = quesail::trText(QStringLiteral("元数据"));
+      else if (d.safety)
+        rule = quesail::trText(QStringLiteral("安全检查"));
+      else
+        rule = quesail::trText(QStringLiteral("语法"));
+    }
+
+    QString summary = d.message;
+    summary.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+    summary = summary.trimmed();
+
+    auto *item = new QTreeWidgetItem(tree_);
+    item->setText(0, severityLabel(d));
+    item->setText(1, locations_.value(i, QStringLiteral("1:1")));
+    item->setText(2, rule);
+    item->setText(3, summary);
+    item->setToolTip(3, d.message);
+    item->setData(0, Qt::UserRole, i);
+    item->setData(0, Qt::UserRole + 1, key);
+    item->setForeground(0, severityColor(key));
+  }
+}
+
+void SqlProblemsPane::navigateToItem(QTreeWidgetItem *item) {
+  if (!item)
+    return;
+  const int idx = item->data(0, Qt::UserRole).toInt();
+  if (idx < 0 || idx >= diagnostics_.size())
+    return;
+  const auto &d = diagnostics_.at(idx);
+  emit navigateRequested(d.begin, d.end);
+}
+
+void SqlProblemsPane::refreshTheme() {
+  const auto &c = quesail::activeThemeSpec().colors;
+  QPalette pal = summaryLabel_->palette();
+  pal.setColor(QPalette::WindowText, QColor(c.textMuted));
+  summaryLabel_->setPalette(pal);
+  for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+    if (auto *item = tree_->topLevelItem(i)) {
+      const QString key = item->data(0, Qt::UserRole + 1).toString();
+      item->setForeground(0, severityColor(key));
+    }
+  }
+}

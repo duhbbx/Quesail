@@ -87,7 +87,7 @@ const char *inspectionObjectName(InspectionObject object) {
   }
   return "UNKNOWN";
 }
-Statement Parser::inspectionStatement() {
+Statement Parser::defaultInspectionStatement() {
   fail("inspection statement is not implemented for this dialect",
        DiagnosticCode::UnsupportedSyntax);
 }

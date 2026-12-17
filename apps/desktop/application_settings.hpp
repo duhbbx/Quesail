@@ -42,6 +42,8 @@ struct ObjectNavigationSettings {
 };
 
 struct ApplicationSettings {
+    QString uiFontFamily;   // Empty uses the platform default UI font chain.
+    int uiFontSize = 12;    // Base UI font size in px (10..20).
     QString editorFontFamily; // Empty uses the default SQL font.
     QString exportDirectory;  // Empty follows the operating system download directory.
     QString themeMode = QStringLiteral("light");
@@ -53,6 +55,8 @@ struct ApplicationSettings {
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
+         freezeTransposedFieldColumns = true,
+         allowExplicitColumnQueryEditing = true,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
          formatSqlOnSave = false, autoReloadExternalScripts = false,
          advanceCursorOnLineComment = false, showResultTabTooltips = true,
@@ -121,7 +125,12 @@ struct ApplicationSettings {
         bool associateParquet = false;
     } fileAssociations;
     bool completionAcceptOnEnter = true;
+    bool sqlStaticLintEnabled = true;
+    bool sqlInlayHintsEnabled = true;
+    QStringList sqlLintDisabledRules;
     bool uppercaseKeywordsOnSpace = false;
+    bool smartFullwidthPunctuation = true;
+    bool autoCloseBracketsAndQuotes = true;
     bool completionQualifyWithAlias = false;
     bool completionSequenceNames = true;
     bool completionPrefixOnly = false;
@@ -171,6 +180,9 @@ public:
     bool open(quesail::sql::compiler::Dialect dialect, std::function<QString()> sample, int category,
               const QVector<quesail::ConnectionProfile> &profiles, const QString &connection = {},
               const QString &database = {});
+    void setLiveAppearancePreviewCallback(
+        std::function<void(const QString &themeMode, const QString &uiLanguage,
+                           const QString &uiFontFamily, int uiFontSize)> callback);
     void setLiveAppearancePreviewCallback(
         std::function<void(const QString &themeMode, const QString &uiLanguage)> callback);
     void setApplySettingsCallback(std::function<void(const ApplicationSettings &)> callback);

@@ -1140,7 +1140,7 @@ ExprId Parser::mySqlFullTextSearch() {
   note(Site::Term);
   // AGAINST takes a bit_expr. Predicates require their own parentheses,
   // and IN here belongs to the search modifier.
-  const auto term = expression(precedence("IN") + 1);
+  const auto term = expression(Parser::precedence("IN") + 1);
   requireScalar(term);
   operands.push_back(term);
   auto mode = MySqlFullTextMode::Default;
@@ -1269,13 +1269,13 @@ ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool
     if (context_.dialect != Dialect::MariaDB)
       fail("GROUP_CONCAT LIMIT is MariaDB-specific");
     syntax->limit = GroupConcatLimit::Count;
-    operands.push_back(limitValue());
+    operands.push_back(Parser::limitValue());
     if (eat("OFFSET")) {
       syntax->limit = GroupConcatLimit::CountOffset;
-      operands.push_back(limitValue());
+      operands.push_back(Parser::limitValue());
     } else if (eat(",")) {
       syntax->limit = GroupConcatLimit::OffsetCount;
-      operands.push_back(limitValue());
+      operands.push_back(Parser::limitValue());
     }
   }
   expect(")");
@@ -1530,7 +1530,7 @@ Statement MySQLParser::triggerStatement() {
 }
 std::pair<std::string, int> MySQLParser::binaryOperator() const {
   if (at("REGEXP") || at("RLIKE"))
-    return {"REGEXP",precedence("LIKE")};
+    return {"REGEXP",Parser::precedence("LIKE")};
   if (at("XOR"))
     return {"XOR",15};
   if (at("&&"))
@@ -1554,6 +1554,6 @@ int MySQLParser::precedence(std::string_view op) const {
   if (op == "IS") return 50;
   if (op == "BETWEEN") return 57;
   if (op == "IN" || op == "LIKE") return 60;
-  return Parser::precedence(op);
+  return Parser::defaultPrecedence(op);
 }
 } // namespace quesail::sql::compiler
