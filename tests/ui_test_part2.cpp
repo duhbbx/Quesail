@@ -3462,6 +3462,12 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
     auto *settings = window.findChild<QAction *>("applicationSettingsAction");
     QVERIFY(pane);
     QVERIFY(settings);
+    const auto restoreUiFont = qScopeGuard([] { quesail::ui::setActiveUiFont({}, 12); });
+    const auto bundled = quesail::ui::bundledUiFontFamilies();
+    QVERIFY(bundled.contains(QStringLiteral("Inter")));
+    QVERIFY(bundled.contains(QStringLiteral("LXGW Neo XiHei")));
+    QVERIFY(quesail::ui::resolvedUiFontFamilyCss(QString{}).contains(QStringLiteral("LXGW Neo XiHei")));
+    QVERIFY(quesail::ui::resolvedUiFontFamilyCss(QStringLiteral("Inter")).startsWith(QStringLiteral("\"Inter\",")));
     const auto oldFont = pane->editor->font();
     const auto oldText = pane->editor->toPlainText();
     QString chosen;
@@ -3483,6 +3489,20 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
                 break;
             }
         dialog->findChild<QSpinBox *>("settingsEditorFontSize")->setValue(19);
+        auto *uiFamilies = dialog->findChild<QComboBox *>("settingsUiFontFamily");
+        auto *uiSize = dialog->findChild<QSpinBox *>("settingsUiFontSize");
+        auto *uiImport = dialog->findChild<QPushButton *>("settingsImportUiFont");
+        if (!uiFamilies || !uiSize || !uiImport) {
+            dialog->reject();
+            return;
+        }
+        const int xihaiIdx = uiFamilies->findData(QStringLiteral("LXGW Neo XiHei"));
+        if (xihaiIdx < 0) {
+            dialog->reject();
+            return;
+        }
+        uiFamilies->setCurrentIndex(xihaiIdx);
+        uiSize->setValue(14);
         previewMatches = preview->font().pointSize() == 19 &&
             preview->font().family().compare(chosen, Qt::CaseInsensitive) == 0 &&
             pane->editor->font() == oldFont;
@@ -3491,7 +3511,12 @@ void UiTest::sqlFontSettingUpdatesOpenAndNewSqlViews() {
     settings->trigger();
     QVERIFY(!chosen.isEmpty());
     QVERIFY(previewMatches);
-    QCOMPARE(loadApplicationSettings(quesail::localStorePath(dir.path())).editorFontFamily, chosen);
+    const auto savedPrefs = loadApplicationSettings(quesail::localStorePath(dir.path()));
+    QCOMPARE(savedPrefs.editorFontFamily, chosen);
+    QCOMPARE(savedPrefs.uiFontFamily, QStringLiteral("LXGW Neo XiHei"));
+    QCOMPARE(savedPrefs.uiFontSize, 14);
+    QCOMPARE(quesail::ui::currentUiFontFamily(), QStringLiteral("LXGW Neo XiHei"));
+    QCOMPARE(quesail::ui::currentUiFontSizePx(), 14);
     QCOMPARE(pane->editor->font().pointSize(), 19);
     QCOMPARE(pane->editor->font().family().compare(chosen, Qt::CaseInsensitive), 0);
     QCOMPARE(pane->editor->toPlainText(), oldText);

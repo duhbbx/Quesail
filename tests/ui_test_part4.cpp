@@ -6238,6 +6238,15 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QTRY_VERIFY_WITH_TIMEOUT(fieldsTable && fieldsTable->rowCount() == 2 &&
                                  fieldsTable->item(0, 0)->text() == QStringLiteral("id"),
                              5000);
+    for (int r = 0; r < fieldsTable->rowCount(); ++r) {
+        for (int c = 0; c < fieldsTable->columnCount(); ++c)
+            QVERIFY(fieldsTable->cellWidget(r, c) == nullptr);
+    }
+    if (auto *ruleItem = fieldsTable->item(1, 2)) {
+        ruleItem->setData(Qt::UserRole, QStringLiteral("series"));
+        ruleItem->setText(trText(QStringLiteral("文本加序号")));
+        QCOMPARE(ruleItem->data(Qt::UserRole).toString(), QStringLiteral("series"));
+    }
     pane->findChild<QLineEdit *>(QStringLiteral("dgRelSizeInput"))->setText(QStringLiteral("3"));
     runBtn->click();
     {
@@ -6280,6 +6289,10 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     QCOMPARE(connSelect->currentData().toString(), es.id);
     QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("orders-gen"));
     QTRY_VERIFY_WITH_TIMEOUT(fieldsTable->rowCount() == 3, 5000);
+    for (int r = 0; r < fieldsTable->rowCount(); ++r) {
+        for (int c = 0; c < fieldsTable->columnCount(); ++c)
+            QVERIFY(fieldsTable->cellWidget(r, c) == nullptr);
+    }
     pane->findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("4"));
     runBtn->click();
     QTRY_VERIFY_WITH_TIMEOUT(bulkWrites == 1 && !lastBulkBody.isEmpty(), 5000);

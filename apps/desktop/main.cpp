@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_MACOS
     quesail::ui::installNativeMouseSyncFilter(&app);
 #endif
+    quesail::ui::registerBundledAndCustomUiFonts();
     app.setStyleSheet(quesail::ui::menuStyleSheet(quesail::ui::currentThemeMode()));
     startup.mark("qt_application");
     app.setApplicationName("Quesail");

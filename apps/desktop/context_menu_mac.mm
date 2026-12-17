@@ -148,4 +148,46 @@ void injectNativeRightMouseDownForTest(QWidget* target, const QPoint& localPos) 
         [view rightMouseDown:syntheticMouseEvent(NSEventTypeRightMouseDown, windowPoint, [view window])];
     }
 }
+
+void syncMacWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec) {
+    if (!window || !window->isWindow() || !window->testAttribute(Qt::WA_WState_Created))
+        return;
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+    const Qt::WindowFlags flags = window->windowFlags();
+    const Qt::WindowType type = window->windowType();
+    if ((flags & Qt::FramelessWindowHint) || type == Qt::Popup || type == Qt::ToolTip)
+        return;
+
+    @autoreleasepool {
+        NSView *view = reinterpret_cast<NSView *>(window->winId());
+        NSWindow *nsWindow = view ? [view window] : nil;
+        if (!nsWindow || !([nsWindow styleMask] & NSWindowStyleMaskTitled))
+            return;
+
+        NSAppearanceName appearanceName = spec.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+        [nsWindow setAppearance:[NSAppearance appearanceNamed:appearanceName]];
+
+        const QColor titleBg(spec.colors.bgToolbar.isEmpty() ? spec.colors.bgSurface : spec.colors.bgToolbar);
+        if (titleBg.isValid()) {
+            const QColor rgb = titleBg.toRgb();
+            nsWindow.titlebarAppearsTransparent = YES;
+            nsWindow.backgroundColor = [NSColor colorWithSRGBRed:rgb.redF()
+                                                            green:rgb.greenF()
+                                                             blue:rgb.blueF()
+                                                            alpha:1.0];
+        }
+    }
+}
+
+void syncMacAppAppearance(const quesail::ThemeSpec &spec) {
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+    @autoreleasepool {
+        NSAppearanceName appearanceName = spec.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+        [NSApp setAppearance:[NSAppearance appearanceNamed:appearanceName]];
+        for (QWidget *top : QApplication::topLevelWidgets())
+            syncMacWindowTitleBar(top, spec);
+    }
+}
 }

@@ -55,12 +55,22 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     resize(1380, 900);
 
     // 加载外部主题包与多语言包，并应用当前主题与语言
+    quesail::ui::registerBundledAndCustomUiFonts(dataDirectory_);
     quesail::loadExternalThemesFromDirectory(QDir(dataDirectory_).filePath(QStringLiteral("themes")));
     const QString externalI18nDir = QDir(dataDirectory_).filePath(QStringLiteral("i18n"));
     quesail::setExternalTranslationsDirectory(externalI18nDir);
     quesail::loadExternalTranslationsFromDirectory(externalI18nDir);
     preferences_.themeMode = quesail::normalizeThemeSetting(preferences_.themeMode);
     quesail::ui::setCurrentThemeId(quesail::ui::resolveThemeId(preferences_.themeMode));
+    quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (auto *hints = QGuiApplication::styleHints()) {
+        if (preferences_.themeMode != QLatin1String("system")) {
+            hints->setColorScheme(quesail::activeThemeSpec().isDark ? Qt::ColorScheme::Dark
+                                                                   : Qt::ColorScheme::Light);
+        }
+    }
+#endif
     setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
     quesail::setCurrentUiLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage));
     updateWindowTitle();
@@ -2530,6 +2540,32 @@ void MainWindow::applyActiveTheme(const QString &themeSetting, bool persist) {
             saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_);
         } catch (const std::exception &e) {
             status_->setText(QString::fromUtf8(e.what()));
+        }
+    }
+}
+
+void MainWindow::applyActiveUiFont(const QString &family, int sizePx) {
+    preferences_.uiFontFamily = family.trimmed();
+    preferences_.uiFontSize = qBound(10, sizePx, 20);
+    quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+    const bool freezeMain = isVisible() && updatesEnabled();
+    if (freezeMain)
+        setUpdatesEnabled(false);
+    const auto restoreMain = qScopeGuard([this, freezeMain] {
+        if (freezeMain)
+            setUpdatesEnabled(true);
+    });
+    quesail::ui::applyTheme(this);
+    quesail::ui::notifyThemeRefreshes();
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (auto *dlg = qobject_cast<QDialog *>(top);
+            dlg && dlg->objectName() == QLatin1String("applicationSettings")) {
+            const bool freezeDlg = dlg->isVisible() && dlg->updatesEnabled();
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(false);
+            quesail::ui::applyPreferencesTheme(*dlg);
+            if (freezeDlg)
+                dlg->setUpdatesEnabled(true);
         }
     }
 }

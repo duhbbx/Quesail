@@ -570,13 +570,15 @@ target_sources(quesail_core PRIVATE
     src/drivers/duckdb_worker_client.cpp)
 find_package(ZLIB QUIET)
 set(quesail_desktop_ui_sources
-    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/hover_details.cpp
+    apps/desktop/quick_action_icons.cpp apps/desktop/select.cpp apps/desktop/window_appearance.cpp apps/desktop/hover_details.cpp
     apps/desktop/message_dialog.cpp apps/desktop/ui_i18n_filter.cpp apps/desktop/context_select.cpp
     apps/desktop/json_code_view.cpp
     apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp
     apps/desktop/task_center.cpp apps/desktop/operation_monitor.cpp apps/desktop/memory_monitor_dialog.cpp
-    apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp)
+    apps/desktop/keymap_dialog.cpp apps/desktop/update_dialog.cpp apps/desktop/plugin_manager_dialog.cpp
+    resources/fonts/fonts.qrc)
 add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
+set_property(TARGET quesail_desktop_ui PROPERTY AUTORCC ON)
 target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
 target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
 if(APPLE)

@@ -337,6 +337,13 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     const auto fontFamily = root.value("editorFontFamily");
     if (!fontFamily.isUndefined() && (!fontFamily.isString() || !validFontFamily(fontFamily.toString())))
         throw std::runtime_error("SQL 字体设置无效");
+    {
+        const auto uf = root.value(QStringLiteral("uiFontFamily"));
+        if (!uf.isUndefined() && (!uf.isString() || !validFontFamily(uf.toString())))
+            throw std::runtime_error("界面字体设置无效");
+        s.uiFontFamily = uf.toString().trimmed();
+    }
+    s.uiFontSize = number("uiFontSize", 12, 10, 20);
     s.editorFontFamily = fontFamily.toString().trimmed();
     s.editorFontSize = number("editorFontSize", 12, 8, 24);
     auto &console = s.databaseConsole;
@@ -405,6 +412,10 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
     if (s.queryStatementLimit < 1 || s.queryStatementLimit > quesail::sql::maxQueryStatements ||
         s.sqlFileStatementLimit < 1 || s.sqlFileStatementLimit > quesail::maxSqlFileStatements)
         throw std::runtime_error("SQL 语句数量上限超出范围");
+    if (!validFontFamily(s.uiFontFamily))
+        throw std::runtime_error("界面字体设置无效");
+    if (s.uiFontSize < 10 || s.uiFontSize > 20)
+        throw std::runtime_error("界面字号设置超出范围");
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
     if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
@@ -599,6 +610,8 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"completionTriggerDelayMs", s.completionTriggerDelayMs},
                      {"editorLineSpacing", s.editorLineSpacing},
                      {"completionBehaviorVersion", 2},
+                     {"uiFontFamily", s.uiFontFamily.trimmed()},
+                     {"uiFontSize", qBound(10, s.uiFontSize, 20)},
                      {"editorFontFamily", s.editorFontFamily.trimmed()},
                      {"editorFontSize", s.editorFontSize},
                      {"editorIndentWidth", s.editorIndentWidth},
@@ -789,6 +802,8 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("lastFileDialogDirectory"), settings.lastFileDialogDirectory.trimmed());
     obj.insert(QStringLiteral("displayTimezone"), settings.displayTimezone.trimmed().isEmpty() ? QStringLiteral("System") : settings.displayTimezone.trimmed());
     obj.insert(QStringLiteral("defaultTablePageSize"), qBound(10, settings.defaultTablePageSize, 10000));
+    obj.insert(QStringLiteral("uiFontFamily"), settings.uiFontFamily.trimmed());
+    obj.insert(QStringLiteral("uiFontSize"), qBound(10, settings.uiFontSize, 20));
     obj.insert(QStringLiteral("gridFontFamily"), settings.gridFontFamily.trimmed());
     obj.insert(QStringLiteral("gridFontSize"), qBound(8, settings.gridFontSize, 24));
     obj.insert(QStringLiteral("lastExportFormat"), settings.lastExportFormat);
@@ -834,6 +849,13 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         if (!t.isEmpty())
             target.themeMode = quesail::normalizeThemeSetting(t);
     }
+    if (obj.contains(QStringLiteral("uiFontFamily"))) {
+        const QString uf = obj.value(QStringLiteral("uiFontFamily")).toString().trimmed();
+        if (validFontFamily(uf))
+            target.uiFontFamily = uf;
+    }
+    if (obj.contains(QStringLiteral("uiFontSize")))
+        target.uiFontSize = qBound(10, obj.value(QStringLiteral("uiFontSize")).toInt(target.uiFontSize), 20);
     if (obj.contains(QStringLiteral("editorFontSize")))
         target.editorFontSize = qBound(8, obj.value(QStringLiteral("editorFontSize")).toInt(target.editorFontSize), 32);
     if (obj.contains(QStringLiteral("editorIndentWidth")))
@@ -1262,6 +1284,8 @@ QVector<PreferenceSearchEntry> buildBuiltinPreferenceSearchCatalog() {
           QStringLiteral("font"), QStringLiteral("null"), QStringLiteral("compact"), QStringLiteral("header")}},
         {QStringLiteral("appearance.theme"), QStringLiteral("Appearance"), QStringLiteral("Theme & High Contrast"),
          {QStringLiteral("theme"), QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("contrast")}},
+        {QStringLiteral("appearance.uiFont"), QStringLiteral("Appearance"), QStringLiteral("UI Font & Size"),
+         {QStringLiteral("ui"), QStringLiteral("font"), QStringLiteral("size"), QStringLiteral("inter"), QStringLiteral("xihai")}},
         {QStringLiteral("ai.features"), QStringLiteral("AI Assistant"), QStringLiteral("AI Assistant Toggle"),
          {QStringLiteral("ai"), QStringLiteral("assistant"), QStringLiteral("llm")}},
     };

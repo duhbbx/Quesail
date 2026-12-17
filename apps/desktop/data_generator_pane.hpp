@@ -18,6 +18,7 @@ class QProgressBar;
 class QStackedWidget;
 class QTableWidget;
 class QThread;
+class QTimer;
 class SqlEditor;
 
 namespace quesail {
@@ -76,6 +77,8 @@ private:
     void populateRelationalTableFields(const quesail::TableDefinition &def);
     void populateDocumentFields(const QVector<quesail::DocumentFieldSpec> &fields);
     void addCustomFieldRow(const quesail::DocumentFieldSpec &spec = {});
+    void applyFieldsColumnWidths(bool relationalMode);
+    void scheduleLocalPreviewRefresh();
     void removeSelectedFieldRows();
     quesail::DocumentGenerationSpec buildDocumentSpec(bool forceScriptOnly = false) const;
     quesail::CatalogNode resolveSelectedObjectNode() const;
@@ -210,6 +213,7 @@ private:
     QString activeSchemaRequestKey_;
     QJsonArray pendingMultiTablePreset_;
     quesail::Cancellation cancel_;
+    QTimer *previewRefreshTimer_ = nullptr;
     QVector<QThread *> activeWorkers_;
     quint64 connectionRequestSeq_ = 0;
     quint64 objectRequestSeq_ = 0;

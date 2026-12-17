@@ -2374,6 +2374,23 @@ void UiTest::mcpPreferencesShowAndSaveCapabilities() {
         scrollBar->setValue(scrollBar->maximum());
         QCOMPARE(filters->y(), 0);
         QVERIFY(filters->rect().contains(onlyAllowed->geometry()));
+        {
+            const QString prevTheme = quesail::currentThemeId();
+            const auto guardTheme = qScopeGuard([&] {
+                quesail::ui::setCurrentThemeId(prevTheme);
+                quesail::ui::notifyThemeRefreshes();
+            });
+            quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::notifyThemeRefreshes();
+            const auto darkColors = quesail::activeThemeSpec().colors;
+            for (auto *btn : defaultPermission->buttons()) {
+                const QString css = btn->styleSheet();
+                QVERIFY(!css.contains(QLatin1String("#fff"), Qt::CaseInsensitive));
+                QVERIFY(css.contains(darkColors.bgSurface, Qt::CaseInsensitive));
+            }
+            QVERIFY(!filters->styleSheet().contains(QLatin1String("#fbfcfe"), Qt::CaseInsensitive));
+            QVERIFY(filters->styleSheet().contains(darkColors.bgCanvas, Qt::CaseInsensitive));
+        }
         if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-permissions-sticky.png")));

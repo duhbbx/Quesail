@@ -275,6 +275,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
         preferences_ = nextSettings;
         applyActiveTheme(preferences_.themeMode, false);
+        applyActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
         applyActiveLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage), false);
         setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
         tabs_->applyPreferences(preferences_.workspaceTabs);
@@ -315,13 +316,17 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             aiAssistant_->reloadModelSettings();
         status_->setText(quesail::trText(QStringLiteral("设置已保存。")));
     };
-    settingsEditor_->setLiveAppearancePreviewCallback([this](const QString &themeMode, const QString &uiLang) {
-        if (preferences_.themeMode != themeMode)
-            applyActiveTheme(themeMode, false);
-        const auto nextLang = quesail::uiLanguageFromKey(uiLang);
-        if (quesail::currentUiLanguage() != nextLang)
-            applyActiveLanguage(nextLang, false);
-    });
+    settingsEditor_->setLiveAppearancePreviewCallback(
+        [this](const QString &themeMode, const QString &uiLang,
+               const QString &uiFontFamily, int uiFontSize) {
+            if (preferences_.themeMode != themeMode)
+                applyActiveTheme(themeMode, false);
+            if (preferences_.uiFontFamily != uiFontFamily || preferences_.uiFontSize != uiFontSize)
+                applyActiveUiFont(uiFontFamily, uiFontSize);
+            const auto nextLang = quesail::uiLanguageFromKey(uiLang);
+            if (quesail::currentUiLanguage() != nextLang)
+                applyActiveLanguage(nextLang, false);
+        });
     settingsEditor_->setApplySettingsCallback(applySavedPreferences);
     const bool preferencesSaved = settingsEditor_->open(dialect, std::move(sample), category,
         profiles_, mcpConnection, mcpDatabase);
