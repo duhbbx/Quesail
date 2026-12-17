@@ -90,6 +90,8 @@ export interface UserItem {
   isActive: boolean;
   mustResetPw: boolean;
   roles: string[];
+  roleIds?: string[];
+  roleCodes?: string[];
   roleNames?: string[];
   createdMs: number;
   updatedMs: number;

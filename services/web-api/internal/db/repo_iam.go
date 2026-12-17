@@ -75,6 +75,26 @@ func (s *Store) BootstrapSuperAdmin(ctx context.Context, username, displayName, 
 	return created, err
 }
 
+func dedupeNonEmpty(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
 // CreateUser inserts a new user and assigns global role IDs.
 func (s *Store) CreateUser(ctx context.Context, u User, roleIDs []string) (User, error) {
 	if u.ID == "" {
@@ -88,6 +108,7 @@ func (s *Store) CreateUser(ctx context.Context, u User, roleIDs []string) (User,
 	if u.AuthSource == "" {
 		u.AuthSource = "local"
 	}
+	uniqueRoles := dedupeNonEmpty(roleIDs)
 
 	err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		var existing string
@@ -105,10 +126,7 @@ func (s *Store) CreateUser(ctx context.Context, u User, roleIDs []string) (User,
 			boolToSmallInt(u.IsActive), boolToSmallInt(u.MustResetPw), u.FailAttempts, u.LockedUntilMs, u.CreatedMs, u.UpdatedMs); err != nil {
 			return err
 		}
-		for _, rid := range roleIDs {
-			if rid == "" {
-				continue
-			}
+		for _, rid := range uniqueRoles {
 			if _, err := tx.ExecContext(ctx, s.dialect.Rebind(
 				`INSERT INTO sys_user_role (id, user_id, role_id, project_id, created_ms) VALUES (?, ?, ?, ?, ?)`,
 			), NewUUIDv7(), u.ID, rid, sql.NullString{}, now); err != nil {
@@ -189,12 +207,72 @@ func (s *Store) ListUsers(ctx context.Context, usernameFilter string, activeFilt
 		}
 		out = append(out, u)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.PopulateUsersRoles(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// PopulateUsersRoles fills RoleIDs, RoleCodes, and RoleNames for the given user slice from sys_user_role.
+func (s *Store) PopulateUsersRoles(ctx context.Context, users []User) error {
+	if len(users) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(users))
+	args := make([]any, len(users))
+	idxByUID := make(map[string]int, len(users))
+	for i := range users {
+		placeholders[i] = "?"
+		args[i] = users[i].ID
+		idxByUID[users[i].ID] = i
+	}
+	q := fmt.Sprintf(
+		`SELECT ur.user_id, r.id, r.role_code, r.role_name
+		 FROM sys_user_role ur
+		 INNER JOIN sys_role r ON r.id = ur.role_id
+		 WHERE ur.project_id IS NULL AND ur.user_id IN (%s)
+		 ORDER BY r.is_builtin DESC, r.role_code ASC`,
+		strings.Join(placeholders, ", "),
+	)
+	rows, err := s.queryRows(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	seenRoleByUID := make(map[string]map[string]struct{}, len(users))
+	for rows.Next() {
+		var uid, rid, code, name string
+		if err := rows.Scan(&uid, &rid, &code, &name); err != nil {
+			return err
+		}
+		idx, ok := idxByUID[uid]
+		if !ok {
+			continue
+		}
+		seen := seenRoleByUID[uid]
+		if seen == nil {
+			seen = make(map[string]struct{})
+			seenRoleByUID[uid] = seen
+		}
+		if _, dup := seen[rid]; dup {
+			continue
+		}
+		seen[rid] = struct{}{}
+		users[idx].RoleIDs = append(users[idx].RoleIDs, rid)
+		users[idx].RoleCodes = append(users[idx].RoleCodes, code)
+		users[idx].RoleNames = append(users[idx].RoleNames, name)
+	}
+	return rows.Err()
 }
 
 // UpdateUser updates user profile, password hash, lockout state, and optional global role replacements.
 func (s *Store) UpdateUser(ctx context.Context, u User, replaceRoles []string, replaceRolesFlag bool) error {
 	u.UpdatedMs = time.Now().UnixMilli()
+	uniqueRoles := dedupeNonEmpty(replaceRoles)
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, s.dialect.Rebind(
 			`UPDATE sys_user SET display_name = ?, email = ?, pw_hash = ?, is_active = ?, must_reset_pw = ?, fail_attempts = ?, locked_until_ms = ?, updated_ms = ? WHERE id = ?`,
@@ -211,10 +289,7 @@ func (s *Store) UpdateUser(ctx context.Context, u User, replaceRoles []string, r
 				return err
 			}
 			now := time.Now().UnixMilli()
-			for _, rid := range replaceRoles {
-				if rid == "" {
-					continue
-				}
+			for _, rid := range uniqueRoles {
 				if _, err := tx.ExecContext(ctx, s.dialect.Rebind(
 					`INSERT INTO sys_user_role (id, user_id, role_id, project_id, created_ms) VALUES (?, ?, ?, ?, ?)`,
 				), NewUUIDv7(), u.ID, rid, sql.NullString{}, now); err != nil {

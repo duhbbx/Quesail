@@ -83,6 +83,9 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "create_user", "medium", clientIP(r), map[string]any{"targetUser": u.Username})
+	one := []db.User{u}
+	_ = s.store.PopulateUsersRoles(r.Context(), one)
+	u = one[0]
 	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
 }
 
@@ -147,6 +150,9 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "update_user", "medium", clientIP(r), map[string]any{"targetUserId": u.ID})
+	one := []db.User{u}
+	_ = s.store.PopulateUsersRoles(r.Context(), one)
+	u = one[0]
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 

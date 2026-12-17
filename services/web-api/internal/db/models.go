@@ -33,18 +33,21 @@ type MemberScope struct {
 
 // User represents sys_user.
 type User struct {
-	ID            string `json:"id"`
-	Username      string `json:"username"`
-	DisplayName   string `json:"displayName"`
-	Email         string `json:"email,omitempty"`
-	PwHash        string `json:"-"`
-	AuthSource    string `json:"authSource"`
-	IsActive      bool   `json:"isActive"`
-	MustResetPw   bool   `json:"mustResetPw"`
-	FailAttempts  int    `json:"failAttempts"`
-	LockedUntilMs int64  `json:"lockedUntilMs"`
-	CreatedMs     int64  `json:"createdMs"`
-	UpdatedMs     int64  `json:"updatedMs"`
+	ID            string   `json:"id"`
+	Username      string   `json:"username"`
+	DisplayName   string   `json:"displayName"`
+	Email         string   `json:"email,omitempty"`
+	PwHash        string   `json:"-"`
+	AuthSource    string   `json:"authSource"`
+	IsActive      bool     `json:"isActive"`
+	MustResetPw   bool     `json:"mustResetPw"`
+	FailAttempts  int      `json:"failAttempts"`
+	LockedUntilMs int64    `json:"lockedUntilMs"`
+	CreatedMs     int64    `json:"createdMs"`
+	UpdatedMs     int64    `json:"updatedMs"`
+	RoleIDs       []string `json:"roleIds,omitempty"`
+	RoleCodes     []string `json:"roleCodes,omitempty"`
+	RoleNames     []string `json:"roleNames,omitempty"`
 }
 
 // Role represents sys_role.

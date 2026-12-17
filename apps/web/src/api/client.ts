@@ -117,6 +117,7 @@ import {
 
 const TOKEN_KEY = 'quesail_access_token';
 const DEMO_MODE_KEY = 'quesail_offline_preview';
+const DEMO_USERS_STORAGE_KEY = 'quesail_demo_users_v1';
 
 export class ApiError extends Error {
   status: number;
@@ -225,7 +226,20 @@ async function request<T>(
         setOfflineMode(true);
         return fallback();
       }
-      throw new ApiError(res.status, errText || `HTTP ${res.status}`);
+      let parsedMsg = errText;
+      try {
+        const errObj = JSON.parse(errText) as { error?: { message?: string } | string; message?: string };
+        if (errObj?.error && typeof errObj.error === 'object' && typeof errObj.error.message === 'string') {
+          parsedMsg = errObj.error.message;
+        } else if (typeof errObj?.message === 'string') {
+          parsedMsg = errObj.message;
+        } else if (typeof errObj?.error === 'string') {
+          parsedMsg = errObj.error;
+        }
+      } catch {
+        // Keep raw errText when non-JSON
+      }
+      throw new ApiError(res.status, parsedMsg || `HTTP ${res.status}`);
     }
 
     setOfflineMode(false);
@@ -257,9 +271,86 @@ function ensureItems<T>(res: { items?: T[] | null } | null | undefined): { items
   return { items: Array.isArray(res?.items) ? res.items : [] };
 }
 
+function resolveRoleNames(roleRefs: string[], roleList: RoleItem[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const ref of roleRefs) {
+    const found = roleList.find((r) => r.id === ref || r.roleCode === ref);
+    const label = found ? found.roleName : ref;
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      out.push(label);
+    }
+  }
+  return out;
+}
+
+function normalizeUserItem(raw: Record<string, unknown>, roleList: RoleItem[] = DEMO_ROLES): UserItem {
+  const roleIds = Array.isArray(raw.roleIds)
+    ? raw.roleIds.map(String).filter(Boolean)
+    : Array.isArray(raw.roles)
+    ? raw.roles.map(String).filter(Boolean)
+    : [];
+  const roleCodes = Array.isArray(raw.roleCodes) ? raw.roleCodes.map(String).filter(Boolean) : undefined;
+  const rawNames = Array.isArray(raw.roleNames) ? raw.roleNames.map(String).filter(Boolean) : [];
+  const roleNames = rawNames.length > 0 ? rawNames : resolveRoleNames(roleIds, roleList);
+  return {
+    id: String(raw.id || ''),
+    username: String(raw.username || ''),
+    displayName: String(raw.displayName || raw.username || ''),
+    email: raw.email ? String(raw.email) : undefined,
+    authSource: (raw.authSource || 'local') as UserItem['authSource'],
+    isActive: raw.isActive !== undefined ? Boolean(raw.isActive) : true,
+    mustResetPw: Boolean(raw.mustResetPw),
+    roles: roleIds,
+    roleIds,
+    ...(roleCodes ? { roleCodes } : {}),
+    roleNames,
+    createdMs: Number(raw.createdMs || 0),
+    updatedMs: Number(raw.updatedMs || 0)
+  };
+}
+
+function loadDemoUsers(): UserItem[] {
+  try {
+    const stored = localStorage.getItem(DEMO_USERS_STORAGE_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((u) => normalizeUserItem(u as Record<string, unknown>, DEMO_ROLES));
+      }
+    }
+  } catch {
+    // Ignore storage read errors and fall back to seed data
+  }
+  return clone(DEMO_USERS).map((u) => normalizeUserItem(u as unknown as Record<string, unknown>, DEMO_ROLES));
+}
+
+function saveDemoUsers(users: UserItem[]): void {
+  try {
+    const safeList = users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      email: u.email,
+      authSource: u.authSource,
+      isActive: u.isActive,
+      mustResetPw: u.mustResetPw,
+      roles: u.roleIds ?? u.roles ?? [],
+      roleIds: u.roleIds ?? u.roles ?? [],
+      roleNames: u.roleNames ?? [],
+      createdMs: u.createdMs,
+      updatedMs: u.updatedMs
+    }));
+    localStorage.setItem(DEMO_USERS_STORAGE_KEY, JSON.stringify(safeList));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 // Local mutable store for seamless offline preview interactions
 const previewStore = {
-  users: clone(DEMO_USERS),
+  users: loadDemoUsers(),
   roles: clone(DEMO_ROLES),
   projects: clone(DEMO_PROJECTS),
   assets: clone(DEMO_ASSETS),
@@ -1060,46 +1151,100 @@ export const api = {
 
   // Users & Roles & Projects
   listUsers: async (q?: string): Promise<{ items: UserItem[] }> => {
-    const raw = await request<{ items?: UserItem[] | null }>(
+    const raw = await request<{ items?: RawRecord[] | null }>(
       `/users${q ? `?q=${encodeURIComponent(q)}` : ''}`,
       { method: 'GET' },
       () => ({
-        items: previewStore.users.filter((u) => !q || u.username.includes(q) || u.displayName.includes(q))
+        items: previewStore.users.filter(
+          (u) =>
+            !q ||
+            u.username.toLowerCase().includes(q.toLowerCase()) ||
+            u.displayName.toLowerCase().includes(q.toLowerCase())
+        )
       })
     );
-    return ensureItems(raw);
+    return {
+      items: (Array.isArray(raw?.items) ? raw.items : []).map((u) => normalizeUserItem(u, previewStore.roles))
+    };
   },
 
-  createUser: async (payload: Partial<UserItem> & { password?: string }): Promise<UserItem> => {
-    const raw = await request<RawRecord>('/users', { method: 'POST', body: JSON.stringify(payload) }, () => {
-      const item: UserItem = {
-        id: `user-${Date.now()}`,
-        username: payload.username || 'new_user',
-        displayName: payload.displayName || 'New User',
-        email: payload.email,
-        authSource: payload.authSource || 'local',
-        isActive: true,
-        mustResetPw: true,
-        roles: payload.roles || [],
-        createdMs: Date.now(),
-        updatedMs: Date.now()
-      };
-      previewStore.users.unshift(item);
-      return item;
-    });
-    return (raw.user ?? raw) as UserItem;
-  },
-
-  updateUser: async (userId: string, payload: Partial<UserItem> & { password?: string }): Promise<UserItem> => {
-    const raw = await request<RawRecord>(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify(payload) }, () => {
-      const idx = previewStore.users.findIndex((u) => u.id === userId);
-      if (idx >= 0) {
-        previewStore.users[idx] = { ...previewStore.users[idx], ...payload, updatedMs: Date.now() };
-        return previewStore.users[idx];
+  createUser: async (
+    payload: Partial<UserItem> & { password?: string; roleIds?: string[] }
+  ): Promise<UserItem> => {
+    const requestedRoleIds = Array.isArray(payload.roleIds)
+      ? payload.roleIds
+      : Array.isArray(payload.roles)
+      ? payload.roles
+      : [];
+    const raw = await request<RawRecord>(
+      '/users',
+      { method: 'POST', body: JSON.stringify({ ...payload, roleIds: requestedRoleIds }) },
+      () => {
+        const username = String(payload.username || '').trim();
+        if (!username) {
+          throw new ApiError(400, '用户名不能为空');
+        }
+        if (previewStore.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+          throw new ApiError(409, '用户名已存在');
+        }
+        const item: UserItem = {
+          id: `user-${Date.now()}`,
+          username,
+          displayName: String(payload.displayName || username).trim(),
+          email: payload.email ? String(payload.email).trim() : undefined,
+          authSource: payload.authSource || 'local',
+          isActive: payload.isActive ?? true,
+          mustResetPw: payload.mustResetPw ?? true,
+          roles: requestedRoleIds,
+          roleIds: requestedRoleIds,
+          roleNames: resolveRoleNames(requestedRoleIds, previewStore.roles),
+          createdMs: Date.now(),
+          updatedMs: Date.now()
+        };
+        previewStore.users.unshift(item);
+        saveDemoUsers(previewStore.users);
+        return item;
       }
-      return previewStore.users[0];
-    });
-    return (raw.user ?? raw) as UserItem;
+    );
+    return normalizeUserItem((raw.user ?? raw) as RawRecord, previewStore.roles);
+  },
+
+  updateUser: async (
+    userId: string,
+    payload: Partial<UserItem> & { password?: string; resetPassword?: string; roleIds?: string[]; replaceRoles?: boolean }
+  ): Promise<UserItem> => {
+    const raw = await request<RawRecord>(
+      `/users/${userId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+      () => {
+        const idx = previewStore.users.findIndex((u) => u.id === userId);
+        if (idx < 0) {
+          throw new ApiError(404, '用户不存在');
+        }
+        const cur = previewStore.users[idx];
+        const nextRoleIds =
+          payload.replaceRoles || payload.roleIds !== undefined
+            ? Array.isArray(payload.roleIds)
+              ? payload.roleIds
+              : []
+            : cur.roleIds ?? cur.roles ?? [];
+        const next: UserItem = {
+          ...cur,
+          ...(payload.displayName !== undefined ? { displayName: payload.displayName } : {}),
+          ...(payload.email !== undefined ? { email: payload.email } : {}),
+          ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
+          ...(payload.mustResetPw !== undefined ? { mustResetPw: payload.mustResetPw } : {}),
+          roles: nextRoleIds,
+          roleIds: nextRoleIds,
+          roleNames: resolveRoleNames(nextRoleIds, previewStore.roles),
+          updatedMs: Date.now()
+        };
+        previewStore.users[idx] = next;
+        saveDemoUsers(previewStore.users);
+        return next;
+      }
+    );
+    return normalizeUserItem((raw.user ?? raw) as RawRecord, previewStore.roles);
   },
 
   listRoles: async (): Promise<{ items: RoleItem[] }> => {

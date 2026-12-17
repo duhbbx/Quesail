@@ -100,7 +100,10 @@ export const AdminPage: React.FC = () => {
 
   // Modals
   const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserItem | null>(null);
+  const [userSaving, setUserSaving] = useState(false);
   const [userForm] = Form.useForm();
+  const userAuthSource = Form.useWatch('authSource', userForm);
   const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
   const [projModalOpen, setProjModalOpen] = useState(false);
   const [projForm] = Form.useForm();
@@ -243,6 +246,48 @@ export const AdminPage: React.FC = () => {
     setAssetModalOpen(true);
   };
 
+  const validatePasswordRule = (val: string) => {
+    if (val.length < 8) {
+      return Promise.reject(new Error('密码长度不能少于 8 个字符'));
+    }
+    const classes = [/[A-Z]/.test(val), /[a-z]/.test(val), /\d/.test(val), /[^A-Za-z0-9]/.test(val)].filter(Boolean).length;
+    if (classes < 2) {
+      return Promise.reject(new Error('密码需至少包含大写字母、小写字母、数字、符号中的两类'));
+    }
+    return Promise.resolve();
+  };
+
+  const openCreateUserModal = () => {
+    setEditingUser(null);
+    userForm.resetFields();
+    userForm.setFieldsValue({
+      authSource: 'local',
+      roleIds: []
+    });
+    setUserModalOpen(true);
+  };
+
+  const openEditUserModal = (u: UserItem) => {
+    setEditingUser(u);
+    userForm.resetFields();
+    const matchedRoleIds = (u.roleIds && u.roleIds.length > 0 ? u.roleIds : u.roles || [])
+      .map((ref) => {
+        const byIdOrCode = roles.find((r) => r.id === ref || r.roleCode === ref);
+        return byIdOrCode ? byIdOrCode.id : ref;
+      })
+      .filter(Boolean);
+    userForm.setFieldsValue({
+      username: u.username,
+      displayName: u.displayName,
+      email: u.email || '',
+      authSource: u.authSource || 'local',
+      isActive: u.isActive,
+      roleIds: matchedRoleIds,
+      resetPassword: ''
+    });
+    setUserModalOpen(true);
+  };
+
   const handleSelectSection = (key: string) => {
     setActiveTab(key);
     if (key === 'desktop-sync' && !syncBundle) {
@@ -342,7 +387,7 @@ export const AdminPage: React.FC = () => {
             size="small"
             title={t('admin.tabUsers')}
             extra={
-              <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setUserModalOpen(true)}>
+              <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreateUserModal}>
                 新建用户
               </Button>
             }
@@ -350,6 +395,7 @@ export const AdminPage: React.FC = () => {
             <Table
               rowKey="id"
               size="small"
+              scroll={{ x: 'max-content' }}
               dataSource={users}
               columns={[
                 { title: '用户名', dataIndex: 'username' },
@@ -358,7 +404,26 @@ export const AdminPage: React.FC = () => {
                 {
                   title: '角色',
                   dataIndex: 'roleNames',
-                  render: (names?: string[]) => (names || []).map((n) => <Tag key={n} color="blue">{n}</Tag>)
+                  render: (names: string[] | undefined, u) => {
+                    const labels =
+                      names && names.length > 0
+                        ? names
+                        : (u.roleIds ?? u.roles ?? [])
+                            .map((ref) => roles.find((r) => r.id === ref || r.roleCode === ref)?.roleName || ref)
+                            .filter(Boolean);
+                    if (labels.length === 0) {
+                      return <Typography.Text type="secondary">未分配</Typography.Text>;
+                    }
+                    return (
+                      <Space wrap size={4}>
+                        {labels.map((n) => (
+                          <Tag key={n} color="blue" style={{ marginInlineEnd: 0 }}>
+                            {n}
+                          </Tag>
+                        ))}
+                      </Space>
+                    );
+                  }
                 },
                 {
                   title: '启用',
@@ -368,10 +433,23 @@ export const AdminPage: React.FC = () => {
                       size="small"
                       checked={active}
                       onChange={async (checked) => {
-                        await api.updateUser(u.id, { isActive: checked });
-                        await loadAll();
+                        try {
+                          await api.updateUser(u.id, { isActive: checked });
+                          message.success(`已${checked ? '启用' : '停用'}用户 ${u.username}`);
+                          await loadAll();
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : '更新用户状态失败');
+                        }
                       }}
                     />
+                  )
+                },
+                {
+                  title: t('common.actions'),
+                  render: (_, u) => (
+                    <Button size="small" icon={<EditOutlined />} onClick={() => openEditUserModal(u)}>
+                      编辑与授权
+                    </Button>
                   )
                 }
               ]}
@@ -1332,32 +1410,143 @@ export const AdminPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Create User Modal */}
+      {/* Create / Edit User & Role Assignment Modal */}
       <Modal
-        title="新建平台用户"
+        title={editingUser ? `编辑用户与授予角色 · ${editingUser.username}` : '新建平台用户'}
         open={userModalOpen}
-        onCancel={() => setUserModalOpen(false)}
-        onOk={async () => {
-          const vals = await userForm.validateFields();
-          await api.createUser(vals);
-          userForm.resetFields();
+        confirmLoading={userSaving}
+        okText={editingUser ? '保存修改' : '创建用户'}
+        onCancel={() => {
           setUserModalOpen(false);
-          await loadAll();
+          setEditingUser(null);
+          userForm.resetFields();
+        }}
+        onOk={async () => {
+          let vals: {
+            username: string;
+            displayName: string;
+            email?: string;
+            authSource?: 'local' | 'ldap' | 'oidc';
+            password?: string;
+            resetPassword?: string;
+            isActive?: boolean;
+            roleIds?: string[];
+          };
+          try {
+            vals = await userForm.validateFields();
+          } catch {
+            return;
+          }
+          setUserSaving(true);
+          try {
+            if (editingUser) {
+              await api.updateUser(editingUser.id, {
+                displayName: vals.displayName.trim(),
+                email: vals.email ? vals.email.trim() : '',
+                isActive: vals.isActive,
+                roleIds: vals.roleIds || [],
+                replaceRoles: true,
+                ...(vals.resetPassword ? { resetPassword: vals.resetPassword } : {})
+              });
+              message.success(`已更新用户 ${editingUser.username} 的信息与角色`);
+            } else {
+              await api.createUser({
+                username: vals.username.trim(),
+                displayName: vals.displayName.trim(),
+                email: vals.email ? vals.email.trim() : undefined,
+                authSource: vals.authSource || 'local',
+                password: vals.password,
+                roleIds: vals.roleIds || []
+              });
+              message.success(`用户 ${vals.username.trim()} 已创建`);
+            }
+            userForm.resetFields();
+            setUserModalOpen(false);
+            setEditingUser(null);
+            await loadAll();
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '保存用户失败');
+          } finally {
+            setUserSaving(false);
+          }
         }}
       >
-        <Form form={userForm} layout="vertical">
-          <Form.Item name="username" label="用户名" rules={[{ required: true }]}>
-            <Input />
+        <Form form={userForm} layout="vertical" initialValues={{ authSource: 'local', roleIds: [] }}>
+          <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
+            <Input disabled={Boolean(editingUser)} placeholder="例如：zhangsan" />
           </Form.Item>
-          <Form.Item name="displayName" label="显示名称" rules={[{ required: true }]}>
-            <Input />
+          <Form.Item name="displayName" label="显示名称" rules={[{ required: true, message: '请输入显示名称' }]}>
+            <Input placeholder="例如：张三" />
           </Form.Item>
-          <Form.Item name="authSource" label="认证方式" initialValue="local">
-            <Select options={[{ value: 'local', label: 'Local' }, { value: 'ldap', label: 'LDAP' }, { value: 'oidc', label: 'OIDC' }]} />
+          <Form.Item
+            name="email"
+            label="邮箱"
+            rules={[{ type: 'email', message: '请输入有效邮箱地址' }]}
+          >
+            <Input placeholder="user@company.com（可选）" />
           </Form.Item>
-          <Form.Item name="password" label="初始密码">
-            <Input.Password />
+          <Form.Item name="authSource" label="认证方式">
+            <Select
+              disabled={Boolean(editingUser)}
+              options={[
+                { value: 'local', label: 'Local (本地密码)' },
+                { value: 'ldap', label: 'LDAP' },
+                { value: 'oidc', label: 'OIDC' }
+              ]}
+            />
           </Form.Item>
+          <Form.Item name="roleIds" label="授予角色">
+            <Select
+              mode="multiple"
+              allowClear
+              placeholder="选择一个或多个角色"
+              options={roles.map((r) => ({
+                value: r.id,
+                label: `${r.roleName} (${r.roleCode})`
+              }))}
+            />
+          </Form.Item>
+          {!editingUser ? (
+            <Form.Item
+              name="password"
+              label="初始密码"
+              extra="本地账号密码至少 8 位，需包含大写字母、小写字母、数字、符号中的至少两类"
+              rules={[
+                {
+                  validator: async (_, value: string | undefined) => {
+                    const source = userAuthSource || 'local';
+                    if (source !== 'local') return;
+                    if (!value) {
+                      throw new Error('请输入初始密码');
+                    }
+                    await validatePasswordRule(value);
+                  }
+                }
+              ]}
+            >
+              <Input.Password placeholder="例如：QaPass123!" />
+            </Form.Item>
+          ) : (
+            <>
+              <Form.Item name="isActive" label="账号启用状态" valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item
+                name="resetPassword"
+                label="重置密码（可选）"
+                rules={[
+                  {
+                    validator: async (_, value: string | undefined) => {
+                      if (!value) return;
+                      await validatePasswordRule(value);
+                    }
+                  }
+                ]}
+              >
+                <Input.Password placeholder="留空则保持原密码不变" />
+              </Form.Item>
+            </>
+          )}
         </Form>
       </Modal>
 

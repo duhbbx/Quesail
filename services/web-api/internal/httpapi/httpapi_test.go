@@ -1204,3 +1204,96 @@ func TestWorkbenchMetadataWarmCompleteAndSemanticDiagnose(t *testing.T) {
 		t.Fatalf("expected invalidate=1 warm=1 complete=1, got status=%d inv=%d warm=%d comp=%d raw=%s", resp.StatusCode, invalidateCalls, warmCalls, completeCalls, string(raw))
 	}
 }
+
+func TestUserCreateAndRoleAssignment(t *testing.T) {
+	ts, _, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin_user_test", "displayName": "Admin", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/roles", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list roles failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var roleList struct {
+		Items []db.Role `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &roleList)
+	var devRoleID, dbaRoleID string
+	for _, r := range roleList.Items {
+		if r.RoleCode == "developer" {
+			devRoleID = r.ID
+		} else if r.RoleCode == "dba" {
+			dbaRoleID = r.ID
+		}
+	}
+	if devRoleID == "" || dbaRoleID == "" {
+		t.Fatalf("expected builtin developer & dba roles, got %+v", roleList.Items)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username":    "qa_user",
+		"displayName": "QA Engineer",
+		"email":       "qa@example.com",
+		"password":    "QaPass123!",
+		"roleIds":     []string{devRoleID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var created struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	if len(created.User.RoleIDs) != 1 || created.User.RoleIDs[0] != devRoleID || len(created.User.RoleNames) != 1 {
+		t.Fatalf("expected created user to contain dev role projection, got %+v", created.User)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/users?username=qa_user", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list users failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var listed struct {
+		Items []db.User `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &listed)
+	if len(listed.Items) != 1 || len(listed.Items[0].RoleIDs) != 1 || listed.Items[0].RoleIDs[0] != devRoleID {
+		t.Fatalf("expected GET /users to return qa_user with dev role, got %+v", listed.Items)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPatch, ts.URL+"/api/v1/users/"+created.User.ID, boot.AccessToken, map[string]any{
+		"roleIds":      []string{devRoleID, dbaRoleID},
+		"replaceRoles": true,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("patch roles failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var patched struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &patched)
+	if len(patched.User.RoleIDs) != 2 || len(patched.User.RoleNames) != 2 {
+		t.Fatalf("expected 2 roles after PATCH, got %+v", patched.User)
+	}
+
+	// Toggling isActive without passing roleIds must preserve existing roles.
+	resp, raw = doJSON(t, client, http.MethodPatch, ts.URL+"/api/v1/users/"+created.User.ID, boot.AccessToken, map[string]any{
+		"isActive": false,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("patch isActive failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	_ = json.Unmarshal(raw, &patched)
+	if patched.User.IsActive || len(patched.User.RoleIDs) != 2 {
+		t.Fatalf("expected user disabled while keeping 2 roles, got %+v", patched.User)
+	}
+}
