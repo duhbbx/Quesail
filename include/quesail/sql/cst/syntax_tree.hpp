@@ -116,7 +116,7 @@ struct GreenNode : std::enable_shared_from_this<GreenNode> {
 struct RedNode : std::enable_shared_from_this<RedNode> {
   std::shared_ptr<const GreenNode> green;
   std::shared_ptr<const GreenToken> token;
-  std::weak_ptr<const RedNode> parent;
+  std::shared_ptr<const RedNode> parent;
   std::size_t offset = 0;
 
   static std::shared_ptr<const RedNode> makeRoot(std::shared_ptr<const GreenNode> root);
@@ -129,7 +129,7 @@ struct RedNode : std::enable_shared_from_this<RedNode> {
   bool containsError() const;
 
   std::vector<std::shared_ptr<const RedNode>> children() const;
-  std::shared_ptr<const RedNode> parentNode() const { return parent.lock(); }
+  std::shared_ptr<const RedNode> parentNode() const { return parent; }
   std::string toText() const;
 
   std::shared_ptr<const RedNode> deepestNodeAt(std::size_t byteOffset) const;

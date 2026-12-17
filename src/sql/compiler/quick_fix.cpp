@@ -609,13 +609,17 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
 
     // 4d. Convert comma join in FROM to explicit INNER JOIN ... ON ...
     for (const auto &stmt : compilation.model.queries) {
-      if (stmt.tables.size() != 2 || stmt.relations.size() != 2 || !stmt.relations[1].comma ||
+      const bool hasCommaRel =
+          std::any_of(stmt.relations.begin(), stmt.relations.end(),
+                      [](const ModelRelation &r) { return r.comma; });
+      if (stmt.tables.size() != 2 || !hasCommaRel ||
           stmt.where == 0 || !hasRangeOverlap(stmt.origin, cursor)) {
         continue;
       }
       auto tableRange = [&](const ModelTable &t) -> SourceRange {
         SourceRange r = t.sourceNameOrigin;
         if (t.aliasOrigin.end > t.aliasOrigin.begin) {
+          if (r.begin == 0 && r.end == 0) r = t.aliasOrigin;
           r.end = std::max(r.end, t.aliasOrigin.end);
         }
         return r;

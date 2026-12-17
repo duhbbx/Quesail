@@ -3,10 +3,23 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include <algorithm>
-#include <cassert>
+#include <chrono>
+#include <cstdlib>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
+
+#define CST_REQUIRE(cond)                                                                      \
+  do {                                                                                         \
+    if (!(cond)) {                                                                             \
+      std::cerr << "CST_REQUIRE failed at " << __FILE__ << ":" << __LINE__ << ": " << #cond    \
+                << "\n";                                                                       \
+      std::exit(1);                                                                            \
+    }                                                                                          \
+  } while (0)
+#undef assert
+#define assert CST_REQUIRE
 
 namespace {
 
@@ -107,7 +120,7 @@ void testStructureClausesAndRedNavigation() {
   assert(findKindRecursive(*red, SyntaxKind::OrderByClause));
 
   // Verify RedNode textRange and parent links around "users"
-  const std::size_t usersOff = sql.find("users");
+  const std::size_t usersOff = sql.find("FROM users") + 5;
   assert(usersOff != std::string::npos);
   const auto tok = red->deepestTokenAt(usersOff);
   assert(tok != nullptr);
@@ -307,6 +320,164 @@ void testMultiStepSemanticRefactorings() {
   }
 }
 
+void testIncrementalCstReuseAndLatencyBudget() {
+  std::string script;
+  script.reserve(32768);
+  for (int i = 0; i < 40; ++i) {
+    script += "-- Statement #" + std::to_string(i) + "\n";
+    script += "WITH cte_" + std::to_string(i) + " AS (\n";
+    script += "  SELECT id, name, org_id\n";
+    script += "  FROM users\n";
+    script += "  WHERE status = 'ACTIVE'\n";
+    for (int j = 0; j < 20; ++j) {
+      script += "    AND score_" + std::to_string(j) + " >= " + std::to_string(j) + "\n";
+    }
+    script += ")\n";
+    script += "SELECT c.id, c.name\n";
+    script += "FROM cte_" + std::to_string(i) + " c\n";
+    script += "WHERE c.org_id = " + std::to_string(i + 1) + ";\n";
+  }
+
+  IncrementalCstSession session(Dialect::PostgreSQL, script);
+  const auto oldRoot = session.greenRoot();
+  assert(oldRoot != nullptr);
+  assert(oldRoot->toText() == script);
+  assert(session.lastStats().totalStatements == 40);
+
+  const std::string marker = "c.org_id = 21;";
+  const std::size_t editPos = script.find(marker);
+  assert(editPos != std::string::npos);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto stats = session.applyEdit({{editPos, editPos + marker.size()}, "c.org_id = 999;"});
+  const auto t1 = std::chrono::steady_clock::now();
+  const double elapsedMs =
+      std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+  const auto newRoot = session.greenRoot();
+  CST_REQUIRE(newRoot != nullptr);
+  CST_REQUIRE(newRoot->toText() == session.text());
+  CST_REQUIRE(stats.totalStatements == 40);
+  CST_REQUIRE(stats.reusedSubtrees >= 38);
+  CST_REQUIRE(stats.reparsedSubtrees <= 2);
+  CST_REQUIRE(elapsedMs < 50.0);
+
+  // Pointer-identical reuse of unaffected prefix (stmt #0) and suffix (stmt #39)
+  CST_REQUIRE(newRoot->children.size() == oldRoot->children.size());
+  CST_REQUIRE(std::get<std::shared_ptr<const GreenNode>>(newRoot->children[0]).get() ==
+              std::get<std::shared_ptr<const GreenNode>>(oldRoot->children[0]).get());
+  CST_REQUIRE(std::get<std::shared_ptr<const GreenNode>>(newRoot->children[39]).get() ==
+              std::get<std::shared_ptr<const GreenNode>>(oldRoot->children[39]).get());
+
+  // Exact structural hash & diagnostic parity with full parse
+  const auto fresh = parseSqlCst(Dialect::PostgreSQL, session.text());
+  CST_REQUIRE(newRoot->contentHash == fresh.green->contentHash);
+  CST_REQUIRE(newRoot->children.size() == fresh.green->children.size());
+  CST_REQUIRE(session.diagnostics().size() == fresh.diagnostics.size());
+
+  std::cout << "Incremental CST 40-stmt edit: reused=" << stats.reusedSubtrees
+            << "/40, reparsed=" << stats.reparsedSubtrees
+            << ", latency=" << elapsedMs << " ms\n";
+}
+
+void testDeterministicEditingFuzzSuite1000Cases() {
+  const std::vector<Dialect> dialects = {
+      Dialect::PostgreSQL, Dialect::MySQL, Dialect::Oracle,    Dialect::SQLServer,
+      Dialect::SQLite,     Dialect::Snowflake, Dialect::GoogleSql, Dialect::Trino};
+  const std::vector<std::string> payloads = {
+      "",
+      " ",
+      "\n",
+      ";",
+      "(",
+      ")",
+      "'str'",
+      "'",
+      "/*",
+      "*/",
+      "-- note\n",
+      "中文",
+      " SELECT a FROM t WHERE b = 1 ",
+      " AND x > 0",
+      "UNION ALL SELECT 1",
+  };
+
+  std::mt19937_64 rng(20261218ULL);
+  std::size_t totalCases = 0;
+
+  for (const Dialect dialect : dialects) {
+    const std::string seedSql =
+        "WITH cte AS (SELECT id, name FROM users WHERE active = 1)\n"
+        "SELECT id, name FROM cte;\n"
+        "SELECT a, b FROM t2 WHERE a > 10;\n"
+        "INSERT INTO audit (msg) VALUES ('ok');\n"
+        "DELETE FROM tmp WHERE id = 0;\n";
+    IncrementalCstSession session(dialect, seedSql);
+
+    for (int step = 0; step < 125; ++step) {
+      const std::size_t curLen = session.text().size();
+      std::size_t begin = 0;
+      std::size_t end = 0;
+      if (curLen > 0) {
+        const std::size_t mode = rng() % 5;
+        if (mode == 0) { // BOF edit
+          begin = 0;
+          end = std::min<std::size_t>(curLen, rng() % 4);
+        } else if (mode == 1) { // EOF edit
+          end = curLen;
+          begin = curLen - std::min<std::size_t>(curLen, rng() % 4);
+        } else {
+          begin = rng() % (curLen + 1);
+          const std::size_t maxSpan = curLen - begin;
+          end = begin + (maxSpan > 0 ? (rng() % std::min<std::size_t>(maxSpan + 1, 16)) : 0);
+        }
+      }
+      const std::string &rep = payloads[rng() % payloads.size()];
+      session.applyEdit({{begin, end}, rep});
+
+      const auto incRoot = session.greenRoot();
+      CST_REQUIRE(incRoot != nullptr);
+      CST_REQUIRE(incRoot->toText() == session.text());
+
+      const auto fresh = parseSqlCst(dialect, session.text());
+      CST_REQUIRE(fresh.green != nullptr);
+      if (incRoot->children.size() != fresh.green->children.size() ||
+          incRoot->contentHash != fresh.green->contentHash ||
+          session.diagnostics().size() != fresh.diagnostics.size()) {
+        std::cerr << "Fuzz parity mismatch at case #" << totalCases
+                  << " step=" << step
+                  << " incStmts=" << incRoot->children.size()
+                  << " freshStmts=" << fresh.green->children.size()
+                  << " incDiags=" << session.diagnostics().size()
+                  << " freshDiags=" << fresh.diagnostics.size()
+                  << "\nSQL:\n"
+                  << session.text() << "\n";
+        CST_REQUIRE(false);
+      }
+
+      const auto red = session.redRoot();
+      const auto folds = computeCstFoldRegions(*red, session.text());
+      for (const auto &f : folds) {
+        CST_REQUIRE(f.range.begin <= f.range.end && f.range.end <= session.text().size());
+      }
+      const std::size_t probeOff = session.text().empty() ? 0 : (rng() % (session.text().size() + 1));
+      const auto crumbs = computeCstBreadcrumbs(*red, probeOff, session.text());
+      for (const auto &c : crumbs) {
+        CST_REQUIRE(c.range.begin <= c.range.end && c.range.end <= session.text().size());
+      }
+      const auto chain = computeCstSelectionChain(*red, {probeOff, probeOff});
+      for (const auto &r : chain) {
+        CST_REQUIRE(r.begin <= r.end && r.end <= session.text().size());
+      }
+
+      ++totalCases;
+    }
+  }
+  assert(totalCases == 1000);
+  std::cout << "Deterministic incremental CST editing fuzz suite passed ("
+            << totalCases << " cases across " << dialects.size() << " dialects)\n";
+}
+
 } // namespace
 
 int main() {
@@ -316,6 +487,8 @@ int main() {
   testCstRangeFormatting();
   testCstFoldingBreadcrumbsAndSelection();
   testMultiStepSemanticRefactorings();
-  std::cout << "quesail-sql-cst-tests (Phases 28-29) passed\n";
+  testIncrementalCstReuseAndLatencyBudget();
+  testDeterministicEditingFuzzSuite1000Cases();
+  std::cout << "quesail-sql-cst-tests (Phases 28-30) passed\n";
   return 0;
 }

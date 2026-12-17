@@ -617,7 +617,10 @@ SliceParseOutput parseSlice(Dialect dialect,
 
   for (const auto &d : builder.diagnostics) {
     if (d.range.begin >= stmtOffset) {
-      out.unattributedDiagnostics.push_back(d);
+      Diagnostic rel = d;
+      rel.range.begin -= stmtOffset;
+      rel.range.end = (d.range.end >= stmtOffset) ? (d.range.end - stmtOffset) : 0;
+      out.unattributedDiagnostics.push_back(std::move(rel));
     }
   }
   return out;
@@ -626,7 +629,7 @@ SliceParseOutput parseSlice(Dialect dialect,
 std::shared_ptr<const GreenNode> assembleScriptRoot(
     std::vector<std::shared_ptr<const GreenNode>> statements,
     std::shared_ptr<const GreenToken> eofToken,
-    std::vector<Diagnostic> extraDiagnostics,
+    std::vector<Diagnostic> tailDiagsRelativeToEof,
     std::vector<Diagnostic> &outAbsoluteDiagnostics) {
   outAbsoluteDiagnostics.clear();
   std::vector<GreenNode::Child> children;
@@ -648,11 +651,15 @@ std::shared_ptr<const GreenNode> assembleScriptRoot(
     if (eofToken->hasError) anyError = true;
     children.push_back(std::move(eofToken));
   }
-  for (auto &d : extraDiagnostics) {
-    if (d.severity == DiagnosticSeverity::Error) anyError = true;
-    outAbsoluteDiagnostics.push_back(std::move(d));
+  for (const auto &d : tailDiagsRelativeToEof) {
+    Diagnostic absD = d;
+    absD.range.begin += stmtOffset;
+    absD.range.end += stmtOffset;
+    if (absD.severity == DiagnosticSeverity::Error) anyError = true;
+    outAbsoluteDiagnostics.push_back(std::move(absD));
   }
-  return GreenNode::make(SyntaxKind::Script, std::move(children), {}, anyError, false, true);
+  return GreenNode::make(SyntaxKind::Script, std::move(children),
+                         std::move(tailDiagsRelativeToEof), anyError, false, true);
 }
 
 std::optional<std::pair<std::size_t, std::size_t>> firstAndLastNonTriviaRange(
@@ -683,6 +690,43 @@ std::optional<std::pair<std::size_t, std::size_t>> firstAndLastNonTriviaRange(
 bool containsCrossBoundaryTrigger(std::string_view text, std::size_t begin, std::size_t end) {
   if (begin >= end || end > text.size()) return false;
   return containsCaseInsensitive(text.substr(begin, end - begin), "DELIMITER");
+}
+
+bool isValidUtf8Buffer(std::string_view input) {
+  for (std::size_t i = 0; i < input.size();) {
+    const unsigned char c0 = static_cast<unsigned char>(input[i]);
+    if (c0 < 0x80) {
+      if (c0 == 0) return false;
+      ++i;
+      continue;
+    }
+    std::size_t len = 0;
+    std::uint32_t cp = 0;
+    if (c0 >= 0xc2 && c0 <= 0xdf) {
+      len = 2;
+      cp = c0 & 0x1fu;
+    } else if (c0 >= 0xe0 && c0 <= 0xef) {
+      len = 3;
+      cp = c0 & 0x0fu;
+    } else if (c0 >= 0xf0 && c0 <= 0xf4) {
+      len = 4;
+      cp = c0 & 0x07u;
+    } else {
+      return false;
+    }
+    if (i + len > input.size()) return false;
+    for (std::size_t k = 1; k < len; ++k) {
+      const unsigned char ck = static_cast<unsigned char>(input[i + k]);
+      if ((ck & 0xc0u) != 0x80u) return false;
+      cp = (cp << 6) | (ck & 0x3fu);
+    }
+    if ((len == 2 && cp < 0x80u) || (len == 3 && (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu))) ||
+        (len == 4 && (cp < 0x10000u || cp > 0x10ffffu))) {
+      return false;
+    }
+    i += len;
+  }
+  return true;
 }
 
 } // namespace
@@ -854,10 +898,10 @@ std::vector<std::shared_ptr<const RedNode>> RedNode::children() const {
   if (!green) return out;
   out.reserve(green->children.size());
   std::size_t childOffset = offset;
-  auto selfWeak = weak_from_this();
+  auto selfPtr = shared_from_this();
   for (const auto &c : green->children) {
     auto child = std::make_shared<RedNode>();
-    child->parent = selfWeak;
+    child->parent = selfPtr;
     child->offset = childOffset;
     if (std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) {
       child->token = std::get<std::shared_ptr<const GreenToken>>(c);
@@ -1092,10 +1136,11 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     }
   }
 
-  // Fallback to full reparse when empty, single statement, or cross-statement DELIMITER directive.
+  // Fallback to full reparse when empty, single statement, invalid UTF-8, or DELIMITER directive.
   const bool hasDelimiter = containsCaseInsensitive(oldText, "DELIMITER") ||
                             containsCaseInsensitive(text_, "DELIMITER");
-  if (oldStmts.size() <= 1 || hasDelimiter) {
+  if (oldStmts.size() <= 1 || hasDelimiter ||
+      !isValidUtf8Buffer(oldText) || !isValidUtf8Buffer(text_)) {
     CstParseResult full = parseSqlCst(dialect_, text_, options_);
     green_ = std::move(full.green);
     diagnostics_ = std::move(full.diagnostics);
@@ -1191,18 +1236,12 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
         finalStmts.push_back(oldStmts[i]);
 
       std::shared_ptr<const GreenToken> finalEof = atFullEof ? std::move(mid.eofToken) : oldEof;
-      std::vector<Diagnostic> extraDiags;
-      if (atFullEof) {
-        for (const auto &d : mid.unattributedDiagnostics) {
-          Diagnostic absD = d;
-          absD.range.begin += reparseStart;
-          absD.range.end += reparseStart;
-          extraDiags.push_back(std::move(absD));
-        }
-      }
+      std::vector<Diagnostic> tailDiags =
+          atFullEof ? std::move(mid.unattributedDiagnostics)
+                    : (green_ ? green_->diagnostics : std::vector<Diagnostic>{});
 
       green_ = assembleScriptRoot(std::move(finalStmts), std::move(finalEof),
-                                  std::move(extraDiags), diagnostics_);
+                                  std::move(tailDiags), diagnostics_);
       stats_ = {
           prefixCount + mid.statements.size() + suffixCount,
           prefixCount + suffixCount,
