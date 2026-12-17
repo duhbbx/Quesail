@@ -101,6 +101,7 @@ export const MainLayout: React.FC = () => {
   }, [location.pathname, navItems]);
 
   const isWorkbenchRoute = location.pathname === '/';
+  const isFullBleedRoute = isWorkbenchRoute || location.pathname.startsWith('/admin');
 
   const handleNewQueryClick = () => {
     if (isWorkbenchRoute) {
@@ -419,7 +420,7 @@ export const MainLayout: React.FC = () => {
       {/* Center Content */}
       <Content
         style={
-          isWorkbenchRoute
+          isFullBleedRoute
             ? {
                 padding: 0,
                 overflow: 'hidden',
