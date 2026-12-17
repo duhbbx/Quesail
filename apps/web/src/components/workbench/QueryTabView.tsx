@@ -52,7 +52,8 @@ import {
   SnippetsOutlined,
   StopOutlined,
   SwapOutlined,
-  SyncOutlined
+  SyncOutlined,
+  UnorderedListOutlined
 } from '@ant-design/icons';
 import { Statistic } from 'antd';
 import { api } from '../../api/client';
@@ -72,6 +73,7 @@ import type {
   SymbolInfoResponse
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
+import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -302,7 +304,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenDataTasks
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec } = useApp();
+  const { envPolicies, themeSpec, offlineMode } = useApp();
   const { t } = useI18n();
 
   const [selectedSql, setSelectedSql] = useState('');
@@ -716,6 +718,67 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     } catch {
       onChangeSql(formatSqlQuick(sql));
     }
+  };
+
+  const expandableStars = useMemo(
+    () => findAllStarExpansionsInStatement(sql, cursorOffset, schemaCompletionMap, asset?.driverKey),
+    [sql, cursorOffset, schemaCompletionMap, asset?.driverKey]
+  );
+
+  const handleExpandSelectStar = async () => {
+    if (!sql.trim()) {
+      message.info('当前编辑器为空');
+      return;
+    }
+    let nextSql = sql;
+    let expandedCount = 0;
+    let totalCols = 0;
+
+    if (asset && !offlineMode) {
+      const offsets = findProjectionStarOffsets(nextSql, cursorOffset);
+      for (let i = offsets.length - 1; i >= 0; i--) {
+        const starEnd = offsets[i];
+        try {
+          const res = await api.completeSql(asset.id, {
+            driver: asset.driverKey,
+            database,
+            schema: schema || undefined,
+            sql: nextSql,
+            cursor: starEnd,
+            maxItems: 32,
+            automatic: false
+          });
+          const item = res?.items?.find((it) => it.label === '展开全部字段' && it.insertText);
+          if (res && item && item.insertText) {
+            const from = typeof item.from === 'number' ? item.from : typeof res.from === 'number' ? res.from : starEnd - 1;
+            const to = typeof item.to === 'number' ? item.to : typeof res.to === 'number' ? res.to : starEnd;
+            if (from >= 0 && to >= from && to <= nextSql.length) {
+              nextSql = `${nextSql.slice(0, from)}${item.insertText}${nextSql.slice(to)}`;
+              expandedCount += 1;
+              const colMatch = item.detail?.match(/(\d+)\s*(?:columns|列)/i);
+              totalCols += colMatch ? Number(colMatch[1]) : item.insertText.split(',').length;
+            }
+          }
+        } catch {
+          // Fall back to local schema expansion below
+        }
+      }
+    }
+
+    const fallbackCursor = Math.min(cursorOffset, nextSql.length);
+    const localExpanded = expandStatementStars(nextSql, fallbackCursor, schemaCompletionMap, asset?.driverKey);
+    if (localExpanded && localExpanded.expandedCount > 0) {
+      nextSql = localExpanded.sql;
+      expandedCount += localExpanded.expandedCount;
+      totalCols += localExpanded.columnCount;
+    }
+
+    if (expandedCount > 0 && nextSql !== sql) {
+      onChangeSql(nextSql);
+      message.success(`已展开 SELECT *（${totalCols} 个字段）`);
+      return;
+    }
+    message.info('当前语句未检测到可展开的 SELECT *，或目标表字段尚未加载');
   };
 
   const handleExplain = async () => {
@@ -1338,6 +1401,11 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           <Button size="small" icon={<FormatPainterOutlined />} onClick={() => void handleFormatCpp()}>
             {t('workbench.formatSql')}
           </Button>
+          <Tooltip title="将当前语句中的 SELECT * 展开为显式列名（也可在 * 后触发补全或悬停 * 展开）">
+            <Button size="small" icon={<UnorderedListOutlined />} onClick={() => void handleExpandSelectStar()}>
+              展开 *
+            </Button>
+          </Tooltip>
           <Popover
             trigger="click"
             placement="bottomLeft"
@@ -1594,6 +1662,17 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           {diagnostics.length > 4 && (
             <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => setActiveBottomTab('diagnostics')}>
               +{diagnostics.length - 4} 更多
+            </Button>
+          )}
+          {expandableStars.length > 0 && diagnostics.some((d) => /SELECT\s*\*/i.test(d.message) || d.code === 'QS-PERF-001') && (
+            <Button
+              size="small"
+              type="link"
+              icon={<UnorderedListOutlined />}
+              style={{ padding: '0 4px', height: 'auto' }}
+              onClick={() => void handleExpandSelectStar()}
+            >
+              展开全部字段
             </Button>
           )}
         </Space>

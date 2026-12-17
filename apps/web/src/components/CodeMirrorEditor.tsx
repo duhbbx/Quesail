@@ -30,6 +30,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { LanguageSupport } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
 import type { CompleteSqlResponse, SqlDiagnosticItem, SymbolInfoResponse } from '../types/api';
+import { findStarExpansionAtCursor } from '../utils/sqlStarExpand';
 
 export type CodeLanguage = 'sql' | 'json' | 'xml' | 'yaml' | 'text';
 
@@ -772,6 +773,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const readOnlyComp = useRef(new Compartment());
   const completionAbortRef = useRef<AbortController | null>(null);
   const languageRef = useRef<CodeLanguage>(language);
+  const dialectRef = useRef<string | undefined>(dialect);
+  const readOnlyRef = useRef<boolean>(readOnly);
   const schemaTablesRef = useRef<Record<string, string[]> | undefined>(schemaTables);
   const onChangeRef = useRef(onChange);
   const onSelectionRef = useRef(onSelectionChange);
@@ -782,6 +785,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const onGotoSymbolRef = useRef(onGotoSymbol);
   const diagnosticsRef = useRef<SqlDiagnosticItem[]>(diagnostics || []);
   languageRef.current = language;
+  dialectRef.current = dialect;
+  readOnlyRef.current = readOnly;
   schemaTablesRef.current = schemaTables;
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
@@ -879,7 +884,18 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       const word = context.matchBefore(/[\w$]+/);
       const dotMatch = context.matchBefore(/\.[\w$]*$/);
       const clauseReady = shouldAutoTriggerCompletion(linePrefix);
-      if (!context.explicit && !word && !dotMatch && !clauseReady) return null;
+      const starMatch = findStarExpansionAtCursor(
+        fullSql,
+        context.pos,
+        schemaTablesRef.current,
+        dialectRef.current,
+        true
+      );
+      const isQualifiedStarTrigger =
+        context.pos >= 2 && fullSql[context.pos - 1] === '*' && fullSql[context.pos - 2] === '.';
+      if (!context.explicit && !word && !dotMatch && !clauseReady && !starMatch && !isQualifiedStarTrigger) {
+        return null;
+      }
 
       if (completionAbortRef.current) {
         completionAbortRef.current.abort();
@@ -903,26 +919,28 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       if (controller.signal.aborted || context.aborted) {
         return null;
       }
-      if (res?.suppressed && !context.explicit) {
+      if (res?.suppressed && !context.explicit && !starMatch && !isQualifiedStarTrigger) {
         return null;
       }
 
-      const fallbackFrom = word ? word.from : context.pos;
+      const fallbackFrom = starMatch && starMatch.from < starMatch.to ? starMatch.from : word ? word.from : context.pos;
+      const fallbackTo = starMatch && starMatch.from < starMatch.to ? starMatch.to : context.pos;
       const items = res?.items || [];
       const hasServerItems = items.length > 0;
-      const resultFrom =
+      let resultFrom =
         hasServerItems && res && typeof res.from === 'number' && res.from >= 0
           ? res.from
           : fallbackFrom;
-      const resultTo =
+      let resultTo =
         hasServerItems && res && typeof res.to === 'number' && res.to >= resultFrom
           ? res.to
-          : context.pos;
+          : fallbackTo;
       const total = Math.max(items.length, 1);
 
       let options: Completion[] = items.map((item, idx) => {
         const cmType = mapCompletionKind(item.kind);
         const itemFrom = typeof item.from === 'number' && item.from >= 0 ? item.from : resultFrom;
+        const itemTo = typeof item.to === 'number' && item.to >= itemFrom ? item.to : resultTo;
         const insertText = item.insertText || item.label;
         const hasCursorOffset =
           typeof item.cursor === 'number' && item.cursor >= 0 && item.cursor <= insertText.length;
@@ -936,8 +954,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           apply: (view, completion, from, to) => {
             const docLen = view.state.doc.length;
             const startDelta = Math.max(0, resultFrom - itemFrom);
+            const endDelta = Math.max(0, itemTo - resultTo);
             const replaceFrom = Math.max(0, Math.min(docLen, from - startDelta));
-            const replaceTo = Math.max(replaceFrom, Math.min(docLen, to));
+            const replaceTo = Math.max(replaceFrom, Math.min(docLen, to + endDelta));
             const anchor = replaceFrom + (hasCursorOffset ? item.cursor! : insertText.length);
             const selLen =
               hasCursorOffset && typeof item.selection === 'number' ? Math.max(0, item.selection) : 0;
@@ -994,6 +1013,32 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         );
       }
 
+      if (starMatch && !options.some((o) => o.label === '展开全部字段')) {
+        if (options.length === 0) {
+          resultFrom = starMatch.from;
+          resultTo = starMatch.to;
+        }
+        const expandCompletion: Completion = {
+          label: '展开全部字段',
+          type: 'snippet',
+          detail: `${starMatch.ownerLabel} · ${starMatch.columnCount} 列`,
+          info: starMatch.previewText,
+          boost: 100,
+          apply: (view, completion) => {
+            const docLen = view.state.doc.length;
+            const replaceFrom = Math.max(0, Math.min(docLen, starMatch.from));
+            const replaceTo = Math.max(replaceFrom, Math.min(docLen, starMatch.to));
+            view.dispatch({
+              changes: { from: replaceFrom, to: replaceTo, insert: starMatch.insertText },
+              selection: { anchor: replaceFrom + starMatch.insertText.length },
+              userEvent: 'input.complete',
+              annotations: pickedCompletion.of(completion)
+            });
+          }
+        };
+        options = [expandCompletion, ...options];
+      }
+
       if (options.length === 0) return null;
 
       const typedPrefix = context.state.sliceDoc(resultFrom, resultTo).toLowerCase();
@@ -1004,7 +1049,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         options,
         filter: false,
         getMatch: (completion) => {
-          if (!typedPrefix) return [];
+          if (!typedPrefix || typedPrefix === '*') return [];
           const idx = completion.label.toLowerCase().indexOf(typedPrefix);
           return idx >= 0 ? [idx, idx + typedPrefix.length] : [];
         }
@@ -1025,6 +1070,17 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         const docStr = view.state.doc.toString();
         const ch = docStr[pos] || docStr[pos - 1] || '';
 
+        const hoverStar =
+          !readOnlyRef.current && (docStr[pos] === '*' || docStr[pos - 1] === '*')
+            ? findStarExpansionAtCursor(
+                docStr,
+                docStr[pos] === '*' ? pos + 1 : pos,
+                schemaTablesRef.current,
+                dialectRef.current,
+                false
+              )
+            : null;
+
         let info: SymbolInfoResponse | null = null;
         if (lookup && /[\w$]/.test(ch)) {
           try {
@@ -1035,18 +1091,22 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
         }
         const symbolFound = Boolean(info && info.found);
 
-        if (diagHit.matches.length === 0 && !symbolFound) {
+        if (diagHit.matches.length === 0 && !symbolFound && !hoverStar) {
           return null;
         }
 
         const start =
-          symbolFound && typeof info?.from === 'number' && info.from >= 0
+          hoverStar
+            ? hoverStar.from
+            : symbolFound && typeof info?.from === 'number' && info.from >= 0
             ? info.from
             : diagHit.matches.length > 0
             ? diagHit.from
             : pos;
         const end =
-          symbolFound && typeof info?.to === 'number' && info.to >= start
+          hoverStar
+            ? hoverStar.to
+            : symbolFound && typeof info?.to === 'number' && info.to >= start
             ? info.to
             : diagHit.matches.length > 0
             ? diagHit.to
@@ -1171,6 +1231,55 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
                 });
                 card.appendChild(btn);
               }
+            }
+
+            if (hoverStar) {
+              if (diagHit.matches.length > 0 || (symbolFound && info)) {
+                const divider = document.createElement('div');
+                divider.className = 'qs-cm-hover-divider';
+                card.appendChild(divider);
+              }
+              const header = document.createElement('div');
+              header.className = 'qs-cm-hover-header';
+              const badge = document.createElement('span');
+              badge.className = 'qs-cm-hover-kind';
+              badge.textContent = 'SELECT *';
+              const title = document.createElement('strong');
+              title.className = 'qs-cm-hover-name qs-mono';
+              title.textContent = `${hoverStar.ownerLabel} · ${hoverStar.columnCount} 列`;
+              header.appendChild(badge);
+              header.appendChild(title);
+              card.appendChild(header);
+
+              const det = document.createElement('div');
+              det.className = 'qs-cm-hover-detail qs-mono';
+              det.textContent =
+                hoverStar.previewText.length > 160
+                  ? `${hoverStar.previewText.slice(0, 157)}...`
+                  : hoverStar.previewText;
+              card.appendChild(det);
+
+              const expandBtn = document.createElement('button');
+              expandBtn.type = 'button';
+              expandBtn.className = 'qs-cm-hover-hint qs-cm-hover-goto-btn';
+              expandBtn.textContent = `展开全部字段 (${hoverStar.columnCount} 列)`;
+              expandBtn.addEventListener('mousedown', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+              });
+              expandBtn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const docLen = view.state.doc.length;
+                const rFrom = Math.max(0, Math.min(docLen, hoverStar.from));
+                const rTo = Math.max(rFrom, Math.min(docLen, hoverStar.to));
+                view.dispatch({
+                  changes: { from: rFrom, to: rTo, insert: hoverStar.insertText },
+                  selection: { anchor: rFrom + hoverStar.insertText.length }
+                });
+                view.focus();
+              });
+              card.appendChild(expandBtn);
             }
 
             return { dom: card };
