@@ -293,6 +293,28 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
     s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
+    s.sqlStaticLintEnabled = flag("sqlStaticLintEnabled", true);
+    s.sqlInlayHintsEnabled = flag("sqlInlayHintsEnabled", true);
+    {
+        s.sqlLintDisabledRules.clear();
+        const auto arrVal = root.value("sqlLintDisabledRules");
+        if (arrVal.isArray()) {
+            const auto arr = arrVal.toArray();
+            for (const auto &v : arr) {
+                const QString r = v.toString().trimmed();
+                if (!r.isEmpty() && !s.sqlLintDisabledRules.contains(r))
+                    s.sqlLintDisabledRules.append(r);
+                if (s.sqlLintDisabledRules.size() >= 128)
+                    break;
+            }
+        } else if (arrVal.isString()) {
+            for (const QString &part : arrVal.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const QString r = part.trimmed();
+                if (!r.isEmpty() && !s.sqlLintDisabledRules.contains(r))
+                    s.sqlLintDisabledRules.append(r);
+            }
+        }
+    }
     s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
     s.completionQualifyWithAlias = flag("completionQualifyWithAlias", false);
     s.completionSequenceNames = flag("completionSequenceNames", true);
@@ -566,6 +588,9 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
                      {"completionAcceptOnEnter", s.completionAcceptOnEnter},
+                     {"sqlStaticLintEnabled", s.sqlStaticLintEnabled},
+                     {"sqlInlayHintsEnabled", s.sqlInlayHintsEnabled},
+                     {"sqlLintDisabledRules", QJsonArray::fromStringList(s.sqlLintDisabledRules)},
                      {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
                      {"completionQualifyWithAlias", s.completionQualifyWithAlias},
                      {"completionSequenceNames", s.completionSequenceNames},
@@ -770,6 +795,9 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("appLockEnabled"), settings.appLockEnabled);
     obj.insert(QStringLiteral("appLockOnColdStart"), settings.appLockOnColdStart);
     obj.insert(QStringLiteral("appLockIdleMinutes"), settings.appLockIdleMinutes);
+    obj.insert(QStringLiteral("sqlStaticLintEnabled"), settings.sqlStaticLintEnabled);
+    obj.insert(QStringLiteral("sqlInlayHintsEnabled"), settings.sqlInlayHintsEnabled);
+    obj.insert(QStringLiteral("sqlLintDisabledRules"), QJsonArray::fromStringList(settings.sqlLintDisabledRules));
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
 
@@ -1037,6 +1065,30 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.appLockOnColdStart = obj.value(QStringLiteral("appLockOnColdStart")).toBool(target.appLockOnColdStart);
     if (obj.contains(QStringLiteral("appLockIdleMinutes")))
         target.appLockIdleMinutes = qBound(1, obj.value(QStringLiteral("appLockIdleMinutes")).toInt(target.appLockIdleMinutes), 1440);
+    if (obj.contains(QStringLiteral("sqlStaticLintEnabled")))
+        target.sqlStaticLintEnabled = obj.value(QStringLiteral("sqlStaticLintEnabled")).toBool(target.sqlStaticLintEnabled);
+    if (obj.contains(QStringLiteral("sqlInlayHintsEnabled")))
+        target.sqlInlayHintsEnabled = obj.value(QStringLiteral("sqlInlayHintsEnabled")).toBool(target.sqlInlayHintsEnabled);
+    if (obj.contains(QStringLiteral("sqlLintDisabledRules"))) {
+        QStringList rules;
+        const auto rv = obj.value(QStringLiteral("sqlLintDisabledRules"));
+        if (rv.isArray()) {
+            for (const auto &v : rv.toArray()) {
+                const QString r = v.toString().trimmed();
+                if (!r.isEmpty() && !rules.contains(r))
+                    rules.append(r);
+                if (rules.size() >= 128)
+                    break;
+            }
+        } else if (rv.isString()) {
+            for (const QString &part : rv.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const QString r = part.trimmed();
+                if (!r.isEmpty() && !rules.contains(r))
+                    rules.append(r);
+            }
+        }
+        target.sqlLintDisabledRules = rules;
+    }
     return true;
 }
 

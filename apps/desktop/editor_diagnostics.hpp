@@ -69,7 +69,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               quesail::MetadataSnapshotPtr snapshot = {},
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {},
                               const QVector<quesail::MetadataSnapshotPtr> &related = {},
-                              bool staticLint = true);
+                              bool staticLint = true,
+                              const QStringList &disabledLintRules = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -86,6 +87,8 @@ public:
   void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
   void setStaticLintEnabled(bool enabled);
   bool staticLintEnabled() const { return staticLintEnabled_; }
+  void setDisabledLintRules(const QStringList &rules);
+  QStringList disabledLintRules() const { return disabledLintRules_; }
 signals:
   void updated(const SqlCheckResult &);
 
@@ -106,5 +109,6 @@ private:
   std::shared_ptr<std::atomic_bool> cancel_;
   bool suspended_ = false;
   bool staticLintEnabled_ = true;
+  QStringList disabledLintRules_;
   quesail::QuerySafetyPolicy safety_;
 };

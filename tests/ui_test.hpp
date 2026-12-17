@@ -506,4 +506,5 @@ private slots:
     void allSupportedDialectsDataGeneratorSmoke();
     void invalidObjectBadgesAndBatchCompileTool();
     void unifiedJsonCodeViewFeatures();
+    void sqlIdeProblemsRenameAndLintSettings();
 };

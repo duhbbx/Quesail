@@ -264,6 +264,36 @@ void QueryPane::connectControls() {
             &QueryPane::requestConversion);
     connect(editor, &SqlEditor::optimizationRequested, this,
             &QueryPane::requestOptimization);
+    if (problemsPane) {
+        connect(editor, &SqlEditor::diagnosticsChanged, this, [this] {
+            problemsPane->setDiagnostics(editor->diagnostics(), editor->document(), editor->isReadOnly());
+            const int idx = resultTabs->indexOf(problemsPane);
+            if (idx >= 0) {
+                const int n = problemsPane->totalCount();
+                resultTabs->setTabText(idx, n > 0 ? quesail::trText(QStringLiteral("问题 (%1)")).arg(n)
+                                                  : quesail::trText(QStringLiteral("问题")));
+            }
+        });
+        connect(problemsPane, &SqlProblemsPane::navigateRequested, this, [this](int begin, int) {
+            if (!editor || !editor->document())
+                return;
+            const int maxPos = qMax(0, editor->document()->characterCount() - 1);
+            QTextCursor tc(editor->document());
+            tc.setPosition(qBound(0, begin, maxPos));
+            editor->setTextCursor(tc);
+            editor->centerCursor();
+            editor->setFocus();
+        });
+        connect(problemsPane, &SqlProblemsPane::fixAllRequested, this, [this] {
+            if (editor)
+                editor->applyAllQuickFixes();
+        });
+        connect(problemsPane, &SqlProblemsPane::applyQuickFixRequested, this,
+                [this](const SqlQuickFix &fix) {
+            if (editor)
+                editor->applyQuickFix(fix);
+        });
+    }
     connect(connection, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] { emit contextChangeRequested(QueryContextPart::Connection); });
     connect(databaseContext, QOverload<int>::of(&QComboBox::activated), this,
@@ -1050,7 +1080,8 @@ void QueryPane::updateResultTabVisibility() {
     const bool showSqlTabs = !quesail::supportsSearchIndexManagement(statementDriver_);
     QWidget *current = resultTabs->currentWidget();
     bool currentHidden = false;
-    for (QWidget *sqlTab : {static_cast<QWidget *>(analysis),
+    for (QWidget *sqlTab : {static_cast<QWidget *>(problemsPane),
+                            static_cast<QWidget *>(analysis),
                             static_cast<QWidget *>(astView),
                             generatedSqlPage_,
                             static_cast<QWidget *>(planView)}) {
@@ -3006,7 +3037,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     const QSignalBlocker pauseSelection(resultTabs);
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *widget = resultTabs->widget(i);
-        if (widget == primaryPage_ || widget == messages || widget == analysis || widget == astView ||
+        if (widget == primaryPage_ || widget == messages || widget == problemsPane || widget == analysis || widget == astView ||
             widget == generatedSqlPage_ || widget == planView || widget == chartView ||
             pinnedResultTabs_.contains(widget))
             continue;

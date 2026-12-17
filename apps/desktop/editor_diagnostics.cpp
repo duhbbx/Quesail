@@ -179,6 +179,7 @@ public:
   QVector<quesail::MetadataSnapshotPtr> related;
   quesail::QuerySafetyPolicy safety;
   bool staticLint = true;
+  QStringList disabledLintRules;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
     try {
@@ -195,7 +196,7 @@ public:
   }
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                                 versions, related, staticLint);
+                                 versions, related, staticLint, disabledLintRules);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -237,7 +238,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               quesail::MetadataSnapshotPtr snapshot,
                               bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions,
                               const QVector<quesail::MetadataSnapshotPtr> &related,
-                              bool staticLint) {
+                              bool staticLint,
+                              const QStringList &disabledLintRules) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -697,7 +699,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                            const quesail::MetadataCatalog *cat) {
       if (!staticLint || options.shouldStop() || !comp.syntaxValid)
         return;
-      const quesail::sql::optimizer::LintOptions lintOpts;
+      quesail::sql::optimizer::LintOptions lintOpts;
+      for (const QString &rule : disabledLintRules) {
+        const QString trimmed = rule.trimmed();
+        if (!trimmed.isEmpty())
+          lintOpts.disabledRules.insert(trimmed.toStdString());
+      }
       for (auto &ld : quesail::sql::optimizer::lintSql(
                comp.dialect, compSql, comp, cat,
                {database.toStdString(), schema.toStdString()}, lintOpts)) {
@@ -1201,6 +1208,19 @@ void SqlDiagnosticController::setStaticLintEnabled(bool enabled) {
   waiting_ = false;
   invalidate();
 }
+void SqlDiagnosticController::setDisabledLintRules(const QStringList &rules) {
+  QStringList normalized;
+  for (const QString &r : rules) {
+    const QString trimmed = r.trimmed();
+    if (!trimmed.isEmpty() && !normalized.contains(trimmed))
+      normalized.append(trimmed);
+  }
+  if (disabledLintRules_ == normalized)
+    return;
+  disabledLintRules_ = std::move(normalized);
+  waiting_ = false;
+  invalidate();
+}
 void SqlDiagnosticController::invalidate() {
   ++revision_;
   if (cancel_)
@@ -1239,6 +1259,7 @@ void SqlDiagnosticController::launch() {
   task->related = related_;
   task->safety = safety_;
   task->staticLint = staticLintEnabled_;
+  task->disabledLintRules = disabledLintRules_;
   connect(
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {

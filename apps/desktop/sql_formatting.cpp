@@ -848,6 +848,20 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   hoverDdlPreview->setObjectName("settingsHoverDdlPreview");
   hoverDdlPreview->setChecked(settings.hoverDdlPreview);
   editor->addRow(hoverDdlPreview);
+  editor->section("静态检查与内联提示");
+  auto *sqlStaticLint = new PreferenceSwitch("启用 SQL 静态规则检查");
+  sqlStaticLint->setObjectName("settingsSqlStaticLint");
+  sqlStaticLint->setChecked(settings.sqlStaticLintEnabled);
+  editor->addRow(sqlStaticLint, "在后台语法校验基础上提示常见反模式，例如 SELECT *、缺少 WHERE 的写入或未使用的 CTE。");
+  auto *sqlInlayHints = new PreferenceSwitch("显示 SQL 内联提示");
+  sqlInlayHints->setObjectName("settingsSqlInlayHints");
+  sqlInlayHints->setChecked(settings.sqlInlayHintsEnabled);
+  editor->addRow(sqlInlayHints, "在行尾以轻量标签显示可展开的列清单或 INSERT 参数位置提示。");
+  auto *sqlLintDisabledRules = new quesail::ui::TextInput;
+  sqlLintDisabledRules->setObjectName("settingsSqlLintDisabledRules");
+  sqlLintDisabledRules->setPlaceholderText("例如 lint.select_star, lint.missing_where");
+  sqlLintDisabledRules->setText(settings.sqlLintDisabledRules.join(QStringLiteral(", ")));
+  editor->addRow("禁用的 Lint 规则", sqlLintDisabledRules, "使用逗号分隔规则 ID，列出的规则将不再提示。");
   editor->section("数据库调试");
   auto *debugKeymap = new quesail::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
@@ -1531,9 +1545,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QList<QWidget *> generalControls;
   for (int i = 0; i < aiSettingsCategory; ++i)
     generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
-  const auto snapshot = [generalControls, exportDirectory] {
+  const auto snapshot = [generalControls, exportDirectory, sqlLintDisabledRules] {
     QVector<std::function<void()>> restore;
     restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
+    restore.append([sqlLintDisabledRules, value = sqlLintDisabledRules->text()] { sqlLintDisabledRules->setText(value); });
     for (auto *control : generalControls) {
       if (auto *check = qobject_cast<QCheckBox *>(control))
         restore.append([check, value = check->isChecked()] { check->setChecked(value); });
@@ -1662,6 +1677,19 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.completionTriggerDelayMs = completionDelay->value();
       settings.editorLineSpacing = lineSpacing->value();
       settings.hoverDdlPreview = hoverDdlPreview->isChecked();
+      settings.sqlStaticLintEnabled = sqlStaticLint->isChecked();
+      settings.sqlInlayHintsEnabled = sqlInlayHints->isChecked();
+      {
+        QStringList rules;
+        for (const QString &part : sqlLintDisabledRules->text().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+          const QString trimmed = part.trimmed();
+          if (!trimmed.isEmpty() && !rules.contains(trimmed))
+            rules.append(trimmed);
+          if (rules.size() >= 128)
+            break;
+        }
+        settings.sqlLintDisabledRules = rules;
+      }
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.queryStatementLimit = queryStatements->value();
       settings.sqlFileStatementLimit = fileStatements->value();

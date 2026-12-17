@@ -148,6 +148,7 @@ public:
     bool triggerDefinitionJump();
     QVector<SqlQuickFix> quickFixesAtCursor() const;
     bool applyQuickFix(const SqlQuickFix &fix);
+    int applyAllQuickFixes();
     bool triggerQuickFix();
     bool findNext(bool backward=false);
     void replaceCurrent();
@@ -170,6 +171,7 @@ public:
     static QString transformSelectedLines(const QString &text, LineTransformMode mode);
     bool convertSelectionToInList(bool quoteAllStrings = true);
     bool renameSqlAliasAtCursor(const QString &newAlias = {});
+    bool renameSymbolAtCursor(const QString &newName = {});
     void goToLine();
     void copyCodeScreenshot();
     void saveCodeScreenshot();
@@ -191,6 +193,11 @@ public:
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setStaticLintEnabled(bool enabled);
     bool staticLintEnabled() const;
+    void setDisabledLintRules(const QStringList &rules);
+    QStringList disabledLintRules() const;
+    void setInlayHintsEnabled(bool enabled);
+    bool inlayHintsEnabled() const { return inlayHintsEnabled_; }
+    QVector<QPair<int, QString>> inlayHints() const;
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;
@@ -280,6 +287,16 @@ private:
     const SqlNavigationReference *navigationReference(int position) const;
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     QVector<SqlQuickFix> localQuickFixes_;
+    struct SqlInlayHint {
+        int lineNumber = 0;
+        QString text;
+    };
+    QVector<SqlInlayHint> inlayHints_;
+    bool inlayHintsEnabled_ = true;
+    int cachedSymbolHighlightRev_ = -1;
+    int cachedSymbolHighlightPos_ = -1;
+    QVector<QPair<int, int>> cachedSymbolHighlightRanges_;
+    void refreshInlayHints();
     QVector<QPair<int, QColor>> diffLineHighlights_;
     void refreshDiagnostics();
     QString diagnosticStatus_;

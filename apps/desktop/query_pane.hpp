@@ -39,6 +39,7 @@
 #include <QUuid>
 #include <algorithm>
 #include "query_messages.hpp"
+#include "sql_problems_pane.hpp"
 enum class QueryContextPart { Connection, Database, Schema };
 class EditorSqlTools;
 class CachedQueryRowsEditor;
@@ -611,6 +612,7 @@ public:
     ResultModel* model;
     quesail::ui::ObjectGrid* table;
     QueryMessages* messages;
+    SqlProblemsPane* problemsPane = nullptr;
     QPlainTextEdit* analysis;
     SqlReadOnlyView* generatedSql;
     SqlAstView* astView;
@@ -756,6 +758,8 @@ public:
         analysis=new QPlainTextEdit;analysis->setObjectName("queryAnalysis");analysis->setReadOnly(true);analysis->setMaximumBlockCount(400);analysis->setPlaceholderText("运行 SQL 后查看本地方言解析结果。");
         resultTabs->addTab(primaryPage_, quesail::ui::quickActionIcon(Icon::Tables, false), quesail::trText(QStringLiteral("数据")));
         resultTabs->addTab(messages, quesail::ui::quickActionIcon(Icon::Message, false), quesail::trText(QStringLiteral("消息")));
+        problemsPane = new SqlProblemsPane(resultTabs);
+        resultTabs->addTab(problemsPane, quesail::ui::quickActionIcon(Icon::Info, false), quesail::trText(QStringLiteral("问题")));
         resultTabs->addTab(analysis, quesail::ui::quickActionIcon(Icon::Search, false), quesail::trText(QStringLiteral("SQL 分析")));
         astView=new SqlAstView;resultTabs->addTab(astView, quesail::ui::quickActionIcon(Icon::Outline, false), quesail::trText(QStringLiteral("语法树")));
         generatedSql=new SqlReadOnlyView;generatedSql->setObjectName("generatedSql");generatedSql->setReadOnly(true);generatedSql->setPlaceholderText("解析 AST 或运行后，查看从统一 IR 生成的同方言规范 SQL。此处不会执行 SQL。");
@@ -776,7 +780,7 @@ public:
         };
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
-            for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(analysis),
+            for (auto* page : {static_cast<QWidget*>(messages), static_cast<QWidget*>(problemsPane), static_cast<QWidget*>(analysis),
                                static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(planView),
                                static_cast<QWidget*>(chartView)})
                 resultTabs->setTabVisible(resultTabs->indexOf(page), false);

@@ -121,6 +121,9 @@ struct ApplicationSettings {
         bool associateParquet = false;
     } fileAssociations;
     bool completionAcceptOnEnter = true;
+    bool sqlStaticLintEnabled = true;
+    bool sqlInlayHintsEnabled = true;
+    QStringList sqlLintDisabledRules;
     bool uppercaseKeywordsOnSpace = false;
     bool completionQualifyWithAlias = false;
     bool completionSequenceNames = true;
