@@ -68,6 +68,7 @@ export type WorkbenchToolId =
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
 const META_CACHE_TTL_MS = 5 * 60 * 1000;
+const EMPTY_SCHEMA_MAP: Record<string, string[]> = {};
 
 type ScopedSchemaMap = Record<string, Record<string, string[]>>;
 type ScopedMetaStatus = Record<string, { ready: boolean; objectCount: number; loading: boolean }>;
@@ -243,7 +244,7 @@ export const WorkbenchPage: React.FC = () => {
   );
 
   const schemaSummary = useMemo(() => {
-    const activeMap = schemaMapByScope[activeScopeKey] || {};
+    const activeMap = schemaMapByScope[activeScopeKey] ?? EMPTY_SCHEMA_MAP;
     const entries = Object.entries(activeMap).slice(0, 30);
     if (entries.length === 0) return '';
     return entries.map(([tbl, cols]) => `${tbl}(${cols.slice(0, 12).join(', ')})`).join('\n');
@@ -997,7 +998,7 @@ export const WorkbenchPage: React.FC = () => {
                             void warmScopeMetadata(tabAsset.id, nextDb, false);
                           }
                         }}
-                        schemaCompletionMap={schemaMapByScope[tabScopeKey] || {}}
+                        schemaCompletionMap={schemaMapByScope[tabScopeKey] ?? EMPTY_SCHEMA_MAP}
                         metadataStatus={metadataStatusByScope[tabScopeKey]}
                         onRefreshMetadata={(force) =>
                           tabAsset ? warmScopeMetadata(tabAsset.id, tabDb, Boolean(force)) : undefined

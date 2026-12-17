@@ -2,10 +2,11 @@ import React, { useEffect, useRef } from 'react';
 import { basicSetup } from 'codemirror';
 import { EditorState, Compartment, Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, hoverTooltip, keymap } from '@codemirror/view';
-import { defaultKeymap, indentWithTab } from '@codemirror/commands';
+import { indentWithTab } from '@codemirror/commands';
 import {
   autocompletion,
   acceptCompletion,
+  pickedCompletion,
   startCompletion,
   completionStatus,
   type Completion,
@@ -26,7 +27,7 @@ import {
 import { json } from '@codemirror/lang-json';
 import { xml } from '@codemirror/lang-xml';
 import { yaml } from '@codemirror/lang-yaml';
-import { foldGutter, bracketMatching, LanguageSupport } from '@codemirror/language';
+import { LanguageSupport } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
 import type { CompleteSqlResponse, SqlDiagnosticItem, SymbolInfoResponse } from '../types/api';
 
@@ -239,6 +240,8 @@ function mapCompletionKind(kind: string): string {
     case 'schema':
     case 'database':
       return 'namespace';
+    case 'snippet':
+      return 'snippet';
     case 'alias':
     case 'variable':
     case 'parameter':
@@ -266,6 +269,8 @@ function completionBadgeLabel(type?: string): string {
       return '关键字';
     case 'type':
       return '类型';
+    case 'snippet':
+      return '片段';
     default:
       return '建议';
   }
@@ -278,56 +283,301 @@ function shouldAutoTriggerCompletion(textBeforeCursor: string): boolean {
   return /(?:\.|,|\()\s*$/.test(textBeforeCursor) || CLAUSE_TRIGGER_RE.test(textBeforeCursor);
 }
 
-function buildLocalSchemaFallbackOptions(
+const ALIAS_STOP_WORDS = new Set([
+  'where',
+  'on',
+  'set',
+  'left',
+  'right',
+  'inner',
+  'outer',
+  'cross',
+  'full',
+  'natural',
+  'join',
+  'group',
+  'order',
+  'having',
+  'limit',
+  'offset',
+  'union',
+  'except',
+  'intersect',
+  'values',
+  'select',
+  'from',
+  'using',
+  'as',
+  'and',
+  'or',
+  'when',
+  'then',
+  'else',
+  'end',
+  'fetch',
+  'for',
+  'into',
+  'returning',
+  'with'
+]);
+
+const LOCAL_SQL_KEYWORDS = [
+  'SELECT',
+  'DISTINCT',
+  'FROM',
+  'WHERE',
+  'JOIN',
+  'LEFT JOIN',
+  'INNER JOIN',
+  'RIGHT JOIN',
+  'FULL JOIN',
+  'ON',
+  'AND',
+  'OR',
+  'NOT',
+  'IN',
+  'EXISTS',
+  'BETWEEN',
+  'LIKE',
+  'ILIKE',
+  'IS NULL',
+  'IS NOT NULL',
+  'GROUP BY',
+  'HAVING',
+  'ORDER BY',
+  'ASC',
+  'DESC',
+  'LIMIT',
+  'OFFSET',
+  'AS',
+  'CASE',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'INSERT INTO',
+  'VALUES',
+  'UPDATE',
+  'SET',
+  'DELETE FROM',
+  'CREATE TABLE',
+  'ALTER TABLE',
+  'DROP TABLE',
+  'UNION ALL',
+  'WITH'
+];
+
+const LOCAL_SQL_FUNCTIONS = [
+  'COUNT',
+  'SUM',
+  'AVG',
+  'MIN',
+  'MAX',
+  'COALESCE',
+  'NULLIF',
+  'CAST',
+  'NOW',
+  'CURRENT_TIMESTAMP',
+  'LOWER',
+  'UPPER',
+  'TRIM',
+  'SUBSTRING',
+  'CONCAT',
+  'LENGTH',
+  'DATE_TRUNC',
+  'EXTRACT'
+];
+
+function extractCurrentStatement(fullSql: string, cursorPos: number): string {
+  const before = fullSql.slice(0, cursorPos);
+  const after = fullSql.slice(cursorPos);
+  const start = before.lastIndexOf(';') + 1;
+  const endRel = after.indexOf(';');
+  const end = endRel >= 0 ? cursorPos + endRel : fullSql.length;
+  return fullSql.slice(start, end);
+}
+
+function extractStatementAliases(stmtSql: string): {
+  aliases: Map<string, string>;
+  referencedTables: Set<string>;
+} {
+  const aliases = new Map<string, string>();
+  const referencedTables = new Set<string>();
+  const re =
+    /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:[\w$"`[\]]+\.)?([\w$"`[\]]+)(?:\s+(?:AS\s+)?([\w$]+))?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(stmtSql)) !== null) {
+    const rawTable = (match[1] || '').replace(/["`[\]]/g, '').toLowerCase();
+    if (!rawTable) continue;
+    referencedTables.add(rawTable);
+    const rawAlias = (match[2] || '').toLowerCase();
+    if (rawAlias && !ALIAS_STOP_WORDS.has(rawAlias)) {
+      aliases.set(rawAlias, rawTable);
+    }
+  }
+  return { aliases, referencedTables };
+}
+
+function findSchemaColumnsForTable(
+  tableLower: string,
+  entries: Array<[string, string[]]>
+): Array<{ tableKey: string; cols: string[] }> {
+  const hits: Array<{ tableKey: string; cols: string[] }> = [];
+  for (const [tblKey, cols] of entries) {
+    const lowerKey = tblKey.toLowerCase();
+    const bareTbl = lowerKey.includes('.') ? lowerKey.split('.').pop() || lowerKey : lowerKey;
+    if (lowerKey === tableLower || bareTbl === tableLower) {
+      hits.push({ tableKey: tblKey, cols });
+    }
+  }
+  return hits;
+}
+
+function buildLocalSqlCompletions(
+  fullSql: string,
+  cursorPos: number,
   linePrefix: string,
   word: { from: number; to: number; text: string } | null,
-  schemaMap?: Record<string, string[]>
+  schemaMap?: Record<string, string[]>,
+  optionsOnlyObjects = false
 ): Completion[] {
-  if (!schemaMap) return [];
-  const entries = Object.entries(schemaMap);
-  if (entries.length === 0) return [];
+  const entries = schemaMap ? Object.entries(schemaMap) : [];
+  const stmtSql = extractCurrentStatement(fullSql, cursorPos);
+  const { aliases, referencedTables } = extractStatementAliases(stmtSql);
+  const out: Completion[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (opt: Completion) => {
+    const key = `${opt.type || 'text'}:${opt.label.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(opt);
+  };
 
   const dotQualifierMatch = linePrefix.match(/([\w$]+)\.([\w$]*)$/);
   if (dotQualifierMatch) {
     const qual = dotQualifierMatch[1].toLowerCase();
     const colPrefix = (dotQualifierMatch[2] || '').toLowerCase();
-    const matchedCols = new Set<string>();
+    const resolvedTable = aliases.get(qual) || qual;
+
+    const tableHits = findSchemaColumnsForTable(resolvedTable, entries);
+    for (const hit of tableHits) {
+      hit.cols.forEach((col, idx) => {
+        const lowerCol = col.toLowerCase();
+        if (!colPrefix || lowerCol.startsWith(colPrefix) || lowerCol.includes(colPrefix)) {
+          const boostBase = lowerCol.startsWith(colPrefix) ? 94 : 80;
+          pushUnique({
+            label: col,
+            type: 'property',
+            detail: `${hit.tableKey} 列`,
+            boost: boostBase - Math.min(idx, 30) * 0.2
+          });
+        }
+      });
+    }
+
+    // Also match schema-qualified tables like public.orders when typing public.
     for (const [tblKey, cols] of entries) {
-      const bareTbl = (tblKey.includes('.') ? tblKey.split('.').pop() || tblKey : tblKey).toLowerCase();
-      if (tblKey.toLowerCase() === qual || bareTbl === qual || bareTbl.startsWith(qual)) {
-        cols.forEach((c) => {
-          if (!colPrefix || c.toLowerCase().startsWith(colPrefix)) {
-            matchedCols.add(c);
+      const lowerKey = tblKey.toLowerCase();
+      if (lowerKey.startsWith(`${qual}.`)) {
+        const bareName = tblKey.slice(qual.length + 1);
+        const lowerBare = bareName.toLowerCase();
+        if (!colPrefix || lowerBare.startsWith(colPrefix) || lowerBare.includes(colPrefix)) {
+          pushUnique({
+            label: bareName,
+            type: 'class',
+            detail: `${cols.length} 列`,
+            boost: lowerBare.startsWith(colPrefix) ? 90 : 76
+          });
+        }
+      }
+    }
+
+    return out.slice(0, 80);
+  }
+
+  const prefix = (word?.text || '').toLowerCase();
+  const matchesPrefix = (candidate: string) => {
+    if (!prefix) return true;
+    const lc = candidate.toLowerCase();
+    return lc.startsWith(prefix) || lc.includes(prefix);
+  };
+  const prefixBoost = (candidate: string, exactStartBoost: number, containsBoost: number) =>
+    !prefix || candidate.toLowerCase().startsWith(prefix) ? exactStartBoost : containsBoost;
+
+  const isTableClause =
+    /\b(FROM|JOIN|UPDATE|INTO|TABLE|VIEW|TRUNCATE|DESC|DESCRIBE|EXPLAIN)\s+[\w$]*$/i.test(linePrefix);
+  const isExprClause =
+    /(?:\b(?:SELECT|WHERE|ON|AND|OR|SET|BY|HAVING|CASE|WHEN)|,|\()\s+[\w$]*$/i.test(linePrefix);
+
+  if (entries.length > 0 && (!isTableClause || isExprClause)) {
+    for (const refTbl of referencedTables) {
+      const hits = findSchemaColumnsForTable(refTbl, entries);
+      for (const hit of hits) {
+        hit.cols.forEach((col, idx) => {
+          if (matchesPrefix(col)) {
+            pushUnique({
+              label: col,
+              type: 'property',
+              detail: `${hit.tableKey} 列`,
+              boost: prefixBoost(col, 92, 74) - Math.min(idx, 25) * 0.2
+            });
           }
         });
       }
     }
-    return Array.from(matchedCols)
-      .slice(0, 60)
-      .map((col, idx) => ({
-        label: col,
-        type: 'property',
-        detail: `${dotQualifierMatch[1]} 列`,
-        boost: 80 - idx
-      }));
   }
 
-  const prefix = (word?.text || '').toLowerCase();
-  const seen = new Set<string>();
-  const opts: Completion[] = [];
   for (const [tblKey, cols] of entries) {
-    if (!seen.has(tblKey) && (!prefix || tblKey.toLowerCase().includes(prefix))) {
-      seen.add(tblKey);
-      opts.push({
+    if (matchesPrefix(tblKey)) {
+      pushUnique({
         label: tblKey,
         type: 'class',
         detail: `${cols.length} 列`,
-        boost: tblKey.includes('.') ? 70 : 78
+        boost: prefixBoost(tblKey, isTableClause ? 95 : 82, 66) - (tblKey.includes('.') ? 3 : 0)
       });
     }
-    if (opts.length >= 60) break;
   }
-  return opts;
+
+  if (optionsOnlyObjects) {
+    return out.slice(0, 80);
+  }
+
+  if (!isTableClause) {
+    LOCAL_SQL_FUNCTIONS.forEach((fn, idx) => {
+      if (matchesPrefix(fn)) {
+        pushUnique({
+          label: fn,
+          type: 'function',
+          detail: 'SQL 函数',
+          boost: prefixBoost(fn, 62, 42) - idx * 0.2,
+          apply: (view, completion, from, to) => {
+            const insertText = `${fn}()`;
+            view.dispatch({
+              changes: { from, to, insert: insertText },
+              selection: { anchor: from + fn.length + 1 },
+              userEvent: 'input.complete',
+              annotations: pickedCompletion.of(completion)
+            });
+          }
+        });
+      }
+    });
+  }
+
+  LOCAL_SQL_KEYWORDS.forEach((kw, idx) => {
+    if (matchesPrefix(kw)) {
+      pushUnique({
+        label: kw,
+        type: 'keyword',
+        detail: '关键字',
+        boost: prefixBoost(kw, 56, 36) - idx * 0.2
+      });
+    }
+  });
+
+  out.sort((a, b) => (b.boost ?? 0) - (a.boost ?? 0));
+  return out.slice(0, 80);
 }
 
 export function formatSqlQuick(input: string): string {
@@ -400,6 +650,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const langComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
   const completionAbortRef = useRef<AbortController | null>(null);
+  const languageRef = useRef<CodeLanguage>(language);
   const schemaTablesRef = useRef<Record<string, string[]> | undefined>(schemaTables);
   const onChangeRef = useRef(onChange);
   const onSelectionRef = useRef(onSelectionChange);
@@ -409,6 +660,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
   const onLookupSymbolRef = useRef(onLookupSymbol);
   const onGotoSymbolRef = useRef(onGotoSymbol);
   const diagnosticsRef = useRef<SqlDiagnosticItem[]>(diagnostics || []);
+  languageRef.current = language;
   schemaTablesRef.current = schemaTables;
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
@@ -488,99 +740,161 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     if (language === 'yaml') return yaml();
     if (language === 'text') return [];
     const sqlDialect = resolveSqlDialect(dialect);
-    const backendCompletionExt = EditorState.languageData.of(() => [
-      {
-        autocomplete: async (context: CompletionContext): Promise<CompletionResult | null> => {
-          const requester = onRequestCompletionsRef.current;
-          if (!requester) return null;
+    return onRequestCompletionsRef.current
+      ? new LanguageSupport(sqlDialect.language)
+      : sql({ dialect: sqlDialect, schema: schemaTables });
+  };
 
-          const lineObj = context.state.doc.lineAt(context.pos);
-          const linePrefix = lineObj.text.slice(0, context.pos - lineObj.from);
-          const word = context.matchBefore(/[\w$]+/);
-          const dotMatch = context.matchBefore(/\.[\w$]*$/);
-          const clauseReady = shouldAutoTriggerCompletion(linePrefix);
-          if (!context.explicit && !word && !dotMatch && !clauseReady) return null;
+  useEffect(() => {
+    if (!hostRef.current) return;
 
-          if (completionAbortRef.current) {
-            completionAbortRef.current.abort();
-          }
-          const controller = new AbortController();
-          completionAbortRef.current = controller;
+    const stableSqlCompletionSource = async (context: CompletionContext): Promise<CompletionResult | null> => {
+      if (languageRef.current !== 'sql') return null;
+      const requester = onRequestCompletionsRef.current;
 
-          if (!context.explicit && !dotMatch && !clauseReady) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
-            if (controller.signal.aborted || context.aborted) return null;
-          }
+      const fullSql = context.state.doc.toString();
+      const lineObj = context.state.doc.lineAt(context.pos);
+      const linePrefix = lineObj.text.slice(0, context.pos - lineObj.from);
+      const word = context.matchBefore(/[\w$]+/);
+      const dotMatch = context.matchBefore(/\.[\w$]*$/);
+      const clauseReady = shouldAutoTriggerCompletion(linePrefix);
+      if (!context.explicit && !word && !dotMatch && !clauseReady) return null;
 
-          const res = await requester({
-            sql: context.state.doc.toString(),
+      if (completionAbortRef.current) {
+        completionAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      completionAbortRef.current = controller;
+
+      let res: CompleteSqlResponse | null = null;
+      if (requester) {
+        try {
+          res = await requester({
+            sql: fullSql,
             cursor: context.pos,
             explicit: context.explicit,
             signal: controller.signal
           });
-          if (controller.signal.aborted || context.aborted) {
-            return null;
-          }
-          if (res?.suppressed) {
-            return null;
-          }
-
-          const fallbackFrom = word ? word.from : context.pos;
-          const items = res?.items || [];
-          const total = Math.max(items.length, 1);
-
-          let options: Completion[] = items.map((item, idx) => {
-            const cmType = mapCompletionKind(item.kind);
-            const itemFrom = typeof item.from === 'number' && item.from >= 0 ? item.from : fallbackFrom;
-            const itemTo = typeof item.to === 'number' && item.to >= itemFrom ? item.to : context.pos;
-            const insertText = item.insertText || item.label;
-            const hasCursorOffset =
-              typeof item.cursor === 'number' && item.cursor >= 0 && item.cursor <= insertText.length;
-
-            return {
-              label: item.label,
-              type: cmType,
-              detail: item.detail || undefined,
-              info: item.comment || undefined,
-              boost: Math.max(-99, Math.min(99, 99 - Math.floor((idx / total) * 90))),
-              apply: (view) => {
-                const anchor = itemFrom + (hasCursorOffset ? item.cursor! : insertText.length);
-                const selLen =
-                  hasCursorOffset && typeof item.selection === 'number' ? Math.max(0, item.selection) : 0;
-                view.dispatch({
-                  changes: { from: itemFrom, to: itemTo, insert: insertText },
-                  selection: {
-                    anchor,
-                    head: Math.min(itemFrom + insertText.length, anchor + selLen)
-                  }
-                });
-              }
-            };
-          });
-
-          if (options.length === 0) {
-            options = buildLocalSchemaFallbackOptions(linePrefix, word, schemaTablesRef.current);
-          }
-
-          if (options.length === 0) return null;
-
-          const from =
-            res && typeof res.from === 'number' && res.from >= 0 ? res.from : fallbackFrom;
-          const to =
-            res && typeof res.to === 'number' && res.to >= from ? res.to : context.pos;
-
-          return {
-            from,
-            to,
-            options,
-            validFor:
-              res && res.metadataFresh && !res.truncated && word && !dotMatch ? /^[\w$]*$/ : undefined
-          };
+        } catch {
+          res = null;
         }
       }
+      if (controller.signal.aborted || context.aborted) {
+        return null;
+      }
+      if (res?.suppressed && !context.explicit) {
+        return null;
+      }
+
+      const fallbackFrom = word ? word.from : context.pos;
+      const items = res?.items || [];
+      const hasServerItems = items.length > 0;
+      const resultFrom =
+        hasServerItems && res && typeof res.from === 'number' && res.from >= 0
+          ? res.from
+          : fallbackFrom;
+      const resultTo =
+        hasServerItems && res && typeof res.to === 'number' && res.to >= resultFrom
+          ? res.to
+          : context.pos;
+      const total = Math.max(items.length, 1);
+
+      let options: Completion[] = items.map((item, idx) => {
+        const cmType = mapCompletionKind(item.kind);
+        const itemFrom = typeof item.from === 'number' && item.from >= 0 ? item.from : resultFrom;
+        const insertText = item.insertText || item.label;
+        const hasCursorOffset =
+          typeof item.cursor === 'number' && item.cursor >= 0 && item.cursor <= insertText.length;
+
+        return {
+          label: item.label,
+          type: cmType,
+          detail: item.detail || undefined,
+          info: item.comment || undefined,
+          boost: Math.max(-99, Math.min(99, 99 - Math.floor((idx / total) * 90))),
+          apply: (view, completion, from, to) => {
+            const docLen = view.state.doc.length;
+            const startDelta = Math.max(0, resultFrom - itemFrom);
+            const replaceFrom = Math.max(0, Math.min(docLen, from - startDelta));
+            const replaceTo = Math.max(replaceFrom, Math.min(docLen, to));
+            const anchor = replaceFrom + (hasCursorOffset ? item.cursor! : insertText.length);
+            const selLen =
+              hasCursorOffset && typeof item.selection === 'number' ? Math.max(0, item.selection) : 0;
+            const head = Math.min(replaceFrom + insertText.length, anchor + selLen);
+            view.dispatch({
+              changes: { from: replaceFrom, to: replaceTo, insert: insertText },
+              selection: { anchor, head },
+              userEvent: 'input.complete',
+              annotations: pickedCompletion.of(completion)
+            });
+          }
+        };
+      });
+
+      if (options.length > 0 && res && !res.metadataFresh && schemaTablesRef.current) {
+        const localObjs = buildLocalSqlCompletions(
+          fullSql,
+          context.pos,
+          linePrefix,
+          word,
+          schemaTablesRef.current,
+          true
+        );
+        if (localObjs.length > 0) {
+          const seenLabels = new Set(options.map((o) => o.label.toLowerCase()));
+          const extraObjs = localObjs.filter((o) => !seenLabels.has(o.label.toLowerCase()));
+          if (extraObjs.length > 0) {
+            const firstKwIdx = options.findIndex((o) => o.type === 'keyword');
+            if (firstKwIdx >= 0) {
+              options = [
+                ...options.slice(0, firstKwIdx),
+                ...extraObjs,
+                ...options.slice(firstKwIdx)
+              ];
+            } else {
+              options = [...options, ...extraObjs];
+            }
+          }
+        }
+      }
+
+      if (options.length === 0) {
+        options = buildLocalSqlCompletions(
+          fullSql,
+          context.pos,
+          linePrefix,
+          word,
+          schemaTablesRef.current,
+          false
+        );
+      }
+
+      if (options.length === 0) return null;
+
+      const typedPrefix = context.state.sliceDoc(resultFrom, resultTo).toLowerCase();
+
+      return {
+        from: resultFrom,
+        to: resultTo,
+        options,
+        filter: false,
+        getMatch: (completion) => {
+          if (!typedPrefix) return [];
+          const idx = completion.label.toLowerCase().indexOf(typedPrefix);
+          return idx >= 0 ? [idx, idx + typedPrefix.length] : [];
+        }
+      };
+    };
+
+    const backendCompletionExt = EditorState.languageData.of(() => [
+      {
+        autocomplete: stableSqlCompletionSource
+      }
     ]);
+
     const symbolHoverExt = hoverTooltip(
       async (view, pos) => {
+        if (languageRef.current !== 'sql') return null;
         const diagHit = findDiagnosticsAtPos(view.state.doc, pos, diagnosticsRef.current);
         const lookup = onLookupSymbolRef.current;
         const docStr = view.state.doc.toString();
@@ -733,6 +1047,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
 
     const symbolGotoExt = EditorView.domEventHandlers({
       mousedown: (event, view) => {
+        if (languageRef.current !== 'sql') return false;
         if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
         const lookup = onLookupSymbolRef.current;
         const gotoFn = onGotoSymbolRef.current;
@@ -753,15 +1068,6 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       }
     });
 
-    const sqlLangExt = onRequestCompletionsRef.current
-      ? new LanguageSupport(sqlDialect.language)
-      : sql({ dialect: sqlDialect, schema: schemaTables });
-
-    return [sqlLangExt, backendCompletionExt, symbolHoverExt, symbolGotoExt];
-  };
-
-  useEffect(() => {
-    if (!hostRef.current) return;
     const state = EditorState.create({
       doc: value,
       extensions: [
@@ -771,6 +1077,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
           maxRenderedOptions: 80,
           closeOnBlur: true,
           activateOnTyping: true,
+          activateOnTypingDelay: 25,
+          interactionDelay: 20,
+          selectOnOpen: true,
           addToOptions: [
             {
               render: (completion) => {
@@ -784,9 +1093,10 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
             }
           ]
         }),
-        foldGutter(),
-        bracketMatching(),
         diagnosticsField,
+        backendCompletionExt,
+        symbolHoverExt,
+        symbolGotoExt,
         Prec.highest(
           keymap.of([
             {
@@ -809,11 +1119,11 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
             },
             {
               key: 'Tab',
-              run: (view) => (completionStatus(view.state) ? acceptCompletion(view) : false)
+              run: (view) => (completionStatus(view.state) === 'active' ? acceptCompletion(view) : false)
             }
           ])
         ),
-        keymap.of([...defaultKeymap, indentWithTab]),
+        keymap.of([indentWithTab]),
         themeComp.current.of(buildThemeExt()),
         langComp.current.of(buildLangExt()),
         readOnlyComp.current.of([
@@ -904,7 +1214,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
       effects: langComp.current.reconfigure(buildLangExt())
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language, dialect, schemaTables]);
+  }, [language, dialect]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

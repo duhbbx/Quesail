@@ -1023,11 +1023,13 @@ private slots:
                 {QStringLiteral("database"), dbPath},
                 {QStringLiteral("sql"), aliasSql},
                 {QStringLiteral("cursor"), dotCursor},
+                {QStringLiteral("automatic"), true},
             });
         QVERIFY2(!compAlias.contains(QStringLiteral("error")),
                  qPrintable(QString::fromUtf8(QJsonDocument(compAlias).toJson(QJsonDocument::Compact))));
         const QJsonObject compAliasRes = compAlias.value(QStringLiteral("result")).toObject();
         QCOMPARE(compAliasRes.value(QStringLiteral("metadataFresh")).toBool(), true);
+        QCOMPARE(compAliasRes.value(QStringLiteral("suppressed")).toBool(), false);
         const QJsonArray compItems = compAliasRes.value(QStringLiteral("items")).toArray();
         bool sawEmailCol = false;
         for (const auto &v : compItems) {
@@ -1053,8 +1055,11 @@ private slots:
                 {QStringLiteral("database"), dbPath},
                 {QStringLiteral("sql"), clauseSql},
                 {QStringLiteral("cursor"), clauseSql.size()},
+                {QStringLiteral("automatic"), true},
             });
-        const QJsonArray clauseItems = compClause.value(QStringLiteral("result")).toObject().value(QStringLiteral("items")).toArray();
+        const QJsonObject compClauseRes = compClause.value(QStringLiteral("result")).toObject();
+        QCOMPARE(compClauseRes.value(QStringLiteral("suppressed")).toBool(), false);
+        const QJsonArray clauseItems = compClauseRes.value(QStringLiteral("items")).toArray();
         bool sawUsersTbl = false;
         for (const auto &v : clauseItems) {
             const QJsonObject item = v.toObject();

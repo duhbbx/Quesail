@@ -420,7 +420,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         const res = await api.diagnoseSql(asset.id, {
           driver: asset.driverKey,
           database,
-          schema: schemas[0] || undefined,
+          schema: schema || undefined,
           sql
         });
         setDiagnostics(res.diagnostics || []);
@@ -433,7 +433,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       }
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [asset, database, schemas, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
+  }, [asset, database, schema, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
 
   const handleRequestCompletions = useCallback(
     async ({
@@ -453,7 +453,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         {
           driver: asset.driverKey,
           database,
-          schema: schemas[0] || undefined,
+          schema: schema || undefined,
           sql: docSql,
           cursor,
           maxItems: 128,
@@ -462,7 +462,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         signal
       );
     },
-    [asset, database, schemas]
+    [asset, database, schema]
   );
 
   const jumpEditorTo = useCallback((line: number) => {
@@ -596,11 +596,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       return api.lookupSymbol(asset.id, {
         driver: asset.driverKey,
         database,
+        schema: schema || undefined,
         sql: docSql,
         cursor
       });
     },
-    [asset, database]
+    [asset, database, schema]
   );
 
   const executeSqlDirectly = useCallback(

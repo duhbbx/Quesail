@@ -1506,14 +1506,19 @@ export const api = {
       const raw = await request<CompleteSqlResponse>(
         `/workbench/${assetId}/complete-sql`,
         { method: 'POST', body: JSON.stringify(payload), signal },
-        () => ({
-          from: payload.cursor,
-          to: payload.cursor,
-          metadataFresh: true,
-          parsedScope: true,
-          suppressed: false,
-          items: []
-        })
+        () => {
+          const before = payload.sql.slice(0, payload.cursor);
+          const wordMatch = before.match(/[\w$]+$/);
+          const mockFrom = wordMatch ? payload.cursor - wordMatch[0].length : payload.cursor;
+          return {
+            from: mockFrom,
+            to: payload.cursor,
+            metadataFresh: true,
+            parsedScope: true,
+            suppressed: false,
+            items: []
+          };
+        }
       );
       return raw;
     } catch (err) {

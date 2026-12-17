@@ -4437,7 +4437,7 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
     if (resolvedSchema.isEmpty() && hasCatalog) {
         resolvedSchema = !snapshot->schema.isEmpty()
             ? snapshot->schema
-            : (!snapshot->searchPath.isEmpty() ? snapshot->searchPath.first() : QString());
+            : (snapshot->searchPath.size() == 1 ? snapshot->searchPath.first() : QString());
     }
     names.schema = resolvedSchema.toStdString();
     names.dialect = frontend->dialect;
