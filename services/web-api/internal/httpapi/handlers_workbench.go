@@ -1013,11 +1013,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
 		return
 	}
-	if isWrite {
-		prof.ReadOnly = false
-	} else {
-		prof.ReadOnly = true
-	}
+	prof.ReadOnly = worker.EffectiveReadOnly(asset.DriverKey, !isWrite)
 
 	maxRows := req.MaxRows
 	if maxRows <= 0 || maxRows > 5000 {

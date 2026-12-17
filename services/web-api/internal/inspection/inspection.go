@@ -221,7 +221,7 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 		User:         asset.Username,
 		Password:     sec.Password,
 		Environment:  asset.EnvTier,
-		ReadOnly:     asset.ReadOnly,
+		ReadOnly:     worker.EffectiveReadOnly(asset.DriverKey, asset.ReadOnly),
 		Options:      opts,
 	}, nil
 }

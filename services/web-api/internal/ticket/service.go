@@ -609,7 +609,7 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 			User:         asset.Username,
 			Password:     sec.Password,
 			Environment:  asset.EnvTier,
-			ReadOnly:     tkt.TicketKind == "data_export",
+			ReadOnly:     worker.EffectiveReadOnly(asset.DriverKey, tkt.TicketKind == "data_export"),
 			Options:      drivers.ApplyInstalledJarOption(s.driversDir, asset.DriverKey, sec.Options),
 		}
 

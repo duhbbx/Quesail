@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/quesail/quesail/services/web-api/internal/db"
@@ -95,9 +97,36 @@ func TestRedisCommandClassification(t *testing.T) {
 	}
 }
 
+func TestWorkerProfileMarshalReadOnly(t *testing.T) {
+	mongoProf := worker.Profile{Driver: "mongodb", ReadOnly: true}
+	rawMongo, err := json.Marshal(mongoProf)
+	if err != nil {
+		t.Fatalf("marshal mongo profile: %v", err)
+	}
+	if !strings.Contains(string(rawMongo), `"readOnly":false`) {
+		t.Fatalf("expected mongodb Profile to marshal readOnly:false, got %s", string(rawMongo))
+	}
+
+	pgProf := worker.Profile{Driver: "postgresql", ReadOnly: true}
+	rawPG, err := json.Marshal(pgProf)
+	if err != nil {
+		t.Fatalf("marshal postgresql profile: %v", err)
+	}
+	if !strings.Contains(string(rawPG), `"readOnly":true`) {
+		t.Fatalf("expected postgresql Profile to marshal readOnly:true, got %s", string(rawPG))
+	}
+}
+
 func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
+	var (
+		qMu          sync.Mutex
+		capturedArgs []worker.QueryParams
+	)
 	mockW := &worker.MockClient{
 		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+			qMu.Lock()
+			capturedArgs = append(capturedArgs, p)
+			qMu.Unlock()
 			return worker.QueryResult{
 				Columns:     []string{"document"},
 				ColumnTypes: []string{"json"},
@@ -198,7 +227,8 @@ func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
 		}
 	}
 
-	// 1) Prod MongoDB allows find, blocks insert with 403 ticket_required.
+	// 1) Prod MongoDB allows find & listIndexes with Profile.ReadOnly=false (C++ worker rejects client readOnly=true),
+	//    and still blocks insert / createIndexes with 403 ticket_required.
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
 		"database": "appdb",
 		"sql":      `{"find": "orders", "limit": 10}`,
@@ -208,13 +238,49 @@ func TestMongoAndRedisGovernanceProdVsDevAudit(t *testing.T) {
 	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
 		"database": "appdb",
+		"sql":      `{"listIndexes": "orders"}`,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on prod mongo listIndexes, got %d: %s", resp.StatusCode, string(raw))
+	}
+	qMu.Lock()
+	for _, qp := range capturedArgs {
+		if qp.Profile.ReadOnly {
+			qMu.Unlock()
+			t.Fatalf("expected MongoDB read query to pass Profile.ReadOnly=false to worker, got %+v", qp.Profile)
+		}
+	}
+	qMu.Unlock()
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "appdb",
 		"sql":      `{"insert": "orders", "documents": [{"a": 1}]}`,
 	})
 	if resp.StatusCode != 403 {
 		t.Fatalf("expected 403 blocking direct insert on prod mongo, got %d: %s", resp.StatusCode, string(raw))
 	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoProd.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "appdb",
+		"sql":      `{"createIndexes": "orders", "indexes": [{"key": {"a": 1}, "name": "idx_a"}]}`,
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 blocking direct createIndexes on prod mongo, got %d: %s", resp.StatusCode, string(raw))
+	}
 
-	// 2) Dev MongoDB allows write on granted "test" and records audit log with module=mongodb, action=mongo_insert.
+	// 2) Dev MongoDB listIndexes passes Profile.ReadOnly=false, write allows on granted "test" and records audit log.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoDev.ID+"/query", devTok.AccessToken, map[string]any{
+		"database": "test",
+		"sql":      `{"listIndexes": "orders"}`,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on dev mongo listIndexes, got %d: %s", resp.StatusCode, string(raw))
+	}
+	qMu.Lock()
+	lastDevRead := capturedArgs[len(capturedArgs)-1]
+	qMu.Unlock()
+	if lastDevRead.Profile.ReadOnly {
+		t.Fatalf("expected dev MongoDB listIndexes to pass Profile.ReadOnly=false, got %+v", lastDevRead.Profile)
+	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+mongoDev.ID+"/query", devTok.AccessToken, map[string]any{
 		"database": "test",
 		"sql":      `{"insert": "orders", "documents": [{"a": 1}]}`,

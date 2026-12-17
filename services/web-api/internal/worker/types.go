@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 const MaxFrameBytes = 16 * 1024 * 1024
@@ -46,6 +47,40 @@ type Profile struct {
 	TLSEnabled   bool              `json:"tlsEnabled"`
 	SSLMode      string            `json:"sslMode,omitempty"`
 	Options      map[string]string `json:"options,omitempty"`
+}
+
+// RejectsClientReadOnlyFlag reports whether the C++ worker connection validator
+// rejects client-side readOnly=true for this driver because it has no session-level
+// READ ONLY toggle and expects server-side account privileges instead.
+func RejectsClientReadOnlyFlag(driverKey string) bool {
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	for _, kw := range []string{
+		"mongo", "documentdb",
+		"clickhouse", "tdengine", "cnosdb", "databend",
+		"trino", "presto", "nebula", "iotdb",
+		"cassandra", "scylla", "hive", "spark",
+	} {
+		if strings.Contains(d, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveReadOnly returns the readOnly flag safe to pass to quesail-worker for
+// the given driverKey while preserving server-side Go control-plane guards.
+func EffectiveReadOnly(driverKey string, wantReadOnly bool) bool {
+	return wantReadOnly && !RejectsClientReadOnlyFlag(driverKey)
+}
+
+type profileAlias Profile
+
+// MarshalJSON normalizes ReadOnly so drivers whose worker validator rejects
+// client-side readOnly=true never fail read operations before reaching the engine.
+func (p Profile) MarshalJSON() ([]byte, error) {
+	alias := profileAlias(p)
+	alias.ReadOnly = EffectiveReadOnly(p.Driver, p.ReadOnly)
+	return json.Marshal(alias)
 }
 
 // String redacts transient decrypted credentials.
