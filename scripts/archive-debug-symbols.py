@@ -15,8 +15,20 @@ from pathlib import Path
 
 
 def archive_macos(bin_dir: Path, out_archive: Path, best_effort: bool) -> int:
-    candidates = [bin_dir / "quesail", bin_dir / "quesail-cli"]
-    existing = [p for p in candidates if p.is_file()]
+    candidates = [
+        bin_dir / "quesail",
+        bin_dir / "quesail.app" / "Contents" / "MacOS" / "quesail",
+        bin_dir / "quesail-cli",
+        bin_dir / "libquesail_core.dylib",
+        bin_dir / "libquesail_sql_frontend.dylib",
+        bin_dir / "libquesail_sql_optimizer.dylib",
+    ]
+    existing: list[Path] = []
+    seen_names: set[str] = set()
+    for p in candidates:
+        if p.is_file() and p.name not in seen_names:
+            existing.append(p)
+            seen_names.add(p.name)
     if not existing:
         if best_effort:
             print(f"No macOS binaries found under {bin_dir}; skipping symbol archive.")
@@ -55,7 +67,13 @@ def archive_macos(bin_dir: Path, out_archive: Path, best_effort: bool) -> int:
 
 
 def archive_linux(build_dir: Path, out_archive: Path, best_effort: bool) -> int:
-    candidates = [build_dir / "quesail", build_dir / "quesail-cli"]
+    candidates = [
+        build_dir / "quesail",
+        build_dir / "quesail-cli",
+        build_dir / "libquesail_core.so",
+        build_dir / "libquesail_sql_frontend.so",
+        build_dir / "libquesail_sql_optimizer.so",
+    ]
     existing = [p for p in candidates if p.is_file()]
     if not existing:
         if best_effort:

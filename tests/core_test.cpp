@@ -1466,7 +1466,7 @@ private slots:
 
         for (const auto pkg : {
                  DriverPackage::OceanBaseOracle, DriverPackage::Firebird, DriverPackage::Ignite3,
-                 DriverPackage::IoTDb, DriverPackage::YashanDb, DriverPackage::GBase8s,
+                 DriverPackage::IoTDb, DriverPackage::PostgreSql, DriverPackage::YashanDb, DriverPackage::GBase8s,
                  DriverPackage::XuguDb, DriverPackage::H2Legacy, DriverPackage::HsqlDb,
                  DriverPackage::Derby, DriverPackage::Informix, DriverPackage::DatabricksSql,
                  DriverPackage::SapHana, DriverPackage::Teradata, DriverPackage::Vertica,
@@ -1479,6 +1479,19 @@ private slots:
             QCOMPARE(spec.url.host(), QStringLiteral("repo.maven.apache.org"));
             QCOMPARE(spec.sha256.size(), 32);
             QVERIFY(!spec.archive);
+        }
+        {
+            const auto pg = driverDownload(DriverPackage::PostgreSql);
+            QCOMPARE(pg.asset, QStringLiteral("postgresql-42.7.5.jar"));
+            QCOMPARE(pg.sha256.size(), 32);
+            QVERIFY(!pg.archive);
+            QVERIFY(quesail::hasNativeDriverCompiled(DatabaseKind::SQLite));
+            if (quesail::hasNativeDriverCompiled(DatabaseKind::PostgreSQL)) {
+                QVERIFY(!quesail::managedPackageForDriver(DatabaseKind::PostgreSQL).has_value());
+            } else {
+                QCOMPARE(quesail::managedPackageForDriver(DatabaseKind::PostgreSQL),
+                         std::optional<DriverPackage>(DriverPackage::PostgreSql));
+            }
         }
         {
             const auto impala = driverDownload(DriverPackage::Impala);

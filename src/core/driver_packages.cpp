@@ -1,5 +1,6 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/native_wire_profiles.hpp"
 #include "quesail/version.hpp"
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
@@ -96,6 +97,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::Spanner: return QStringLiteral("spanner");
     case DriverPackage::Oracle: return QStringLiteral("oracle");
     case DriverPackage::SqlServer: return QStringLiteral("sqlserver");
+    case DriverPackage::PostgreSql: return QStringLiteral("postgresql");
     case DriverPackage::OceanBaseOracle: return QStringLiteral("oceanbase-oracle");
     case DriverPackage::Firebird: return QStringLiteral("firebird");
     case DriverPackage::Ignite3: return QStringLiteral("ignite3");
@@ -435,6 +437,15 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::SpannerPostgres: return DriverPackage::Spanner;
     case DatabaseKind::Oracle: return DriverPackage::Oracle;
     case DatabaseKind::SQLServer: return DriverPackage::SqlServer;
+    case DatabaseKind::PostgreSQL:
+    case DatabaseKind::PolarDbPostgres:
+    case DatabaseKind::CockroachDb:
+    case DatabaseKind::YugabyteDb:
+#ifdef QUESAIL_HAS_POSTGRES
+        return std::nullopt;
+#else
+        return DriverPackage::PostgreSql;
+#endif
     case DatabaseKind::OceanBaseOracle: return DriverPackage::OceanBaseOracle;
     case DatabaseKind::Firebird: return DriverPackage::Firebird;
     case DatabaseKind::Ignite3: return DriverPackage::Ignite3;
@@ -466,7 +477,14 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper: return DriverPackage::ZooKeeperWorker;
     case DatabaseKind::DuckDb: return DriverPackage::DuckDbWorker;
     case DatabaseKind::NebulaGraph: return DriverPackage::NebulaWorker;
-    default: return std::nullopt;
+    default:
+#ifndef QUESAIL_HAS_POSTGRES
+        if (usesNativePostgres(kind))
+            return DriverPackage::PostgreSql;
+        if (const auto* wire = nativeWireProfile(kind); wire && wire->protocol == DatabaseKind::PostgreSQL)
+            return DriverPackage::PostgreSql;
+#endif
+        return std::nullopt;
     }
 }
 
@@ -708,6 +726,9 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::SqlServer:
         return jar("com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar",
                    "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6");
+    case DriverPackage::PostgreSql:
+        return jar("org/postgresql/postgresql/42.7.5/postgresql-42.7.5.jar",
+                   "69020b3bd20984543e817393f2e6c01a890ef2e37a77dd11d6d8508181d079ab");
     case DriverPackage::OceanBaseOracle:
         return jar("com/oceanbase/oceanbase-client/2.4.19/oceanbase-client-2.4.19.jar",
                    "d7c1511600b3e82e4c0dc5d426ec43aa39be9501fc6550713cb1c1a964d2ba60");

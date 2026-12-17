@@ -1,9 +1,24 @@
-add_library(quesail_sql_optimizer STATIC optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp memo_rules.cpp memo_cost.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp hep_aggregate.cpp hep_join.cpp hep_union.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp plan_compare.cpp lint.cpp)
+set(_quesail_sql_optimizer_type STATIC)
+if(QUESAIL_SHARED_CORE)
+    set(_quesail_sql_optimizer_type SHARED)
+endif()
+add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type} optimizer.cpp dialect_policy.cpp rex.cpp logical.cpp memo.cpp memo_rules.cpp memo_cost.cpp join_order.cpp calc.cpp advice.cpp dump.cpp rel_metadata.cpp hep.cpp hep_aggregate.cpp hep_join.cpp hep_union.cpp interpreter.cpp local_numeric.cpp materialized_view.cpp plan_sql.cpp plan_compare.cpp lint.cpp)
 target_include_directories(quesail_sql_optimizer PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_frontend)
 set_target_properties(quesail_sql_optimizer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON AUTOMOC OFF)
+if(QUESAIL_SHARED_CORE)
+    set_target_properties(quesail_sql_optimizer PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(APPLE)
+        set_target_properties(quesail_sql_optimizer PROPERTIES
+            MACOSX_RPATH ON
+            INSTALL_NAME_DIR "@rpath"
+            INSTALL_RPATH "@loader_path")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(quesail_sql_optimizer PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
+endif()
 if(MSVC)
  target_compile_options(quesail_sql_optimizer PRIVATE /W4 /utf-8)
 else()

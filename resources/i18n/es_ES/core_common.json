@@ -5393,6 +5393,7 @@
     "请先单独保存索引的表空间变更": "Guarde primero por separado los cambios del espacio de tablas del índice",
     "请先在 SQL 草稿中选择新的表同义词。": "Seleccione primero un nuevo sinónimo de tabla en el borrador SQL.",
     "请先在隔离测试实例重放验证并核对误操作精确位点/时间，再将修复数据回灌生产库。": "Reproduzca y valide primero en una instancia de prueba aislada comprobando la posición o el instante exacto del error antes de reinyectar los datos reparados en producción.",
+    "请先在驱动管理中下载或导入 PostgreSQL JDBC 驱动。": "Descargue o importe primero el controlador JDBC de PostgreSQL en el Administrador de controladores.",
     "请先处理禁用的 Derby 触发器，再导出可重放脚本。": "Gestione primero los disparadores de Derby deshabilitados antes de exportar un script reproducible.",
     "请先完成并通过环境检查": "Complete y supere primero la comprobación del entorno",
     "请先打开连接，再搜索当前目录。": "Abra primero la conexión antes de buscar en el catálogo actual.",

@@ -189,6 +189,7 @@ bool isPostQuantumTlsUnsupportedError(const QString &errorMessage);
 QString decodeLegacySingleByteText(const QByteArray &bytes, const QString &charsetName);
 QVector<DriverInfo> driverRegistry();
 QVector<DatabaseKind> availableDrivers();
+bool hasNativeDriverCompiled(DatabaseKind kind);
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);
 }
 Q_DECLARE_METATYPE(quesail::OracleInput)

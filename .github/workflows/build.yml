@@ -131,7 +131,6 @@ jobs:
               macos_matrix = [
                   {"edition": "Arm", "runner": "macos-15", "architectures": "arm64"},
                   {"edition": "Intel", "runner": "macos-15-intel", "architectures": "x86_64"},
-                  {"edition": "Universal", "runner": "macos-15", "architectures": "arm64;x86_64"},
               ]
               windows_matrix = [
                   {
@@ -288,6 +287,9 @@ jobs:
         with:
           version: '6.8.3'
           modules: qt5compat qtwebsockets
+      - name: Install native driver dependencies (Homebrew)
+        if: matrix.edition != 'Universal'
+        run: brew install --quiet pkg-config libssh2 libpq mysql-client
       - name: Build and package
         env:
           ARCHITECTURES: ${{ matrix.architectures }}
@@ -302,10 +304,15 @@ jobs:
         run: |
           export QUESAIL_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           dependency_args=()
+          prefix_path="$QT_ROOT_DIR"
           if [[ "$EDITION" == Universal ]]; then
             # The runner's Homebrew libraries only contain its host architecture.
             dependency_args+=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
               -DQUESAIL_WITH_SSH=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
+          else
+            export PKG_CONFIG_PATH="$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix libpq)/lib/pkgconfig:$(brew --prefix mysql-client)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+            prefix_path="${QT_ROOT_DIR};$(brew --prefix libssh2);$(brew --prefix libpq);$(brew --prefix openssl@3)"
+            dependency_args+=(-DQUESAIL_MYSQL_CLIENT_ROOT="$(brew --prefix mysql-client)")
           fi
           if command -v ccache >/dev/null 2>&1; then
             ccache -z || true
@@ -316,16 +323,25 @@ jobs:
             )
           fi
           cmake -S . -B "$QUESAIL_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
+            -DCMAKE_PREFIX_PATH="$prefix_path" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DBUILD_TESTING=OFF -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON \
             -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_WITH_SQLSERVER=OFF "${dependency_args[@]}"
+          if [[ "$EDITION" != Universal ]]; then
+            for flag in QUESAIL_SSH_ENABLED QUESAIL_POSTGRES_ENABLED QUESAIL_MYSQL_ENABLED; do
+              if ! grep -Eq "^${flag}:INTERNAL=(TRUE|1|ON)$" "$QUESAIL_BUILD_DIR/CMakeCache.txt"; then
+                echo "ERROR: Expected $flag to be enabled for macOS $EDITION" >&2
+                grep -E '^(QUESAIL_.*_ENABLED|LIBSSH2_FOUND|PostgreSQL_FOUND|MYSQL_FOUND)' "$QUESAIL_BUILD_DIR/CMakeCache.txt" >&2 || true
+                exit 1
+              fi
+            done
+          fi
           ./scripts/package-macos.sh
           if command -v ccache >/dev/null 2>&1; then
             ccache -s || true
           fi
           IFS=';' read -r -a architectures <<< "$ARCHITECTURES"
           lipo dist/Quesail.app/Contents/MacOS/quesail -verify_arch "${architectures[@]}"
-          python3 scripts/archive-debug-symbols.py macos dist/Quesail.app/Contents/MacOS dist/debug-symbols/Quesail-macOS-${{ matrix.edition }}-dSYM.tar.gz --best-effort
+          python3 scripts/archive-debug-symbols.py macos "$QUESAIL_BUILD_DIR" dist/debug-symbols/Quesail-macOS-${{ matrix.edition }}-dSYM.tar.gz --best-effort
           for f in dist/*.zip dist/*.pkg; do
             [[ -f "$f" ]] && (cd dist && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
           done
@@ -337,15 +353,48 @@ jobs:
             dist/*.zip.sha256
             dist/*.pkg
             dist/*.pkg.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-macOS-${{ matrix.edition }}
+          path: dist/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: DebugSymbols-macOS-${{ matrix.edition }}
           path: dist/debug-symbols/*
           if-no-files-found: ignore
+
+  macos-universal:
+    needs: [changes, macos]
+    if: needs.changes.outputs.code_changed == 'true' && needs.changes.outputs.mode == 'full' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
+    name: macOS Universal
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Quesail-macOS-Arm
+          path: artifacts/arm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Quesail-macOS-Intel
+          path: artifacts/intel
+      - name: Merge Arm and Intel app bundles into Universal binary
+        run: |
+          chmod +x scripts/merge-macos-universal.sh
+          ./scripts/merge-macos-universal.sh artifacts/arm artifacts/intel dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-macOS-Universal
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.pkg
+            dist/*.pkg.sha256
+          if-no-files-found: error
 
   windows:
     needs: [changes]
@@ -359,7 +408,9 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore sccache
+        id: sccache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.sccache
           key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
@@ -431,9 +482,15 @@ jobs:
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
               "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
               "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
-              -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF `
+              -DQUESAIL_ENABLE_PCH=OFF `
+              -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF `
               @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED')) {
+              if (-not (Select-String -Path build/CMakeCache.txt -Pattern "^${flag}:INTERNAL=(TRUE|1|ON)$")) {
+                throw "Expected $flag to be enabled for Windows $($env:EDITION)"
+              }
+            }
             cmake --build build --target quesail quesail-cli --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally {
@@ -442,10 +499,16 @@ jobs:
               sccache --stop-server | Out-Null
             }
           }
+          if (-not (Test-Path 'build/libmariadb.dll')) { throw 'Expected bundled build/libmariadb.dll for legacy Windows' }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$($env:EDITION)-x64/quesail.exe" --verify-drivers "sqlite:native,ssh,mysql:native,sqlserver:native,postgresql,jdbc"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cliOut = & "dist/Quesail-Win$($env:EDITION)-x64/quesail-cli.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Win$($env:EDITION) CLI shim version: $cliOut"
           if ($env:EDITION -eq '7') {
-            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows7-x86_64
+            & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist/components windows7-x86_64
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Build and deploy modern edition
@@ -482,8 +545,13 @@ jobs:
           try {
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc /bigobj" `
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
-              -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
+              -DBUILD_TESTING=OFF -DQUESAIL_ENABLE_PCH=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED', 'QUESAIL_POSTGRES_ENABLED')) {
+              if (-not (Select-String -Path build/CMakeCache.txt -Pattern "^${flag}:INTERNAL=(TRUE|1|ON)$")) {
+                throw "Expected $flag to be enabled for modern Windows"
+              }
+            }
             cmake --build build --target quesail quesail-cli --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & "$env:pythonLocation/python.exe" scripts/archive-debug-symbols.py windows build "dist/debug-symbols/Quesail-Win$($env:EDITION)-x64-PDB.zip" --best-effort
@@ -528,12 +596,24 @@ jobs:
             Where-Object { Test-Path "$_/vcruntime140.dll" } |
             Select-Object -First 1
           if (-not $redist) { throw 'Official Visual C++ redistributable DLLs unavailable' }
-          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime "$stage/quesail.exe"
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-translations "$stage/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zhQm = "$env:QT_ROOT_DIR/translations/qtbase_zh_CN.qm"
+          if (Test-Path $zhQm) {
+            New-Item -ItemType Directory -Path "$stage/translations" -Force | Out-Null
+            Copy-Item $zhQm "$stage/translations/" -Force
+          }
           Copy-Item "$redist/*.dll" $stage
-          Copy-Item LICENSE,NOTICE $stage
-          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe"
+          & "$env:pythonLocation/python.exe" scripts/deploy-windows-native-deps.py build $stage
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$stage/libmariadb.dll")) { throw 'Expected libmariadb.dll in Windows stage' }
+          if (-not (Test-Path "$stage/libpq.dll")) { throw 'Expected libpq.dll in Windows stage' }
+          Copy-Item LICENSE,NOTICE $stage
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe" --verify-drivers "sqlite:native,ssh,mysql:native,postgresql:native,sqlserver:native,oracle:native,jdbc"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cliOut = & "$stage/quesail-cli.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Modern Windows CLI shim version: $cliOut"
 
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
           $editionList = $env:EDITIONS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
@@ -541,9 +621,11 @@ jobs:
             $package = "dist/Quesail-Win$ed-x64"
             if (Test-Path $package) { Remove-Item $package -Recurse -Force }
             Copy-Item $stage $package -Recurse -Force
-            Compress-Archive "$package/*" "dist/Quesail-$version-Win$ed-x64-Portable.zip" -Force
+            $portableZip = "dist/Quesail-$version-Win$ed-x64-Portable.zip"
+            & "$env:pythonLocation/python.exe" -c "import pathlib, sys, zipfile; src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]); z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()" "$package" "$portableZip"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ($ed -eq '10') {
-              & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
+              & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist/components windows-x86_64
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
           }
@@ -566,7 +648,12 @@ jobs:
             if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
             $setup = Start-Process $output -ArgumentList '/S', "/D=$testDir" -Wait -PassThru
             if ($setup.ExitCode -or -not (Test-Path "$testDir/application/quesail.exe")) { throw "Installer smoke test failed for Win$ed" }
-            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe"
+            $verifyDrivers = if ('${{ matrix.legacy }}' -eq 'true') {
+              'sqlite:native,ssh,mysql:native,sqlserver:native,postgresql,jdbc'
+            } else {
+              'sqlite:native,ssh,mysql:native,postgresql:native,sqlserver:native,oracle:native,jdbc'
+            }
+            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe" --verify-drivers $verifyDrivers
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $uninstall = Start-Process "$testDir/Uninstall.exe" /S -Wait -PassThru
             if ($uninstall.ExitCode -or (Test-Path "$testDir/application/quesail.exe")) { throw "Uninstaller smoke test failed for Win$ed" }
@@ -584,15 +671,24 @@ jobs:
             dist/*.zip.sha256
             dist/*.exe
             dist/*.exe.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-Win${{ matrix.edition }}-x64
+          path: dist/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: DebugSymbols-Win${{ matrix.edition }}-x64
           path: dist/debug-symbols/*
           if-no-files-found: ignore
+      - name: Save sccache
+        if: always() && steps.sccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.sccache
+          key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
 
   linux:
     needs: [changes]
@@ -669,6 +765,8 @@ jobs:
             if [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               dnf -y "${repo_args[@]}" install /src/dist/"$EDITION"/*.rpm
               QT_QPA_PLATFORM=offscreen /usr/bin/quesail --version
+              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-app-icon
+              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-drivers sqlite:native,ssh,mysql:native,postgresql:native,oracle:native,jdbc
               /usr/bin/quesail-cli --version
             fi
           '
@@ -698,6 +796,11 @@ jobs:
             dist/${{ matrix.edition }}/*.tar.gz
             dist/${{ matrix.edition }}/*.tar.gz.sha256
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-Components-${{ matrix.edition }}-${{ matrix.arch }}
+          path: dist/${{ matrix.edition }}/components/*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

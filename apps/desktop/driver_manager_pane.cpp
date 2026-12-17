@@ -61,7 +61,8 @@ bool supportsManagedJdbc(DatabaseKind kind) {
     return quesail::usesJdbcDriver(kind) ||
            ((kind == DatabaseKind::Oracle || kind == DatabaseKind::SQLServer ||
              kind == DatabaseKind::OceanBaseOracle || kind == DatabaseKind::Firebird ||
-             kind == DatabaseKind::Ignite3 || kind == DatabaseKind::IoTDb) &&
+             kind == DatabaseKind::Ignite3 || kind == DatabaseKind::IoTDb ||
+             quesail::managedPackageForDriver(kind) == DriverPackage::PostgreSql) &&
             quesail::jdbcBridgeSupported());
 }
 
@@ -384,6 +385,25 @@ QVector<DriverEntry> driverEntries() {
                 entry.installed = !dir.isEmpty() &&
                     QFileInfo(QDir(dir).filePath(quesail::redisPackageLibraryName())).isFile();
                 if (!info.ready) entry.state = State::Setup;
+            }
+            break;
+        case DatabaseKind::PostgreSQL:
+            entry.docsUrl = QUrl(QStringLiteral("https://jdbc.postgresql.org/documentation/"));
+            [[fallthrough]];
+        case DatabaseKind::PolarDbPostgres:
+        case DatabaseKind::CockroachDb:
+        case DatabaseKind::YugabyteDb:
+        case DatabaseKind::TimescaleDb:
+        case DatabaseKind::IvorySql:
+        case DatabaseKind::MogDb:
+            if (info.tier == quesail::DriverTier::ManagedJdbc &&
+                managedPkg == DriverPackage::PostgreSql &&
+                quesail::jdbcBridgeSupported()) {
+                entry.transport = QStringLiteral("JDBC");
+                entry.package = DriverPackage::PostgreSql;
+                entry.localJar = quesail::managedJdbcJar(info.id);
+                entry.installed = !entry.localJar.isEmpty();
+                entry.state = (info.ready && entry.installed) ? State::Available : State::Setup;
             }
             break;
         default:

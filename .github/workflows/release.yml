@@ -12,6 +12,11 @@ on:
         description: Release tag (e.g. v0.61.0 or v0.61.0-beta.1)
         required: true
         type: string
+      reuse_run_id:
+        description: Optional completed Tagged Release run ID whose platform artifacts to reuse
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -28,14 +33,21 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       notes_path: ${{ steps.meta.outputs.notes_path }}
+      reuse_run_id: ${{ steps.meta.outputs.reuse_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: meta
         run: |
+          reuse_run_id=""
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             tag="${{ inputs.tag }}"
+            reuse_run_id="${{ inputs.reuse_run_id }}"
+            if [[ -n "$reuse_run_id" && ! "$reuse_run_id" =~ ^[0-9]+$ ]]; then
+              echo "Invalid reuse_run_id: $reuse_run_id (expected numeric GitHub Actions run ID)" >&2
+              exit 1
+            fi
           else
             tag="${{ github.ref_name }}"
           fi
@@ -73,6 +85,7 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "notes_path=$notes" >> "$GITHUB_OUTPUT"
+          echo "reuse_run_id=$reuse_run_id" >> "$GITHUB_OUTPUT"
       - name: Run secret & UI/i18n/theme checks
         run: |
           python3 scripts/check-staged-secrets.py --all
@@ -80,6 +93,7 @@ jobs:
 
   build-desktop:
     needs: verify-tag
+    if: needs.verify-tag.outputs.reuse_run_id == ''
     uses: ./.github/workflows/build.yml
     with:
       platform: all
@@ -87,6 +101,7 @@ jobs:
 
   publish-release:
     needs: [verify-tag, build-desktop]
+    if: always() && needs.verify-tag.result == 'success' && (needs.build-desktop.result == 'success' || (needs.verify-tag.outputs.reuse_run_id != '' && needs.build-desktop.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -108,7 +123,7 @@ jobs:
           CHANNEL: ${{ needs.verify-tag.outputs.channel }}
           IS_PRERELEASE: ${{ needs.verify-tag.outputs.is_prerelease }}
           NOTES_PATH: ${{ needs.verify-tag.outputs.notes_path }}
-          RUN_ID: ${{ github.run_id }}
+          RUN_ID: ${{ needs.verify-tag.outputs.reuse_run_id != '' && needs.verify-tag.outputs.reuse_run_id || github.run_id }}
           OSS_DRIVER_CACHE: ${{ runner.temp }}/oss-driver-cache
         run: |
           stage="$(mktemp -d)"
@@ -159,6 +174,8 @@ jobs:
           win11_portable="$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Portable.zip"
           if [[ -f "$win11_portable" ]]; then
             win_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz" ]] && \
+              win_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows-x86_64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz" ]] && \
               win_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows-x86_64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \
@@ -170,8 +187,26 @@ jobs:
               --output "$stage/upload/Quesail-${BASE_VERSION}-Win11-x64-Full-OSS-Portable.zip"
           fi
 
+          win7_portable="$stage/upload/Quesail-${BASE_VERSION}-Win7-x64-Portable.zip"
+          if [[ -f "$win7_portable" ]]; then
+            win7_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows7-x86_64.zip" ]] && \
+              win7_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-windows7-x86_64.zip")
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows7-x86_64.tar.gz" ]] && \
+              win7_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-windows7-x86_64.tar.gz")
+            python3 scripts/bundle-offline-drivers.py assemble-full \
+              --platform windows \
+              --tier oss \
+              --portable "$win7_portable" \
+              --drivers-dir "$stage/oss-drivers/components" \
+              "${win7_args[@]}" \
+              --output "$stage/upload/Quesail-${BASE_VERSION}-Win7-x64-Full-OSS-Portable.zip"
+          fi
+
           if [[ -f "$universal_linux" ]]; then
             linux_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz" ]] && \
+              linux_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz" ]] && \
               linux_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-x86_64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \
@@ -185,6 +220,8 @@ jobs:
 
           if [[ -f "$universal_linux_arm" ]]; then
             linux_arm_args=()
+            [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz" ]] && \
+              linux_arm_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz")
             [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz" ]] && \
               linux_arm_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-arm64.tar.gz")
             python3 scripts/bundle-offline-drivers.py assemble-full \
@@ -206,16 +243,23 @@ jobs:
             --notes "$NOTES_PATH" \
             --write-release-notes "$stage/release-notes.md"
 
+          mkdir -p "$stage/aliases"
+          python3 scripts/create-release-aliases.py --src-dir "$stage/upload" --out-dir "$stage/aliases"
+
+          shopt -s nullglob
+          upload_files=("$stage/upload/"* "$stage/aliases/"*)
+          shopt -u nullglob
+
           prerelease_flag=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             prerelease_flag=(--prerelease)
           fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$stage/upload/"* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "${upload_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --notes-file "$stage/release-notes.md" "${prerelease_flag[@]}" --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "$stage/upload/"* \
+            gh release create "$TAG" "${upload_files[@]}" \
               --title "Quesail $VERSION" \
               --notes-file "$stage/release-notes.md" \
               "${prerelease_flag[@]}" \

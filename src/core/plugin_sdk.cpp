@@ -15,7 +15,7 @@
 #include <QVariant>
 #include <tuple>
 
-#if (defined(QUESAIL_HAS_MYSQL) || (!defined(Q_OS_WIN) && !defined(Q_OS_MACOS))) && defined(__has_include)
+#if defined(QUESAIL_HAS_OPENSSL_CRYPTO) && defined(__has_include)
 #if __has_include(<openssl/evp.h>)
 #include <openssl/crypto.h>
 #include <openssl/evp.h>

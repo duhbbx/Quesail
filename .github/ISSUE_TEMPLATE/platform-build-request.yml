@@ -1,0 +1,71 @@
+name: Platform / Build Request（平台构建需求）
+description: Request a prebuilt installer or portable package for an OS, Linux distribution, or CPU architecture not yet listed in the Download Matrix.（申请暂未提供的操作系统、发行版或 CPU 架构构建产物）
+title: "[Platform]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the **Download Matrix** does not include a prebuilt package for your OS, Linux distribution, or CPU architecture, please fill in the details below so we can evaluate adding it to the CI build matrix.
+        如果在下载矩阵中没有找到适合你系统的安装包或便携包，请填写以下环境信息，我们会评估并将其加入自动化构建。
+
+  - type: dropdown
+    id: os_family
+    attributes:
+      label: Operating System / 操作系统家族
+      options:
+        - Windows (7 / 8 / 10 / 11 / Server)
+        - macOS
+        - Linux (Ubuntu / Debian / Mint)
+        - Linux (RHEL / Rocky / AlmaLinux / Fedora / CentOS)
+        - Linux (Kylin / UOS / openEuler / Deepin)
+        - Linux (Arch / openSUSE / Alpine / Other)
+        - Other (FreeBSD / etc.)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: CPU Architecture / CPU 架构
+      options:
+        - x86_64 (amd64)
+        - arm64 (aarch64)
+        - loongarch64 (龙芯 LoongArch)
+        - riscv64
+        - x86 (32-bit)
+        - mips64el
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: Exact OS & Version / 具体系统与版本
+      description: e.g. Ubuntu 20.04 LTS (glibc 2.31), Kylin V10 SP1, openEuler 24.03, Windows 10 LTSC 2019
+      placeholder: "Ubuntu 20.04 / Kylin V10 / openEuler 24.03..."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: package_format
+    attributes:
+      label: Preferred Package Format / 期望的产物格式
+      options:
+        - label: Portable archive（免安装绿色便携包 .zip / .tar.gz）
+        - label: System installer（系统安装器 Setup.exe / .pkg / .deb / .rpm / .pkg.tar.zst）
+        - label: Full-OSS offline bundle（含 JRE 与开源驱动的离线全量包）
+
+  - type: textarea
+    id: environment_info
+    attributes:
+      label: System Details (Optional) / 环境信息（可选）
+      description: Output of `uname -a`, `/etc/os-release`, or `ldd --version` on Linux; Windows build number on Windows.
+      render: shell
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context / 补充说明
+      description: Any required database drivers, proxy/air-gapped constraints, or runtime issues encountered with existing packages.
