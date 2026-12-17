@@ -954,7 +954,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
       return i < terms.size() && terms[i]->kind == TokenKind::Word ? fold(terms[i]->value) : std::string{};
     };
     static const std::set<std::string_view> clauses{
-        "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "ON", "GROUP", "HAVING",
+        "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "PREWHERE", "ON", "GROUP", "HAVING",
         "ORDER", "LIMIT", "OFFSET", "FETCH", "WINDOW", "UNION", "EXCEPT",
         "INTERSECT", "INTO", "FOR", "RETURNING", "QUALIFY", "CONNECT", "START",
         "USING", "SET", "VALUES", "UPDATE", "DELETE", "MERGE", "WHEN", "THEN",
@@ -976,7 +976,10 @@ auto Completer::predicateOperatorGrammar() -> bool {
     const auto clause = word(head);
     const bool hierarchyGrammar = dialect == Dialect::Oracle || dialect == Dialect::Exasol;
     const bool hierarchyClause = hierarchyGrammar && (clause == "CONNECT" || clause == "START");
-    bool allowedClause = clause == "WHERE" || clause == "HAVING" || clause == "QUALIFY" || hierarchyClause;
+    const bool clickHousePrewhere =
+        options.language.extension == SqlExtension::ClickHouse && clause == "PREWHERE";
+    bool allowedClause = clause == "WHERE" || clause == "HAVING" || clause == "QUALIFY" ||
+                         hierarchyClause || clickHousePrewhere;
     if (clause == "ON") {
       for (std::size_t i = 0; i < head; ++i) {
         const auto w = word(i);
@@ -4659,6 +4662,10 @@ void Completer::grammar() {
         expect = Expect::Relation;
         return;
       }
+      if (options.language.extension == SqlExtension::Dameng &&
+          nameSite.kind == NameCompletionKind::None &&
+          predicateOperatorGrammar())
+        return;
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())
         keywordChoices = std::move(nameSite.keywords);
       punctuationCompletion = nameSite.keywordPunctuation;

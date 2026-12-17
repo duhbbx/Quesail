@@ -36,9 +36,9 @@ void Completer::partialScope() {
       }
     }
     static const std::set<std::string> clauses = {
-        "WHERE", "GROUP", "HAVING", "ORDER", "WINDOW", "QUALIFY", "LIMIT", "OFFSET",
+        "WHERE", "PREWHERE", "GROUP", "HAVING", "ORDER", "WINDOW", "QUALIFY", "LIMIT", "OFFSET",
         "FETCH", "RETURNING", "OUTPUT", "SET", "VALUES", "UNION", "EXCEPT", "INTERSECT",
-        "FOR", "LOCK", "END"};
+        "CONNECT", "START", "FOR", "LOCK", "END"};
     static const std::set<std::string> joinWords = {
         "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "ON", "USING", "APPLY"};
     const auto canName = [&](std::size_t i) {

@@ -16183,6 +16183,133 @@ void phase21CrossDialectLosslessFormatting() {
   }
 }
 
+void phase22DeterministicFuzzSuite() {
+  struct SeedCase {
+    Dialect dialect;
+    SqlExtension extension;
+    std::string sql;
+  };
+  const std::vector<SeedCase> seeds{
+      {Dialect::PostgreSQL, SqlExtension::None,
+       "WITH c AS (SELECT id, email FROM customers WHERE city = '杭州') "
+       "SELECT c.id, CASE WHEN c.email LIKE '%a%' THEN 1 ELSE 0 END FROM c ORDER BY c.id LIMIT 10;"},
+      {Dialect::PostgreSQL, SqlExtension::None,
+       "SELECT a， b FROM t WHERE name ＝ ‘你好，世界’；"},
+      {Dialect::MySQL, SqlExtension::None,
+       "INSERT INTO users (id, name) VALUES (1, '张三'), (2, '李四') ON DUPLICATE KEY UPDATE name = VALUES(name);"},
+      {Dialect::Oracle, SqlExtension::None,
+       "DECLARE v_n NUMBER; BEGIN FOR r IN (SELECT employee_id FROM employees START WITH manager_id IS NULL CONNECT BY PRIOR employee_id = manager_id) LOOP v_n := r.employee_id; END LOOP; END;"},
+      {Dialect::SQLServer, SqlExtension::None,
+       "DECLARE @x INT = 1; SELECT TOP (5) u.id FROM dbo.users u CROSS APPLY (SELECT TOP (1) o.id FROM dbo.orders o WHERE o.user_id = u.id) a WHERE u.name LIKE N'%测试%';"},
+      {Dialect::SQLite, SqlExtension::None,
+       "UPDATE users SET name = 'ok' WHERE id IN (1, 2, 3) AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id = users.id);"},
+      {Dialect::MySQL, SqlExtension::ClickHouse,
+       "SELECT e.id FROM events AS e FINAL PREWHERE e.tenant_id = 2 WHERE e.code IN ('a', 'b') SETTINGS max_threads = 2;"},
+      {Dialect::PostgreSQL, SqlExtension::DuckDb,
+       "FROM customers SELECT customer_id, COLUMNS('email|city') WHERE email LIKE '%@%' ORDER BY customer_id;"},
+      {Dialect::Oracle, SqlExtension::Dameng,
+       "CREATE SPATIAL INDEX idx_geo ON places (geom); SELECT id FROM places WHERE name LIKE '杭州%';"},
+  };
+
+  MemoryCatalog cat;
+  cat.tables.push_back({"app", "public", "customers",
+                        {{"customer_id", ValueType::Integer},
+                         {"id", ValueType::Integer},
+                         {"email", ValueType::String},
+                         {"city", ValueType::String}},
+                        true, true});
+  cat.tables.push_back({"app", "public", "users",
+                        {{"id", ValueType::Integer}, {"name", ValueType::String}}, true, true});
+
+  std::mt19937 rng(0x51E5A11u);
+  const std::vector<std::string> fullwidthInjections{
+      "\xEF\xBC\x9B", "\xEF\xBC\x8C", "\xEF\xBC\x88", "\xEF\xBC\x89",
+      "\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9C", "\xE2\x80\x9D"};
+
+  auto utf8Align = [](const std::string &s, std::size_t pos) {
+    pos = std::min(pos, s.size());
+    while (pos > 0 && (static_cast<unsigned char>(s[pos - 1]) & 0xC0u) == 0x80u &&
+           pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0u) == 0x80u) {
+      --pos;
+    }
+    return pos;
+  };
+
+  for (int iter = 0; iter < 320; ++iter) {
+    const auto &seed = seeds[std::size_t(rng() % seeds.size())];
+    std::string mutated = seed.sql;
+    const int mode = iter % 5;
+    if (mode == 0 && !mutated.empty()) {
+      // Truncate at UTF-8 boundary (every 5th truncation also tests raw byte boundary)
+      const std::size_t rawCut = rng() % mutated.size();
+      const std::size_t cut = (iter % 25 == 0) ? rawCut : utf8Align(mutated, rawCut);
+      mutated.resize(cut);
+    } else if (mode == 1 && mutated.size() > 8) {
+      // Delete a random middle slice
+      const std::size_t a = utf8Align(mutated, rng() % (mutated.size() / 2));
+      const std::size_t b = utf8Align(mutated, a + 1 + rng() % std::max<std::size_t>(1, mutated.size() - a - 1));
+      if (a <= b && b <= mutated.size()) mutated.erase(a, b - a);
+    } else if (mode == 2) {
+      // Deep nested parentheses (depth 25)
+      std::string deep;
+      for (int d = 0; d < 25; ++d) deep += "(";
+      deep += "SELECT 1";
+      for (int d = 0; d < 25; ++d) deep += ")";
+      mutated = deep + " " + mutated;
+    } else if (mode == 3 && !mutated.empty()) {
+      // Inject fullwidth / curly punctuation at random positions
+      for (int k = 0; k < 3; ++k) {
+        const std::size_t at = utf8Align(mutated, rng() % (mutated.size() + 1));
+        mutated.insert(at, fullwidthInjections[std::size_t(rng() % fullwidthInjections.size())]);
+      }
+    } else {
+      // Reverse or swap two whitespace-delimited chunks
+      const auto sp1 = mutated.find(' ');
+      const auto sp2 = (sp1 != std::string::npos) ? mutated.find(' ', sp1 + 1) : std::string::npos;
+      if (sp1 != std::string::npos && sp2 != std::string::npos)
+        std::reverse(mutated.begin() + static_cast<std::ptrdiff_t>(sp1),
+                     mutated.begin() + static_cast<std::ptrdiff_t>(sp2));
+    }
+
+    LanguageOptions lang;
+    lang.extension = seed.extension;
+    lang.limits.sourceBytes = 64 * 1024;
+    lang.limits.tokens = 8192;
+    lang.limits.nodes = 8192;
+    lang.limits.statements = 16;
+    lang.limits.diagnostics = 32;
+
+    const auto comp = compile(seed.dialect, mutated, lang, &cat, {"app", "public", seed.dialect});
+    CHECK(comp != nullptr);
+    for (const auto &d : comp->diagnostics)
+      CHECK(d.range.begin <= d.range.end && d.range.end <= mutated.size());
+
+    const std::size_t cursor = mutated.empty() ? 0 : utf8Align(mutated, rng() % (mutated.size() + 1));
+    CompletionOptions cOpts;
+    cOpts.language = lang;
+    const auto cr = completeSql(seed.dialect, mutated, cursor, &cat, {"app", "public", seed.dialect}, cOpts);
+    for (const auto &it : cr.items)
+      CHECK(it.replacement.begin <= it.replacement.end && it.replacement.end <= mutated.size());
+
+    FormatOptions fOpts;
+    fOpts.language = lang;
+    const auto fr = formatSql(seed.dialect, mutated, {}, fOpts);
+    (void)fr;
+
+    const auto chain = computeAstSelectionChain(seed.dialect, mutated, {cursor, cursor}, lang);
+    for (const auto &sr : chain)
+      CHECK(sr.begin <= sr.end && sr.end <= mutated.size());
+
+    (void)convertFullwidthSqlPunctuation(
+        seed.dialect, std::string_view(mutated).substr(0, cursor), "\xEF\xBC\x9B", lang);
+
+    const auto qf = computeSqlQuickFixes(seed.dialect, mutated, *comp, &cat, {"app", "public", seed.dialect}, cursor);
+    for (const auto &fix : qf)
+      for (const auto &ed : fix.edits)
+        CHECK(ed.range.begin <= ed.range.end && ed.range.end <= mutated.size());
+  }
+}
+
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"SQL Server SELECT INTO creates a typed table", sqlServerSelectInto},
@@ -16571,6 +16698,7 @@ int main() {
       {"Phase 3 three-layer parser recovery and multi-diagnostics", phase3ParserRecoveryAndMultiDiagnostics},
       {"Phase 17 type-erased DialectExtSlot, registry and mixins", phase17DialectExtRegistryAndMixins},
       {"Phase 21 cross-dialect lossless formatting and idempotence", phase21CrossDialectLosslessFormatting},
+      {"Phase 22 deterministic compiler, completion, formatter and QuickFix fuzz suite", phase22DeterministicFuzzSuite},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

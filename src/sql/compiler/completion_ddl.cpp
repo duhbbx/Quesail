@@ -2586,6 +2586,10 @@ void Completer::functions(Invocation site) {
         qualifier.empty() && !quotedPrefix)
       for (const auto *name : {"JSON_EXISTS", "JSON_VALUE", "JSON_QUERY"})
         call(name, name, "PostgreSQL SQL/JSON", CompletionKind::Function, 85);
+    if (dialect == Dialect::Oracle && site == Invocation::Expression &&
+        qualifier.empty() && !quotedPrefix && !parameterPrefix)
+      for (const auto *name : {"JSON_VALUE", "JSON_QUERY"})
+        call(name, name, "Oracle SQL/JSON", CompletionKind::Function, 85);
     if (options.language.extension == SqlExtension::ClickHouse && site == Invocation::Expression &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix) {
       for (const auto &function : clickHouseArrayFunctions)

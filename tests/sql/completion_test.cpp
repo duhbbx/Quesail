@@ -11493,6 +11493,80 @@ int main() {
       check(notInOut == "SELECT id FROM users WHERE (id <> 4 AND id <> 5)",
             "NOT IN -> AND rewrite mismatch: " + notInOut);
     }
+    // Phase 22A & 22B: Procedural block variables/cursors + DuckDB/ClickHouse/Dameng/SQL:2023 depth
+    {
+      // PL/pgSQL DECLARE variable completion
+      const std::string pgProc =
+          "CREATE FUNCTION f() RETURNS TEXT LANGUAGE plpgsql AS $$ DECLARE v_email TEXT; BEGIN RETURN v_; END $$;";
+      const auto rPgProc = completeSql(Dialect::PostgreSQL, pgProc, pgProc.find("RETURN v_") + 9,
+                                       &c, {"app", "public", Dialect::PostgreSQL});
+      expect(rPgProc, "v_email", CompletionKind::Variable);
+
+      // Oracle PL/SQL local variable & FOR rec IN (...) cursor field completion
+      const std::string oraBlock = "DECLARE v_total NUMBER; BEGIN SELECT v_ INTO v_total FROM dual; END;";
+      const auto rOraVar = completeSql(Dialect::Oracle, oraBlock, oraBlock.find("SELECT v_") + 9,
+                                       &c, {"APP", "PUBLIC", Dialect::Oracle});
+      expect(rOraVar, "V_TOTAL", CompletionKind::Variable);
+
+      MemoryCatalog oraCat;
+      oraCat.tables.push_back({"APP", "PUBLIC", "USERS",
+                               {{"ID", ValueType::Integer}, {"NAME", ValueType::String}}, true, true});
+      const std::string oraCursor =
+          "DECLARE v_out VARCHAR2(100); BEGIN FOR rec IN (SELECT id, name FROM users) LOOP v_out := rec.; END LOOP; END;";
+      const auto rOraCur = completeSql(Dialect::Oracle, oraCursor, oraCursor.find("rec.") + 4,
+                                       &oraCat, {"APP", "PUBLIC", Dialect::Oracle});
+      expect(rOraCur, "NAME", CompletionKind::Column);
+
+      // T-SQL local variable completion
+      const std::string tsSql = "DECLARE @cnt INT; SELECT @c";
+      expect(completeSql(Dialect::SQLServer, tsSql, tsSql.size(), &c, {"app", "dbo", Dialect::SQLServer}),
+             "@cnt", CompletionKind::Variable);
+
+      // MySQL stored procedure DECLARE variable completion
+      const std::string myProc = "CREATE PROCEDURE p() BEGIN DECLARE v_cnt INT; SELECT v_; END";
+      expect(completeSql(Dialect::MySQL, myProc, myProc.find("SELECT v_") + 9, &c, {"app", "public", Dialect::MySQL}),
+             "v_cnt", CompletionKind::Variable);
+
+      // DuckDB FROM-first column & LIKE '%%' completion
+      CompletionOptions duckOpts;
+      duckOpts.language.extension = SqlExtension::DuckDb;
+      const std::string duckSel = "FROM users SELECT ";
+      expect(completeSql(Dialect::PostgreSQL, duckSel, duckSel.size(), &c, {"app", "public", Dialect::PostgreSQL}, duckOpts),
+             "name", CompletionKind::Column);
+      const std::string duckWhere = "FROM users WHERE name ";
+      const auto rDuckWhere = completeSql(Dialect::PostgreSQL, duckWhere, duckWhere.size(),
+                                          &c, {"app", "public", Dialect::PostgreSQL}, duckOpts);
+      const auto *duckLike = find(rDuckWhere, "LIKE", CompletionKind::Snippet);
+      check(duckLike && duckLike->insertText == "LIKE '%%'" && duckLike->cursor == 7,
+            "DuckDB FROM-first WHERE string col must suggest LIKE '%%'");
+
+      // ClickHouse PREWHERE string column LIKE '%%' completion
+      CompletionOptions chOpts;
+      chOpts.language.extension = SqlExtension::ClickHouse;
+      const std::string chPrewhere = "SELECT * FROM users PREWHERE name ";
+      const auto rChPre = completeSql(Dialect::MySQL, chPrewhere, chPrewhere.size(),
+                                      &c, {"app", "public", Dialect::MySQL}, chOpts);
+      const auto *chLike = find(rChPre, "LIKE", CompletionKind::Snippet);
+      check(chLike && chLike->insertText == "LIKE '%%'" && chLike->cursor == 7,
+            "ClickHouse PREWHERE string column must suggest LIKE '%%'");
+
+      // Dameng hierarchy predicate LIKE '%%' completion
+      CompletionOptions dmOpts;
+      dmOpts.language.extension = SqlExtension::Dameng;
+      const std::string dmStart = "SELECT * FROM users START WITH name ";
+      const auto rDmStart = completeSql(Dialect::Oracle, dmStart, dmStart.size(),
+                                        &oraCat, {"APP", "PUBLIC", Dialect::Oracle}, dmOpts);
+      check(find(rDmStart, "LIKE", CompletionKind::Snippet) != nullptr,
+            "Dameng START WITH string column must suggest LIKE '%%'");
+
+      // SQL:2023 JSON function completion across dialects
+      for (Dialect jd : {Dialect::PostgreSQL, Dialect::Oracle, Dialect::MySQL, Dialect::SQLServer}) {
+        const std::string jSql = "SELECT JSON_VA";
+        const auto rJ = completeSql(jd, jSql, jSql.size(), &c, {"app", "public", jd});
+        check(find(rJ, "JSON_VALUE", CompletionKind::Function) != nullptr,
+              "SQL:2023 JSON_VALUE function completion must be available");
+      }
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);
