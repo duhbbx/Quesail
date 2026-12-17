@@ -510,4 +510,5 @@ private slots:
     void elasticsearchChartTabRelayoutsWithoutClipping();
     void sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar();
     void workspaceTabsDoubleClickInlineRenameAndPersistence();
+    void calmToolbarHighlightsAndFullTableTranspose();
 };

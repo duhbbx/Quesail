@@ -6860,3 +6860,89 @@ void UiTest::workspaceTabsDoubleClickInlineRenameAndPersistence() {
     tabs.beginInlineRename(pinnedIdxB);
     QVERIFY(!tabs.isRenamingTab());
 }
+
+void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
+    using namespace quesail;
+    quesail::setCurrentThemeId(QStringLiteral("dark"));
+    QWidget dummyHost;
+    quesail::ui::applyTheme(&dummyHost, quesail::ui::ThemeMode::Dark);
+    const QString css = dummyHost.styleSheet();
+    const auto &darkColors = quesail::activeThemeSpec().colors;
+
+    QVERIFY(!css.contains(QStringLiteral("QComboBox[connectionPicker=\"true\"]:enabled")));
+    QVERIFY(css.contains(QStringLiteral("QWidget#globalToolbar QToolButton[categorySelected=\"true\"] { background:%1;")
+                             .arg(darkColors.bgHover)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#queryViewToolbar QToolButton:checked { background:%1;")
+                             .arg(darkColors.bgHover)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked { background:%1;")
+                             .arg(darkColors.bgHover)));
+
+    // Dedicated Transpose icon should be non-null and distinct from Columns
+    const QIcon transposeIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Transpose, false);
+    const QIcon columnsIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Columns, false);
+    QVERIFY(!transposeIcon.pixmap(24, 24).isNull());
+    QVERIFY(transposeIcon.pixmap(24, 24).toImage() != columnsIcon.pixmap(24, 24).toImage());
+
+    // Full-table row/column transposition inside QueryPane
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(pane && pane->table);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("name")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR(64)")};
+    outcome.result.rows = {
+        {1, QStringLiteral("Alice")},
+        {2, QStringLiteral("Bob")},
+        {3, QStringLiteral("Carol")},
+    };
+    pane->applyOutcome(outcome, QStringLiteral("3 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *inspectorBtn = pane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
+    auto *rawGrid = pane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    auto *transposedGrid = pane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *drawer = pane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(inspectorBtn && rawGrid && transposedGrid && drawer);
+    QVERIFY(rawGrid->isVisibleTo(pane));
+    QVERIFY(!transposedGrid->isVisibleTo(pane));
+
+    inspectorBtn->click();
+    QTest::qWait(20);
+
+    QVERIFY(!rawGrid->isVisibleTo(pane));
+    QVERIFY(transposedGrid->isVisibleTo(pane));
+    QVERIFY(drawer->isVisibleTo(pane));
+    QVERIFY(transposedGrid->model());
+    QCOMPARE(transposedGrid->model()->rowCount(), 2);
+    QCOMPARE(transposedGrid->model()->columnCount(), 6); // 字段名, 类型, 注释, 行 1..3
+    QVERIFY(!transposedGrid->isColumnHidden(1));         // types exist
+    QVERIFY(transposedGrid->isColumnHidden(2));          // no comments -> hidden
+
+    QCOMPARE(transposedGrid->model()->index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("id"));
+    QCOMPARE(transposedGrid->model()->index(1, 0).data(Qt::DisplayRole).toString(), QStringLiteral("name"));
+    QCOMPARE(transposedGrid->model()->index(1, 3).data(Qt::DisplayRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(transposedGrid->model()->index(1, 4).data(Qt::DisplayRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(transposedGrid->model()->index(1, 5).data(Qt::DisplayRole).toString(), QStringLiteral("Carol"));
+
+    // Selecting cell in transposedGrid syncs raw grid & drawer to that row/column
+    transposedGrid->setCurrentIndex(transposedGrid->model()->index(1, 4));
+    QCOMPARE(rawGrid->currentIndex().row(), 1);
+    QCOMPARE(rawGrid->currentIndex().column(), 1);
+
+    // Toggle back restores raw grid
+    inspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(rawGrid->isVisibleTo(pane));
+    QVERIFY(!transposedGrid->isVisibleTo(pane));
+
+    quesail::setCurrentThemeId(QStringLiteral("light"));
+}

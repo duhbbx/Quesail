@@ -2115,7 +2115,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             duplicateRowsAct->setObjectName(QStringLiteral("duplicateDataRowsAsNew"));
             duplicateRowsAct->setEnabled(!busy_ && model->canAddRow() && hasCopyable);
         }
-        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Tables, "转置视图", this, [this] {
+        quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Transpose, "转置视图", this, [this] {
             quesail::ui::showTransposedResultDialog(grid);
         })->setObjectName(QStringLiteral("dataViewTransposed"));
         if (const QString comment = quesail::ui::columnCommentAt(*model, index.column()); !comment.isEmpty()) {

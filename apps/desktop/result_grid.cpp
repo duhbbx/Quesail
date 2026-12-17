@@ -682,9 +682,31 @@ namespace {
 class TransposedResultTableModel final : public QAbstractTableModel {
 public:
     TransposedResultTableModel(const QAbstractItemModel* source, int maxRows, QObject* parent)
-        : QAbstractTableModel(parent), source_(source) {
-        if (source_)
-            displayedRows_ = qBound(0, source_->rowCount(), qMax(1, maxRows));
+        : QAbstractTableModel(parent), source_(source), maxRows_(qMax(1, maxRows)) {
+        if (source_) {
+            displayedRows_ = qBound(0, source_->rowCount(), maxRows_);
+            connect(source_, &QAbstractItemModel::modelReset, this, &TransposedResultTableModel::refreshFromSource);
+            connect(source_, &QAbstractItemModel::layoutChanged, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::rowsInserted, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::rowsRemoved, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::columnsInserted, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::columnsRemoved, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::headerDataChanged, this, [this] { refreshFromSource(); });
+            connect(source_, &QAbstractItemModel::dataChanged, this,
+                    [this](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+                        if (!source_) return;
+                        if (source_->rowCount() != displayedRows_ && source_->rowCount() <= maxRows_) {
+                            refreshFromSource();
+                            return;
+                        }
+                        const int minField = qBound(0, topLeft.column(), qMax(0, rowCount() - 1));
+                        const int maxField = qBound(minField, bottomRight.column(), qMax(0, rowCount() - 1));
+                        const int minRecCol = qBound(3, 3 + topLeft.row(), qMax(3, columnCount() - 1));
+                        const int maxRecCol = qBound(minRecCol, 3 + bottomRight.row(), qMax(3, columnCount() - 1));
+                        if (rowCount() > 0 && columnCount() > 3)
+                            emit dataChanged(index(minField, minRecCol), index(maxField, maxRecCol));
+                    });
+        }
     }
 
     int rowCount(const QModelIndex& parent = {}) const override {
@@ -712,7 +734,12 @@ public:
     QVariant data(const QModelIndex& idx, int role) const override {
         if (!source_ || !idx.isValid() || idx.row() < 0 || idx.row() >= source_->columnCount())
             return {};
-        if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+        if (role == Qt::FontRole && idx.column() == 0) {
+            QFont bold;
+            bold.setBold(true);
+            return bold;
+        }
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::UserRole)
             return {};
         const int srcCol = idx.row();
         if (idx.column() == 0) {
@@ -733,11 +760,23 @@ public:
         const int srcRow = idx.column() - 3;
         if (srcRow < 0 || srcRow >= displayedRows_)
             return {};
+        if (role == Qt::UserRole) {
+            const QVariant raw = source_->data(source_->index(srcRow, srcCol), Qt::UserRole);
+            if (raw.isValid())
+                return raw;
+        }
         return source_->data(source_->index(srcRow, srcCol), Qt::DisplayRole);
     }
 
 private:
+    void refreshFromSource() {
+        beginResetModel();
+        displayedRows_ = source_ ? qBound(0, source_->rowCount(), maxRows_) : 0;
+        endResetModel();
+    }
+
     QPointer<const QAbstractItemModel> source_;
+    int maxRows_ = 50;
     int displayedRows_ = 0;
 };
 } // namespace
@@ -908,7 +947,7 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             if (!grid->selectionModel()->isSelected(index)) grid->setCurrentIndex(index);
             addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
                 ->setShortcut(QKeySequence(Qt::Key_F2));
-            addIconAction(menu, Icon::Tables, "转置视图", grid, [grid] {
+            addIconAction(menu, Icon::Transpose, "转置视图", grid, [grid] {
                 showTransposedResultDialog(grid);
             })->setObjectName(QStringLiteral("resultViewTransposed"));
             addIconAction(menu, Icon::Views, "表单视图", grid, [grid, index] {

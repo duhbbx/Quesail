@@ -555,10 +555,22 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
     });
     if (page->inspectorBtn && page->inspectorDrawer) {
         connect(page->inspectorBtn, &QToolButton::toggled, page, [this, page](bool checked) {
+            syncTransposedGrid(page);
             page->inspectorDrawer->setVisible(checked);
             if (checked) {
-                if (page->bodySplitter)
-                    page->bodySplitter->setSizes({qMax(400, width() - 340), 340});
+                if (page->bodySplitter) {
+                    QList<int> sizes(page->bodySplitter->count(), 0);
+                    QWidget *mainView = (page->transposedGrid && page->transposedGrid->isVisible())
+                        ? static_cast<QWidget *>(page->transposedGrid)
+                        : static_cast<QWidget *>(page->grid);
+                    const int mainIdx = page->bodySplitter->indexOf(mainView);
+                    const int drawerIdx = page->bodySplitter->indexOf(page->inspectorDrawer);
+                    if (mainIdx >= 0)
+                        sizes[mainIdx] = qMax(400, width() - 340);
+                    if (drawerIdx >= 0)
+                        sizes[drawerIdx] = 340;
+                    page->bodySplitter->setSizes(sizes);
+                }
                 updateSelectionInspector(page->grid);
             }
         });
@@ -578,6 +590,7 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
                 page->model->setResult(page->unmaskedResult);
             if (page->isPrimary && chartView && resultTabs->currentWidget() == chartView)
                 chartView->setResult(page->model->displayedResult());
+            syncTransposedGrid(page);
             updateSelectionInspector(page->grid);
         });
     }
@@ -785,7 +798,83 @@ void QueryPane::applyMongoViewMode(const QString &mode) {
     }
     if (jsonActive)
         refreshMongoJsonView();
+    if (primaryPage_->inspectorBtn && primaryPage_->inspectorBtn->isChecked()) {
+        if (jsonActive)
+            primaryPage_->inspectorBtn->setChecked(false);
+        else
+            syncTransposedGrid(primaryPage_);
+    }
     updatePageColumnActions(primaryPage_);
+}
+
+void QueryPane::syncTransposedGrid(QueryResultPage *page) {
+    if (!page || !page->initialized || !page->transposedGrid)
+        return;
+    const bool active = page->inspectorBtn && page->inspectorBtn->isChecked();
+    const bool mongoJsonVisible = page->isPrimary && page->mongoJsonPanel && page->mongoJsonPanel->isVisible();
+    if (!active) {
+        page->transposedGrid->hide();
+        if (page->grid)
+            page->grid->setVisible(!mongoJsonVisible);
+        return;
+    }
+
+    QAbstractTableModel *prevModel = page->transposedModel;
+    page->transposedModel.clear();
+    if (auto *oldSel = page->transposedGrid->selectionModel(); oldSel && oldSel->parent() == page->transposedGrid)
+        oldSel->deleteLater();
+    page->transposedGrid->setModel(nullptr);
+    if (prevModel)
+        prevModel->deleteLater();
+
+    auto *srcModel = page->grid ? page->grid->model() : nullptr;
+    auto *transposed = quesail::ui::createTransposedResultModel(srcModel, 500, page->transposedGrid);
+    page->transposedModel = transposed;
+    page->transposedGrid->setModel(transposed);
+
+    bool hasTypes = false;
+    bool hasComments = false;
+    if (transposed) {
+        const int fieldCount = transposed->rowCount();
+        for (int r = 0; r < fieldCount; ++r) {
+            if (!transposed->index(r, 1).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasTypes = true;
+            if (!transposed->index(r, 2).data(Qt::DisplayRole).toString().trimmed().isEmpty())
+                hasComments = true;
+            if (hasTypes && hasComments)
+                break;
+        }
+    }
+    page->transposedGrid->setColumnHidden(1, !hasTypes);
+    page->transposedGrid->setColumnHidden(2, !hasComments);
+    page->transposedGrid->setColumnWidth(0, 180);
+
+    if (auto *sel = page->transposedGrid->selectionModel()) {
+        const QPointer<QueryResultPage> pageGuard(page);
+        connect(sel, &QItemSelectionModel::currentChanged, page,
+                [this, pageGuard](const QModelIndex &cur, const QModelIndex &) {
+                    if (!pageGuard || !pageGuard->grid || !pageGuard->grid->model() || !cur.isValid())
+                        return;
+                    auto *gridModel = pageGuard->grid->model();
+                    const int fieldRow = cur.row();
+                    if (fieldRow < 0 || fieldRow >= gridModel->columnCount() || gridModel->rowCount() <= 0)
+                        return;
+                    const int srcRow = cur.column() >= 3
+                        ? qBound(0, cur.column() - 3, gridModel->rowCount() - 1)
+                        : qMax(0, pageGuard->grid->currentIndex().row());
+                    const QModelIndex targetIdx = gridModel->index(srcRow, fieldRow);
+                    if (targetIdx.isValid() && pageGuard->grid->currentIndex() != targetIdx) {
+                        pageGuard->grid->setCurrentIndex(targetIdx);
+                        updateSelectionInspector(pageGuard->grid);
+                    }
+                });
+    }
+
+    if (page->isPrimary && page->mongoJsonPanel)
+        page->mongoJsonPanel->hide();
+    if (page->grid)
+        page->grid->hide();
+    page->transposedGrid->show();
 }
 
 void QueryPane::refreshMongoJsonView() {
@@ -1444,6 +1533,8 @@ void QueryPane::resetResultDetails() {
         resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
         relayoutResultTabBar();
     }
+    for (auto *page : resultPages())
+        syncTransposedGrid(page);
 }
 
 QTableView* QueryPane::activeResultGrid() const {
@@ -2076,6 +2167,7 @@ void QueryPane::replacePageResultModel(QueryResultPage *page, QAbstractItemModel
     if (row >= 0 && column >= 0)
         page->grid->setCurrentIndex(replacement->index(row, column));
     hookGridSelection(page->grid);
+    syncTransposedGrid(page);
     vertical->setValue(top);
     horizontal->setValue(left);
 }
@@ -3147,6 +3239,8 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     lastQueryError_ = outcome.result.cancelled ? QStringLiteral("查询已停止") : outcome.result.error;
     updateMongoViewControls();
     refreshMongoJsonView();
+    if (primaryPage_)
+        syncTransposedGrid(primaryPage_);
 }
 
 void QueryPane::relayoutResultTabBar() {

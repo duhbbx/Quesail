@@ -89,7 +89,9 @@ public:
 
     QSplitter *bodySplitter = nullptr;
     quesail::ui::ObjectGrid *grid = nullptr;
+    quesail::ui::ObjectGrid *transposedGrid = nullptr;
     ResultModel *model = nullptr;
+    QPointer<QAbstractTableModel> transposedModel;
     QWidget *mongoJsonPanel = nullptr;
     QToolButton *mongoJsonCopyAll = nullptr, *mongoJsonFormatBtn = nullptr;
     QLabel *mongoJsonStatus = nullptr;
@@ -193,9 +195,9 @@ public:
             headerLayout->addWidget(mongoViewSwitchBar);
         }
 
-        inspectorBtn = makeButton("行转列检视", "queryResultInspector", Icon::Columns);
+        inspectorBtn = makeButton("行转列检视", "queryResultInspector", Icon::Transpose);
         inspectorBtn->setCheckable(true);
-        inspectorBtn->setToolTip("打开或关闭右侧行转列与单元格内容检视面板");
+        inspectorBtn->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板");
         headerLayout->addWidget(inspectorBtn);
 
         pinBtn = makeButton("固定结果", "pinQueryResult", Icon::Save);
@@ -295,6 +297,30 @@ public:
         grid->setModel(model);
         bodySplitter->addWidget(grid);
 
+        transposedGrid = new quesail::ui::ObjectGrid;
+        transposedGrid->setObjectName(isPinned ? QStringLiteral("pinnedTransposedResultTable")
+                                               : QStringLiteral("transposedResultTable"));
+        transposedGrid->setAlternatingRowColors(true);
+        transposedGrid->setSelectionBehavior(QAbstractItemView::SelectItems);
+        transposedGrid->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        transposedGrid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        transposedGrid->setWordWrap(false);
+        if (auto *tvHeader = transposedGrid->verticalHeader()) {
+            tvHeader->setSectionResizeMode(QHeaderView::Interactive);
+            tvHeader->setDefaultSectionSize(24);
+            tvHeader->setMinimumWidth(38);
+        }
+        if (auto *thHeader = transposedGrid->horizontalHeader()) {
+            thHeader->setSectionResizeMode(QHeaderView::Interactive);
+            thHeader->setDefaultSectionSize(165);
+            thHeader->setStretchLastSection(false);
+            thHeader->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            thHeader->setHighlightSections(false);
+        }
+        quesail::ui::configureResultGrid(transposedGrid);
+        transposedGrid->hide();
+        bodySplitter->addWidget(transposedGrid);
+
         if (isPrimary) {
             mongoJsonPanel = new QWidget(bodySplitter);
             mongoJsonPanel->setObjectName("mongoJsonPanel");
@@ -332,11 +358,12 @@ public:
         inspectorDrawer->hide();
         bodySplitter->addWidget(inspectorDrawer);
         bodySplitter->setStretchFactor(0, 1);
+        bodySplitter->setStretchFactor(1, 1);
         if (isPrimary) {
-            bodySplitter->setStretchFactor(1, 1);
-            bodySplitter->setStretchFactor(2, 0);
+            bodySplitter->setStretchFactor(2, 1);
+            bodySplitter->setStretchFactor(3, 0);
         } else {
-            bodySplitter->setStretchFactor(1, 0);
+            bodySplitter->setStretchFactor(2, 0);
         }
         root->addWidget(bodySplitter, 1);
 
@@ -467,6 +494,7 @@ class QueryPane : public WorkspacePane {
     bool showColumnComments_ = true;
     QString customPrimaryResultTitle_;
     void wireResultPage(QueryResultPage *);
+    void syncTransposedGrid(QueryResultPage *);
     void retranslatePageControls(QueryResultPage *);
     QVector<QueryResultPage *> resultPages() const;
     QueryResultPage *pageForGrid(const QTableView *) const;

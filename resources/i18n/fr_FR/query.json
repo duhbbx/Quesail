@@ -604,6 +604,7 @@
     "将对 %1 执行可能大范围修改数据的语句。": "Des instructions susceptibles de modifier un grand volume de données vont être exécutées sur %1.",
     "将当前结果快照固定到独立结果标签页，后续执行不会覆盖": "Épingler l'instantané du résultat actuel dans un onglet de résultats distinct, que les exécutions suivantes n'écraseront pas",
     "将当前语句中的别名 “%1” 重命名为": "Renommer l'alias « %1 » de l'instruction actuelle en",
+    "将整个结果表行和列转置，并同步右侧单元格检视面板": "Transposer les lignes et les colonnes de toute la table de résultats et synchroniser le panneau d'inspection à droite",
     "将服务器生成的 TRACE 文件下载到本机后，点击“打开追踪文件”。": "Après avoir téléchargé sur cet ordinateur le fichier TRACE généré par le serveur, cliquez sur « Ouvrir le fichier de trace ».",
     "将选中 SQL 另存为片段": "Enregistrer le SQL sélectionné comme extrait",
     "小于": "Inférieur à",

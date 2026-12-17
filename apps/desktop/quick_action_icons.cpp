@@ -1,6 +1,7 @@
 #include "quick_action_icons.hpp"
 #include <QHash>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <unordered_map>
 
@@ -89,7 +90,8 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::SaveAs, {"file-pen-line", Tone::Blue}},
     {Icon::Help, {"circle-help", Tone::Slate}},
     {Icon::Tasks, {"list-checks", Tone::Blue}},
-    {Icon::Pause, {"pause", Tone::Slate}}
+    {Icon::Pause, {"pause", Tone::Slate}},
+    {Icon::Transpose, {"transpose", Tone::Blue}}
 };
 
 struct Palette {
@@ -111,6 +113,48 @@ QPixmap tintedGlyph(const char* path, const QColor& color) {
     }
     return pixmap;
 }
+
+void drawTransposeArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const auto pt = [&box](qreal nx, qreal ny) {
+        return QPointF(box.left() + nx * box.width(), box.top() + ny * box.height());
+    };
+    const auto rc = [&box](qreal nx, qreal ny, qreal nw, qreal nh) {
+        return QRectF(box.left() + nx * box.width(), box.top() + ny * box.height(),
+                      nw * box.width(), nh * box.height());
+    };
+    QColor fillTint = stroke;
+    fillTint.setAlpha(48);
+    const qreal penW = qMax<qreal>(1.4, box.width() * 0.068);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+    // Horizontal top row bar + vertical dividers
+    const QRectF rowBar = rc(0.05, 0.06, 0.62, 0.24);
+    painter.setBrush(fillTint);
+    painter.drawRoundedRect(rowBar, 2.0, 2.0);
+    painter.drawLine(pt(0.26, 0.07), pt(0.26, 0.29));
+    painter.drawLine(pt(0.46, 0.07), pt(0.46, 0.29));
+
+    // Vertical left column bar + horizontal dividers
+    const QRectF colBar = rc(0.05, 0.37, 0.24, 0.57);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(colBar, 2.0, 2.0);
+    painter.drawLine(pt(0.06, 0.56), pt(0.28, 0.56));
+    painter.drawLine(pt(0.06, 0.75), pt(0.28, 0.75));
+
+    // Bidirectional curved transpose arrow in bottom-right
+    QPainterPath arc;
+    arc.moveTo(pt(0.84, 0.38));
+    arc.quadTo(pt(0.88, 0.85), pt(0.43, 0.83));
+    painter.drawPath(arc);
+
+    // Upper-right arrowhead (pointing up)
+    painter.drawLine(pt(0.84, 0.38), pt(0.73, 0.49));
+    painter.drawLine(pt(0.84, 0.38), pt(0.95, 0.49));
+
+    // Bottom-left arrowhead (pointing left)
+    painter.drawLine(pt(0.43, 0.83), pt(0.54, 0.72));
+    painter.drawLine(pt(0.43, 0.83), pt(0.54, 0.94));
+}
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
@@ -129,8 +173,9 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     if (glyph == glyphs.end()) return {};
     const auto [path, tone] = glyph->second;
     const auto& palette = palettes[static_cast<int>(tone)];
-    const auto symbol = tintedGlyph(path, foreground.isValid() ? foreground : palette.stroke);
-    if (symbol.isNull()) return {};
+    const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
+    const auto symbol = action == Icon::Transpose ? QPixmap{} : tintedGlyph(path, effectiveStroke);
+    if (action != Icon::Transpose && symbol.isNull()) return {};
 
     QPixmap artwork(64, 64);
     artwork.fill(Qt::transparent);
@@ -144,7 +189,10 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
             painter.drawRoundedRect(QRectF(1, 1, 30, 30), 8, 8);
         }
         const auto area = withTile ? QRect(4, 4, 24, 24) : QRect(1, 1, 30, 30);
-        painter.drawPixmap(area, symbol);
+        if (action == Icon::Transpose)
+            drawTransposeArtwork(painter, QRectF(area), effectiveStroke);
+        else
+            painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {
             const bool add = action == Icon::NewTable;
             painter.setPen(QPen(Qt::white, 1));
