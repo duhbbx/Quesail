@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 )
 
@@ -507,9 +508,9 @@ func (s *Server) handleRedisCommand(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// --------------- ES / OpenSearch / Nacos / Consul HTTP Inspector ---------------
+// --------------- ES / OpenSearch / Nacos / Consul / TimeSeries HTTP Inspector ---------------
 
-func httpGetBounded(ctx context.Context, targetURL, user, password string, method string, body []byte) (int, []byte, error) {
+func httpRequestBounded(ctx context.Context, targetURL, user, password, method, contentType string, extraHeaders map[string]string, body []byte) (int, []byte, error) {
 	if method == "" {
 		method = http.MethodGet
 	}
@@ -522,13 +523,21 @@ func httpGetBounded(ctx context.Context, targetURL, user, password string, metho
 		return 0, nil, err
 	}
 	if len(body) > 0 {
-		req.Header.Set("Content-Type", "application/json")
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		req.Header.Set("Content-Type", contentType)
 	}
-	if user != "" || password != "" {
+	for k, v := range extraHeaders {
+		if k != "" && v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if (user != "" || password != "") && req.Header.Get("Authorization") == "" {
 		req.SetBasicAuth(user, password)
 	}
 	client := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: 6 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // common self-signed internal clusters
 		},
@@ -542,18 +551,98 @@ func httpGetBounded(ctx context.Context, targetURL, user, password string, metho
 	return resp.StatusCode, raw, err
 }
 
+func httpGetBounded(ctx context.Context, targetURL, user, password string, method string, body []byte) (int, []byte, error) {
+	return httpRequestBounded(ctx, targetURL, user, password, method, "application/json", nil, body)
+}
+
+func (s *Server) checkMultimodalWriteGuard(w http.ResponseWriter, r *http.Request, actor *rbac.Principal, asset db.Asset, scopeDB, opDesc string) bool {
+	envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
+	if asset.EnvTier == "prod" || asset.ReadOnly || envPol.RequireTicket {
+		writeError(w, http.StatusForbidden, "multimodal_ticket_required", "生产环境或只读资产禁止直接执行"+opDesc+"，请提交变更工单审批执行")
+		return false
+	}
+	if actor == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "未登录或会话已过期")
+		return false
+	}
+	canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), actor, asset, scopeDB, "")
+	if !canWriteScope {
+		writeError(w, http.StatusForbidden, "grant_read_only", "当前授权范围仅允许只读访问，禁止直接执行写入操作")
+		return false
+	}
+	if !actor.HasCapability("query:write_direct") {
+		writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写入操作，请提交变更工单")
+		return false
+	}
+	return true
+}
+
+func validateInfraRestPath(rawPath string) (string, error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("REST 路径必须以 / 开头")
+	}
+	if strings.Contains(p, "://") || strings.ContainsAny(p, "\r\n") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("检测到非法 REST 路径")
+	}
+	return p, nil
+}
+
+func nacosLoginToken(ctx context.Context, baseURL, user, password string) string {
+	if strings.TrimSpace(user) == "" || strings.TrimSpace(password) == "" {
+		return ""
+	}
+	form := url.Values{}
+	form.Set("username", user)
+	form.Set("password", password)
+	code, raw, err := httpRequestBounded(ctx, baseURL+"/nacos/v1/auth/login", "", "", http.MethodPost, "application/x-www-form-urlencoded", nil, []byte(form.Encode()))
+	if err != nil || code >= 400 {
+		return ""
+	}
+	var parsed struct {
+		AccessToken string `json:"accessToken"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil {
+		return strings.TrimSpace(parsed.AccessToken)
+	}
+	return ""
+}
+
+func appendQueryParam(rawURL, key, val string) string {
+	if val == "" {
+		return rawURL
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + url.QueryEscape(key) + "=" + url.QueryEscape(val)
+}
+
 func (s *Server) handleInfraInspect(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
 	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
 	if !ok {
 		return
 	}
 	var req struct {
-		Action string `json:"action"` // overview | search | get
-		Index  string `json:"index"`
-		Query  string `json:"query"`
-		DataID string `json:"dataId"`
-		Group  string `json:"group"`
-		Key    string `json:"key"`
+		Action     string `json:"action"` // overview | search | get | mapping | doc_get | doc_upsert | doc_delete | index_create | index_delete | rest | history | publish | put | delete | query | query_range
+		Index      string `json:"index"`
+		DocID      string `json:"docId"`
+		Method     string `json:"method"`
+		Path       string `json:"path"`
+		Body       string `json:"body"`
+		Query      string `json:"query"`
+		Namespace  string `json:"namespace"`
+		DataID     string `json:"dataId"`
+		Group      string `json:"group"`
+		Content    string `json:"content"`
+		ConfigType string `json:"configType"`
+		Key        string `json:"key"`
+		Value      string `json:"value"`
+		Start      string `json:"start"`
+		End        string `json:"end"`
+		Step       string `json:"step"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -577,9 +666,10 @@ func (s *Server) handleInfraInspect(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case strings.Contains(drv, "elastic") || strings.Contains(drv, "opensearch"):
-		if req.Action == "search" {
+		switch req.Action {
+		case "search":
 			idx := url.PathEscape(firstString(req.Index, "_all"))
-			qBody := req.Query
+			qBody := firstString(req.Query, req.Body)
 			if strings.TrimSpace(qBody) == "" {
 				qBody = `{"query":{"match_all":{}},"size":20}`
 			}
@@ -590,30 +680,226 @@ func (s *Server) handleInfraInspect(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
 			return
+
+		case "mapping":
+			idx := url.PathEscape(firstString(req.Index, "_all"))
+			_, mapRaw, err := httpGetBounded(r.Context(), baseURL+"/"+idx+"/_mapping", prof.User, prof.Password, http.MethodGet, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_mapping_failed", err.Error())
+				return
+			}
+			_, setRaw, _ := httpGetBounded(r.Context(), baseURL+"/"+idx+"/_settings", prof.User, prof.Password, http.MethodGet, nil)
+			var mapObj, setObj any
+			_ = json.Unmarshal(mapRaw, &mapObj)
+			_ = json.Unmarshal(setRaw, &setObj)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"kind":     "elasticsearch",
+				"mapping":  mapObj,
+				"settings": setObj,
+				"raw":      string(mapRaw),
+			})
+			return
+
+		case "doc_get":
+			if strings.TrimSpace(req.Index) == "" || strings.TrimSpace(req.DocID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_fields", "索引名与文档 ID 不能为空")
+				return
+			}
+			target := baseURL + "/" + url.PathEscape(req.Index) + "/_doc/" + url.PathEscape(req.DocID)
+			code, raw, err := httpGetBounded(r.Context(), target, prof.User, prof.Password, http.MethodGet, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_doc_get_failed", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
+
+		case "doc_upsert":
+			if strings.TrimSpace(req.Index) == "" {
+				writeError(w, http.StatusBadRequest, "missing_index", "索引名不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, req.Index, "写入或更新 ES 文档") {
+				return
+			}
+			method := http.MethodPost
+			target := baseURL + "/" + url.PathEscape(req.Index) + "/_doc"
+			if strings.TrimSpace(req.DocID) != "" {
+				method = http.MethodPut
+				target += "/" + url.PathEscape(req.DocID)
+			}
+			start := time.Now()
+			code, raw, err := httpGetBounded(r.Context(), target, prof.User, prof.Password, method, []byte(firstString(req.Body, "{}")))
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_doc_upsert_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "elasticsearch", "es_doc_upsert", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"index":     req.Index,
+				"docId":     req.DocID,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
+
+		case "doc_delete":
+			if strings.TrimSpace(req.Index) == "" || strings.TrimSpace(req.DocID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_fields", "索引名与文档 ID 不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, req.Index, "删除 ES 文档") {
+				return
+			}
+			start := time.Now()
+			target := baseURL + "/" + url.PathEscape(req.Index) + "/_doc/" + url.PathEscape(req.DocID)
+			code, raw, err := httpGetBounded(r.Context(), target, prof.User, prof.Password, http.MethodDelete, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_doc_delete_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "elasticsearch", "es_doc_delete", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"index":     req.Index,
+				"docId":     req.DocID,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
+
+		case "index_create":
+			if strings.TrimSpace(req.Index) == "" {
+				writeError(w, http.StatusBadRequest, "missing_index", "索引名不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, req.Index, "创建 ES 索引") {
+				return
+			}
+			start := time.Now()
+			var bodyBytes []byte
+			if strings.TrimSpace(req.Body) != "" {
+				bodyBytes = []byte(req.Body)
+			}
+			code, raw, err := httpGetBounded(r.Context(), baseURL+"/"+url.PathEscape(req.Index), prof.User, prof.Password, http.MethodPut, bodyBytes)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_index_create_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "elasticsearch", "es_index_create", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"index":     req.Index,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
+
+		case "index_delete":
+			if strings.TrimSpace(req.Index) == "" {
+				writeError(w, http.StatusBadRequest, "missing_index", "索引名不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, req.Index, "删除 ES 索引") {
+				return
+			}
+			start := time.Now()
+			code, raw, err := httpGetBounded(r.Context(), baseURL+"/"+url.PathEscape(req.Index), prof.User, prof.Password, http.MethodDelete, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_index_delete_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "elasticsearch", "es_index_delete", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"index":     req.Index,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
+
+		case "rest":
+			cleanPath, pathErr := validateInfraRestPath(req.Path)
+			if pathErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid_rest_path", pathErr.Error())
+				return
+			}
+			method := strings.ToUpper(firstString(strings.TrimSpace(req.Method), http.MethodGet))
+			switch method {
+			case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete:
+			default:
+				writeError(w, http.StatusBadRequest, "invalid_http_method", "不支持的 HTTP 方法: "+method)
+				return
+			}
+			isWrite := !isSearchRestReadOnly(method, cleanPath)
+			if isWrite {
+				if !s.checkMultimodalWriteGuard(w, r, actor, asset, req.Index, "执行非只读 ES REST 请求 ("+method+" "+cleanPath+")") {
+					return
+				}
+			}
+			start := time.Now()
+			var bodyBytes []byte
+			if strings.TrimSpace(req.Body) != "" {
+				bodyBytes = []byte(req.Body)
+			}
+			code, raw, err := httpGetBounded(r.Context(), baseURL+cleanPath, prof.User, prof.Password, method, bodyBytes)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "infra_rest_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "elasticsearch", "es_rest", riskForSQL(isWrite, asset.EnvTier), clientIP(r), map[string]any{
+				"method":    method,
+				"path":      cleanPath,
+				"isWrite":   isWrite,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "elasticsearch", "status": code, "raw": string(raw)})
+			return
 		}
+
 		_, healthRaw, err := httpGetBounded(r.Context(), baseURL+"/_cluster/health", prof.User, prof.Password, http.MethodGet, nil)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "infra_connect_failed", err.Error())
 			return
 		}
 		_, indicesRaw, _ := httpGetBounded(r.Context(), baseURL+"/_cat/indices?format=json&bytes=mb", prof.User, prof.Password, http.MethodGet, nil)
-		var healthObj any
-		var indicesArr any
+		_, nodesRaw, _ := httpGetBounded(r.Context(), baseURL+"/_cat/nodes?format=json", prof.User, prof.Password, http.MethodGet, nil)
+		_, aliasesRaw, _ := httpGetBounded(r.Context(), baseURL+"/_cat/aliases?format=json", prof.User, prof.Password, http.MethodGet, nil)
+		var healthObj, indicesArr, nodesArr, aliasesArr any
 		_ = json.Unmarshal(healthRaw, &healthObj)
 		_ = json.Unmarshal(indicesRaw, &indicesArr)
+		_ = json.Unmarshal(nodesRaw, &nodesArr)
+		_ = json.Unmarshal(aliasesRaw, &aliasesArr)
 		if indicesArr == nil {
 			indicesArr = []any{}
+		}
+		if nodesArr == nil {
+			nodesArr = []any{}
+		}
+		if aliasesArr == nil {
+			aliasesArr = []any{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"kind":    "elasticsearch",
 			"summary": healthObj,
 			"items":   indicesArr,
+			"nodes":   nodesArr,
+			"aliases": aliasesArr,
 		})
 
 	case strings.Contains(drv, "nacos"):
-		if req.Action == "get" && req.DataID != "" {
+		nacosToken := nacosLoginToken(r.Context(), baseURL, prof.User, prof.Password)
+		ns := strings.TrimSpace(firstString(req.Namespace, asset.DBName))
+		switch req.Action {
+		case "get":
+			if strings.TrimSpace(req.DataID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_data_id", "dataId 不能为空")
+				return
+			}
 			grp := firstString(req.Group, "DEFAULT_GROUP")
 			u := fmt.Sprintf("%s/nacos/v1/cs/configs?dataId=%s&group=%s", baseURL, url.QueryEscape(req.DataID), url.QueryEscape(grp))
+			if ns != "" && ns != "public" {
+				u += "&tenant=" + url.QueryEscape(ns)
+			}
+			u = appendQueryParam(u, "accessToken", nacosToken)
 			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, nil)
 			if err != nil {
 				writeError(w, http.StatusBadGateway, "nacos_get_failed", err.Error())
@@ -621,59 +907,383 @@ func (s *Server) handleInfraInspect(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"kind": "nacos", "status": code, "raw": string(raw)})
 			return
+
+		case "history":
+			if strings.TrimSpace(req.DataID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_data_id", "dataId 不能为空")
+				return
+			}
+			grp := firstString(req.Group, "DEFAULT_GROUP")
+			u := fmt.Sprintf("%s/nacos/v1/cs/history?search=accurate&dataId=%s&group=%s&pageNo=1&pageSize=30", baseURL, url.QueryEscape(req.DataID), url.QueryEscape(grp))
+			if ns != "" && ns != "public" {
+				u += "&tenant=" + url.QueryEscape(ns)
+			}
+			u = appendQueryParam(u, "accessToken", nacosToken)
+			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "nacos_history_failed", err.Error())
+				return
+			}
+			var histObj map[string]any
+			_ = json.Unmarshal(raw, &histObj)
+			items := any([]any{})
+			if histObj != nil {
+				if pageItems, ok := histObj["pageItems"]; ok {
+					items = pageItems
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "nacos", "status": code, "items": items, "raw": string(raw)})
+			return
+
+		case "publish":
+			if strings.TrimSpace(req.DataID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_data_id", "dataId 不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, firstString(ns, "public"), "发布 Nacos 配置") {
+				return
+			}
+			grp := firstString(req.Group, "DEFAULT_GROUP")
+			form := url.Values{}
+			form.Set("dataId", req.DataID)
+			form.Set("group", grp)
+			form.Set("content", req.Content)
+			if strings.TrimSpace(req.ConfigType) != "" {
+				form.Set("type", strings.TrimSpace(req.ConfigType))
+			}
+			if ns != "" && ns != "public" {
+				form.Set("tenant", ns)
+			}
+			u := appendQueryParam(baseURL+"/nacos/v1/cs/configs", "accessToken", nacosToken)
+			start := time.Now()
+			code, raw, err := httpRequestBounded(r.Context(), u, prof.User, prof.Password, http.MethodPost, "application/x-www-form-urlencoded", nil, []byte(form.Encode()))
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "nacos_publish_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "config", "nacos_publish", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"namespace": ns,
+				"dataId":    req.DataID,
+				"group":     grp,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "nacos", "status": code, "raw": string(raw)})
+			return
+
+		case "delete":
+			if strings.TrimSpace(req.DataID) == "" {
+				writeError(w, http.StatusBadRequest, "missing_data_id", "dataId 不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, firstString(ns, "public"), "删除 Nacos 配置") {
+				return
+			}
+			grp := firstString(req.Group, "DEFAULT_GROUP")
+			u := fmt.Sprintf("%s/nacos/v1/cs/configs?dataId=%s&group=%s", baseURL, url.QueryEscape(req.DataID), url.QueryEscape(grp))
+			if ns != "" && ns != "public" {
+				u += "&tenant=" + url.QueryEscape(ns)
+			}
+			u = appendQueryParam(u, "accessToken", nacosToken)
+			start := time.Now()
+			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodDelete, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "nacos_delete_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "config", "nacos_delete", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"namespace": ns,
+				"dataId":    req.DataID,
+				"group":     grp,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "nacos", "status": code, "raw": string(raw)})
+			return
 		}
-		_, cfgRaw, err := httpGetBounded(r.Context(), baseURL+"/nacos/v1/cs/configs?dataId=&group=&search=blur&pageNo=1&pageSize=50", prof.User, prof.Password, http.MethodGet, nil)
+
+		cfgURL := baseURL + "/nacos/v1/cs/configs?dataId=&group=&search=blur&pageNo=1&pageSize=100"
+		if ns != "" && ns != "public" {
+			cfgURL += "&tenant=" + url.QueryEscape(ns)
+		}
+		cfgURL = appendQueryParam(cfgURL, "accessToken", nacosToken)
+		_, cfgRaw, err := httpGetBounded(r.Context(), cfgURL, prof.User, prof.Password, http.MethodGet, nil)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "nacos_connect_failed", err.Error())
 			return
 		}
-		_, svcRaw, _ := httpGetBounded(r.Context(), baseURL+"/nacos/v1/ns/service/list?pageNo=1&pageSize=50", prof.User, prof.Password, http.MethodGet, nil)
-		var cfgObj map[string]any
-		var svcObj map[string]any
+		svcURL := baseURL + "/nacos/v1/ns/service/list?pageNo=1&pageSize=100"
+		if ns != "" && ns != "public" {
+			svcURL += "&namespaceId=" + url.QueryEscape(ns)
+		}
+		svcURL = appendQueryParam(svcURL, "accessToken", nacosToken)
+		_, svcRaw, _ := httpGetBounded(r.Context(), svcURL, prof.User, prof.Password, http.MethodGet, nil)
+		nsURL := appendQueryParam(baseURL+"/nacos/v1/console/namespaces", "accessToken", nacosToken)
+		_, nsRaw, _ := httpGetBounded(r.Context(), nsURL, prof.User, prof.Password, http.MethodGet, nil)
+
+		var cfgObj, svcObj, nsObj map[string]any
 		_ = json.Unmarshal(cfgRaw, &cfgObj)
 		_ = json.Unmarshal(svcRaw, &svcObj)
+		_ = json.Unmarshal(nsRaw, &nsObj)
 		items := any([]any{})
-		if pageItems, ok := cfgObj["pageItems"]; ok {
-			items = pageItems
+		if cfgObj != nil {
+			if pageItems, ok := cfgObj["pageItems"]; ok {
+				items = pageItems
+			}
 		}
 		services := any([]any{})
-		if doms, ok := svcObj["doms"]; ok {
-			services = doms
+		if svcObj != nil {
+			if doms, ok := svcObj["doms"]; ok {
+				services = doms
+			}
+		}
+		namespaces := any([]any{})
+		if nsObj != nil {
+			if nsData, ok := nsObj["data"]; ok {
+				namespaces = nsData
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"kind":     "nacos",
-			"items":    items,
-			"services": services,
+			"kind":       "nacos",
+			"items":      items,
+			"services":   services,
+			"namespaces": namespaces,
+			"summary": map[string]any{
+				"namespace": firstString(ns, "public"),
+				"host":      prof.Host,
+				"port":      prof.Port,
+			},
 		})
 
 	case strings.Contains(drv, "consul"):
-		if req.Action == "get" && req.Key != "" {
+		consulHeaders := map[string]string{}
+		if prof.Password != "" {
+			consulHeaders["X-Consul-Token"] = prof.Password
+		}
+		consulPass := ""
+		if prof.User != "" {
+			consulPass = prof.Password
+		}
+		switch req.Action {
+		case "get":
+			if strings.TrimSpace(req.Key) == "" {
+				writeError(w, http.StatusBadRequest, "missing_key", "key 不能为空")
+				return
+			}
 			u := fmt.Sprintf("%s/v1/kv/%s?raw=true", baseURL, strings.TrimLeft(req.Key, "/"))
-			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, nil)
+			code, raw, err := httpRequestBounded(r.Context(), u, prof.User, consulPass, http.MethodGet, "", consulHeaders, nil)
 			if err != nil {
 				writeError(w, http.StatusBadGateway, "consul_get_failed", err.Error())
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"kind": "consul", "status": code, "raw": string(raw)})
 			return
+
+		case "put":
+			if strings.TrimSpace(req.Key) == "" {
+				writeError(w, http.StatusBadRequest, "missing_key", "key 不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, "", "写入 Consul KV") {
+				return
+			}
+			cleanKey := strings.TrimLeft(req.Key, "/")
+			start := time.Now()
+			code, raw, err := httpRequestBounded(r.Context(), baseURL+"/v1/kv/"+cleanKey, prof.User, consulPass, http.MethodPut, "text/plain; charset=utf-8", consulHeaders, []byte(req.Value))
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "consul_put_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "config", "consul_put", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"key":       cleanKey,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "consul", "status": code, "raw": string(raw)})
+			return
+
+		case "delete":
+			if strings.TrimSpace(req.Key) == "" {
+				writeError(w, http.StatusBadRequest, "missing_key", "key 不能为空")
+				return
+			}
+			if !s.checkMultimodalWriteGuard(w, r, actor, asset, "", "删除 Consul KV") {
+				return
+			}
+			cleanKey := strings.TrimLeft(req.Key, "/")
+			start := time.Now()
+			code, raw, err := httpRequestBounded(r.Context(), baseURL+"/v1/kv/"+cleanKey, prof.User, consulPass, http.MethodDelete, "", consulHeaders, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "consul_delete_failed", err.Error())
+				return
+			}
+			_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "config", "consul_delete", riskForSQL(true, asset.EnvTier), clientIP(r), map[string]any{
+				"key":       cleanKey,
+				"status":    code,
+				"elapsedMs": time.Since(start).Milliseconds(),
+			})
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "consul", "status": code, "raw": string(raw)})
+			return
 		}
-		_, kvRaw, err := httpGetBounded(r.Context(), baseURL+"/v1/kv/?keys", prof.User, prof.Password, http.MethodGet, nil)
+
+		_, kvRaw, err := httpRequestBounded(r.Context(), baseURL+"/v1/kv/?keys", prof.User, consulPass, http.MethodGet, "", consulHeaders, nil)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "consul_connect_failed", err.Error())
 			return
 		}
-		_, svcRaw, _ := httpGetBounded(r.Context(), baseURL+"/v1/agent/services", prof.User, prof.Password, http.MethodGet, nil)
+		_, svcRaw, _ := httpRequestBounded(r.Context(), baseURL+"/v1/agent/services", prof.User, consulPass, http.MethodGet, "", consulHeaders, nil)
+		_, nodesRaw, _ := httpRequestBounded(r.Context(), baseURL+"/v1/catalog/nodes", prof.User, consulPass, http.MethodGet, "", consulHeaders, nil)
+		_, leaderRaw, _ := httpRequestBounded(r.Context(), baseURL+"/v1/status/leader", prof.User, consulPass, http.MethodGet, "", consulHeaders, nil)
 		var kvList []string
 		var svcMap map[string]any
+		var nodesArr any
+		var leaderStr string
 		_ = json.Unmarshal(kvRaw, &kvList)
 		_ = json.Unmarshal(svcRaw, &svcMap)
+		_ = json.Unmarshal(nodesRaw, &nodesArr)
+		_ = json.Unmarshal(leaderRaw, &leaderStr)
 		if kvList == nil {
 			kvList = []string{}
+		}
+		if nodesArr == nil {
+			nodesArr = []any{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"kind":     "consul",
 			"items":    kvList,
 			"services": svcMap,
+			"nodes":    nodesArr,
+			"summary": map[string]any{
+				"leader": leaderStr,
+				"keys":   len(kvList),
+			},
+		})
+
+	case strings.Contains(drv, "prometheus"):
+		switch req.Action {
+		case "query":
+			if strings.TrimSpace(req.Query) == "" {
+				writeError(w, http.StatusBadRequest, "missing_query", "PromQL 查询语句不能为空")
+				return
+			}
+			u := baseURL + "/api/v1/query?query=" + url.QueryEscape(req.Query)
+			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "prometheus_query_failed", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "prometheus", "status": code, "raw": string(raw)})
+			return
+
+		case "query_range":
+			if strings.TrimSpace(req.Query) == "" {
+				writeError(w, http.StatusBadRequest, "missing_query", "PromQL 查询语句不能为空")
+				return
+			}
+			now := time.Now().Unix()
+			startParam := firstString(req.Start, strconv.FormatInt(now-3600, 10))
+			endParam := firstString(req.End, strconv.FormatInt(now, 10))
+			stepParam := firstString(req.Step, "60s")
+			u := fmt.Sprintf("%s/api/v1/query_range?query=%s&start=%s&end=%s&step=%s",
+				baseURL, url.QueryEscape(req.Query), url.QueryEscape(startParam), url.QueryEscape(endParam), url.QueryEscape(stepParam))
+			code, raw, err := httpGetBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "prometheus_query_range_failed", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "prometheus", "status": code, "raw": string(raw)})
+			return
+		}
+
+		_, rtRaw, err := httpGetBounded(r.Context(), baseURL+"/api/v1/status/runtimeinfo", prof.User, prof.Password, http.MethodGet, nil)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "prometheus_connect_failed", err.Error())
+			return
+		}
+		_, metricsRaw, _ := httpGetBounded(r.Context(), baseURL+"/api/v1/label/__name__/values", prof.User, prof.Password, http.MethodGet, nil)
+		var rtObj, metricsObj map[string]any
+		_ = json.Unmarshal(rtRaw, &rtObj)
+		_ = json.Unmarshal(metricsRaw, &metricsObj)
+		var summaryObj any
+		if rtObj != nil {
+			summaryObj = rtObj["data"]
+		}
+		items := any([]any{})
+		if metricsObj != nil {
+			if data, ok := metricsObj["data"]; ok {
+				items = data
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind":    "prometheus",
+			"summary": summaryObj,
+			"items":   items,
+		})
+
+	case strings.Contains(drv, "influx"):
+		influxHeaders := map[string]string{}
+		if prof.User == "" && prof.Password != "" {
+			influxHeaders["Authorization"] = "Token " + prof.Password
+		}
+		if req.Action == "query" {
+			q := strings.TrimSpace(req.Query)
+			if q == "" {
+				writeError(w, http.StatusBadRequest, "missing_query", "Influx 查询语句不能为空")
+				return
+			}
+			lowQ := strings.ToLower(q)
+			if strings.HasPrefix(lowQ, "from(") || strings.HasPrefix(lowQ, "buckets(") {
+				org := firstString(req.Index, asset.DBName)
+				u := baseURL + "/api/v2/query"
+				if org != "" {
+					u += "?org=" + url.QueryEscape(org)
+				}
+				fluxHeaders := map[string]string{"Accept": "application/csv"}
+				for k, v := range influxHeaders {
+					fluxHeaders[k] = v
+				}
+				code, raw, err := httpRequestBounded(r.Context(), u, prof.User, prof.Password, http.MethodPost, "application/vnd.flux", fluxHeaders, []byte(q))
+				if err != nil {
+					writeError(w, http.StatusBadGateway, "influx_flux_failed", err.Error())
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"kind": "influxdb", "status": code, "raw": string(raw)})
+				return
+			}
+			dbTarget := firstString(req.Index, asset.DBName)
+			u := baseURL + "/query?q=" + url.QueryEscape(q)
+			if dbTarget != "" {
+				u += "&db=" + url.QueryEscape(dbTarget)
+			}
+			code, raw, err := httpRequestBounded(r.Context(), u, prof.User, prof.Password, http.MethodGet, "", influxHeaders, nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "influx_query_failed", err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"kind": "influxdb", "status": code, "raw": string(raw)})
+			return
+		}
+
+		_, healthRaw, err := httpRequestBounded(r.Context(), baseURL+"/health", prof.User, prof.Password, http.MethodGet, "", influxHeaders, nil)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "influx_connect_failed", err.Error())
+			return
+		}
+		var healthObj any
+		_ = json.Unmarshal(healthRaw, &healthObj)
+		items := any([]any{})
+		if bCode, bucketsRaw, bErr := httpRequestBounded(r.Context(), baseURL+"/api/v2/buckets?limit=100", prof.User, prof.Password, http.MethodGet, "", influxHeaders, nil); bErr == nil && bCode < 400 {
+			var bObj map[string]any
+			if json.Unmarshal(bucketsRaw, &bObj) == nil && bObj["buckets"] != nil {
+				items = bObj["buckets"]
+			}
+		} else if qCode, qRaw, qErr := httpRequestBounded(r.Context(), baseURL+"/query?q=SHOW+DATABASES", prof.User, prof.Password, http.MethodGet, "", influxHeaders, nil); qErr == nil && qCode < 400 {
+			items = []any{string(qRaw)}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind":    "influxdb",
+			"summary": healthObj,
+			"items":   items,
 		})
 
 	default:

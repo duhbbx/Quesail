@@ -19,7 +19,12 @@ export type WorkspaceTabKind =
   | 'migration'
   | 'data_tasks'
   | 'nosql_mq'
-  | 'mongo_workbench';
+  | 'mongo_workbench'
+  | 'es_workbench'
+  | 'mq_workbench'
+  | 'config_workbench'
+  | 'graph_workbench'
+  | 'timeseries_workbench';
 
 export interface WorkspaceTab {
   key: string;

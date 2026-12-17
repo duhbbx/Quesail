@@ -55,7 +55,7 @@ const PROFILES: Record<EngineFamily, EngineProfile> = {
     displayGroup: '全文检索引擎 (ES/OpenSearch)',
     newTabLabel: '打开 ES 检索控制台',
     shortActionLabel: 'ES 检索台',
-    defaultTabKind: 'infra_browser',
+    defaultTabKind: 'es_workbench',
     supportsSqlTools: false,
     supportsSchemaWarm: false
   },
@@ -64,7 +64,7 @@ const PROFILES: Record<EngineFamily, EngineProfile> = {
     displayGroup: '消息队列 (MQ)',
     newTabLabel: '打开消息队列控制台',
     shortActionLabel: 'MQ 控制台',
-    defaultTabKind: 'nosql_mq',
+    defaultTabKind: 'mq_workbench',
     supportsSqlTools: false,
     supportsSchemaWarm: false
   },
@@ -73,16 +73,16 @@ const PROFILES: Record<EngineFamily, EngineProfile> = {
     displayGroup: '注册与配置中心',
     newTabLabel: '打开配置与注册中心',
     shortActionLabel: '配置中心',
-    defaultTabKind: 'infra_browser',
+    defaultTabKind: 'config_workbench',
     supportsSqlTools: false,
     supportsSchemaWarm: false
   },
   graph: {
     family: 'graph',
     displayGroup: '图数据库',
-    newTabLabel: '新建图查询',
-    shortActionLabel: '图查询',
-    defaultTabKind: 'query',
+    newTabLabel: '打开图数据库工作台',
+    shortActionLabel: '图工作台',
+    defaultTabKind: 'graph_workbench',
     supportsSqlTools: false,
     supportsSchemaWarm: false
   },
@@ -91,7 +91,7 @@ const PROFILES: Record<EngineFamily, EngineProfile> = {
     displayGroup: '时序数据库',
     newTabLabel: '打开时序监控台',
     shortActionLabel: '时序面板',
-    defaultTabKind: 'infra_browser',
+    defaultTabKind: 'timeseries_workbench',
     supportsSqlTools: false,
     supportsSchemaWarm: false
   },

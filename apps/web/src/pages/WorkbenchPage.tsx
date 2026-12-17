@@ -14,7 +14,9 @@ import {
   DeploymentUnitOutlined,
   DiffOutlined,
   ExperimentOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
+  LineChartOutlined,
   PlusOutlined,
   RadarChartOutlined,
   RobotOutlined,
@@ -51,6 +53,11 @@ import { MigrationTabView } from '../components/workbench/MigrationTabView';
 import { DataTasksTabView } from '../components/workbench/DataTasksTabView';
 import { NoSqlMqBrowserTabView } from '../components/workbench/NoSqlMqBrowserTabView';
 import { MongoWorkbenchTabView } from '../components/workbench/MongoWorkbenchTabView';
+import { EsWorkbenchTabView } from '../components/workbench/EsWorkbenchTabView';
+import { MqWorkbenchTabView } from '../components/workbench/MqWorkbenchTabView';
+import { ConfigWorkbenchTabView } from '../components/workbench/ConfigWorkbenchTabView';
+import { GraphWorkbenchTabView } from '../components/workbench/GraphWorkbenchTabView';
+import { TimeSeriesWorkbenchTabView } from '../components/workbench/TimeSeriesWorkbenchTabView';
 import { AiAssistantDrawer } from '../components/workbench/AiAssistantDrawer';
 import { SqlHistoryDrawer } from '../components/workbench/SqlHistoryDrawer';
 import { CommandPaletteModal } from '../components/workbench/CommandPaletteModal';
@@ -68,7 +75,12 @@ export type WorkbenchToolId =
   | 'migration'
   | 'data_tasks'
   | 'nosql_mq'
-  | 'mongo_workbench';
+  | 'mongo_workbench'
+  | 'es_workbench'
+  | 'mq_workbench'
+  | 'config_workbench'
+  | 'graph_workbench'
+  | 'timeseries_workbench';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -84,10 +96,7 @@ function makeScopeKey(assetId?: string, database?: string): string {
 
 function isSqlMetadataAsset(asset?: AssetItem | null): boolean {
   if (!asset || asset.assetKind !== 'database') return false;
-  const drv = (asset.driverKey || '').toLowerCase();
-  return !['redis', 'elastic', 'opensearch', 'nacos', 'consul', 'kafka', 'mongo', 'influx', 'mqtt'].some((k) =>
-    drv.includes(k)
-  );
+  return resolveEngineFamily(asset.driverKey, asset.assetKind) === 'sql';
 }
 
 function loadStoredMetaCache(): { schemas: ScopedSchemaMap; status: ScopedMetaStatus } {
@@ -206,6 +215,16 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
       return <ClusterOutlined />;
     case 'mongo_workbench':
       return <DatabaseOutlined />;
+    case 'es_workbench':
+      return <FileSearchOutlined />;
+    case 'mq_workbench':
+      return <ClusterOutlined />;
+    case 'config_workbench':
+      return <RadarChartOutlined />;
+    case 'graph_workbench':
+      return <DeploymentUnitOutlined />;
+    case 'timeseries_workbench':
+      return <LineChartOutlined />;
     default:
       return <CodeOutlined />;
   }
@@ -554,6 +573,130 @@ export const WorkbenchPage: React.FC = () => {
     [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
   );
 
+  const handleOpenEsWorkbench = useCallback(
+    (esAsset?: AssetItem) => {
+      const candidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'search');
+      const target = esAsset || candidates.find((a) => a.id === activeAssetId) || candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `es:${target.id}`,
+          kind: 'es_workbench',
+          title: `${target.assetName} [ES]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'es:default',
+          kind: 'es_workbench',
+          title: 'ES 检索控制台',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
+  const handleOpenMqWorkbench = useCallback(
+    (mqAsset?: AssetItem) => {
+      const candidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'mq');
+      const target = mqAsset || candidates.find((a) => a.id === activeAssetId) || candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `mq:${target.id}`,
+          kind: 'mq_workbench',
+          title: `${target.assetName} [MQ]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'mq:default',
+          kind: 'mq_workbench',
+          title: 'MQ 控制台',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
+  const handleOpenConfigWorkbench = useCallback(
+    (cfgAsset?: AssetItem) => {
+      const candidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'config');
+      const target = cfgAsset || candidates.find((a) => a.id === activeAssetId) || candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `config:${target.id}`,
+          kind: 'config_workbench',
+          title: `${target.assetName} [配置]`,
+          assetId: target.id
+        });
+      } else {
+        openOrFocusTab({
+          key: 'config:default',
+          kind: 'config_workbench',
+          title: '配置与注册中心',
+          assetId: ''
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
+  const handleOpenGraphWorkbench = useCallback(
+    (graphAsset?: AssetItem, database?: string) => {
+      const candidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'graph');
+      const target = graphAsset || candidates.find((a) => a.id === activeAssetId) || candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `graph:${target.id}`,
+          kind: 'graph_workbench',
+          title: `${target.assetName} [图谱]`,
+          assetId: target.id,
+          database: database || target.dbName
+        });
+      } else {
+        openOrFocusTab({
+          key: 'graph:default',
+          kind: 'graph_workbench',
+          title: '图数据库工作台',
+          assetId: '',
+          database
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
+  const handleOpenTimeSeriesWorkbench = useCallback(
+    (tsAsset?: AssetItem, database?: string) => {
+      const candidates = assets.filter((a) => resolveEngineFamily(a.driverKey, a.assetKind) === 'timeseries');
+      const target = tsAsset || candidates.find((a) => a.id === activeAssetId) || candidates[0];
+      if (target) {
+        setActiveAssetId(target.id);
+        openOrFocusTab({
+          key: `ts:${target.id}`,
+          kind: 'timeseries_workbench',
+          title: `${target.assetName} [时序]`,
+          assetId: target.id,
+          database: database || target.dbName
+        });
+      } else {
+        openOrFocusTab({
+          key: 'ts:default',
+          kind: 'timeseries_workbench',
+          title: '时序监控台',
+          assetId: '',
+          database
+        });
+      }
+    },
+    [assets, activeAssetId, openOrFocusTab, setActiveAssetId]
+  );
+
   const handleOpenEngineWorkbench = useCallback(
     (targetAsset?: AssetItem | null, database?: string) => {
       const resolved = targetAsset || selectedAsset;
@@ -567,12 +710,24 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenRedis(resolved);
         return;
       }
-      if (fam === 'search' || fam === 'config' || fam === 'timeseries') {
-        handleOpenInfra(resolved);
+      if (fam === 'search') {
+        handleOpenEsWorkbench(resolved);
         return;
       }
       if (fam === 'mq') {
-        handleOpenNoSqlMq(resolved);
+        handleOpenMqWorkbench(resolved);
+        return;
+      }
+      if (fam === 'config') {
+        handleOpenConfigWorkbench(resolved);
+        return;
+      }
+      if (fam === 'graph') {
+        handleOpenGraphWorkbench(resolved, database);
+        return;
+      }
+      if (fam === 'timeseries') {
+        handleOpenTimeSeriesWorkbench(resolved, database);
         return;
       }
       if (fam === 'ssh') {
@@ -583,8 +738,11 @@ export const WorkbenchPage: React.FC = () => {
       selectedAsset,
       handleOpenMongoWorkbench,
       handleOpenRedis,
-      handleOpenInfra,
-      handleOpenNoSqlMq,
+      handleOpenEsWorkbench,
+      handleOpenMqWorkbench,
+      handleOpenConfigWorkbench,
+      handleOpenGraphWorkbench,
+      handleOpenTimeSeriesWorkbench,
       handleOpenSshOps
     ]
   );
@@ -595,7 +753,7 @@ export const WorkbenchPage: React.FC = () => {
         (targetAssetId ? assets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
       if (initialSql === undefined && resolvedAsset) {
         const fam = resolveEngineFamily(resolvedAsset.driverKey, resolvedAsset.assetKind);
-        if (fam !== 'sql' && fam !== 'graph') {
+        if (fam !== 'sql') {
           handleOpenEngineWorkbench(resolvedAsset, targetDatabase);
           return;
         }
@@ -641,8 +799,39 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenNoSqlMq();
         return;
       }
+      if (tool === 'es_workbench') {
+        handleOpenEsWorkbench();
+        return;
+      }
+      if (tool === 'mq_workbench') {
+        handleOpenMqWorkbench();
+        return;
+      }
+      if (tool === 'config_workbench') {
+        handleOpenConfigWorkbench();
+        return;
+      }
+      if (tool === 'graph_workbench') {
+        handleOpenGraphWorkbench();
+        return;
+      }
+      if (tool === 'timeseries_workbench') {
+        handleOpenTimeSeriesWorkbench();
+        return;
+      }
       const meta: Record<
-        Exclude<WorkbenchToolId, 'mongo_workbench' | 'redis_browser' | 'infra_browser' | 'nosql_mq'>,
+        Exclude<
+          WorkbenchToolId,
+          | 'mongo_workbench'
+          | 'redis_browser'
+          | 'infra_browser'
+          | 'nosql_mq'
+          | 'es_workbench'
+          | 'mq_workbench'
+          | 'config_workbench'
+          | 'graph_workbench'
+          | 'timeseries_workbench'
+        >,
         { key: string; title: string }
       > = {
         query_library: { key: 'tool:query_library', title: '查询库' },
@@ -662,7 +851,20 @@ export const WorkbenchPage: React.FC = () => {
         database: selectedDb
       });
     },
-    [selectedAsset, selectedDb, openOrFocusTab, handleOpenMongoWorkbench, handleOpenRedis, handleOpenInfra, handleOpenNoSqlMq]
+    [
+      selectedAsset,
+      selectedDb,
+      openOrFocusTab,
+      handleOpenMongoWorkbench,
+      handleOpenRedis,
+      handleOpenInfra,
+      handleOpenNoSqlMq,
+      handleOpenEsWorkbench,
+      handleOpenMqWorkbench,
+      handleOpenConfigWorkbench,
+      handleOpenGraphWorkbench,
+      handleOpenTimeSeriesWorkbench
+    ]
   );
 
   // Listen for Top QuickEntryBar & Bottom StatusBar events
@@ -857,7 +1059,22 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenNoSqlMq(nosqlAsset);
       },
       onOpenInfra: (infraAsset: AssetItem) => {
-        handleOpenInfra(infraAsset);
+        handleOpenEngineWorkbench(infraAsset);
+      },
+      onOpenEs: (esAsset: AssetItem) => {
+        handleOpenEsWorkbench(esAsset);
+      },
+      onOpenMq: (mqAsset: AssetItem) => {
+        handleOpenMqWorkbench(mqAsset);
+      },
+      onOpenConfig: (cfgAsset: AssetItem) => {
+        handleOpenConfigWorkbench(cfgAsset);
+      },
+      onOpenGraph: (graphAsset: AssetItem, database?: string) => {
+        handleOpenGraphWorkbench(graphAsset, database);
+      },
+      onOpenTimeSeries: (tsAsset: AssetItem, database?: string) => {
+        handleOpenTimeSeriesWorkbench(tsAsset, database);
       },
       onEditAsset: (targetAsset: AssetItem) => {
         navigate('/admin', {
@@ -877,7 +1094,12 @@ export const WorkbenchPage: React.FC = () => {
       handleOpenRedis,
       handleOpenMongoWorkbench,
       handleOpenNoSqlMq,
-      handleOpenInfra,
+      handleOpenEngineWorkbench,
+      handleOpenEsWorkbench,
+      handleOpenMqWorkbench,
+      handleOpenConfigWorkbench,
+      handleOpenGraphWorkbench,
+      handleOpenTimeSeriesWorkbench,
       activeTab,
       navigate,
       openTicketModal,
@@ -1055,9 +1277,39 @@ export const WorkbenchPage: React.FC = () => {
                               onClick: () => handleOpenTool('redis_browser')
                             },
                             {
+                              key: 'es_workbench',
+                              icon: <FileSearchOutlined />,
+                              label: 'Elasticsearch 检索台',
+                              onClick: () => handleOpenTool('es_workbench')
+                            },
+                            {
+                              key: 'mq_workbench',
+                              icon: <ClusterOutlined />,
+                              label: '消息队列 (MQ) 控制台',
+                              onClick: () => handleOpenTool('mq_workbench')
+                            },
+                            {
+                              key: 'config_workbench',
+                              icon: <RadarChartOutlined />,
+                              label: '配置与注册中心',
+                              onClick: () => handleOpenTool('config_workbench')
+                            },
+                            {
+                              key: 'graph_workbench',
+                              icon: <DeploymentUnitOutlined />,
+                              label: '图数据库工作台',
+                              onClick: () => handleOpenTool('graph_workbench')
+                            },
+                            {
+                              key: 'timeseries_workbench',
+                              icon: <LineChartOutlined />,
+                              label: '时序监控台',
+                              onClick: () => handleOpenTool('timeseries_workbench')
+                            },
+                            {
                               key: 'nosql_mq',
                               icon: <ClusterOutlined />,
-                              label: 'NoSQL / MQ 浏览器',
+                              label: '通用 NoSQL / MQ 浏览',
                               onClick: () => handleOpenTool('nosql_mq')
                             },
                             {
@@ -1272,6 +1524,58 @@ export const WorkbenchPage: React.FC = () => {
                     content = (
                       <RedisBrowserTabView
                         initialAssetId={tb.assetId}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
+                  } else if (tb.kind === 'es_workbench') {
+                    content = (
+                      <EsWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
+                  } else if (tb.kind === 'mq_workbench') {
+                    content = (
+                      <MqWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
+                  } else if (tb.kind === 'config_workbench') {
+                    content = (
+                      <ConfigWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
+                  } else if (tb.kind === 'graph_workbench') {
+                    content = (
+                      <GraphWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        initialDatabase={tb.database}
+                        assets={assets}
+                        onSubmitTicket={(payload, title, assetId, database) =>
+                          treeActions.onSubmitTicket(payload, title, assetId, database)
+                        }
+                      />
+                    );
+                  } else if (tb.kind === 'timeseries_workbench') {
+                    content = (
+                      <TimeSeriesWorkbenchTabView
+                        initialAssetId={tb.assetId}
+                        initialDatabase={tb.database}
                         assets={assets}
                         onSubmitTicket={(payload, title, assetId, database) =>
                           treeActions.onSubmitTicket(payload, title, assetId, database)

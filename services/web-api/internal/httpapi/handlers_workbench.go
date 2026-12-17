@@ -545,11 +545,8 @@ func (s *Server) triggerAsyncMetadataWarm(userID string, asset db.Asset, databas
 	if asset.AssetKind != "database" {
 		return
 	}
-	drv := strings.ToLower(asset.DriverKey)
-	for _, skip := range []string{"redis", "elastic", "opensearch", "nacos", "consul", "kafka", "mongo", "influx", "mqtt"} {
-		if strings.Contains(drv, skip) {
-			return
-		}
+	if engineFamilyForDriver(asset.DriverKey) != "sql" {
+		return
 	}
 	targetDB := firstString(strings.TrimSpace(database), asset.DBName)
 	key := strings.TrimSpace(userID) + "|" + asset.ID + "|" + targetDB + "|" + strings.TrimSpace(schema)
@@ -960,8 +957,8 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetDB := firstString(req.Database, asset.DBName)
-	isMongo := isMongoDriver(asset.DriverKey)
-	if !isMongo {
+	family := engineFamilyForDriver(asset.DriverKey)
+	if family == "sql" {
 		if errMsg := s.checkSQLGrantBoundaries(r.Context(), p, asset, targetDB, req.SQL); errMsg != "" {
 			writeError(w, http.StatusForbidden, "asset_forbidden", errMsg)
 			return
@@ -970,13 +967,24 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
 
 	var (
-		mongoCmd string
-		isWrite  bool
-		isDDL    bool
+		cmdName string
+		isWrite bool
+		isDDL   bool
 	)
-	if isMongo {
-		mongoCmd, isWrite, isDDL = classifyMongoCommand(req.SQL)
-	} else {
+	switch family {
+	case "mongo":
+		cmdName, isWrite, isDDL = classifyMongoCommand(req.SQL)
+	case "search":
+		cmdName, isWrite, isDDL = classifySearchCommand(req.SQL)
+	case "mq":
+		cmdName, isWrite, isDDL = classifyMQCommand(asset.DriverKey, req.SQL)
+	case "config":
+		cmdName, isWrite, isDDL = classifyConfigCommand(asset.DriverKey, req.SQL)
+	case "graph":
+		cmdName, isWrite, isDDL = classifyGraphCommand(asset.DriverKey, req.SQL)
+	case "timeseries":
+		cmdName, isWrite, isDDL = classifyTimeSeriesCommand(asset.DriverKey, req.SQL)
+	default:
 		isWrite = isWriteStatement(req.SQL)
 		isDDL = isDDLStatement(req.SQL)
 	}
@@ -994,7 +1002,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "write_forbidden", "当前角色无权直接执行写语句，请提交变更工单")
 			return
 		}
-		if !isMongo && !envPol.AllowDirectDDL && isDDL {
+		if (family == "sql" || family == "graph" || family == "timeseries") && !envPol.AllowDirectDDL && isDDL {
 			writeError(w, http.StatusForbidden, "ddl_forbidden", "当前环境禁止直接执行 DDL，请提交变更工单")
 			return
 		}
@@ -1042,10 +1050,15 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		maskCount += rsCount
 	}
 
-	if isMongo {
-		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, "mongodb", "mongo_"+firstString(mongoCmd, "command"), riskForSQL(isWrite || isDDL, asset.EnvTier), clientIP(r), map[string]any{
+	if family != "sql" {
+		auditModule := family
+		auditPrefix := family
+		if family == "mongo" {
+			auditModule = "mongodb"
+		}
+		_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, asset.ID, asset.EnvTier, auditModule, auditPrefix+"_"+firstString(cmdName, "command"), riskForSQL(isWrite || isDDL, asset.EnvTier), clientIP(r), map[string]any{
 			"database":    targetDB,
-			"commandName": mongoCmd,
+			"commandName": cmdName,
 			"isWrite":     isWrite,
 			"isDDL":       isDDL,
 			"payload":     truncateStr(req.SQL, 2000),
@@ -1113,9 +1126,326 @@ func (s *Server) handleWorkbenchPolicyCheck(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func isMongoDriver(driverKey string) bool {
+func engineFamilyForDriver(driverKey string) string {
 	d := strings.ToLower(strings.TrimSpace(driverKey))
-	return strings.Contains(d, "mongo") || strings.Contains(d, "documentdb")
+	switch {
+	case d == "":
+		return "sql"
+	case strings.Contains(d, "mongo") || strings.Contains(d, "documentdb"):
+		return "mongo"
+	case strings.Contains(d, "redis") || strings.Contains(d, "valkey") || strings.Contains(d, "keydb") || strings.Contains(d, "dragonfly"):
+		return "redis"
+	case strings.Contains(d, "elastic") || strings.Contains(d, "opensearch"):
+		return "search"
+	case strings.Contains(d, "kafka") || strings.Contains(d, "rabbitmq") || strings.Contains(d, "rocketmq") ||
+		strings.Contains(d, "pulsar") || strings.Contains(d, "nats") || strings.Contains(d, "activemq") ||
+		strings.Contains(d, "servicebus") || strings.Contains(d, "mqtt"):
+		return "mq"
+	case strings.Contains(d, "nacos") || strings.Contains(d, "consul") || strings.Contains(d, "etcd") ||
+		strings.Contains(d, "zookeeper") || d == "zk":
+		return "config"
+	case strings.Contains(d, "neo4j") || strings.Contains(d, "nebula"):
+		return "graph"
+	case strings.Contains(d, "influx") || strings.Contains(d, "tdengine") || strings.Contains(d, "prometheus"):
+		return "timeseries"
+	default:
+		return "sql"
+	}
+}
+
+func isMongoDriver(driverKey string) bool {
+	return engineFamilyForDriver(driverKey) == "mongo"
+}
+
+func isSearchRestReadOnly(method, path string) bool {
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == "" || m == "GET" || m == "HEAD" {
+		return true
+	}
+	if m == "POST" {
+		p := strings.ToLower(strings.TrimSpace(path))
+		if qIdx := strings.IndexByte(p, '?'); qIdx >= 0 {
+			p = p[:qIdx]
+		}
+		for _, suffix := range []string{"/_search", "/_count", "/_analyze", "/_msearch"} {
+			if p == suffix || strings.HasSuffix(p, suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func classifySearchCommand(raw string) (cmdName string, isWrite bool, isDDL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return "", true, false
+	}
+	op, _ := obj["operation"].(string)
+	opTrim := strings.TrimSpace(op)
+	switch opTrim {
+	case "clusterHealth", "clusterStats", "nodes", "shards", "indexSettings", "indexStats", "indexTemplates", "getDocument", "search":
+		return opTrim, false, false
+	case "rest":
+		method, _ := obj["method"].(string)
+		path, _ := obj["path"].(string)
+		return "rest", !isSearchRestReadOnly(method, path), false
+	case "createIndex", "deleteIndex", "updateIndexSettings", "updateIndexMapping",
+		"openIndex", "closeIndex", "reindex", "updateAliases", "putIndexTemplate", "deleteIndexTemplate":
+		return opTrim, true, true
+	case "indexDocument", "updateDocument", "deleteDocument", "bulk":
+		return opTrim, true, false
+	default:
+		return opTrim, true, false
+	}
+}
+
+func classifyMQCommand(driverKey, raw string) (cmdName string, isWrite bool, isDDL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return "", true, false
+	}
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	op, _ := obj["operation"].(string)
+	res, _ := obj["resource"].(string)
+	cmd := strings.ToLower(strings.TrimSpace(firstString(op, res)))
+	switch {
+	case strings.Contains(d, "kafka"):
+		switch cmd {
+		case "status", "topics", "partitions", "groups", "lag", "preview", "subscribe":
+			return cmd, false, false
+		case "publish":
+			return cmd, true, false
+		case "create_topic", "delete_topic":
+			return cmd, true, true
+		default:
+			return cmd, true, false
+		}
+	case strings.Contains(d, "rabbitmq"):
+		switch cmd {
+		case "overview", "vhosts", "queues", "exchanges", "bindings", "consumers", "subscribe":
+			return cmd, false, false
+		case "publish", "messages":
+			return cmd, true, false
+		default:
+			return cmd, true, false
+		}
+	default:
+		switch cmd {
+		case "status", "overview", "topics", "queues", "subscriptions", "consumers", "groups", "preview", "subscribe", "info", "list", "peek":
+			return cmd, false, false
+		case "create", "delete":
+			return cmd, true, true
+		default:
+			return cmd, true, false
+		}
+	}
+}
+
+func classifyConfigCommand(driverKey, raw string) (cmdName string, isWrite bool, isDDL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return "", true, false
+	}
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	op, _ := obj["operation"].(string)
+	cmd := strings.TrimSpace(op)
+	low := strings.ToLower(cmd)
+	switch {
+	case strings.Contains(d, "etcd"):
+		switch low {
+		case "status", "memberstatus", "health", "get", "getrevision", "prefix", "keys", "watch":
+			return cmd, false, false
+		case "create", "update", "delete", "createdirectory", "deletedirectory":
+			return cmd, true, false
+		default:
+			return cmd, true, false
+		}
+	case strings.Contains(d, "zookeeper") || d == "zk":
+		switch low {
+		case "stat", "get", "children", "acl", "watch", "watchchildren", "service", "sync":
+			return cmd, false, false
+		case "create", "set", "delete", "setacl":
+			return cmd, true, false
+		default:
+			return cmd, true, false
+		}
+	case strings.Contains(d, "nacos"):
+		switch low {
+		case "namespaces", "info", "services", "namespace", "configs", "config", "history":
+			return cmd, false, false
+		case "createconfig", "updateconfig", "deleteconfig", "renameconfig", "createnamespace", "updatenamespace", "deletenamespace":
+			return cmd, true, false
+		default:
+			return cmd, true, false
+		}
+	case strings.Contains(d, "consul"):
+		switch low {
+		case "status", "overview", "get", "keys", "list", "services", "nodes", "health":
+			return cmd, false, false
+		case "put", "set", "delete", "txn":
+			return cmd, true, false
+		default:
+			return cmd, true, false
+		}
+	default:
+		return cmd, true, false
+	}
+}
+
+func tokenizeGraphOrTSKeywords(input string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inSingle, inDouble, inBacktick := false, false, false
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, strings.ToUpper(cur.String()))
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if inSingle {
+			if ch == '\\' && i+1 < len(input) {
+				i++
+			} else if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(input) {
+				i++
+			} else if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inBacktick {
+			if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		if ch == '\'' {
+			flush()
+			inSingle = true
+			continue
+		}
+		if ch == '"' {
+			flush()
+			inDouble = true
+			continue
+		}
+		if ch == '`' {
+			flush()
+			inBacktick = true
+			continue
+		}
+		if (ch == '/' && i+1 < len(input) && input[i+1] == '/') || (ch == '-' && i+1 < len(input) && input[i+1] == '-') {
+			flush()
+			for i < len(input) && input[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(input) && input[i+1] == '*' {
+			flush()
+			i += 2
+			for i+1 < len(input) && !(input[i] == '*' && input[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(input) {
+				i++
+			}
+			continue
+		}
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			cur.WriteByte(ch)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+func classifyGraphCommand(driverKey, raw string) (cmdName string, isWrite bool, isDDL bool) {
+	tokens := tokenizeGraphOrTSKeywords(raw)
+	if len(tokens) == 0 {
+		return "", false, false
+	}
+	cmdName = strings.ToLower(tokens[0])
+	writeSet := map[string]bool{
+		"CREATE": true, "MERGE": true, "DELETE": true, "DETACH": true,
+		"SET": true, "REMOVE": true, "DROP": true, "INSERT": true,
+		"UPDATE": true, "UPSERT": true, "ALTER": true, "ADD": true,
+		"CLEAR": true, "SUBMIT": true, "REBUILD": true,
+	}
+	for _, tk := range tokens {
+		if writeSet[tk] {
+			isWrite = true
+			break
+		}
+	}
+	ddlSecond := map[string]bool{
+		"SPACE": true, "TAG": true, "EDGE": true, "INDEX": true, "CONSTRAINT": true,
+	}
+	for i := 0; i+1 < len(tokens); i++ {
+		if (tokens[i] == "CREATE" || tokens[i] == "DROP" || tokens[i] == "ALTER") && ddlSecond[tokens[i+1]] {
+			isDDL = true
+			isWrite = true
+			break
+		}
+	}
+	_ = driverKey
+	return cmdName, isWrite, isDDL
+}
+
+func classifyTimeSeriesCommand(driverKey, raw string) (cmdName string, isWrite bool, isDDL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(trimmed), &obj) == nil {
+		op, _ := obj["operation"].(string)
+		low := strings.ToLower(strings.TrimSpace(op))
+		if low == "query" || low == "queryrange" {
+			return op, false, false
+		}
+	}
+	if strings.Contains(strings.ToLower(driverKey), "prometheus") {
+		return "promql", false, false
+	}
+	tokens := tokenizeGraphOrTSKeywords(trimmed)
+	if len(tokens) == 0 {
+		return "", false, false
+	}
+	first := tokens[0]
+	cmdName = strings.ToLower(first)
+	switch first {
+	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "FROM", "BUCKETS", "IMPORT":
+		return cmdName, false, false
+	case "CREATE", "DROP", "ALTER", "TRUNCATE":
+		return cmdName, true, true
+	case "INSERT", "DELETE", "UPDATE":
+		return cmdName, true, false
+	default:
+		return cmdName, true, false
+	}
 }
 
 func classifyMongoCommand(raw string) (cmdName string, isWrite bool, isDDL bool) {

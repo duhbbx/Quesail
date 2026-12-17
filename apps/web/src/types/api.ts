@@ -1056,6 +1056,11 @@ export interface InfraInspectResponse {
   summary?: Record<string, unknown>;
   items?: unknown;
   services?: unknown;
+  nodes?: unknown;
+  aliases?: unknown;
+  namespaces?: unknown;
+  mapping?: unknown;
+  settings?: unknown;
   raw?: string;
   status?: number;
   message?: string;

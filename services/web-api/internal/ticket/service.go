@@ -3,10 +3,15 @@
 package ticket
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -129,69 +134,79 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 	stmtCount := 0
 
 	if (kind == "sql_change" || kind == "data_export") && strings.TrimSpace(req.Payload.SQL) != "" {
-		stmts := splitSQLStatements(req.Payload.SQL)
-		stmtCount = len(stmts)
-		hasDDL = containsDDL(req.Payload.SQL)
-
-		var ruleSet json.RawMessage
-		if envPol, err := s.store.GetEnvPolicy(ctx, asset.EnvTier); err == nil {
-			var parsed struct {
-				SQLRuleSet json.RawMessage `json:"sqlRuleSet"`
+		if isNonSQLDriver(asset.DriverKey) {
+			stmtCount = 1
+			if asset.EnvTier == "prod" {
+				riskLevel = "high"
+			} else {
+				riskLevel = "medium"
 			}
-			if json.Unmarshal(envPol.PolicyJSON, &parsed) == nil && len(parsed.SQLRuleSet) > 0 {
-				ruleSet = parsed.SQLRuleSet
+			policyRaw = json.RawMessage(`{"effectiveAction":"allow","violations":[],"summary":"非 SQL 多模变更工单，按审批流执行"}`)
+		} else {
+			stmts := splitSQLStatements(req.Payload.SQL)
+			stmtCount = len(stmts)
+			hasDDL = containsDDL(req.Payload.SQL)
+
+			var ruleSet json.RawMessage
+			if envPol, err := s.store.GetEnvPolicy(ctx, asset.EnvTier); err == nil {
+				var parsed struct {
+					SQLRuleSet json.RawMessage `json:"sqlRuleSet"`
+				}
+				if json.Unmarshal(envPol.PolicyJSON, &parsed) == nil && len(parsed.SQLRuleSet) > 0 {
+					ruleSet = parsed.SQLRuleSet
+				}
 			}
-		}
 
-		polRes, err := s.worker.PolicyCheck(ctx, worker.PolicyCheckParams{
-			Driver:      asset.DriverKey,
-			Environment: asset.EnvTier,
-			SQL:         req.Payload.SQL,
-			RuleSet:     ruleSet,
-		})
-		if err != nil {
-			return db.Ticket{}, fmt.Errorf("policy check failed: %w", err)
-		}
-		policyRaw, _ = json.Marshal(polRes)
-		switch polRes.EffectiveAction {
-		case "block":
-			riskLevel = "high"
-		case "require_rollback_plan", "requireRollbackPlan":
-			riskLevel = "high"
-		case "warn":
-			riskLevel = "medium"
-		}
-		if hasDDL && asset.EnvTier == "prod" {
-			riskLevel = "high"
-		}
-
-		if impact, impErr := s.AnalyzeImpact(ctx, applicant.ID, asset, req.Payload.Database, req.Payload.Schema, req.Payload.SQL); impErr == nil && impact != nil {
-			req.Payload.Impact = impact
-			if impact.TotalAffectedRows >= 1000 {
+			polRes, err := s.worker.PolicyCheck(ctx, worker.PolicyCheckParams{
+				Driver:      asset.DriverKey,
+				Environment: asset.EnvTier,
+				SQL:         req.Payload.SQL,
+				RuleSet:     ruleSet,
+			})
+			if err != nil {
+				return db.Ticket{}, fmt.Errorf("policy check failed: %w", err)
+			}
+			policyRaw, _ = json.Marshal(polRes)
+			switch polRes.EffectiveAction {
+			case "block":
+				riskLevel = "high"
+			case "require_rollback_plan", "requireRollbackPlan":
+				riskLevel = "high"
+			case "warn":
+				riskLevel = "medium"
+			}
+			if hasDDL && asset.EnvTier == "prod" {
 				riskLevel = "high"
 			}
-			for _, st := range impact.Statements {
-				if (st.Kind == "delete" || st.Kind == "update" || st.Kind == "truncate") && !st.HasWhereClause {
+
+			if impact, impErr := s.AnalyzeImpact(ctx, applicant.ID, asset, req.Payload.Database, req.Payload.Schema, req.Payload.SQL); impErr == nil && impact != nil {
+				req.Payload.Impact = impact
+				if impact.TotalAffectedRows >= 1000 {
 					riskLevel = "high"
 				}
-				if asset.EnvTier == "prod" {
-					for _, rel := range st.RelatedImpacts {
-						if rel.RelationKind == "fk_child_cascade" {
-							riskLevel = "high"
+				for _, st := range impact.Statements {
+					if (st.Kind == "delete" || st.Kind == "update" || st.Kind == "truncate") && !st.HasWhereClause {
+						riskLevel = "high"
+					}
+					if asset.EnvTier == "prod" {
+						for _, rel := range st.RelatedImpacts {
+							if rel.RelationKind == "fk_child_cascade" {
+								riskLevel = "high"
+							}
 						}
 					}
 				}
 			}
-		}
 
-		if kind == "sql_change" {
-			rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
-				Driver: asset.DriverKey,
-				Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
-				SQL:    req.Payload.SQL,
-			})
-			if err == nil && rbPlan.Supported {
-				rollbackSQL = rbPlan.RollbackSQL
+			if kind == "sql_change" {
+				rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
+					Driver: asset.DriverKey,
+					Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
+					SQL:    req.Payload.SQL,
+				})
+				if err == nil && rbPlan.Supported {
+					rollbackSQL = rbPlan.RollbackSQL
+				}
 			}
 		}
 	} else if kind == "perm_grant" && asset.EnvTier == "prod" {
@@ -598,14 +613,20 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 			Options:      drivers.ApplyInstalledJarOption(s.driversDir, asset.DriverKey, sec.Options),
 		}
 
+		nonSQL := isNonSQLDriver(asset.DriverKey)
 		searchPathPrefix := ""
-		if !prof.ReadOnly && strings.TrimSpace(payload.Schema) != "" && isPostgresFamily(asset.DriverKey) {
+		if !nonSQL && !prof.ReadOnly && strings.TrimSpace(payload.Schema) != "" && isPostgresFamily(asset.DriverKey) {
 			searchPathPrefix = "SET search_path TO " + quotePgIdent(payload.Schema) + ", public;\n"
 		}
 
-		stmts := splitSQLStatements(payload.SQL)
-		if len(stmts) == 0 {
-			stmts = []string{payload.SQL}
+		var stmts []string
+		if nonSQL {
+			stmts = []string{strings.TrimSpace(payload.SQL)}
+		} else {
+			stmts = splitSQLStatements(payload.SQL)
+			if len(stmts) == 0 {
+				stmts = []string{payload.SQL}
+			}
 		}
 		var logs []ExecStatementLog
 		failed := false
@@ -619,6 +640,17 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 				"total":      len(stmts),
 				"sqlPreview": preview,
 			})
+			if handled, entry := executeInfraTicketActionIfNeeded(ctx, asset, sec, stmt, idx, preview); handled {
+				if entry.Status == "failed" {
+					failed = true
+				}
+				logs = append(logs, entry)
+				s.Broker.Publish(tkt.ID, "statement_done", entry)
+				if failed {
+					break
+				}
+				continue
+			}
 			maxRows := 100
 			if tkt.TicketKind == "data_export" {
 				maxRows = payload.ExportMaxRows
@@ -701,6 +733,233 @@ func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, app
 			ParentTicketID: orig.ID,
 		},
 	}, clientIP)
+}
+
+func isNonSQLDriver(driverKey string) bool {
+	d := strings.ToLower(strings.TrimSpace(driverKey))
+	if d == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"mongo", "documentdb",
+		"redis", "valkey", "keydb", "dragonfly",
+		"elastic", "opensearch",
+		"kafka", "rabbitmq", "rocketmq", "pulsar", "nats", "activemq", "servicebus", "mqtt",
+		"nacos", "consul", "etcd", "zookeeper",
+		"neo4j", "nebula",
+		"influx", "prometheus",
+	} {
+		if strings.Contains(d, kw) {
+			return true
+		}
+	}
+	return d == "zk"
+}
+
+func executeTicketHTTP(ctx context.Context, targetURL, user, password, method, contentType string, extraHeaders map[string]string, body []byte) (int, []byte, error) {
+	var bodyReader io.Reader
+	if len(body) > 0 {
+		bodyReader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(body) > 0 {
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		req.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range extraHeaders {
+		if k != "" && v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if (user != "" || password != "") && req.Header.Get("Authorization") == "" {
+		req.SetBasicAuth(user, password)
+	}
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	return resp.StatusCode, raw, err
+}
+
+func executeInfraTicketActionIfNeeded(ctx context.Context, asset db.Asset, sec crypto.SecretBlob, rawStmt string, idx int, preview string) (bool, ExecStatementLog) {
+	trimmed := strings.TrimSpace(rawStmt)
+	if !strings.HasPrefix(trimmed, "{") {
+		return false, ExecStatementLog{}
+	}
+	var cmd struct {
+		Action     string `json:"__quesailAction"`
+		Index      string `json:"index"`
+		DocID      string `json:"docId"`
+		Method     string `json:"method"`
+		Path       string `json:"path"`
+		Body       any    `json:"body"`
+		Namespace  string `json:"namespace"`
+		DataID     string `json:"dataId"`
+		Group      string `json:"group"`
+		Content    string `json:"content"`
+		ConfigType string `json:"configType"`
+		Key        string `json:"key"`
+		Value      string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &cmd); err != nil || strings.TrimSpace(cmd.Action) == "" {
+		return false, ExecStatementLog{}
+	}
+
+	scheme := "http"
+	if tlsOpt := strings.TrimSpace(sec.Options["tls"]); strings.EqualFold(tlsOpt, "true") || tlsOpt == "1" {
+		scheme = "https"
+	}
+	baseURL := fmt.Sprintf("%s://%s:%d", scheme, asset.Host, asset.Port)
+	start := time.Now()
+	entry := ExecStatementLog{
+		Index:      idx,
+		SQLPreview: preview,
+		Status:     "succeeded",
+	}
+
+	encodeBody := func(v any) []byte {
+		if v == nil {
+			return nil
+		}
+		if s, ok := v.(string); ok {
+			return []byte(s)
+		}
+		b, _ := json.Marshal(v)
+		return b
+	}
+
+	var (
+		code   int
+		err    error
+		resRaw []byte
+	)
+	switch cmd.Action {
+	case "es_rest":
+		p := strings.TrimSpace(cmd.Path)
+		if !strings.HasPrefix(p, "/") || strings.Contains(p, "://") || strings.ContainsAny(p, "\r\n") || strings.Contains(p, "..") {
+			err = errors.New("检测到非法 ES REST 路径")
+		} else {
+			method := strings.ToUpper(firstNonEmpty(strings.TrimSpace(cmd.Method), http.MethodGet))
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+p, asset.Username, sec.Password, method, "application/json", nil, encodeBody(cmd.Body))
+		}
+	case "es_doc_upsert":
+		if strings.TrimSpace(cmd.Index) == "" {
+			err = errors.New("ES 索引名不能为空")
+		} else {
+			method := http.MethodPost
+			target := baseURL + "/" + url.PathEscape(cmd.Index) + "/_doc"
+			if strings.TrimSpace(cmd.DocID) != "" {
+				method = http.MethodPut
+				target += "/" + url.PathEscape(cmd.DocID)
+			}
+			code, resRaw, err = executeTicketHTTP(ctx, target, asset.Username, sec.Password, method, "application/json", nil, encodeBody(cmd.Body))
+		}
+	case "es_doc_delete":
+		if strings.TrimSpace(cmd.Index) == "" || strings.TrimSpace(cmd.DocID) == "" {
+			err = errors.New("ES 索引名与文档 ID 不能为空")
+		} else {
+			target := baseURL + "/" + url.PathEscape(cmd.Index) + "/_doc/" + url.PathEscape(cmd.DocID)
+			code, resRaw, err = executeTicketHTTP(ctx, target, asset.Username, sec.Password, http.MethodDelete, "application/json", nil, nil)
+		}
+	case "es_index_create":
+		if strings.TrimSpace(cmd.Index) == "" {
+			err = errors.New("ES 索引名不能为空")
+		} else {
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+"/"+url.PathEscape(cmd.Index), asset.Username, sec.Password, http.MethodPut, "application/json", nil, encodeBody(cmd.Body))
+		}
+	case "es_index_delete":
+		if strings.TrimSpace(cmd.Index) == "" {
+			err = errors.New("ES 索引名不能为空")
+		} else {
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+"/"+url.PathEscape(cmd.Index), asset.Username, sec.Password, http.MethodDelete, "application/json", nil, nil)
+		}
+	case "nacos_publish":
+		if strings.TrimSpace(cmd.DataID) == "" {
+			err = errors.New("Nacos dataId 不能为空")
+		} else {
+			form := url.Values{}
+			form.Set("dataId", cmd.DataID)
+			form.Set("group", firstNonEmpty(cmd.Group, "DEFAULT_GROUP"))
+			form.Set("content", cmd.Content)
+			if strings.TrimSpace(cmd.ConfigType) != "" {
+				form.Set("type", strings.TrimSpace(cmd.ConfigType))
+			}
+			if ns := strings.TrimSpace(cmd.Namespace); ns != "" && ns != "public" {
+				form.Set("tenant", ns)
+			}
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+"/nacos/v1/cs/configs", asset.Username, sec.Password, http.MethodPost, "application/x-www-form-urlencoded", nil, []byte(form.Encode()))
+		}
+	case "nacos_delete":
+		if strings.TrimSpace(cmd.DataID) == "" {
+			err = errors.New("Nacos dataId 不能为空")
+		} else {
+			grp := firstNonEmpty(cmd.Group, "DEFAULT_GROUP")
+			u := fmt.Sprintf("%s/nacos/v1/cs/configs?dataId=%s&group=%s", baseURL, url.QueryEscape(cmd.DataID), url.QueryEscape(grp))
+			if ns := strings.TrimSpace(cmd.Namespace); ns != "" && ns != "public" {
+				u += "&tenant=" + url.QueryEscape(ns)
+			}
+			code, resRaw, err = executeTicketHTTP(ctx, u, asset.Username, sec.Password, http.MethodDelete, "", nil, nil)
+		}
+	case "consul_put":
+		if strings.TrimSpace(cmd.Key) == "" {
+			err = errors.New("Consul key 不能为空")
+		} else {
+			headers := map[string]string{}
+			pass := ""
+			if sec.Password != "" {
+				headers["X-Consul-Token"] = sec.Password
+			}
+			if asset.Username != "" {
+				pass = sec.Password
+			}
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+"/v1/kv/"+strings.TrimLeft(cmd.Key, "/"), asset.Username, pass, http.MethodPut, "text/plain; charset=utf-8", headers, []byte(cmd.Value))
+		}
+	case "consul_delete":
+		if strings.TrimSpace(cmd.Key) == "" {
+			err = errors.New("Consul key 不能为空")
+		} else {
+			headers := map[string]string{}
+			pass := ""
+			if sec.Password != "" {
+				headers["X-Consul-Token"] = sec.Password
+			}
+			if asset.Username != "" {
+				pass = sec.Password
+			}
+			code, resRaw, err = executeTicketHTTP(ctx, baseURL+"/v1/kv/"+strings.TrimLeft(cmd.Key, "/"), asset.Username, pass, http.MethodDelete, "", headers, nil)
+		}
+	default:
+		return false, ExecStatementLog{}
+	}
+
+	entry.ElapsedMs = time.Since(start).Milliseconds()
+	if err != nil {
+		entry.Status = "failed"
+		entry.Error = err.Error()
+	} else if code >= 400 {
+		entry.Status = "failed"
+		msg := strings.TrimSpace(string(resRaw))
+		if len(msg) > 240 {
+			msg = msg[:240]
+		}
+		entry.Error = fmt.Sprintf("HTTP %d: %s", code, msg)
+	} else {
+		entry.AffectedRows = 1
+	}
+	return true, entry
 }
 
 func firstNonEmpty(a, b string) string {

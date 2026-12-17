@@ -186,14 +186,20 @@ export const SubmitTicketModal: React.FC = () => {
     return Array.from(set).filter(Boolean).map((s) => ({ value: s, label: s }));
   }, [schemaOptions, schema, schemaSearch]);
 
+  const isJsonEngine =
+    engineProfile.family === 'mongo' ||
+    engineProfile.family === 'search' ||
+    engineProfile.family === 'mq' ||
+    engineProfile.family === 'config';
+
   const handleFormatContent = async () => {
     if (!sqlText.trim()) return;
-    if (engineProfile.family === 'mongo') {
+    if (isJsonEngine) {
       try {
         setSqlText(JSON.stringify(JSON.parse(sqlText), null, 2));
         message.success('已完成 JSON 格式化');
       } catch {
-        message.info('当前命令非标准 JSON 格式');
+        message.info('当前变更载荷非标准 JSON 格式');
       }
       return;
     }
@@ -457,7 +463,7 @@ export const SubmitTicketModal: React.FC = () => {
           <Form.Item
             label={
               <Space wrap>
-                <span>{isSqlEngine ? 'SQL 脚本' : `${engineProfile.displayGroup} 变更指令`}</span>
+                <span>{isSqlEngine ? 'SQL 脚本' : `${engineProfile.displayGroup} 变更命令 / 载荷`}</span>
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
@@ -468,7 +474,7 @@ export const SubmitTicketModal: React.FC = () => {
                 >
                   复制
                 </Button>
-                {(isSqlEngine || engineProfile.family === 'mongo') && (
+                {(isSqlEngine || isJsonEngine) && (
                   <Button
                     size="small"
                     icon={<FormatPainterOutlined />}
@@ -497,7 +503,7 @@ export const SubmitTicketModal: React.FC = () => {
                   setSqlText(nextVal);
                   setPolicyPreview(null);
                 }}
-                language={engineProfile.family === 'mongo' ? 'json' : isSqlEngine ? 'sql' : 'text'}
+                language={isJsonEngine ? 'json' : isSqlEngine ? 'sql' : 'text'}
                 dialect={selectedAsset?.driverKey}
               />
             </div>

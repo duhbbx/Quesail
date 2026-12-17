@@ -1756,7 +1756,41 @@ export const api = {
 
   infraInspect: (
     assetId: string,
-    payload: { action: 'overview' | 'search' | 'get'; index?: string; query?: string; dataId?: string; group?: string; key?: string }
+    payload: {
+      action:
+        | 'overview'
+        | 'search'
+        | 'get'
+        | 'mapping'
+        | 'doc_get'
+        | 'doc_upsert'
+        | 'doc_delete'
+        | 'index_create'
+        | 'index_delete'
+        | 'rest'
+        | 'history'
+        | 'publish'
+        | 'put'
+        | 'delete'
+        | 'query'
+        | 'query_range';
+      index?: string;
+      docId?: string;
+      method?: string;
+      path?: string;
+      body?: string;
+      query?: string;
+      namespace?: string;
+      dataId?: string;
+      group?: string;
+      content?: string;
+      configType?: string;
+      key?: string;
+      value?: string;
+      start?: string;
+      end?: string;
+      step?: string;
+    }
   ) =>
     request<InfraInspectResponse>(`/multimodal/${encodeURIComponent(assetId)}/infra/inspect`, {
       method: 'POST',

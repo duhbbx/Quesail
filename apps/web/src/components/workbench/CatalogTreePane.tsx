@@ -2,18 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApartmentOutlined,
   ApiOutlined,
+  ClusterOutlined,
   CodeOutlined,
   CopyOutlined,
   DatabaseOutlined,
+  DeploymentUnitOutlined,
   EditOutlined,
   EyeOutlined,
   FieldNumberOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
   FolderOutlined,
   FolderOpenOutlined,
   FunctionOutlined,
   ImportOutlined,
   KeyOutlined,
+  LineChartOutlined,
   MinusSquareOutlined,
   NumberOutlined,
   PlusOutlined,
@@ -60,6 +64,11 @@ export interface CatalogTreeActions {
   ) => void;
   onOpenNoSql?: (asset: AssetItem) => void;
   onOpenInfra?: (asset: AssetItem) => void;
+  onOpenEs?: (asset: AssetItem) => void;
+  onOpenMq?: (asset: AssetItem) => void;
+  onOpenConfig?: (asset: AssetItem) => void;
+  onOpenGraph?: (asset: AssetItem, database?: string) => void;
+  onOpenTimeSeries?: (asset: AssetItem, database?: string) => void;
   onEditAsset?: (asset: AssetItem) => void;
 }
 
@@ -595,7 +604,57 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               actions.onOpenMongo?.(asset, asset.dbName, undefined, 'command');
             }
           });
-        } else if (family === 'sql' || family === 'graph') {
+        } else if (family === 'graph') {
+          items.push({
+            key: 'conn_open_graph',
+            icon: <DeploymentUnitOutlined />,
+            label: '打开图数据库工作台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenGraph?.(asset, asset.dbName);
+            }
+          });
+        } else if (family === 'timeseries') {
+          items.push({
+            key: 'conn_open_ts',
+            icon: <LineChartOutlined />,
+            label: '打开时序监控台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenTimeSeries?.(asset, asset.dbName);
+            }
+          });
+        } else if (family === 'search') {
+          items.push({
+            key: 'conn_open_es',
+            icon: <FileSearchOutlined />,
+            label: '打开 ES 检索控制台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenEs?.(asset);
+            }
+          });
+        } else if (family === 'mq') {
+          items.push({
+            key: 'conn_open_mq',
+            icon: <ClusterOutlined />,
+            label: '打开消息队列控制台',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenMq?.(asset);
+            }
+          });
+        } else if (family === 'config') {
+          items.push({
+            key: 'conn_open_config',
+            icon: <ApartmentOutlined />,
+            label: '打开配置与注册中心',
+            onClick: () => {
+              onSelectAsset(asset.id);
+              actions.onOpenConfig?.(asset);
+            }
+          });
+        } else if (family === 'sql') {
           items.push({
             key: 'conn_new_query',
             icon: <PlusOutlined />,
@@ -606,7 +665,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             }
           });
         }
-        if (family !== 'redis') {
+        if (family !== 'redis' && family !== 'search' && family !== 'mq' && family !== 'config') {
           items.push({
             key: 'conn_refresh',
             icon: <ReloadOutlined />,
@@ -621,7 +680,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         }
       }
 
-      if (isRedisDriver(asset.driverKey)) {
+      if (isRedisDriver(asset.driverKey) || family === 'redis') {
         items.push({
           key: 'conn_open_redis',
           icon: <ThunderboltOutlined />,
@@ -633,11 +692,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         });
       }
 
-      if (family === 'mq' || (isNoSqlDriver(asset.driverKey) && family !== 'mongo')) {
+      if (isNoSqlDriver(asset.driverKey) && family !== 'mongo' && family !== 'mq' && family !== 'config') {
         items.push({
           key: 'conn_open_nosql',
           icon: <DatabaseOutlined />,
-          label: '打开 NoSQL / MQ 控制台',
+          label: '打开 NoSQL 浏览',
           onClick: () => {
             onSelectAsset(asset.id);
             actions.onOpenNoSql?.(asset);
@@ -645,7 +704,13 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         });
       }
 
-      if (isInfraDriver(asset.driverKey)) {
+      if (
+        isInfraDriver(asset.driverKey) &&
+        family !== 'search' &&
+        family !== 'config' &&
+        family !== 'mq' &&
+        family !== 'timeseries'
+      ) {
         items.push({
           key: 'conn_open_infra',
           icon: <ApiOutlined />,
@@ -1359,12 +1424,33 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               if (treeNode.nodeType === 'connection' && treeNode.asset) {
                 const asset = treeNode.asset;
                 onSelectAsset(asset.id);
-                if (asset.assetKind === 'ssh') {
+                const fam = resolveEngineFamily(asset.driverKey, asset.assetKind);
+                if (fam === 'ssh') {
                   actions.onOpenSshOps?.(asset);
                   return;
                 }
-                if (isRedisDriver(asset.driverKey)) {
+                if (fam === 'redis') {
                   actions.onOpenRedis?.(asset);
+                  return;
+                }
+                if (fam === 'search') {
+                  actions.onOpenEs?.(asset);
+                  return;
+                }
+                if (fam === 'mq') {
+                  actions.onOpenMq?.(asset);
+                  return;
+                }
+                if (fam === 'config') {
+                  actions.onOpenConfig?.(asset);
+                  return;
+                }
+                if (fam === 'graph') {
+                  actions.onOpenGraph?.(asset, asset.dbName);
+                  return;
+                }
+                if (fam === 'timeseries') {
+                  actions.onOpenTimeSeries?.(asset, asset.dbName);
                   return;
                 }
                 if (isInfraDriver(asset.driverKey)) {
