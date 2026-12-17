@@ -406,7 +406,7 @@ export const DiagnosticsPage: React.FC = () => {
                                 type="primary"
                                 onClick={() =>
                                   openTicketModal({
-                                    kind: 'sql_change',
+                                    kind: 'ddl_change',
                                     assetId: selectedAsset?.id,
                                     database: selectedAsset?.dbName,
                                     title: '慢 SQL 索引优化工单',
@@ -694,7 +694,7 @@ export const DiagnosticsPage: React.FC = () => {
                     const sql = selectedSlow.suggestedIndexSql!;
                     setSelectedSlow(null);
                     openTicketModal({
-                      kind: 'sql_change',
+                      kind: 'ddl_change',
                       assetId: selectedAsset?.id,
                       database: selectedAsset?.dbName,
                       title: '慢 SQL 索引优化变更工单',
@@ -759,7 +759,7 @@ export const DiagnosticsPage: React.FC = () => {
                 const idxSql = aiDiagSlow.suggestedIndexSql!;
                 setAiDiagSlow(null);
                 openTicketModal({
-                  kind: 'sql_change',
+                  kind: 'ddl_change',
                   assetId: selectedAsset?.id,
                   database: selectedAsset?.dbName,
                   title: 'AI 索引诊断建索引工单',

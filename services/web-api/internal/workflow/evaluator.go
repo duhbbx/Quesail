@@ -140,6 +140,25 @@ func pickNextNode(g Graph, nodeID string, eval EvalContext) string {
 	return outs[0].Target
 }
 
+// MatchTicketKind reports whether a ticket kind satisfies workflow template or gateway filters.
+// Legacy "sql_change" filters match "sql_change", "ddl_change", and "dml_change".
+func MatchTicketKind(ruleKinds []string, ticketKind string) bool {
+	tk := strings.ToLower(strings.TrimSpace(ticketKind))
+	for _, raw := range ruleKinds {
+		rk := strings.ToLower(strings.TrimSpace(raw))
+		if rk == "" {
+			continue
+		}
+		if rk == tk {
+			return true
+		}
+		if rk == "sql_change" && (tk == "ddl_change" || tk == "dml_change" || tk == "sql_change") {
+			return true
+		}
+	}
+	return false
+}
+
 func edgeMatches(d EdgeData, eval EvalContext) bool {
 	hasConstraint := false
 	if len(d.EnvTiers) > 0 {
@@ -150,7 +169,7 @@ func edgeMatches(d EdgeData, eval EvalContext) bool {
 	}
 	if len(d.TicketKinds) > 0 {
 		hasConstraint = true
-		if !slices.ContainsFunc(d.TicketKinds, func(s string) bool { return strings.EqualFold(s, eval.TicketKind) }) {
+		if !MatchTicketKind(d.TicketKinds, eval.TicketKind) {
 			return false
 		}
 	}

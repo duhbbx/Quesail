@@ -703,8 +703,12 @@ func (s *Store) ListTickets(ctx context.Context, f TicketFilter) ([]Ticket, erro
 		args = append(args, f.State)
 	}
 	if f.Kind != "" {
-		conds = append(conds, "ticket_kind = ?")
-		args = append(args, f.Kind)
+		if strings.EqualFold(strings.TrimSpace(f.Kind), "sql_change") {
+			conds = append(conds, "ticket_kind IN ('sql_change', 'ddl_change', 'dml_change')")
+		} else {
+			conds = append(conds, "ticket_kind = ?")
+			args = append(args, f.Kind)
+		}
 	}
 	if f.EnvTier != "" {
 		conds = append(conds, "env_tier = ?")

@@ -303,7 +303,7 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
                 sql: generatedSql,
                 assetId: targetAsset?.id,
                 database: targetAsset?.dbName,
-                kind: 'sql_change',
+                kind: 'dml_change',
                 title: `批量写入测试数据: ${activeTable?.table || ''}`
               })
             }

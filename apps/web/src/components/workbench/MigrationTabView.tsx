@@ -26,6 +26,7 @@ import { api } from '../../api/client';
 import { realtimeEvents } from '../../api/realtime';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, MigrationJobItem } from '../../types/api';
+import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
@@ -344,7 +345,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
                             openTicketModal({
                               sql: activeJob.generatedSql || '',
                               assetId: activeJob.targetAssetId,
-                              kind: 'sql_change',
+                              kind: inferChangeTicketKind(activeJob.generatedSql, tgtAsset?.driverKey),
                               title: `跨库迁移脚本: ${activeJob.jobName}`
                             })
                           }

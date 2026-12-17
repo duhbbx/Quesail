@@ -32,6 +32,7 @@ import { useApp } from '../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, SymbolInfoResponse } from '../types/api';
 import { resolvePreferredDatabase } from '../utils/assetScope';
 import { resolveEngineFamily } from '../utils/engineProfiles';
+import { inferChangeTicketKind } from '../utils/ticketKinds';
 import { ProdWatermarkGuard } from '../components/ProdWatermarkGuard';
 import { SplitPane } from '../components/workbench/SplitPane';
 import { CatalogTreePane, type CatalogTreeActions } from '../components/workbench/CatalogTreePane';
@@ -1048,12 +1049,13 @@ export const WorkbenchPage: React.FC = () => {
         }
       },
       onSubmitTicket: (sql, title, assetId, database, schema) => {
+        const targetAsset = (assetId ? assets.find((a) => a.id === assetId) : undefined) || selectedAsset;
         openTicketModal({
           sql,
           assetId: assetId || selectedAsset?.id,
           database: database || selectedDb || selectedAsset?.dbName,
           schema,
-          kind: 'sql_change',
+          kind: inferChangeTicketKind(sql, targetAsset?.driverKey),
           title
         });
       },

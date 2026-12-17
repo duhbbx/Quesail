@@ -585,7 +585,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
               assetId: asset.id,
               database: database || asset.dbName,
               schema,
-              kind: 'sql_change',
+              kind: 'dml_change',
               title: `表数据变更: ${schema}.${table}`
             })
         });
@@ -1112,7 +1112,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
                 assetId: asset?.id,
                 database: database || asset?.dbName,
                 schema,
-                kind: 'sql_change',
+                kind: 'dml_change',
                 title: `表数据变更: ${schema}.${table}`
               });
             }}

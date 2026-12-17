@@ -321,7 +321,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
                 sql: fullSyncSql,
                 assetId: tgtAsset?.id,
                 database: tgtAsset?.dbName,
-                kind: 'sql_change',
+                kind: 'dml_change',
                 title: `数据同步: ${srcTableName} -> ${tgtTableName}`
               })
             }

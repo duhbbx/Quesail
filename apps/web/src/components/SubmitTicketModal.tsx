@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -31,6 +31,11 @@ import type {
 } from '../types/api';
 import { getGrantedDatabases, resolvePreferredDatabase } from '../utils/assetScope';
 import { resolveEngineProfile } from '../utils/engineProfiles';
+import {
+  detectSqlKindMismatch,
+  inferChangeTicketKind,
+  normalizeCreateTicketKind
+} from '../utils/ticketKinds';
 import { CodeMirrorEditor, formatSqlQuick } from './CodeMirrorEditor';
 import { DbDriverIcon } from './DbDriverIcon';
 import { EnvBadge } from './EnvBadge';
@@ -48,7 +53,8 @@ export const SubmitTicketModal: React.FC = () => {
 
   const open = Boolean(ticketModalPrefill);
 
-  const [kind, setKind] = useState<TicketKind>('sql_change');
+  const [kind, setKind] = useState<TicketKind>('dml_change');
+  const kindManuallyPicked = useRef(false);
   const [assetId, setAssetId] = useState<string>('');
   const [database, setDatabase] = useState<string>('');
   const [schema, setSchema] = useState<string>('');
@@ -91,10 +97,15 @@ export const SubmitTicketModal: React.FC = () => {
       selectableAssets.find((a) => a.id === resolvedAssetId) ||
       assets.find((a) => a.id === resolvedAssetId) ||
       null;
-    const nextKind: TicketKind = ticketModalPrefill.kind || 'sql_change';
+    const nextKind = normalizeCreateTicketKind(
+      ticketModalPrefill.kind,
+      ticketModalPrefill.sql,
+      resolvedAsset?.driverKey
+    );
     const nextDb =
       resolvePreferredDatabase(resolvedAsset, ticketModalPrefill.database) || '';
 
+    kindManuallyPicked.current = false;
     setKind(nextKind);
     setAssetId(resolvedAssetId);
     setDatabase(nextDb);
@@ -103,7 +114,11 @@ export const SubmitTicketModal: React.FC = () => {
     setReason(ticketModalPrefill.reason || '');
     setTitle(
       ticketModalPrefill.title ||
-        (nextKind === 'data_export' ? '数据导出审批申请' : '变更工单审批')
+        (nextKind === 'data_export'
+          ? '数据导出审批申请'
+          : nextKind === 'ddl_change'
+          ? 'DDL 结构变更审批'
+          : '数据变更审批')
     );
     setExportCap(5000);
     setPolicyPreview(null);
@@ -372,12 +387,16 @@ export const SubmitTicketModal: React.FC = () => {
       ) : (
         <Form layout="vertical">
           <Space style={{ width: '100%' }} size={12} wrap>
-            <Form.Item label="工单类型" style={{ width: 170 }}>
+            <Form.Item label="工单类型" style={{ width: 190 }}>
               <Select
                 value={kind}
-                onChange={(v) => setKind(v)}
+                onChange={(v) => {
+                  kindManuallyPicked.current = true;
+                  setKind(v);
+                }}
                 options={[
-                  { value: 'sql_change', label: t('tickets.kind.sql_change') },
+                  { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                  { value: 'dml_change', label: t('tickets.kind.dml_change') },
                   { value: 'data_export', label: t('tickets.kind.data_export') }
                 ]}
               />
@@ -502,12 +521,44 @@ export const SubmitTicketModal: React.FC = () => {
                 onChange={(nextVal) => {
                   setSqlText(nextVal);
                   setPolicyPreview(null);
+                  if (!kindManuallyPicked.current && (kind === 'ddl_change' || kind === 'dml_change')) {
+                    setKind(inferChangeTicketKind(nextVal, selectedAsset?.driverKey));
+                  }
                 }}
                 language={isJsonEngine ? 'json' : isSqlEngine ? 'sql' : 'text'}
                 dialect={selectedAsset?.driverKey}
               />
             </div>
           </Form.Item>
+
+          {(() => {
+            const suggestedKind = detectSqlKindMismatch(kind, sqlText, selectedAsset?.driverKey);
+            if (!suggestedKind) return null;
+            return (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={
+                  suggestedKind === 'ddl_change'
+                    ? '检测到 DDL 结构变更语句，建议工单类型选择「DDL 结构变更」'
+                    : '未检测到 DDL 语句，建议工单类型选择「数据变更」'
+                }
+                action={
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => {
+                      kindManuallyPicked.current = false;
+                      setKind(suggestedKind);
+                    }}
+                  >
+                    {suggestedKind === 'ddl_change' ? '切换为 DDL 结构变更' : '切换为数据变更'}
+                  </Button>
+                }
+              />
+            );
+          })()}
 
           {kind === 'data_export' && (
             <Form.Item label="申请导出行数上限">

@@ -399,7 +399,7 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
                 assetId: asset?.id,
                 database: node.database || asset?.dbName,
                 schema: node.schema,
-                kind: 'sql_change',
+                kind: 'ddl_change',
                 title: `对象源码变更: ${node.schema ? `${node.schema}.${node.name}` : node.name}`
               })
             }

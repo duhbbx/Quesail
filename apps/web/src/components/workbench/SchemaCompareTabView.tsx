@@ -307,7 +307,7 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
                 sql: fullSyncScript,
                 assetId: targetAsset?.id,
                 database: targetAsset?.dbName,
-                kind: 'sql_change',
+                kind: 'ddl_change',
                 title: `结构同步: ${sourceAsset?.assetName || ''} -> ${targetAsset?.assetName || ''}`
               })
             }

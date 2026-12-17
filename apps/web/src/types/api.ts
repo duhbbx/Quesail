@@ -1,6 +1,6 @@
 export type EnvTier = 'dev' | 'test' | 'staging' | 'prod';
 export type AssetKind = 'database' | 'ssh' | 'k8s' | 'object_storage';
-export type TicketKind = 'sql_change' | 'data_export' | 'perm_grant';
+export type TicketKind = 'ddl_change' | 'dml_change' | 'sql_change' | 'data_export' | 'perm_grant';
 export type TicketState =
   | 'pending'
   | 'approved'
@@ -689,6 +689,9 @@ export interface WorkflowGraphEdge {
   data?: {
     conditionLabel?: string;
     isDefault?: boolean;
+    envTiers?: EnvTier[];
+    ticketKinds?: TicketKind[];
+    requireDdl?: boolean;
   };
 }
 

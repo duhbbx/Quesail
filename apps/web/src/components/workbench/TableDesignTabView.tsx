@@ -208,7 +208,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       assetId: asset?.id,
       database: database || asset?.dbName,
       schema,
-      kind: 'sql_change',
+      kind: 'ddl_change',
       title: `表结构设计变更: ${schema}.${table}`
     });
   };

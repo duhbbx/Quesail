@@ -1441,7 +1441,7 @@ export const api = {
         activeVerId: tpl.activeVerId ?? null,
         hasDraft,
         isEnabled: tpl.isEnabled !== undefined ? Boolean(tpl.isEnabled) : true,
-        matchJson: tpl.matchJson ?? tpl.match ?? { envTiers: ['prod'], ticketKinds: ['sql_change'] },
+        matchJson: tpl.matchJson ?? tpl.match ?? { envTiers: ['prod'], ticketKinds: ['ddl_change', 'dml_change'] },
         draftGraph: {
           nodes: Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [],
           edges: Array.isArray(rawGraph.edges) ? rawGraph.edges : []
@@ -1461,7 +1461,7 @@ export const api = {
       tplName: payload.tplName || '新建审批流',
       projectId: payload.projectId ?? null,
       isEnabled: payload.isEnabled ?? true,
-      match: payload.matchJson || { envTiers: ['prod'], ticketKinds: ['sql_change'] },
+      match: payload.matchJson || { envTiers: ['prod'], ticketKinds: ['ddl_change', 'dml_change'] },
       graph: payload.draftGraph || { nodes: [], edges: [] }
     };
     const raw = await request<RawRecord>('/workflows', {

@@ -43,6 +43,12 @@ import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import { getGrantedDatabases, resolvePreferredDatabase } from '../utils/assetScope';
 import { resolveEngineFamily, resolveEngineProfile } from '../utils/engineProfiles';
+import {
+  detectSqlKindMismatch,
+  getTicketKindColor,
+  inferChangeTicketKind,
+  normalizeCreateTicketKind
+} from '../utils/ticketKinds';
 import type {
   CatalogNodeKind,
   DBAccessRequest,
@@ -384,7 +390,8 @@ export const TicketsPage: React.FC = () => {
   });
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createKind, setCreateKind] = useState<TicketKind>('sql_change');
+  const [createKind, setCreateKind] = useState<TicketKind>('dml_change');
+  const createKindManualRef = useRef(false);
   const [createAssetId, setCreateAssetId] = useState<string>('');
   const [createDatabase, setCreateDatabase] = useState<string>('');
   const [createSchema, setCreateSchema] = useState<string>('');
@@ -504,12 +511,21 @@ export const TicketsPage: React.FC = () => {
       const nextDb = st.prefillDatabase || resolvePreferredDatabase(targetAsset) || '';
       const nextSchema = st.prefillSchema || '';
       prefillRef.current = { database: nextDb || undefined, schema: nextSchema || undefined };
-      setCreateKind(st.kind || 'sql_change');
+      const resolvedKind = normalizeCreateTicketKind(st.kind, st.prefillSql, targetAsset?.driverKey);
+      createKindManualRef.current = false;
+      setCreateKind(resolvedKind);
       setCreateAssetId(targetAssetId);
       setCreateDatabase(nextDb);
       setCreateSchema(nextSchema);
       setCreateSql(st.prefillSql || '');
-      setCreateTitle(st.title || (st.kind === 'data_export' ? '数据导出审批申请' : 'SQL 变更工单'));
+      setCreateTitle(
+        st.title ||
+          (resolvedKind === 'data_export'
+            ? '数据导出审批申请'
+            : resolvedKind === 'ddl_change'
+            ? 'DDL 结构变更审批'
+            : '数据变更审批')
+      );
       setPolicyPreview(null);
       setImpactPreview(null);
       setCreateOpen(true);
@@ -1061,11 +1077,12 @@ export const TicketsPage: React.FC = () => {
             <Select
               allowClear
               placeholder="工单类型"
-              style={{ width: 140 }}
+              style={{ width: 155 }}
               value={filterKind || undefined}
               onChange={(v) => setFilterKind(v || '')}
               options={[
-                { value: 'sql_change', label: t('tickets.kind.sql_change') },
+                { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                { value: 'dml_change', label: t('tickets.kind.dml_change') },
                 { value: 'data_export', label: t('tickets.kind.data_export') },
                 { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
               ]}
@@ -1086,7 +1103,14 @@ export const TicketsPage: React.FC = () => {
             <Button icon={<SafetyCertificateOutlined />} onClick={() => setAccessRequestModalOpen(true)}>
               申请库权限
             </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                createKindManualRef.current = false;
+                setCreateOpen(true);
+              }}
+            >
               {t('tickets.create')}
             </Button>
           </Space>
@@ -1184,8 +1208,10 @@ export const TicketsPage: React.FC = () => {
             {
               title: '类型',
               dataIndex: 'ticketKind',
-              width: 115,
-              render: (k: TicketKind) => <Tag>{t(`tickets.kind.${k}` as never)}</Tag>
+              width: 130,
+              render: (k: TicketKind) => (
+                <Tag color={getTicketKindColor(k)}>{t(`tickets.kind.${k}` as never)}</Tag>
+              )
             },
             {
               title: '环境 / 资产',
@@ -1362,7 +1388,11 @@ export const TicketsPage: React.FC = () => {
         {detailTicket && (
           <Space direction="vertical" style={{ width: '100%' }} size={16}>
             <Descriptions bordered size="small" column={3}>
-              <Descriptions.Item label="类型">{t(`tickets.kind.${detailTicket.ticketKind}` as never)}</Descriptions.Item>
+              <Descriptions.Item label="类型">
+                <Tag color={getTicketKindColor(detailTicket.ticketKind)}>
+                  {t(`tickets.kind.${detailTicket.ticketKind}` as never)}
+                </Tag>
+              </Descriptions.Item>
               <Descriptions.Item label="环境">
                 <EnvBadge env={detailTicket.envTier} />
               </Descriptions.Item>
@@ -1635,12 +1665,16 @@ export const TicketsPage: React.FC = () => {
       >
         <Form layout="vertical">
           <Space style={{ width: '100%' }} size={12} wrap>
-            <Form.Item label="工单类型" style={{ width: 180 }}>
+            <Form.Item label="工单类型" style={{ width: 195 }}>
               <Select
                 value={createKind}
-                onChange={(v) => setCreateKind(v)}
+                onChange={(v) => {
+                  createKindManualRef.current = true;
+                  setCreateKind(v);
+                }}
                 options={[
-                  { value: 'sql_change', label: t('tickets.kind.sql_change') },
+                  { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                  { value: 'dml_change', label: t('tickets.kind.dml_change') },
                   { value: 'data_export', label: t('tickets.kind.data_export') },
                   { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
                 ]}
@@ -1764,6 +1798,12 @@ export const TicketsPage: React.FC = () => {
                     value={createSql}
                     onChange={(nextSql) => {
                       setCreateSql(nextSql);
+                      if (
+                        !createKindManualRef.current &&
+                        (createKind === 'ddl_change' || createKind === 'dml_change')
+                      ) {
+                        setCreateKind(inferChangeTicketKind(nextSql, createAssetObj?.driverKey));
+                      }
                     }}
                     onRequestCompletions={handleCreateCompletions}
                     onLookupSymbol={handleCreateLookupSymbol}
@@ -1773,6 +1813,38 @@ export const TicketsPage: React.FC = () => {
                   />
                 </div>
               </Form.Item>
+              {(() => {
+                const suggestedKind = detectSqlKindMismatch(
+                  createKind,
+                  createSql,
+                  createAssetObj?.driverKey
+                );
+                if (!suggestedKind) return null;
+                return (
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message={
+                      suggestedKind === 'ddl_change'
+                        ? '检测到 DDL 结构变更语句，建议工单类型选择「DDL 结构变更」'
+                        : '未检测到 DDL 语句，建议工单类型选择「数据变更」'
+                    }
+                    action={
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => {
+                          createKindManualRef.current = false;
+                          setCreateKind(suggestedKind);
+                        }}
+                      >
+                        {suggestedKind === 'ddl_change' ? '切换为 DDL 结构变更' : '切换为数据变更'}
+                      </Button>
+                    }
+                  />
+                );
+              })()}
               {createKind === 'data_export' && (
                 <Form.Item label="申请导出行数上限">
                   <InputNumber min={100} max={500000} value={createExportCap} onChange={(v) => setCreateExportCap(v || 5000)} />

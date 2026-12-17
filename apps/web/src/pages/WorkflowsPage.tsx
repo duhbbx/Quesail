@@ -31,6 +31,8 @@ import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import { showErrorModal } from '../components/ErrorDialog';
 import type {
+  EnvTier,
+  TicketKind,
   WorkflowGraphEdge,
   WorkflowGraphNode,
   WorkflowNodeKind,
@@ -38,6 +40,7 @@ import type {
   WorkflowValidationResponse
 } from '../types/api';
 import { WorkflowGraphCanvas } from '../components/WorkflowGraphCanvas';
+import { getTicketKindColor } from '../utils/ticketKinds';
 
 const PALETTE_ITEMS: Array<{ kind: WorkflowNodeKind; labelKey: string; desc: string }> = [
   { kind: 'start', labelKey: 'workflows.node.start', desc: '流程唯一入口' },
@@ -65,6 +68,8 @@ export const WorkflowsPage: React.FC = () => {
   const [newTplModalOpen, setNewTplModalOpen] = useState(false);
   const [newTplName, setNewTplName] = useState('');
   const [newTplInitMode, setNewTplInitMode] = useState<'blank' | 'starter' | 'clone'>('blank');
+  const [matchEnvTiers, setMatchEnvTiers] = useState<EnvTier[]>([]);
+  const [matchTicketKinds, setMatchTicketKinds] = useState<TicketKind[]>([]);
 
   const buildStarterGraph = (): WorkflowTemplate['draftGraph'] => ({
     nodes: [
@@ -92,6 +97,8 @@ export const WorkflowsPage: React.FC = () => {
       setSelectedWfId(target.id);
       setNodes(target.draftGraph?.nodes || []);
       setEdges(target.draftGraph?.edges || []);
+      setMatchEnvTiers(target.matchJson?.envTiers || []);
+      setMatchTicketKinds(target.matchJson?.ticketKinds || []);
       if (preferredId && preferredId !== selectedWfId) {
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
@@ -126,6 +133,8 @@ export const WorkflowsPage: React.FC = () => {
     if (wf) {
       setNodes(wf.draftGraph?.nodes || []);
       setEdges(wf.draftGraph?.edges || []);
+      setMatchEnvTiers(wf.matchJson?.envTiers || []);
+      setMatchTicketKinds(wf.matchJson?.ticketKinds || []);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       setValidation(null);
@@ -170,6 +179,11 @@ export const WorkflowsPage: React.FC = () => {
     }
     await api.saveWorkflowDraft({
       ...currentWf,
+      matchJson: {
+        ...currentWf.matchJson,
+        envTiers: matchEnvTiers,
+        ticketKinds: matchTicketKinds
+      },
       draftGraph: { nodes, edges }
     });
     message.success('草稿已保存（可在「模板与草稿箱」随时查看与继续编辑）');
@@ -207,7 +221,15 @@ export const WorkflowsPage: React.FC = () => {
       });
       return;
     }
-    await api.saveWorkflowDraft({ ...currentWf, draftGraph: { nodes, edges } });
+    await api.saveWorkflowDraft({
+      ...currentWf,
+      matchJson: {
+        ...currentWf.matchJson,
+        envTiers: matchEnvTiers,
+        ticketKinds: matchTicketKinds
+      },
+      draftGraph: { nodes, edges }
+    });
     const ver = await api.publishWorkflow(currentWf.id, { nodes, edges });
     message.success(`已发布不可变版本 v${ver.verNum} (${ver.id})`);
     await loadWorkflows(currentWf.id);
@@ -529,6 +551,55 @@ export const WorkflowsPage: React.FC = () => {
                   </Checkbox>
                 </Space>
               </Form.Item>
+              {!selectedEdge.data?.isDefault && (
+                <>
+                  <Form.Item label="匹配环境">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="留空匹配全部环境"
+                      value={selectedEdge.data?.envTiers || []}
+                      onChange={(val) =>
+                        setEdges((prev) =>
+                          prev.map((ed) =>
+                            ed.id === selectedEdge.id
+                              ? { ...ed, data: { ...ed.data, envTiers: val } }
+                              : ed
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'prod', label: '生产 (prod)' },
+                        { value: 'test', label: '测试 (test)' },
+                        { value: 'dev', label: '开发 (dev)' }
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item label="匹配工单类型">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="留空匹配全部工单类型"
+                      value={selectedEdge.data?.ticketKinds || []}
+                      onChange={(val) =>
+                        setEdges((prev) =>
+                          prev.map((ed) =>
+                            ed.id === selectedEdge.id
+                              ? { ...ed, data: { ...ed.data, ticketKinds: val } }
+                              : ed
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                        { value: 'dml_change', label: t('tickets.kind.dml_change') },
+                        { value: 'data_export', label: t('tickets.kind.data_export') },
+                        { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
+                      ]}
+                    />
+                  </Form.Item>
+                </>
+              )}
               <Button
                 danger
                 icon={<DeleteOutlined />}
@@ -540,6 +611,44 @@ export const WorkflowsPage: React.FC = () => {
               >
                 删除连线
               </Button>
+            </Form>
+          ) : currentWf ? (
+            <Form layout="vertical" size="small">
+              <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
+                审批流模板匹配规则
+              </Typography.Text>
+              <Form.Item label="适用环境">
+                <Select
+                  mode="multiple"
+                  allowClear
+                  placeholder="留空匹配全部环境"
+                  value={matchEnvTiers}
+                  onChange={(val) => setMatchEnvTiers(val)}
+                  options={[
+                    { value: 'prod', label: '生产 (prod)' },
+                    { value: 'test', label: '测试 (test)' },
+                    { value: 'dev', label: '开发 (dev)' }
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item label="适用工单类型">
+                <Select
+                  mode="multiple"
+                  allowClear
+                  placeholder="留空匹配全部类型"
+                  value={matchTicketKinds}
+                  onChange={(val) => setMatchTicketKinds(val)}
+                  options={[
+                    { value: 'ddl_change', label: t('tickets.kind.ddl_change') },
+                    { value: 'dml_change', label: t('tickets.kind.dml_change') },
+                    { value: 'data_export', label: t('tickets.kind.data_export') },
+                    { value: 'perm_grant', label: t('tickets.kind.perm_grant') }
+                  ]}
+                />
+              </Form.Item>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                留空表示匹配全部；提交工单时系统按最高匹配度自动绑定流程。点击节点或连线可继续配置细节。
+              </Typography.Text>
             </Form>
           ) : (
             <Typography.Text type="secondary">
@@ -600,6 +709,24 @@ export const WorkflowsPage: React.FC = () => {
           pagination={false}
           columns={[
             { title: '模板名称', dataIndex: 'tplName', ellipsis: true },
+            {
+              title: '适用类型',
+              render: (_: unknown, w: WorkflowTemplate) => {
+                const kinds = w.matchJson?.ticketKinds || [];
+                if (kinds.length === 0) {
+                  return <Tag>全部类型</Tag>;
+                }
+                return (
+                  <Space size={4} wrap>
+                    {kinds.map((k) => (
+                      <Tag key={k} color={getTicketKindColor(k)} style={{ margin: 0 }}>
+                        {t(`tickets.kind.${k}` as never)}
+                      </Tag>
+                    ))}
+                  </Space>
+                );
+              }
+            },
             {
               title: '当前状态',
               render: (_: unknown, w: WorkflowTemplate) => workflowStatusTag(w)

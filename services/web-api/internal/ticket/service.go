@@ -23,7 +23,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/workflow"
 )
 
-// Payload captures structured request details for sql_change, data_export, and perm_grant tickets.
+// Payload captures structured request details for ddl_change, dml_change, sql_change, data_export, and perm_grant tickets.
 type Payload struct {
 	SQL            string         `json:"sql,omitempty"`
 	Database       string         `json:"database,omitempty"`
@@ -38,7 +38,7 @@ type Payload struct {
 
 // SubmitRequest defines the payload for POST /api/v1/tickets.
 type SubmitRequest struct {
-	TicketKind    string  `json:"ticketKind"` // sql_change | data_export | perm_grant
+	TicketKind    string  `json:"ticketKind"` // ddl_change | dml_change | sql_change | data_export | perm_grant
 	ProjectID     string  `json:"projectId"`
 	AssetID       string  `json:"assetId"`
 	Title         string  `json:"title"`
@@ -104,7 +104,7 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 		return db.Ticket{}, errors.New("工单标题不能为空")
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.TicketKind))
-	if kind != "sql_change" && kind != "data_export" && kind != "perm_grant" {
+	if !isChangeTicketKind(kind) && kind != "data_export" && kind != "perm_grant" {
 		return db.Ticket{}, fmt.Errorf("不支持的工单类型: %s", req.TicketKind)
 	}
 	asset, err := s.store.GetAssetByID(ctx, req.AssetID)
@@ -115,7 +115,7 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 		req.ProjectID = asset.ProjectID
 	}
 
-	wfVer, err := s.resolvePublishedWorkflow(ctx, req.WorkflowTplID, req.ProjectID, applicant.ID)
+	wfVer, err := s.resolvePublishedWorkflow(ctx, req.WorkflowTplID, req.ProjectID, asset.EnvTier, kind, applicant.ID)
 	if err != nil {
 		return db.Ticket{}, err
 	}
@@ -130,10 +130,10 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 	var policyRaw json.RawMessage
 	var rollbackSQL string
 	riskLevel := "low"
-	hasDDL := false
+	hasDDL := kind == "ddl_change"
 	stmtCount := 0
 
-	if (kind == "sql_change" || kind == "data_export") && strings.TrimSpace(req.Payload.SQL) != "" {
+	if (isChangeTicketKind(kind) || kind == "data_export") && strings.TrimSpace(req.Payload.SQL) != "" {
 		if isNonSQLDriver(asset.DriverKey) {
 			stmtCount = 1
 			if asset.EnvTier == "prod" {
@@ -145,7 +145,7 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 		} else {
 			stmts := splitSQLStatements(req.Payload.SQL)
 			stmtCount = len(stmts)
-			hasDDL = containsDDL(req.Payload.SQL)
+			hasDDL = hasDDL || containsDDL(req.Payload.SQL)
 
 			var ruleSet json.RawMessage
 			if envPol, err := s.store.GetEnvPolicy(ctx, asset.EnvTier); err == nil {
@@ -198,7 +198,7 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 				}
 			}
 
-			if kind == "sql_change" {
+			if isChangeTicketKind(kind) {
 				rbPlan, err := s.worker.RollbackPlan(ctx, worker.RollbackPlanParams{
 					Driver: asset.DriverKey,
 					Schema: firstNonEmpty(req.Payload.Schema, req.Payload.Database),
@@ -249,7 +249,11 @@ func (s *Service) Submit(ctx context.Context, applicant db.User, req SubmitReque
 	return tkt, nil
 }
 
-func (s *Service) resolvePublishedWorkflow(ctx context.Context, tplID, projectID, userID string) (db.WorkflowVersion, error) {
+func isChangeTicketKind(kind string) bool {
+	return kind == "ddl_change" || kind == "dml_change" || kind == "sql_change"
+}
+
+func (s *Service) resolvePublishedWorkflow(ctx context.Context, tplID, projectID, envTier, ticketKind, userID string) (db.WorkflowVersion, error) {
 	if tplID != "" {
 		tpl, err := s.store.GetWorkflowTemplate(ctx, tplID)
 		if err != nil {
@@ -265,10 +269,60 @@ func (s *Service) resolvePublishedWorkflow(ctx context.Context, tplID, projectID
 	if err != nil {
 		return db.WorkflowVersion{}, err
 	}
-	for _, t := range tpls {
-		if t.IsEnabled && t.ActiveVerID != "" && (t.ProjectID == "" || t.ProjectID == projectID) {
-			return s.store.GetWorkflowVersion(ctx, t.ActiveVerID)
+	var bestTpl *db.WorkflowTemplate
+	bestScore := -1
+	for i := range tpls {
+		t := tpls[i]
+		if !t.IsEnabled || t.ActiveVerID == "" || (t.ProjectID != "" && t.ProjectID != projectID) {
+			continue
 		}
+		var match struct {
+			EnvTiers    []string `json:"envTiers"`
+			TicketKinds []string `json:"ticketKinds"`
+		}
+		if len(t.MatchJSON) > 0 {
+			_ = json.Unmarshal(t.MatchJSON, &match)
+		}
+		if len(match.EnvTiers) > 0 {
+			envMatched := false
+			for _, e := range match.EnvTiers {
+				if strings.EqualFold(strings.TrimSpace(e), envTier) {
+					envMatched = true
+					break
+				}
+			}
+			if !envMatched {
+				continue
+			}
+		}
+		if len(match.TicketKinds) > 0 && !workflow.MatchTicketKind(match.TicketKinds, ticketKind) {
+			continue
+		}
+		score := 0
+		for _, k := range match.TicketKinds {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == ticketKind {
+				score += 4
+				break
+			}
+			if lk == "sql_change" && isChangeTicketKind(ticketKind) {
+				score += 2
+			}
+		}
+		if len(match.EnvTiers) > 0 {
+			score += 2
+		}
+		if t.ProjectID == projectID && projectID != "" {
+			score++
+		}
+		if score > bestScore {
+			bestScore = score
+			cand := t
+			bestTpl = &cand
+		}
+	}
+	if bestTpl != nil {
+		return s.store.GetWorkflowVersion(ctx, bestTpl.ActiveVerID)
 	}
 
 	// Auto-create a default enterprise approval workflow if none is published yet.
@@ -444,7 +498,7 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 		EnvTier:        tkt.EnvTier,
 		TicketKind:     tkt.TicketKind,
 		RiskLevel:      tkt.RiskLevel,
-		HasDDL:         containsDDL(payload.SQL),
+		HasDDL:         tkt.TicketKind == "ddl_change" || containsDDL(payload.SQL),
 		StatementCount: len(splitSQLStatements(payload.SQL)),
 	})
 	if err := s.store.UpdateTicketState(ctx, tkt.ID, nextStep.CurrentNodeID, nextStep.WaitingState, tkt.ExecLogJSON); err != nil {
@@ -709,7 +763,7 @@ func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User
 	return s.store.GetTicketByID(ctx, tkt.ID)
 }
 
-// CreateRollbackTicket creates a linked sql_change ticket pre-filled with the original ticket's rollback_sql.
+// CreateRollbackTicket creates a linked change ticket pre-filled with the original ticket's rollback_sql.
 func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, applicant db.User, clientIP string) (db.Ticket, error) {
 	orig, err := s.store.GetTicketByID(ctx, ticketID)
 	if err != nil {
@@ -721,8 +775,17 @@ func (s *Service) CreateRollbackTicket(ctx context.Context, ticketID string, app
 	var origPayload Payload
 	_ = json.Unmarshal(orig.PayloadJSON, &origPayload)
 
+	rbKind := "sql_change"
+	if orig.TicketKind == "ddl_change" || orig.TicketKind == "dml_change" {
+		if containsDDL(orig.RollbackSQL) {
+			rbKind = "ddl_change"
+		} else {
+			rbKind = "dml_change"
+		}
+	}
+
 	return s.Submit(ctx, applicant, SubmitRequest{
-		TicketKind: "sql_change",
+		TicketKind: rbKind,
 		ProjectID:  orig.ProjectID,
 		AssetID:    orig.AssetID,
 		Title:      "回滚工单: " + orig.TicketNo + " - " + orig.Title,
@@ -970,9 +1033,18 @@ func firstNonEmpty(a, b string) string {
 }
 
 func containsDDL(sqlText string) bool {
-	up := strings.ToUpper(sqlText)
-	for _, kw := range []string{"CREATE ", "ALTER ", "DROP ", "TRUNCATE ", "RENAME "} {
-		if strings.Contains(up, kw) {
+	stmts := splitSQLStatements(sqlText)
+	if len(stmts) == 0 {
+		stmts = []string{sqlText}
+	}
+	for _, stmt := range stmts {
+		clean := strings.TrimSpace(stripLeadingSQLComments(stmt))
+		if clean == "" {
+			continue
+		}
+		kw, _ := nextWord(clean, 0)
+		switch strings.ToUpper(kw) {
+		case "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COMMENT":
 			return true
 		}
 	}

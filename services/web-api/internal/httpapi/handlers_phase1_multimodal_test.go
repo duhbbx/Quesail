@@ -490,3 +490,95 @@ func TestDevExplicitWriteGrantAndApplicantTicketVisibility(t *testing.T) {
 		t.Fatalf("expected default workflow graph nodes to include coordinates, got %s", string(raw))
 	}
 }
+
+func TestCreateAndFilterDDLDMLTicketsHTTP(t *testing.T) {
+	mockW := &worker.MockClient{
+		PolicyCheckFn: func(_ context.Context, _ worker.PolicyCheckParams) (worker.PolicyCheckResult, error) {
+			return worker.PolicyCheckResult{Allowed: true, EffectiveAction: "allow"}, nil
+		},
+		RollbackPlanFn: func(_ context.Context, _ worker.RollbackPlanParams) (worker.RollbackPlanResult, error) {
+			return worker.RollbackPlanResult{Supported: false}, nil
+		},
+	}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "core", "projName": "Core",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "pg-prod", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "prod", "host": "127.0.0.1", "port": 5432,
+		"dbName": "app", "username": "postgres",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var assetOut struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &assetOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", boot.AccessToken, map[string]any{
+		"ticketKind": "ddl_change",
+		"projectId":  projOut.Project.ID,
+		"assetId":    assetOut.Asset.ID,
+		"title":      "新增用户表字段",
+		"payload":    map[string]any{"sql": "ALTER TABLE users ADD COLUMN nick VARCHAR(64);"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("submit ddl_change failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", boot.AccessToken, map[string]any{
+		"ticketKind": "dml_change",
+		"projectId":  projOut.Project.ID,
+		"assetId":    assetOut.Asset.ID,
+		"title":      "更新用户昵称",
+		"payload":    map[string]any{"sql": "UPDATE users SET nick = 'ok' WHERE id = 1;"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("submit dml_change failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	var listOut struct {
+		Items []db.Ticket `json:"items"`
+	}
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets?kind=ddl_change", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("filter ddl_change failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	_ = json.Unmarshal(raw, &listOut)
+	if len(listOut.Items) != 1 || listOut.Items[0].TicketKind != "ddl_change" {
+		t.Fatalf("expected 1 ddl_change item, got %+v", listOut.Items)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets?kind=dml_change", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("filter dml_change failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	listOut.Items = nil
+	_ = json.Unmarshal(raw, &listOut)
+	if len(listOut.Items) != 1 || listOut.Items[0].TicketKind != "dml_change" {
+		t.Fatalf("expected 1 dml_change item, got %+v", listOut.Items)
+	}
+}

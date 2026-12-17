@@ -214,7 +214,7 @@ type WorkflowVersion struct {
 type Ticket struct {
 	ID            string          `json:"id"`
 	TicketNo      string          `json:"ticketNo"`
-	TicketKind    string          `json:"ticketKind"` // sql_change | data_export | perm_grant
+	TicketKind    string          `json:"ticketKind"` // ddl_change | dml_change | sql_change | data_export | perm_grant
 	ProjectID     string          `json:"projectId"`
 	AssetID       string          `json:"assetId"`
 	EnvTier       string          `json:"envTier"`

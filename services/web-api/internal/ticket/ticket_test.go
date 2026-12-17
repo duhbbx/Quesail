@@ -158,3 +158,119 @@ VALUES (1001, 'order_no_1', '张强', '13879249310', 'user_1_912@example.com', '
 		t.Fatalf("unexpected insert statement impact: %+v", stImp)
 	}
 }
+
+func TestDDLDMLSubdividedTicketWorkflowAndFilter(t *testing.T) {
+	ctx := context.Background()
+	st, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "ddldml.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	vault, _ := crypto.NewVault(make([]byte, 32))
+	sec, _ := vault.EncryptJSON(crypto.SecretBlob{Password: "pw"})
+	admin, _ := st.BootstrapSuperAdmin(ctx, "admin", "Admin", "", "h")
+	proj, _ := st.CreateProject(ctx, db.Project{ProjCode: "core", ProjName: "Core"}, nil)
+	asset, _ := st.CreateAsset(ctx, db.Asset{
+		ProjectID: proj.ID, AssetName: "prod-pg", AssetKind: "database", DriverKey: "postgresql",
+		EnvTier: "prod", Host: "10.0.0.2", Port: 5432, DBName: "app", Username: "app", SecretBlob: sec,
+	})
+
+	mkGraph := func(nodeID, label string) json.RawMessage {
+		g := workflow.Graph{
+			Nodes: []workflow.Node{
+				{ID: "s", Type: workflow.NodeStart},
+				{ID: nodeID, Type: workflow.NodeApproval, Data: workflow.NodeData{Label: label, Mode: workflow.ApprovalSingle, AssigneeUsers: []string{admin.ID}}},
+				{ID: "exec", Type: workflow.NodeExecute, Data: workflow.NodeData{ExecMode: "manual"}},
+				{ID: "e", Type: workflow.NodeEnd},
+			},
+			Edges: []workflow.Edge{
+				{ID: "e1", Source: "s", Target: nodeID},
+				{ID: "e2", Source: nodeID, Target: "exec"},
+				{ID: "e3", Source: "exec", Target: "e"},
+			},
+		}
+		raw, _ := json.Marshal(g)
+		return raw
+	}
+
+	ddlRaw := mkGraph("ddl-node", "DDL 架构审批")
+	ddlTpl, _, _ := st.SaveWorkflowDraft(ctx, db.WorkflowTemplate{
+		TplName: "DDL 专属审批流", IsEnabled: true, MatchJSON: json.RawMessage(`{"ticketKinds":["ddl_change"]}`),
+	}, ddlRaw, admin.ID)
+	ddlVer, err := st.PublishWorkflowVersion(ctx, ddlTpl.ID, ddlRaw, admin.ID)
+	if err != nil {
+		t.Fatalf("publish ddl workflow: %v", err)
+	}
+
+	dmlRaw := mkGraph("dml-node", "数据变更审批")
+	dmlTpl, _, _ := st.SaveWorkflowDraft(ctx, db.WorkflowTemplate{
+		TplName: "DML 专属审批流", IsEnabled: true, MatchJSON: json.RawMessage(`{"ticketKinds":["dml_change"]}`),
+	}, dmlRaw, admin.ID)
+	dmlVer, err := st.PublishWorkflowVersion(ctx, dmlTpl.ID, dmlRaw, admin.ID)
+	if err != nil {
+		t.Fatalf("publish dml workflow: %v", err)
+	}
+
+	mockW := &worker.MockClient{
+		PolicyCheckFn: func(_ context.Context, _ worker.PolicyCheckParams) (worker.PolicyCheckResult, error) {
+			return worker.PolicyCheckResult{Allowed: true, EffectiveAction: "allow"}, nil
+		},
+		RollbackPlanFn: func(_ context.Context, p worker.RollbackPlanParams) (worker.RollbackPlanResult, error) {
+			return worker.RollbackPlanResult{Supported: true, Reversible: true, RollbackSQL: "DELETE FROM users WHERE id = 99;"}, nil
+		},
+	}
+
+	svc := NewService(st, vault, mockW, audit.NewService(st))
+	ddlTkt, err := svc.Submit(ctx, admin, SubmitRequest{
+		TicketKind: "ddl_change",
+		ProjectID:  proj.ID,
+		AssetID:    asset.ID,
+		Title:      "新增订单索引",
+		Payload:    Payload{SQL: "CREATE INDEX idx_orders_user ON orders(user_id);"},
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("submit ddl_change: %v", err)
+	}
+	if ddlTkt.WorkflowVerID != ddlVer.ID || ddlTkt.CurNodeID != "ddl-node" || ddlTkt.RiskLevel != "high" {
+		t.Fatalf("unexpected ddl ticket routing/risk: %+v (want ver=%s node=ddl-node risk=high)", ddlTkt, ddlVer.ID)
+	}
+
+	dmlTkt, err := svc.Submit(ctx, admin, SubmitRequest{
+		TicketKind: "dml_change",
+		ProjectID:  proj.ID,
+		AssetID:    asset.ID,
+		Title:      "订正订单状态",
+		Payload:    Payload{SQL: "-- CREATE TABLE hint in comment only\nUPDATE orders SET status = 'PAID' WHERE id = 1;"},
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("submit dml_change: %v", err)
+	}
+	if dmlTkt.WorkflowVerID != dmlVer.ID || dmlTkt.CurNodeID != "dml-node" {
+		t.Fatalf("unexpected dml ticket routing: %+v (want ver=%s node=dml-node)", dmlTkt, dmlVer.ID)
+	}
+	if containsDDL("-- CREATE TABLE comment\nUPDATE orders SET status = 'PAID' WHERE id = 1;") {
+		t.Fatalf("containsDDL must ignore SQL keywords inside leading comments")
+	}
+
+	ddlOnly, err := st.ListTickets(ctx, db.TicketFilter{Kind: "ddl_change"})
+	if err != nil || len(ddlOnly) != 1 || ddlOnly[0].ID != ddlTkt.ID {
+		t.Fatalf("expected 1 ddl_change ticket, got %+v err=%v", ddlOnly, err)
+	}
+	dmlOnly, err := st.ListTickets(ctx, db.TicketFilter{Kind: "dml_change"})
+	if err != nil || len(dmlOnly) != 1 || dmlOnly[0].ID != dmlTkt.ID {
+		t.Fatalf("expected 1 dml_change ticket, got %+v err=%v", dmlOnly, err)
+	}
+	allChange, err := st.ListTickets(ctx, db.TicketFilter{Kind: "sql_change"})
+	if err != nil || len(allChange) != 2 {
+		t.Fatalf("expected legacy sql_change filter to include both ddl and dml (2), got %d err=%v", len(allChange), err)
+	}
+
+	rbTkt, err := svc.CreateRollbackTicket(ctx, dmlTkt.ID, admin, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateRollbackTicket: %v", err)
+	}
+	if rbTkt.TicketKind != "dml_change" {
+		t.Fatalf("expected rollback from dml_change to keep dml_change, got %s", rbTkt.TicketKind)
+	}
+}

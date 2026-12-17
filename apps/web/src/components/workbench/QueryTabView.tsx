@@ -77,6 +77,7 @@ import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
 import { getGrantedDatabases, isDatabaseAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
 import { resolveEngineProfile } from '../../utils/engineProfiles';
+import { inferChangeTicketKind } from '../../utils/ticketKinds';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -1604,7 +1605,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 assetId: asset?.id,
                 database: database || asset?.dbName,
                 schema: schema || schemas[0],
-                kind: 'sql_change'
+                kind: inferChangeTicketKind(sql, asset?.driverKey)
               })
             }
           >
@@ -2049,7 +2050,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                 assetId: asset?.id,
                 database: database || asset?.dbName,
                 schema: schema || schemas[0],
-                kind: 'sql_change'
+                kind: inferChangeTicketKind(sql, asset?.driverKey)
               });
             }}
           >

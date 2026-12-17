@@ -82,3 +82,43 @@ func TestValidateGraphRules(t *testing.T) {
 		t.Fatalf("unexpected dev fallback step: %+v", devStep)
 	}
 }
+
+func TestTicketKindBranchRouting(t *testing.T) {
+	g := Graph{
+		Nodes: []Node{
+			{ID: "s", Type: NodeStart},
+			{ID: "c", Type: NodeCondition},
+			{ID: "ddl-ap", Type: NodeApproval, Data: NodeData{Label: "DDL 架构师会签", Mode: ApprovalAll, AssigneeRoles: []string{"dba"}}},
+			{ID: "dml-ap", Type: NodeApproval, Data: NodeData{Label: "DML 复核", Mode: ApprovalSingle, AssigneeRoles: []string{"reviewer"}}},
+			{ID: "fallback", Type: NodeApproval, Data: NodeData{Label: "默认审批", Mode: ApprovalSingle, AssigneeRoles: []string{"reviewer"}}},
+			{ID: "e", Type: NodeEnd},
+		},
+		Edges: []Edge{
+			{ID: "e1", Source: "s", Target: "c"},
+			{ID: "e2", Source: "c", Target: "ddl-ap", Data: EdgeData{TicketKinds: []string{"ddl_change"}}},
+			{ID: "e3", Source: "c", Target: "dml-ap", Data: EdgeData{TicketKinds: []string{"dml_change"}}},
+			{ID: "e4", Source: "c", Target: "fallback", Data: EdgeData{IsDefault: true}},
+			{ID: "e5", Source: "ddl-ap", Target: "e"},
+			{ID: "e6", Source: "dml-ap", Target: "e"},
+			{ID: "e7", Source: "fallback", Target: "e"},
+		},
+	}
+	if res := ValidateGraph(g); !res.Valid {
+		t.Fatalf("expected valid DDL/DML routing DAG, got issues: %+v", res.Issues)
+	}
+	if step := AdvanceFromStart(g, EvalContext{EnvTier: "prod", TicketKind: "ddl_change"}); step.CurrentNodeID != "ddl-ap" {
+		t.Fatalf("expected ddl_change -> ddl-ap, got %+v", step)
+	}
+	if step := AdvanceFromStart(g, EvalContext{EnvTier: "prod", TicketKind: "dml_change"}); step.CurrentNodeID != "dml-ap" {
+		t.Fatalf("expected dml_change -> dml-ap, got %+v", step)
+	}
+	if step := AdvanceFromStart(g, EvalContext{EnvTier: "prod", TicketKind: "data_export"}); step.CurrentNodeID != "fallback" {
+		t.Fatalf("expected data_export -> fallback, got %+v", step)
+	}
+	if !MatchTicketKind([]string{"sql_change"}, "ddl_change") || !MatchTicketKind([]string{"sql_change"}, "dml_change") {
+		t.Fatalf("legacy sql_change matcher must match both ddl_change and dml_change")
+	}
+	if MatchTicketKind([]string{"ddl_change"}, "dml_change") {
+		t.Fatalf("ddl_change matcher must not match dml_change")
+	}
+}
