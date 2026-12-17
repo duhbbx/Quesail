@@ -322,6 +322,21 @@ export type CatalogNodeKind =
   | 'database'
   | 'schema'
   | 'folder'
+  | 'tables'
+  | 'views'
+  | 'materializedViews'
+  | 'functions'
+  | 'procedures'
+  | 'packages'
+  | 'triggers'
+  | 'sequences'
+  | 'events'
+  | 'columns'
+  | 'indexes'
+  | 'foreignKeys'
+  | 'checks'
+  | 'tablespaces'
+  | 'serverAccounts'
   | 'table'
   | 'view'
   | 'materialized_view'
@@ -334,10 +349,12 @@ export type CatalogNodeKind =
   | 'user'
   | 'column'
   | 'index'
-  | 'foreign_key';
+  | 'foreign_key'
+  | (string & {});
 
 export interface CatalogNode {
   id: string;
+  rawKey?: string;
   name: string;
   kind: CatalogNodeKind;
   folderKind?: string;
@@ -1312,12 +1329,115 @@ export interface TicketScheduleInfo {
   status?: string;
 }
 
+export interface PlatformPreferences {
+  general: {
+    themeMode: 'light' | 'dark' | 'light-yellow' | 'light-green' | string;
+    uiLanguage: 'zh_CN' | 'zh_TW' | 'en_US' | 'fr_FR' | 'de_DE' | 'ja_JP' | 'ko_KR' | 'es_ES' | string;
+    restoreWorkspace: boolean;
+    prodDefaultReadOnly: boolean;
+    piiMaskingEnabled: boolean;
+    recordQueryHistory: boolean;
+    queryHistoryRetentionDays: number;
+    displayTimezone: string;
+    confirmCloseUnsavedQueryTab: boolean;
+    prominentConnectionColorBanner: boolean;
+  };
+  editor: {
+    editorFontFamily: string;
+    editorFontSize: number;
+    editorIndentWidth: number;
+    editorWordWrap: boolean;
+    showIndentGuides: boolean;
+    editorCompletion: boolean;
+    autoTriggerAutocomplete: boolean;
+    completionAcceptOnEnter: boolean;
+    completionMinPrefix: number;
+    completionTriggerDelayMs: number;
+    uppercaseKeywordsOnSpace: boolean;
+    completionQualifyWithAlias: boolean;
+    formatSqlOnSave: boolean;
+    hoverDdlPreview: boolean;
+    sqlLineCommentInsertSpace: boolean;
+  };
+  queryResult: {
+    queryRowLimit: number;
+    defaultTablePageSize: number;
+    querySplitLayout: 'vertical' | 'horizontal';
+    multiResultLayout: 'tabs' | 'stacked';
+    prettyPrintJsonByDefault: boolean;
+    showGridColumnComments: boolean;
+    showColumnTypeInGridHeader: boolean;
+    showResultRowNumbers: boolean;
+    defaultCopyFormat: 'csv' | 'tsv' | 'json';
+    displayBinaryAsHex: boolean;
+    damengVarcharUnit: 'auto' | 'CHAR' | 'BYTE';
+    useMonospaceGridFont: boolean;
+    compactDataGridHeader: boolean;
+    lastExportFormat: 'csv' | 'json' | 'sql_insert' | 'markdown';
+  };
+  formatting: {
+    preset: 'Readable' | 'Compact' | 'Expanded';
+    keywordCase: 'Upper' | 'Lower' | 'Preserve';
+    indentWidth: number;
+    useTabs: boolean;
+    commaStyle: 'Trailing' | 'Leading';
+    blankLinesBetweenStatements: number;
+  };
+  objectNavigation: {
+    autoMetadata: boolean;
+    showSystemObjects: boolean;
+    showColumns: boolean;
+    showCounts: boolean;
+    showComments: boolean;
+    showTableRowCounts: boolean;
+    sortObjectsAlphabetically: boolean;
+    sortCaseInsensitive: boolean;
+    autoRefreshOnExpand: boolean;
+    catalogObjectLimit: number;
+    hiddenTablePrefixes: string;
+    navigatorRowHeightPx: number;
+    navigatorFontSizePt: number;
+  };
+  querySafety: {
+    promptOnProductionDml: boolean;
+    ddlGuard: 'allow' | 'confirm' | 'block';
+    requireWhereOnUpdateDelete: boolean;
+    maxDirectAffectRows: number;
+    queryStatementLimit: number;
+    sqlFileStatementLimit: number;
+    disableResultDataExport: boolean;
+  };
+  optimizer: {
+    assumedRows: number;
+    memoryMiB: number;
+    timeMs: number;
+    filterPushdown: boolean;
+    joinCommute: boolean;
+    joinAssociate: boolean;
+    hep: boolean;
+  };
+  ssh: {
+    cursorStyle: 'remote' | 'block' | 'bar' | 'underline';
+    cursorBlink: boolean;
+    keepaliveIntervalSec: number;
+    connectTimeoutSec: number;
+    defaultHighlightPreset: string;
+  };
+}
+
+export interface PreferencesResponse {
+  preferences: PlatformPreferences;
+  canEdit: boolean;
+  updatedMs: number;
+}
+
 export interface DesktopSyncBundle {
   version?: string;
   exportedAtMs?: number;
   groups?: Array<{ id: string; name: string }>;
   connections?: Array<Record<string, unknown>>;
   settings?: Record<string, unknown>;
+  preferences?: PlatformPreferences;
   [key: string]: unknown;
 }
 

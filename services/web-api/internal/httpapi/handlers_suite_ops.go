@@ -720,6 +720,7 @@ func (s *Server) handleDesktopSyncBundle(w http.ResponseWriter, r *http.Request)
 		"assets":       assets,
 		"envPolicies":  envPolicies,
 		"savedQueries": savedQueries,
+		"preferences":  s.loadPlatformPreferences(r.Context()),
 	})
 }
 

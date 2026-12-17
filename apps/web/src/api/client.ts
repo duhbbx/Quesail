@@ -36,7 +36,9 @@ import type {
   NotificationChannel,
   ObjectSourceResponse,
   OptimizeSqlResponse,
+  PlatformPreferences,
   PolicyCheckResponse,
+  PreferencesResponse,
   ProjectItem,
   QuesailImportPayload,
   QuesailImportResult,
@@ -998,7 +1000,7 @@ export const api = {
           database: node.database,
           schema: node.schema,
           object: node.table,
-          key: node.id,
+          key: node.rawKey ?? '',
           detail: node.typeInfo,
           comment: node.comment,
           expandable: node.hasChildren ?? true
@@ -1008,13 +1010,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ database: node?.database, node: goNode, forceRefresh })
     });
+    const parentPrefix = node && node.kind !== 'connection' ? node.id : '';
+    const seenIds = new Map<string, number>();
     const nodes: CatalogNode[] = (raw.nodes || []).map((n: RawRecord) => {
       const normKind = (n.kind === 'materializedView' ? 'materialized_view' : n.kind) as CatalogNode['kind'];
+      const rawKey = typeof n.key === 'string' && n.key !== '' ? n.key : undefined;
+      const baseId =
+        typeof n.id === 'string' && n.id !== ''
+          ? n.id
+          : [
+              parentPrefix,
+              normKind,
+              String(n.database || ''),
+              String(n.schema || ''),
+              String(n.object || n.table || ''),
+              String(n.name || ''),
+              rawKey || ''
+            ].join('::');
+      const count = seenIds.get(baseId) ?? 0;
+      seenIds.set(baseId, count + 1);
+      const uniqueId = count === 0 ? baseId : `${baseId}#${count}`;
       return {
-        id: String(n.id || n.key || `${normKind}:${n.database || ''}:${n.schema || ''}:${n.object || n.table || ''}:${n.name}`),
+        id: uniqueId,
+        rawKey,
         name: String(n.name || ''),
         kind: normKind,
-        folderKind: n.folderKind ?? (normKind === 'folder' ? String(n.key || n.name) : undefined),
+        folderKind: n.folderKind ?? (normKind === 'folder' ? String(rawKey || n.name) : undefined),
         database: n.database,
         schema: n.schema,
         table: n.table ?? n.object,
@@ -1118,7 +1139,7 @@ export const api = {
       database: node.database,
       schema: node.schema,
       object: node.table,
-      key: node.id
+      key: node.rawKey ?? ''
     };
     const raw = await request<RawRecord>(`/workbench/${assetId}/object-source`, {
       method: 'POST',
@@ -1963,6 +1984,19 @@ export const api = {
     }),
 
   getDesktopSyncBundle: () => request<DesktopSyncBundle>('/sync/desktop-bundle', { method: 'GET' }),
+
+  getPreferences: () => request<PreferencesResponse>('/preferences', { method: 'GET' }),
+
+  savePreferences: (preferences: PlatformPreferences) =>
+    request<PreferencesResponse>('/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(preferences)
+    }),
+
+  resetPreferences: () =>
+    request<PreferencesResponse>('/preferences/reset', {
+      method: 'POST'
+    }),
 
   issueWsTicket: () =>
     request<{ ticket: string; expiresInSec: number }>('/auth/ws-ticket', { method: 'POST' }),

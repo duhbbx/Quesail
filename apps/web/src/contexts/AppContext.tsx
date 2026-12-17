@@ -7,7 +7,14 @@ import {
 } from '../api/client';
 import { realtimeEvents, type RealtimeStatus } from '../api/realtime';
 import { sqlLspClient } from '../api/sqlLspClient';
-import type { AssetItem, AuthUser, EnvPolicyItem, HealthResponse, ProjectItem } from '../types/api';
+import type {
+  AssetItem,
+  AuthUser,
+  EnvPolicyItem,
+  HealthResponse,
+  PlatformPreferences,
+  ProjectItem
+} from '../types/api';
 import {
   QUESAIL_THEMES,
   applyThemeCssVariables,
@@ -16,6 +23,102 @@ import {
 } from '../themes/tokens';
 
 const THEME_STORAGE_KEY = 'quesail_web_theme';
+
+export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
+  general: {
+    themeMode: 'light',
+    uiLanguage: 'zh_CN',
+    restoreWorkspace: true,
+    prodDefaultReadOnly: true,
+    piiMaskingEnabled: true,
+    recordQueryHistory: true,
+    queryHistoryRetentionDays: 90,
+    displayTimezone: 'System',
+    confirmCloseUnsavedQueryTab: true,
+    prominentConnectionColorBanner: true
+  },
+  editor: {
+    editorFontFamily: '',
+    editorFontSize: 13,
+    editorIndentWidth: 2,
+    editorWordWrap: false,
+    showIndentGuides: true,
+    editorCompletion: true,
+    autoTriggerAutocomplete: true,
+    completionAcceptOnEnter: true,
+    completionMinPrefix: 1,
+    completionTriggerDelayMs: 150,
+    uppercaseKeywordsOnSpace: false,
+    completionQualifyWithAlias: false,
+    formatSqlOnSave: false,
+    hoverDdlPreview: true,
+    sqlLineCommentInsertSpace: true
+  },
+  queryResult: {
+    queryRowLimit: 1000,
+    defaultTablePageSize: 100,
+    querySplitLayout: 'vertical',
+    multiResultLayout: 'tabs',
+    prettyPrintJsonByDefault: true,
+    showGridColumnComments: true,
+    showColumnTypeInGridHeader: false,
+    showResultRowNumbers: true,
+    defaultCopyFormat: 'tsv',
+    displayBinaryAsHex: false,
+    damengVarcharUnit: 'auto',
+    useMonospaceGridFont: false,
+    compactDataGridHeader: false,
+    lastExportFormat: 'csv'
+  },
+  formatting: {
+    preset: 'Readable',
+    keywordCase: 'Upper',
+    indentWidth: 2,
+    useTabs: false,
+    commaStyle: 'Trailing',
+    blankLinesBetweenStatements: 1
+  },
+  objectNavigation: {
+    autoMetadata: true,
+    showSystemObjects: true,
+    showColumns: true,
+    showCounts: true,
+    showComments: false,
+    showTableRowCounts: true,
+    sortObjectsAlphabetically: true,
+    sortCaseInsensitive: true,
+    autoRefreshOnExpand: false,
+    catalogObjectLimit: 1000,
+    hiddenTablePrefixes: '',
+    navigatorRowHeightPx: 24,
+    navigatorFontSizePt: 13
+  },
+  querySafety: {
+    promptOnProductionDml: true,
+    ddlGuard: 'confirm',
+    requireWhereOnUpdateDelete: true,
+    maxDirectAffectRows: 500,
+    queryStatementLimit: 20,
+    sqlFileStatementLimit: 2000,
+    disableResultDataExport: false
+  },
+  optimizer: {
+    assumedRows: 10000,
+    memoryMiB: 64,
+    timeMs: 2000,
+    filterPushdown: true,
+    joinCommute: true,
+    joinAssociate: true,
+    hep: true
+  },
+  ssh: {
+    cursorStyle: 'block',
+    cursorBlink: true,
+    keepaliveIntervalSec: 30,
+    connectTimeoutSec: 10,
+    defaultHighlightPreset: 'ops'
+  }
+};
 
 interface AppContextValue {
   user: AuthUser | null;
@@ -34,6 +137,9 @@ interface AppContextValue {
   activeAsset: AssetItem | null;
   envPolicies: EnvPolicyItem[];
   refreshEnvPolicies: () => Promise<void>;
+  preferences: PlatformPreferences;
+  setPreferences: (prefs: PlatformPreferences) => void;
+  refreshPreferences: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
   pendingAccessRequestCount: number;
@@ -62,6 +168,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
+  const [preferences, setPreferences] = useState<PlatformPreferences>(DEFAULT_PLATFORM_PREFERENCES);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
@@ -117,6 +224,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshPreferences = useCallback(async () => {
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
+      return;
+    }
+    try {
+      const res = await api.getPreferences();
+      if (res?.preferences) {
+        setPreferences(res.preferences);
+      }
+    } catch {
+      // keep fallback defaults
+    }
+  }, []);
+
   const refreshPendingApprovalCount = useCallback(async () => {
     if (!getAccessToken() || userRef.current?.mustResetPw) {
       setPendingApprovalCount(0);
@@ -167,6 +288,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 refreshAssets(),
                 refreshProjects(),
                 refreshEnvPolicies(),
+                refreshPreferences(),
                 refreshPendingApprovalCount(),
                 refreshPendingAccessRequestCount()
               ]);
@@ -181,17 +303,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
 
   useEffect(() => {
     if (user && !user.mustResetPw) {
       void refreshAssets();
       void refreshProjects();
       void refreshEnvPolicies();
+      void refreshPreferences();
       void refreshPendingApprovalCount();
       void refreshPendingAccessRequestCount();
     }
-  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPreferences, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
 
   useEffect(() => {
     if (!user || user.mustResetPw) {
@@ -219,6 +342,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         duration: 4
       });
     });
+    const unsubPrefsUpdated = realtimeEvents.on<{ preferences?: PlatformPreferences }>('preferences.updated', (payload) => {
+      if (payload?.preferences) {
+        setPreferences(payload.preferences);
+      } else {
+        void refreshPreferences();
+      }
+    });
     const unsubRevoked = realtimeEvents.on('auth.revoked', () => {
       setAccessToken(null);
       setUser(null);
@@ -241,9 +371,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubPending();
       unsubAccessPending();
       unsubGrantsUpdated();
+      unsubPrefsUpdated();
       unsubRevoked();
     };
-  }, [user, refreshAssets]);
+  }, [user, refreshAssets, refreshPreferences]);
 
   useEffect(() => {
     const onAuthExpired = () => {
@@ -308,6 +439,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      preferences,
+      setPreferences,
+      refreshPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
       pendingAccessRequestCount,
@@ -338,6 +472,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      preferences,
+      refreshPreferences,
       pendingApprovalCount,
       refreshPendingApprovalCount,
       pendingAccessRequestCount,

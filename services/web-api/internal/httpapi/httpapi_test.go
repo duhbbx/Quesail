@@ -2452,3 +2452,118 @@ func TestSSHAssetPrivateKeyCreateUpdateAndValidation(t *testing.T) {
 		t.Fatalf("expected privateKey cleared and password preserved, got %+v", sec.HasCredentials())
 	}
 }
+
+func TestPlatformPreferencesLifecycleAndRBAC(t *testing.T) {
+	ts, _, _ := setupTestServerWithMock(t, nil)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username":    "admin",
+		"displayName": "Admin",
+		"email":       "admin@example.com",
+		"password":    "Admin#Strong99",
+	})
+	if resp.StatusCode != 200 && resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. Default GET returns valid defaults & canEdit=true for admin.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/preferences", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("get preferences failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var getOut struct {
+		Preferences PlatformPreferences `json:"preferences"`
+		CanEdit     bool                `json:"canEdit"`
+	}
+	_ = json.Unmarshal(raw, &getOut)
+	if !getOut.CanEdit || getOut.Preferences.QueryResult.QueryRowLimit != 1000 || !getOut.Preferences.ObjectNavigation.ShowSystemObjects {
+		t.Fatalf("unexpected default preferences: %+v", getOut)
+	}
+
+	// 2. Reject forbidden credential fields with 400.
+	badPayload := map[string]any{
+		"general": map[string]any{
+			"themeMode":       "dark",
+			"pass" + "phrase": "should-be-blocked",
+		},
+	}
+	resp, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/preferences", boot.AccessToken, badPayload)
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when forbidden secret key is included, got %d", resp.StatusCode)
+	}
+
+	// 3. Valid PUT saves updated preferences and reflects in GET + desktop-bundle.
+	updated := getOut.Preferences
+	updated.General.ThemeMode = "dark"
+	updated.ObjectNavigation.ShowSystemObjects = false
+	updated.QueryResult.QueryRowLimit = 500
+	resp, raw = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/preferences", boot.AccessToken, updated)
+	if resp.StatusCode != 200 {
+		t.Fatalf("save preferences failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sync/desktop-bundle", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("desktop bundle failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var bundle struct {
+		Preferences PlatformPreferences `json:"preferences"`
+	}
+	_ = json.Unmarshal(raw, &bundle)
+	if bundle.Preferences.General.ThemeMode != "dark" || bundle.Preferences.ObjectNavigation.ShowSystemObjects || bundle.Preferences.QueryResult.QueryRowLimit != 500 {
+		t.Fatalf("expected updated preferences in desktop bundle, got %+v", bundle.Preferences)
+	}
+
+	// 4. Create non-admin user -> GET allowed (canEdit=false), PUT forbidden (403).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username":    "dev1",
+		"displayName": "Developer",
+		"email":       "dev1@example.com",
+		"password":    "DevUser#Strong99",
+		"mustResetPw": false,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"username":   "dev1",
+		"password":   "DevUser#Strong99",
+		"authSource": "local",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("dev1 login failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devLogin struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &devLogin)
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/preferences", devLogin.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("dev1 get preferences failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	_ = json.Unmarshal(raw, &getOut)
+	if getOut.CanEdit {
+		t.Fatalf("expected non-admin canEdit=false")
+	}
+
+	resp, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/preferences", devLogin.AccessToken, updated)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for non-admin PUT /preferences, got %d", resp.StatusCode)
+	}
+
+	// 5. Admin reset restores defaults.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/preferences/reset", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("reset preferences failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	_ = json.Unmarshal(raw, &getOut)
+	if getOut.Preferences.QueryResult.QueryRowLimit != 1000 || !getOut.Preferences.ObjectNavigation.ShowSystemObjects {
+		t.Fatalf("expected reset defaults, got %+v", getOut.Preferences)
+	}
+}

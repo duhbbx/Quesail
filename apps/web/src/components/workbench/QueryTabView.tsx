@@ -306,7 +306,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenDataTasks
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec, hasCapability } = useApp();
+  const { envPolicies, themeSpec, preferences, hasCapability } = useApp();
   const canManageAssets = hasCapability('assets:manage');
   const { t } = useI18n();
 
@@ -328,8 +328,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
 
-  const [resultLayout, setResultLayout] = useState<'vertical' | 'horizontal' | 'editor_only'>('vertical');
-  const [maxRows, setMaxRows] = useState<number>(1000);
+  const [resultLayout, setResultLayout] = useState<'vertical' | 'horizontal' | 'editor_only'>(
+    preferences?.queryResult?.querySplitLayout === 'horizontal' ? 'horizontal' : 'vertical'
+  );
+  const [maxRows, setMaxRows] = useState<number>(preferences?.queryResult?.queryRowLimit || 1000);
   const [databases, setDatabases] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [activeBottomTab, setActiveBottomTab] = useState<string>('result-0');

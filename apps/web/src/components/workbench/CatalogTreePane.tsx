@@ -179,7 +179,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   onSchemaMapChange,
   onCatalogObjectsChange
 }) => {
-  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen, setAccessRequestModalOpen, hasCapability } = useApp();
+  const { themeSpec, preferences, refreshAssets, refreshProjects, setImportModalOpen, setAccessRequestModalOpen, hasCapability } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [catalogByAsset, setCatalogByAsset] = useState<Record<string, CatalogNode[]>>({});
@@ -263,6 +263,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       switch (kind) {
         case 'connection':
         case 'database':
+        case 'tablespaces':
           return <DatabaseOutlined style={{ color: c.accent }} />;
         case 'schema':
           return <ApartmentOutlined style={{ color: c.accentText }} />;
@@ -274,30 +275,45 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           if (folderKind === 'indexes') return <NumberOutlined style={{ color: c.accentText }} />;
           if (folderKind === 'foreignKeys') return <KeyOutlined style={{ color: c.warning }} />;
           return <FolderOpenOutlined style={{ color: c.textSecondary }} />;
+        case 'tables':
         case 'table':
           return <TableOutlined style={{ color: c.accent }} />;
+        case 'views':
+        case 'materializedViews':
         case 'view':
         case 'materialized_view':
           return <EyeOutlined style={{ color: c.success }} />;
+        case 'functions':
         case 'function':
           return <FunctionOutlined style={{ color: c.warning }} />;
+        case 'procedures':
+        case 'packages':
         case 'procedure':
         case 'package':
           return <CodeOutlined style={{ color: c.accentText }} />;
+        case 'triggers':
         case 'trigger':
           return <ThunderboltOutlined style={{ color: c.warning }} />;
+        case 'sequences':
         case 'sequence':
           return <FieldNumberOutlined style={{ color: c.textSecondary }} />;
+        case 'events':
         case 'event':
           return <ScheduleOutlined style={{ color: c.textSecondary }} />;
+        case 'serverAccounts':
         case 'user':
           return <UserOutlined style={{ color: c.textSecondary }} />;
+        case 'columns':
         case 'column':
           return <UnorderedListOutlined style={{ color: c.textMuted }} />;
+        case 'indexes':
         case 'index':
           return <NumberOutlined style={{ color: c.accentText }} />;
+        case 'foreignKeys':
         case 'foreign_key':
           return <KeyOutlined style={{ color: c.warning }} />;
+        case 'checks':
+          return <SafetyCertificateOutlined style={{ color: c.textSecondary }} />;
         default:
           return <FileTextOutlined />;
       }
@@ -392,7 +408,10 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         }));
         setLoadedKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
 
-        if (rawNode.kind === 'folder' && rawNode.folderKind === 'columns' && rawNode.table) {
+        if (
+          ((rawNode.kind === 'folder' && rawNode.folderKind === 'columns') || rawNode.kind === 'columns') &&
+          rawNode.table
+        ) {
           const scopeDb = rawNode.database || asset.dbName || '';
           const scopeKey = `${asset.id}::${scopeDb}`;
           const colNames = children.map((c) => c.name);
@@ -482,7 +501,18 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       if (node.kind === 'schema') {
         const collected: CatalogNode[] = [];
         for (const ch of objects) {
-          if (ch.kind === 'folder') {
+          if (
+            ch.kind === 'folder' ||
+            ch.kind === 'tables' ||
+            ch.kind === 'views' ||
+            ch.kind === 'materializedViews' ||
+            ch.kind === 'functions' ||
+            ch.kind === 'procedures' ||
+            ch.kind === 'packages' ||
+            ch.kind === 'triggers' ||
+            ch.kind === 'sequences' ||
+            ch.kind === 'events'
+          ) {
             if (ch.children && ch.children.length > 0) {
               collected.push(...ch.children);
             } else {
@@ -633,7 +663,19 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         node.kind === 'trigger' ||
         node.kind === 'sequence' ||
         node.kind === 'event';
-      const isContainer = node.kind === 'schema' || node.kind === 'folder';
+      const isContainer =
+        node.kind === 'schema' ||
+        node.kind === 'folder' ||
+        node.kind === 'tables' ||
+        node.kind === 'views' ||
+        node.kind === 'materializedViews' ||
+        node.kind === 'functions' ||
+        node.kind === 'procedures' ||
+        node.kind === 'packages' ||
+        node.kind === 'triggers' ||
+        node.kind === 'sequences' ||
+        node.kind === 'events' ||
+        node.kind === 'tablespaces';
 
       const items: MenuProps['items'] = [];
 
@@ -736,9 +778,58 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   const treeData = useMemo<CatalogTreeDataNode[]>(() => {
     const q = treeSearch.trim().toLowerCase();
 
+    const navPrefs = preferences.objectNavigation;
+    const systemSchemaNames = new Set([
+      'ctisys',
+      'sys',
+      'sysauditor',
+      'syssso',
+      'information_schema',
+      'pg_catalog',
+      'pg_toast',
+      'mysql',
+      'performance_schema'
+    ]);
+    const hiddenPrefixes = (navPrefs.hiddenTablePrefixes || '')
+      .split(/[,;\n]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const sortableKinds = new Set([
+      'table',
+      'view',
+      'materialized_view',
+      'function',
+      'procedure',
+      'package',
+      'trigger',
+      'sequence',
+      'event'
+    ]);
+
     const convertCatalog = (asset: AssetItem, nodes: CatalogNode[], forceShowAll: boolean): CatalogTreeDataNode[] => {
+      const orderedNodes = navPrefs.sortObjectsAlphabetically
+        ? [...nodes].sort((a, b) => {
+            if (sortableKinds.has(a.kind) && sortableKinds.has(b.kind)) {
+              const an = navPrefs.sortCaseInsensitive ? a.name.toLowerCase() : a.name;
+              const bn = navPrefs.sortCaseInsensitive ? b.name.toLowerCase() : b.name;
+              return an.localeCompare(bn);
+            }
+            return 0;
+          })
+        : nodes;
       const out: CatalogTreeDataNode[] = [];
-      for (const node of nodes) {
+      for (const node of orderedNodes) {
+        if (!navPrefs.showSystemObjects && (node.kind === 'schema' || node.kind === 'database')) {
+          if (systemSchemaNames.has(node.name.toLowerCase())) {
+            continue;
+          }
+        }
+        if (node.kind === 'table' && hiddenPrefixes.length > 0) {
+          const lowerName = node.name.toLowerCase();
+          if (hiddenPrefixes.some((p) => lowerName.startsWith(p))) {
+            continue;
+          }
+        }
         const selfMatch =
           !q ||
           forceShowAll ||
@@ -761,6 +852,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           node.kind === 'trigger' ||
           node.kind === 'sequence' ||
           node.kind === 'event' ||
+          node.kind === 'serverAccounts' ||
           node.kind === 'user' ||
           node.hasChildren === false;
 
@@ -832,7 +924,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                       {node.typeInfo}
                     </Typography.Text>
                   )}
-                  {node.comment && (
+                  {navPrefs.showComments && node.comment && (
                     <Typography.Text type="secondary" style={{ fontSize: 11 }} ellipsis>
                       {node.comment}
                     </Typography.Text>
@@ -1153,7 +1245,21 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 } else if (
                   raw.kind === 'database' ||
                   raw.kind === 'schema' ||
-                  raw.kind === 'folder'
+                  raw.kind === 'folder' ||
+                  raw.kind === 'tables' ||
+                  raw.kind === 'views' ||
+                  raw.kind === 'materializedViews' ||
+                  raw.kind === 'functions' ||
+                  raw.kind === 'procedures' ||
+                  raw.kind === 'packages' ||
+                  raw.kind === 'triggers' ||
+                  raw.kind === 'sequences' ||
+                  raw.kind === 'events' ||
+                  raw.kind === 'columns' ||
+                  raw.kind === 'indexes' ||
+                  raw.kind === 'foreignKeys' ||
+                  raw.kind === 'checks' ||
+                  raw.kind === 'tablespaces'
                 ) {
                   const k = catNodeKey(asset.id, raw.id);
                   setExpandedKeys((prev) =>

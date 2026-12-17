@@ -275,6 +275,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notifications/channels", s.rbac.Middleware("settings:manage", s.handleUpsertNotificationChannel))
 	mux.HandleFunc("DELETE /api/v1/notifications/channels/{channelId}", s.rbac.Middleware("settings:manage", s.handleDeleteNotificationChannel))
 	mux.HandleFunc("POST /api/v1/notifications/channels/{channelId}/test", s.rbac.Middleware("settings:manage", s.handleTestNotificationChannel))
+	mux.HandleFunc("GET /api/v1/preferences", s.rbac.Middleware("", s.handleGetPreferences))
+	mux.HandleFunc("PUT /api/v1/preferences", s.rbac.Middleware("settings:manage", s.handleSavePreferences))
+	mux.HandleFunc("POST /api/v1/preferences/reset", s.rbac.Middleware("settings:manage", s.handleResetPreferences))
 	mux.HandleFunc("GET /api/v1/sync/desktop-bundle", s.rbac.Middleware("", s.handleDesktopSyncBundle))
 	mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 
