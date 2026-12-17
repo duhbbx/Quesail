@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/conversion.hpp"
 
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/trivia.hpp"
 #include "quesail/sql/compiler/incremental.hpp"
@@ -16079,6 +16080,109 @@ void invisibleColumnOrdinals() {
     success(*compile(dialect, generated.sql));
   }
 }
+void phase21CrossDialectLosslessFormatting() {
+  struct DialectCase {
+    const char *label;
+    Dialect dialect;
+    SqlExtension extension;
+    const char *sql;
+    const char *mustPreserveLiteral;
+    const char *mustPreserveComment;
+  };
+  const std::vector<DialectCase> cases{
+      {"PostgreSQL", Dialect::PostgreSQL, SqlExtension::None,
+       "WITH recent AS (SELECT id, email, status FROM customers WHERE city = '杭州' -- 城市过滤\n)"
+       " SELECT r.id, CASE WHEN r.status = 1 THEN '正常' ELSE '停用' END AS state_label /* 注释 */"
+       " FROM recent r JOIN orders o ON o.customer_id = r.id"
+       " WHERE r.id IN (1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008) ORDER BY r.id DESC;",
+       "'杭州'", "-- 城市过滤"},
+      {"MySQL", Dialect::MySQL, SqlExtension::None,
+       "SELECT u.id, CASE WHEN u.active = 1 THEN '启用' ELSE '禁用' END AS lbl"
+       " FROM users u INNER JOIN profiles p ON p.user_id = u.id"
+       " WHERE u.code IN ('A01', 'A02', 'A03', 'A04', 'A05', 'A06');",
+       "'启用'", "CASE"},
+      {"Oracle", Dialect::Oracle, SqlExtension::None,
+       "SELECT e.employee_id, e.department_id, CASE WHEN e.salary > 100 THEN '高薪' ELSE '普通' END AS grade"
+       " FROM employees e WHERE e.status IN ('A', 'B', 'C')"
+       " CONNECT BY PRIOR e.employee_id = e.manager_id;",
+       "'高薪'", "CONNECT"},
+      {"SQLServer", Dialect::SQLServer, SqlExtension::None,
+       "SELECT TOP (5) c.customer_id, CASE WHEN c.vip = 1 THEN N'贵宾' ELSE N'普通' END AS tier"
+       " FROM dbo.customers c CROSS APPLY (SELECT TOP (1) o.order_id FROM dbo.orders o WHERE o.customer_id = c.customer_id ORDER BY o.order_id DESC) last_ord"
+       " WHERE c.city IN ('北京', '上海', '深圳', '广州');",
+       "N'贵宾'", "CROSS"},
+      {"SQLite", Dialect::SQLite, SqlExtension::None,
+       "WITH agg AS (SELECT user_id, COUNT(*) AS cnt FROM orders GROUP BY user_id)"
+       " SELECT u.id, u.name, COALESCE(a.cnt, 0) AS total /* 订单数 */"
+       " FROM users u LEFT JOIN agg a ON a.user_id = u.id WHERE u.id IN (1, 2, 3, 4);",
+       "/* 订单数 */", "LEFT"},
+      {"Dameng", Dialect::Oracle, SqlExtension::Dameng,
+       "SELECT t.id, t.title FROM dm_docs t WHERE t.kind IN ('报告', '合同', '纪要')"
+       " START WITH t.parent_id IS NULL CONNECT BY PRIOR t.id = t.parent_id;",
+       "'报告'", "START"},
+      {"ClickHouse", Dialect::MySQL, SqlExtension::ClickHouse,
+       "SELECT e.id, CASE WHEN e.tenant_id = 1 THEN '测试' ELSE '其他' END AS kind FROM events AS e FINAL PREWHERE e.tenant_id = 2"
+       " WHERE e.code IN ('click', 'view', '购买') SETTINGS max_threads = 4;",
+       "'购买'", "SETTINGS"},
+      {"DuckDB", Dialect::PostgreSQL, SqlExtension::DuckDb,
+       "FROM customers SELECT customer_id, full_name, CASE WHEN active THEN '是' ELSE '否' END AS flag"
+       " WHERE customer_id IN (10, 20, 30, 40);",
+       "'是'", "CASE"},
+  };
+
+  FormatStyle leadingAligned = formatPreset("Readable");
+  leadingAligned.commaPosition = CommaPosition::Leading;
+  leadingAligned.alignAliases = true;
+  leadingAligned.alignTrailingComments = true;
+
+  FormatStyle narrowLower = formatPreset("Readable");
+  narrowLower.keywordCase = KeywordCase::Lower;
+  narrowLower.columnLimit = 60;
+
+  const std::vector<FormatStyle> styles{
+      formatPreset("Readable"),
+      formatPreset("Compact"),
+      formatPreset("Expanded"),
+      leadingAligned,
+      narrowLower,
+  };
+
+  for (const auto &tc : cases) {
+    FormatOptions opts;
+    opts.language.extension = tc.extension;
+    const auto baseComp = compile(tc.dialect, tc.sql, opts.language);
+    if (!baseComp || !baseComp->syntaxValid) {
+      const std::string err = baseComp && !baseComp->diagnostics.empty() ? baseComp->diagnostics.front().message : "null";
+      throw std::runtime_error(std::string(tc.label) + " syntaxValid failed: " + err);
+    }
+
+    for (std::size_t sIdx = 0; sIdx < styles.size(); ++sIdx) {
+      const auto &st = styles[sIdx];
+      const auto r1 = formatSql(tc.dialect, tc.sql, st, opts);
+      CHECK(r1.ok());
+      const auto r2 = formatSql(tc.dialect, r1.sql, st, opts);
+      CHECK(r2.ok() && r2.sql == r1.sql);
+
+      const auto fmtComp = compile(tc.dialect, r1.sql, opts.language);
+      CHECK(fmtComp && fmtComp->syntaxValid);
+      CHECK(fmtComp->model.roots.size() == baseComp->model.roots.size());
+      if (!fmtComp->model.roots.empty() && !baseComp->model.roots.empty()) {
+        const auto &bRoot = baseComp->model.queries.at(baseComp->model.roots.front() - 1);
+        const auto &fRoot = fmtComp->model.queries.at(fmtComp->model.roots.front() - 1);
+        CHECK(fRoot.projections.size() == bRoot.projections.size());
+      }
+      auto foldUp = [](std::string s) {
+        for (char &ch : s)
+          ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return s;
+      };
+      CHECK(r1.sql.find(tc.mustPreserveLiteral) != std::string::npos);
+      CHECK(r1.sql.find(tc.mustPreserveComment) != std::string::npos ||
+            foldUp(r1.sql).find(foldUp(tc.mustPreserveComment)) != std::string::npos);
+    }
+  }
+}
+
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"SQL Server SELECT INTO creates a typed table", sqlServerSelectInto},
@@ -16466,6 +16570,7 @@ int main() {
       {"Phase 2 IR slimming and grouped dialect payload hooks", phase2IrSlimmingAndPayloads},
       {"Phase 3 three-layer parser recovery and multi-diagnostics", phase3ParserRecoveryAndMultiDiagnostics},
       {"Phase 17 type-erased DialectExtSlot, registry and mixins", phase17DialectExtRegistryAndMixins},
+      {"Phase 21 cross-dialect lossless formatting and idempotence", phase21CrossDialectLosslessFormatting},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

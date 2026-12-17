@@ -1135,10 +1135,14 @@ class Layout {
     tokens[i].spaceBeforeParenthesis =
         kind != ParenKind::Arguments && kind != ParenKind::RoutineParameters &&
         kind != ParenKind::TypeModifier;
+    const bool inListComments = (i > 0 && tokens[i - 1].is("IN") && !query && layout != ListLayout::Inline) &&
+        std::any_of(tokens.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                    tokens.begin() + static_cast<std::ptrdiff_t>(end),
+                    [](const FToken &tok) { return tok.kind == TokenKind::Comment; });
     const bool multi = end == i + 1
                            ? false
                            : query ? style.indentSubqueries
-                                   : vertical(layout, i, end + 1, out.column + 1);
+                                   : (inListComments || vertical(layout, i, end + 1, out.column + 1));
     const auto base = indent;
     emit(i);
     Paren frame{kind, multi, base, {}};
