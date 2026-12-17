@@ -286,9 +286,11 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
                 query->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
                 query->setShowColumnComments(preferences_.showGridColumnComments);
+                query->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
                 query->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
             } else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) {
                 data->setShowColumnComments(preferences_.showGridColumnComments);
+                data->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
             }
         }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {

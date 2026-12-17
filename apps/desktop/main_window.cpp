@@ -934,6 +934,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setPiiMaskingConfig(piiMaskingConfig_, preferences_.piiMaskingEnabled);
     pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
     pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview);
     pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
@@ -1414,6 +1415,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
     });
     pane->setDefaultPkSortDescending(preferences_.defaultTablePkSortDescending);
     pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     if (const auto saved = lastDataPaneViews_.value(dataPaneViewKey(p.id, node)); !saved.isEmpty())
         pane->restoreState(saved);
     const auto index = addWorkspaceTab(pane, pane->tabTitle());

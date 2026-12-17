@@ -39,7 +39,8 @@ public:
                     const QVector<QVariant> &rowValues,
                     int focusedColumn = 0,
                     const QString &columnTypeHint = {},
-                    const QStringList &columnComments = {});
+                    const QStringList &columnComments = {},
+                    const QStringList &columnTypes = {});
     void clear();
     QSize sizeHint() const override;
     bool hasJsonTree() const;
@@ -78,6 +79,7 @@ private:
     int focusedColumn_ = 0;
     QString columnTypeHint_;
     QStringList columnComments_;
+    QStringList columnTypes_;
     QString currentFormattedText_;
     QVariant currentRawValue_;
     QString currentColumnName_;

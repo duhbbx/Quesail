@@ -6874,7 +6874,7 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
                              .arg(darkColors.bgHover)));
     QVERIFY(css.contains(QStringLiteral("QWidget#queryViewToolbar QToolButton:checked { background:%1;")
                              .arg(darkColors.bgHover)));
-    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked { background:%1;")
+    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%1;")
                              .arg(darkColors.bgHover)));
 
     // Dedicated Transpose icon should be non-null and distinct from Columns
@@ -6945,4 +6945,149 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
     QVERIFY(!transposedGrid->isVisibleTo(pane));
 
     quesail::setCurrentThemeId(QStringLiteral("light"));
+}
+
+void UiTest::dataPaneTransposeFrozenColumnsAndInspectorDetails() {
+    using namespace quesail;
+
+    // 1. Preference default & round-trip persistence
+    QTemporaryDir prefDir;
+    QVERIFY(prefDir.isValid());
+    ApplicationSettings settings;
+    QVERIFY(settings.freezeTransposedFieldColumns);
+    settings.freezeTransposedFieldColumns = false;
+    saveApplicationSettings(localStorePath(prefDir.path()), settings);
+    const ApplicationSettings loaded = loadApplicationSettings(localStorePath(prefDir.path()));
+    QVERIFY(!loaded.freezeTransposedFieldColumns);
+
+    // 2. CellInspectorDrawer displays real column types instead of cell preview values
+    quesail::ui::CellInspectorDrawer drawer;
+    drawer.inspectRow(
+        {QStringLiteral("CUSTOMER_ID"), QStringLiteral("FULL_NAME"), QStringLiteral("CREATED_AT")},
+        {36, QStringLiteral("陈若宁"), QStringLiteral("2026-12-16 02:44:11")},
+        0,
+        QStringLiteral("BIGINT"),
+        {QStringLiteral("主键"), QStringLiteral("姓名"), QStringLiteral("时间")},
+        {QStringLiteral("BIGINT"), QStringLiteral("VARCHAR(64)"), QStringLiteral("TIMESTAMP")});
+    auto *drawerTable = drawer.findChild<QTableView *>(QStringLiteral("cellInspectorTransposeTable"));
+    QVERIFY(drawerTable && drawerTable->model());
+    QCOMPARE(drawerTable->model()->index(0, 2).data(Qt::DisplayRole).toString(), QStringLiteral("BIGINT"));
+    QCOMPARE(drawerTable->model()->index(1, 2).data(Qt::DisplayRole).toString(), QStringLiteral("VARCHAR(64)"));
+    QCOMPARE(drawerTable->model()->index(2, 2).data(Qt::DisplayRole).toString(), QStringLiteral("TIMESTAMP"));
+
+    // 3. QueryPane: closing detail drawer does NOT revert transpose; frozen field/type columns work
+    QTemporaryDir directory;
+    const auto dataDir = withSqliteFixture(directory.path());
+    MainWindow window(dataDir);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(tabs);
+    auto *qPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(qPane);
+
+    QueryOutcome outcome;
+    outcome.result.columns = {QStringLiteral("id"), QStringLiteral("name")};
+    outcome.result.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR(64)")};
+    outcome.result.rows = {{1, QStringLiteral("Alice")}, {2, QStringLiteral("Bob")}};
+    qPane->applyOutcome(outcome, QStringLiteral("2 行"), nullptr);
+    QTest::qWait(20);
+
+    auto *qInspectorBtn = qPane->findChild<QToolButton *>(QStringLiteral("queryResultInspector"));
+    auto *qRawGrid = qPane->findChild<QTableView *>(QStringLiteral("resultTable"));
+    auto *qTransposedGrid = qPane->findChild<QTableView *>(QStringLiteral("transposedResultTable"));
+    auto *qDrawer = qPane->findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("cellInspectorDrawer"));
+    QVERIFY(qInspectorBtn && qRawGrid && qTransposedGrid && qDrawer);
+
+    qInspectorBtn->click();
+    QTest::qWait(20);
+    auto *qFrozen = qTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
+    QVERIFY(qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qRawGrid->isVisibleTo(qPane));
+    QVERIFY(qDrawer->isVisibleTo(qPane));
+    QVERIFY(qFrozen && qFrozen->isVisibleTo(qTransposedGrid));
+    QVERIFY(!qFrozen->isColumnHidden(0));
+    QVERIFY(!qFrozen->isColumnHidden(1));
+    QVERIFY(qFrozen->isColumnHidden(2));
+
+    // Close drawer: drawer hides, but transposed table & checked button remain
+    auto *qCloseBtn = qDrawer->findChild<QToolButton *>(QStringLiteral("cellInspectorClose"));
+    QVERIFY(qCloseBtn);
+    qCloseBtn->click();
+    QTest::qWait(20);
+    QVERIFY(!qDrawer->isVisibleTo(qPane));
+    QVERIFY(qInspectorBtn->isChecked());
+    QVERIFY(qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qRawGrid->isVisibleTo(qPane));
+
+    // Preference toggle disables/enables frozen columns live
+    qPane->setFreezeTransposedFieldColumns(false);
+    QVERIFY(!qFrozen->isVisibleTo(qTransposedGrid));
+    qPane->setFreezeTransposedFieldColumns(true);
+    QVERIFY(qFrozen->isVisibleTo(qTransposedGrid));
+
+    // Clicking toolbar transpose button restores raw table
+    qInspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(qRawGrid->isVisibleTo(qPane));
+    QVERIFY(!qTransposedGrid->isVisibleTo(qPane));
+    QVERIFY(!qInspectorBtn->isChecked());
+
+    // 4. DataPane: full-table row/column transpose + frozen columns + drawer close behavior
+    auto *service = window.findChild<QueryService *>();
+    QVERIFY(service);
+    ProfileStore store(localStorePath(dataDir));
+    const auto ws = store.loadWorkspace();
+    QVERIFY(!ws.connections.isEmpty());
+    const ConnectionProfile profile = ws.connections.first();
+    CatalogNode ordersNode;
+    ordersNode.kind = QStringLiteral("table");
+    ordersNode.object = ordersNode.name = QStringLiteral("orders");
+
+    DataPane dataPane(profile, ordersNode, *service, [profile] { return std::optional{profile}; });
+    dataPane.resize(1020, 620);
+    dataPane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dataPane));
+    dataPane.requestRefresh();
+    QTRY_VERIFY_WITH_TIMEOUT(dataPane.isLoaded(), 5000);
+
+    auto *dInspectorBtn = dataPane.findChild<QToolButton *>(QStringLiteral("dataResultInspector"));
+    auto *dRawGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataGrid"));
+    auto *dTransposedGrid = dataPane.findChild<QTableView *>(QStringLiteral("dataTransposedGrid"));
+    auto *dDrawer = dataPane.findChild<quesail::ui::CellInspectorDrawer *>(QStringLiteral("dataCellInspectorDrawer"));
+    QVERIFY(dInspectorBtn && dRawGrid && dTransposedGrid && dDrawer);
+    QVERIFY(dInspectorBtn->isEnabled());
+
+    dInspectorBtn->click();
+    QTest::qWait(20);
+    auto *dFrozen = dTransposedGrid->findChild<QTableView *>(QStringLiteral("frozenTransposedColumnsView"));
+    QVERIFY(dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dRawGrid->isVisibleTo(&dataPane));
+    QVERIFY(dDrawer->isVisibleTo(&dataPane));
+    QVERIFY(dFrozen && dFrozen->isVisibleTo(dTransposedGrid));
+    QVERIFY(dTransposedGrid->model() && dTransposedGrid->model()->rowCount() >= 2);
+    QVERIFY(dTransposedGrid->model()->columnCount() >= 4);
+
+    // Drawer table in DataPane shows real column types
+    auto *dDrawerTable = dDrawer->findChild<QTableView *>(QStringLiteral("cellInspectorTransposeTable"));
+    QVERIFY(dDrawerTable && dDrawerTable->model());
+    QVERIFY(!dDrawerTable->model()->index(0, 2).data(Qt::DisplayRole).toString().isEmpty());
+
+    // Closing drawer keeps DataPane transposed until dataResultInspector is clicked again
+    auto *dCloseBtn = dDrawer->findChild<QToolButton *>(QStringLiteral("cellInspectorClose"));
+    QVERIFY(dCloseBtn);
+    dCloseBtn->click();
+    QTest::qWait(20);
+    QVERIFY(!dDrawer->isVisibleTo(&dataPane));
+    QVERIFY(dInspectorBtn->isChecked());
+    QVERIFY(dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dRawGrid->isVisibleTo(&dataPane));
+
+    dInspectorBtn->click();
+    QTest::qWait(20);
+    QVERIFY(dRawGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dTransposedGrid->isVisibleTo(&dataPane));
+    QVERIFY(!dInspectorBtn->isChecked());
 }

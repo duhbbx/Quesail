@@ -297,26 +297,9 @@ public:
         grid->setModel(model);
         bodySplitter->addWidget(grid);
 
-        transposedGrid = new quesail::ui::ObjectGrid;
+        transposedGrid = quesail::ui::createTransposedResultGrid();
         transposedGrid->setObjectName(isPinned ? QStringLiteral("pinnedTransposedResultTable")
                                                : QStringLiteral("transposedResultTable"));
-        transposedGrid->setAlternatingRowColors(true);
-        transposedGrid->setSelectionBehavior(QAbstractItemView::SelectItems);
-        transposedGrid->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        transposedGrid->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        transposedGrid->setWordWrap(false);
-        if (auto *tvHeader = transposedGrid->verticalHeader()) {
-            tvHeader->setSectionResizeMode(QHeaderView::Interactive);
-            tvHeader->setDefaultSectionSize(24);
-            tvHeader->setMinimumWidth(38);
-        }
-        if (auto *thHeader = transposedGrid->horizontalHeader()) {
-            thHeader->setSectionResizeMode(QHeaderView::Interactive);
-            thHeader->setDefaultSectionSize(165);
-            thHeader->setStretchLastSection(false);
-            thHeader->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            thHeader->setHighlightSections(false);
-        }
         quesail::ui::configureResultGrid(transposedGrid);
         transposedGrid->hide();
         bodySplitter->addWidget(transposedGrid);
@@ -492,6 +475,7 @@ class QueryPane : public WorkspacePane {
     bool piiMaskedByDefault_ = false;
     bool minimalQuoting_ = false;
     bool showColumnComments_ = true;
+    bool freezeTransposedFieldColumns_ = true;
     QString customPrimaryResultTitle_;
     void wireResultPage(QueryResultPage *);
     void syncTransposedGrid(QueryResultPage *);
@@ -600,6 +584,8 @@ public:
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);
     void setMinimalIdentifierQuoting(bool minimal);
     void setShowColumnComments(bool show);
+    void setFreezeTransposedFieldColumns(bool freeze);
+    bool freezeTransposedFieldColumns() const { return freezeTransposedFieldColumns_; }
     void setDefaultQueryRunCurrent(bool enabled) { defaultQueryRunCurrent_ = enabled; }
     bool defaultQueryRunCurrent() const { return defaultQueryRunCurrent_; }
     const std::optional<quesail::QueryDataSource> &dataSource() const { return primaryPage_->dataSource; }

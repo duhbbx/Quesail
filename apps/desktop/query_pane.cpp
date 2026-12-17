@@ -575,8 +575,9 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
             }
         });
         connect(page->inspectorDrawer, &quesail::ui::CellInspectorDrawer::closeRequested, page, [page] {
-            if (page->inspectorBtn)
-                page->inspectorBtn->setChecked(false);
+            // Closing the detail drawer keeps the table transposed until inspectorBtn is clicked again.
+            if (page->inspectorDrawer)
+                page->inspectorDrawer->hide();
         });
     }
     if (page->piiMaskBtn) {
@@ -848,6 +849,8 @@ void QueryPane::syncTransposedGrid(QueryResultPage *page) {
     page->transposedGrid->setColumnHidden(1, !hasTypes);
     page->transposedGrid->setColumnHidden(2, !hasComments);
     page->transposedGrid->setColumnWidth(0, 180);
+    quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freezeTransposedFieldColumns_);
+    quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
 
     if (auto *sel = page->transposedGrid->selectionModel()) {
         const QPointer<QueryResultPage> pageGuard(page);
@@ -875,6 +878,11 @@ void QueryPane::syncTransposedGrid(QueryResultPage *page) {
     if (page->grid)
         page->grid->hide();
     page->transposedGrid->show();
+    if (srcModel && srcModel->rowCount() > 0 && srcModel->columnCount() > 0 &&
+        page->grid && !page->grid->currentIndex().isValid()) {
+        page->grid->setCurrentIndex(srcModel->index(0, 0));
+    }
+    quesail::ui::syncTransposedResultGridFrozenColumns(page->transposedGrid);
 }
 
 void QueryPane::refreshMongoJsonView() {
@@ -1034,8 +1042,10 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
         }
         QString colTypeHint;
         QStringList colComments;
+        QStringList colTypes;
         if (auto *rm = dynamic_cast<ResultModel *>(grid->model())) {
             const auto &types = rm->result().columnTypes;
+            colTypes = types;
             if (cur.column() >= 0 && cur.column() < types.size())
                 colTypeHint = types[cur.column()];
             colComments = rm->columnComments();
@@ -1043,10 +1053,20 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
             if (cur.column() >= 0 && cur.column() < dm->schema.columns.size())
                 colTypeHint = dm->schema.columns.at(cur.column()).type;
             colComments.reserve(dm->schema.columns.size());
-            for (const auto &col : dm->schema.columns)
+            colTypes.reserve(dm->schema.columns.size());
+            for (const auto &col : dm->schema.columns) {
                 colComments.append(col.comment);
+                colTypes.append(col.type);
+            }
         }
-        page->inspectorDrawer->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments);
+        if (colTypes.size() < colCount) {
+            colTypes.reserve(colCount);
+            for (int c = colTypes.size(); c < colCount; ++c) {
+                const QString hdr = grid->model()->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+                colTypes.append(hdr.section(QLatin1Char('\n'), 1, 1).trimmed());
+            }
+        }
+        page->inspectorDrawer->inspectRow(cols, rowVals, cur.column(), colTypeHint, colComments, colTypes);
     }
 }
 
@@ -2430,6 +2450,14 @@ void QueryPane::setShowColumnComments(bool show) {
             if (auto *rm = dynamic_cast<ResultModel *>(grid->model()))
                 rm->setShowColumnComments(show);
         }
+    }
+}
+
+void QueryPane::setFreezeTransposedFieldColumns(bool freeze) {
+    freezeTransposedFieldColumns_ = freeze;
+    for (auto *page : resultPages()) {
+        if (page && page->initialized && page->transposedGrid)
+            quesail::ui::setTransposedResultGridFreezeFieldColumns(page->transposedGrid, freeze);
     }
 }
 

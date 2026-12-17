@@ -979,6 +979,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   showGridComments->setObjectName("settingsShowGridColumnComments");
   showGridComments->setChecked(settings.showGridColumnComments);
   query->addRow(showGridComments);
+  auto *freezeTransposedColumns = new PreferenceSwitch("行转列时默认冻结字段名与类型列");
+  freezeTransposedColumns->setObjectName("settingsFreezeTransposedColumns");
+  freezeTransposedColumns->setChecked(settings.freezeTransposedFieldColumns);
+  query->addRow(freezeTransposedColumns, "开启后，横向滚动行转列结果或表数据时，字段名与类型列保持固定不动。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -1816,6 +1820,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.damengVarcharUnit = damengVarcharUnit->currentData().toString();
       settings.minimalSqlIdentifierQuoting = minimalQuoting->isChecked();
       settings.showGridColumnComments = showGridComments->isChecked();
+      settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};

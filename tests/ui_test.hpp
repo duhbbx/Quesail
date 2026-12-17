@@ -514,4 +514,5 @@ private slots:
     void sshTerminalSyntaxHighlightingCompactMarginsAndNoHorizontalScrollbar();
     void workspaceTabsDoubleClickInlineRenameAndPersistence();
     void calmToolbarHighlightsAndFullTableTranspose();
+    void dataPaneTransposeFrozenColumnsAndInspectorDetails();
 };

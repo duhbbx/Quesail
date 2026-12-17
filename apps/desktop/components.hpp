@@ -2043,7 +2043,7 @@ inline void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%22; }
         QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
         QWidget#queryViewToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
-        QWidget#resultHeader QToolButton:checked { background:%5; border-color:%6; color:%7; }
+        QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QToolButton[primary="true"] { background:%10; color:white; }
         QToolButton[primary="true"]:disabled { background:%18; color:%19; }
         QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:6px; min-height:20px; padding:5px 14px; color:%7; }

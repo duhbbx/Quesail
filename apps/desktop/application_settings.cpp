@@ -119,6 +119,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.hoverDdlPreview = flag("hoverDdlPreview", true);
     s.minimalSqlIdentifierQuoting = flag("minimalSqlIdentifierQuoting", false);
     s.showGridColumnComments = flag("showGridColumnComments", true);
+    s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
@@ -487,6 +488,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"hoverDdlPreview", s.hoverDdlPreview},
                      {"minimalSqlIdentifierQuoting", s.minimalSqlIdentifierQuoting},
                      {"showGridColumnComments", s.showGridColumnComments},
+                     {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"damengVarcharUnit", s.damengVarcharUnit},
@@ -727,6 +729,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("damengVarcharUnit"), settings.damengVarcharUnit);
     obj.insert(QStringLiteral("minimalSqlIdentifierQuoting"), settings.minimalSqlIdentifierQuoting);
     obj.insert(QStringLiteral("showGridColumnComments"), settings.showGridColumnComments);
+    obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
     obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
     obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
@@ -887,6 +890,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.minimalSqlIdentifierQuoting = obj.value(QStringLiteral("minimalSqlIdentifierQuoting")).toBool(target.minimalSqlIdentifierQuoting);
     if (obj.contains(QStringLiteral("showGridColumnComments")))
         target.showGridColumnComments = obj.value(QStringLiteral("showGridColumnComments")).toBool(target.showGridColumnComments);
+    if (obj.contains(QStringLiteral("freezeTransposedFieldColumns")))
+        target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
     if (obj.contains(QStringLiteral("autoReloadExternalScripts")))

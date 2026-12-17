@@ -35,6 +35,10 @@ void invertFilteredColumnItems(QTreeWidget&);
 QString columnCommentAt(const QAbstractItemModel&, int column);
 QAbstractTableModel* createTransposedResultModel(const QAbstractItemModel* source, int maxRows = 50,
                                                  QObject* parent = nullptr);
+ObjectGrid* createTransposedResultGrid(QWidget* parent = nullptr);
+void setTransposedResultGridFreezeFieldColumns(QTableView* grid, bool freeze);
+bool transposedResultGridFreezeFieldColumns(const QTableView* grid);
+void syncTransposedResultGridFrozenColumns(QTableView* grid);
 void showTransposedResultDialog(QTableView* grid);
 
 struct RecordFormField {
