@@ -644,6 +644,7 @@ export interface TicketApprovalRecord {
 export interface RelatedTableImpact {
   table: string;
   relation: string;
+  constraintName?: string;
   estimatedRows?: number;
   detail?: string;
 }

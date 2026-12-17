@@ -40,6 +40,7 @@ import type {
   RedisCommandResponse,
   RedisKeysResponse,
   RedisValueResponse,
+  RelatedTableImpact,
   RoleItem,
   RolePermissionMatrix,
   SavedQueryRecord,
@@ -57,6 +58,7 @@ import type {
   SshPresetsResponse,
   SshRecordingItem,
   SshSessionWatchResponse,
+  StatementImpact,
   SubmitTicketPayload,
   SymbolInfoResponse,
   TerminalColorPreset,
@@ -527,7 +529,11 @@ export function normalizeAuthUser(rawInput: unknown): AuthUser {
 function normalizeTicket(rawInput: unknown): TicketItem {
   const raw = (rawInput || {}) as RawRecord;
   const t = (raw.ticket && typeof raw.ticket === 'object' ? raw.ticket : raw) as RawRecord;
-  const payloadObj = ((t.payload && typeof t.payload === 'object' ? t.payload : t.payloadJson) || {}) as TicketPayload;
+  const rawPayload = ((t.payload && typeof t.payload === 'object' ? t.payload : t.payloadJson) || {}) as RawRecord;
+  const payloadObj: TicketPayload = {
+    ...(rawPayload as TicketPayload),
+    impact: rawPayload.impact ? normalizeTicketImpact(rawPayload.impact) : undefined
+  };
   const wfVer = raw.workflowVersion as RawRecord | undefined;
   const wfGraph = t.workflowGraph ?? wfVer?.graph ?? wfVer?.graphJson;
   const approvals = Array.isArray(t.approvals)
@@ -548,61 +554,418 @@ function normalizeTicket(rawInput: unknown): TicketItem {
   };
 }
 
-function buildDemoTicketImpact(sqlText: string): TicketImpactReport {
-  const stmts = sqlText
-    .split(';')
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('--'));
-  const statements = (stmts.length > 0 ? stmts : [sqlText.trim()]).filter(Boolean).map((stmt, idx) => {
-    const upper = stmt.toUpperCase();
-    const isDelete = /\bDELETE\b/.test(upper);
-    const isUpdate = /\bUPDATE\b/.test(upper);
-    const isDdl = /\b(ALTER|DROP|TRUNCATE|CREATE)\b/.test(upper);
-    const hasWhere = isDdl ? true : /\bWHERE\b/.test(upper);
-    const tableMatch =
-      /\b(?:FROM|UPDATE|INTO|TABLE|ON)\s+([a-zA-Z0-9_."`]+)/i.exec(stmt)?.[1]?.replace(/["`]/g, '') || 'public.orders';
-    const affectedRows = isDdl ? 0 : hasWhere ? 1 : 12840;
-    const warning =
-      (isDelete || isUpdate) && !hasWhere
-        ? '未检测到 WHERE 过滤条件，将影响全表数据'
-        : isDdl
-        ? 'DDL 结构变更可能触发表锁或索引重建'
-        : undefined;
+function splitSqlStatementsSafe(sqlText: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sqlText.length; i++) {
+    const ch = sqlText[i];
+    const nxt = sqlText[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        const piece = sqlText.slice(start, i).trim();
+        if (piece) out.push(piece);
+        start = i + 1;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+    } else if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+    }
+  }
+  const tail = sqlText.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function stripLeadingSqlComments(stmt: string): string {
+  let s = stmt.trimStart();
+  while (s.length > 0) {
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl >= 0 ? s.slice(nl + 1).trimStart() : '';
+    } else if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      s = end >= 0 ? s.slice(end + 2).trimStart() : '';
+    } else {
+      break;
+    }
+  }
+  return s.trim();
+}
+
+function countInsertValueTuples(stmt: string): number {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let valuesPos = -1;
+
+  for (let i = 0; i < stmt.length; i++) {
+    const ch = stmt[i];
+    const nxt = stmt[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) continue;
+
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (depth === 0 && /[a-zA-Z]/.test(ch)) {
+      const prev = i > 0 ? stmt[i - 1] : '';
+      if (!/[a-zA-Z0-9_$]/.test(prev)) {
+        const tail = stmt.slice(i);
+        const m = /^(VALUES|VALUE)\b/i.exec(tail);
+        if (m) {
+          valuesPos = i + m[0].length;
+          break;
+        }
+      }
+    }
+  }
+
+  if (valuesPos < 0) return 0;
+
+  let tupleCount = 0;
+  depth = 0;
+  inSingle = false;
+  inDouble = false;
+  inBacktick = false;
+  inLineComment = false;
+  inBlockComment = false;
+
+  for (let i = valuesPos; i < stmt.length; i++) {
+    const ch = stmt[i];
+    const nxt = stmt[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) continue;
+
+    if (depth === 0 && /[a-zA-Z]/.test(ch)) {
+      const prev = i > 0 ? stmt[i - 1] : '';
+      if (!/[a-zA-Z0-9_$]/.test(prev)) {
+        if (/^(ON|RETURNING)\b/i.test(stmt.slice(i))) {
+          break;
+        }
+      }
+    }
+
+    if (ch === '(') {
+      if (depth === 0) tupleCount++;
+      depth++;
+    } else if (ch === ')' && depth > 0) {
+      depth--;
+    }
+  }
+
+  return tupleCount;
+}
+
+function normalizeTicketImpact(rawInput: unknown): TicketImpactReport {
+  const raw = (rawInput || {}) as RawRecord;
+  const rawStatements = Array.isArray(raw.statements) ? (raw.statements as RawRecord[]) : [];
+  const collectedRelated: RelatedTableImpact[] = [];
+  const seenRelated = new Set<string>();
+  const pushRelated = (r: RawRecord) => {
+    const table = String(r.table ?? r.tableName ?? '').trim();
+    const relation = String(r.relation ?? r.relationKind ?? 'related').trim();
+    const constraintName = r.constraintName ? String(r.constraintName) : undefined;
+    const key = `${relation.toLowerCase()}|${table.toLowerCase()}|${(constraintName || '').toLowerCase()}`;
+    if (!table || seenRelated.has(key)) return;
+    seenRelated.add(key);
+    const estRaw = r.estimatedRows;
+    collectedRelated.push({
+      table,
+      relation,
+      constraintName,
+      estimatedRows: typeof estRaw === 'number' && estRaw >= 0 ? estRaw : undefined,
+      detail: r.detail ? String(r.detail) : undefined
+    });
+  };
+
+  if (Array.isArray(raw.relatedImpacts)) {
+    (raw.relatedImpacts as RawRecord[]).forEach(pushRelated);
+  }
+
+  const statements: StatementImpact[] = rawStatements.map((s, idx) => {
+    const opRaw = String(s.operation ?? s.kind ?? 'OTHER').toUpperCase();
+    const operation = opRaw === 'OTHER' ? 'SQL' : opRaw;
+    const needsWhere = operation === 'UPDATE' || operation === 'DELETE';
+    const hasWhere = needsWhere ? Boolean(s.hasWhere ?? s.hasWhereClause) : true;
+    const estMode = String(s.estimationMode || '');
+    const estimated =
+      s.estimated !== undefined
+        ? Boolean(s.estimated)
+        : !['exact_count', 'values_count', 'ddl', 'select'].includes(estMode);
+    if (Array.isArray(s.relatedImpacts)) {
+      (s.relatedImpacts as RawRecord[]).forEach(pushRelated);
+    }
     return {
-      statementIndex: idx,
-      operation: isDelete ? 'DELETE' : isUpdate ? 'UPDATE' : isDdl ? 'DDL' : 'SELECT',
-      targetTable: tableMatch,
-      affectedRows,
-      estimated: !hasWhere || isDdl,
+      statementIndex: Number(s.statementIndex ?? s.index ?? idx),
+      operation,
+      targetTable: String(s.targetTable ?? ''),
+      affectedRows: Number(s.affectedRows ?? 0),
+      estimated,
       hasWhere,
-      warning
+      warning: (s.warning ?? s.riskWarning) ? String(s.warning ?? s.riskWarning) : undefined
     };
   });
-  const hasMissingWhere = statements.some((s) => !s.hasWhere);
+
+  const hasMissingWhere =
+    typeof raw.hasMissingWhere === 'boolean'
+      ? raw.hasMissingWhere
+      : statements.some((s) => (s.operation === 'UPDATE' || s.operation === 'DELETE') && !s.hasWhere);
+
+  const exactCount =
+    typeof raw.exactCount === 'boolean'
+      ? raw.exactCount
+      : statements.length > 0 && statements.every((s) => !s.estimated && s.affectedRows >= 0);
+
+  const warnings: string[] = Array.isArray(raw.warnings) ? raw.warnings.map(String) : [];
+  if (warnings.length === 0) {
+    if (hasMissingWhere) {
+      warnings.push('存在缺少 WHERE 条件的更新或删除语句，可能导致全表行受影响');
+    }
+    for (const s of statements) {
+      if (s.warning && !warnings.includes(s.warning)) {
+        warnings.push(s.warning);
+      }
+    }
+  }
+
+  return {
+    totalAffectedRows: Number(raw.totalAffectedRows ?? 0),
+    exactCount,
+    hasMissingWhere,
+    warnings,
+    statements,
+    relatedImpacts: collectedRelated,
+    analyzedAtMs: Number(raw.analyzedAtMs ?? Date.now()),
+    error: raw.error ? String(raw.error) : undefined
+  };
+}
+
+function buildDemoTicketImpact(sqlText: string): TicketImpactReport {
+  const stmts = splitSqlStatementsSafe(sqlText).filter((s) => stripLeadingSqlComments(s).length > 0);
+  const statements: StatementImpact[] = stmts.map((stmt, idx) => {
+    const clean = stripLeadingSqlComments(stmt);
+    const firstWord = /^([a-zA-Z]+)/.exec(clean)?.[1]?.toUpperCase() || '';
+    const tableMatch =
+      /\b(?:FROM|UPDATE|INTO|TABLE|ON)\s+([a-zA-Z0-9_."`]+)/i.exec(clean)?.[1]?.replace(/["`]/g, '') || 'public.orders';
+
+    if (firstWord === 'INSERT' || firstWord === 'REPLACE') {
+      const tuples = countInsertValueTuples(clean);
+      const isValues = tuples > 0;
+      return {
+        statementIndex: idx,
+        operation: 'INSERT',
+        targetTable: tableMatch,
+        affectedRows: isValues ? tuples : 1,
+        estimated: !isValues,
+        hasWhere: true
+      };
+    }
+
+    if (firstWord === 'DELETE' || firstWord === 'UPDATE') {
+      const hasWhere = /\bWHERE\b/i.test(clean);
+      return {
+        statementIndex: idx,
+        operation: firstWord,
+        targetTable: tableMatch,
+        affectedRows: hasWhere ? 1 : 12840,
+        estimated: !hasWhere,
+        hasWhere,
+        warning: !hasWhere ? '未检测到 WHERE 过滤条件，将影响全表数据' : undefined
+      };
+    }
+
+    if (firstWord === 'TRUNCATE') {
+      return {
+        statementIndex: idx,
+        operation: 'TRUNCATE',
+        targetTable: tableMatch,
+        affectedRows: 12840,
+        estimated: true,
+        hasWhere: true,
+        warning: 'TRUNCATE 将清空目标表全部数据'
+      };
+    }
+
+    if (['ALTER', 'DROP', 'CREATE', 'RENAME'].includes(firstWord)) {
+      return {
+        statementIndex: idx,
+        operation: 'DDL',
+        targetTable: tableMatch,
+        affectedRows: 0,
+        estimated: false,
+        hasWhere: true,
+        warning: 'DDL 结构变更可能触发表锁或索引重建'
+      };
+    }
+
+    if (['SELECT', 'WITH', 'SHOW', 'EXPLAIN', 'DESCRIBE', 'DESC'].includes(firstWord)) {
+      return {
+        statementIndex: idx,
+        operation: 'SELECT',
+        targetTable: tableMatch,
+        affectedRows: 0,
+        estimated: false,
+        hasWhere: true
+      };
+    }
+
+    return {
+      statementIndex: idx,
+      operation: firstWord || 'SQL',
+      targetTable: tableMatch,
+      affectedRows: 0,
+      estimated: true,
+      hasWhere: true
+    };
+  });
+
+  const hasMissingWhere = statements.some((s) => (s.operation === 'UPDATE' || s.operation === 'DELETE') && !s.hasWhere);
   const totalAffectedRows = statements.reduce((sum, s) => sum + s.affectedRows, 0);
+  const exactCount = statements.length > 0 && statements.every((s) => !s.estimated && s.affectedRows >= 0);
   const warnings: string[] = [];
   if (hasMissingWhere) {
     warnings.push('存在缺少 WHERE 条件的更新或删除语句，可能导致全表行受影响');
   }
+
+  const hasCascadeCandidate = statements.some((s) =>
+    ['UPDATE', 'DELETE', 'TRUNCATE', 'DDL'].includes(s.operation)
+  );
+  const hasDml = statements.some((s) => ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'DDL'].includes(s.operation));
+  const relatedImpacts: RelatedTableImpact[] = [];
+  if (hasCascadeCandidate) {
+    relatedImpacts.push({
+      table: 'public.order_items',
+      relation: 'foreign_key',
+      estimatedRows: totalAffectedRows > 0 ? totalAffectedRows * 3 : 0,
+      detail: '外键 fk_order_items_order_id 引用目标主表'
+    });
+  }
+  if (hasDml) {
+    relatedImpacts.push({
+      table: 'public.v_daily_order_summary',
+      relation: 'view',
+      detail: '汇总视图依赖目标表字段'
+    });
+  }
+
   return {
     totalAffectedRows,
-    exactCount: !hasMissingWhere,
+    exactCount,
     hasMissingWhere,
     warnings,
     statements,
-    relatedImpacts: [
-      {
-        table: 'public.order_items',
-        relation: 'foreign_key',
-        estimatedRows: totalAffectedRows > 0 ? totalAffectedRows * 3 : 0,
-        detail: '外键 fk_order_items_order_id 引用目标主表'
-      },
-      {
-        table: 'public.v_daily_order_summary',
-        relation: 'view',
-        detail: '汇总视图依赖目标表字段'
-      }
-    ],
+    relatedImpacts,
     analyzedAtMs: Date.now()
   };
 }
@@ -1909,16 +2272,16 @@ export const api = {
     sql: string;
   }): Promise<TicketImpactReport> => {
     const raw = await request<RawRecord>(
-      '/tickets/preview-impact',
+      '/tickets/impact-preview',
       { method: 'POST', body: JSON.stringify(payload) },
       () => buildDemoTicketImpact(payload.sql)
     );
-    return (raw.impact ?? raw) as TicketImpactReport;
+    return normalizeTicketImpact(raw.impact ?? raw);
   },
 
   refreshTicketImpact: async (ticketId: string): Promise<{ impact: TicketImpactReport; ticket?: TicketItem }> => {
     const raw = await request<RawRecord>(
-      `/tickets/${ticketId}/refresh-impact`,
+      `/tickets/${ticketId}/impact-refresh`,
       { method: 'POST' },
       () => {
         const found = previewStore.tickets.find((x) => x.id === ticketId);
@@ -1939,11 +2302,11 @@ export const api = {
     if (raw.ticket || raw.impact) {
       const normalized = raw.ticket ? normalizeTicket(raw.ticket) : undefined;
       return {
-        impact: (raw.impact ?? normalized?.payload?.impact ?? raw) as TicketImpactReport,
+        impact: normalizeTicketImpact(raw.impact ?? normalized?.payload?.impact ?? raw),
         ticket: normalized
       };
     }
-    return { impact: raw as unknown as TicketImpactReport };
+    return { impact: normalizeTicketImpact(raw) };
   },
 
   approveTicket: async (

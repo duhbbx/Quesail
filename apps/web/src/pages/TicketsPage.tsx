@@ -98,7 +98,11 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
           <span>{title}</span>
           {impact && !impact.error && (
             <Tag color={impact.hasMissingWhere ? 'red' : impact.totalAffectedRows > 1000 ? 'orange' : 'blue'}>
-              {impact.exactCount ? `${impact.totalAffectedRows} 行 (精确)` : `~${impact.totalAffectedRows} 行 (估算)`}
+              {impact.totalAffectedRows < 0
+                ? '无法估算'
+                : impact.exactCount
+                ? `${impact.totalAffectedRows} 行 (精确)`
+                : `~${impact.totalAffectedRows} 行 (估算)`}
             </Tag>
           )}
           {impact?.hasMissingWhere && (
@@ -180,18 +184,29 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
                   {
                     title: '预计影响行数',
                     width: 130,
-                    render: (_, s) => (
-                      <Tag color={!s.hasWhere ? 'red' : s.affectedRows > 1000 ? 'orange' : 'blue'}>
-                        {s.estimated ? `~${s.affectedRows} 行` : `${s.affectedRows} 行`}
-                      </Tag>
-                    )
+                    render: (_, s) => {
+                      const needsWhere = s.operation === 'UPDATE' || s.operation === 'DELETE';
+                      if (s.affectedRows < 0) {
+                        return <Tag>无法估算</Tag>;
+                      }
+                      return (
+                        <Tag color={needsWhere && !s.hasWhere ? 'red' : s.affectedRows > 1000 ? 'orange' : 'blue'}>
+                          {s.estimated ? `~${s.affectedRows} 行` : `${s.affectedRows} 行`}
+                        </Tag>
+                      );
+                    }
                   },
                   {
                     title: 'WHERE 条件',
                     dataIndex: 'hasWhere',
                     width: 100,
-                    render: (hasWhere: boolean) =>
-                      hasWhere ? <Tag color="green">已包含</Tag> : <Tag color="red">缺失</Tag>
+                    render: (hasWhere: boolean, s) => {
+                      const needsWhere = s.operation === 'UPDATE' || s.operation === 'DELETE';
+                      if (!needsWhere) {
+                        return <Tag>不适用</Tag>;
+                      }
+                      return hasWhere ? <Tag color="green">已包含</Tag> : <Tag color="red">缺失</Tag>;
+                    }
                   },
                   {
                     title: '提示',

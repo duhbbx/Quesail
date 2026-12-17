@@ -305,51 +305,53 @@ func (s *Service) collectRelatedImpacts(
 		}
 	}
 
-	// 2. Incoming FK child references from database system catalogs.
-	fks, fkOK := cache.incomingFKs[detailKey]
-	if !fkOK {
-		fks = s.queryIncomingFKs(ctx, userID, prof, driverKey, targetDB, parsed.TableSchema, parsed.BareTable)
-		cache.incomingFKs[detailKey] = fks
-	}
-	for _, fk := range fks {
-		relKind := classifyIncomingFKRelation(parsed.Kind, fk.OnDelete, fk.OnUpdate)
-		estRows := int64(-1)
-		childRef := fk.ChildTable
-		if fk.ChildSchema != "" && !strings.EqualFold(fk.ChildSchema, "main") {
-			childRef = fk.ChildSchema + "." + fk.ChildTable
+	// 2. Incoming FK child references apply when updating/deleting/truncating/dropping parent rows, not on plain INSERT.
+	if parsed.Kind != "insert" {
+		fks, fkOK := cache.incomingFKs[detailKey]
+		if !fkOK {
+			fks = s.queryIncomingFKs(ctx, userID, prof, driverKey, targetDB, parsed.TableSchema, parsed.BareTable)
+			cache.incomingFKs[detailKey] = fks
 		}
-		if (parsed.Kind == "delete" || parsed.Kind == "update" || parsed.Kind == "truncate" || parsed.Kind == "ddl") &&
-			fk.ChildColumn != "" && fk.ParentColumn != "" && parsed.ChildSubqueryFrom != "" {
-			var childCountSQL string
-			if parsed.Kind == "truncate" || (parsed.Kind == "ddl" && strings.Contains(strings.ToUpper(parsed.RawStmt), "DROP ")) {
-				childCountSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s", childRef)
-			} else {
-				parentColExpr := fk.ParentColumn
-				if parsed.TableAlias != "" {
-					parentColExpr = parsed.TableAlias + "." + fk.ParentColumn
+		for _, fk := range fks {
+			relKind := classifyIncomingFKRelation(parsed.Kind, fk.OnDelete, fk.OnUpdate)
+			estRows := int64(-1)
+			childRef := fk.ChildTable
+			if fk.ChildSchema != "" && !strings.EqualFold(fk.ChildSchema, "main") {
+				childRef = fk.ChildSchema + "." + fk.ChildTable
+			}
+			if (parsed.Kind == "delete" || parsed.Kind == "update" || parsed.Kind == "truncate" || parsed.Kind == "ddl") &&
+				fk.ChildColumn != "" && fk.ParentColumn != "" && parsed.ChildSubqueryFrom != "" {
+				var childCountSQL string
+				if parsed.Kind == "truncate" || (parsed.Kind == "ddl" && strings.Contains(strings.ToUpper(parsed.RawStmt), "DROP ")) {
+					childCountSQL = fmt.Sprintf("SELECT COUNT(*) FROM %s", childRef)
+				} else {
+					parentColExpr := fk.ParentColumn
+					if parsed.TableAlias != "" {
+						parentColExpr = parsed.TableAlias + "." + fk.ParentColumn
+					}
+					childCountSQL = fmt.Sprintf(
+						"SELECT COUNT(*) FROM %s WHERE %s IN (SELECT %s FROM %s)",
+						childRef, fk.ChildColumn, parentColExpr, parsed.ChildSubqueryFrom,
+					)
 				}
-				childCountSQL = fmt.Sprintf(
-					"SELECT COUNT(*) FROM %s WHERE %s IN (SELECT %s FROM %s)",
-					childRef, fk.ChildColumn, parentColExpr, parsed.ChildSubqueryFrom,
-				)
+				if cnt, ok := s.runReadOnlyCount(ctx, userID, prof, targetDB, childCountSQL); ok {
+					estRows = cnt
+				}
 			}
-			if cnt, ok := s.runReadOnlyCount(ctx, userID, prof, targetDB, childCountSQL); ok {
-				estRows = cnt
+			action := firstNonEmpty(fk.OnDelete, "NO ACTION")
+			if parsed.Kind == "update" {
+				action = firstNonEmpty(fk.OnUpdate, "NO ACTION")
 			}
+			addImpact(RelatedTableImpact{
+				TableName:      childRef,
+				ConstraintName: fk.ConstraintName,
+				RelationKind:   relKind,
+				OnDeleteAction: fk.OnDelete,
+				OnUpdateAction: fk.OnUpdate,
+				EstimatedRows:  estRows,
+				Detail:         fmt.Sprintf("子表 %s(%s) 外键引用 %s(%s)，动作: %s", childRef, fk.ChildColumn, parsed.BareTable, fk.ParentColumn, action),
+			})
 		}
-		action := firstNonEmpty(fk.OnDelete, "NO ACTION")
-		if parsed.Kind == "update" {
-			action = firstNonEmpty(fk.OnUpdate, "NO ACTION")
-		}
-		addImpact(RelatedTableImpact{
-			TableName:      childRef,
-			ConstraintName: fk.ConstraintName,
-			RelationKind:   relKind,
-			OnDeleteAction: fk.OnDelete,
-			OnUpdateAction: fk.OnUpdate,
-			EstimatedRows:  estRows,
-			Detail:         fmt.Sprintf("子表 %s(%s) 外键引用 %s(%s)，动作: %s", childRef, fk.ChildColumn, parsed.BareTable, fk.ParentColumn, action),
-		})
 	}
 
 	// 3. Views referencing target table via Schema / Catalog + ObjectSource.

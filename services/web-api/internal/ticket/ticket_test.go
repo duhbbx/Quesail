@@ -125,3 +125,36 @@ func TestTicketLifecycleAllOfApprovalIsolatedExecAndRollback(t *testing.T) {
 		t.Fatalf("unexpected rollback ticket: %+v", rbTkt)
 	}
 }
+
+func TestAnalyzeImpactInsertValuesCount(t *testing.T) {
+	ctx := context.Background()
+	st, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "impact.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	vault, _ := crypto.NewVault(make([]byte, 32))
+	proj, _ := st.CreateProject(ctx, db.Project{ProjCode: "core", ProjName: "Core"}, nil)
+	asset, err := st.CreateAsset(ctx, db.Asset{
+		ProjectID: proj.ID, AssetName: "pg-orders", AssetKind: "database", DriverKey: "postgresql", EnvTier: "prod", DBName: "orders",
+	})
+	if err != nil {
+		t.Fatalf("CreateAsset: %v", err)
+	}
+
+	svc := NewService(st, vault, &worker.MockClient{}, audit.NewService(st))
+	sqlText := `INSERT INTO public.orders (id, order_no, user_id, customer_phone, email, status, amount_cents, meta_json, created_at) 
+VALUES (1001, 'order_no_1', '张强', '13879249310', 'user_1_912@example.com', 'PAID', 795, '{"seq":1,"source":"quesail-datagen","ok":false}', '2026-12-12 00:15:58');`
+
+	rep, err := svc.AnalyzeImpact(ctx, "u-1", asset, "orders", "public", sqlText)
+	if err != nil {
+		t.Fatalf("AnalyzeImpact: %v", err)
+	}
+	if rep.TotalAffectedRows != 1 || len(rep.Statements) != 1 {
+		t.Fatalf("expected 1 affected row and 1 statement, got %+v", rep)
+	}
+	stImp := rep.Statements[0]
+	if stImp.Kind != "insert" || stImp.AffectedRows != 1 || stImp.EstimationMode != "values_count" || stImp.RiskWarning != "" {
+		t.Fatalf("unexpected insert statement impact: %+v", stImp)
+	}
+}
