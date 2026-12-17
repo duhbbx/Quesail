@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
 
@@ -35,19 +36,19 @@ void Completer::partialScope() {
         break;
       }
     }
-    static const std::set<std::string> clauses = {
-        "WHERE", "PREWHERE", "GROUP", "HAVING", "ORDER", "WINDOW", "QUALIFY", "LIMIT", "OFFSET",
-        "FETCH", "RETURNING", "OUTPUT", "SET", "VALUES", "UNION", "EXCEPT", "INTERSECT",
-        "CONNECT", "START", "FOR", "LOCK", "END"};
+    const auto isClauseEnd = [](std::string_view w) {
+      return isUniversalClauseBoundary(w) && w != "SELECT" && w != "FROM" && w != "JOIN" &&
+             w != "APPLY" && w != "ON" && w != "USING" && w != "INTO" && w != "UPDATE" &&
+             w != "DELETE" && w != "MERGE" && w != "WHEN" && w != "THEN" && w != "ELSE";
+    };
     static const std::set<std::string> joinWords = {
         "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "ON", "USING", "APPLY"};
     const auto canName = [&](std::size_t i) {
       if (i >= tokens.size() || !ident(tokens[i])) return false;
       if (tokens[i].kind == TokenKind::Identifier) return true;
       const auto word = fold(tokens[i].value);
-      return !clauses.count(word) && !joinWords.count(word) &&
-          word != "FROM" && word != "AS" && word != "SELECT" &&
-          word != "PARTITION" && word != "SUBPARTITION";
+      return !isUniversalClauseBoundary(word) && !joinWords.count(word) &&
+          word != "AS" && word != "PARTITION" && word != "SUBPARTITION";
     };
     // Keep token offsets for edits and scope boundaries, but ignore
     // comments when reading a source, its qualifiers and its alias.
@@ -122,7 +123,7 @@ void Completer::partialScope() {
         } else if (word == "ON" || word == "WHERE" || word == "HAVING" || word == "QUALIFY") {
           inExpression = true;
         } else if (word == "FROM" || word == "JOIN" || word == "APPLY" || word == "USING" ||
-                   word == "INTO" || (word != "END" && clauses.count(word))) {
+                   word == "INTO" || (word != "END" && isClauseEnd(word))) {
           inExpression = false;
         }
       }
@@ -130,7 +131,7 @@ void Completer::partialScope() {
         inFrom = true;
         inOn = false;
         chain.reset();
-      } else if (inFrom && clauses.count(word)) {
+      } else if (inFrom && isClauseEnd(word)) {
         inFrom = inOn = false;
       } else if (inFrom && isSymbol(t, ",")) {
         chain = i;
@@ -158,7 +159,7 @@ void Completer::partialScope() {
       // SELECT INTO destinations and FOR UPDATE locks are not row sources.
       if ((word == "INTO" || word == "UPDATE") && wordAt(tokens, start, "SELECT")) continue;
       if (inOn && i >= at && (word == "JOIN" || word == "APPLY" || isSymbol(token, ","))) break;
-      if (clauses.count(word)) fromList = false;
+      if (isClauseEnd(word)) fromList = false;
       if (word == "FROM" || word == "JOIN" || word == "APPLY") fromList = true;
       if (word != "FROM" && word != "JOIN" && word != "APPLY" &&
           word != "UPDATE" && word != "INTO" && !(fromList && isSymbol(token, ","))) continue;

@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
 
@@ -846,66 +847,6 @@ auto Completer::clickHouseSettingsGrammar() -> bool {
 
 namespace {
 
-char preferredStringLiteralQuote(Dialect dialect) {
-  switch (dialect) {
-  case Dialect::Access:
-  case Dialect::CouchbaseSql:
-    return '"';
-  default:
-    return '\'';
-  }
-}
-
-bool dialectSupportsIlike(Dialect dialect) {
-  switch (dialect) {
-  case Dialect::PostgreSQL:
-  case Dialect::Snowflake:
-  case Dialect::Trino:
-  case Dialect::Vertica:
-  case Dialect::Netezza:
-  case Dialect::Databend:
-  case Dialect::SparkSql:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool dialectSupportsRegexp(Dialect dialect) {
-  switch (dialect) {
-  case Dialect::MySQL:
-  case Dialect::MariaDB:
-  case Dialect::OceanBase:
-  case Dialect::TiDB:
-  case Dialect::SQLite:
-  case Dialect::Snowflake:
-  case Dialect::Trino:
-  case Dialect::SparkSql:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool dialectSupportsRlike(Dialect dialect) {
-  switch (dialect) {
-  case Dialect::MySQL:
-  case Dialect::MariaDB:
-  case Dialect::OceanBase:
-  case Dialect::TiDB:
-  case Dialect::Snowflake:
-  case Dialect::SparkSql:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool dialectSupportsSimilarTo(Dialect dialect, const LanguageOptions &language) {
-  return (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(language.extension)) ||
-         dialect == Dialect::Firebird || dialect == Dialect::HsqlDb;
-}
-
 bool isStringLikeType(ValueType category, TypeFamily family) {
   if (category == ValueType::String) return true;
   return family == TypeFamily::String ||
@@ -953,12 +894,6 @@ auto Completer::predicateOperatorGrammar() -> bool {
     const auto word = [&](std::size_t i) -> std::string {
       return i < terms.size() && terms[i]->kind == TokenKind::Word ? fold(terms[i]->value) : std::string{};
     };
-    static const std::set<std::string_view> clauses{
-        "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "PREWHERE", "ON", "GROUP", "HAVING",
-        "ORDER", "LIMIT", "OFFSET", "FETCH", "WINDOW", "UNION", "EXCEPT",
-        "INTERSECT", "INTO", "FOR", "RETURNING", "QUALIFY", "CONNECT", "START",
-        "USING", "SET", "VALUES", "UPDATE", "DELETE", "MERGE", "WHEN", "THEN",
-        "ELSE", "END"};
     std::size_t head = 0;
     bool hasHead = false;
     for (std::size_t i = 0; i < terms.size(); ++i) {
@@ -966,20 +901,18 @@ auto Completer::predicateOperatorGrammar() -> bool {
       if (token.empty()) continue;
       if (i > 0 && isSymbol(*terms[i - 1], ".")) continue;
       if (dialect == Dialect::Db2 && token == "ORDER" && word(i + 1) == "OF") continue;
-      if (clauses.count(token)) {
+      if (isUniversalClauseBoundary(token)) {
         head = i;
         hasHead = true;
       }
     }
     if (!hasHead) return false;
 
+    const DialectProfile profile{dialect, options.language.extension};
+    const auto traits = dialectSyntaxTraits(profile);
     const auto clause = word(head);
-    const bool hierarchyGrammar = dialect == Dialect::Oracle || dialect == Dialect::Exasol;
-    const bool hierarchyClause = hierarchyGrammar && (clause == "CONNECT" || clause == "START");
-    const bool clickHousePrewhere =
-        options.language.extension == SqlExtension::ClickHouse && clause == "PREWHERE";
-    bool allowedClause = clause == "WHERE" || clause == "HAVING" || clause == "QUALIFY" ||
-                         hierarchyClause || clickHousePrewhere;
+    const bool hierarchyClause = traits.supportsHierarchyClauses && (clause == "CONNECT" || clause == "START");
+    bool allowedClause = isPredicateClauseHead(profile, clause);
     if (clause == "ON") {
       for (std::size_t i = 0; i < head; ++i) {
         const auto w = word(i);
@@ -1192,7 +1125,7 @@ auto Completer::predicateOperatorGrammar() -> bool {
     const bool isJsonLhs = dialect == Dialect::PostgreSQL && lhsType && lhsType->isJson;
 
     std::vector<PredicateOperatorChoice> choices;
-    const char quoteCh = preferredStringLiteralQuote(dialect);
+    const char quoteCh = traits.preferredStringLiteralQuote;
     auto makeLikeChoice = [&](const std::string &kw, const char *detail, int priority) -> PredicateOperatorChoice {
       if (isStringLhs && !literalFollows && !valueFollows && options.snippets) {
         const std::string tpl = kw + " " + quoteCh + "%%" + quoteCh;
@@ -1223,18 +1156,18 @@ auto Completer::predicateOperatorGrammar() -> bool {
       }
     } else if (stage == Stage::AfterNot) {
       choices.push_back(makeLikeChoice("LIKE", "pattern negation", isStringLhs ? 165 : 155));
-      if (dialectSupportsIlike(dialect))
+      if (traits.supportsIlike)
         choices.push_back(makeLikeChoice("ILIKE", "case-insensitive pattern negation", isStringLhs ? 164 : 154));
       if (options.snippets && !valueFollows && !parenFollows)
         choices.push_back({"IN", "IN ()", "list exclusion", CompletionKind::Snippet, 158, 4, true});
       else
         choices.push_back({"IN", "IN" + pad, "list exclusion", CompletionKind::Keyword, 158, std::string::npos, true});
       choices.push_back({"BETWEEN", "BETWEEN" + pad, "range exclusion", CompletionKind::Keyword, 156, std::string::npos, true});
-      if (dialectSupportsRegexp(dialect))
+      if (traits.supportsRegexp)
         choices.push_back({"REGEXP", "REGEXP" + pad, "regular expression negation", CompletionKind::Keyword, 149, std::string::npos, true});
-      if (dialectSupportsRlike(dialect))
+      if (traits.supportsRlike)
         choices.push_back({"RLIKE", "RLIKE" + pad, "regular expression negation", CompletionKind::Keyword, 148, std::string::npos, true});
-      if (dialectSupportsSimilarTo(dialect, options.language))
+      if (traits.supportsSimilarTo)
         choices.push_back({"SIMILAR TO", "SIMILAR TO" + pad, "SQL pattern negation", CompletionKind::Keyword, 147, std::string::npos, true});
     } else if (isJsonLhs) {
       // Stage::Operand on PostgreSQL JSON / JSONB column
@@ -1302,10 +1235,10 @@ auto Completer::predicateOperatorGrammar() -> bool {
       const int likePrio = isStringLhs ? 166 : 150;
       const int eqPrio = isStringLhs ? 160 : 165;
       choices.push_back(makeLikeChoice("LIKE", "pattern matching", likePrio));
-      if (dialectSupportsIlike(dialect))
+      if (traits.supportsIlike)
         choices.push_back(makeLikeChoice("ILIKE", "case-insensitive pattern matching", likePrio - 1));
       choices.push_back(makeLikeChoice("NOT LIKE", "pattern negation", likePrio - 4));
-      if (dialectSupportsIlike(dialect))
+      if (traits.supportsIlike)
         choices.push_back(makeLikeChoice("NOT ILIKE", "case-insensitive pattern negation", likePrio - 5));
       if (!literalFollows) {
         choices.push_back({"=", "=" + pad, "equality comparison", CompletionKind::Keyword, eqPrio, std::string::npos, false});
@@ -1336,11 +1269,11 @@ auto Completer::predicateOperatorGrammar() -> bool {
         choices.push_back({"IS NOT NULL", "IS NOT NULL" + pad, "non-null predicate", CompletionKind::Keyword, 154, std::string::npos, true});
         choices.push_back({"IS", "IS" + pad, "null or boolean predicate", CompletionKind::Keyword, 149, std::string::npos, true});
       }
-      if (dialectSupportsRegexp(dialect))
+      if (traits.supportsRegexp)
         choices.push_back({"REGEXP", "REGEXP" + pad, "regular expression match", CompletionKind::Keyword, isStringLhs ? 156 : 146, std::string::npos, true});
-      if (dialectSupportsRlike(dialect))
+      if (traits.supportsRlike)
         choices.push_back({"RLIKE", "RLIKE" + pad, "regular expression match", CompletionKind::Keyword, isStringLhs ? 155 : 145, std::string::npos, true});
-      if (dialectSupportsSimilarTo(dialect, options.language))
+      if (traits.supportsSimilarTo)
         choices.push_back({"SIMILAR TO", "SIMILAR TO" + pad, "SQL pattern match", CompletionKind::Keyword, isStringLhs ? 154 : 144, std::string::npos, true});
     }
 

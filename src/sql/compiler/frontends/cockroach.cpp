@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <set>
-#include "frontends.hpp"
+#include "frontends_postgres.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {

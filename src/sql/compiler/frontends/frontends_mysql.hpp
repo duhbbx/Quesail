@@ -1,0 +1,347 @@
+#pragma once
+#include "../parser.hpp"
+#include "family_mixins.hpp"
+
+namespace quesail::sql::compiler {
+class MySQLParser : public Parser {
+public:
+  explicit MySQLParser(Compilation &c) : Parser(c) {
+    hooks_.stmt.privilegeStatementAhead = +[](const Parser &p) -> bool { return static_cast<const MySQLParser &>(p).privilegeStatementAhead(); };
+    hooks_.stmt.privilegeStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).privilegeStatement(); };
+    hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).inspectionStatement(); };
+    hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<MySQLParser &>(p).triggerStatement(); };
+    hooks_.ddl.columnTypeOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) { static_cast<MySQLParser &>(p).columnTypeOptions(a0); };
+    hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<MySQLParser &>(p).lockingRead(a0); };
+    caps_.fullJoin = false;
+    hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MySQLParser &>(p).precedence(a0); };
+    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const MySQLParser &>(p).contextualIdentifier(a0); };
+  }
+
+protected:
+  std::optional<Statement> dialectStatement() override;
+  Statement olapMetadataRefresh();
+  std::optional<Statement> olapNamespaceStatement();
+  bool privilegeStatementAhead() const;
+  Statement privilegeStatement();
+  Statement inspectionStatement();
+  Statement triggerStatement();
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override;
+  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &);
+  void pagination(SelectStatement &) override;
+  void lockingRead(SelectStatement &);
+  RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
+  std::pair<std::string, int> binaryOperator() const override;
+  int precedence(std::string_view op) const;
+  bool contextualIdentifier(std::string_view word) const { return word=="QUICK"; }
+};
+template <class Derived>
+class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {
+public:
+  using MySqlFamilyMixinBase<Derived, MySQLParser>::MySqlFamilyMixinBase;
+};
+// Common single-column index grammar, with dialect-specific USING and
+// properties. Plain MySQL and the other MySQL derivatives never enter it.
+class OlapParser : public MySQLParser {
+public:
+  explicit OlapParser(Compilation &c) : MySQLParser(c) {
+    hooks_.ddl.customInlineIndexAhead = +[](const Parser &p, std::size_t a0) -> bool { return static_cast<const OlapParser &>(p).customInlineIndexAhead(a0); };
+    hooks_.ddl.customInlineIndex = +[](Parser &p, const DdlSyntax & a0) -> BasicTableIndex<NamePart> { return static_cast<OlapParser &>(p).customInlineIndex(a0); };
+    hooks_.ddl.mysqlIndexKey = +[](Parser &p, const DdlSyntax & a0, bool a1, bool a2, bool a3) -> IndexElement { return static_cast<OlapParser &>(p).mysqlIndexKey(a0, a1, a2, a3); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax & a0) { static_cast<OlapParser &>(p).customIndexTail(a0); };
+  }
+
+protected:
+  void viewWords(std::initializer_list<std::string_view>);
+  bool viewKeyword(std::string_view);
+  void requireViewKeyword(std::string_view);
+  void indexOptions(StarRocksIndexOptions &);
+
+private:
+  bool customInlineIndexAhead(std::size_t offset) const;
+  bool customTableElement(DdlSyntax &) override;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &);
+  IndexElement mysqlIndexKey(const DdlSyntax &, bool special, bool alter, bool);
+  void customIndexTail(DdlSyntax &);
+  void indexOptions(DorisIndexOptions &);
+  template<class Options> std::shared_ptr<Options> readIndexOptions(SourceRange, SourceRange);
+};
+// Doris and SelectDB share the wire grammar with MySQL but use their own
+// collection declarations. Do not enable angle types in plain MySQL.
+class DorisParser final : public OlapParser {
+public:
+  explicit DorisParser(Compilation &c) : OlapParser(c) {
+    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<DorisParser &>(p).typePrefix(a0); };
+  }
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  Statement indexPolicy(bool drop);
+  Statement indexBuild(bool cancel);
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId base) override;
+  std::size_t collectionDepth_ = 0;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) {
+    if (completionNameAhead()) {
+      nameCompletionProbe_->typeName = true;
+      nameCompletionProbe_->dorisCollectionDepth = collectionDepth_;
+    }
+  }
+};
+class StarRocksParser final : public OlapParser {
+public:
+  explicit StarRocksParser(Compilation &c) : OlapParser(c) {
+    hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<StarRocksParser &>(p).materializedViewOptions(a0); };
+    hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<StarRocksParser &>(p).inspectionStatement(); };
+    hooks_.ddl.layoutKeyColumns = +[](Parser &p, const DdlSyntax & a0, std::vector<NamePart> & a1) { static_cast<StarRocksParser &>(p).layoutKeyColumns(a0, a1); };
+    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<StarRocksParser &>(p).typePrefix(a0); };
+  }
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  void materializedViewOptions(DdlSyntax &);
+  Statement inspectionStatement();
+  std::string viewString(SourceRange &);
+  QualifiedName viewName();
+  void refreshScheme(OlapViewOptions<NamePart> &);
+  void layoutKeyColumns(const DdlSyntax &, std::vector<NamePart> &);
+  void noteViewKey(const DdlSyntax &, const std::vector<NamePart> &);
+  void partitionScheme(const DdlSyntax &, OlapViewOptions<NamePart> &);
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) override {
+    return warehouseAngleTypeArguments(type);
+  }
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) {
+    if (completionNameAhead()) nameCompletionProbe_->typeName = true;
+  }
+  void viewIndex(const DdlSyntax &, OlapViewOptions<NamePart> &);
+  void manualRefresh(OlapViewOptions<NamePart> &);
+};
+class ClickHouseParser final : public MySQLParser {
+public:
+  explicit ClickHouseParser(Compilation &c) : MySQLParser(c) {
+    hooks_.stmt.dialectInsertSourcePrefix = +[](Parser &p, Statement & a0) { static_cast<ClickHouseParser &>(p).dialectInsertSourcePrefix(a0); };
+    hooks_.query.queryOutputTail = +[](Parser &p, Statement & a0) { static_cast<ClickHouseParser &>(p).queryOutputTail(a0); };
+    hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<ClickHouseParser &>(p).limitValue(); };
+    hooks_.expr.scalarWithAhead = +[](const Parser &p) -> bool { return static_cast<const ClickHouseParser &>(p).scalarWithAhead(); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const ClickHouseParser &>(p).dialectRowSourceAhead(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<ClickHouseParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectJoinOperator = +[](Parser &p, Relation & a0) -> std::optional<JoinKind> { return static_cast<ClickHouseParser &>(p).dialectJoinOperator(a0); };
+    hooks_.query.dialectJoinCondition = +[](Parser &p, Relation & a0) -> bool { return static_cast<ClickHouseParser &>(p).dialectJoinCondition(a0); };
+  }
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  void dialectInsertSourcePrefix(Statement &);
+  void queryOutputTail(Statement &);
+  std::shared_ptr<const ClickHouseSettings> settingsClause(bool standalone);
+  std::string settingName(SourceRange &);
+  ClickHouseSettings::Value settingValue(bool parameter, std::size_t depth);
+  ExprId specializedValue() override;
+  ExprId limitValue();
+  ExprId postfix(ExprId base) override;
+  ExprId collectionExpression(ExprKind kind);
+  friend std::optional<SqlType> parseClickHouseCatalogType(Compilation &);
+  ExprId substitutionExpression(ClickHouseTypeSlot);
+  NamePart substitutionName();
+  ClickHouseSettings::Value settingParameterType(std::size_t depth,
+      ClickHouseTypeSlot slot = ClickHouseTypeSlot::Regular);
+  bool scalarWithAhead() const;
+  bool dialectRowSourceAhead() const;
+  TableSource dialectRowSource();
+  bool customAliasBoundary() const override;
+  bool modifiedJoinAhead() const;
+  std::optional<JoinKind> dialectJoinOperator(Relation &);
+  bool dialectJoinCondition(Relation &);
+  void queryTail(SelectStatement &) override;
+};
+class VitessParser final : public MySQLParser {
+public:
+  explicit VitessParser(Compilation &c) : MySQLParser(c) {
+    hooks_.query.specializedSelect = +[](Parser &p, SelectStatement & a0) -> bool { return static_cast<VitessParser &>(p).specializedSelect(a0); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<VitessParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.stmt.dialectInsertValues = +[](Parser &p, Statement & a0) -> bool { return static_cast<VitessParser &>(p).dialectInsertValues(a0); };
+  }
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  bool specializedSelect(SelectStatement &);
+  ExprId specializedValue() override;
+  ExprId dialectPredicate(ExprId, int);
+  bool dialectInsertValues(Statement &);
+  bool listBindAhead(std::size_t offset = 0) const;
+  ExprId listBind();
+  Statement useTarget();
+  Statement alterVSchema();
+  std::optional<Statement> vitessShow();
+  Statement vitessExplain();
+  QualifiedName vSchemaObject();
+  void vindexOptions(VitessVSchemaSyntax &);
+};
+class MySqlNdbParser final : public MySqlFamilyMixin<MySqlNdbParser> {
+public:
+  explicit MySqlNdbParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindAlterDialectTableOption();
+    bindFinishDialectStatement();
+  }
+
+protected:
+  friend class MySqlFamilyMixinBase<MySqlNdbParser, MySQLParser>;
+
+private:
+  MySqlNdbStorageSelection storageMedium(bool column);
+  std::optional<Statement> dialectStatement() override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectTableOption(DdlSyntax &);
+  void finishDialectStatement(Statement &);
+};
+class GoldenDbParser final : public MySqlFamilyMixin<GoldenDbParser> {
+public:
+  explicit GoldenDbParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindGlobalIndexPrefix();
+  }
+
+protected:
+  friend class MySqlFamilyMixinBase<GoldenDbParser, MySQLParser>;
+
+private:
+  bool takeGlobalIndexPrefix(DdlSyntax &);
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class ManticoreParser final : public MySQLParser {
+public:
+  explicit ManticoreParser(Compilation &c) : MySQLParser(c) {
+    hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<ManticoreParser &>(p).inspectionStatement(); };
+  }
+
+private:
+  bool customAliasBoundary() const override;
+  ExprId specializedValue() override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  Statement inspectionStatement();
+  void queryTail(SelectStatement &) override;
+};
+class SingleStoreParser final : public MySqlFamilyMixin<SingleStoreParser> {
+public:
+  explicit SingleStoreParser(Compilation &c) : MySqlFamilyMixin(c) {
+    caps_.allowsGlobalTemporaryTables = true;
+  }
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  BasicSingleStoreKey<NamePart> distributionKey(bool shard, std::size_t begin);
+};
+class TdSqlParser final : public MySqlFamilyMixin<TdSqlParser> {
+public:
+  using MySqlFamilyMixin::MySqlFamilyMixin;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+};
+class PolarDbXParser final : public MySqlFamilyMixin<PolarDbXParser> {
+public:
+  explicit PolarDbXParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindGlobalIndexPrefix();
+    bindInlineIndexHooks();
+  }
+
+protected:
+  friend class MySqlFamilyMixinBase<PolarDbXParser, MySQLParser>;
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool takeGlobalIndexPrefix(DdlSyntax &);
+  bool customInlineIndexAhead(std::size_t offset) const;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &);
+  void customIndexTail(DdlSyntax &);
+  std::shared_ptr<const BasicPolarDbXIndex<NamePart>> indexTail(PolarDbXIndexKind, SourceRange, bool temporary);
+  std::optional<PolarDbXIndexKind> indexKind(std::size_t offset) const;
+  bool databaseOption(DdlSyntax &);
+  BasicDrdsLayout<NamePart> drdsPartition();
+  BasicDrdsPartitionRule<NamePart> partitionRule(bool database);
+};
+class DoltParser final : public MySQLParser {
+public:
+  explicit DoltParser(Compilation &c) : MySQLParser(c) {
+    hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<DoltParser &>(p).lockingRead(a0); };
+    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<DoltParser &>(p).tableRevision(a0, a1); };
+  }
+
+private:
+  void lockingRead(SelectStatement &);
+  void tableRevision(TableSource &, bool readable);
+};
+class HighGoMySqlParser final : public MySqlFamilyMixin<HighGoMySqlParser> {
+public:
+  using MySqlFamilyMixin::MySqlFamilyMixin;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+};
+class GBase8aParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+};
+// Distinct product frontends share the supported MySQL-compatible grammar.
+class MariaDBParser : public MySQLParser {
+public:
+  explicit MariaDBParser(Compilation &);
+protected:
+  ExprId specializedValue() override;
+  void sequenceOptions(DdlSyntax &, bool alter);
+  DmlGrammar dmlGrammar() const override;
+  int precedence(std::string_view op) const;
+};
+class MariaDbOracleParser final : public MariaDBParser {
+public:
+  explicit MariaDbOracleParser(Compilation &c) : MariaDBParser(c) {
+    hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<MariaDbOracleParser &>(p).afterSelectFrom(a0); };
+  }
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  std::pair<std::string, int> binaryOperator() const override;
+  ExprId specializedValue() override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void afterSelectFrom(SelectStatement &);
+};
+class OceanBaseParser final : public MySQLParser {
+public:
+  explicit OceanBaseParser(Compilation &);
+
+private:
+  DdlGrammar ddlGrammar() const override;
+  Statement inspectionStatement();
+  bool dialectExplainAhead() const;
+  Statement dialectExplain() { return oceanBaseExplain(); }
+};
+class TiDBParser final : public MySQLParser {
+public:
+  explicit TiDBParser(Compilation &c) : MySQLParser(c) {
+    hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<QualifiedName> & a0) { static_cast<TiDBParser &>(p).validateColumnType(a0); };
+    hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).inspectionStatement(); };
+    hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).triggerStatement(); };
+  }
+
+private:
+  bool nameToken() const override;
+  void validateColumnType(const BasicTypeSpec<QualifiedName> &);
+  DdlGrammar ddlGrammar() const override;
+  Statement inspectionStatement();
+  Statement triggerStatement();
+};
+} // namespace quesail::sql::compiler

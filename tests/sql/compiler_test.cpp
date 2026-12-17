@@ -16310,6 +16310,75 @@ void phase22DeterministicFuzzSuite() {
   }
 }
 
+void phase23DialectTraitsAndExtSlotTests() {
+  // DialectSyntaxTraits SSOT across representative dialects
+  const auto pgTraits = dialectSyntaxTraits({Dialect::PostgreSQL, SqlExtension::None});
+  CHECK(pgTraits.preferredStringLiteralQuote == '\'');
+  CHECK(pgTraits.supportsIlike);
+  CHECK(pgTraits.supportsSimilarTo);
+  CHECK(pgTraits.supportsSqlJsonValueQuery);
+  CHECK(!pgTraits.supportsPrewhere);
+
+  const auto myTraits = dialectSyntaxTraits({Dialect::MySQL, SqlExtension::None});
+  CHECK(myTraits.preferredStringLiteralQuote == '\'');
+  CHECK(myTraits.supportsRegexp);
+  CHECK(myTraits.supportsRlike);
+  CHECK(!myTraits.supportsIlike);
+
+  const auto chTraits = dialectSyntaxTraits({Dialect::MySQL, SqlExtension::ClickHouse});
+  CHECK(chTraits.supportsPrewhere);
+  CHECK(isPredicateClauseHead({Dialect::MySQL, SqlExtension::ClickHouse}, "PREWHERE"));
+  CHECK(!isPredicateClauseHead({Dialect::MySQL, SqlExtension::None}, "PREWHERE"));
+
+  const auto dmTraits = dialectSyntaxTraits({Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(dmTraits.supportsHierarchyClauses);
+  CHECK(isPredicateClauseHead({Dialect::Oracle, SqlExtension::Dameng}, "START"));
+  CHECK(isPredicateClauseHead({Dialect::Oracle, SqlExtension::Dameng}, "CONNECT"));
+  CHECK(!isPredicateClauseHead({Dialect::PostgreSQL, SqlExtension::None}, "START"));
+
+  const auto duckTraits = dialectSyntaxTraits({Dialect::PostgreSQL, SqlExtension::DuckDb});
+  CHECK(!duckTraits.supportsSimilarTo);
+
+  const auto accTraits = dialectSyntaxTraits({Dialect::Access, SqlExtension::None});
+  CHECK(accTraits.preferredStringLiteralQuote == '"');
+  const auto cbTraits = dialectSyntaxTraits({Dialect::CouchbaseSql, SqlExtension::None});
+  CHECK(cbTraits.preferredStringLiteralQuote == '"');
+
+  CHECK(isUniversalClauseBoundary("WHERE"));
+  CHECK(isUniversalClauseBoundary("PREWHERE"));
+  CHECK(isUniversalClauseBoundary("START"));
+  CHECK(isUniversalClauseBoundary("CONNECT"));
+  CHECK(!isUniversalClauseBoundary("USERS"));
+
+  // DialectExtSlot COW & ExtDumper/ExtPrinter registry dispatch
+  auto slot = DialectExtSlot::make<Phase17CustomPayload>(Phase17CustomPayload{"pg_custom", 42});
+  CHECK(!slot.empty());
+  CHECK(slot.is<Phase17CustomPayload>());
+  auto copy = slot;
+  if (auto *mut = copy.asMut<Phase17CustomPayload>()) {
+    mut->weight = 99;
+  }
+  CHECK(slot.as<Phase17CustomPayload>()->weight == 42);
+  CHECK(copy.as<Phase17CustomPayload>()->weight == 99);
+
+  auto &reg = DialectRegistry::instance();
+  reg.registerExtPayloadDumper("test.phase17.custom", [](const DialectExtSlot &s, std::ostream &os) {
+    if (const auto *p = s.as<Phase17CustomPayload>()) {
+      os << p->label << ":" << p->weight;
+    }
+  });
+  reg.registerExtPayloadPrinter("test.phase17.custom", [](const DialectExtSlot &s, std::ostream &os) {
+    if (const auto *p = s.as<Phase17CustomPayload>()) {
+      os << "/* " << p->label << "=" << p->weight << " */";
+    }
+  });
+  std::ostringstream dumpOut, printOut;
+  CHECK(reg.dumpRegisteredExtSlot(copy, dumpOut));
+  CHECK(dumpOut.str() == "pg_custom:99");
+  CHECK(reg.printRegisteredExtSlot(slot, printOut));
+  CHECK(printOut.str() == "/* pg_custom=42 */");
+}
+
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"SQL Server SELECT INTO creates a typed table", sqlServerSelectInto},
@@ -16699,6 +16768,7 @@ int main() {
       {"Phase 17 type-erased DialectExtSlot, registry and mixins", phase17DialectExtRegistryAndMixins},
       {"Phase 21 cross-dialect lossless formatting and idempotence", phase21CrossDialectLosslessFormatting},
       {"Phase 22 deterministic compiler, completion, formatter and QuickFix fuzz suite", phase22DeterministicFuzzSuite},
+      {"Phase 23 DialectSyntaxTraits SSOT and DialectExtSlot registry", phase23DialectTraitsAndExtSlotTests},
       {"malformed inputs", malformedInputs}};
   int failed = 0;
   for (const auto &test : tests) {

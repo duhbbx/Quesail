@@ -107,6 +107,92 @@ DialectDescriptor dialectDescriptor(Dialect dialect) {
   return dialectDescriptor(DialectProfile{dialect, SqlExtension::None});
 }
 
+DialectSyntaxTraits dialectSyntaxTraits(DialectProfile profile) noexcept {
+  DialectSyntaxTraits traits;
+  const Dialect d = profile.dialect;
+  const SqlExtension ext = profile.extension;
+
+  if (d == Dialect::Access || d == Dialect::CouchbaseSql) {
+    traits.preferredStringLiteralQuote = '"';
+  }
+  switch (d) {
+  case Dialect::PostgreSQL:
+  case Dialect::Snowflake:
+  case Dialect::Trino:
+  case Dialect::Vertica:
+  case Dialect::Netezza:
+  case Dialect::Databend:
+  case Dialect::SparkSql:
+    traits.supportsIlike = true;
+    break;
+  default:
+    break;
+  }
+  switch (d) {
+  case Dialect::MySQL:
+  case Dialect::MariaDB:
+  case Dialect::OceanBase:
+  case Dialect::TiDB:
+  case Dialect::SQLite:
+  case Dialect::Snowflake:
+  case Dialect::Trino:
+  case Dialect::SparkSql:
+    traits.supportsRegexp = true;
+    break;
+  default:
+    break;
+  }
+  switch (d) {
+  case Dialect::MySQL:
+  case Dialect::MariaDB:
+  case Dialect::OceanBase:
+  case Dialect::TiDB:
+  case Dialect::Snowflake:
+  case Dialect::SparkSql:
+    traits.supportsRlike = true;
+    break;
+  default:
+    break;
+  }
+  traits.supportsSimilarTo =
+      (d == Dialect::PostgreSQL && usesCoreSqlGrammar(ext)) ||
+      d == Dialect::Firebird || d == Dialect::HsqlDb;
+  traits.supportsHierarchyClauses =
+      d == Dialect::Oracle || d == Dialect::Exasol ||
+      ext == SqlExtension::EdbAdvancedServer;
+  traits.supportsPrewhere = (ext == SqlExtension::ClickHouse);
+  traits.supportsSqlJsonValueQuery =
+      (d == Dialect::PostgreSQL && usesCoreSqlGrammar(ext)) ||
+      d == Dialect::Oracle || d == Dialect::MySQL ||
+      d == Dialect::MariaDB || d == Dialect::SQLServer || d == Dialect::Db2;
+  return traits;
+}
+
+bool isUniversalClauseBoundary(std::string_view upperWord) noexcept {
+  static constexpr std::string_view kBoundaries[] = {
+      "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "PREWHERE", "ON",
+      "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH", "WINDOW",
+      "UNION", "EXCEPT", "INTERSECT", "MINUS", "INTO", "FOR", "RETURNING",
+      "OUTPUT", "QUALIFY", "CONNECT", "START", "USING", "SET", "VALUES",
+      "UPDATE", "DELETE", "MERGE", "WHEN", "THEN", "ELSE", "END", "LOCK"};
+  for (const auto kw : kBoundaries) {
+    if (kw == upperWord) return true;
+  }
+  return false;
+}
+
+bool isPredicateClauseHead(DialectProfile profile, std::string_view upperWord) noexcept {
+  if (upperWord == "WHERE" || upperWord == "HAVING" || upperWord == "QUALIFY") return true;
+  const auto traits = dialectSyntaxTraits(profile);
+  if (traits.supportsHierarchyClauses && (upperWord == "CONNECT" || upperWord == "START")) {
+    return true;
+  }
+  if (traits.supportsPrewhere && upperWord == "PREWHERE") {
+    return true;
+  }
+  return false;
+}
+
 DialectRegistry &DialectRegistry::instance() {
   static DialectRegistry registry;
   return registry;
@@ -148,6 +234,25 @@ bool DialectRegistry::dumpRegisteredExtSlot(const DialectExtSlot &slot, std::ost
   }
   if (!dumper) return false;
   dumper(slot, out);
+  return true;
+}
+
+void DialectRegistry::registerExtPayloadPrinter(std::string_view key, ExtPrinter printer) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  extPrinters_[std::string(key)] = std::move(printer);
+}
+
+bool DialectRegistry::printRegisteredExtSlot(const DialectExtSlot &slot, std::ostream &out) const {
+  if (slot.empty()) return false;
+  ExtPrinter printer;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extPrinters_.find(std::string(slot.key()));
+    if (it == extPrinters_.end()) return false;
+    printer = it->second;
+  }
+  if (!printer) return false;
+  printer(slot, out);
   return true;
 }
 
