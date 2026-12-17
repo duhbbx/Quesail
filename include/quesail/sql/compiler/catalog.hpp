@@ -72,6 +72,12 @@ struct OracleConstraintDefinition {
   std::optional<bool> rely = {};
   bool readOnly = false;
 };
+struct ForeignKeyDefinition {
+  std::string name;
+  std::vector<std::string> columns;
+  std::string refDatabase, refSchema, refTable;
+  std::vector<std::string> refColumns;
+};
 
 struct TableDefinition {
   std::string database, schema, name;
@@ -163,6 +169,8 @@ struct TableDefinition {
   // Ephemeral provenance for local navigation. Only meaningful within the
   // supplying catalog snapshot. Synthetic/script declarations have no row.
   std::optional<std::size_t> catalogOrdinal = {};
+  std::vector<ForeignKeyDefinition> foreignKeys;
+  std::vector<std::vector<std::string>> indexPrefixes;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

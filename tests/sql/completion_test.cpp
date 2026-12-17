@@ -10657,6 +10657,128 @@ int main() {
       check(cteRecovery.parsedScope, "recovered query with CTE lost CTE column scope");
       expect(cteRecovery, "email", CompletionKind::Column);
     }
+    {
+      // Milestone 7A: FK/heuristic JOIN ON synthesis, expected-type WHERE scoring, PK/IDX & MRU boosts.
+      MemoryCatalog mc;
+      TableDefinition users{"app", "public", "users",
+                            {{"id", ValueType::Integer},
+                             {"tenant_id", ValueType::Integer},
+                             {"username", ValueType::String},
+                             {"is_active", ValueType::Boolean},
+                             {"age", ValueType::Integer},
+                             {"created_at", ValueType::String,
+                              std::make_shared<SqlType>(SqlType{TypeFamily::Timestamp, Nullability::Nullable})}}};
+      users.primaryKey = {"id"};
+      users.primaryKeyKnown = true;
+      users.indexPrefixes.push_back({"username", "tenant_id"});
+      mc.tables.push_back(users);
+
+      TableDefinition orders{"app", "public", "orders",
+                             {{"order_id", ValueType::Integer},
+                              {"user_id", ValueType::Integer},
+                              {"tenant_id", ValueType::Integer},
+                              {"total", ValueType::Decimal}}};
+      orders.primaryKey = {"order_id"};
+      orders.primaryKeyKnown = true;
+      orders.foreignKeys.push_back({"fk_orders_user", {"user_id"}, "app", "public", "users", {"id"}});
+      orders.foreignKeys.push_back({"fk_orders_tenant", {"tenant_id", "user_id"}, "app", "public", "users", {"tenant_id", "id"}});
+      mc.tables.push_back(orders);
+
+      TableDefinition invoices{"app", "public", "invoices",
+                               {{"id", ValueType::Integer},
+                                {"user_id", ValueType::Integer},
+                                {"notes", ValueType::String}}};
+      invoices.primaryKey = {"id"};
+      invoices.primaryKeyKnown = true;
+      mc.tables.push_back(invoices);
+
+      // 1. Exact FK JOIN ON synthesis in both directions (orders->users and users->orders).
+      const auto joinFwd = complete(Dialect::PostgreSQL,
+                                    "SELECT * FROM users u JOIN orders o ON |", &mc, "public");
+      check(!joinFwd.items.empty() && joinFwd.items.front().kind == CompletionKind::Snippet &&
+                (joinFwd.items.front().insertText == "o.user_id = u.id" ||
+                 joinFwd.items.front().insertText == "u.id = o.user_id" ||
+                 joinFwd.items.front().insertText == "o.tenant_id = u.tenant_id AND o.user_id = u.id"),
+            "exact FK JOIN ON snippet should rank #1");
+      expect(joinFwd, "o.tenant_id = u.tenant_id AND o.user_id = u.id", CompletionKind::Snippet);
+
+      const auto joinRev = complete(Dialect::PostgreSQL,
+                                    "SELECT * FROM orders o JOIN users u ON |", &mc, "public");
+      check(!joinRev.items.empty() && joinRev.items.front().kind == CompletionKind::Snippet &&
+                joinRev.items.front().detail.rfind("FK:", 0) == 0,
+            "reverse FK JOIN ON should still synthesize Tier-1 FK snippet #1");
+
+      // 2. Heuristic PK -> <table>_id JOIN ON fallback when no FK constraint exists.
+      const auto joinHeur = complete(Dialect::PostgreSQL,
+                                     "SELECT * FROM users u JOIN invoices i ON |", &mc, "public");
+      check(!joinHeur.items.empty() && joinHeur.items.front().kind == CompletionKind::Snippet &&
+                (joinHeur.items.front().insertText == "u.id = i.user_id" ||
+                 joinHeur.items.front().insertText == "i.user_id = u.id"),
+            "heuristic PK -> user_id JOIN ON should rank #1 when no FK exists");
+
+      // 3. Type-aware WHERE ranking: Boolean offers TRUE/FALSE; Integer prefers int/decimal; Timestamp prefers timestamp/CURRENT_TIMESTAMP.
+      const auto whereBool = complete(Dialect::PostgreSQL,
+                                      "SELECT * FROM users u WHERE u.is_active = |", &mc, "public");
+      expect(whereBool, "TRUE", CompletionKind::Keyword);
+      expect(whereBool, "FALSE", CompletionKind::Keyword);
+      const auto posTrue = std::find_if(whereBool.items.begin(), whereBool.items.end(),
+                                        [](const auto &it) { return it.label == "TRUE"; });
+      const auto posStr = std::find_if(whereBool.items.begin(), whereBool.items.end(),
+                                       [](const auto &it) { return it.label == "username" || it.label == "u.username"; });
+      check(posTrue != whereBool.items.end() && posStr != whereBool.items.end() && posTrue < posStr,
+            "Boolean comparison should rank TRUE above unrelated string columns");
+
+      const auto whereInt = complete(Dialect::PostgreSQL,
+                                     "SELECT * FROM users u WHERE u.age = |", &mc, "public");
+      const auto posId = std::find_if(whereInt.items.begin(), whereInt.items.end(),
+                                      [](const auto &it) { return it.label == "id" || it.label == "u.id"; });
+      const auto posAgeStr = std::find_if(whereInt.items.begin(), whereInt.items.end(),
+                                          [](const auto &it) { return it.label == "username" || it.label == "u.username"; });
+      check(posId != whereInt.items.end() && posAgeStr != whereInt.items.end() && posId < posAgeStr,
+            "Integer comparison should rank integer columns above string columns");
+
+      const auto whereTs = complete(Dialect::PostgreSQL,
+                                    "SELECT * FROM users u WHERE u.created_at >= |", &mc, "public");
+      expect(whereTs, "CURRENT_TIMESTAMP", CompletionKind::Function);
+      const auto posCurTs = std::find_if(whereTs.items.begin(), whereTs.items.end(),
+                                         [](const auto &it) { return it.label == "CURRENT_TIMESTAMP"; });
+      const auto posTsStr = std::find_if(whereTs.items.begin(), whereTs.items.end(),
+                                         [](const auto &it) { return it.label == "username" || it.label == "u.username"; });
+      check(posCurTs != whereTs.items.end() && posTsStr != whereTs.items.end() && posCurTs < posTsStr,
+            "Timestamp comparison should rank CURRENT_TIMESTAMP above string columns");
+
+      // 4. PK & indexPrefixes boost and IDX detail tag.
+      const auto whereIdx = complete(Dialect::PostgreSQL,
+                                     "SELECT * FROM users WHERE |", &mc, "public");
+      const auto *idxCol = find(whereIdx, "username", CompletionKind::Column);
+      check(idxCol && idxCol->detail.find("IDX") != std::string::npos,
+            "leading indexed column should expose IDX tag");
+      const auto posPk = std::find_if(whereIdx.items.begin(), whereIdx.items.end(),
+                                      [](const auto &it) { return it.label == "id"; });
+      const auto posNonIdx = std::find_if(whereIdx.items.begin(), whereIdx.items.end(),
+                                          [](const auto &it) { return it.label == "is_active"; });
+      check(posPk != whereIdx.items.end() && posNonIdx != whereIdx.items.end() && posPk < posNonIdx,
+            "PK column should outrank unindexed column when prefix is empty");
+
+      // 5. recentUsage MRU boost never overrides an exact match, and lifts recent columns when empty.
+      CompletionOptions mruOpts;
+      mruOpts.recentUsage["username"] = 10;
+      const auto exactStillWins = completeSql(Dialect::PostgreSQL,
+                                              "SELECT age FROM users WHERE id", 30, &mc,
+                                              {"app", "public", Dialect::PostgreSQL}, mruOpts);
+      // Verify prefix match vs exact: 'id' exact matches 'id' even if another column with prefix 'id_' existed.
+      check(!exactStillWins.items.empty() && exactStillWins.items.front().label == "id",
+            "MRU boost must not displace an exact match");
+      const auto emptyMru = completeSql(Dialect::PostgreSQL,
+                                        "SELECT is_active, created_at FROM users WHERE ", 46, &mc,
+                                        {"app", "public", Dialect::PostgreSQL}, mruOpts);
+      const auto mruUser = std::find_if(emptyMru.items.begin(), emptyMru.items.end(),
+                                        [](const auto &it) { return it.label == "username"; });
+      const auto nonMru = std::find_if(emptyMru.items.begin(), emptyMru.items.end(),
+                                       [](const auto &it) { return it.label == "is_active"; });
+      check(mruUser != emptyMru.items.end() && nonMru != emptyMru.items.end() && mruUser < nonMru,
+            "MRU boost should promote recently used column when prefix is empty");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

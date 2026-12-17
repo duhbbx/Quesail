@@ -1073,6 +1073,38 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
         }
       }
     }
+    if (object.kind == "table") {
+      for (const auto &fk : object.foreignKeys) {
+        if (fk.columns.isEmpty() || fk.refTable.isEmpty() ||
+            fk.columns.size() != fk.refColumns.size())
+          continue;
+        sql::compiler::ForeignKeyDefinition mapped;
+        mapped.name = fk.name.toStdString();
+        mapped.refDatabase = fk.refDatabase.toStdString();
+        mapped.refSchema = fk.refSchema.toStdString();
+        mapped.refTable = fk.refTable.toStdString();
+        mapped.columns.reserve(std::size_t(fk.columns.size()));
+        for (const auto &col : fk.columns) mapped.columns.push_back(col.toStdString());
+        mapped.refColumns.reserve(std::size_t(fk.refColumns.size()));
+        for (const auto &col : fk.refColumns) mapped.refColumns.push_back(col.toStdString());
+        table.foreignKeys.push_back(std::move(mapped));
+      }
+      if (snapshot_->statistics) {
+        auto sameId = [&](const std::string &a, const QString &b) {
+          const auto bs = b.toStdString();
+          return snapshot_->caseSensitive ? a == bs : folded(a) == folded(bs);
+        };
+        for (const auto &ts : snapshot_->statistics->tables) {
+          if (!sameId(ts.name, object.name)) continue;
+          if (!ts.schema.empty() && !object.schema.isEmpty() && !sameId(ts.schema, object.schema)) continue;
+          if (!ts.database.empty() && !object.database.isEmpty() && !sameId(ts.database, object.database)) continue;
+          for (const auto &idx : ts.indexes) {
+            if (!idx.columns.empty()) table.indexPrefixes.push_back(idx.columns);
+          }
+          break;
+        }
+      }
+    }
     return table;
   }
   return {};

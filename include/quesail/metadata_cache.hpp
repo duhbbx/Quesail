@@ -31,6 +31,12 @@ struct MetadataHsqlDbPeriod {
   QString start, end;
   bool versioned = false;
 };
+struct MetadataForeignKey {
+  QString name;
+  QStringList columns;
+  QString refDatabase, refSchema, refTable;
+  QStringList refColumns;
+};
 struct MetadataObject {
   QString key, kind, database, schema, name, type;
   QVector<MetadataColumn> columns;
@@ -51,6 +57,7 @@ struct MetadataObject {
   QString damengGeneratedColumn;
   sql::compiler::IdentityKind damengGeneratedKind = sql::compiler::IdentityKind::None;
   std::optional<MetadataHsqlDbPeriod> hsqlDbPeriod;
+  QVector<MetadataForeignKey> foreignKeys;
 };
 QString metadataObjectFingerprint(const QString &kind, const QString &schema, const QString &identity);
 struct MetadataLookupIndex;

@@ -224,6 +224,23 @@ void Completer::add(std::string label, std::string insert, std::string detail,
     const auto match = nameMatch(candidate, wanted, fuzzyIdentifier(kind) && !parameterPrefix, !rawColumn);
     if (!match) return;
     priority+=*match;
+    if (*match >= 0 && !options.recentUsage.empty() &&
+        (kind == CompletionKind::Column || kind == CompletionKind::Table ||
+         kind == CompletionKind::View || kind == CompletionKind::MaterializedView ||
+         kind == CompletionKind::Function)) {
+      int usage = 0;
+      auto checkKey = [&](std::string_view k) {
+        if (k.empty()) return;
+        if (const auto it = options.recentUsage.find(std::string(k)); it != options.recentUsage.end())
+          usage = std::max(usage, it->second);
+        if (const auto it = options.recentUsage.find(fold(std::string(k))); it != options.recentUsage.end())
+          usage = std::max(usage, it->second);
+      };
+      checkKey(candidate);
+      if (const auto dot = candidate.rfind('.'); dot != std::string_view::npos)
+        checkKey(candidate.substr(dot + 1));
+      if (usage > 0) priority += std::min(prefix.empty() ? 6 : 4, usage);
+    }
     const bool relation = kind == CompletionKind::Table || kind == CompletionKind::View ||
                           kind == CompletionKind::MaterializedView || kind == CompletionKind::Alias;
     if (dialect == Dialect::SQLServer && (kind == CompletionKind::Database || kind == CompletionKind::Schema) &&
@@ -2978,6 +2995,8 @@ auto Completer::run() -> CompletionResult {
       } else if (expect != Expect::Type && expect != Expect::CreateObject && expect != Expect::QueryStart && expect != Expect::ObjectDeclaration && expect != Expect::InspectionKeyword && expect != Expect::FixedKeywords &&
                  expect != Expect::SelectContinuation) {
         if (!oracleCollectionIndexSite) {
+          if (expect == Expect::Expression && qualifier.empty() && !parameterPrefix && !quotedPrefix)
+            suggestJoinOnConditions();
           outputAliases();
           columns();
         }

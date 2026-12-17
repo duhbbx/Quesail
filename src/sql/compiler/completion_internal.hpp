@@ -1089,6 +1089,12 @@ class Completer {
   bool oracleCollectionMembers(Invocation site);
   bool db2OlapSite();
   void functions(Invocation site = Invocation::Expression);
+  void suggestJoinOnConditions();
+  struct ExpectedComparisonType {
+    ValueType category = ValueType::Unknown;
+    TypeFamily family = TypeFamily::Unknown;
+  };
+  std::optional<ExpectedComparisonType> expectedComparisonType();
   void grammarKeyword(const std::string &word, const char *detail, int priority);
   void keywords();
 
