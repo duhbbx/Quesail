@@ -5,6 +5,8 @@ package drivers
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +63,8 @@ type driverDef struct {
 	tier          string
 	iface         string
 	mavenRelPath  string
+	directURL     string
+	sha256Hex     string
 	mavenArtifact string
 	notes         string
 	optionalJdbc  bool
@@ -69,11 +73,13 @@ type driverDef struct {
 var driverDefs = []driverDef{
 	// Built-in native & protocol drivers
 	{key: "postgresql", displayName: "PostgreSQL", displayNameEn: "PostgreSQL", tier: "builtin_native", iface: "Native", notes: "内置 libpq 原生驱动，无需额外组件"},
+	{key: "vastbase", displayName: "海量 Vastbase", displayNameEn: "Vastbase", tier: "builtin_native", iface: "Native", notes: "内置 PG/openGauss 兼容原生协议驱动"},
+	{key: "highgo", displayName: "瀚高 HighGo", displayNameEn: "HighGo DB", tier: "builtin_native", iface: "Native", notes: "内置 PG 兼容原生协议驱动"},
 	{key: "mysql", displayName: "MySQL", displayNameEn: "MySQL", tier: "builtin_native", iface: "Native", notes: "内置 MySQL / MariaDB 原生协议驱动"},
 	{key: "mariadb", displayName: "MariaDB", displayNameEn: "MariaDB", tier: "builtin_native", iface: "Native", notes: "内置 MariaDB 原生驱动"},
 	{key: "sqlite", displayName: "SQLite", displayNameEn: "SQLite", tier: "builtin_native", iface: "Native", notes: "内置 SQLite3 引擎"},
-	{key: "oracle", displayName: "Oracle", displayNameEn: "Oracle", tier: "builtin_protocol", iface: "Protocol", mavenRelPath: "com/oracle/database/jdbc/ojdbc11/23.6.0.24.10/ojdbc11-23.6.0.24.10.jar", mavenArtifact: "com.oracle.database.jdbc:ojdbc11:23.6.0.24.10", notes: "内置 Oracle 协议栈；也可按需配置 ojdbc11 JDBC 驱动", optionalJdbc: true},
-	{key: "sqlserver", displayName: "SQL Server", displayNameEn: "SQL Server", tier: "builtin_protocol", iface: "Protocol", mavenRelPath: "com/microsoft/sqlserver/mssql-jdbc/12.8.1.jre11/mssql-jdbc-12.8.1.jre11.jar", mavenArtifact: "com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11", notes: "内置 TDS 协议 / ODBC；也可下载或上传 mssql-jdbc 作为备选桥接", optionalJdbc: true},
+	{key: "oracle", displayName: "Oracle", displayNameEn: "Oracle", tier: "builtin_protocol", iface: "Protocol", mavenRelPath: "com/oracle/database/jdbc/ojdbc11/23.26.4.0.0/ojdbc11-23.26.4.0.0.jar", sha256Hex: "df977e9291499cd4ceee7d577462c285987dd2ad0216637c0865eb98956a9e6e", mavenArtifact: "com.oracle.database.jdbc:ojdbc11:23.26.4.0.0", notes: "内置 Oracle 协议栈；也可按需配置 ojdbc11 JDBC 驱动", optionalJdbc: true},
+	{key: "sqlserver", displayName: "SQL Server", displayNameEn: "SQL Server", tier: "builtin_protocol", iface: "Protocol", mavenRelPath: "com/microsoft/sqlserver/mssql-jdbc/13.6.3.jre11/mssql-jdbc-13.6.3.jre11.jar", sha256Hex: "68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6", mavenArtifact: "com.microsoft.sqlserver:mssql-jdbc:13.6.3.jre11", notes: "内置 TDS 协议 / ODBC；也可下载或上传 mssql-jdbc 作为备选桥接", optionalJdbc: true},
 	{key: "clickhouse", displayName: "ClickHouse", displayNameEn: "ClickHouse", tier: "builtin_protocol", iface: "Protocol", notes: "内置 HTTP / Native 协议驱动"},
 	{key: "redis", displayName: "Redis", displayNameEn: "Redis", tier: "builtin_protocol", iface: "Protocol", notes: "内置 RESP 协议支持"},
 	{key: "mongodb", displayName: "MongoDB", displayNameEn: "MongoDB", tier: "builtin_protocol", iface: "Protocol", notes: "内置 MongoDB Worker / 协议驱动"},
@@ -94,34 +100,46 @@ var driverDefs = []driverDef{
 	{key: "nacos", displayName: "Nacos", displayNameEn: "Nacos", tier: "builtin_protocol", iface: "Protocol", notes: "内置 OpenAPI 客户端"},
 	{key: "consul", displayName: "Consul", displayNameEn: "Consul", tier: "builtin_protocol", iface: "Protocol", notes: "内置 HTTP API 客户端"},
 
-	// Vendor & Managed JDBC drivers
-	{key: "dameng", displayName: "达梦 DM8", displayNameEn: "Dameng DM8", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传达梦官方 JDBC 驱动 JAR（如 DmJdbcDriver18.jar）"},
-	{key: "kingbase", displayName: "人大金仓 KingbaseES", displayNameEn: "KingbaseES", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传金仓官方 JDBC 驱动 JAR（如 kingbase8-*.jar）"},
-	{key: "gaussdb", displayName: "华为 GaussDB", displayNameEn: "Huawei GaussDB", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传华为 GaussDB 官方 JDBC 驱动 JAR"},
-	{key: "yashandb", displayName: "崖山 YashanDB", displayNameEn: "YashanDB", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传崖山数据库官方 JDBC 驱动 JAR"},
-	{key: "gbase8s", displayName: "南大通用 GBase 8s", displayNameEn: "GBase 8s", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 GBase 8s 官方 JDBC 驱动 JAR"},
+	// Managed & Vendor JDBC drivers (all 39 Maven/Cloudera-hosted drivers synced from core driver_packages.cpp)
+	{key: "dameng", displayName: "达梦 DM8", displayNameEn: "Dameng DM8", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/dameng/DmJdbcDriver18/8.1.3.140/DmJdbcDriver18-8.1.3.140.jar", sha256Hex: "9af4ff4d6ed15948507f528a18ab9b7196b3600d9169ad7998c19869031a3c6f", mavenArtifact: "com.dameng:DmJdbcDriver18:8.1.3.140", notes: "支持 Maven 中央仓库在线下载或手动上传官方 DmJdbcDriver18.jar"},
+	{key: "kingbase", displayName: "人大金仓 KingbaseES", displayNameEn: "KingbaseES", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "cn/com/kingbase/kingbase8/9.0.1/kingbase8-9.0.1.jar", sha256Hex: "662ad6f0646cc3fb9b552c9fff93e09bf9eb12e4a9f33f0dec18a624cb48104c", mavenArtifact: "cn.com.kingbase:kingbase8:9.0.1", notes: "支持在线下载或手动上传官方 kingbase8-*.jar"},
+	{key: "gaussdb", displayName: "华为 GaussDB", displayNameEn: "Huawei GaussDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/huaweicloud/gaussdb/gaussdbjdbc/506.0.0.b058/gaussdbjdbc-506.0.0.b058.jar", sha256Hex: "f7cbac0cb554a408bbe683167f9b25e61fc2b21552098ac12e925a205e342765", mavenArtifact: "com.huaweicloud.gaussdb:gaussdbjdbc:506.0.0.b058", notes: "支持在线下载或手动上传华为 GaussDB JDBC JAR"},
+	{key: "opengauss", displayName: "openGauss", displayNameEn: "openGauss", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/opengauss/opengauss-jdbc/7.0.0-og/opengauss-jdbc-7.0.0-og.jar", sha256Hex: "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f", mavenArtifact: "org.opengauss:opengauss-jdbc:7.0.0-og", notes: "支持 Maven 中央仓库在线下载或手动上传 JAR"},
+	{key: "db2", displayName: "IBM Db2", displayNameEn: "IBM Db2", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/ibm/db2/jcc/12.1.3.0/jcc-12.1.3.0.jar", sha256Hex: "6380b30ba7ce3262c775720066dbd2a3abc14dd0212619068e589866894029c7", mavenArtifact: "com.ibm.db2:jcc:12.1.3.0", notes: "支持 Maven 中央仓库在线下载或手动上传 jcc-*.jar"},
+	{key: "oceanbase-oracle", displayName: "OceanBase (Oracle 模式)", displayNameEn: "OceanBase (Oracle Mode)", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/oceanbase/oceanbase-client/2.4.19/oceanbase-client-2.4.19.jar", sha256Hex: "d7c1511600b3e82e4c0dc5d426ec43aa39be9501fc6550713cb1c1a964d2ba60", mavenArtifact: "com.oceanbase:oceanbase-client:2.4.19", notes: "支持在线下载 oceanbase-client 或手动上传 JAR"},
+	{key: "yashandb", displayName: "崖山 YashanDB", displayNameEn: "YashanDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/yashandb/yashandb-jdbc/1.10.19/yashandb-jdbc-1.10.19.jar", sha256Hex: "8858d381801d82930b2f7ea378e50abcc4ee265fe5d35e073c8d08a379c301bc", mavenArtifact: "com.yashandb:yashandb-jdbc:1.10.19", notes: "支持在线下载或手动上传崖山数据库 JDBC JAR"},
+	{key: "gbase8s", displayName: "南大通用 GBase 8s", displayNameEn: "GBase 8s", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/gbasedbt/jdbc/3.6.5.218_nobson/jdbc-3.6.5.218_nobson.jar", sha256Hex: "4d3b1dd24c454693d1a13d1dc0d5629b7ade62614ca5398eca3b1c29e890c904", mavenArtifact: "com.gbasedbt:jdbc:3.6.5.218_nobson", notes: "支持在线下载或手动上传 GBase 8s JDBC JAR"},
 	{key: "gbase8a", displayName: "南大通用 GBase 8a", displayNameEn: "GBase 8a", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 GBase 8a 官方 JDBC 驱动 JAR"},
-	{key: "xugudb", displayName: "虚谷数据库 XuguDB", displayNameEn: "XuguDB", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传虚谷数据库官方 JDBC 驱动 JAR"},
+	{key: "xugudb", displayName: "虚谷数据库 XuguDB", displayNameEn: "XuguDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/xugudb/xugu-jdbc/12.3.9/xugu-jdbc-12.3.9.jar", sha256Hex: "eab7e0ad4ea8c462f76dee11f0c0513dbff04da40005ec582d626ffca7eb3ced", mavenArtifact: "com.xugudb:xugu-jdbc:12.3.9", notes: "支持在线下载或手动上传虚谷数据库 JDBC JAR"},
 	{key: "oscar", displayName: "神通 OSCAR", displayNameEn: "ShenTong OSCAR", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传神通数据库官方 JDBC 驱动 JAR"},
-	{key: "opengauss", displayName: "openGauss", displayNameEn: "openGauss", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/opengauss/opengauss-jdbc/6.0.0/opengauss-jdbc-6.0.0.jar", mavenArtifact: "org.opengauss:opengauss-jdbc:6.0.0", notes: "支持 Maven 中央仓库在线下载或手动上传 JAR"},
-	{key: "db2", displayName: "IBM Db2", displayNameEn: "IBM Db2", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/ibm/db2/jcc/11.5.9.0/jcc-11.5.9.0.jar", mavenArtifact: "com.ibm.db2:jcc:11.5.9.0", notes: "支持 Maven 中央仓库在线下载或手动上传 jcc-*.jar"},
-	{key: "oceanbase-oracle", displayName: "OceanBase (Oracle 模式)", displayNameEn: "OceanBase (Oracle Mode)", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/oceanbase/oceanbase-client/2.4.12/oceanbase-client-2.4.12.jar", mavenArtifact: "com.oceanbase:oceanbase-client:2.4.12", notes: "支持在线下载 oceanbase-client 或手动上传 JAR"},
-	{key: "h2", displayName: "H2 Database", displayNameEn: "H2 Database", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/h2database/h2/2.3.232/h2-2.3.232.jar", mavenArtifact: "com.h2database:h2:2.3.232", notes: "支持在线下载或手动上传 H2 JDBC JAR"},
-	{key: "trino", displayName: "Trino", displayNameEn: "Trino", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "io/trino/trino-jdbc/468/trino-jdbc-468.jar", mavenArtifact: "io.trino:trino-jdbc:468", notes: "支持在线下载或手动上传 Trino JDBC JAR"},
-	{key: "prestosql", displayName: "PrestoSQL", displayNameEn: "PrestoSQL", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/facebook/presto/presto-jdbc/0.290/presto-jdbc-0.290.jar", mavenArtifact: "com.facebook.presto:presto-jdbc:0.290", notes: "支持在线下载或手动上传 Presto JDBC JAR"},
-	{key: "hive", displayName: "Apache Hive", displayNameEn: "Apache Hive", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传匹配集群版本的 Hive JDBC uber/standalone JAR"},
-	{key: "neo4j", displayName: "Neo4j", displayNameEn: "Neo4j", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/neo4j/neo4j-jdbc-full-bundle/6.4.0/neo4j-jdbc-full-bundle-6.4.0.jar", mavenArtifact: "org.neo4j:neo4j-jdbc-full-bundle:6.4.0", notes: "支持在线下载 Neo4j JDBC 全量包"},
-	{key: "snowflake", displayName: "Snowflake", displayNameEn: "Snowflake", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "net/snowflake/snowflake-jdbc/3.20.0/snowflake-jdbc-3.20.0.jar", mavenArtifact: "net.snowflake:snowflake-jdbc:3.20.0", notes: "支持在线下载 Snowflake JDBC JAR"},
-	{key: "sap-hana", displayName: "SAP HANA", displayNameEn: "SAP HANA", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/sap/cloud/db/jdbc/ngdbc/2.23.13/ngdbc-2.23.13.jar", mavenArtifact: "com.sap.cloud.db.jdbc:ngdbc:2.23.13", notes: "支持在线下载 ngdbc 或手动上传"},
-	{key: "firebird", displayName: "Firebird (JDBC)", displayNameEn: "Firebird (JDBC)", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/firebirdsql/jdbc/jaybird/5.0.6.java11/jaybird-5.0.6.java11.jar", mavenArtifact: "org.firebirdsql.jdbc:jaybird:5.0.6.java11", notes: "支持在线下载 Jaybird JDBC JAR"},
-	{key: "derby", displayName: "Apache Derby", displayNameEn: "Apache Derby", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/derby/derbyclient/10.17.1.0/derbyclient-10.17.1.0.jar", mavenArtifact: "org.apache.derby:derbyclient:10.17.1.0", notes: "支持在线下载 Derby Client JAR"},
-	{key: "hsqldb", displayName: "HSQLDB / HyperSQL", displayNameEn: "HSQLDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/hsqldb/hsqldb/2.7.4/hsqldb-2.7.4.jar", mavenArtifact: "org.hsqldb:hsqldb:2.7.4", notes: "支持在线下载 HSQLDB JAR"},
-	{key: "iris", displayName: "InterSystems IRIS", displayNameEn: "InterSystems IRIS", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 InterSystems IRIS 官方 JDBC JAR"},
-	{key: "teradata", displayName: "Teradata", displayNameEn: "Teradata", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 Teradata 官方 terajdbc4 JAR"},
-	{key: "informix", displayName: "IBM Informix", displayNameEn: "IBM Informix", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 Informix 官方 JDBC JAR"},
-	{key: "databricks-sql", displayName: "Databricks SQL", displayNameEn: "Databricks SQL", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 Databricks JDBC 驱动 JAR"},
-	{key: "redshift", displayName: "Amazon Redshift", displayNameEn: "Amazon Redshift", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 AWS Redshift JDBC 驱动 JAR"},
-	{key: "access", displayName: "Microsoft Access", displayNameEn: "Microsoft Access", tier: "vendor_jdbc", iface: "JDBC", notes: "请上传 UCanAccess JDBC 驱动 JAR"},
+	{key: "h2", displayName: "H2 Database", displayNameEn: "H2 Database", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/h2database/h2/2.3.232/h2-2.3.232.jar", sha256Hex: "8dae62d22db8982c3dcb3826edb9c727c5d302063a67eef7d63d82de401f07d3", mavenArtifact: "com.h2database:h2:2.3.232", notes: "支持在线下载或手动上传 H2 JDBC JAR"},
+	{key: "h2-legacy", displayName: "H2 2.1 Legacy", displayNameEn: "H2 2.1 Legacy", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/h2database/h2/2.1.214/h2-2.1.214.jar", sha256Hex: "d623cdc0f61d218cf549a8d09f1c391ff91096116b22e2475475fce4fbe72bd0", mavenArtifact: "com.h2database:h2:2.1.214", notes: "支持在线下载 H2 2.1 兼容 JDBC JAR"},
+	{key: "trino", displayName: "Trino", displayNameEn: "Trino", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "io/trino/trino-jdbc/484/trino-jdbc-484.jar", sha256Hex: "46476af2968e6f3234e8b22d7e29c26e6d7213ce88ab546a29c4c318c921cd34", mavenArtifact: "io.trino:trino-jdbc:484", notes: "支持在线下载或手动上传 Trino JDBC JAR"},
+	{key: "prestosql", displayName: "PrestoSQL", displayNameEn: "PrestoSQL", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "io/prestosql/presto-jdbc/350/presto-jdbc-350.jar", sha256Hex: "664a23e517c120c1d5a9bb88b215612b117415b9f1649bc22c48298eaf3f979b", mavenArtifact: "io.prestosql:presto-jdbc:350", notes: "支持在线下载或手动上传 Presto JDBC JAR"},
+	{key: "spanner", displayName: "Google Cloud Spanner", displayNameEn: "Cloud Spanner", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/google/cloud/google-cloud-spanner-jdbc/2.50.0/google-cloud-spanner-jdbc-2.50.0-single-jar-with-dependencies.jar", sha256Hex: "2ac13fcfac356f480c8b6b48131446693926c3c4fee20912f28b21654422a245", mavenArtifact: "com.google.cloud:google-cloud-spanner-jdbc:2.50.0", notes: "支持在线下载 Cloud Spanner 单文件 JDBC JAR"},
+	{key: "hive", displayName: "Apache Hive", displayNameEn: "Apache Hive", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/hive/hive-jdbc/4.0.1/hive-jdbc-4.0.1-standalone.jar", sha256Hex: "5d74bb0130aae6a8a2fad9cf5ffa1608974a55f1013464334490f7e06311959e", mavenArtifact: "org.apache.hive:hive-jdbc:4.0.1", notes: "支持在线下载或手动上传 Hive standalone JDBC JAR"},
+	{key: "ignite2", displayName: "Apache Ignite 2", displayNameEn: "Apache Ignite 2", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/ignite/ignite-core/2.17.0/ignite-core-2.17.0.jar", sha256Hex: "99eb9daa15208b6aaf39adb11403b5f6a6380ace134a5100b9be349bc81901da", mavenArtifact: "org.apache.ignite:ignite-core:2.17.0", notes: "支持在线下载 Ignite 2 JDBC JAR"},
+	{key: "ignite3", displayName: "Apache Ignite 3", displayNameEn: "Apache Ignite 3", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/ignite/ignite-jdbc/3.1.0/ignite-jdbc-3.1.0-all.jar", sha256Hex: "7dc532e7aee33257c13595539e47f04ff776f431a28569d1658fe41cf97737df", mavenArtifact: "org.apache.ignite:ignite-jdbc:3.1.0", notes: "支持在线下载 Ignite 3 JDBC JAR"},
+	{key: "iotdb", displayName: "Apache IoTDB", displayNameEn: "Apache IoTDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/iotdb/iotdb-jdbc/2.0.12/iotdb-jdbc-2.0.12-jar-with-dependencies.jar", sha256Hex: "0947e82028e48861d416e37ad1dafe9b049d3d6e9f01d91325e3c8fccb734c47", mavenArtifact: "org.apache.iotdb:iotdb-jdbc:2.0.12", notes: "支持在线下载 IoTDB JDBC 依赖全包"},
+	{key: "neo4j", displayName: "Neo4j", displayNameEn: "Neo4j", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/neo4j/neo4j-jdbc-full-bundle/6.9.1/neo4j-jdbc-full-bundle-6.9.1.jar", sha256Hex: "ad2ea00288bd1ec40c65674cb8c44cf3e1e5c2975d997272149f10229be4c511", mavenArtifact: "org.neo4j:neo4j-jdbc-full-bundle:6.9.1", notes: "支持在线下载 Neo4j JDBC 全量包"},
+	{key: "snowflake", displayName: "Snowflake", displayNameEn: "Snowflake", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "net/snowflake/snowflake-jdbc/4.4.2/snowflake-jdbc-4.4.2.jar", sha256Hex: "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8", mavenArtifact: "net.snowflake:snowflake-jdbc:4.4.2", notes: "支持在线下载 Snowflake JDBC JAR"},
+	{key: "sap-hana", displayName: "SAP HANA", displayNameEn: "SAP HANA", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/sap/cloud/db/jdbc/ngdbc/2.31.8/ngdbc-2.31.8.jar", sha256Hex: "22ef2b215829852f944069764e12071ce789117213ab2e4a73c98e1a9f3de419", mavenArtifact: "com.sap.cloud.db.jdbc:ngdbc:2.31.8", notes: "支持在线下载 ngdbc 或手动上传"},
+	{key: "firebird", displayName: "Firebird (JDBC)", displayNameEn: "Firebird (JDBC)", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/firebirdsql/jdbc/jaybird/6.0.7/jaybird-6.0.7.jar", sha256Hex: "c0186747e4d56c6083095b722a6da2ae513735c9e6f53c17e48a42f4c4a12158", mavenArtifact: "org.firebirdsql.jdbc:jaybird:6.0.7", notes: "支持在线下载 Jaybird JDBC JAR"},
+	{key: "derby", displayName: "Apache Derby", displayNameEn: "Apache Derby", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/derby/derbyclient/10.14.2.0/derbyclient-10.14.2.0.jar", sha256Hex: "2fdcd2a01cec01315c497e321940b7d39c1e8310d31922b3a0099ccefdd8bfbd", mavenArtifact: "org.apache.derby:derbyclient:10.14.2.0", notes: "支持在线下载 Derby Client JAR"},
+	{key: "hsqldb", displayName: "HSQLDB / HyperSQL", displayNameEn: "HSQLDB", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/hsqldb/hsqldb/2.7.4/hsqldb-2.7.4.jar", sha256Hex: "5fab2bb4384ac06b762638c8fa2740c944b8d080e4796c0c6c2af8b90dd4e5ad", mavenArtifact: "org.hsqldb:hsqldb:2.7.4", notes: "支持在线下载 HSQLDB JAR"},
+	{key: "iris", displayName: "InterSystems IRIS", displayNameEn: "InterSystems IRIS", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.jar", sha256Hex: "08469804eadbfe62f8139b42cd81af814180300f006d5132dd1ab11c8f9d80ce", mavenArtifact: "com.intersystems:intersystems-jdbc:3.11.0", notes: "支持在线下载或手动上传 InterSystems IRIS JDBC JAR"},
+	{key: "teradata", displayName: "Teradata", displayNameEn: "Teradata", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/teradata/jdbc/terajdbc/20.00.00.65/terajdbc-20.00.00.65.jar", sha256Hex: "6621b83b46497a47b41ac3acb4cff07703cffae176e87ddf6274b52ce1798bf2", mavenArtifact: "com.teradata.jdbc:terajdbc:20.00.00.65", notes: "支持在线下载或手动上传 Teradata terajdbc JAR"},
+	{key: "vertica", displayName: "Vertica", displayNameEn: "Vertica", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/vertica/jdbc/vertica-jdbc/25.3.0-0/vertica-jdbc-25.3.0-0.jar", sha256Hex: "f43c4ed61a9639d95214e00c888fd21c4ea283d60ca2ce06c6855a774ff5e583", mavenArtifact: "com.vertica.jdbc:vertica-jdbc:25.3.0-0", notes: "支持在线下载或手动上传 Vertica JDBC JAR"},
+	{key: "exasol", displayName: "Exasol", displayNameEn: "Exasol", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/exasol/exasol-jdbc/26.2.11/exasol-jdbc-26.2.11.jar", sha256Hex: "b56c690c01c190c79b4062452db69de250c28dd087477a619f79b2350c65e0af", mavenArtifact: "com.exasol:exasol-jdbc:26.2.11", notes: "支持在线下载或手动上传 Exasol JDBC JAR"},
+	{key: "informix", displayName: "IBM Informix", displayNameEn: "IBM Informix", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/ibm/informix/jdbc/15.0.1.4/jdbc-15.0.1.4.jar", sha256Hex: "152fe3380e414261266d7bde6bacae348c94b6db0cf16f969d1094368449cec7", mavenArtifact: "com.ibm.informix:jdbc:15.0.1.4", notes: "支持在线下载或手动上传 Informix JDBC JAR"},
+	{key: "databricks-sql", displayName: "Databricks SQL", displayNameEn: "Databricks SQL", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/databricks/databricks-jdbc/3.4.6/databricks-jdbc-3.4.6.jar", sha256Hex: "e9a4c0735804d7d5440232198659ddd7a177f898634d128d9cbdac694a9f8de7", mavenArtifact: "com.databricks:databricks-jdbc:3.4.6", notes: "支持在线下载或手动上传 Databricks JDBC JAR"},
+	{key: "redshift", displayName: "Amazon Redshift", displayNameEn: "Amazon Redshift", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "com/amazon/redshift/redshift-jdbc42/2.3.0/redshift-jdbc42-2.3.0.jar", sha256Hex: "133009e292b583654c45e37bce15947d4e17a60a5804f730cb8abd22320b4295", mavenArtifact: "com.amazon.redshift:redshift-jdbc42:2.3.0", notes: "支持在线下载或手动上传 AWS Redshift JDBC JAR"},
+	{key: "kyuubi", displayName: "Apache Kyuubi", displayNameEn: "Apache Kyuubi", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/kyuubi/kyuubi-hive-jdbc-shaded/1.13.0/kyuubi-hive-jdbc-shaded-1.13.0.jar", sha256Hex: "9a41fcb10709381e811b186802ea317f2b7e2f1ebf4ff2d4e26a7ca9b5239021", mavenArtifact: "org.apache.kyuubi:kyuubi-hive-jdbc-shaded:1.13.0", notes: "支持在线下载 Kyuubi Hive JDBC Shaded JAR"},
+	{key: "dremio", displayName: "Dremio", displayNameEn: "Dremio", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/arrow/flight-sql-jdbc-driver/20.0.0/flight-sql-jdbc-driver-20.0.0.jar", sha256Hex: "dcab7a551324d02bda3ebf2e4e5e29ec62f40d12eb561b8991e144a6bcc7a2a9", mavenArtifact: "org.apache.arrow:flight-sql-jdbc-driver:20.0.0", notes: "支持在线下载 Arrow Flight SQL JDBC JAR"},
+	{key: "phoenix", displayName: "Apache Phoenix", displayNameEn: "Apache Phoenix", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/phoenix/phoenix-queryserver-client/6.0.0/phoenix-queryserver-client-6.0.0.jar", sha256Hex: "94e634ded958525f1dee090999c77ab1d0e7e022ea2767b0c73416cc67c8ebcf", mavenArtifact: "org.apache.phoenix:phoenix-queryserver-client:6.0.0", notes: "支持在线下载 Phoenix QueryServer Client JAR"},
+	{key: "kylin", displayName: "Apache Kylin", displayNameEn: "Apache Kylin", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "org/apache/kylin/kylin-jdbc/5.0.5/kylin-jdbc-5.0.5.jar", sha256Hex: "e4ec598dac5a05b46c0f9f7032068bde6a55fec46a6ed3a35a21880ef14b3c87", mavenArtifact: "org.apache.kylin:kylin-jdbc:5.0.5", notes: "支持在线下载 Kylin JDBC JAR"},
+	{key: "impala", displayName: "Apache Impala", displayNameEn: "Apache Impala", tier: "managed_jdbc", iface: "JDBC", directURL: "https://repository.cloudera.com/repository/cloudera-repos/Impala/ImpalaJDBC42/2.6.26.1031/ImpalaJDBC42-2.6.26.1031.jar", sha256Hex: "22d4f3a39d11e8a75ce335b76c44383c8c66c11bc0bfb0b87f5c3012382b790c", mavenArtifact: "Cloudera ImpalaJDBC42 2.6.26.1031", notes: "支持从 Cloudera 官方仓库在线下载或手动上传 JAR"},
+	{key: "access", displayName: "Microsoft Access", displayNameEn: "Microsoft Access", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "io/github/spannm/ucanaccess/5.2.0/ucanaccess-5.2.0-uber.jar", sha256Hex: "3512cd32fa8b5cd96a37f2bedf1e240a79be26104422476b0f1b915a5dfc8b02", mavenArtifact: "io.github.spannm:ucanaccess:5.2.0", notes: "支持在线下载 UCanAccess Uber JDBC JAR"},
 }
 
 var safeDriverKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -333,11 +351,13 @@ func buildDriverItem(def driverDef, dir string, rt RuntimeInfo) DriverCatalogIte
 		DisplayNameEn: def.displayNameEn,
 		Tier:          def.tier,
 		Interface:     def.iface,
-		Downloadable:  def.mavenRelPath != "",
+		Downloadable:  def.mavenRelPath != "" || def.directURL != "",
 		MavenArtifact: def.mavenArtifact,
 		Notes:         def.notes,
 	}
-	if def.mavenRelPath != "" {
+	if def.directURL != "" {
+		item.MavenURL = def.directURL
+	} else if def.mavenRelPath != "" {
 		item.MavenURL = defaultMavenBase + def.mavenRelPath
 	}
 
@@ -390,6 +410,10 @@ func validateJdbcKey(driverKey string) (driverDef, error) {
 
 // InstallJarBytes validates and atomically stores an uploaded or downloaded JDBC JAR file.
 func InstallJarBytes(driversDir, driverKey, origFileName string, r io.Reader, maxBytes int64) (DriverCatalogItem, error) {
+	return installJarWithSHA(driversDir, driverKey, origFileName, "", r, maxBytes)
+}
+
+func installJarWithSHA(driversDir, driverKey, origFileName, expectedSHA256 string, r io.Reader, maxBytes int64) (DriverCatalogItem, error) {
 	def, err := validateJdbcKey(driverKey)
 	if err != nil {
 		return DriverCatalogItem{}, err
@@ -436,7 +460,9 @@ func InstallJarBytes(driversDir, driverKey, origFileName string, r io.Reader, ma
 		cleanupTmp()
 		return DriverCatalogItem{}, fmt.Errorf("写入驱动文件失败: %w", err)
 	}
-	copied, err := io.Copy(tmp, limited)
+	hasher := sha256.New()
+	_, _ = hasher.Write(header)
+	copied, err := io.Copy(tmp, io.TeeReader(limited, hasher))
 	if err != nil {
 		cleanupTmp()
 		return DriverCatalogItem{}, fmt.Errorf("保存驱动文件失败: %w", err)
@@ -445,6 +471,13 @@ func InstallJarBytes(driversDir, driverKey, origFileName string, r io.Reader, ma
 	if totalWritten > maxBytes {
 		cleanupTmp()
 		return DriverCatalogItem{}, fmt.Errorf("驱动 JAR 文件大小超过上限（%d MiB）", maxBytes/(1024*1024))
+	}
+	if expectedSHA256 != "" {
+		gotHex := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(gotHex, strings.TrimSpace(expectedSHA256)) {
+			cleanupTmp()
+			return DriverCatalogItem{}, fmt.Errorf("驱动 JAR SHA256 校验失败: 期望 %s，实际 %s", expectedSHA256, gotHex)
+		}
 	}
 	if err := tmp.Chmod(0o644); err != nil {
 		cleanupTmp()
@@ -481,31 +514,36 @@ func DownloadMavenJar(ctx context.Context, driversDir, driverKey, mirrorBaseURL 
 	if err != nil {
 		return DriverCatalogItem{}, err
 	}
-	if def.mavenRelPath == "" {
+	if def.mavenRelPath == "" && def.directURL == "" {
 		return DriverCatalogItem{}, fmt.Errorf("%s 为厂商闭源驱动，不支持从公开仓库下载，请手动上传官方 JAR", def.displayName)
 	}
 
-	baseURL := defaultMavenBase
-	if m := strings.TrimSpace(mirrorBaseURL); m != "" {
-		parsed, err := url.Parse(m)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
-			return DriverCatalogItem{}, errors.New("Maven 镜像地址必须为有效的 http/https URL，且不能包含账号凭据")
+	var fullURL string
+	if def.directURL != "" {
+		fullURL = def.directURL
+	} else {
+		baseURL := defaultMavenBase
+		if m := strings.TrimSpace(mirrorBaseURL); m != "" {
+			parsed, err := url.Parse(m)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+				return DriverCatalogItem{}, errors.New("Maven 镜像地址必须为有效的 http/https URL，且不能包含账号凭据")
+			}
+			if !strings.HasSuffix(m, "/") {
+				m += "/"
+			}
+			baseURL = m
 		}
-		if !strings.HasSuffix(m, "/") {
-			m += "/"
-		}
-		baseURL = m
+		fullURL = baseURL + def.mavenRelPath
 	}
 
-	fullURL := baseURL + def.mavenRelPath
-	dlCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	dlCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return DriverCatalogItem{}, fmt.Errorf("构造下载请求失败: %w", err)
 	}
-	client := &http.Client{Timeout: 120 * time.Second}
+	client := &http.Client{Timeout: 180 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return DriverCatalogItem{}, fmt.Errorf("下载驱动失败: %w", err)
@@ -513,10 +551,10 @@ func DownloadMavenJar(ctx context.Context, driversDir, driverKey, mirrorBaseURL 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return DriverCatalogItem{}, fmt.Errorf("Maven 仓库返回 HTTP %d", resp.StatusCode)
+		return DriverCatalogItem{}, fmt.Errorf("驱动仓库返回 HTTP %d", resp.StatusCode)
 	}
-	filename := filepath.Base(def.mavenRelPath)
-	return InstallJarBytes(driversDir, def.key, filename, resp.Body, MaxJarBytes)
+	filename := filepath.Base(fullURL)
+	return installJarWithSHA(driversDir, def.key, filename, def.sha256Hex, resp.Body, MaxJarBytes)
 }
 
 // DeleteJar removes any uploaded/downloaded JARs for driverKey.
