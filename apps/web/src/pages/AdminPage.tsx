@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -13,6 +13,7 @@ import {
   Menu,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -48,6 +49,7 @@ import {
   SendOutlined,
   SettingOutlined,
   TeamOutlined,
+  UploadOutlined,
   UserOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
@@ -154,6 +156,13 @@ export const AdminPage: React.FC = () => {
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<AssetItem | null>(null);
   const [assetForm] = Form.useForm();
+  const formAssetKind = Form.useWatch('assetKind', assetForm);
+  const formDriverKey = Form.useWatch('driverKey', assetForm);
+  const isSshForm = formAssetKind === 'ssh' || formDriverKey === 'ssh';
+  const [sshAuthMode, setSshAuthMode] = useState<'password' | 'private_key' | 'both'>('password');
+  const [sshKeyFileName, setSshKeyFileName] = useState<string>('');
+  const [assetSaving, setAssetSaving] = useState(false);
+  const sshKeyFileInputRef = useRef<HTMLInputElement | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleForm] = Form.useForm();
 
@@ -262,6 +271,8 @@ export const AdminPage: React.FC = () => {
       return;
     }
     setEditingAsset(null);
+    setSshAuthMode('password');
+    setSshKeyFileName('');
     assetForm.resetFields();
     assetForm.setFieldsValue({
       projectId: projects[0]?.id,
@@ -281,6 +292,8 @@ export const AdminPage: React.FC = () => {
       return;
     }
     setEditingAsset(asset);
+    setSshAuthMode('password');
+    setSshKeyFileName('');
     assetForm.resetFields();
     assetForm.setFieldsValue({
       projectId: asset.projectId,
@@ -290,13 +303,39 @@ export const AdminPage: React.FC = () => {
       envTier: asset.envTier,
       host: asset.host,
       port: asset.port,
-      dbName: asset.dbName,
+      dbName: asset.assetKind === 'ssh' || asset.driverKey === 'ssh' ? undefined : asset.dbName,
       username: asset.username,
       readOnly: asset.readOnly,
       recEnabled: asset.recEnabled,
       hideEndpoint: Boolean(asset.hideEndpoint ?? asset.endpointHidden)
     });
     setAssetModalOpen(true);
+  };
+
+  const handleSshKeyFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      showErrorModal({
+        key: 'ssh-key-too-large',
+        title: '私钥文件过大',
+        error: '请选择大小不超过 256 KB 的 OpenSSH / PEM 私钥文件'
+      });
+      return;
+    }
+    try {
+      const content = await file.text();
+      assetForm.setFieldValue('privateKey', content);
+      setSshKeyFileName(file.name);
+      message.success(`已读取私钥文件 ${file.name}`);
+    } catch (err) {
+      showErrorModal({
+        key: 'ssh-key-read-failed',
+        title: '读取本地私钥文件失败',
+        error: err
+      });
+    }
   };
 
   const validatePasswordRule = (val: string) => {
@@ -809,6 +848,19 @@ export const AdminPage: React.FC = () => {
                             </Tag>
                           </Tooltip>
                         )}
+                      {(a.assetKind === 'ssh' || a.driverKey === 'ssh') && a.hasSecret === false && (
+                        <Tooltip title="该 SSH 主机尚未配置密码或私钥，请点击右侧「编辑」设置认证凭据">
+                          <Tag
+                            color="warning"
+                            style={{ margin: 0, cursor: canManageAssets ? 'pointer' : 'default' }}
+                            onClick={() => {
+                              if (canManageAssets) openEditAssetModal(a);
+                            }}
+                          >
+                            未设凭据
+                          </Tag>
+                        </Tooltip>
+                      )}
                     </Space>
                   )
                 },
@@ -2005,31 +2057,63 @@ export const AdminPage: React.FC = () => {
 
       {/* Create / Edit Asset Modal */}
       <Modal
+        width={560}
+        confirmLoading={assetSaving}
         title={
           editingAsset
-            ? `编辑连接 / 填写密码 · ${editingAsset.assetName}`
+            ? `编辑连接 / 凭据 · ${editingAsset.assetName}`
             : '新增资产（凭据将由 AES-256-GCM 加密落盘）'
         }
         open={assetModalOpen}
         onCancel={() => {
+          if (assetSaving) return;
           setAssetModalOpen(false);
           setEditingAsset(null);
+          setSshKeyFileName('');
         }}
         onOk={async () => {
-          const vals = await assetForm.validateFields();
-          if (editingAsset) {
-            await api.updateAsset(editingAsset.id, vals);
-            message.success(`已更新资产 ${vals.assetName || editingAsset.assetName}`);
-          } else {
-            await api.createAsset(vals);
-            message.success(`已新增资产 ${vals.assetName}`);
+          let vals: Record<string, unknown>;
+          try {
+            vals = (await assetForm.validateFields()) as Record<string, unknown>;
+          } catch {
+            return;
           }
-          assetForm.resetFields();
-          setAssetModalOpen(false);
-          setEditingAsset(null);
-          await Promise.all([loadAll(), refreshAssets()]);
+          const payload: Record<string, unknown> = { ...vals };
+          if (vals.assetKind === 'ssh' || vals.driverKey === 'ssh') {
+            delete payload.dbName;
+          }
+          setAssetSaving(true);
+          try {
+            if (editingAsset) {
+              await api.updateAsset(editingAsset.id, payload);
+              message.success(`已更新资产 ${String(vals.assetName || editingAsset.assetName)}`);
+            } else {
+              await api.createAsset(payload);
+              message.success(`已新增资产 ${String(vals.assetName || '')}`);
+            }
+            assetForm.resetFields();
+            setSshKeyFileName('');
+            setAssetModalOpen(false);
+            setEditingAsset(null);
+            await Promise.all([loadAll(), refreshAssets()]);
+          } catch (err) {
+            showErrorModal({
+              key: `admin-save-asset:${editingAsset?.id || 'create'}`,
+              title: editingAsset ? '更新资产配置失败' : '新增资产失败',
+              error: err,
+              asset: editingAsset
+            });
+          } finally {
+            setAssetSaving(false);
+          }
         }}
       >
+        <input
+          ref={sshKeyFileInputRef}
+          type="file"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleSshKeyFileSelected(e)}
+        />
         <Form
           form={assetForm}
           layout="vertical"
@@ -2047,11 +2131,47 @@ export const AdminPage: React.FC = () => {
           </Form.Item>
           <Space style={{ width: '100%' }}>
             <Form.Item name="assetKind" label="类别" style={{ width: 150 }}>
-              <Select options={[{ value: 'database', label: 'Database' }, { value: 'ssh', label: 'SSH Host' }]} />
+              <Select
+                options={[
+                  { value: 'database', label: 'Database' },
+                  { value: 'ssh', label: 'SSH Host' }
+                ]}
+                onChange={(kindVal: string) => {
+                  const curPort = assetForm.getFieldValue('port') as number | undefined;
+                  const curDrv = assetForm.getFieldValue('driverKey') as string | undefined;
+                  if (kindVal === 'ssh') {
+                    assetForm.setFieldsValue({
+                      driverKey: 'ssh',
+                      dbName: undefined,
+                      port: !curPort || [5432, 3306, 1521, 1433, 5236].includes(curPort) ? 22 : curPort
+                    });
+                  } else if (curDrv === 'ssh') {
+                    assetForm.setFieldsValue({
+                      driverKey: 'postgresql',
+                      port: !curPort || curPort === 22 ? 5432 : curPort
+                    });
+                  }
+                }}
+              />
             </Form.Item>
-            <Form.Item name="driverKey" label="驱动类型" style={{ width: 170 }}>
+            <Form.Item name="driverKey" label="驱动类型" style={{ width: 190 }}>
               <Select
                 showSearch
+                onChange={(drvVal: string) => {
+                  const curPort = assetForm.getFieldValue('port') as number | undefined;
+                  if (drvVal === 'ssh') {
+                    assetForm.setFieldsValue({
+                      assetKind: 'ssh',
+                      dbName: undefined,
+                      port: !curPort || [5432, 3306, 1521, 1433, 5236].includes(curPort) ? 22 : curPort
+                    });
+                  } else if (assetForm.getFieldValue('assetKind') === 'ssh') {
+                    assetForm.setFieldsValue({
+                      assetKind: 'database',
+                      port: !curPort || curPort === 22 ? 5432 : curPort
+                    });
+                  }
+                }}
                 options={[
                   { value: 'postgresql', label: 'PostgreSQL' },
                   { value: 'mysql', label: 'MySQL' },
@@ -2080,7 +2200,7 @@ export const AdminPage: React.FC = () => {
                 ]}
               />
             </Form.Item>
-            <Form.Item name="envTier" label="环境分级" style={{ width: 140 }}>
+            <Form.Item name="envTier" label="环境分级" style={{ width: 150 }}>
               <Select
                 options={[
                   { value: 'dev', label: '开发 (Dev)' },
@@ -2092,36 +2212,127 @@ export const AdminPage: React.FC = () => {
             </Form.Item>
           </Space>
           <Space style={{ width: '100%' }}>
-            <Form.Item name="host" label="主机地址" rules={[{ required: true }]} style={{ width: 280 }}>
+            <Form.Item name="host" label="主机地址" rules={[{ required: true }]} style={{ width: 340 }}>
               <Input />
             </Form.Item>
-            <Form.Item name="port" label="端口" style={{ width: 140 }}>
+            <Form.Item name="port" label="端口" style={{ width: 160 }}>
               <InputNumber style={{ width: '100%' }} />
             </Form.Item>
           </Space>
-          <Space style={{ width: '100%' }}>
-            <Form.Item name="dbName" label="默认数据库 / 文件路径" style={{ width: 210 }}>
-              <Input placeholder="postgres / app.db" />
-            </Form.Item>
-            <Form.Item name="username" label="用户名" style={{ width: 210 }}>
-              <Input />
-            </Form.Item>
-          </Space>
-          <Form.Item
-            name="password"
-            label={editingAsset ? '新密码（留空则保持原密码不变）' : '密码（AES-256-GCM 加密存储）'}
-          >
-            <Input.Password placeholder={editingAsset ? '留空不修改' : '输入连接密码'} />
-          </Form.Item>
-          <Form.Item name="recEnabled" label="SSH 录屏覆盖设置">
-            <Select
-              options={[
-                { value: -1, label: '跟随环境策略默认值' },
-                { value: 1, label: '强制开启录屏' },
-                { value: 0, label: '关闭录屏' }
-              ]}
-            />
-          </Form.Item>
+
+          {isSshForm ? (
+            <>
+              <Form.Item name="username" label="用户名">
+                <Input placeholder="root" />
+              </Form.Item>
+
+              <Form.Item label="认证方式">
+                <Segmented
+                  block
+                  value={sshAuthMode}
+                  onChange={(v) => setSshAuthMode(v as 'password' | 'private_key' | 'both')}
+                  options={[
+                    { label: '密码认证', value: 'password' },
+                    { label: '私钥认证', value: 'private_key' },
+                    { label: '密码 + 私钥', value: 'both' }
+                  ]}
+                />
+              </Form.Item>
+
+              {editingAsset?.hasSecret && (
+                <Space direction="vertical" size={6} style={{ width: '100%', marginBottom: 12 }}>
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="当前主机已保存凭据：留空密码或私钥将保留原有配置不变"
+                  />
+                  <Space size={16}>
+                    <Form.Item name="clearPassword" valuePropName="checked" noStyle>
+                      <Checkbox>清除已保存密码</Checkbox>
+                    </Form.Item>
+                    <Form.Item name="clearPrivateKey" valuePropName="checked" noStyle>
+                      <Checkbox>清除已保存私钥</Checkbox>
+                    </Form.Item>
+                  </Space>
+                </Space>
+              )}
+
+              {(sshAuthMode === 'password' || sshAuthMode === 'both') && (
+                <Form.Item
+                  name="password"
+                  label={editingAsset ? '新密码（留空则保持原密码不变）' : 'SSH 密码（AES-256-GCM 加密存储）'}
+                >
+                  <Input.Password placeholder={editingAsset ? '留空不修改' : '输入 SSH 登录密码'} />
+                </Form.Item>
+              )}
+
+              {(sshAuthMode === 'private_key' || sshAuthMode === 'both') && (
+                <>
+                  <Space wrap style={{ marginBottom: 8 }}>
+                    <Button
+                      size="small"
+                      icon={<UploadOutlined />}
+                      onClick={() => sshKeyFileInputRef.current?.click()}
+                    >
+                      选择本地私钥文件
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        assetForm.setFieldValue('privateKey', '');
+                        setSshKeyFileName('');
+                      }}
+                    >
+                      清空私钥
+                    </Button>
+                    {sshKeyFileName && <Tag color="blue">{sshKeyFileName}</Tag>}
+                  </Space>
+                  <Form.Item
+                    name="privateKey"
+                    label="SSH 私钥（OpenSSH / PEM 格式）"
+                    extra="支持 id_ed25519 / id_rsa / .pem 文件导入或直接粘贴；服务端使用 AES-256-GCM 加密保存。"
+                  >
+                    <Input.TextArea
+                      rows={5}
+                      className="qs-mono"
+                      placeholder="粘贴 OpenSSH / PEM 私钥内容，或点击上方「选择本地私钥文件」导入"
+                    />
+                  </Form.Item>
+                  <Form.Item name="passphrase" label="私钥口令（Passphrase，未加密私钥留空）">
+                    <Input.Password placeholder="若私钥设置了口令请填写" />
+                  </Form.Item>
+                </>
+              )}
+
+              <Form.Item name="recEnabled" label="SSH 录屏覆盖设置">
+                <Select
+                  options={[
+                    { value: -1, label: '跟随环境策略默认值' },
+                    { value: 1, label: '强制开启录屏' },
+                    { value: 0, label: '关闭录屏' }
+                  ]}
+                />
+              </Form.Item>
+            </>
+          ) : (
+            <>
+              <Space style={{ width: '100%' }}>
+                <Form.Item name="dbName" label="默认数据库 / 文件路径" style={{ width: 250 }}>
+                  <Input placeholder="postgres / app.db" />
+                </Form.Item>
+                <Form.Item name="username" label="用户名" style={{ width: 250 }}>
+                  <Input />
+                </Form.Item>
+              </Space>
+              <Form.Item
+                name="password"
+                label={editingAsset ? '新密码（留空则保持原密码不变）' : '密码（AES-256-GCM 加密存储）'}
+              >
+                <Input.Password placeholder={editingAsset ? '留空不修改' : '输入连接密码'} />
+              </Form.Item>
+            </>
+          )}
+
           <Form.Item
             name="hideEndpoint"
             label="对普通用户隐藏连接地址 Host/Port/用户名"

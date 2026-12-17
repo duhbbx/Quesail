@@ -782,7 +782,14 @@ export const api = {
   listAssets: async (): Promise<{ items: AssetItem[] }> =>
     ensureItems(await request<{ items?: AssetItem[] | null }>('/assets', { method: 'GET' })),
 
-  createAsset: async (payload: Partial<AssetItem> & { secretPassword?: string; privateKey?: string }): Promise<AssetItem> => {
+  createAsset: async (
+    payload: Partial<AssetItem> & {
+      password?: string;
+      secretPassword?: string;
+      privateKey?: string;
+      passphrase?: string;
+    }
+  ): Promise<AssetItem> => {
     const raw = await request<RawRecord>('/assets', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -790,7 +797,17 @@ export const api = {
     return (raw.asset ?? raw) as AssetItem;
   },
 
-  updateAsset: async (assetId: string, payload: Partial<AssetItem> & { secretPassword?: string }): Promise<AssetItem> => {
+  updateAsset: async (
+    assetId: string,
+    payload: Partial<AssetItem> & {
+      password?: string;
+      secretPassword?: string;
+      privateKey?: string;
+      passphrase?: string;
+      clearPassword?: boolean;
+      clearPrivateKey?: boolean;
+    }
+  ): Promise<AssetItem> => {
     const raw = await request<RawRecord>(`/assets/${assetId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload)

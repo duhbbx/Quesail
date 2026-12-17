@@ -218,9 +218,14 @@ func (s *Server) runAssetDiagnostics(ctx context.Context, asset db.Asset, p *rba
 			res.ConnLatencyMs = time.Since(connStart).Milliseconds()
 			if err != nil {
 				res.ConnOK = false
-				res.ConnMessage = err.Error()
 				if hideEndpoint {
-					res.ConnMessage = "SSH 握手或鉴权失败"
+					if !asset.HasSecret {
+						res.ConnMessage = "该 SSH 主机尚未配置密码或私钥，请联系管理员在资产管理中补充凭据"
+					} else {
+						res.ConnMessage = "SSH 握手或鉴权失败"
+					}
+				} else {
+					res.ConnMessage = err.Error()
 				}
 			} else {
 				res.ServerVersion = string(client.ServerVersion())

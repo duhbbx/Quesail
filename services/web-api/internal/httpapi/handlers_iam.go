@@ -13,6 +13,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/drivers"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
+	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
 )
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -470,9 +471,11 @@ type assetUpsertRequest struct {
 	Options       map[string]string `json:"options"`
 	ReadOnly      *bool             `json:"readOnly"`
 	RecEnabled    *int              `json:"recEnabled"`
-	NetworkZoneID string            `json:"networkZoneId"`
-	JumpProfileID string            `json:"jumpProfileId"`
-	HideEndpoint  *bool             `json:"hideEndpoint"`
+	NetworkZoneID   string            `json:"networkZoneId"`
+	JumpProfileID   string            `json:"jumpProfileId"`
+	HideEndpoint    *bool             `json:"hideEndpoint"`
+	ClearPassword   bool              `json:"clearPassword"`
+	ClearPrivateKey bool              `json:"clearPrivateKey"`
 }
 
 func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
@@ -482,9 +485,23 @@ func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if req.AssetKind == "ssh" || req.DriverKey == "ssh" {
+		req.DBName = ""
+		if req.Port <= 0 {
+			req.Port = 22
+		}
+	}
+	trimmedKey := strings.TrimSpace(req.PrivateKey)
+	if trimmedKey != "" {
+		if err := sshproxy.ValidatePrivateKey(trimmedKey, req.Passphrase); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_private_key", err.Error())
+			return
+		}
+		trimmedKey += "\n"
+	}
 	sec := crypto.SecretBlob{
 		Password:   req.Password,
-		PrivateKey: req.PrivateKey,
+		PrivateKey: trimmedKey,
 		Passphrase: req.Passphrase,
 		Token:      req.Token,
 		Options:    req.Options,
@@ -537,6 +554,7 @@ func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	asset.HideEndpoint = hide
+	asset.HasSecret = asset.SecretBlob != ""
 	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, asset.ID, asset.EnvTier, "rbac", "create_asset", "medium", clientIP(r), map[string]any{"assetName": asset.AssetName})
 	writeJSON(w, http.StatusCreated, map[string]any{"asset": asset})
 }
@@ -577,6 +595,9 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	if req.AssetName != "" {
 		existing.AssetName = req.AssetName
 	}
+	if req.ProjectID != "" {
+		existing.ProjectID = req.ProjectID
+	}
 	if req.AssetKind != "" {
 		existing.AssetKind = req.AssetKind
 	}
@@ -592,7 +613,12 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	if req.Port > 0 {
 		existing.Port = req.Port
 	}
-	if req.DBName != "" {
+	if existing.AssetKind == "ssh" || existing.DriverKey == "ssh" {
+		existing.DBName = ""
+		if existing.Port <= 0 {
+			existing.Port = 22
+		}
+	} else if req.DBName != "" {
 		existing.DBName = req.DBName
 	}
 	if req.Username != "" {
@@ -604,21 +630,60 @@ func (s *Server) handleUpdateAsset(w http.ResponseWriter, r *http.Request) {
 	if req.RecEnabled != nil {
 		existing.RecEnabled = *req.RecEnabled
 	}
-	sec := crypto.SecretBlob{
-		Password:   req.Password,
-		PrivateKey: req.PrivateKey,
-		Passphrase: req.Passphrase,
-		Token:      req.Token,
-		Options:    req.Options,
-	}
-	if sec.HasCredentials() || len(sec.Options) > 0 {
-		blob, err := s.vault.EncryptJSON(sec)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "encrypt_failed", err.Error())
-			return
+	trimmedKey := strings.TrimSpace(req.PrivateKey)
+	hasSecretChanges := req.Password != "" ||
+		trimmedKey != "" ||
+		req.Passphrase != "" ||
+		req.Token != "" ||
+		len(req.Options) > 0 ||
+		req.ClearPassword ||
+		req.ClearPrivateKey
+	if hasSecretChanges {
+		var sec crypto.SecretBlob
+		if existing.SecretBlob != "" {
+			// Best-effort decrypt: if master key rotated, allow saving fresh credentials without blocking.
+			_ = s.vault.DecryptJSON(existing.SecretBlob, &sec)
 		}
-		existing.SecretBlob = blob
+		if req.ClearPassword {
+			sec.Password = ""
+		}
+		if req.Password != "" {
+			sec.Password = req.Password
+		}
+		if req.ClearPrivateKey {
+			sec.PrivateKey = ""
+			sec.Passphrase = ""
+		}
+		if trimmedKey != "" {
+			sec.PrivateKey = trimmedKey + "\n"
+		}
+		if req.Passphrase != "" {
+			sec.Passphrase = req.Passphrase
+		}
+		if req.Token != "" {
+			sec.Token = req.Token
+		}
+		if len(req.Options) > 0 {
+			sec.Options = req.Options
+		}
+		if sec.PrivateKey != "" && (trimmedKey != "" || req.Passphrase != "") {
+			if err := sshproxy.ValidatePrivateKey(sec.PrivateKey, sec.Passphrase); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_private_key", err.Error())
+				return
+			}
+		}
+		if sec.HasCredentials() || len(sec.Options) > 0 {
+			blob, err := s.vault.EncryptJSON(sec)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "encrypt_failed", err.Error())
+				return
+			}
+			existing.SecretBlob = blob
+		} else {
+			existing.SecretBlob = ""
+		}
 	}
+	existing.HasSecret = existing.SecretBlob != ""
 	if err := s.store.UpdateAsset(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "update_failed", err.Error())
 		return

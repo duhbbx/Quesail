@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -30,6 +33,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 	"github.com/quesail/quesail/services/web-api/internal/workflow"
+	"golang.org/x/crypto/ssh"
 )
 
 func setupTestServerWithMock(t *testing.T, mockW *worker.MockClient) (*httptest.Server, *db.Store, recording.RecordingStorage) {
@@ -2326,5 +2330,125 @@ func TestEnrichWorkerErrorDamengAndMissingSecret(t *testing.T) {
 	gotSQLite := enrichWorkerError(sqliteNoSecret, errors.New("authentication failed"))
 	if strings.Contains(gotSQLite, "尚未保存数据库密码") {
 		t.Fatalf("did not expect password hint for local sqlite file asset, got %q", gotSQLite)
+	}
+}
+
+func TestSSHAssetPrivateKeyCreateUpdateAndValidation(t *testing.T) {
+	ts, store, _ := setupTestServerWithMock(t, nil)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username":    "admin",
+		"displayName": "Admin",
+		"email":       "admin@example.com",
+		"password":    "Admin#Strong99",
+	})
+	if resp.StatusCode != 200 && resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. Invalid private key -> 400
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"assetName":  "bad-ssh",
+		"assetKind":  "ssh",
+		"driverKey":  "ssh",
+		"envTier":    "dev",
+		"host":       "10.0.0.10",
+		"port":       22,
+		"username":   "root",
+		"privateKey": "not-a-valid-key",
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for invalid ssh key, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// Generate encrypted Ed25519 key in memory so no static key material is checked in.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	passphrase := "SshKeyPass#2026"
+	encBlock, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte(passphrase))
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyWithPassphrase: %v", err)
+	}
+	encryptedPEM := string(pem.EncodeToMemory(encBlock))
+
+	// 2. Passphrase-protected key without passphrase -> 400 mentioning Passphrase
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"assetName":  "missing-pass-ssh",
+		"assetKind":  "ssh",
+		"driverKey":  "ssh",
+		"envTier":    "dev",
+		"host":       "10.0.0.10",
+		"port":       22,
+		"username":   "root",
+		"privateKey": encryptedPEM,
+	})
+	if resp.StatusCode != 400 || !strings.Contains(string(raw), "Passphrase") {
+		t.Fatalf("expected 400 mentioning Passphrase, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// 3. Valid passphrase-protected key on SSH asset clears dbName and persists secret.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"assetName":  "demo-ssh",
+		"assetKind":  "ssh",
+		"driverKey":  "ssh",
+		"envTier":    "dev",
+		"host":       "10.0.0.10",
+		"port":       32919,
+		"dbName":     "should_be_cleared",
+		"username":   "root",
+		"privateKey": encryptedPEM,
+		"passphrase": passphrase,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ssh asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var created struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	if created.Asset.DBName != "" || !created.Asset.HasSecret {
+		t.Fatalf("expected empty DBName and HasSecret=true, got DBName=%q HasSecret=%v", created.Asset.DBName, created.Asset.HasSecret)
+	}
+
+	// 4. Updating password / assetName must preserve existing PrivateKey & Passphrase.
+	resp, raw = doJSON(t, client, http.MethodPatch, ts.URL+"/api/v1/assets/"+created.Asset.ID, boot.AccessToken, map[string]any{
+		"assetName": "demo-ssh-v2",
+		"password":  "fallback-pw",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("patch password failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	vault, _ := crypto.NewVault(bytes.Repeat([]byte{0x42}, 32))
+	storedAsset, err := store.GetAssetByID(context.Background(), created.Asset.ID)
+	if err != nil {
+		t.Fatalf("GetAssetByID: %v", err)
+	}
+	var sec crypto.SecretBlob
+	if err := vault.DecryptJSON(storedAsset.SecretBlob, &sec); err != nil {
+		t.Fatalf("DecryptJSON: %v", err)
+	}
+	if sec.Password != "fallback-pw" || strings.TrimSpace(sec.PrivateKey) != strings.TrimSpace(encryptedPEM) || sec.Passphrase != passphrase {
+		t.Fatalf("expected merged secrets to preserve privateKey+passphrase and add password")
+	}
+
+	// 5. clearPrivateKey clears privateKey + passphrase while keeping password.
+	resp, raw = doJSON(t, client, http.MethodPatch, ts.URL+"/api/v1/assets/"+created.Asset.ID, boot.AccessToken, map[string]any{
+		"clearPrivateKey": true,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("clearPrivateKey failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	storedAsset, _ = store.GetAssetByID(context.Background(), created.Asset.ID)
+	sec = crypto.SecretBlob{}
+	_ = vault.DecryptJSON(storedAsset.SecretBlob, &sec)
+	if sec.PrivateKey != "" || sec.Passphrase != "" || sec.Password != "fallback-pw" {
+		t.Fatalf("expected privateKey cleared and password preserved, got %+v", sec.HasCredentials())
 	}
 }

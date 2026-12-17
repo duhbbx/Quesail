@@ -74,21 +74,57 @@ export function diagnoseError(rawMsg: string, asset?: AssetItem | null): ErrorDi
     lower.includes('login failed for user') ||
     lower.includes('invalid username/password') ||
     lower.includes('authentication failed') ||
-    msg.includes('用户名或密码错误');
+    lower.includes('unable to authenticate') ||
+    msg.includes('用户名或密码错误') ||
+    msg.includes('SSH 私钥') ||
+    msg.includes('parse ssh private key');
+
+  if (
+    msg.includes('尚未配置密码或私钥') ||
+    lower.includes('no ssh password or private key')
+  ) {
+    return {
+      category: 'missing_password',
+      summary: '该 SSH 主机尚未配置登录密码或私钥凭据。',
+      hints: [
+        '请在「资产管理 → 编辑连接」中选择认证方式（密码 / 私钥 / 密码 + 私钥）。',
+        '支持导入本地 id_ed25519 / id_rsa / .pem 私钥文件或直接粘贴 OpenSSH 私钥文本。',
+      ],
+      driverKey: driverKey || 'ssh',
+    };
+  }
 
   if (
     msg.includes('无法解密该连接的加密凭据') ||
+    msg.includes('无法解密 SSH 凭据') ||
     msg.includes('主密钥已变更') ||
-    lower.includes('decrypt asset credentials')
+    lower.includes('decrypt asset credentials') ||
+    lower.includes('decrypt ssh credentials')
   ) {
     return {
       category: 'decrypt',
-      summary: '无法解密该连接保存的密码凭据（服务主密钥已变更或凭据密文无效）。',
+      summary: '无法解密该连接保存的凭据（服务主密钥已变更或凭据密文无效）。',
       hints: [
-        '请在「资产管理 → 数据源 → 编辑」中重新填写并保存数据库密码。',
+        '请在「资产管理 → 编辑连接」中重新填写密码或导入 SSH 私钥并保存。',
         '容器部署场景请确认挂载卷中的 .master_key 已持久化，避免容器重建后密钥变化。',
       ],
       driverKey,
+    };
+  }
+
+  if (
+    msg.includes('SSH 私钥') ||
+    lower.includes('parse ssh private key') ||
+    (asset?.assetKind === 'ssh' && isAuthError)
+  ) {
+    return {
+      category: 'auth',
+      summary: 'SSH 私钥解析或身份认证未通过。',
+      hints: [
+        '请确认提供的是标准 OpenSSH / PEM 私钥，如受口令保护需同时填写 Passphrase（不支持 .ppk）。',
+        '请核对 SSH 用户名（如 root / ubuntu）及目标主机 ~/.ssh/authorized_keys 是否包含对应公钥。',
+      ],
+      driverKey: driverKey || 'ssh',
     };
   }
 

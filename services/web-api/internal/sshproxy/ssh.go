@@ -138,18 +138,49 @@ type jumpProfileSpec struct {
 	Passphrase  string `json:"passphrase"`
 }
 
+// ValidatePrivateKey checks that a PEM/OpenSSH private key can be parsed with the
+// supplied optional passphrase, returning user-facing Chinese guidance on failure.
+func ValidatePrivateKey(privateKey, passphrase string) error {
+	trimmed := strings.TrimSpace(privateKey)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.Contains(trimmed, "PuTTY-User-Key-File") {
+		return errors.New("暂不支持 PuTTY (.ppk) 格式私钥，请先转换为 OpenSSH / PEM 格式后导入")
+	}
+	var err error
+	if passphrase != "" {
+		_, err = ssh.ParsePrivateKeyWithPassphrase([]byte(trimmed), []byte(passphrase))
+	} else {
+		_, err = ssh.ParsePrivateKey([]byte(trimmed))
+	}
+	if err != nil {
+		var passErr *ssh.PassphraseMissingError
+		if errors.As(err, &passErr) {
+			return errors.New("该 SSH 私钥受口令保护，请同时填写私钥口令（Passphrase）")
+		}
+		return fmt.Errorf("SSH 私钥格式无效或口令不正确，请提供标准 OpenSSH / PEM 私钥: %w", err)
+	}
+	return nil
+}
+
 func buildSSHAuthMethods(password, privateKey, passphrase string) ([]ssh.AuthMethod, error) {
 	var authMethods []ssh.AuthMethod
-	if privateKey != "" {
+	trimmedKey := strings.TrimSpace(privateKey)
+	if trimmedKey != "" {
 		var signer ssh.Signer
 		var err error
 		if passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(privateKey), []byte(passphrase))
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(trimmedKey), []byte(passphrase))
 		} else {
-			signer, err = ssh.ParsePrivateKey([]byte(privateKey))
+			signer, err = ssh.ParsePrivateKey([]byte(trimmedKey))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("parse ssh private key: %w", err)
+			var passErr *ssh.PassphraseMissingError
+			if errors.As(err, &passErr) {
+				return nil, errors.New("该 SSH 私钥受口令保护，请在「资产管理 → 编辑」中填写私钥口令（Passphrase）")
+			}
+			return nil, fmt.Errorf("解析 SSH 私钥失败（请确认提供的是标准 OpenSSH / PEM 私钥及正确口令）: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
 	}
@@ -157,7 +188,7 @@ func buildSSHAuthMethods(password, privateKey, passphrase string) ([]ssh.AuthMet
 		authMethods = append(authMethods, ssh.Password(password))
 	}
 	if len(authMethods) == 0 {
-		return nil, errors.New("no SSH password or private key configured")
+		return nil, errors.New("该 SSH 主机尚未配置密码或私钥，请在「资产管理 → 编辑」中填写密码或导入私钥")
 	}
 	return authMethods, nil
 }
@@ -166,7 +197,7 @@ func (s *Service) buildSSHClientConfig(asset db.Asset) (*ssh.ClientConfig, strin
 	var sec crypto.SecretBlob
 	if asset.SecretBlob != "" {
 		if err := s.vault.DecryptJSON(asset.SecretBlob, &sec); err != nil {
-			return nil, "", sec, fmt.Errorf("decrypt ssh credentials: %w", err)
+			return nil, "", sec, fmt.Errorf("无法解密 SSH 凭据（主密钥已变更），请在资产管理中重新填写密码或导入私钥: %w", err)
 		}
 	}
 	authMethods, err := buildSSHAuthMethods(sec.Password, sec.PrivateKey, sec.Passphrase)
