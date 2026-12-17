@@ -20,6 +20,7 @@ func TestWorkbenchCatalogScopedGrantRootConnectionExpansion(t *testing.T) {
 						{Key: "conn:mongo", Kind: "database", Name: "appdb", Database: "appdb"},
 						{Key: "conn:mongo", Kind: "database", Name: "config", Database: "config"},
 						{Key: "conn:mongo", Kind: "database", Name: "local", Database: "local"},
+						{Key: "conn:mongo", Kind: "serverAccounts", Name: "用户与权限"},
 					},
 				}, nil
 			}
@@ -160,5 +161,20 @@ func TestWorkbenchCatalogScopedGrantRootConnectionExpansion(t *testing.T) {
 	}
 	if len(catOut.Nodes) != 1 || catOut.Nodes[0].Kind != "mongoCollection" || catOut.Nodes[0].Name != "orders" {
 		t.Fatalf("expected [mongoCollection orders], got %+v", catOut.Nodes)
+	}
+
+	// 4) Listing assets as devmongo must sanitize dbName from "admin" to granted "appdb".
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", devTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list assets failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var assetsOut struct {
+		Items []db.Asset `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &assetsOut); err != nil {
+		t.Fatalf("unmarshal assets: %v", err)
+	}
+	if len(assetsOut.Items) != 1 || assetsOut.Items[0].DBName != "appdb" {
+		t.Fatalf("expected sanitized dbName=\"appdb\", got %+v", assetsOut.Items)
 	}
 }

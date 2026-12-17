@@ -154,7 +154,7 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
 		return
 	}
-	if dbName != "" {
+	if dbName != "" && !isRootConnection {
 		prof.Database = dbName
 	}
 	reqID := firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7())
@@ -184,6 +184,8 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, nodeDB, schCandidate, ""); !allowed {
 					continue
 				}
+			case "serverAccounts", "user", "tablespaces":
+				continue
 			case "table", "view", "materializedView", "materialized_view", "mongoCollection", "function", "procedure", "package", "trigger", "sequence", "event":
 				nodeObj := firstString(node.Object, node.Name)
 				nodeSch := firstString(node.Schema, schemaName)

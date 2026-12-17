@@ -295,6 +295,11 @@ func (e *Enforcer) AccessibleProjectIDs(ctx context.Context, p *Principal) ([]st
 	return ids, nil
 }
 
+// MatchWildcardList reports whether target matches any case-insensitive wildcard pattern.
+func MatchWildcardList(target string, patterns []string) bool {
+	return matchWildcardList(target, patterns)
+}
+
 func matchWildcardList(target string, patterns []string) bool {
 	targetLower := strings.ToLower(strings.TrimSpace(target))
 	for _, pat := range patterns {

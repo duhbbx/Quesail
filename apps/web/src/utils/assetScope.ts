@@ -43,6 +43,21 @@ export function getGrantedDatabases(asset?: AssetItem | null): {
 }
 
 /**
+ * Checks whether a candidate database name is permitted by the asset's explicit
+ * fine-grained DB/Schema grants (returns true when unrestricted).
+ */
+export function isDatabaseAllowedByGrants(
+  asset?: AssetItem | null,
+  dbName?: string
+): boolean {
+  const { restricted, databases } = getGrantedDatabases(asset);
+  if (!restricted) return true;
+  const trimmed = (dbName || '').trim();
+  if (!trimmed) return false;
+  return databases.some((pat) => matchesGrantPattern(trimmed, pat));
+}
+
+/**
  * Resolves the safest initial/fallback database name for an asset, ensuring
  * DB-scoped users default to an explicitly granted database instead of an
  * ungranted connection default (e.g. MongoDB "admin" when granted "test").

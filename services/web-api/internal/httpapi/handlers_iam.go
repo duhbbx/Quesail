@@ -377,6 +377,35 @@ func sanitizeAssetForPrincipal(a db.Asset, p *rbac.Principal) db.Asset {
 		a.JumpProfileID = ""
 		a.EndpointHidden = true
 	}
+	if !rbac.CanManageAllAssets(p) && len(a.GrantedScopes) > 0 {
+		hasWildcard := false
+		grantedDBs := make([]string, 0, len(a.GrantedScopes))
+		for _, sc := range a.GrantedScopes {
+			dbPat := strings.TrimSpace(sc.DatabaseName)
+			if dbPat == "*" {
+				hasWildcard = true
+				break
+			}
+			if dbPat != "" {
+				grantedDBs = append(grantedDBs, dbPat)
+			}
+		}
+		if !hasWildcard && len(grantedDBs) > 0 {
+			if a.DBName == "" || !rbac.MatchWildcardList(a.DBName, grantedDBs) {
+				preferred := ""
+				for _, d := range grantedDBs {
+					if !strings.Contains(d, "*") {
+						preferred = d
+						break
+					}
+				}
+				if preferred == "" {
+					preferred = grantedDBs[0]
+				}
+				a.DBName = preferred
+			}
+		}
+	}
 	return a
 }
 

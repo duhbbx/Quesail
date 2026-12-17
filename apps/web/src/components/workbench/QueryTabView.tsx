@@ -75,7 +75,7 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
-import { getGrantedDatabases, resolvePreferredDatabase } from '../../utils/assetScope';
+import { getGrantedDatabases, isDatabaseAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { VirtualResultGrid } from '../VirtualResultGrid';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
@@ -1446,11 +1446,25 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }, [resultSets, result, explainResult, flatPlanRows, diagnostics, errorCount, themeSpec, t, jumpEditorTo, pinnedResults, resultFilter, hiddenCols, activeResultSet]);
 
   const dbOptions = useMemo(() => {
+    const { restricted, databases: grantedDbs } = getGrantedDatabases(asset);
+    if (restricted) {
+      const merged = new Set<string>();
+      databases.forEach((d) => {
+        if (isDatabaseAllowedByGrants(asset, d)) merged.add(d);
+      });
+      grantedDbs.forEach((d) => {
+        if (!d.includes('*')) merged.add(d);
+      });
+      if (database && isDatabaseAllowedByGrants(asset, database)) {
+        merged.add(database);
+      }
+      return Array.from(merged).filter(Boolean);
+    }
     const merged = new Set<string>(databases);
     if (database) merged.add(database);
     if (asset?.dbName) merged.add(asset.dbName);
     return Array.from(merged).filter(Boolean);
-  }, [databases, database, asset?.dbName]);
+  }, [asset, databases, database]);
 
   const editorSection = (
     <div className="qs-flat-pane">
@@ -1637,7 +1651,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             <Select
               size="small"
               style={{ minWidth: 125, maxWidth: 190 }}
-              value={database || dbOptions[0]}
+              value={resolvePreferredDatabase(asset, database) || dbOptions[0]}
               onChange={(nextDb) => onChangeDatabase(nextDb)}
               prefix={<DatabaseOutlined />}
               options={dbOptions.map((d) => ({ value: d, label: d }))}
