@@ -417,6 +417,138 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     }
   }
 
+  // 4. Cursor-context AST refactorings
+  if (cursor != std::string::npos) {
+    // 4a. Extract derived table subquery to CTE
+    for (const auto &parentStmt : compilation.model.queries) {
+      if (parentStmt.kind != StatementKind::Select) continue;
+      for (const auto &tbl : parentStmt.tables) {
+        if (!tbl.query || tbl.alias.empty() || tbl.query > compilation.model.queries.size()) continue;
+        const auto &sub = compilation.model.queries[tbl.query - 1];
+        if (sub.origin.end <= sub.origin.begin || sub.origin.end > source.size()) continue;
+        if (!hasRangeOverlap(sub.origin, cursor)) continue;
+
+        const auto &toks = compilation.tokens;
+        std::optional<std::size_t> openParenIdx;
+        for (std::size_t i = toks.size(); i > 0;) {
+          --i;
+          if (toks[i].kind == TokenKind::Comment || toks[i].kind == TokenKind::End) continue;
+          if (toks[i].range.end <= sub.origin.begin &&
+              toks[i].kind == TokenKind::Symbol && toks[i].value == "(") {
+            openParenIdx = i;
+            break;
+          }
+        }
+        std::optional<std::size_t> closeParenIdx;
+        for (std::size_t i = 0; i < toks.size(); ++i) {
+          if (toks[i].kind == TokenKind::Comment || toks[i].kind == TokenKind::End) continue;
+          if (toks[i].range.begin >= sub.origin.end &&
+              toks[i].kind == TokenKind::Symbol && toks[i].value == ")") {
+            closeParenIdx = i;
+            break;
+          }
+        }
+        if (!openParenIdx || !closeParenIdx) continue;
+
+        std::size_t aliasTokIdx = *closeParenIdx + 1;
+        while (aliasTokIdx < toks.size() && toks[aliasTokIdx].kind == TokenKind::Comment)
+          ++aliasTokIdx;
+        if (aliasTokIdx < toks.size() && toks[aliasTokIdx].kind == TokenKind::Word &&
+            asciiSame(toks[aliasTokIdx].value, "AS")) {
+          ++aliasTokIdx;
+          while (aliasTokIdx < toks.size() && toks[aliasTokIdx].kind == TokenKind::Comment)
+            ++aliasTokIdx;
+        }
+        if (aliasTokIdx >= toks.size() ||
+            (toks[aliasTokIdx].kind != TokenKind::Word && toks[aliasTokIdx].kind != TokenKind::Identifier))
+          continue;
+        if (!asciiSame(stripQuotes(toks[aliasTokIdx].value), tbl.alias)) continue;
+
+        const std::size_t derivedBegin = toks[*openParenIdx].range.begin;
+        const std::size_t derivedEnd = toks[aliasTokIdx].range.end;
+        const ModelStatement *rootStmt = &parentStmt;
+        for (const auto rId : compilation.model.roots) {
+          if (rId >= 1 && rId <= compilation.model.queries.size()) {
+            const auto &cand = compilation.model.queries[rId - 1];
+            if (cand.origin.begin <= parentStmt.origin.begin &&
+                parentStmt.origin.end <= cand.origin.end) {
+              rootStmt = &cand;
+              break;
+            }
+          }
+        }
+        if (rootStmt->origin.begin > derivedBegin) continue;
+
+        const std::string cteIdent = formatIdent(dialect, tbl.alias);
+        const std::string subSql = sliceRange(source, sub.origin);
+        if (subSql.empty()) continue;
+
+        std::optional<TextEdit> cteInsert;
+        if (rootStmt->ctes.empty()) {
+          cteInsert = TextEdit{{rootStmt->origin.begin, rootStmt->origin.begin},
+                               "WITH " + cteIdent + " AS (" + subSql + ")\n"};
+        } else {
+          const auto lastCteQ = rootStmt->ctes.back().query;
+          if (lastCteQ >= 1 && lastCteQ <= compilation.model.queries.size()) {
+            const auto &lastCte = compilation.model.queries[lastCteQ - 1];
+            for (const auto &tk : toks) {
+              if (tk.kind == TokenKind::Symbol && tk.value == ")" &&
+                  tk.range.begin >= lastCte.origin.end && tk.range.end <= derivedBegin) {
+                cteInsert = TextEdit{{tk.range.end, tk.range.end},
+                                     ",\n" + cteIdent + " AS (" + subSql + ")"};
+                break;
+              }
+            }
+          }
+        }
+        if (!cteInsert) continue;
+
+        pushFix({"fix.extract_subquery_to_cte",
+                 "Extract subquery as CTE '" + tbl.alias + "'",
+                 false,
+                 {*cteInsert, TextEdit{{derivedBegin, derivedEnd}, cteIdent}}});
+      }
+    }
+
+    // 4b. Convert IN / NOT IN list to OR / AND chain
+    for (const auto &stmt : compilation.model.queries) {
+      for (const auto &e : stmt.expressions) {
+        if (e.kind != ExprKind::In || e.query != 0 ||
+            e.operands.size() < 3 || e.operands.size() > 9 ||
+            e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
+            !hasRangeOverlap(e.origin, cursor))
+          continue;
+        const std::string lhs = sliceRange(source, stmt.expressions[e.operands.front()].origin);
+        if (lhs.empty()) continue;
+        const bool neg = upperFold(e.value).find("NOT") != std::string::npos;
+        const std::string op = neg ? " <> " : " = ";
+        const std::string joiner = neg ? " AND " : " OR ";
+        std::string replacement = "(";
+        bool validItems = true;
+        for (std::size_t idx = 1; idx < e.operands.size(); ++idx) {
+          const auto rhsId = e.operands[idx];
+          if (rhsId >= stmt.expressions.size()) {
+            validItems = false;
+            break;
+          }
+          const std::string item = sliceRange(source, stmt.expressions[rhsId].origin);
+          if (item.empty()) {
+            validItems = false;
+            break;
+          }
+          if (idx > 1) replacement += joiner;
+          replacement += lhs + op + item;
+        }
+        if (!validItems) continue;
+        replacement += ")";
+        pushFix({"fix.in_list_to_or_chain",
+                 neg ? "Convert NOT IN list to AND chain" : "Convert IN list to OR chain",
+                 false,
+                 {{e.origin, replacement}}});
+      }
+    }
+  }
+
   return fixes;
 }
 

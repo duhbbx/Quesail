@@ -11429,6 +11429,70 @@ int main() {
       check(sawEmail && sawLike && sawAnd && sawStmt,
             "AST selection chain must expand email -> LIKE expr -> AND expr -> full statement");
     }
+    // Phase 20B: AST refactoring quick fixes (extract subquery to CTE, IN/NOT IN -> OR/AND)
+    {
+      auto applyQuickFix = [](std::string sql, const std::vector<TextEdit> &edits) {
+        auto sorted = edits;
+        std::sort(sorted.begin(), sorted.end(), [](const TextEdit &a, const TextEdit &b) {
+          return a.range.begin != b.range.begin ? a.range.begin > b.range.begin : a.range.end > b.range.end;
+        });
+        for (const auto &e : sorted)
+          sql.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+        return sql;
+      };
+
+      const std::string subSql = "SELECT s.id FROM (SELECT id FROM users WHERE id > 0) AS s";
+      auto subComp = compile(pg, subSql, {}, &c, {"app", "public", pg});
+      check(subComp && subComp->ok(), "subquery refactoring input failed to compile");
+      const auto subFixes = computeSqlQuickFixes(pg, subSql, *subComp, &c, {"app", "public", pg},
+                                                 subSql.find("FROM users"));
+      const auto subIt = std::find_if(subFixes.begin(), subFixes.end(), [](const QuickFix &f) {
+        return f.id == "fix.extract_subquery_to_cte";
+      });
+      check(subIt != subFixes.end(), "missing fix.extract_subquery_to_cte");
+      const std::string subOut = applyQuickFix(subSql, subIt->edits);
+      const auto subRecomp = compile(pg, subOut, {}, &c, {"app", "public", pg});
+      check(subRecomp && subRecomp->ok() && subOut.find("WITH s AS (") == 0,
+            "extracted CTE query must compile cleanly, got: " + subOut);
+
+      const std::string withSubSql =
+          "WITH base AS (SELECT id FROM users) SELECT s.id FROM (SELECT id FROM base) s";
+      auto withSubComp = compile(pg, withSubSql, {}, &c, {"app", "public", pg});
+      check(withSubComp && withSubComp->ok(), "WITH+subquery refactoring input failed");
+      const auto withSubFixes = computeSqlQuickFixes(pg, withSubSql, *withSubComp, &c, {"app", "public", pg},
+                                                     withSubSql.find("FROM base"));
+      const auto withSubIt = std::find_if(withSubFixes.begin(), withSubFixes.end(), [](const QuickFix &f) {
+        return f.id == "fix.extract_subquery_to_cte";
+      });
+      check(withSubIt != withSubFixes.end(), "missing fix.extract_subquery_to_cte inside WITH query");
+      const std::string withSubOut = applyQuickFix(withSubSql, withSubIt->edits);
+      const auto withSubRecomp = compile(pg, withSubOut, {}, &c, {"app", "public", pg});
+      check(withSubRecomp && withSubRecomp->ok(), "appended CTE query must compile, got: " + withSubOut);
+
+      const std::string inSql = "SELECT id FROM users WHERE id IN (1, 2, 3)";
+      auto inComp = compile(pg, inSql, {}, &c, {"app", "public", pg});
+      const auto inFixes = computeSqlQuickFixes(pg, inSql, *inComp, &c, {"app", "public", pg},
+                                                inSql.find("IN"));
+      const auto inIt = std::find_if(inFixes.begin(), inFixes.end(), [](const QuickFix &f) {
+        return f.id == "fix.in_list_to_or_chain";
+      });
+      check(inIt != inFixes.end(), "missing fix.in_list_to_or_chain");
+      const std::string inOut = applyQuickFix(inSql, inIt->edits);
+      check(inOut == "SELECT id FROM users WHERE (id = 1 OR id = 2 OR id = 3)",
+            "IN -> OR rewrite mismatch: " + inOut);
+
+      const std::string notInSql = "SELECT id FROM users WHERE id NOT IN (4, 5)";
+      auto notInComp = compile(pg, notInSql, {}, &c, {"app", "public", pg});
+      const auto notInFixes = computeSqlQuickFixes(pg, notInSql, *notInComp, &c, {"app", "public", pg},
+                                                   notInSql.find("NOT IN"));
+      const auto notInIt = std::find_if(notInFixes.begin(), notInFixes.end(), [](const QuickFix &f) {
+        return f.id == "fix.in_list_to_or_chain";
+      });
+      check(notInIt != notInFixes.end(), "missing fix.in_list_to_or_chain for NOT IN");
+      const std::string notInOut = applyQuickFix(notInSql, notInIt->edits);
+      check(notInOut == "SELECT id FROM users WHERE (id <> 4 AND id <> 5)",
+            "NOT IN -> AND rewrite mismatch: " + notInOut);
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

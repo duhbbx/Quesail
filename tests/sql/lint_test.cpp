@@ -343,6 +343,60 @@ int main() {
             "Directive inside string literal must NEVER suppress lint rules");
     }
 
+    // 19. Phase 20A: INSERT column list / arity, DISTINCT ORDER BY, duplicate alias, UNION arity
+    {
+      // 19a. lint.insert_without_column_list + fix.insert_add_column_list
+      const std::string insNoCols = "INSERT INTO orders VALUES (1, 2, 3)";
+      const auto dIns1 = runLint(c::Dialect::PostgreSQL, insNoCols);
+      const auto *rInsCols = findRule(dIns1, "lint.insert_without_column_list");
+      check(rInsCols && rInsCols->severity == c::DiagnosticSeverity::Hint &&
+                !rInsCols->quickFixes.empty() && rInsCols->quickFixes.front().id == "fix.insert_add_column_list",
+            "INSERT without column list must offer fix.insert_add_column_list");
+      const std::string insFixed = applyEdits(insNoCols, rInsCols->quickFixes.front().edits);
+      check(insFixed == "INSERT INTO orders (order_id, user_id, status) VALUES (1, 2, 3)",
+            "fix.insert_add_column_list got: " + insFixed);
+      const auto dInsFixed = runLint(c::Dialect::PostgreSQL, insFixed);
+      check(findRule(dInsFixed, "lint.insert_without_column_list") == nullptr,
+            "INSERT with explicit column list must not warn");
+
+      // 19b. lint.insert_column_value_mismatch
+      const auto dInsBad = runLint(c::Dialect::PostgreSQL, "INSERT INTO orders (order_id, user_id) VALUES (1)");
+      check(findRule(dInsBad, "lint.insert_column_value_mismatch") != nullptr,
+            "INSERT with fewer values than target columns must warn");
+      check(findRule(dIns1, "lint.insert_column_value_mismatch") == nullptr,
+            "INSERT matching table column count must not trigger arity mismatch");
+
+      // 19c. lint.distinct_order_by_mismatch
+      const auto dDistBad = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT DISTINCT age FROM users ORDER BY username");
+      check(findRule(dDistBad, "lint.distinct_order_by_mismatch") != nullptr,
+            "SELECT DISTINCT ordering by non-projected column must warn");
+      const auto dDistOk = runLint(c::Dialect::PostgreSQL,
+                                   "SELECT DISTINCT age, username FROM users ORDER BY username");
+      check(findRule(dDistOk, "lint.distinct_order_by_mismatch") == nullptr,
+            "SELECT DISTINCT ordering by projected column must not warn");
+
+      // 19d. lint.duplicate_projection_alias
+      const auto dDup = runLint(c::Dialect::PostgreSQL,
+                                "SELECT id AS x, age AS x FROM users");
+      check(findRule(dDup, "lint.duplicate_projection_alias") != nullptr,
+            "Duplicate SELECT output alias must warn");
+      const auto dUnique = runLint(c::Dialect::PostgreSQL,
+                                   "SELECT id AS x, age AS y FROM users");
+      check(findRule(dUnique, "lint.duplicate_projection_alias") == nullptr,
+            "Distinct SELECT output aliases must not warn");
+
+      // 19e. lint.union_branch_arity_mismatch
+      const auto dUnionBad = runLint(c::Dialect::PostgreSQL,
+                                     "SELECT id FROM users UNION SELECT order_id, user_id FROM orders");
+      check(findRule(dUnionBad, "lint.union_branch_arity_mismatch") != nullptr,
+            "UNION branch arity mismatch must warn");
+      const auto dUnionOk = runLint(c::Dialect::PostgreSQL,
+                                    "SELECT id FROM users UNION SELECT order_id FROM orders");
+      check(findRule(dUnionOk, "lint.union_branch_arity_mismatch") == nullptr,
+            "Matched UNION branch arity must not warn");
+    }
+
     std::cout << "PASS SQL static lint engine (all rules, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {

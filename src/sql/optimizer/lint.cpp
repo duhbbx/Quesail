@@ -1109,6 +1109,185 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         emit(std::move(d));
       }
     }
+
+    // 11. lint.insert_without_column_list + 12. lint.insert_column_value_mismatch
+    if (stmt.kind == StatementKind::Insert && !stmt.rows.empty()) {
+      std::shared_ptr<const TableDefinition> targetDef;
+      if (stmt.target) {
+        if (stmt.target->definition) targetDef = stmt.target->definition;
+        else if (catalog && !stmt.target->name.empty()) {
+          if (auto found = catalog->findTable(stmt.context, stmt.target->name))
+            targetDef = std::make_shared<const TableDefinition>(std::move(*found));
+        }
+      }
+      auto formatLintIdent = [&](const std::string &name) -> std::string {
+        if (name.empty()) return name;
+        const unsigned char c0 = static_cast<unsigned char>(name.front());
+        bool simple = (std::isalpha(c0) || c0 == '_');
+        for (std::size_t idx = 1; simple && idx < name.size(); ++idx) {
+          const unsigned char ch = static_cast<unsigned char>(name[idx]);
+          if (!std::isalnum(ch) && ch != '_') simple = false;
+        }
+        if (simple) return name;
+        if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB || dialect == Dialect::TiDB ||
+            dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql)
+          return "`" + name + "`";
+        if (dialect == Dialect::SQLServer || dialect == Dialect::Access) return "[" + name + "]";
+        return "\"" + name + "\"";
+      };
+
+      std::size_t visibleTargetCols = 0;
+      if (targetDef && targetDef->complete) {
+        for (const auto &col : targetDef->columns)
+          if (!col.hidden) ++visibleTargetCols;
+      }
+
+      if (stmt.columns.empty() && stmt.target && validRange(source, stmt.target->sourceNameOrigin) &&
+          allow("lint.insert_without_column_list")) {
+        Diagnostic d{DiagnosticCode::InvalidQueryShape, stmt.target->sourceNameOrigin,
+                     "INSERT without explicit column list is fragile; specify target columns",
+                     {}, {}, DiagnosticSeverity::Hint, "lint.insert_without_column_list"};
+        if (targetDef && targetDef->complete && visibleTargetCols > 0) {
+          std::string colList = " (";
+          bool first = true;
+          for (const auto &col : targetDef->columns) {
+            if (col.hidden) continue;
+            if (!first) colList += ", ";
+            first = false;
+            colList += formatLintIdent(col.name);
+          }
+          colList += ")";
+          const std::size_t insAt = stmt.target->sourceNameOrigin.end;
+          d.quickFixes.push_back({"fix.insert_add_column_list",
+                                  "Add explicit column list",
+                                  true,
+                                  {{{insAt, insAt}, colList}}});
+        }
+        emit(std::move(d));
+      }
+
+      if (allow("lint.insert_column_value_mismatch")) {
+        const std::size_t expectedArity = !stmt.columns.empty() ? stmt.columns.size() : visibleTargetCols;
+        if (expectedArity > 0) {
+          for (const auto &row : stmt.rows) {
+            if (row.empty() || row.size() == expectedArity) continue;
+            SourceRange rowRange = stmt.origin;
+            if (row.front() < stmt.expressions.size() && row.back() < stmt.expressions.size()) {
+              const auto r0 = stmt.expressions[row.front()].origin;
+              const auto r1 = stmt.expressions[row.back()].origin;
+              if (validRange(source, r0) && validRange(source, r1) && r0.begin <= r1.end)
+                rowRange = {r0.begin, r1.end};
+            }
+            emit(Diagnostic{DiagnosticCode::InvalidQueryShape, rowRange,
+                            "INSERT VALUES row has " + std::to_string(row.size()) +
+                                " value(s), expected " + std::to_string(expectedArity),
+                            {}, {}, DiagnosticSeverity::Warning, "lint.insert_column_value_mismatch"});
+          }
+        }
+      }
+    }
+
+    // 13. lint.distinct_order_by_mismatch
+    if (stmt.kind == StatementKind::Select && stmt.distinct && !stmt.orderBy.empty() &&
+        !stmt.projections.empty() && allow("lint.distinct_order_by_mismatch")) {
+      bool hasStar = false;
+      std::unordered_set<std::string> projKeys;
+      auto trimUpper = [&](std::string s) {
+        std::size_t b = 0, e = s.size();
+        while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+        return upperFold(s.substr(b, e - b));
+      };
+      for (const auto &proj : stmt.projections) {
+        if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
+        const auto &pe = stmt.expressions[proj.expression];
+        if (pe.kind == ExprKind::Star) {
+          hasStar = true;
+          break;
+        }
+        if (!proj.alias.empty()) projKeys.insert(upperFold(proj.alias));
+        if (pe.kind == ExprKind::Name && !pe.name.empty())
+          projKeys.insert(upperFold(pe.name.back()));
+        if (validRange(source, pe.origin))
+          projKeys.insert(trimUpper(sliceSource(source, pe.origin)));
+      }
+      if (!hasStar) {
+        for (const auto &item : stmt.orderBy) {
+          if (!item.expression || item.expression >= stmt.expressions.size()) continue;
+          const auto &oe = stmt.expressions[item.expression];
+          if (oe.kind == ExprKind::Number) continue;
+          bool matched = false;
+          if (oe.kind == ExprKind::Name && !oe.name.empty() &&
+              projKeys.count(upperFold(oe.name.back())) > 0) {
+            matched = true;
+          }
+          if (!matched && validRange(source, oe.origin) &&
+              projKeys.count(trimUpper(sliceSource(source, oe.origin))) > 0) {
+            matched = true;
+          }
+          if (!matched) {
+            SourceRange r = validRange(source, oe.origin) ? oe.origin : stmt.origin;
+            emit(Diagnostic{DiagnosticCode::InvalidQueryShape, r,
+                            "ORDER BY expression is not present in SELECT DISTINCT projection list",
+                            {}, {}, DiagnosticSeverity::Warning, "lint.distinct_order_by_mismatch"});
+          }
+        }
+      }
+    }
+
+    // 14. lint.duplicate_projection_alias
+    if (stmt.kind == StatementKind::Select && stmt.projections.size() >= 2 &&
+        allow("lint.duplicate_projection_alias")) {
+      std::unordered_set<std::string> seenNames;
+      for (const auto &proj : stmt.projections) {
+        if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
+        const auto &pe = stmt.expressions[proj.expression];
+        if (pe.kind == ExprKind::Star) continue;
+        std::string outName;
+        if (!proj.alias.empty()) outName = upperFold(proj.alias);
+        else if (pe.kind == ExprKind::Name && !pe.name.empty()) outName = upperFold(pe.name.back());
+        if (outName.empty()) continue;
+        if (!seenNames.insert(outName).second) {
+          SourceRange r = validRange(source, pe.origin) ? pe.origin : stmt.origin;
+          emit(Diagnostic{DiagnosticCode::InvalidQueryShape, r,
+                          "Duplicate output column name '" +
+                              (!proj.alias.empty() ? proj.alias : pe.name.back()) + "' in SELECT list",
+                          {}, {}, DiagnosticSeverity::Warning, "lint.duplicate_projection_alias"});
+        }
+      }
+    }
+
+    // 15. lint.union_branch_arity_mismatch
+    if (stmt.setOperation && stmt.setOperation->left && stmt.setOperation->right &&
+        allow("lint.union_branch_arity_mismatch")) {
+      const auto leftId = stmt.setOperation->left;
+      const auto rightId = stmt.setOperation->right;
+      if (leftId >= 1 && leftId <= compilation.model.queries.size() &&
+          rightId >= 1 && rightId <= compilation.model.queries.size()) {
+        const auto &leftQ = compilation.model.queries[leftId - 1];
+        const auto &rightQ = compilation.model.queries[rightId - 1];
+        auto explicitArity = [](const ModelStatement &q) -> std::optional<std::size_t> {
+          if (q.setOperation || q.valuesQuery || q.projections.empty()) return std::nullopt;
+          for (const auto &p : q.projections) {
+            if (p.expression && p.expression < q.expressions.size() &&
+                q.expressions[p.expression].kind == ExprKind::Star)
+              return std::nullopt;
+          }
+          return q.projections.size();
+        };
+        const auto lArity = explicitArity(leftQ);
+        const auto rArity = explicitArity(rightQ);
+        if (lArity && rArity && *lArity != *rArity) {
+          SourceRange r = validRange(source, stmt.setOperation->origin)
+                              ? stmt.setOperation->origin
+                              : (validRange(source, rightQ.origin) ? rightQ.origin : stmt.origin);
+          emit(Diagnostic{DiagnosticCode::InvalidQueryShape, r,
+                          "Set operation branches return different column counts (" +
+                              std::to_string(*lArity) + " vs " + std::to_string(*rArity) + ")",
+                          {}, {}, DiagnosticSeverity::Warning, "lint.union_branch_arity_mismatch"});
+        }
+      }
+    }
   }
 
   return out;
