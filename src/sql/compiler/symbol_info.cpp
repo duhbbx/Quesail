@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <cctype>
@@ -513,6 +514,20 @@ std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
                                                   std::size_t offset) {
   const auto *tok = findTokenAt(compilation.tokens, offset);
   if (!tok) return {};
+
+  const auto graph = SqlSymbolGraph::build(dialect, source, compilation);
+  if (const auto *sym = graph.symbolAtOffset(offset)) {
+    const auto refs = graph.referencesFor(sym->id);
+    if (!refs.empty()) {
+      std::vector<SourceRange> out;
+      out.reserve(refs.size());
+      for (const auto &ref : refs) {
+        if (ref.range.end > ref.range.begin) out.push_back(ref.range);
+      }
+      if (!out.empty()) return out;
+    }
+  }
+
   NameResolutionContext emptyCtx;
   const auto info = inspectSqlSymbol(dialect, source, compilation, nullptr, emptyCtx, offset);
   std::vector<SourceRange> ranges;
