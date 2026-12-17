@@ -52,14 +52,11 @@ func ValidateGraph(g Graph) ValidationResult {
 		case NodeEnd:
 			ends = append(ends, n)
 		case NodeApproval:
-			mode := strings.ToLower(strings.TrimSpace(n.Data.Mode))
-			if mode == "" {
-				mode = ApprovalSingle
-			}
+			mode := n.Data.EffectiveMode()
 			if mode != ApprovalSingle && mode != ApprovalAll && mode != ApprovalAny {
-				addIssue("invalid_approval_mode", n.ID, fmt.Sprintf("审批节点 %s 模式无效: %s", n.ID, n.Data.Mode))
+				addIssue("invalid_approval_mode", n.ID, fmt.Sprintf("审批节点 %s 模式无效: %s", n.ID, mode))
 			}
-			if len(n.Data.AssigneeRoles) == 0 && len(n.Data.AssigneeUsers) == 0 && !n.Data.ProjectOwner {
+			if len(n.Data.EffectiveAssigneeRoles()) == 0 && len(n.Data.AssigneeUsers) == 0 && !n.Data.ProjectOwner {
 				addIssue("missing_approver", n.ID, fmt.Sprintf("审批节点 %s 未配置审批人或角色", n.ID))
 			}
 		case NodePolicyCheck, NodeCondition, NodeNotify, NodeExecute:

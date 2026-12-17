@@ -44,6 +44,9 @@ func (n Node) EffectiveKind() string {
 	if k == "" {
 		k = strings.ToLower(strings.TrimSpace(n.Type))
 	}
+	if k == "cc_notify" {
+		return NodeNotify
+	}
 	return k
 }
 
@@ -52,11 +55,36 @@ type NodeData struct {
 	Kind          string   `json:"kind,omitempty"`
 	Label         string   `json:"label,omitempty"`
 	Mode          string   `json:"mode,omitempty"`          // single | all | any
+	ApprovalMode  string   `json:"approvalMode,omitempty"`  // frontend alias for Mode
 	AssigneeRoles []string `json:"assigneeRoles,omitempty"` // e.g. ["dba", "reviewer"]
+	ApproverRoles []string `json:"approverRoles,omitempty"` // frontend alias for AssigneeRoles
 	AssigneeUsers []string `json:"assigneeUsers,omitempty"` // specific user IDs
 	ProjectOwner  bool     `json:"projectOwner,omitempty"`
-	ExecMode      string   `json:"execMode,omitempty"`   // manual | auto | scheduled
-	WebhookURL    string   `json:"webhookUrl,omitempty"` // for notify node
+	ExecMode      string   `json:"execMode,omitempty"`      // manual | auto | scheduled
+	WebhookURL    string   `json:"webhookUrl,omitempty"`    // for notify node
+	CCChannel     string   `json:"ccChannel,omitempty"`     // webhook | email
+	CCTarget      string   `json:"ccTarget,omitempty"`
+	ConditionExpr string   `json:"conditionExpr,omitempty"`
+}
+
+// EffectiveMode returns the normalized approval resolution mode.
+func (d NodeData) EffectiveMode() string {
+	m := strings.ToLower(strings.TrimSpace(d.Mode))
+	if m == "" {
+		m = strings.ToLower(strings.TrimSpace(d.ApprovalMode))
+	}
+	if m == "" {
+		return ApprovalSingle
+	}
+	return m
+}
+
+// EffectiveAssigneeRoles returns configured approver role codes across canonical and alias fields.
+func (d NodeData) EffectiveAssigneeRoles() []string {
+	if len(d.AssigneeRoles) > 0 {
+		return d.AssigneeRoles
+	}
+	return d.ApproverRoles
 }
 
 // Edge represents a directed transition between React Flow nodes.

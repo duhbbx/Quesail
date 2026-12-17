@@ -582,3 +582,66 @@ func TestCreateAndFilterDDLDMLTicketsHTTP(t *testing.T) {
 		t.Fatalf("expected 1 dml_change item, got %+v", listOut.Items)
 	}
 }
+
+func TestWorkflowPresetsListAndApplyHTTP(t *testing.T) {
+	ts, _, _ := setupTestServerWithMock(t, &worker.MockClient{})
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workflows/presets", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list workflow presets failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var presetsOut struct {
+		Items []struct {
+			Key       string `json:"key"`
+			Installed bool   `json:"installed"`
+			NodeCount int    `json:"nodeCount"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &presetsOut)
+	if len(presetsOut.Items) != 6 {
+		t.Fatalf("expected 6 presets, got %d (%s)", len(presetsOut.Items), string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows/presets/apply", boot.AccessToken, map[string]any{
+		"presetKey": "preset_prod_ddl_strict_all",
+		"publish":   true,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("apply preset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var applyOut struct {
+		Template db.WorkflowTemplate `json:"template"`
+		Version  db.WorkflowVersion  `json:"version"`
+	}
+	_ = json.Unmarshal(raw, &applyOut)
+	if applyOut.Template.ActiveVerID == "" || !applyOut.Template.IsEnabled || applyOut.Version.VerNum != 1 {
+		t.Fatalf("expected published active template, got tpl=%+v ver=%+v", applyOut.Template, applyOut.Version)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows/presets/apply", boot.AccessToken, map[string]any{
+		"applyAll": true,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("applyAll presets failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var allOut struct {
+		Created []db.WorkflowTemplate `json:"created"`
+		Skipped []string              `json:"skipped"`
+	}
+	_ = json.Unmarshal(raw, &allOut)
+	if len(allOut.Created) != 5 || len(allOut.Skipped) != 1 {
+		t.Fatalf("expected 5 created & 1 skipped on applyAll, got created=%d skipped=%v", len(allOut.Created), allOut.Skipped)
+	}
+}

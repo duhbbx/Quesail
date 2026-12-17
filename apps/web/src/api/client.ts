@@ -83,6 +83,7 @@ import type {
   UserAssetGrant,
   UserItem,
   WarmMetadataResponse,
+  WorkflowPresetItem,
   WorkflowTemplate,
   WorkflowValidationResponse,
   WorkflowVersion
@@ -1489,14 +1490,40 @@ export const api = {
     };
   },
 
+  listWorkflowPresets: async (): Promise<{ items: WorkflowPresetItem[] }> => {
+    const raw = await request<{ items?: WorkflowPresetItem[] | null }>('/workflows/presets', { method: 'GET' });
+    return { items: Array.isArray(raw.items) ? raw.items : [] };
+  },
+
+  applyWorkflowPreset: async (payload: {
+    presetKey?: string;
+    applyAll?: boolean;
+    publish?: boolean;
+    customName?: string;
+  }): Promise<{
+    template?: WorkflowTemplate;
+    version?: WorkflowVersion;
+    created?: WorkflowTemplate[];
+    skipped?: string[];
+  }> => {
+    return request('/workflows/presets/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
   validateWorkflow: async (workflowId: string, graphJson: WorkflowTemplate['draftGraph']): Promise<WorkflowValidationResponse> => {
     const raw = await request<RawRecord>(`/workflows/${workflowId}/validate`, {
       method: 'POST',
       body: JSON.stringify({ graph: graphJson })
     });
+    const issues = Array.isArray(raw.issues)
+      ? raw.issues.map((i: RawRecord) => String(i?.message || i?.code || '')).filter(Boolean)
+      : [];
+    const rawErrors = Array.isArray(raw.errors) ? raw.errors.map(String) : [];
     return {
       valid: Boolean(raw.valid),
-      errors: Array.isArray(raw.errors) ? raw.errors : [],
+      errors: rawErrors.length > 0 ? rawErrors : issues,
       warnings: Array.isArray(raw.warnings) ? raw.warnings : []
     };
   },

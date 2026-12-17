@@ -25,6 +25,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/sshproxy"
 	"github.com/quesail/quesail/services/web-api/internal/ticket"
 	"github.com/quesail/quesail/services/web-api/internal/worker"
+	"github.com/quesail/quesail/services/web-api/internal/workflow"
 )
 
 func main() {
@@ -47,6 +48,10 @@ func main() {
 			log.Fatalf("import-quesail failed: %v", err)
 		}
 		return
+	}
+
+	if err := seedBuiltinWorkflowPresets(rootCtx, store); err != nil {
+		log.Printf("warning: seed built-in workflow presets failed: %v", err)
 	}
 
 	vault, err := crypto.NewVault(cfg.MasterKey, cfg.PrevMasterKey)
@@ -125,6 +130,43 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func seedBuiltinWorkflowPresets(ctx context.Context, store *db.Store) error {
+	tpls, err := store.ListWorkflowTemplates(ctx)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool, len(tpls))
+	for _, t := range tpls {
+		existing[t.TplName] = true
+	}
+	seeded := 0
+	for _, p := range workflow.BuiltInPresets() {
+		if existing[p.Name] {
+			continue
+		}
+		matchRaw, _ := json.Marshal(p.Match)
+		graphRaw, _ := json.Marshal(p.Graph)
+		tpl, _, err := store.SaveWorkflowDraft(ctx, db.WorkflowTemplate{
+			TplName:   p.Name,
+			IsEnabled: p.AutoPublish,
+			MatchJSON: matchRaw,
+		}, graphRaw, "system")
+		if err != nil {
+			return err
+		}
+		if p.AutoPublish {
+			if _, err := store.PublishWorkflowVersion(ctx, tpl.ID, graphRaw, "system"); err != nil {
+				return err
+			}
+		}
+		seeded++
+	}
+	if seeded > 0 {
+		log.Printf("seeded %d built-in workflow preset templates", seeded)
+	}
+	return nil
 }
 
 func runImportQuesail(ctx context.Context, store *db.Store, source string, stdin io.Reader, stdout io.Writer) error {

@@ -663,13 +663,16 @@ export interface WorkflowNodeConfig {
   label: string;
   kind: WorkflowNodeKind;
   approvalMode?: 'single' | 'all' | 'any';
+  mode?: 'single' | 'all' | 'any';
   approverType?: 'role' | 'users' | 'project_owner';
   approverRoles?: string[];
+  assigneeRoles?: string[];
   approverUsers?: string[];
   conditionExpr?: string;
   isDefaultBranch?: boolean;
   ccChannel?: 'webhook' | 'email';
   ccTarget?: string;
+  webhookUrl?: string;
   execMode?: 'manual' | 'auto' | 'scheduled';
   notes?: string;
 }
@@ -691,6 +694,7 @@ export interface WorkflowGraphEdge {
     isDefault?: boolean;
     envTiers?: EnvTier[];
     ticketKinds?: TicketKind[];
+    riskLevels?: RiskLevel[];
     requireDdl?: boolean;
   };
 }
@@ -732,6 +736,28 @@ export interface WorkflowValidationResponse {
   valid: boolean;
   errors: string[];
   warnings: string[];
+}
+
+export type WorkflowPresetComplexity = 'simple' | 'standard' | 'advanced';
+
+export interface WorkflowPresetItem {
+  key: string;
+  name: string;
+  complexity: WorkflowPresetComplexity;
+  complexityLabel: string;
+  summary: string;
+  tags: string[];
+  autoPublish: boolean;
+  installed: boolean;
+  nodeCount: number;
+  match: {
+    envTiers?: EnvTier[];
+    ticketKinds?: TicketKind[];
+  };
+  graph: {
+    nodes: WorkflowGraphNode[];
+    edges: WorkflowGraphEdge[];
+  };
 }
 
 export interface TicketApprovalRecord {

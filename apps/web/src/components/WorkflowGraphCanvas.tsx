@@ -185,7 +185,8 @@ export const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         const rawData = (n.data || {}) as unknown as Record<string, unknown>;
         const posX = typeof n.position?.x === 'number' && Number.isFinite(n.position.x) ? n.position.x : 40 + idx * 240;
         const posY = typeof n.position?.y === 'number' && Number.isFinite(n.position.y) ? n.position.y : 80;
-        const nodeKind = ((rawData.kind as WorkflowNodeKind) || (n.type as WorkflowNodeKind) || 'approval');
+        const rawKind = String(rawData.kind || n.type || 'approval').toLowerCase();
+        const nodeKind = (rawKind === 'notify' ? 'cc_notify' : rawKind) as WorkflowNodeKind;
         return {
           id: String(n.id || `node-${idx}`),
           type: 'quesailNode',

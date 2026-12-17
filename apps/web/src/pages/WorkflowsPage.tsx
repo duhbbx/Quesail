@@ -9,6 +9,7 @@ import {
   Input,
   Modal,
   Radio,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -18,6 +19,7 @@ import {
   message
 } from 'antd';
 import {
+  AppstoreOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
   FileTextOutlined,
@@ -32,10 +34,13 @@ import { useI18n } from '../i18n';
 import { showErrorModal } from '../components/ErrorDialog';
 import type {
   EnvTier,
+  RiskLevel,
   TicketKind,
   WorkflowGraphEdge,
   WorkflowGraphNode,
   WorkflowNodeKind,
+  WorkflowPresetComplexity,
+  WorkflowPresetItem,
   WorkflowTemplate,
   WorkflowValidationResponse
 } from '../types/api';
@@ -57,6 +62,10 @@ export const WorkflowsPage: React.FC = () => {
   const { t } = useI18n();
 
   const [workflows, setWorkflows] = useState<WorkflowTemplate[]>([]);
+  const [presets, setPresets] = useState<WorkflowPresetItem[]>([]);
+  const [presetsModalOpen, setPresetsModalOpen] = useState(false);
+  const [presetFilter, setPresetFilter] = useState<'all' | WorkflowPresetComplexity>('all');
+  const [applyingPresetKey, setApplyingPresetKey] = useState<string | null>(null);
   const [selectedWfId, setSelectedWfId] = useState<string | null>(null);
   const [nodes, setNodes] = useState<WorkflowGraphNode[]>([]);
   const [edges, setEdges] = useState<WorkflowGraphEdge[]>([]);
@@ -67,7 +76,9 @@ export const WorkflowsPage: React.FC = () => {
   const [draftsDrawerOpen, setDraftsDrawerOpen] = useState(false);
   const [newTplModalOpen, setNewTplModalOpen] = useState(false);
   const [newTplName, setNewTplName] = useState('');
-  const [newTplInitMode, setNewTplInitMode] = useState<'blank' | 'starter' | 'clone'>('blank');
+  const [newTplInitMode, setNewTplInitMode] = useState<'blank' | 'starter' | 'clone' | 'preset'>('blank');
+  const [newTplPresetKey, setNewTplPresetKey] = useState<string>('');
+  const [wfEnabled, setWfEnabled] = useState<boolean>(true);
   const [matchEnvTiers, setMatchEnvTiers] = useState<EnvTier[]>([]);
   const [matchTicketKinds, setMatchTicketKinds] = useState<TicketKind[]>([]);
 
@@ -89,14 +100,22 @@ export const WorkflowsPage: React.FC = () => {
   });
 
   const loadWorkflows = async (preferredId?: string) => {
-    const res = await api.listWorkflows();
+    const [res, presetRes] = await Promise.all([
+      api.listWorkflows(),
+      api.listWorkflowPresets().catch(() => ({ items: [] as WorkflowPresetItem[] }))
+    ]);
     setWorkflows(res.items);
+    setPresets(presetRes.items);
+    if (!newTplPresetKey && presetRes.items.length > 0) {
+      setNewTplPresetKey(presetRes.items[0].key);
+    }
     if (res.items.length > 0) {
       const targetId = preferredId ?? selectedWfId;
       const target = res.items.find((w) => w.id === targetId) || res.items[0];
       setSelectedWfId(target.id);
       setNodes(target.draftGraph?.nodes || []);
       setEdges(target.draftGraph?.edges || []);
+      setWfEnabled(target.isEnabled);
       setMatchEnvTiers(target.matchJson?.envTiers || []);
       setMatchTicketKinds(target.matchJson?.ticketKinds || []);
       if (preferredId && preferredId !== selectedWfId) {
@@ -133,6 +152,7 @@ export const WorkflowsPage: React.FC = () => {
     if (wf) {
       setNodes(wf.draftGraph?.nodes || []);
       setEdges(wf.draftGraph?.edges || []);
+      setWfEnabled(wf.isEnabled);
       setMatchEnvTiers(wf.matchJson?.envTiers || []);
       setMatchTicketKinds(wf.matchJson?.ticketKinds || []);
       setSelectedNodeId(null);
@@ -179,6 +199,7 @@ export const WorkflowsPage: React.FC = () => {
     }
     await api.saveWorkflowDraft({
       ...currentWf,
+      isEnabled: wfEnabled,
       matchJson: {
         ...currentWf.matchJson,
         envTiers: matchEnvTiers,
@@ -223,6 +244,7 @@ export const WorkflowsPage: React.FC = () => {
     }
     await api.saveWorkflowDraft({
       ...currentWf,
+      isEnabled: wfEnabled,
       matchJson: {
         ...currentWf.matchJson,
         envTiers: matchEnvTiers,
@@ -233,6 +255,47 @@ export const WorkflowsPage: React.FC = () => {
     const ver = await api.publishWorkflow(currentWf.id, { nodes, edges });
     message.success(`已发布不可变版本 v${ver.verNum} (${ver.id})`);
     await loadWorkflows(currentWf.id);
+  };
+
+  const handleApplySinglePreset = async (preset: WorkflowPresetItem, publish: boolean) => {
+    setApplyingPresetKey(preset.key);
+    try {
+      const res = await api.applyWorkflowPreset({ presetKey: preset.key, publish });
+      message.success(
+        publish
+          ? `已创建并发布模板「${res.template?.tplName || preset.name}」`
+          : `已导入模板草稿「${res.template?.tplName || preset.name}」`
+      );
+      setPresetsModalOpen(false);
+      await loadWorkflows(res.template?.id);
+    } catch (err) {
+      showErrorModal({
+        key: 'wf-apply-preset',
+        title: '导入预设审批模板失败',
+        error: err
+      });
+    } finally {
+      setApplyingPresetKey(null);
+    }
+  };
+
+  const handleApplyAllPresets = async () => {
+    setApplyingPresetKey('__all__');
+    try {
+      const res = await api.applyWorkflowPreset({ applyAll: true });
+      const createdCount = res.created?.length || 0;
+      const skippedCount = res.skipped?.length || 0;
+      message.success(`已导入 ${createdCount} 套未安装预设模板（跳过 ${skippedCount} 套已存在模板）`);
+      await loadWorkflows(res.created?.[0]?.id);
+    } catch (err) {
+      showErrorModal({
+        key: 'wf-apply-all-presets',
+        title: '批量导入预设模板失败',
+        error: err
+      });
+    } finally {
+      setApplyingPresetKey(null);
+    }
   };
 
   const draftCount = useMemo(
@@ -267,6 +330,12 @@ export const WorkflowsPage: React.FC = () => {
             {currentWf && workflowStatusTag(currentWf)}
             <Button icon={<FileTextOutlined />} onClick={() => setDraftsDrawerOpen(true)}>
               模板与草稿箱 ({workflows.length}{draftCount > 0 ? ` · ${draftCount}草稿` : ''})
+            </Button>
+            <Button
+              icon={<AppstoreOutlined />}
+              onClick={() => setPresetsModalOpen(true)}
+            >
+              预设模板库 ({presets.length})
             </Button>
             <Button
               icon={<PlusOutlined />}
@@ -390,11 +459,13 @@ export const WorkflowsPage: React.FC = () => {
                 <>
                   <Form.Item label="审批模式">
                     <Select
-                      value={selectedNode.data.approvalMode || 'single'}
+                      value={selectedNode.data.approvalMode || selectedNode.data.mode || 'single'}
                       onChange={(val) =>
                         setNodes((prev) =>
                           prev.map((n) =>
-                            n.id === selectedNode.id ? { ...n, data: { ...n.data, approvalMode: val } } : n
+                            n.id === selectedNode.id
+                              ? { ...n, data: { ...n.data, approvalMode: val, mode: val } }
+                              : n
                           )
                         )
                       }
@@ -408,11 +479,13 @@ export const WorkflowsPage: React.FC = () => {
                   <Form.Item label="审批角色">
                     <Select
                       mode="multiple"
-                      value={selectedNode.data.approverRoles || ['dba']}
+                      value={selectedNode.data.approverRoles || selectedNode.data.assigneeRoles || ['dba']}
                       onChange={(val) =>
                         setNodes((prev) =>
                           prev.map((n) =>
-                            n.id === selectedNode.id ? { ...n, data: { ...n.data, approverRoles: val } } : n
+                            n.id === selectedNode.id
+                              ? { ...n, data: { ...n.data, approverRoles: val, assigneeRoles: val } }
+                              : n
                           )
                         )
                       }
@@ -598,6 +671,28 @@ export const WorkflowsPage: React.FC = () => {
                       ]}
                     />
                   </Form.Item>
+                  <Form.Item label="匹配风险等级">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="留空匹配全部风险等级"
+                      value={selectedEdge.data?.riskLevels || []}
+                      onChange={(val: RiskLevel[]) =>
+                        setEdges((prev) =>
+                          prev.map((ed) =>
+                            ed.id === selectedEdge.id
+                              ? { ...ed, data: { ...ed.data, riskLevels: val } }
+                              : ed
+                          )
+                        )
+                      }
+                      options={[
+                        { value: 'high', label: '高风险 (high)' },
+                        { value: 'medium', label: '中风险 (medium)' },
+                        { value: 'low', label: '低风险 (low)' }
+                      ]}
+                    />
+                  </Form.Item>
                 </>
               )}
               <Button
@@ -617,6 +712,17 @@ export const WorkflowsPage: React.FC = () => {
               <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
                 审批流模板匹配规则
               </Typography.Text>
+              <Form.Item label="启用状态（是否参与工单自动匹配）">
+                <Space>
+                  <Switch
+                    checked={wfEnabled}
+                    onChange={(checked) => setWfEnabled(checked)}
+                  />
+                  <Tag color={wfEnabled ? 'green' : 'default'}>
+                    {wfEnabled ? '已启用' : '已停用'}
+                  </Tag>
+                </Space>
+              </Form.Item>
               <Form.Item label="适用环境">
                 <Select
                   mode="multiple"
@@ -728,6 +834,24 @@ export const WorkflowsPage: React.FC = () => {
               }
             },
             {
+              title: '启用',
+              width: 80,
+              render: (_: unknown, w: WorkflowTemplate) => (
+                <Switch
+                  size="small"
+                  checked={w.isEnabled}
+                  onChange={async (checked) => {
+                    await api.saveWorkflowDraft({
+                      ...w,
+                      isEnabled: checked
+                    });
+                    message.success(checked ? `已启用「${w.tplName}」` : `已停用「${w.tplName}」`);
+                    await loadWorkflows(w.id);
+                  }}
+                />
+              )
+            },
+            {
               title: '当前状态',
               render: (_: unknown, w: WorkflowTemplate) => workflowStatusTag(w)
             },
@@ -768,14 +892,19 @@ export const WorkflowsPage: React.FC = () => {
             message.warning('请输入审批流模板名称');
             return;
           }
+          const selectedPreset = presets.find((p) => p.key === newTplPresetKey);
           const initialGraph =
             newTplInitMode === 'starter'
               ? buildStarterGraph()
+              : newTplInitMode === 'preset' && selectedPreset
+              ? JSON.parse(JSON.stringify(selectedPreset.graph))
               : newTplInitMode === 'clone' && nodes.length > 0
               ? { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) }
               : { nodes: [], edges: [] };
           const created = await api.saveWorkflowDraft({
             tplName: newTplName.trim(),
+            matchJson:
+              newTplInitMode === 'preset' && selectedPreset ? selectedPreset.match : undefined,
             draftGraph: initialGraph
           });
           setNewTplName('');
@@ -807,13 +936,144 @@ export const WorkflowsPage: React.FC = () => {
               <Space direction="vertical">
                 <Radio value="blank">空白画布（从零编排节点）</Radio>
                 <Radio value="starter">最小骨架（开始 -&gt; DBA 审批 -&gt; 结束）</Radio>
+                <Radio value="preset" disabled={presets.length === 0}>
+                  基于内置预设模板初始化
+                </Radio>
                 <Radio value="clone" disabled={nodes.length === 0}>
                   复制当前画布流程 ({nodes.length} 个节点)
                 </Radio>
               </Space>
             </Radio.Group>
+            {newTplInitMode === 'preset' && presets.length > 0 && (
+              <Select
+                style={{ width: '100%', marginTop: 8 }}
+                value={newTplPresetKey || undefined}
+                onChange={(v) => setNewTplPresetKey(v)}
+                options={presets.map((p) => ({
+                  value: p.key,
+                  label: `${p.name} (${p.nodeCount} 节点)`
+                }))}
+              />
+            )}
           </div>
         </Space>
+      </Modal>
+
+      {/* Preset Workflow Gallery Modal */}
+      <Modal
+        title="开箱即用审批流预设模板库（从简单到复杂）"
+        open={presetsModalOpen}
+        onCancel={() => setPresetsModalOpen(false)}
+        footer={null}
+        width={940}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+          <Segmented
+            value={presetFilter}
+            onChange={(val) => setPresetFilter(val as 'all' | WorkflowPresetComplexity)}
+            options={[
+              { value: 'all', label: `全部 (${presets.length})` },
+              { value: 'simple', label: `简单 (${presets.filter((p) => p.complexity === 'simple').length})` },
+              { value: 'standard', label: `中等 (${presets.filter((p) => p.complexity === 'standard').length})` },
+              { value: 'advanced', label: `复杂 (${presets.filter((p) => p.complexity === 'advanced').length})` }
+            ]}
+          />
+          <Button
+            type="primary"
+            icon={<RocketOutlined />}
+            loading={applyingPresetKey === '__all__'}
+            onClick={() => void handleApplyAllPresets()}
+          >
+            一键导入全部未安装预设
+          </Button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: 12 }}>
+          {presets
+            .filter((p) => presetFilter === 'all' || p.complexity === presetFilter)
+            .map((p) => {
+              const complexityColor =
+                p.complexity === 'simple' ? 'green' : p.complexity === 'standard' ? 'blue' : 'purple';
+              const stepChain = (p.graph?.nodes || []).map((n) => n.data?.label || n.id).join(' → ');
+              return (
+                <Card
+                  key={p.key}
+                  size="small"
+                  style={{
+                    borderColor: themeSpec.colors.border,
+                    background: themeSpec.colors.bgSubtle
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: 6 }}>
+                    <Typography.Text strong style={{ fontSize: 14 }}>
+                      {p.name}
+                    </Typography.Text>
+                    <Space size={4}>
+                      <Tag color={complexityColor} style={{ margin: 0 }}>
+                        {p.complexityLabel}
+                      </Tag>
+                      {p.installed && (
+                        <Tag color="success" style={{ margin: 0 }}>
+                          已内置
+                        </Tag>
+                      )}
+                    </Space>
+                  </div>
+                  <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                    {p.summary}
+                  </Typography.Paragraph>
+                  <Space size={[4, 4]} wrap style={{ marginBottom: 8 }}>
+                    <Tag style={{ margin: 0 }}>{p.nodeCount} 个节点</Tag>
+                    {(p.match?.envTiers || []).map((env) => (
+                      <Tag key={env} color="orange" style={{ margin: 0 }}>
+                        环境: {env}
+                      </Tag>
+                    ))}
+                    {(p.match?.ticketKinds || []).map((tk) => (
+                      <Tag key={tk} color={getTicketKindColor(tk)} style={{ margin: 0 }}>
+                        {t(`tickets.kind.${tk}` as never)}
+                      </Tag>
+                    ))}
+                    {p.tags.map((tg) => (
+                      <Tag key={tg} style={{ margin: 0 }}>
+                        {tg}
+                      </Tag>
+                    ))}
+                  </Space>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: themeSpec.colors.textMuted,
+                      padding: '6px 8px',
+                      borderRadius: 4,
+                      background: themeSpec.colors.bgSurface,
+                      border: `1px solid ${themeSpec.colors.border}`,
+                      marginBottom: 10
+                    }}
+                  >
+                    {stepChain}
+                  </div>
+                  <Space size={8}>
+                    <Button
+                      size="small"
+                      loading={applyingPresetKey === p.key}
+                      onClick={() => void handleApplySinglePreset(p, false)}
+                    >
+                      导入为草稿
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={applyingPresetKey === p.key}
+                      onClick={() => void handleApplySinglePreset(p, true)}
+                    >
+                      一键启用并发布
+                    </Button>
+                  </Space>
+                </Card>
+              );
+            })}
+        </div>
       </Modal>
     </div>
   );

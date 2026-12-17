@@ -224,6 +224,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Workflows & Tickets
 	mux.HandleFunc("GET /api/v1/workflows", s.rbac.Middleware("", s.handleListWorkflows))
+	mux.HandleFunc("GET /api/v1/workflows/presets", s.rbac.Middleware("", s.handleListWorkflowPresets))
+	mux.HandleFunc("POST /api/v1/workflows/presets/apply", s.rbac.Middleware("workflows:manage", s.handleApplyWorkflowPreset))
 	mux.HandleFunc("POST /api/v1/workflows", s.rbac.Middleware("workflows:manage", s.handleSaveWorkflowDraft))
 	mux.HandleFunc("POST /api/v1/workflows/{workflowId}/validate", s.rbac.Middleware("workflows:manage", s.handleValidateWorkflow))
 	mux.HandleFunc("POST /api/v1/workflows/{workflowId}/publish", s.rbac.Middleware("workflows:manage", s.handlePublishWorkflow))

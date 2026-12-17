@@ -122,3 +122,51 @@ func TestTicketKindBranchRouting(t *testing.T) {
 		t.Fatalf("ddl_change matcher must not match dml_change")
 	}
 }
+
+func TestAllBuiltInPresetsValidateAndRoute(t *testing.T) {
+	presets := BuiltInPresets()
+	if len(presets) != 6 {
+		t.Fatalf("expected 6 built-in presets, got %d", len(presets))
+	}
+	var router Graph
+	for _, p := range presets {
+		res := ValidateGraph(p.Graph)
+		if !res.Valid {
+			t.Fatalf("built-in preset %q (%s) failed DAG validation: %+v", p.Key, p.Name, res.Issues)
+		}
+		if p.Key == "preset_enterprise_conditional_router" {
+			router = p.Graph
+		}
+	}
+	if len(router.Nodes) == 0 {
+		t.Fatalf("enterprise conditional router preset missing")
+	}
+	if step := AdvanceFromStart(router, EvalContext{EnvTier: "prod", TicketKind: "ddl_change", RiskLevel: "high"}); step.CurrentNodeID != "appr-ddl" {
+		t.Fatalf("expected enterprise router ddl_change -> appr-ddl, got %+v", step)
+	}
+	if step := AdvanceFromStart(router, EvalContext{EnvTier: "prod", TicketKind: "dml_change", RiskLevel: "high"}); step.CurrentNodeID != "appr-dml-1" {
+		t.Fatalf("expected enterprise router high dml_change -> appr-dml-1, got %+v", step)
+	}
+	if step := AdvanceFromStart(router, EvalContext{EnvTier: "prod", TicketKind: "dml_change", RiskLevel: "low"}); step.CurrentNodeID != "appr-std" {
+		t.Fatalf("expected enterprise router low dml_change -> appr-std, got %+v", step)
+	}
+}
+
+func TestFrontendNodeAliasesValidate(t *testing.T) {
+	g := Graph{
+		Nodes: []Node{
+			{ID: "s", Type: "quesailNode", Data: NodeData{Kind: "start", Label: "起点"}},
+			{ID: "a", Type: "quesailNode", Data: NodeData{Kind: "approval", Label: "或签审批", ApprovalMode: ApprovalAny, ApproverRoles: []string{"dba", "reviewer"}}},
+			{ID: "cc", Type: "quesailNode", Data: NodeData{Kind: "cc_notify", Label: "Webhook抄送", CCChannel: "webhook"}},
+			{ID: "e", Type: "quesailNode", Data: NodeData{Kind: "end", Label: "结束"}},
+		},
+		Edges: []Edge{
+			{ID: "e1", Source: "s", Target: "a"},
+			{ID: "e2", Source: "a", Target: "cc"},
+			{ID: "e3", Source: "cc", Target: "e"},
+		},
+	}
+	if res := ValidateGraph(g); !res.Valid {
+		t.Fatalf("expected frontend alias graph to validate, got issues: %+v", res.Issues)
+	}
+}

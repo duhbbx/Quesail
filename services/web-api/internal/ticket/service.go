@@ -461,10 +461,7 @@ func (s *Service) Approve(ctx context.Context, ticketID string, actor db.User, r
 		return db.Ticket{}, errors.New("当前工单节点不存在于绑定审批流快照中")
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(node.Data.Mode))
-	if mode == "" {
-		mode = workflow.ApprovalSingle
-	}
+	mode := node.Data.EffectiveMode()
 	if mode == workflow.ApprovalAll {
 		requiredApprovers, err := s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
 		if err != nil {
@@ -519,7 +516,7 @@ func (s *Service) resolveNodeApprovers(ctx context.Context, node workflow.Node, 
 	for _, uid := range node.Data.AssigneeUsers {
 		add(uid)
 	}
-	for _, roleCode := range node.Data.AssigneeRoles {
+	for _, roleCode := range node.Data.EffectiveAssigneeRoles() {
 		ids, err := s.store.ListUserIDsByRoleCode(ctx, roleCode, projectID)
 		if err != nil {
 			return nil, err

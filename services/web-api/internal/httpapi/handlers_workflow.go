@@ -41,6 +41,139 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+func (s *Server) handleListWorkflowPresets(w http.ResponseWriter, r *http.Request) {
+	tpls, err := s.store.ListWorkflowTemplates(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	installedNames := make(map[string]bool, len(tpls))
+	for _, t := range tpls {
+		installedNames[t.TplName] = true
+	}
+	type presetOut struct {
+		workflow.PresetTemplate
+		Installed bool `json:"installed"`
+		NodeCount int  `json:"nodeCount"`
+	}
+	presets := workflow.BuiltInPresets()
+	items := make([]presetOut, 0, len(presets))
+	for _, p := range presets {
+		items = append(items, presetOut{
+			PresetTemplate: p,
+			Installed:      installedNames[p.Name],
+			NodeCount:      len(p.Graph.Nodes),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleApplyWorkflowPreset(w http.ResponseWriter, r *http.Request) {
+	actor, _ := rbac.FromContext(r.Context())
+	var req struct {
+		PresetKey  string `json:"presetKey"`
+		ApplyAll   bool   `json:"applyAll"`
+		Publish    *bool  `json:"publish"`
+		CustomName string `json:"customName"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+
+	tpls, err := s.store.ListWorkflowTemplates(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	existing := make(map[string]bool, len(tpls))
+	for _, t := range tpls {
+		existing[t.TplName] = true
+	}
+
+	if req.ApplyAll {
+		var created []db.WorkflowTemplate
+		var skipped []string
+		for _, p := range workflow.BuiltInPresets() {
+			if existing[p.Name] {
+				skipped = append(skipped, p.Name)
+				continue
+			}
+			shouldPublish := p.AutoPublish
+			if req.Publish != nil {
+				shouldPublish = *req.Publish
+			}
+			matchRaw, _ := json.Marshal(p.Match)
+			graphRaw, _ := json.Marshal(p.Graph)
+			tpl, _, err := s.store.SaveWorkflowDraft(r.Context(), db.WorkflowTemplate{
+				TplName:   p.Name,
+				IsEnabled: shouldPublish,
+				MatchJSON: matchRaw,
+			}, graphRaw, actor.User.ID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+				return
+			}
+			if shouldPublish {
+				ver, err := s.store.PublishWorkflowVersion(r.Context(), tpl.ID, graphRaw, actor.User.ID)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, "publish_failed", err.Error())
+					return
+				}
+				tpl.ActiveVerID = ver.ID
+			}
+			created = append(created, tpl)
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"created": created, "skipped": skipped})
+		return
+	}
+
+	p, ok := workflow.FindPreset(req.PresetKey)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_preset", "未知的预设审批模板")
+		return
+	}
+	tplName := strings.TrimSpace(req.CustomName)
+	if tplName == "" {
+		tplName = p.Name
+		if existing[tplName] {
+			tplName = p.Name + " (副本)"
+			suffix := 2
+			for existing[tplName] {
+				tplName = fmt.Sprintf("%s (副本 %d)", p.Name, suffix)
+				suffix++
+			}
+		}
+	}
+	shouldPublish := req.Publish != nil && *req.Publish
+	matchRaw, _ := json.Marshal(p.Match)
+	graphRaw, _ := json.Marshal(p.Graph)
+	tpl, ver, err := s.store.SaveWorkflowDraft(r.Context(), db.WorkflowTemplate{
+		TplName:   tplName,
+		IsEnabled: shouldPublish,
+		MatchJSON: matchRaw,
+	}, graphRaw, actor.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	if shouldPublish {
+		pubVer, err := s.store.PublishWorkflowVersion(r.Context(), tpl.ID, graphRaw, actor.User.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "publish_failed", err.Error())
+			return
+		}
+		ver = pubVer
+		tpl.ActiveVerID = pubVer.ID
+	}
+	_ = s.audit.Record(r.Context(), actor.User.ID, actor.User.Username, "", "", "rbac", "apply_workflow_preset", "low", clientIP(r), map[string]any{
+		"presetKey": p.Key,
+		"tplName":   tplName,
+		"publish":   shouldPublish,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"template": tpl, "version": ver})
+}
+
 func (s *Server) handleSaveWorkflowDraft(w http.ResponseWriter, r *http.Request) {
 	actor, _ := rbac.FromContext(r.Context())
 	var req struct {
