@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -6981,6 +6982,120 @@ END;
                   sqliteToPg.statementOutcomes.size() == 1 &&
                   sqliteToPg.statementOutcomes.front().disposition == ConversionDisposition::Equivalent,
               "canonical IFNULL -> COALESCE normalization failed for SQLite -> PostgreSQL");
+    }
+    {
+      // Phase 11: Canonical function & DDL matrix + structured fidelity report
+      const auto matrix = listCanonicalFunctionMatrix();
+      require(matrix.size() >= 20, "canonical function matrix must expose >= 20 functions");
+      require(lookupCanonicalFunctionMapping({Dialect::Oracle, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "NVL", 2)
+                  .has_value(),
+              "NVL mapping for Oracle -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({Dialect::SQLServer, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "ISNULL", 2)
+                  .has_value(),
+              "ISNULL mapping for SQL Server -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({my, SqlExtension::None},
+                                             {pg, SqlExtension::None}, "NOW", 0)
+                  .has_value(),
+              "NOW mapping for MySQL -> PostgreSQL missing");
+      require(lookupCanonicalFunctionMapping({pg, SqlExtension::None},
+                                             {Dialect::SQLServer, SqlExtension::None}, "CHAR_LENGTH", 1)
+                  .has_value(),
+              "CHAR_LENGTH mapping for PostgreSQL -> SQL Server missing");
+      const auto locatePg = lookupCanonicalFunctionMapping(
+          {my, SqlExtension::None}, {pg, SqlExtension::None}, "LOCATE", 2);
+      require(locatePg && locatePg->targetName == "STRPOS" &&
+                  locatePg->argOrder == std::vector<std::size_t>({1, 0}),
+              "LOCATE -> STRPOS argument order mismatch");
+
+      // Strict default (enableCanonicalFunctionMatrix == false) must still reject unproved functions
+      // while reporting FidelityLevel::Unsupported.
+      ConversionOptions strictDefault;
+      const auto strictNow = convertSql(my, pg, "SELECT NOW();", strictDefault);
+      require(!strictNow.ok() && strictNow.fidelity.overall == FidelityLevel::Unsupported &&
+                  strictNow.fidelity.unsupportedCount >= 1 &&
+                  !strictNow.fidelity.summary().empty(),
+              "strict mode failure must populate Unsupported fidelity report");
+      const auto strictCharLen =
+          convertSql(pg, Dialect::SQLServer, "SELECT CHAR_LENGTH('abc');", strictDefault);
+      require(!strictCharLen.ok() && strictCharLen.fidelity.overall == FidelityLevel::Unsupported,
+              "PG -> SQL Server CHAR_LENGTH strict default must fail with Unsupported fidelity");
+
+      ConversionOptions matrixOpts;
+      matrixOpts.enableCanonicalFunctionMatrix = true;
+
+      // MySQL -> PostgreSQL
+      const auto myToPg = good(
+          my, pg,
+          "SELECT IFNULL(a, 0), NOW(), IF(a > 0, 1, 2), LOCATE('x', s) FROM t;",
+          matrixOpts);
+      require(myToPg.sql.find("COALESCE") != std::string::npos &&
+                  myToPg.sql.find("CURRENT_TIMESTAMP") != std::string::npos &&
+                  myToPg.sql.find("CASE WHEN") != std::string::npos &&
+                  myToPg.sql.find("STRPOS(\"s\", 'x')") != std::string::npos,
+              ("MySQL -> PostgreSQL canonical matrix rewrites failed: " + myToPg.sql).c_str());
+      require(!myToPg.fidelity.entries.empty() &&
+                  myToPg.fidelity.overall == FidelityLevel::Approximate &&
+                  myToPg.fidelity.approximateCount >= 1,
+              "MySQL -> PostgreSQL fidelity report counts mismatch");
+
+      // SQL Server -> PostgreSQL
+      const auto msToPg = good(
+          Dialect::SQLServer, pg,
+          "SELECT ISNULL(a, 0), GETDATE(), LEN(s), CHARINDEX('x', s), IIF(a > 0, 1, 2) FROM t;",
+          matrixOpts);
+      require(msToPg.sql.find("COALESCE") != std::string::npos &&
+                  msToPg.sql.find("CURRENT_TIMESTAMP") != std::string::npos &&
+                  msToPg.sql.find("CHAR_LENGTH") != std::string::npos &&
+                  msToPg.sql.find("STRPOS(\"s\", 'x')") != std::string::npos &&
+                  msToPg.sql.find("CASE WHEN") != std::string::npos,
+              ("SQL Server -> PostgreSQL canonical matrix rewrites failed: " + msToPg.sql).c_str());
+      require(msToPg.fidelity.overall == FidelityLevel::Approximate &&
+                  msToPg.fidelity.approximateCount >= 2,
+              "SQL Server -> PostgreSQL fidelity level should be Approximate");
+
+      // Oracle -> SQLite
+      const auto oraToSqlite = good(
+          Dialect::Oracle, sq,
+          "SELECT NVL(a, 0), SUBSTR(s, 1, 3), INSTR(s, 'a') FROM t;",
+          matrixOpts);
+      require(oraToSqlite.sql.find("COALESCE") != std::string::npos &&
+                  oraToSqlite.sql.find("SUBSTR") != std::string::npos &&
+                  oraToSqlite.sql.find("INSTR") != std::string::npos,
+              ("Oracle -> SQLite canonical matrix rewrites failed: " + oraToSqlite.sql).c_str());
+
+      // PostgreSQL -> SQL Server
+      const auto pgToMs = good(
+          pg, Dialect::SQLServer,
+          "SELECT CHAR_LENGTH(s), CURRENT_DATE, STRPOS(s, 'a') FROM t;",
+          matrixOpts);
+      require(pgToMs.sql.find("LEN(") != std::string::npos &&
+                  pgToMs.sql.find("GETDATE()") != std::string::npos &&
+                  pgToMs.sql.find("CHARINDEX('a'") != std::string::npos,
+              ("PostgreSQL -> SQL Server canonical matrix rewrites failed: " + pgToMs.sql).c_str());
+
+      // Cross-dialect DDL via matrix: PG -> SQLite & MySQL -> PG
+      const auto pgDdlToSqlite = good(
+          pg, sq,
+          "CREATE TABLE users (id SERIAL PRIMARY KEY, active BOOLEAN, payload JSONB, bio TEXT);",
+          matrixOpts);
+      require(pgDdlToSqlite.sql.find("INTEGER") != std::string::npos &&
+                  pgDdlToSqlite.sql.find("BOOLEAN") != std::string::npos &&
+                  pgDdlToSqlite.sql.find("TEXT") != std::string::npos &&
+                  !pgDdlToSqlite.fidelity.entries.empty(),
+              "PG -> SQLite DDL matrix failed");
+
+      const auto myDdlToPg = good(
+          my, pg,
+          "CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, price DECIMAL(10, 2), note TEXT) "
+          "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+          matrixOpts);
+      require(myDdlToPg.sql.find("GENERATED BY DEFAULT AS IDENTITY") != std::string::npos &&
+                  myDdlToPg.sql.find("ENGINE") == std::string::npos &&
+                  myDdlToPg.sql.find("CHARSET") == std::string::npos &&
+                  myDdlToPg.fidelity.approximateCount >= 1,
+              "MySQL -> PostgreSQL DDL matrix failed");
     }
     auto async =
         std::async(std::launch::async, [&] { return good(my, pg, fn).sql; });

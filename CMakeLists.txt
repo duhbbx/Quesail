@@ -859,6 +859,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_dependencies(quesail-tests quesail-jdbc)
     endif()
     add_test(NAME quesail-core COMMAND quesail-tests)
+    add_executable(quesail-sql-conversion-diff tests/sql_conversion_diff_test.cpp)
+    target_link_libraries(quesail-sql-conversion-diff PRIVATE quesail_sql_frontend SQLite::SQLite3)
+    set_target_properties(quesail-sql-conversion-diff PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+    add_test(NAME quesail-sql-conversion-diff COMMAND quesail-sql-conversion-diff)
+    set_tests_properties(quesail-sql-conversion-diff PROPERTIES TIMEOUT 30)
     add_executable(quesail-ui-tests
         tests/ui_test.hpp
         tests/ui_test.cpp

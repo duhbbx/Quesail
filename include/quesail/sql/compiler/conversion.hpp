@@ -722,6 +722,7 @@ struct ConversionOptions {
   // The model report is optional and has a separate limit from generated SQL.
   // Set zero when only the converted SQL and change list are needed.
   std::size_t maxModelBytes = 2 * 1024 * 1024;
+  bool enableCanonicalFunctionMatrix = false;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
@@ -738,6 +739,32 @@ struct ConversionChange {
   SourceRange origin;
   std::string before, after;
 };
+enum class FidelityLevel {
+  Exact,
+  SemanticallyEquivalent,
+  Approximate,
+  ManualReviewRequired,
+  Unsupported
+};
+struct FidelityEntry {
+  FidelityLevel level = FidelityLevel::Exact;
+  std::size_t statement = 0;
+  std::string category;
+  std::string sourceConstruct;
+  std::string targetConstruct;
+  std::string detail;
+  SourceRange range{};
+};
+struct ConversionFidelityReport {
+  FidelityLevel overall = FidelityLevel::Exact;
+  std::size_t exactCount = 0;
+  std::size_t equivalentCount = 0;
+  std::size_t approximateCount = 0;
+  std::size_t manualReviewCount = 0;
+  std::size_t unsupportedCount = 0;
+  std::vector<FidelityEntry> entries;
+  std::string summary() const;
+};
 struct ConversionResult {
   Dialect source = Dialect::PostgreSQL, target = Dialect::MySQL;
   std::string sql, modelJson;
@@ -751,6 +778,7 @@ struct ConversionResult {
   bool changesTruncated = false;
   bool modelReportTruncated = false;
   bool targetValidated = false;
+  ConversionFidelityReport fidelity;
   bool ok() const { return targetValidated && diagnostics.empty(); }
   bool partial() const {
     return !sql.empty() && (!diagnostics.empty() || degradedStatements > 0 || manualStatements > 0);

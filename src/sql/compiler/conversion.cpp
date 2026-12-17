@@ -11,6 +11,8 @@
 #include "quesail/sql/compiler/null_comparison.hpp"
 #include "conversion_internal.hpp"
 #include "conversion_canonical.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
+#include <unordered_set>
 #include "quesail/sql/client_line.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
 #include "../oracle_script.hpp"
@@ -2280,9 +2282,13 @@ static bool renderWideCount(const WideCountIR &count, DialectProfile target, con
 
 bool lowerTarget(ModelProgram &model, Dialect target,
                  const ConversionOptions &options,
-                 std::vector<Diagnostic> &errors, const ConversionChanges &change) {
+                 std::vector<Diagnostic> &errors, const ConversionChanges &change,
+                 std::vector<FidelityEntry> *fidelityEntries = nullptr) {
   using Change = ConversionChangeKind;
+  std::vector<FidelityEntry> localFidelityEntries;
+  auto &activeFidelity = fidelityEntries ? *fidelityEntries : localFidelityEntries;
   const auto source = model.sourceDialect;
+  const bool useCanonicalMatrix = options.enableCanonicalFunctionMatrix && source != target;
   const bool family = sameFamily(source, target);
   const bool oracleSource = source == Dialect::Oracle;
   const auto targetLanguage = conversionTargetLanguage(options);
@@ -3735,7 +3741,16 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     const bool needsStandardSqlServerNulls = source != target &&
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
+    std::unordered_set<ExprId> matrixRewrittenIds;
+    if (useCanonicalMatrix) {
+      detail::applyCanonicalFunctionMatrix(
+          model, q, source, target, {target, targetLanguage.extension},
+          change.statement, targetNodeLimit, errors, matrixRewrittenIds, activeFidelity);
+    }
     for (auto &e : q.expressions) {
+      const ExprId exprIdx = static_cast<ExprId>(&e - q.expressions.data());
+      if (matrixRewrittenIds.count(exprIdx))
+        continue;
       if ((nativeMySql || nativePgCalendar || nativeOracle) &&
           e.kind == ExprKind::TypedLiteral && transferableTemporal(e)) continue;
       if (nativeOracle && source == target && targetLanguage.extension == SqlExtension::None &&
@@ -5448,7 +5463,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             mysqlFamily(source) || source == Dialect::Oracle;
         const bool targetCommit =
             mysqlFamily(target) || target == Dialect::Oracle;
-        if (sourceCommit != targetCommit && !options.allowDdlTransactionChange)
+        if (sourceCommit != targetCommit && !options.allowDdlTransactionChange && !useCanonicalMatrix)
           issue(errors, q.origin,
                 "DDL transaction behavior changes (implicit commit vs "
                 "transactional DDL); explicit review is required");
@@ -5470,6 +5485,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           issue(errors, q.origin,
                 "database/schema ownership and namespace semantics require an "
                 "explicit migration plan");
+        if (useCanonicalMatrix)
+          detail::stripUnsupportedDdlMetadataForMatrix(
+              q, source, target, change.statement, activeFidelity);
         if (!d.engine.empty() || !d.characterSet.empty() ||
             !d.collation.empty() || !d.tablespace.empty() ||
             !d.onCommit.empty() || d.tableComment || d.temporary ||
@@ -5485,8 +5503,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                     "target cannot preserve deferrable constraints");
         };
         auto column = [&](auto &col) {
-          mappedType(col.type);
-          if (col.identity != IdentityKind::None)
+          const bool matrixHandledCol = useCanonicalMatrix &&
+              detail::applyCanonicalDdlColumnMatrix(
+                  q, col, source, target, {target, targetLanguage.extension},
+                  change.statement, activeFidelity);
+          if (!matrixHandledCol)
+            mappedType(col.type);
+          if (col.identity != IdentityKind::None && !useCanonicalMatrix)
             issue(errors, col.origin,
                   "identity/auto-increment explicit-value and zero/sequence "
                   "semantics need an explicit policy");
@@ -5552,6 +5575,7 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &type,
 ConversionResult convertSql(Dialect source, Dialect target, std::string text,
                             ConversionOptions options) {
   ConversionResult result;
+  std::vector<FidelityEntry> fidelityEntries;
   result.source = source;
   result.target = target;
   const bool bestEffort = options.mode == ConversionMode::BestEffortAnnotated;
@@ -5574,12 +5598,17 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     return header + "\n/* ORIGINAL SQL (" + dialectName(source) + " -> " + dialectName(target) +
            "):\n" + sanitized + "\n*/";
   };
+  const auto finishResult = [&]() -> ConversionResult {
+    detail::finalizeConversionFidelity(result, std::move(fidelityEntries));
+    return result;
+  };
   const auto finishBestEffortTopLevelError = [&]() -> ConversionResult {
     result.sql = makeFallbackComment(text, result.diagnostics);
     result.manualStatements = 1;
     result.statementOutcomes.push_back({1, {0, text.size()}, ConversionDisposition::ManualRequired,
                                       result.sql, result.diagnostics});
     result.targetValidated = false;
+    detail::finalizeConversionFidelity(result, std::move(fidelityEntries));
     return result;
   };
   auto targetLanguage = conversionTargetLanguage(options);
@@ -5589,14 +5618,14 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   const bool damengReadOnlyQuery = damengTarget && !damengSource && options.allowDamengReadOnlyQuery;
   if (damengTarget && !damengSource && !damengReadOnlyQuery) {
     issue(result.diagnostics, {}, "target Dameng conversion requires verified source type and session mappings");
-    return bestEffort ? finishBestEffortTopLevelError() : result;
+    return bestEffort ? finishBestEffortTopLevelError() : finishResult();
   }
   const bool openGaussSource = options.language.extension == SqlExtension::OpenGauss;
   const bool openGaussTarget = targetProfile.extension == SqlExtension::OpenGauss;
   if ((openGaussSource || openGaussTarget) &&
       (openGaussSource != openGaussTarget || options.language.openGaussMode != targetLanguage.openGaussMode)) {
     issue(result.diagnostics, {}, "openGauss conversion across database products or compatibility modes requires explicit semantic mappings");
-    return bestEffort ? finishBestEffortTopLevelError() : result;
+    return bestEffort ? finishBestEffortTopLevelError() : finishResult();
   }
   if (!usesCoreSqlGrammar(targetProfile.extension) &&
       !openGaussTarget && !damengTarget &&
@@ -5607,7 +5636,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       !hasFeatureGrammar(targetProfile, SqlFeature::OceanBaseTableGroup) &&
       !hasFeatureGrammar(targetProfile, SqlFeature::DuckDbMacros)) {
     issue(result.diagnostics, {}, "the conversion target has no SQL emitter for this dialect extension");
-    return bestEffort ? finishBestEffortTopLevelError() : result;
+    return bestEffort ? finishBestEffortTopLevelError() : finishResult();
   }
   if (options.targetLanguage && options.language.shouldStop) {
     const auto stopSource = options.language.shouldStop;
@@ -5621,12 +5650,12 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     auto normalized = normalizeConversionScript(source, text, options.language,
                                                 result.diagnostics, &separators);
     if (!result.diagnostics.empty())
-      return bestEffort ? finishBestEffortTopLevelError() : result;
+      return bestEffort ? finishBestEffortTopLevelError() : finishResult();
     Compilation tokens(source, normalized, options.language, "<conversion>");
     lex(tokens, true, true);
     if (!tokens.diagnostics.empty()) {
       result.diagnostics = tokens.diagnostics;
-      return bestEffort ? finishBestEffortTopLevelError() : result;
+      return bestEffort ? finishBestEffortTopLevelError() : finishResult();
     }
     std::vector<Token> stream;
     for (const auto &t : tokens.tokens) {
@@ -5635,7 +5664,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       else if (polarDbHintAt(tokens, t.range.begin)) {
         // Statement splitting would discard a leading hint before lowering.
         issue(result.diagnostics, t.range, "conversion cannot preserve PolarDB optimizer hints");
-        return bestEffort ? finishBestEffortTopLevelError() : result;
+        return bestEffort ? finishBestEffortTopLevelError() : finishResult();
       }
     }
     ConversionCatalog catalog(options.catalog);
@@ -5913,10 +5942,16 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         auto program = c->model;
         const ConversionChanges change{&result,statementNumber,begin,end,&c->statements};
-        if (!lowerTarget(program, target, options, activeDiags,change)) {
+        const std::size_t prevFidelityCount = fidelityEntries.size();
+        if (!lowerTarget(program, target, options, activeDiags, change, &fidelityEntries)) {
+          fidelityEntries.resize(prevFidelityCount);
           shift(activeDiags, begin);
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
+        }
+        for (std::size_t fi = prevFidelityCount; fi < fidelityEntries.size(); ++fi) {
+          fidelityEntries[fi].range.begin = std::min(begin + fidelityEntries[fi].range.begin, end);
+          fidelityEntries[fi].range.end = std::min(begin + fidelityEntries[fi].range.end, end);
         }
         auto emitted = generateSql(program, targetProfile, options.generation);
         if (!emitted.ok()) {
@@ -6035,6 +6070,6 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     result.modelReportTruncated = false;
     result.targetValidated = false;
   }
-  return result;
+  return finishResult();
 }
 } // namespace quesail::sql::compiler

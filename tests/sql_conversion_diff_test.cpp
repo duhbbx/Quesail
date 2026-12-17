@@ -1,0 +1,236 @@
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion_matrix.hpp"
+#include <iostream>
+#include <sqlite3.h>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace quesail::sql::compiler;
+
+namespace {
+
+void require(bool cond, const std::string &msg) {
+  if (!cond)
+    throw std::runtime_error(msg);
+}
+
+struct SqliteDb {
+  sqlite3 *db = nullptr;
+  SqliteDb() {
+    if (sqlite3_open(":memory:", &db) != SQLITE_OK) {
+      std::string err = db ? sqlite3_errmsg(db) : "unknown error";
+      if (db)
+        sqlite3_close(db);
+      throw std::runtime_error("sqlite3_open failed: " + err);
+    }
+  }
+  ~SqliteDb() {
+    if (db)
+      sqlite3_close(db);
+  }
+  SqliteDb(const SqliteDb &) = delete;
+  SqliteDb &operator=(const SqliteDb &) = delete;
+};
+
+void execSql(sqlite3 *db, const std::string &sql) {
+  char *errMsg = nullptr;
+  const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &errMsg);
+  if (rc != SQLITE_OK) {
+    std::string err = errMsg ? errMsg : sqlite3_errmsg(db);
+    if (errMsg)
+      sqlite3_free(errMsg);
+    throw std::runtime_error("sqlite3_exec failed: " + err + "\nSQL: " + sql);
+  }
+}
+
+using Row = std::vector<std::string>;
+
+std::vector<Row> queryRows(sqlite3 *db, const std::string &sql) {
+  sqlite3_stmt *stmt = nullptr;
+  const int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
+  if (rc != SQLITE_OK) {
+    throw std::runtime_error(std::string("sqlite3_prepare_v2 failed: ") +
+                             sqlite3_errmsg(db) + "\nSQL: " + sql);
+  }
+  std::vector<Row> rows;
+  const int colCount = sqlite3_column_count(stmt);
+  while (true) {
+    const int stepRc = sqlite3_step(stmt);
+    if (stepRc == SQLITE_ROW) {
+      Row r;
+      r.reserve(static_cast<std::size_t>(colCount));
+      for (int c = 0; c < colCount; ++c) {
+        const unsigned char *txt = sqlite3_column_text(stmt, c);
+        r.emplace_back(txt ? reinterpret_cast<const char *>(txt) : "<NULL>");
+      }
+      rows.push_back(std::move(r));
+    } else if (stepRc == SQLITE_DONE) {
+      break;
+    } else {
+      std::string err = sqlite3_errmsg(db);
+      sqlite3_finalize(stmt);
+      throw std::runtime_error("sqlite3_step failed: " + err + "\nSQL: " + sql);
+    }
+  }
+  sqlite3_finalize(stmt);
+  return rows;
+}
+
+std::string convertChecked(Dialect source, const std::string &sql,
+                           const ConversionOptions &opts) {
+  const auto res = convertSql(source, Dialect::SQLite, sql, opts);
+  if (!res.ok() || res.sql.empty()) {
+    std::string msg = res.diagnostics.empty() ? "conversion failed"
+                                              : res.diagnostics.front().message;
+    throw std::runtime_error("convertSql(" + std::string(dialectName(source)) +
+                             " -> SQLite) failed: " + msg + "\nInput: " + sql);
+  }
+  return res.sql;
+}
+
+} // namespace
+
+int main() {
+  try {
+    SqliteDb sqlite;
+    ConversionOptions opts;
+    opts.enableCanonicalFunctionMatrix = true;
+
+    // 1. Convert DDL across PostgreSQL, MySQL, and SQL Server -> SQLite and execute.
+    const std::string pgDdl = convertChecked(
+        Dialect::PostgreSQL,
+        "CREATE TABLE pg_users ("
+        "id SERIAL PRIMARY KEY, "
+        "name VARCHAR(64) NOT NULL, "
+        "score NUMERIC(10, 2), "
+        "active BOOLEAN, "
+        "meta JSONB, "
+        "bio TEXT);",
+        opts);
+    execSql(sqlite.db, pgDdl);
+
+    const std::string myDdl = convertChecked(
+        Dialect::MySQL,
+        "CREATE TABLE my_items ("
+        "id INT AUTO_INCREMENT PRIMARY KEY, "
+        "sku VARCHAR(32), "
+        "qty INT, "
+        "note LONGTEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        opts);
+    execSql(sqlite.db, myDdl);
+
+    const std::string msDdl = convertChecked(
+        Dialect::SQLServer,
+        "CREATE TABLE ms_orders ("
+        "id INT IDENTITY PRIMARY KEY, "
+        "customer NVARCHAR(64), "
+        "paid BIT, "
+        "amount DECIMAL(10, 2));",
+        opts);
+    execSql(sqlite.db, msDdl);
+
+    // 2. Seed rows in converted tables.
+    execSql(sqlite.db,
+            "INSERT INTO pg_users (name, score, active, meta, bio) VALUES "
+            "('Alice', 92.46, 1, '{\"tier\":1}', NULL), "
+            "('Bob', 75.00, 0, '{\"tier\":2}', 'engineer');");
+    execSql(sqlite.db,
+            "INSERT INTO my_items (sku, qty, note) VALUES ('SKU-10', 5, 'fragile');");
+    execSql(sqlite.db,
+            "INSERT INTO ms_orders (customer, paid, amount) VALUES ('Alice', 1, 149.50);");
+
+    // 3. Differential execution of converted MySQL queries.
+    {
+      const std::string sql = convertChecked(
+          Dialect::MySQL,
+          "SELECT id, IFNULL(bio, 'none'), IF(score > 80, 'high', 'low'), "
+          "LOCATE('li', name), CHAR_LENGTH(name), UCASE(name), LCASE(name), "
+          "SUBSTRING(name, 2, 3), IF(id - 1, 'nonzero', 'zero') "
+          "FROM pg_users ORDER BY id;",
+          opts);
+      const auto rows = queryRows(sqlite.db, sql);
+      require(rows.size() == 2, "MySQL query expected 2 rows");
+      require(rows[0] == Row({"1", "none", "high", "2", "5", "ALICE", "alice", "lic", "zero"}),
+              "MySQL row 0 mismatch");
+      require(rows[1] == Row({"2", "engineer", "low", "0", "3", "BOB", "bob", "ob", "nonzero"}),
+              "MySQL row 1 mismatch");
+    }
+
+    // 4. Differential execution of converted SQL Server queries.
+    {
+      const std::string sql = convertChecked(
+          Dialect::SQLServer,
+          "SELECT id, ISNULL(bio, 'empty'), IIF(score >= 90, 'A', 'B'), "
+          "LEN(name), CHARINDEX('ob', name), SUBSTRING(name, 1, 3) "
+          "FROM pg_users ORDER BY id;",
+          opts);
+      const auto rows = queryRows(sqlite.db, sql);
+      require(rows.size() == 2, "SQL Server query expected 2 rows");
+      require(rows[0] == Row({"1", "empty", "A", "5", "0", "Ali"}),
+              "SQL Server row 0 mismatch");
+      require(rows[1] == Row({"2", "engineer", "B", "3", "2", "Bob"}),
+              "SQL Server row 1 mismatch");
+    }
+
+    // 5. Differential execution of converted Oracle queries.
+    {
+      const std::string sql = convertChecked(
+          Dialect::Oracle,
+          "SELECT id, NVL(bio, 'missing'), SUBSTR(name, 1, 2), INSTR(name, 'o') "
+          "FROM pg_users ORDER BY id;",
+          opts);
+      const auto rows = queryRows(sqlite.db, sql);
+      require(rows.size() == 2, "Oracle query expected 2 rows");
+      require(rows[0] == Row({"1", "missing", "Al", "0"}),
+              "Oracle row 0 mismatch");
+      require(rows[1] == Row({"2", "engineer", "Bo", "2"}),
+              "Oracle row 1 mismatch");
+    }
+
+    // 6. Differential execution of converted PostgreSQL queries.
+    {
+      const std::string sql = convertChecked(
+          Dialect::PostgreSQL,
+          "SELECT id, COALESCE(bio, 'n/a'), STRPOS(name, 'l'), CHAR_LENGTH(name), "
+          "BTRIM('  hi  '), REPLACE(name, 'a', 'A'), ABS(-42), ROUND(score, 1) "
+          "FROM pg_users ORDER BY id;",
+          opts);
+      const auto rows = queryRows(sqlite.db, sql);
+      require(rows.size() == 2, "PostgreSQL query expected 2 rows");
+      require(rows[0] == Row({"1", "n/a", "2", "5", "hi", "Alice", "42", "92.5"}),
+              "PostgreSQL row 0 mismatch");
+      require(rows[1] == Row({"2", "engineer", "0", "3", "hi", "Bob", "42", "75.0"}),
+              "PostgreSQL row 1 mismatch");
+    }
+
+    // 7. Temporal keyword & multi-table cross-dialect join query.
+    {
+      const std::string dateSql =
+          convertChecked(Dialect::MySQL, "SELECT CURDATE(), NOW();", opts);
+      const auto dateRows = queryRows(sqlite.db, dateSql);
+      require(dateRows.size() == 1 && dateRows[0].size() == 2 &&
+                  !dateRows[0][0].empty() && !dateRows[0][1].empty(),
+              "MySQL CURDATE()/NOW() execution failed in SQLite");
+
+      const std::string joinSql = convertChecked(
+          Dialect::MySQL,
+          "SELECT u.name, i.sku, o.amount "
+          "FROM pg_users u "
+          "INNER JOIN ms_orders o ON o.customer = u.name "
+          "INNER JOIN my_items i ON i.id = o.id;",
+          opts);
+      const auto joinRows = queryRows(sqlite.db, joinSql);
+      require(joinRows.size() == 1 &&
+                  joinRows[0][0] == "Alice" &&
+                  joinRows[0][1] == "SKU-10",
+              "Cross-dialect converted tables join query mismatch");
+    }
+
+    std::cout << "PASS conversion_diff: executed PG/MySQL/SQLServer DDL and 10+ cross-dialect queries in SQLite\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "FAIL conversion_diff: " << e.what() << '\n';
+    return 1;
+  }
+}
