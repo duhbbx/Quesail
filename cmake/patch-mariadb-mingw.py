@@ -10,11 +10,47 @@ MINGW_COMPAT_BLOCK = """
 #ifndef STATUS_ENTRYPOINT_NOT_FOUND
 #define STATUS_ENTRYPOINT_NOT_FOUND ((LONG)0xC0000139L)
 #endif
+#ifndef SEC_E_INVALID_PARAMETER
+#define SEC_E_INVALID_PARAMETER ((HRESULT)0x8009035DL)
+#endif
+#ifndef SP_PROT_TLS1_0_CLIENT
+#define SP_PROT_TLS1_0_CLIENT 0x00000080
+#endif
+#ifndef SP_PROT_TLS1_1_CLIENT
+#define SP_PROT_TLS1_1_CLIENT 0x00000200
+#endif
+#ifndef SP_PROT_TLS1_2_CLIENT
+#define SP_PROT_TLS1_2_CLIENT 0x00000800
+#endif
 #ifndef SP_PROT_TLS1_3_CLIENT
 #define SP_PROT_TLS1_3_CLIENT 0x00002000
 #endif
 #ifndef SP_PROT_TLS1_3_SERVER
 #define SP_PROT_TLS1_3_SERVER 0x00001000
+#endif
+#ifndef SECPKG_ATTR_CIPHER_INFO
+#define SECPKG_ATTR_CIPHER_INFO 0x64
+#endif
+#ifndef SECPKGCONTEXT_CIPHERINFO_V1
+#define SECPKGCONTEXT_CIPHERINFO_V1 1
+#define SZ_ALG_MAX_SIZE 64
+typedef struct _SecPkgContext_CipherInfo {
+  DWORD dwVersion;
+  DWORD dwProtocol;
+  DWORD dwCipherSuite;
+  DWORD dwBaseCipherSuite;
+  WCHAR szCipherSuite[SZ_ALG_MAX_SIZE];
+  WCHAR szCipher[SZ_ALG_MAX_SIZE];
+  DWORD dwCipherLen;
+  DWORD dwCipherBlockLen;
+  WCHAR szHash[SZ_ALG_MAX_SIZE];
+  DWORD dwHashLen;
+  WCHAR szExchange[SZ_ALG_MAX_SIZE];
+  DWORD dwMinExchangeLen;
+  DWORD dwMaxExchangeLen;
+  WCHAR szCertificate[SZ_ALG_MAX_SIZE];
+  DWORD dwKeyType;
+} SecPkgContext_CipherInfo, *PSecPkgContext_CipherInfo;
 #endif
 #ifndef SCH_CREDENTIALS_VERSION
 #define SCH_CREDENTIALS_VERSION 0x00000005
@@ -83,11 +119,30 @@ def patch_libmariadb_cmake(src_root: Path) -> None:
         cmake_file.write_text(updated, encoding="utf-8")
 
 
+def patch_schannel_certs_header(src_root: Path) -> None:
+    certs_header = src_root / "libmariadb" / "secure" / "schannel_certs.h"
+    if not certs_header.is_file():
+        return
+    text = certs_header.read_text(encoding="utf-8")
+    if "QUESAIL_MINGW_SEC_E_COMPAT" in text:
+        return
+    anchor = "#include <wincrypt.h>"
+    if anchor not in text:
+        raise SystemExit(f"Expected '{anchor}' in {certs_header}")
+    patched = text.replace(
+        anchor,
+        f"{anchor}\n/* QUESAIL_MINGW_SEC_E_COMPAT */\n#ifdef __MINGW32__\n#ifndef SEC_E_INVALID_PARAMETER\n#define SEC_E_INVALID_PARAMETER ((HRESULT)0x8009035DL)\n#endif\n#endif",
+        1,
+    )
+    certs_header.write_text(patched, encoding="utf-8")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("Usage: patch-mariadb-mingw.py <mariadb-connector-c-source-dir>")
     src_root = Path(sys.argv[1])
     patch_libmariadb_cmake(src_root)
+    patch_schannel_certs_header(src_root)
     header = src_root / "libmariadb" / "secure" / "ma_schannel.h"
     if not header.is_file():
         return 0
