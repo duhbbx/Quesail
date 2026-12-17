@@ -6353,4 +6353,31 @@ void WorkbenchRegressionTest::testSprintABBugFixesAndRegressions() {
                      {QStringLiteral("APP"), QStringLiteral("FN_TAX"), QStringLiteral("FUNCTION"), QStringLiteral("INVALID")}),
                  QStringLiteral("ALTER FUNCTION \"APP\".\"FN_TAX\" COMPILE"));
     }
+
+    // Phase 27: SqlEditor scope-safe atomic symbol rename + collision guard + Chinese literal preservation
+    {
+        SqlEditor editor;
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        const QString sql = QStringLiteral(
+            "SELECT '用户u', u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders u WHERE u.user_id = 1);");
+        editor.setPlainText(sql);
+        QTextCursor c = editor.textCursor();
+        c.setPosition(int(sql.indexOf(QStringLiteral("u.user_id"))));
+        editor.setTextCursor(c);
+        QVERIFY(editor.renameSymbolAtCursor(QStringLiteral("ord")));
+        QCOMPARE(editor.toPlainText(),
+                 QStringLiteral("SELECT '用户u', u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders ord WHERE ord.user_id = 1);"));
+        // Single atomic undo restores original SQL completely
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), sql);
+
+        // Collision rejection against sibling alias in same scope
+        const QString colSql = QStringLiteral("SELECT u.id, o.id FROM users u JOIN orders o ON o.user_id = u.id;");
+        editor.setPlainText(colSql);
+        QTextCursor c2 = editor.textCursor();
+        c2.setPosition(int(colSql.indexOf(QStringLiteral("u.id"))));
+        editor.setTextCursor(c2);
+        QVERIFY(!editor.renameSymbolAtCursor(QStringLiteral("o")));
+        QCOMPARE(editor.toPlainText(), colSql);
+    }
 }

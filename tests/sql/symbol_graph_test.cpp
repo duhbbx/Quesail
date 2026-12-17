@@ -135,8 +135,84 @@ int main() {
             "tmp_items must link declaration and downstream FROM read, got " + std::to_string(refs.size()));
     }
 
-    (void)applyEdits;
-    std::cout << "PASS SqlSymbolGraph (scopes, shadowing, correlation, CTEs, DDL index)\n";
+    // 5. Phase 27: Scope-safe Rename across CTEs, shadowed aliases, correlated outer aliases,
+    //    dialect auto-quoting, collision rejection & opaque/comment guards
+    {
+      // 5a. Rename CTE across declaration, qualified ref & FROM
+      const std::string cteSql =
+          "WITH active_users AS (SELECT id FROM users)\n"
+          "SELECT active_users.id FROM active_users;";
+      const auto cteComp = compile(Dialect::PostgreSQL, cteSql, {}, &cat, ctx);
+      const auto ctePlan = computeSqlRenameEdits(
+          Dialect::PostgreSQL, cteSql, *cteComp, cteSql.find("active_users."), "verified_users");
+      check(ctePlan.ok && ctePlan.edits.size() == 3,
+            "CTE rename must produce 3 edits (decl + qualifier + FROM)");
+      const std::string cteRenamed = applyEdits(cteSql, ctePlan.edits);
+      check(cteRenamed ==
+                "WITH verified_users AS (SELECT id FROM users)\n"
+                "SELECT verified_users.id FROM verified_users;",
+            "Unexpected CTE rename output: " + cteRenamed);
+
+      // 5b. Rename shadowed inner alias without touching outer alias
+      const std::string shSql =
+          "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders u WHERE u.user_id = 1);";
+      const auto shComp = compile(Dialect::PostgreSQL, shSql, {}, &cat, ctx);
+      const auto innerPlan = computeSqlRenameEdits(
+          Dialect::PostgreSQL, shSql, *shComp, shSql.find("u.user_id"), "ord");
+      check(innerPlan.ok && innerPlan.edits.size() == 2,
+            "Inner shadowed alias rename must produce 2 edits");
+      check(applyEdits(shSql, innerPlan.edits) ==
+                "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders ord WHERE ord.user_id = 1);",
+            "Shadowed inner alias rename must preserve outer 'u'");
+
+      // 5c. Correlated outer alias rename updates inner subquery reference
+      const std::string corrSql =
+          "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id);";
+      const auto corrComp = compile(Dialect::PostgreSQL, corrSql, {}, &cat, ctx);
+      const auto corrPlan = computeSqlRenameEdits(
+          Dialect::PostgreSQL, corrSql, *corrComp, corrSql.find("u.id"), "usr");
+      check(corrPlan.ok && corrPlan.edits.size() == 3,
+            "Correlated outer alias rename must update outer + decl + inner ref");
+      check(applyEdits(corrSql, corrPlan.edits) ==
+                "SELECT usr.id FROM users usr WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = usr.id);",
+            "Correlated alias rename mismatch");
+
+      // 5d. Dialect-aware identifier quoting when renaming to reserved word / spaced name
+      const std::string qSql = "SELECT u.id FROM users u;";
+      const auto pgQ = computeSqlRenameEdits(
+          Dialect::PostgreSQL, qSql, *compile(Dialect::PostgreSQL, qSql, {}, &cat, ctx),
+          qSql.find("u.id"), "order");
+      check(pgQ.ok && applyEdits(qSql, pgQ.edits) == "SELECT \"order\".id FROM users \"order\";",
+            "PostgreSQL rename to reserved word must double-quote");
+
+      const auto myQ = computeSqlRenameEdits(
+          Dialect::MySQL, qSql, *compile(Dialect::MySQL, qSql, {}, &cat, {"app", "public", Dialect::MySQL}),
+          qSql.find("u.id"), "my alias");
+      check(myQ.ok && applyEdits(qSql, myQ.edits) == "SELECT `my alias`.id FROM users `my alias`;",
+            "MySQL rename to spaced identifier must backtick-quote");
+
+      const auto ssQ = computeSqlRenameEdits(
+          Dialect::SQLServer, qSql,
+          *compile(Dialect::SQLServer, qSql, {}, &cat, {"app", "dbo", Dialect::SQLServer}),
+          qSql.find("u.id"), "order");
+      check(ssQ.ok && applyEdits(qSql, ssQ.edits) == "SELECT [order].id FROM users [order];",
+            "SQL Server rename to reserved word must bracket-quote");
+
+      // 5e. Collision detection & invalid cursor targets
+      const std::string colSql = "SELECT u.id, o.id FROM users u JOIN orders o ON o.user_id = u.id;";
+      const auto colComp = compile(Dialect::PostgreSQL, colSql, {}, &cat, ctx);
+      const auto colPlan = computeSqlRenameEdits(
+          Dialect::PostgreSQL, colSql, *colComp, colSql.find("u.id"), "o");
+      check(!colPlan.ok && colPlan.symbol != 0 && !colPlan.error.empty(),
+            "Renaming alias 'u' to sibling alias 'o' must fail collision check");
+
+      const auto emptyPlan = computeSqlRenameEdits(
+          Dialect::PostgreSQL, colSql, *colComp, colSql.find("FROM"), "x");
+      check(!emptyPlan.ok && emptyPlan.symbol == 0,
+            "Keyword token must not expose rename edits");
+    }
+
+    std::cout << "PASS SqlSymbolGraph (scopes, shadowing, correlation, CTEs, DDL index, safe rename)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL symbol_graph: " << e.what() << '\n';
