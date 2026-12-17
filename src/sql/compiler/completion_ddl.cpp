@@ -732,7 +732,9 @@ void Completer::columns() {
       for (std::size_t i = 0; i < row.names.size(); ++i) {
         const auto &name = row.names[i];
         if (!name.empty() && counts.at(asciiUpper(name)) == 1)
-          add(name, spelling(name, quotedPrefix), std::string("Trino ROW field · ") + valueTypeName(valueCategory(row.fields.at(i))),
+          add(name, spelling(name, quotedPrefix),
+              std::string(dialect == Dialect::Trino ? "Trino ROW field · " : "Struct field · ") +
+                  (i < row.fields.size() ? std::string(valueTypeName(valueCategory(row.fields.at(i)))) : std::string("field")),
               CompletionKind::Column, 160);
       }
       return;

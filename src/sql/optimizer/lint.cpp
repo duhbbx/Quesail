@@ -294,6 +294,260 @@ std::optional<SourceRange> findCteNameToken(const Compilation &comp,
   return std::nullopt;
 }
 
+std::string lowerFold(std::string s) {
+  for (char &ch : s)
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return s;
+}
+
+bool isCleanNumericLiteral(std::string_view s) {
+  if (s.empty()) return false;
+  std::size_t i = 0;
+  if (s[i] == '+' || s[i] == '-') ++i;
+  if (i >= s.size()) return false;
+  bool seenDigit = false, seenDot = false;
+  for (; i < s.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (std::isdigit(c)) {
+      seenDigit = true;
+    } else if (s[i] == '.' && !seenDot) {
+      seenDot = true;
+    } else {
+      return false;
+    }
+  }
+  return seenDigit;
+}
+
+std::vector<std::size_t> buildLineStarts(const std::string &source) {
+  std::vector<std::size_t> starts = {0};
+  for (std::size_t i = 0; i < source.size(); ++i) {
+    if (source[i] == '\n') starts.push_back(i + 1);
+  }
+  return starts;
+}
+
+std::size_t lineOfOffset(const std::vector<std::size_t> &starts, std::size_t offset) {
+  auto it = std::upper_bound(starts.begin(), starts.end(), offset);
+  return it == starts.begin() ? 0 : static_cast<std::size_t>(std::distance(starts.begin(), it) - 1);
+}
+
+using SuppressionMap = std::unordered_map<std::size_t, std::unordered_set<std::string>>;
+
+SuppressionMap buildSuppressionMap(const Compilation &comp,
+                                   const std::string &source,
+                                   const std::vector<std::size_t> &lineStarts) {
+  SuppressionMap out;
+  for (const auto &tok : comp.tokens) {
+    if (tok.kind != TokenKind::Comment || !validRange(source, tok.range)) continue;
+    const std::string raw = sliceSource(source, tok.range);
+    const std::string low = lowerFold(raw);
+    const auto parseDirective = [&](std::string_view marker, bool nextLine) {
+      std::size_t pos = low.find(marker);
+      while (pos != std::string::npos) {
+        std::size_t argPos = pos + marker.size();
+        const std::size_t lineEnd = low.find('\n', argPos);
+        const std::size_t blockEnd = low.find("*/", argPos);
+        std::size_t limit = std::min(lineEnd == std::string::npos ? low.size() : lineEnd,
+                                     blockEnd == std::string::npos ? low.size() : blockEnd);
+        const std::string args = low.substr(argPos, limit - argPos);
+        std::vector<std::string> rules;
+        std::size_t i = 0;
+        while (i < args.size()) {
+          while (i < args.size() && (std::isspace(static_cast<unsigned char>(args[i])) ||
+                                     args[i] == ',' || args[i] == ':' || args[i] == ';'))
+            ++i;
+          const std::size_t begin = i;
+          while (i < args.size() && !std::isspace(static_cast<unsigned char>(args[i])) &&
+                 args[i] != ',' && args[i] != ';')
+            ++i;
+          if (i > begin) {
+            std::string tokRule = args.substr(begin, i - begin);
+            if (tokRule == "all" || tokRule == "*") {
+              rules.clear();
+              rules.push_back("*");
+              break;
+            }
+            rules.push_back(std::move(tokRule));
+          }
+        }
+        if (rules.empty()) rules.push_back("*");
+        const std::size_t targetLine = nextLine
+            ? lineOfOffset(lineStarts, tok.range.end > 0 ? tok.range.end - 1 : tok.range.begin) + 1
+            : lineOfOffset(lineStarts, tok.range.begin);
+        auto &set = out[targetLine];
+        for (const auto &r : rules) set.insert(r);
+        pos = low.find(marker, argPos);
+      }
+    };
+    parseDirective("quesail-lint-disable-next-line", true);
+    parseDirective("quesail-lint-disable-line", false);
+  }
+  return out;
+}
+
+TypeFamily resolveExprTypeFamily(const ModelStatement &stmt,
+                                 const ModelProgram &prog,
+                                 ExprId id) {
+  if (!id || id >= stmt.expressions.size()) return TypeFamily::Unknown;
+  const auto &e = stmt.expressions[id];
+  if (e.binding && e.binding->scope == stmt.id && e.binding->table < stmt.tables.size()) {
+    const auto &tbl = stmt.tables[e.binding->table];
+    if (tbl.definition && e.binding->column < tbl.definition->columns.size()) {
+      const auto &col = tbl.definition->columns[e.binding->column];
+      if (col.sqlType && col.sqlType->family != TypeFamily::Unknown)
+        return col.sqlType->family;
+    }
+  }
+  if (e.sqlType) {
+    const auto f = prog.types.get(e.sqlType).family;
+    if (f != TypeFamily::Unknown) return f;
+  }
+  return TypeFamily::Unknown;
+}
+
+bool isKnownAggregateName(std::string_view raw) {
+  const std::string u = upperFold(std::string(raw));
+  return u == "COUNT" || u == "SUM" || u == "AVG" || u == "MIN" || u == "MAX" ||
+         u == "GROUP_CONCAT" || u == "STRING_AGG" || u == "ARRAY_AGG" ||
+         u == "JSON_AGG" || u == "JSONB_AGG" || u == "LISTAGG" || u == "ANY_VALUE" ||
+         u == "BIT_AND" || u == "BIT_OR" || u == "BOOL_AND" || u == "BOOL_OR" ||
+         u == "STDDEV" || u == "STDDEV_POP" || u == "STDDEV_SAMP" ||
+         u == "VARIANCE" || u == "VAR_POP" || u == "VAR_SAMP" || u == "MEDIAN" ||
+         u == "PERCENTILE_CONT" || u == "PERCENTILE_DISC";
+}
+
+void collectUngroupedColumns(const ModelStatement &stmt,
+                             ExprId eid,
+                             std::vector<ExprId> &out,
+                             std::size_t depth = 0) {
+  if (!eid || eid >= stmt.expressions.size() || depth > 48) return;
+  const auto &e = stmt.expressions[eid];
+  if (e.kind == ExprKind::Call) {
+    if (e.routineKind == RoutineKind::Aggregate ||
+        (!e.name.empty() && isKnownAggregateName(e.name.back())))
+      return;
+  }
+  if (e.kind == ExprKind::Name) {
+    out.push_back(eid);
+    return;
+  }
+  for (const ExprId child : e.operands)
+    collectUngroupedColumns(stmt, child, out, depth + 1);
+}
+
+std::optional<SourceRange> findCteRemovalRange(const Compilation &comp,
+                                               const ModelStatement &stmt,
+                                               const std::vector<ModelStatement::CTE> &ctes,
+                                               std::size_t cteIdx,
+                                               const std::string &source) {
+  if (cteIdx >= ctes.size()) return std::nullopt;
+  const auto nameRange = findCteNameToken(comp, stmt, ctes[cteIdx]);
+  if (!nameRange) return std::nullopt;
+
+  // Locate the token index for nameRange.
+  std::size_t nameTokIdx = comp.tokens.size();
+  for (std::size_t i = 0; i < comp.tokens.size(); ++i) {
+    if (comp.tokens[i].range.begin == nameRange->begin &&
+        comp.tokens[i].range.end == nameRange->end) {
+      nameTokIdx = i;
+      break;
+    }
+  }
+  if (nameTokIdx >= comp.tokens.size()) return std::nullopt;
+
+  // Walk past optional column list (...) and AS, then match balanced body (...).
+  std::size_t i = nameTokIdx + 1;
+  auto skipComments = [&](std::size_t idx) {
+    while (idx < comp.tokens.size() && comp.tokens[idx].kind == TokenKind::Comment) ++idx;
+    return idx;
+  };
+  i = skipComments(i);
+  if (i < comp.tokens.size() && comp.tokens[i].kind == TokenKind::Symbol && comp.tokens[i].value == "(") {
+    int depth = 1;
+    ++i;
+    while (i < comp.tokens.size() && depth > 0) {
+      if (comp.tokens[i].kind == TokenKind::Symbol) {
+        if (comp.tokens[i].value == "(") ++depth;
+        else if (comp.tokens[i].value == ")") --depth;
+      }
+      ++i;
+    }
+    i = skipComments(i);
+  }
+  // Find `AS` then body opening `(`.
+  while (i < comp.tokens.size() &&
+         !(comp.tokens[i].kind == TokenKind::Word && upperFold(comp.tokens[i].value) == "AS")) {
+    ++i;
+  }
+  if (i >= comp.tokens.size()) return std::nullopt;
+  ++i;
+  while (i < comp.tokens.size() &&
+         !(comp.tokens[i].kind == TokenKind::Symbol && comp.tokens[i].value == "(")) {
+    ++i;
+  }
+  if (i >= comp.tokens.size()) return std::nullopt;
+  int bodyDepth = 1;
+  ++i;
+  std::size_t closeTokIdx = comp.tokens.size();
+  while (i < comp.tokens.size() && bodyDepth > 0) {
+    if (comp.tokens[i].kind == TokenKind::Symbol) {
+      if (comp.tokens[i].value == "(") ++bodyDepth;
+      else if (comp.tokens[i].value == ")") {
+        --bodyDepth;
+        if (bodyDepth == 0) {
+          closeTokIdx = i;
+          break;
+        }
+      }
+    }
+    ++i;
+  }
+  if (closeTokIdx >= comp.tokens.size()) return std::nullopt;
+
+  if (ctes.size() == 1) {
+    // Remove `WITH [RECURSIVE] cte AS (...)` plus trailing horizontal whitespace/newline.
+    std::size_t beginPos = nameRange->begin;
+    for (std::size_t j = nameTokIdx; j > 0;) {
+      --j;
+      const auto &tk = comp.tokens[j];
+      if (tk.kind == TokenKind::Symbol && tk.value == ";") break;
+      if (tk.kind == TokenKind::Word && upperFold(tk.value) == "WITH") {
+        beginPos = tk.range.begin;
+        break;
+      }
+    }
+    std::size_t endPos = comp.tokens[closeTokIdx].range.end;
+    while (endPos < source.size() && (source[endPos] == ' ' || source[endPos] == '\t')) ++endPos;
+    if (endPos < source.size() && source[endPos] == '\r') ++endPos;
+    if (endPos < source.size() && source[endPos] == '\n') ++endPos;
+    return SourceRange{beginPos, endPos};
+  }
+
+  // Multiple CTEs: remove `cte AS (...), ` if not last, else `, cte AS (...)`.
+  if (cteIdx + 1 < ctes.size()) {
+    std::size_t j = skipComments(closeTokIdx + 1);
+    if (j < comp.tokens.size() && comp.tokens[j].kind == TokenKind::Symbol && comp.tokens[j].value == ",") {
+      std::size_t endPos = comp.tokens[j].range.end;
+      while (endPos < source.size() && (source[endPos] == ' ' || source[endPos] == '\t' ||
+                                        source[endPos] == '\r' || source[endPos] == '\n'))
+        ++endPos;
+      return SourceRange{nameRange->begin, endPos};
+    }
+  } else {
+    for (std::size_t j = nameTokIdx; j > 0;) {
+      --j;
+      const auto &tk = comp.tokens[j];
+      if (tk.kind == TokenKind::Comment) continue;
+      if (tk.kind == TokenKind::Symbol && tk.value == ",") {
+        return SourceRange{tk.range.begin, comp.tokens[closeTokIdx].range.end};
+      }
+      break;
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
@@ -305,6 +559,9 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
   std::vector<Diagnostic> out;
   if (!options.enabled || !compilation.syntaxValid || source.empty()) return out;
 
+  const auto lineStarts = buildLineStarts(source);
+  const auto suppressedLines = buildSuppressionMap(compilation, source, lineStarts);
+
   const auto allow = [&](const std::string &ruleId) {
     return options.disabledRules.count(ruleId) == 0 && out.size() < options.maxDiagnostics;
   };
@@ -313,6 +570,10 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
   auto emit = [&](Diagnostic d) {
     if (!allow(d.ruleId)) return;
     if (!validRange(source, d.range)) return;
+    const std::size_t line = lineOfOffset(lineStarts, d.range.begin);
+    if (const auto it = suppressedLines.find(line); it != suppressedLines.end()) {
+      if (it->second.count("*") || it->second.count(lowerFold(d.ruleId))) return;
+    }
     const std::string sig = d.ruleId + "|" + std::to_string(d.range.begin) + ":" + std::to_string(d.range.end);
     if (dedup.insert(sig).second) out.push_back(std::move(d));
   };
@@ -542,6 +803,228 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                   {}, {}, DiagnosticSeverity::Info, "lint.leading_wildcard_like"});
           }
         }
+
+        // 11. lint.implicit_type_conversion (`str_col = 123` or `int_col = '123'` or `date_col = 20260101`)
+        if (e.kind == ExprKind::Binary && isComparisonOp(e.value) && e.operands.size() == 2 &&
+            allow("lint.implicit_type_conversion")) {
+          const ExprId lId = e.operands[0];
+          const ExprId rId = e.operands[1];
+          const auto &l = stmt.expressions[lId];
+          const auto &r = stmt.expressions[rId];
+          const auto checkConv = [&](ExprId colId, const ModelExpression &litExpr) {
+            if (colId >= stmt.expressions.size() || stmt.expressions[colId].kind != ExprKind::Name) return;
+            if (!validRange(source, litExpr.origin)) return;
+            const TypeFamily fam = resolveExprTypeFamily(stmt, compilation.model, colId);
+            const bool isStringFam =
+                fam == TypeFamily::String || fam == TypeFamily::Character || fam == TypeFamily::VarCharacter;
+            const bool isNumericFam =
+                fam == TypeFamily::Integer || fam == TypeFamily::Numeric ||
+                fam == TypeFamily::Decimal || fam == TypeFamily::Floating;
+            const bool isTemporalFam =
+                fam == TypeFamily::Date || fam == TypeFamily::Timestamp;
+            if (isStringFam && litExpr.kind == ExprKind::Number) {
+              const std::string rawLit = sliceSource(source, litExpr.origin);
+              Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
+                           "Comparing string column with numeric literal causes implicit conversion and may prevent index usage",
+                           {}, {}, DiagnosticSeverity::Warning, "lint.implicit_type_conversion"};
+              if (!rawLit.empty()) {
+                d.quickFixes.push_back({"fix.quote_literal",
+                                        "Quote literal as '" + rawLit + "'",
+                                        true, {{litExpr.origin, "'" + rawLit + "'"}}});
+              }
+              emit(std::move(d));
+            } else if (isNumericFam && litExpr.kind == ExprKind::String) {
+              Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
+                           "Comparing numeric column with string literal causes implicit conversion and may prevent index usage",
+                           {}, {}, DiagnosticSeverity::Warning, "lint.implicit_type_conversion"};
+              if (isCleanNumericLiteral(litExpr.value)) {
+                d.quickFixes.push_back({"fix.unquote_numeric_literal",
+                                        "Use unquoted numeric literal " + litExpr.value,
+                                        true, {{litExpr.origin, litExpr.value}}});
+              }
+              emit(std::move(d));
+            } else if (isTemporalFam && litExpr.kind == ExprKind::Number) {
+              emit({DiagnosticCode::InvalidQueryShape, e.origin,
+                    "Comparing date/timestamp column with numeric literal causes implicit conversion",
+                    {}, {}, DiagnosticSeverity::Warning, "lint.implicit_type_conversion"});
+            }
+          };
+          checkConv(lId, r);
+          checkConv(rId, l);
+        }
+      }
+    }
+
+    // 12. lint.index_prefix_mismatch (composite index constrained on non-leading column without leading key in WHERE)
+    if (stmt.where && allow("lint.index_prefix_mismatch")) {
+      std::vector<ExprId> whereNodes;
+      collectExprsInTree(stmt, stmt.where, whereNodes);
+      struct ConstrainedCol {
+        std::string nameUpper;
+        std::string nameOrig;
+        SourceRange origin;
+      };
+      std::unordered_map<std::size_t, std::vector<ConstrainedCol>> constrainedByTable;
+      for (const ExprId wid : whereNodes) {
+        if (wid >= stmt.expressions.size()) continue;
+        const auto &we = stmt.expressions[wid];
+        if (!validRange(source, we.origin)) continue;
+        ExprId colExprId = 0;
+        if (we.kind == ExprKind::Binary && isComparisonOp(we.value) && we.operands.size() == 2) {
+          if (stmt.expressions[we.operands[0]].kind == ExprKind::Name) colExprId = we.operands[0];
+          else if (stmt.expressions[we.operands[1]].kind == ExprKind::Name) colExprId = we.operands[1];
+        } else if ((we.kind == ExprKind::In || we.kind == ExprKind::Between) && !we.operands.empty()) {
+          if (stmt.expressions[we.operands[0]].kind == ExprKind::Name) colExprId = we.operands[0];
+        }
+        if (!colExprId) continue;
+        const auto &ce = stmt.expressions[colExprId];
+        if (!ce.binding || ce.binding->scope != stmt.id || ce.binding->table >= stmt.tables.size()) continue;
+        const auto &tbl = stmt.tables[ce.binding->table];
+        if (!tbl.definition || ce.binding->column >= tbl.definition->columns.size()) continue;
+        const std::string &cName = tbl.definition->columns[ce.binding->column].name;
+        constrainedByTable[ce.binding->table].push_back({upperFold(cName), cName, we.origin});
+      }
+      for (const auto &[tIdx, cols] : constrainedByTable) {
+        const auto &tbl = stmt.tables[tIdx];
+        if (!tbl.definition || tbl.definition->indexPrefixes.empty()) continue;
+        std::unordered_set<std::string> constrainedSet;
+        for (const auto &c : cols) constrainedSet.insert(c.nameUpper);
+        std::unordered_set<std::string> warnedCols;
+        for (const auto &c : cols) {
+          if (!warnedCols.insert(c.nameUpper).second) continue;
+          bool hasLeadingIndex = false;
+          for (const auto &idx : tbl.definition->indexPrefixes) {
+            if (!idx.empty() && asciiSame(idx.front(), c.nameUpper)) {
+              hasLeadingIndex = true;
+              break;
+            }
+          }
+          if (hasLeadingIndex) continue;
+          for (const auto &idx : tbl.definition->indexPrefixes) {
+            if (idx.size() < 2) continue;
+            if (constrainedSet.count(upperFold(idx.front()))) continue;
+            std::size_t foundPos = idx.size();
+            for (std::size_t k = 1; k < idx.size(); ++k) {
+              if (asciiSame(idx[k], c.nameUpper)) {
+                foundPos = k;
+                break;
+              }
+            }
+            if (foundPos < idx.size()) {
+              std::string idxDesc;
+              for (std::size_t k = 0; k < idx.size(); ++k) {
+                if (k > 0) idxDesc += ", ";
+                idxDesc += idx[k];
+              }
+              emit({DiagnosticCode::InvalidQueryShape, c.origin,
+                    "Column '" + c.nameOrig + "' is at position " + std::to_string(foundPos + 1) +
+                        " of composite index (" + idxDesc + "); missing leading column '" +
+                        idx.front() + "' may prevent index seek",
+                    {}, {}, DiagnosticSeverity::Info, "lint.index_prefix_mismatch"});
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 13. lint.deep_offset_pagination (`OFFSET >= 1000`)
+    if (stmt.offset && stmt.offset < stmt.expressions.size() && allow("lint.deep_offset_pagination")) {
+      const auto &oe = stmt.expressions[stmt.offset];
+      if (oe.kind == ExprKind::Number && validRange(source, oe.origin)) {
+        const bool allDigits = !oe.value.empty() && std::all_of(oe.value.begin(), oe.value.end(),
+            [](unsigned char ch) { return std::isdigit(ch); });
+        if (allDigits) {
+          const auto offVal = std::strtoull(oe.value.c_str(), nullptr, 10);
+          if (offVal >= 1000ULL) {
+            emit({DiagnosticCode::InvalidQueryShape, oe.origin,
+                  "Large OFFSET (" + oe.value + ") scans and discards skipped rows; consider keyset/cursor pagination",
+                  {}, {}, DiagnosticSeverity::Info, "lint.deep_offset_pagination"});
+          }
+        }
+      }
+    }
+
+    // 14. lint.group_by_non_aggregated (SELECT projection column omitted from GROUP BY)
+    if (stmt.kind == StatementKind::Select && !stmt.groupBy.empty() &&
+        !stmt.groupByAll && stmt.groupingSets.empty() &&
+        allow("lint.group_by_non_aggregated")) {
+      struct BindingKey {
+        std::size_t table = 0;
+        std::size_t col = 0;
+        bool operator==(const BindingKey &o) const { return table == o.table && col == o.col; }
+      };
+      std::vector<BindingKey> groupedBindings;
+      std::unordered_set<std::string> groupedNames;
+      for (const ExprId gid : stmt.groupBy) {
+        if (!gid || gid >= stmt.expressions.size()) continue;
+        const auto &ge = stmt.expressions[gid];
+        if (ge.kind == ExprKind::Name) {
+          if (ge.binding && ge.binding->scope == stmt.id)
+            groupedBindings.push_back({ge.binding->table, ge.binding->column});
+          if (!ge.name.empty()) groupedNames.insert(upperFold(ge.name.back()));
+          if (validRange(source, ge.origin))
+            groupedNames.insert(upperFold(sliceSource(source, ge.origin)));
+        }
+      }
+      // Tables whose complete primary key is grouped functionally determine all their columns.
+      std::unordered_set<std::size_t> pkCoveredTables;
+      for (std::size_t tIdx = 0; tIdx < stmt.tables.size(); ++tIdx) {
+        const auto &tbl = stmt.tables[tIdx];
+        if (!tbl.definition || !tbl.definition->primaryKeyKnown || tbl.definition->primaryKey.empty()) continue;
+        bool allPk = true;
+        for (const auto &pkCol : tbl.definition->primaryKey) {
+          bool matched = groupedNames.count(upperFold(pkCol)) > 0;
+          if (!matched) {
+            for (const auto &gb : groupedBindings) {
+              if (gb.table == tIdx && gb.col < tbl.definition->columns.size() &&
+                  asciiSame(tbl.definition->columns[gb.col].name, pkCol)) {
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (!matched) { allPk = false; break; }
+        }
+        if (allPk) pkCoveredTables.insert(tIdx);
+      }
+
+      const ExprId lastGroupId = stmt.groupBy.back();
+      const bool canAppendGroupBy = lastGroupId && lastGroupId < stmt.expressions.size() &&
+                                    validRange(source, stmt.expressions[lastGroupId].origin);
+      const std::size_t insertPos = canAppendGroupBy ? stmt.expressions[lastGroupId].origin.end : 0;
+
+      for (const auto &proj : stmt.projections) {
+        if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
+        if (!proj.alias.empty() && groupedNames.count(upperFold(proj.alias))) continue;
+        std::vector<ExprId> ungrouped;
+        collectUngroupedColumns(stmt, proj.expression, ungrouped);
+        for (const ExprId uid : ungrouped) {
+          const auto &ue = stmt.expressions[uid];
+          if (!validRange(source, ue.origin) || ue.localSymbol) continue;
+          if (ue.binding && ue.binding->scope == stmt.id) {
+            if (pkCoveredTables.count(ue.binding->table)) continue;
+            const bool bound = std::any_of(groupedBindings.begin(), groupedBindings.end(), [&](const BindingKey &k) {
+              return k.table == ue.binding->table && k.col == ue.binding->column;
+            });
+            if (bound) continue;
+          }
+          const std::string rawText = sliceSource(source, ue.origin);
+          if (groupedNames.count(upperFold(rawText)) ||
+              (!ue.name.empty() && groupedNames.count(upperFold(ue.name.back()))))
+            continue;
+          // Without a binding, only flag if Name matches a non-alias expression (avoid pseudo/constants).
+          if (!ue.binding && stmt.tables.empty()) continue;
+          Diagnostic d{DiagnosticCode::InvalidQueryShape, ue.origin,
+                       "Column '" + rawText + "' is neither aggregated nor listed in GROUP BY",
+                       {}, {}, DiagnosticSeverity::Warning, "lint.group_by_non_aggregated"};
+          if (canAppendGroupBy && insertPos <= source.size()) {
+            d.quickFixes.push_back({"fix.add_to_group_by",
+                                    "Add '" + rawText + "' to GROUP BY",
+                                    true, {{{insertPos, insertPos}, ", " + rawText}}});
+          }
+          emit(std::move(d));
+        }
       }
     }
 
@@ -578,12 +1061,19 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
             referenced.insert(upperFold(t.name.front()));
         }
       }
-      for (const auto &cte : stmt.ctes) {
+      for (std::size_t cteIdx = 0; cteIdx < stmt.ctes.size(); ++cteIdx) {
+        const auto &cte = stmt.ctes[cteIdx];
         if (referenced.count(upperFold(cte.name))) continue;
         if (const auto r = findCteNameToken(compilation, stmt, cte)) {
-          emit({DiagnosticCode::InvalidQueryShape, *r,
-                "CTE '" + cte.name + "' is defined but never referenced",
-                {}, {}, DiagnosticSeverity::Hint, "lint.unused_cte"});
+          Diagnostic d{DiagnosticCode::InvalidQueryShape, *r,
+                       "CTE '" + cte.name + "' is defined but never referenced",
+                       {}, {}, DiagnosticSeverity::Hint, "lint.unused_cte"};
+          if (const auto delRange = findCteRemovalRange(compilation, stmt, stmt.ctes, cteIdx, source)) {
+            d.quickFixes.push_back({"fix.remove_unused_cte",
+                                    "Remove unused CTE '" + cte.name + "'",
+                                    true, {{*delRange, ""}}});
+          }
+          emit(std::move(d));
         }
       }
     }

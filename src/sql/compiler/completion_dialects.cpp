@@ -478,6 +478,232 @@ void Completer::dorisStructChoices() {
     }
   }
 
+void Completer::detectJsonOperatorSite() {
+    jsonOperatorSite = {};
+    if (!supportsJsonArrowCompletion() || before.empty()) return;
+    const auto &last = before.back();
+    if (last.kind != TokenKind::Symbol || (last.value != "->" && last.value != "->>"))
+      return;
+    std::size_t pos = before.size() - 1;
+    std::vector<std::string> reversedPath;
+    while (pos >= 2) {
+      const auto &opTok = before[pos - 2];
+      const auto &keyTok = before[pos - 1];
+      if (opTok.kind == TokenKind::Symbol && (opTok.value == "->" || opTok.value == "->>") &&
+          keyTok.kind == TokenKind::String && !keyTok.value.empty()) {
+        reversedPath.push_back(keyTok.value);
+        pos -= 2;
+      } else {
+        break;
+      }
+    }
+    if (pos == 0 || !ident(before[pos - 1])) return;
+    jsonOperatorSite.receiverColumn = canonical(before[pos - 1]);
+    if (pos >= 3 && isSymbol(before[pos - 2], ".") && ident(before[pos - 3]))
+      jsonOperatorSite.receiverQualifier = canonical(before[pos - 3]);
+    std::reverse(reversedPath.begin(), reversedPath.end());
+    jsonOperatorSite.path = std::move(reversedPath);
+    jsonOperatorSite.quotedLiteral = jsonKeyLiteral.has_value();
+    if (jsonOperatorSite.receiverColumn.empty()) return;
+
+    // Only treat `->` as JSON key extraction when quoted (`->'...'`), chained,
+    // or the receiver resolves to a known table column (never hijack lambdas like `x -> x`).
+    if (jsonOperatorSite.quotedLiteral || !jsonOperatorSite.path.empty()) {
+      jsonOperatorSite.active = true;
+      return;
+    }
+    const std::string targetColKey = key(jsonOperatorSite.receiverColumn);
+    const std::string targetQualKey = jsonOperatorSite.receiverQualifier.empty()
+        ? std::string{} : relationKey(jsonOperatorSite.receiverQualifier);
+    for (const auto &vis : visible) {
+      if (!targetQualKey.empty()) {
+        const std::string vAlias = !vis.alias.empty() ? relationKey(vis.alias)
+            : (!vis.table.name.empty() ? relationKey(vis.table.name.back()) : std::string{});
+        if (vAlias != targetQualKey) continue;
+      }
+      if (!vis.table.definition) continue;
+      for (const auto &col : vis.table.definition->columns) {
+        if (key(col.name) == targetColKey) {
+          jsonOperatorSite.active = true;
+          return;
+        }
+      }
+    }
+    // Also activate when the script already indexes string keys off this identifier via `->'...'` / `->>'...'`.
+    for (std::size_t i = 0; i + 2 < tokens.size(); ++i) {
+      if (ident(tokens[i]) && key(canonical(tokens[i])) == targetColKey &&
+          tokens[i + 1].kind == TokenKind::Symbol &&
+          (tokens[i + 1].value == "->" || tokens[i + 1].value == "->>") &&
+          tokens[i + 2].kind == TokenKind::String) {
+        jsonOperatorSite.active = true;
+        return;
+      }
+    }
+  }
+
+void Completer::jsonOperatorChoices() {
+    if (!jsonOperatorSite.active) return;
+    std::vector<std::string> candidates;
+    std::set<std::string> seen;
+    auto pushKey = [&](const std::string &k) {
+      if (!k.empty() && seen.insert(k).second) candidates.push_back(k);
+    };
+
+    const std::string targetColKey = key(jsonOperatorSite.receiverColumn);
+    const std::string targetQualKey = jsonOperatorSite.receiverQualifier.empty()
+        ? std::string{} : relationKey(jsonOperatorSite.receiverQualifier);
+
+    for (const auto &vis : visible) {
+      stop();
+      if (!targetQualKey.empty()) {
+        const std::string vAlias = !vis.alias.empty() ? relationKey(vis.alias)
+            : (!vis.table.name.empty() ? relationKey(vis.table.name.back()) : std::string{});
+        if (vAlias != targetQualKey) continue;
+      }
+      if (!vis.table.definition) continue;
+      for (const auto &col : vis.table.definition->columns) {
+        if (key(col.name) != targetColKey || !col.sqlType || !col.sqlType->structured)
+          continue;
+        auto cur = col.sqlType->structured;
+        bool matched = true;
+        for (const auto &step : jsonOperatorSite.path) {
+          std::optional<std::size_t> idx;
+          for (std::size_t i = 0; i < cur->names.size(); ++i) {
+            if (key(cur->names[i]) == key(step)) {
+              idx = i;
+              break;
+            }
+          }
+          if (!idx || *idx >= cur->fields.size() || !cur->fields[*idx].structured) {
+            matched = false;
+            cur.reset();
+            break;
+          }
+          cur = cur->fields[*idx].structured;
+        }
+        if (matched && cur) {
+          for (const auto &name : cur->names) pushKey(name);
+        }
+      }
+    }
+
+    // Also harvest keys referenced via `col -> 'k' ...` elsewhere in the script.
+    std::vector<Token> sig;
+    sig.reserve(tokens.size());
+    for (const auto &t : tokens) {
+      if (t.kind != TokenKind::Comment && t.kind != TokenKind::End) sig.push_back(t);
+    }
+    for (std::size_t i = 0; i < sig.size(); ++i) {
+      stop();
+      if (!ident(sig[i]) || key(canonical(sig[i])) != targetColKey) continue;
+      std::size_t j = i + 1;
+      bool matched = true;
+      for (const auto &step : jsonOperatorSite.path) {
+        if (j + 1 >= sig.size() || sig[j].kind != TokenKind::Symbol ||
+            (sig[j].value != "->" && sig[j].value != "->>") ||
+            sig[j + 1].kind != TokenKind::String || sig[j + 1].value != step) {
+          matched = false;
+          break;
+        }
+        j += 2;
+      }
+      if (!matched || j + 1 >= sig.size()) continue;
+      const auto &op = sig[j];
+      const auto &val = sig[j + 1];
+      if (op.kind != TokenKind::Symbol || (op.value != "->" && op.value != "->>")) continue;
+      if (val.kind != TokenKind::String || val.value.empty()) continue;
+      if (jsonKeyLiteral && val.range.begin == jsonKeyLiteral->begin) continue;
+      pushKey(val.value);
+    }
+
+    ColumnBudget budget(*this);
+    for (const auto &k : candidates) {
+      if (!budget.visit()) break;
+      if (!budget.accept(k)) continue;
+      std::string insert = "'";
+      for (const char ch : k) {
+        if (ch == '\'') insert += "''";
+        else insert += ch;
+      }
+      insert += '\'';
+      add(k, insert, "JSON field", CompletionKind::Column, 165);
+    }
+  }
+
+void Completer::resolveGenericRowCompletion() {
+    if (trinoRowCompletion || dorisStructCompletion || clickHouseTupleCompletion ||
+        jsonOperatorSite.active || qualifier.empty() || visible.empty())
+      return;
+    auto walkRow = [&](const SqlType &colType, std::size_t startIdx) -> std::shared_ptr<const StructuredSqlType> {
+      SqlType cur = colType;
+      for (std::size_t idx = startIdx; idx < qualifier.size(); ++idx) {
+        if (cur.arrayDimensions || !cur.structured || cur.structured->kind != StructuredTypeKind::Row)
+          return {};
+        const auto &row = *cur.structured;
+        std::optional<std::size_t> match;
+        bool ambiguous = false;
+        const auto target = key(qualifier[idx]);
+        for (std::size_t i = 0; i < row.names.size(); ++i) {
+          if (key(row.names[i]) == target) {
+            ambiguous = match.has_value();
+            match = i;
+            if (ambiguous) break;
+          }
+        }
+        if (!match || ambiguous || *match >= row.fields.size()) return {};
+        cur = row.fields[*match];
+      }
+      if (!cur.arrayDimensions && cur.structured && cur.structured->kind == StructuredTypeKind::Row &&
+          !cur.structured->names.empty())
+        return cur.structured;
+      return {};
+    };
+
+    if (qualifier.size() >= 2) {
+      const auto qualKey = relationKey(qualifier[0]);
+      const auto colKey = key(qualifier[1]);
+      for (const auto &vis : visible) {
+        stop();
+        const std::string vAlias = !vis.alias.empty() ? relationKey(vis.alias)
+            : (!vis.table.name.empty() ? relationKey(vis.table.name.back()) : std::string{});
+        if (vAlias != qualKey) continue;
+        std::shared_ptr<const TableDefinition> def = vis.table.definition;
+        if (!def && catalog && !vis.table.name.empty()) {
+          if (auto found = catalog->findTable(names, vis.table.name))
+            def = std::make_shared<const TableDefinition>(std::move(*found));
+        }
+        if (!def) continue;
+        for (const auto &col : def->columns) {
+          if (key(col.name) != colKey || !col.sqlType) continue;
+          if (auto res = walkRow(*col.sqlType, 2)) {
+            trinoRowCompletion = std::move(res);
+            genericStructCompletion = true;
+            return;
+          }
+        }
+      }
+    }
+
+    const auto colKey = key(qualifier[0]);
+    for (const auto &vis : visible) {
+      stop();
+      std::shared_ptr<const TableDefinition> def = vis.table.definition;
+      if (!def && catalog && !vis.table.name.empty()) {
+        if (auto found = catalog->findTable(names, vis.table.name))
+          def = std::make_shared<const TableDefinition>(std::move(*found));
+      }
+      if (!def) continue;
+      for (const auto &col : def->columns) {
+        if (key(col.name) != colKey || !col.sqlType) continue;
+        if (auto res = walkRow(*col.sqlType, 1)) {
+          trinoRowCompletion = std::move(res);
+          genericStructCompletion = true;
+          return;
+        }
+      }
+    }
+  }
+
 void Completer::clickHouseTupleChoices() {
     ColumnBudget budget(*this);
     if (clickHouseTupleCompletion->kind == StructuredTypeKind::Map) {

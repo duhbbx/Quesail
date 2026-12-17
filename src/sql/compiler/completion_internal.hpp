@@ -126,10 +126,20 @@ class Completer {
   std::vector<std::string> db2OrderDesignators;
   const ModelStatement *cursorQuery = nullptr;
   std::shared_ptr<const StructuredSqlType> trinoRowCompletion;
+  bool genericStructCompletion = false;
   std::shared_ptr<const StructuredSqlType> dorisStructCompletion;
   bool dorisKeyArgument = false;
   std::shared_ptr<const StructuredSqlType> clickHouseTupleCompletion;
   bool clickHouseTupleArgument = false;
+  struct JsonOperatorSite {
+    bool active = false;
+    bool quotedLiteral = false;
+    std::string receiverQualifier;
+    std::string receiverColumn;
+    std::vector<std::string> path;
+  };
+  JsonOperatorSite jsonOperatorSite;
+  std::optional<SourceRange> jsonKeyLiteral;
   const ModelStatement *usingQuery = nullptr;
   const ModelRelation *usingJoin = nullptr;
   RelationId visibleJoinRoot = 0;
@@ -793,6 +803,22 @@ class Completer {
   bool duckDbColumnSelectorGrammar();
   bool duckDbWildcardGrammar();
   bool wildcardExclusionGrammar();
+  bool supportsJsonArrowCompletion() const {
+    if (options.language.extension == SqlExtension::ClickHouse) return false;
+    return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite ||
+           options.language.extension == SqlExtension::DuckDb;
+  }
+  bool jsonArrowAt(const std::vector<Token> &list, std::size_t offset) const {
+    if (!supportsJsonArrowCompletion()) return false;
+    const auto pos = std::lower_bound(list.begin(), list.end(), offset,
+        [](const Token &token, std::size_t at) { return token.range.begin < at; });
+    if (pos == list.begin()) return false;
+    const auto &prev = *std::prev(pos);
+    return prev.kind == TokenKind::Symbol && (prev.value == "->" || prev.value == "->>");
+  }
+  void detectJsonOperatorSite();
+  void jsonOperatorChoices();
+  void resolveGenericRowCompletion();
   void dorisStructChoices();
   void clickHouseTupleChoices();
   bool clickHouseSettingsGrammar();

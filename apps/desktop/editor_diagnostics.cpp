@@ -6,6 +6,7 @@
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -807,6 +808,23 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (c && c->syntaxValid)
           collectFixes(*c, source, 0, nullptr);
         quesail::MetadataCatalog catalog(snapshot, related);
+        static IncrementalCompileCache statementCache(128, 4 * 1024 * 1024);
+        std::uint64_t catalogTag = 14695981039346656037ULL;
+        const auto mix = [&](std::uint64_t v) {
+          catalogTag ^= v;
+          catalogTag *= 1099511628211ULL;
+        };
+        mix(static_cast<std::uint64_t>(snapshot->refreshedMs));
+        mix(static_cast<std::uint64_t>(snapshot->objects.size()));
+        mix(static_cast<std::uint64_t>(related.size()));
+        for (const QChar ch : snapshot->key) mix(static_cast<std::uint64_t>(ch.unicode()));
+        for (const auto &relSnap : related) {
+          if (relSnap) {
+            mix(static_cast<std::uint64_t>(relSnap->refreshedMs));
+            mix(static_cast<std::uint64_t>(relSnap->objects.size()));
+          }
+        }
+        if (catalogTag == 0) catalogTag = 1;
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (!checkable[i])
             continue;
@@ -819,11 +837,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           options.unreferencedOutputLimit = maxUnused - unused.size();
           bool recovered = false;
           const auto spanSql = std::string(quesail::sql::statementSource(source, span, lexicalKind));
-          auto checked =
-              compile(compilerKind,
-                      spanSql,
-                      options, &catalog,
-                      {database.toStdString(), schema.toStdString()});
+          auto checked = statementCache.compileStatement(
+              compilerKind,
+              spanSql,
+              options, &catalog,
+              {database.toStdString(), schema.toStdString()},
+              catalogTag);
           if (!checked->syntaxValid && mayRecover) {
             checked = compile(compilerKind,
                               std::string(quesail::sql::statementSource(

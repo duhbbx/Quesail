@@ -1074,6 +1074,26 @@ auto Completer::scan() -> bool {
         return false;
       }
     }
+    if (supportsJsonArrowCompletion() && recoverLiteral) {
+      for (const auto &d : outer.diagnostics) {
+        const auto at = d.range.begin;
+        if (at >= cursor || d.range.end != source.size() ||
+            d.message != "unterminated quoted token")
+          continue;
+        if (source[at] != '\'' || !jsonArrowAt(significant, at))
+          continue;
+        auto litEnd = cursor;
+        while (litEnd < source.size() && replacementWordByte(litEnd))
+          ++litEnd;
+        auto closed = source;
+        closed.insert(litEnd, 1, '\'');
+        result = Completer(dialect, std::move(closed), cursor, catalog, names,
+                           options, true, false).run();
+        if (result.replacement.end > litEnd)
+          --result.replacement.end;
+        return false;
+      }
+    }
     if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) && recoverLiteral) {
       for (const auto &d : outer.diagnostics) {
         const auto at = d.range.begin;
@@ -1142,6 +1162,26 @@ auto Completer::scan() -> bool {
           duckDbColumnLiteral = t.range;
           break;
         }
+        if (t.kind == TokenKind::String && source[t.range.begin] == '\'' &&
+            jsonArrowAt(significant, t.range.begin)) {
+          const bool unterminated = std::any_of(outer.diagnostics.begin(), outer.diagnostics.end(),
+              [&](const Diagnostic &err) { return err.range.begin == t.range.begin; });
+          std::size_t litEnd = t.range.end;
+          if (unterminated) {
+            litEnd = cursor;
+            while (litEnd < source.size() && replacementWordByte(litEnd)) ++litEnd;
+            if (recoverLiteral) {
+              auto closed = source;
+              closed.insert(litEnd, 1, '\'');
+              result = Completer(dialect, std::move(closed), cursor, catalog, names,
+                                 options, true, false).run();
+              if (result.replacement.end > litEnd) --result.replacement.end;
+              return false;
+            }
+          }
+          jsonKeyLiteral = SourceRange{t.range.begin, litEnd};
+          break;
+        }
         if (preparedSource(significant, t) || trinoImmediateSource(significant, t) ||
             (t.kind == TokenKind::String && tiDbAdvisorSource(significant, t.range.begin))) {
           result.suppressed = true;
@@ -1198,12 +1238,13 @@ auto Completer::scan() -> bool {
       return end;
     };
     bool afterClosingQuote = false, quotedVariable = false, recoverLookahead = false;
-    result.replacement = duckDbColumnLiteral.value_or(SourceRange{cursor, cursor});
+    result.replacement = duckDbColumnLiteral.value_or(jsonKeyLiteral.value_or(SourceRange{cursor, cursor}));
     for (const auto &t : tokens) {
       if (t.range.begin > cursor || t.range.end < cursor ||
           (t.range.begin == cursor && t.kind != TokenKind::Identifier))
         continue;
       if (duckDbColumnLiteral && t.range.begin == duckDbColumnLiteral->begin) break;
+      if (jsonKeyLiteral && t.range.begin == jsonKeyLiteral->begin) break;
       if (opaqueAtCursor(t) ||
           (t.kind == TokenKind::Number && t.range.begin < cursor)) {
         result.suppressed = true;
@@ -1250,6 +1291,7 @@ auto Completer::scan() -> bool {
     for (const auto &d : lexed.diagnostics) {
       const auto at = base + d.range.begin;
       if (duckDbColumnLiteral && at == duckDbColumnLiteral->begin) continue;
+      if (jsonKeyLiteral && at == jsonKeyLiteral->begin) continue;
       if (at >= cursor)
         continue;
       const auto ch = source[at];
@@ -1377,7 +1419,7 @@ auto Completer::scan() -> bool {
         return false;
       }
       prefix = part.tokens.front().value;
-    } else if ((quotedPrefix || duckDbColumnLiteral) && !prefix.empty()) {
+    } else if ((quotedPrefix || duckDbColumnLiteral || jsonKeyLiteral) && !prefix.empty()) {
       const char close = prefix[0] == '[' ? ']' : prefix[0];
       prefix.erase(0, 1);
       std::string unescaped;
@@ -2566,6 +2608,8 @@ void Completer::scopes() {
     // queries. It never escapes the nearest SELECT parenthesis scope.
     if (visible.empty() && !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       partialScope();
+    detectJsonOperatorSite();
+    resolveGenericRowCompletion();
   }
 
 void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
@@ -2695,6 +2739,10 @@ void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
       if (table.name.size() == 1) {
         if (const auto it = cteDefs.find(relationKey(table.name.front())); it != cteDefs.end())
           table.definition = it->second;
+      }
+      if (!table.definition && catalog && !table.name.empty()) {
+        if (auto found = catalog->findTable(names, table.name))
+          table.definition = std::make_shared<const TableDefinition>(std::move(*found));
       }
       const auto shortName = relationKey(alias);
       const auto [prior, fresh] = shadowed.emplace(shortName, visible.size());
@@ -2878,7 +2926,8 @@ auto Completer::run() -> CompletionResult {
         result.suppressed = true;
         return result;
       }
-      const bool memberSite = bool(dorisStructCompletion) || bool(clickHouseTupleCompletion);
+      const bool memberSite = bool(dorisStructCompletion) || bool(clickHouseTupleCompletion) ||
+                              jsonOperatorSite.active || genericStructCompletion;
       if (memberSite) {
         punctuationCompletion = true;
         expect = Expect::FixedKeywords;
@@ -2909,6 +2958,10 @@ auto Completer::run() -> CompletionResult {
       const bool aliasKeywordsOnly = typingAlias && expect == Expect::Expression;
       if (sessionVariable) {
         mySqlSessionVariables();
+      } else if (jsonOperatorSite.active) {
+        jsonOperatorChoices();
+      } else if (genericStructCompletion) {
+        columns();
       } else if (dorisStructCompletion) {
         dorisStructChoices();
       } else if (clickHouseTupleCompletion) {

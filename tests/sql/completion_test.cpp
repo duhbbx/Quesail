@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/signature_help.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -10947,6 +10948,82 @@ int main() {
             "DuplicateAlias quick fix must propose alias_2 rename");
       check(applyEdits(dupSql, dupFixes.front().edits).find("a_2") != std::string::npos,
             "Duplicate alias quick fix should insert a_2");
+    }
+    // IncrementalCompileCache + JSON arrow operator + generic StructuredSqlType::Row completion
+    {
+      IncrementalCompileCache cache(16, 1024 * 1024);
+      const std::string q1 = "SELECT id, name FROM users";
+      const std::string q2 = "SELECT id FROM orders";
+      auto c1 = cache.compileStatement(Dialect::PostgreSQL, q1, {}, &c, {"app", "public"}, 1);
+      auto c1Hit = cache.compileStatement(Dialect::PostgreSQL, q1, {}, &c, {"app", "public"}, 1);
+      check(c1 == c1Hit && c1->ok(), "IncrementalCompileCache must return cached Compilation pointer on repeat");
+      auto st = cache.stats();
+      check(st.hits == 1 && st.misses == 1, "IncrementalCompileCache hit/miss counts mismatch");
+      auto c2 = cache.compileStatement(Dialect::PostgreSQL, q2, {}, &c, {"app", "public"}, 1);
+      check(c2 && c2->ok() && cache.stats().misses == 2, "Edited statement must compile fresh");
+      cache.invalidateCatalog(2);
+      check(cache.stats().entries == 0, "invalidateCatalog must evict old catalogTag entries");
+      LanguageOptions cancelOpts;
+      cancelOpts.shouldStop = [] { return true; };
+      auto cCancelled = cache.compileStatement(Dialect::PostgreSQL, q1, cancelOpts, &c, {"app", "public"}, 2);
+      check(cCancelled && cache.stats().entries == 0, "Cancelled compilation must not be cached");
+
+      MemoryCatalog richCat;
+      SqlType addrStruct{TypeFamily::Unknown, Nullability::Nullable};
+      addrStruct.structured = std::make_shared<StructuredSqlType>(StructuredSqlType{
+          StructuredTypeKind::Row,
+          {"city", "postal_code"},
+          {SqlType{TypeFamily::VarCharacter, Nullability::Nullable},
+           SqlType{TypeFamily::VarCharacter, Nullability::Nullable}}});
+      SqlType payloadStruct{TypeFamily::Unknown, Nullability::Nullable};
+      payloadStruct.structured = std::make_shared<StructuredSqlType>(StructuredSqlType{
+          StructuredTypeKind::Row,
+          {"address", "user"},
+          {addrStruct, SqlType{TypeFamily::VarCharacter, Nullability::Nullable}}});
+      SqlType profileRow{TypeFamily::Unknown, Nullability::Nullable};
+      profileRow.structured = std::make_shared<StructuredSqlType>(StructuredSqlType{
+          StructuredTypeKind::Row,
+          {"address", "display_name"},
+          {addrStruct, SqlType{TypeFamily::VarCharacter, Nullability::Nullable}}});
+      richCat.tables.push_back({
+          "app", "public", "events",
+          {{"id", ValueType::Integer},
+           {"payload", ValueType::Unknown, std::make_shared<SqlType>(payloadStruct)},
+           {"raw_json", ValueType::Unknown},
+           {"profile", ValueType::Unknown, std::make_shared<SqlType>(profileRow)}},
+          true, true});
+      const NameResolutionContext pgCtx{"app", "public", Dialect::PostgreSQL};
+      auto hasLabel = [](const CompletionResult &cr, const std::string &lbl) {
+        return std::any_of(cr.items.begin(), cr.items.end(),
+                           [&](const CompletionItem &it) { return it.label == lbl; });
+      };
+
+      // JSON structured top-level and nested key completion
+      const std::string j1 = "SELECT payload-> FROM events";
+      auto jr1 = completeSql(Dialect::PostgreSQL, j1, j1.find("->") + 2, &richCat, pgCtx);
+      check(hasLabel(jr1, "address") && hasLabel(jr1, "user"),
+            "Structured JSON -> must suggest top-level JSON keys");
+      const auto addrItem = std::find_if(jr1.items.begin(), jr1.items.end(),
+          [](const CompletionItem &it) { return it.label == "address"; });
+      check(addrItem != jr1.items.end() && addrItem->insertText == "'address'",
+            "JSON arrow completion insertText should quote key");
+
+      const std::string j2 = "SELECT payload->'address'->>'c FROM events";
+      auto jr2 = completeSql(Dialect::PostgreSQL, j2, j2.find("->>'c") + 5, &richCat, pgCtx);
+      check(hasLabel(jr2, "city") && jr2.items.front().insertText == "'city'",
+            "Nested JSON ->'address'->>'c must suggest 'city'");
+
+      // Script-harvested JSON key completion on unstructured JSON column
+      const std::string j3 = "SELECT raw_json-> FROM events WHERE raw_json->>'event_type' = 'click'";
+      auto jr3 = completeSql(Dialect::PostgreSQL, j3, j3.find("->") + 2, &richCat, pgCtx);
+      check(hasLabel(jr3, "event_type"),
+            "JSON completion must also harvest keys referenced in the same script");
+
+      // Generic StructuredSqlType::Row dotted nested field completion
+      const std::string r1 = "SELECT e.profile.address. FROM events e";
+      auto rr1 = completeSql(Dialect::PostgreSQL, r1, r1.find("address.") + 8, &richCat, pgCtx);
+      check(hasLabel(rr1, "city") && hasLabel(rr1, "postal_code"),
+            "Generic StructuredSqlType::Row dotted path must complete nested fields on PostgreSQL");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
