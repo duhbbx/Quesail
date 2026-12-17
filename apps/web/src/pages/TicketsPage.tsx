@@ -337,7 +337,7 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { assets } = useApp();
+  const { assets, refreshPendingApprovalCount } = useApp();
   const { t } = useI18n();
 
   const [tickets, setTickets] = useState<TicketItem[]>([]);
@@ -429,6 +429,7 @@ export const TicketsPage: React.FC = () => {
         pendingMe: pendingMe || undefined
       });
       setTickets(res.items);
+      void refreshPendingApprovalCount();
     } finally {
       setLoading(false);
     }
@@ -636,6 +637,7 @@ export const TicketsPage: React.FC = () => {
     setPolicyPreview(null);
     setImpactPreview(null);
     await loadTickets();
+    void refreshPendingApprovalCount();
     setDetailTicket(created);
   };
 
@@ -671,6 +673,7 @@ export const TicketsPage: React.FC = () => {
     setApproveRemark('');
     message.success(decision === 'approve' ? '已审批通过' : '已驳回工单');
     await loadTickets();
+    void refreshPendingApprovalCount();
   };
 
   const handleExecute = async () => {
@@ -697,6 +700,7 @@ export const TicketsPage: React.FC = () => {
     setDetailTicket(updated);
     message.success('工单执行完成');
     await loadTickets();
+    void refreshPendingApprovalCount();
   };
 
   const handleCreateRollback = async () => {
@@ -705,6 +709,7 @@ export const TicketsPage: React.FC = () => {
     message.success(`已生成回滚工单 ${rb.ticketNo}`);
     setDetailTicket(rb);
     await loadTickets();
+    void refreshPendingApprovalCount();
   };
 
   const runtimeStatusMap = useMemo<Record<string, RuntimeNodeStatus>>(() => {

@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Avatar,
+  Badge,
   Button,
   Dropdown,
   Layout,
@@ -64,6 +65,7 @@ export const MainLayout: React.FC = () => {
     activeAsset,
     setImportModalOpen,
     triggerNewQuery,
+    pendingApprovalCount,
     hasCapability,
     logout
   } = useApp();
@@ -332,7 +334,8 @@ export const MainLayout: React.FC = () => {
 
           {navItems.map((item) => {
             const active = selectedKey === item.key;
-            return (
+            const pendingCount = item.key === '/tickets' ? pendingApprovalCount : 0;
+            const btn = (
               <button
                 key={item.key}
                 type="button"
@@ -354,6 +357,23 @@ export const MainLayout: React.FC = () => {
                 </span>
                 <span>{item.label}</span>
               </button>
+            );
+            if (pendingCount <= 0) {
+              return btn;
+            }
+            return (
+              <Tooltip key={item.key} title={`您有 ${pendingCount} 条待审批工单`}>
+                <Badge
+                  count={pendingCount}
+                  size="small"
+                  overflowCount={99}
+                  color={themeSpec.colors.danger}
+                  style={{ backgroundColor: themeSpec.colors.danger }}
+                  offset={[-4, 4]}
+                >
+                  {btn}
+                </Badge>
+              </Tooltip>
             );
           })}
         </div>

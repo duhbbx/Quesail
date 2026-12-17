@@ -147,6 +147,7 @@ func (s *Server) handlePublishWorkflow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	limit, offset := parseLimitOffset(r, 50)
+	pendingMe := strings.EqualFold(r.URL.Query().Get("pendingMe"), "true") || r.URL.Query().Get("pendingMe") == "1"
 	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
@@ -156,20 +157,76 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
 		return
 	}
+	stateFilter := r.URL.Query().Get("state")
+	queryLimit := limit
+	queryOffset := offset
+	if pendingMe {
+		if stateFilter != "" && stateFilter != "pending" {
+			writeJSON(w, http.StatusOK, map[string]any{"items": []db.Ticket{}})
+			return
+		}
+		stateFilter = "pending"
+		queryLimit = 500
+		queryOffset = 0
+	}
 	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
 		ProjectIDs:  projIDs,
-		State:       r.URL.Query().Get("state"),
+		State:       stateFilter,
 		Kind:        r.URL.Query().Get("kind"),
 		EnvTier:     r.URL.Query().Get("envTier"),
 		ApplicantID: r.URL.Query().Get("applicantId"),
-		Limit:       limit,
-		Offset:      offset,
+		Limit:       queryLimit,
+		Offset:      queryOffset,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return
 	}
+	if pendingMe {
+		filtered, err := s.ticket.FilterPendingForUser(r.Context(), items, p.User.ID, p.IsSuperAdmin)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		if offset >= len(filtered) {
+			items = []db.Ticket{}
+		} else {
+			end := offset + limit
+			if end > len(filtered) {
+				end = len(filtered)
+			}
+			items = filtered[offset:end]
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handlePendingTicketCount(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	if !p.IsSuperAdmin && len(projIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"count": 0})
+		return
+	}
+	items, err := s.store.ListTickets(r.Context(), db.TicketFilter{
+		ProjectIDs: projIDs,
+		State:      "pending",
+		Limit:      500,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	pending, err := s.ticket.FilterPendingForUser(r.Context(), items, p.User.ID, p.IsSuperAdmin)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(pending)})
 }
 
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {

@@ -31,6 +31,8 @@ interface AppContextValue {
   activeAsset: AssetItem | null;
   envPolicies: EnvPolicyItem[];
   refreshEnvPolicies: () => Promise<void>;
+  pendingApprovalCount: number;
+  refreshPendingApprovalCount: () => Promise<void>;
   importModalOpen: boolean;
   setImportModalOpen: (open: boolean) => void;
   triggerNewQuery: () => void;
@@ -48,6 +50,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   const [themeId, setThemeIdState] = useState<QuesailThemeId>(() => {
@@ -98,6 +101,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshPendingApprovalCount = useCallback(async () => {
+    if (!getAccessToken()) {
+      setPendingApprovalCount(0);
+      return;
+    }
+    try {
+      const res = await api.getPendingApprovalCount();
+      setPendingApprovalCount(Number(res?.count || 0));
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const triggerNewQuery = useCallback(() => {
     window.dispatchEvent(new CustomEvent('quesail:new-query'));
   }, []);
@@ -117,7 +133,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const me = await api.me();
           if (active) {
             setUser(me);
-            await Promise.all([refreshAssets(), refreshProjects(), refreshEnvPolicies()]);
+            await Promise.all([refreshAssets(), refreshProjects(), refreshEnvPolicies(), refreshPendingApprovalCount()]);
           }
         } catch {
           setAccessToken(null);
@@ -128,15 +144,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshProjects, refreshEnvPolicies]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount]);
 
   useEffect(() => {
     if (user) {
       void refreshAssets();
       void refreshProjects();
       void refreshEnvPolicies();
+      void refreshPendingApprovalCount();
     }
-  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount]);
+
+  useEffect(() => {
+    if (!user) return;
+    const onFocus = () => {
+      void refreshPendingApprovalCount();
+    };
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(() => {
+      void refreshPendingApprovalCount();
+    }, 30_000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
+  }, [user, refreshPendingApprovalCount]);
 
   const hasCapability = useCallback(
     (cap: string) => Boolean(user?.isSuperAdmin || user?.roles?.includes('super_admin') || user?.rawCapabilities?.includes(cap)),
@@ -146,6 +178,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logout = useCallback(() => {
     setAccessToken(null);
     setUser(null);
+    setPendingApprovalCount(0);
   }, []);
 
   const activeAsset = useMemo(
@@ -171,6 +204,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      pendingApprovalCount,
+      refreshPendingApprovalCount,
       importModalOpen,
       setImportModalOpen,
       triggerNewQuery,
@@ -192,6 +227,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAsset,
       envPolicies,
       refreshEnvPolicies,
+      pendingApprovalCount,
+      refreshPendingApprovalCount,
       importModalOpen,
       triggerNewQuery,
       hasCapability,

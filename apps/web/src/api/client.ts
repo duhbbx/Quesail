@@ -1364,6 +1364,9 @@ export const api = {
     return normalizeTicket(raw);
   },
 
+  getPendingApprovalCount: async (): Promise<{ count: number }> =>
+    request<{ count: number }>('/tickets/pending-count'),
+
   createRollbackTicket: async (ticketId: string): Promise<TicketItem> => {
     const raw = await request<RawRecord>(`/tickets/${ticketId}/rollback`, { method: 'POST' });
     return normalizeTicket(raw);

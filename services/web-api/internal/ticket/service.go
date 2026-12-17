@@ -464,6 +464,70 @@ func (s *Service) resolveNodeApprovers(ctx context.Context, node workflow.Node, 
 	return out, nil
 }
 
+// FilterPendingForUser filters tickets to those currently waiting for approval by userID.
+func (s *Service) FilterPendingForUser(ctx context.Context, tickets []db.Ticket, userID string, isSuperAdmin bool) ([]db.Ticket, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	graphCache := make(map[string]workflow.Graph)
+	out := make([]db.Ticket, 0)
+	for _, tkt := range tickets {
+		if tkt.TicketState != "pending" || tkt.CurNodeID == "" || tkt.WorkflowVerID == "" {
+			continue
+		}
+		graph, ok := graphCache[tkt.WorkflowVerID]
+		if !ok {
+			ver, err := s.store.GetWorkflowVersion(ctx, tkt.WorkflowVerID)
+			if err != nil {
+				continue
+			}
+			parsed, err := workflow.ParseGraph(ver.GraphJSON)
+			if err != nil {
+				continue
+			}
+			graph = parsed
+			graphCache[tkt.WorkflowVerID] = graph
+		}
+		node, ok := workflow.FindNode(graph, tkt.CurNodeID)
+		if !ok || node.Type != workflow.NodeApproval {
+			continue
+		}
+		approvals, err := s.store.ListTicketApprovals(ctx, tkt.ID)
+		if err != nil {
+			return nil, err
+		}
+		alreadyApproved := false
+		for _, a := range approvals {
+			if a.NodeID == tkt.CurNodeID && a.ApproverID == userID && a.Decision == "approve" {
+				alreadyApproved = true
+				break
+			}
+		}
+		if alreadyApproved {
+			continue
+		}
+		if isSuperAdmin {
+			out = append(out, tkt)
+			continue
+		}
+		approvers, err := s.resolveNodeApprovers(ctx, node, tkt.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		assigned := false
+		for _, uid := range approvers {
+			if uid == userID {
+				assigned = true
+				break
+			}
+		}
+		if assigned {
+			out = append(out, tkt)
+		}
+	}
+	return out, nil
+}
+
 // Execute runs an approved ticket via an isolated non-pooled C++ worker connection (ticketExec: true)
 // and streams live statement progress events to Broker.
 func (s *Service) Execute(ctx context.Context, ticketID string, executor db.User, clientIP string) (db.Ticket, error) {

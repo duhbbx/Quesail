@@ -1297,3 +1297,229 @@ func TestUserCreateAndRoleAssignment(t *testing.T) {
 		t.Fatalf("expected user disabled while keeping 2 roles, got %+v", patched.User)
 	}
 }
+
+func TestPendingTicketCountAndFilter(t *testing.T) {
+	ts, st, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string  `json:"accessToken"`
+		User        db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	roles, _ := st.ListRoles(context.Background())
+	var devRoleID, dbaRoleID string
+	for _, r := range roles {
+		switch r.RoleCode {
+		case "developer":
+			devRoleID = r.ID
+		case "dba":
+			dbaRoleID = r.ID
+		}
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dba_approver", "displayName": "DBA Approver", "password": "DbaPass123!", "roleIds": []string{dbaRoleID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create dba user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var dbaCreated struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &dbaCreated)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "dev_requester", "displayName": "Dev Requester", "password": "DevPass123!", "roleIds": []string{devRoleID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create dev user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var devCreated struct {
+		User db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &devCreated)
+
+	loginUser := func(username, password string) string {
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+			"mode": "local", "username": username, "password": password,
+		})
+		if r.StatusCode != 200 {
+			t.Fatalf("login %s failed (%d): %s", username, r.StatusCode, string(b))
+		}
+		var out struct {
+			AccessToken string `json:"accessToken"`
+		}
+		_ = json.Unmarshal(b, &out)
+		return out.AccessToken
+	}
+	dbaToken := loginUser("dba_approver", "DbaPass123!")
+	devToken := loginUser("dev_requester", "DevPass123!")
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "gov", "projName": "Governance",
+		"members": []map[string]any{
+			{"userId": dbaCreated.User.ID, "isOwner": false},
+			{"userId": devCreated.User.ID, "isOwner": false},
+		},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "gov-pg", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "prod", "host": "10.0.1.8", "port": 5432,
+		"dbName": "gov", "username": "app", "password": "Secret123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var assetOut struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &assetOut)
+
+	createAndPublishWF := func(name string, approvalNode workflow.Node) string {
+		g := workflow.Graph{
+			Nodes: []workflow.Node{
+				{ID: "s", Type: workflow.NodeStart},
+				approvalNode,
+				{ID: "e", Type: workflow.NodeEnd},
+			},
+			Edges: []workflow.Edge{
+				{ID: "e1", Source: "s", Target: approvalNode.ID},
+				{ID: "e2", Source: approvalNode.ID, Target: "e"},
+			},
+		}
+		r, b := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows", boot.AccessToken, map[string]any{
+			"tplName": name, "isEnabled": true, "graph": g,
+		})
+		if r.StatusCode != 201 {
+			t.Fatalf("save workflow failed (%d): %s", r.StatusCode, string(b))
+		}
+		var wf struct {
+			Template db.WorkflowTemplate `json:"template"`
+		}
+		_ = json.Unmarshal(b, &wf)
+		r, b = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows/"+wf.Template.ID+"/publish", boot.AccessToken, map[string]any{})
+		if r.StatusCode != 200 {
+			t.Fatalf("publish workflow failed (%d): %s", r.StatusCode, string(b))
+		}
+		return wf.Template.ID
+	}
+
+	wfSingleID := createAndPublishWF("DBA Single", workflow.Node{
+		ID:   "a1",
+		Type: workflow.NodeApproval,
+		Data: workflow.NodeData{Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}},
+	})
+	wfAllID := createAndPublishWF("DBA Countersign", workflow.Node{
+		ID:   "a1",
+		Type: workflow.NodeApproval,
+		Data: workflow.NodeData{Mode: workflow.ApprovalAll, AssigneeUsers: []string{dbaCreated.User.ID, boot.User.ID}},
+	})
+
+	pendingCount := func(tok string) int {
+		r, b := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets/pending-count", tok, nil)
+		if r.StatusCode != 200 {
+			t.Fatalf("pending-count failed (%d): %s", r.StatusCode, string(b))
+		}
+		var res struct {
+			Count int `json:"count"`
+		}
+		_ = json.Unmarshal(b, &res)
+		return res.Count
+	}
+	pendingList := func(tok string) []db.Ticket {
+		r, b := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/tickets?pendingMe=true", tok, nil)
+		if r.StatusCode != 200 {
+			t.Fatalf("list pendingMe failed (%d): %s", r.StatusCode, string(b))
+		}
+		var res struct {
+			Items []db.Ticket `json:"items"`
+		}
+		_ = json.Unmarshal(b, &res)
+		return res.Items
+	}
+
+	if c := pendingCount(dbaToken); c != 0 {
+		t.Fatalf("expected 0 initial pending approvals for dba, got %d", c)
+	}
+
+	// Submit ticket 1 (assigned to dba role) and ticket 2 (countersign by dba_approver + admin).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", devToken, map[string]any{
+		"ticketKind": "sql_change", "projectId": projOut.Project.ID, "assetId": assetOut.Asset.ID,
+		"title": "Ticket 1", "workflowTplId": wfSingleID,
+		"payload": map[string]any{"sql": "INSERT INTO t(id) VALUES (1);"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ticket 1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var tkt1 struct {
+		Ticket db.Ticket `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &tkt1)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", devToken, map[string]any{
+		"ticketKind": "sql_change", "projectId": projOut.Project.ID, "assetId": assetOut.Asset.ID,
+		"title": "Ticket 2", "workflowTplId": wfAllID,
+		"payload": map[string]any{"sql": "INSERT INTO t(id) VALUES (2);"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ticket 2 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var tkt2 struct {
+		Ticket db.Ticket `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &tkt2)
+
+	if c := pendingCount(dbaToken); c != 2 {
+		t.Fatalf("expected 2 pending approvals for dba, got %d", c)
+	}
+	if list := pendingList(dbaToken); len(list) != 2 {
+		t.Fatalf("expected 2 items in ?pendingMe=true for dba, got %d", len(list))
+	}
+	if c := pendingCount(devToken); c != 0 {
+		t.Fatalf("expected 0 pending approvals for dev_requester, got %d", c)
+	}
+	if c := pendingCount(boot.AccessToken); c != 2 {
+		t.Fatalf("expected 2 pending approvals for superadmin, got %d", c)
+	}
+
+	// DBA approves countersign Ticket 2: ticket stays pending for admin, but disappears from DBA's pending count.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets/"+tkt2.Ticket.ID+"/approve", dbaToken, map[string]any{
+		"decision": "approve", "remark": "lgtm",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("dba approve ticket 2 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if c := pendingCount(dbaToken); c != 1 {
+		t.Fatalf("expected dba pending count to drop to 1 after countersign approval, got %d", c)
+	}
+	if c := pendingCount(boot.AccessToken); c != 2 {
+		t.Fatalf("expected superadmin still to have 2 pending approvals, got %d", c)
+	}
+
+	// DBA approves single Ticket 1 -> DBA drops to 0.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets/"+tkt1.Ticket.ID+"/approve", dbaToken, map[string]any{
+		"decision": "approve", "remark": "approved",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("dba approve ticket 1 failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	if c := pendingCount(dbaToken); c != 0 {
+		t.Fatalf("expected dba pending count to drop to 0, got %d", c)
+	}
+}
