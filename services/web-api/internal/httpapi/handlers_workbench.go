@@ -122,18 +122,30 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	isRootConnection := req.Node == nil || req.Node.Kind == "" || req.Node.Kind == "connection"
 	dbName := req.Database
 	schemaName := ""
 	if req.Node != nil {
 		if dbName == "" {
 			dbName = req.Node.Database
 		}
+		if dbName == "" && req.Node.Kind == "database" {
+			dbName = req.Node.Name
+		}
 		schemaName = req.Node.Schema
 		if schemaName == "" && req.Node.Kind == "schema" {
 			schemaName = req.Node.Name
 		}
 	}
-	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), dbName, schemaName, "")
+	authDB, authSchema := dbName, schemaName
+	if isRootConnection {
+		// Expanding a connection lists top-level databases/schemas, which are filtered
+		// per-node below. Do not block users whose grant is for a non-default database
+		// (e.g., MongoDB default "admin" vs granted "appdb").
+		authDB = ""
+		authSchema = ""
+	}
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), authDB, authSchema, "")
 	if !ok {
 		return
 	}
@@ -172,7 +184,7 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, nodeDB, schCandidate, ""); !allowed {
 					continue
 				}
-			case "table", "view", "materializedView", "materialized_view", "function", "procedure", "package", "trigger", "sequence", "event":
+			case "table", "view", "materializedView", "materialized_view", "mongoCollection", "function", "procedure", "package", "trigger", "sequence", "event":
 				nodeObj := firstString(node.Object, node.Name)
 				nodeSch := firstString(node.Schema, schemaName)
 				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, nodeDB, nodeSch, nodeObj); !allowed {

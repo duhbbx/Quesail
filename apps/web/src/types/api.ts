@@ -340,6 +340,7 @@ export type CatalogNodeKind =
   | 'table'
   | 'view'
   | 'materialized_view'
+  | 'mongoCollection'
   | 'function'
   | 'procedure'
   | 'package'

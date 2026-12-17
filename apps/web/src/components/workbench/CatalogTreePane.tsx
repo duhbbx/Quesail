@@ -45,16 +45,29 @@ export interface CatalogTreeActions {
   onOpenTableDesign: (node: CatalogNode, asset?: AssetItem) => void;
   onOpenObjectSource: (node: CatalogNode, asset?: AssetItem) => void;
   onOpenObjectsList: (node: CatalogNode, objects: CatalogNode[], asset?: AssetItem) => void;
-  onNewQuery: (sql?: string, title?: string, assetId?: string) => void;
+  onNewQuery: (sql?: string, title?: string, assetId?: string, database?: string) => void;
   onGenerateSelect: (node: CatalogNode, asset?: AssetItem) => void;
   onSubmitTicket: (sql: string, title?: string, assetId?: string, database?: string, schema?: string) => void;
   onOpenSshOps?: (asset: AssetItem) => void;
   onOpenRedis?: (asset: AssetItem) => void;
+  onOpenNoSql?: (asset: AssetItem) => void;
   onOpenInfra?: (asset: AssetItem) => void;
   onEditAsset?: (asset: AssetItem) => void;
 }
 
 const isRedisDriver = (driverKey?: string) => (driverKey || '').toLowerCase().includes('redis');
+const isMongoDriver = (driverKey?: string) => (driverKey || '').toLowerCase().includes('mongo');
+const isNoSqlDriver = (driverKey?: string) => {
+  const k = (driverKey || '').toLowerCase();
+  return (
+    k.includes('mongo') ||
+    k.includes('kafka') ||
+    k.includes('zookeeper') ||
+    k === 'zk' ||
+    k.includes('clickhouse') ||
+    k === 'ch'
+  );
+};
 const isInfraDriver = (driverKey?: string) => {
   const k = (driverKey || '').toLowerCase();
   return (
@@ -114,6 +127,7 @@ function collectLoadedObjects(nodes: CatalogNode[], acc: CatalogNode[] = []): Ca
       n.kind === 'table' ||
       n.kind === 'view' ||
       n.kind === 'materialized_view' ||
+      n.kind === 'mongoCollection' ||
       n.kind === 'function' ||
       n.kind === 'procedure' ||
       n.kind === 'package' ||
@@ -258,13 +272,15 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   }, [catalogByAsset, onCatalogObjectsChange]);
 
   const iconForNode = useCallback(
-    (kind: CatalogNodeKind, folderKind?: string) => {
+    (kind: CatalogNodeKind, folderKind?: string, typeInfo?: string) => {
       const c = themeSpec.colors;
       switch (kind) {
         case 'connection':
         case 'database':
         case 'tablespaces':
           return <DatabaseOutlined style={{ color: c.accent }} />;
+        case 'mongoCollection':
+          return typeInfo === 'view' ? <EyeOutlined style={{ color: c.success }} /> : <TableOutlined style={{ color: c.accent }} />;
         case 'schema':
           return <ApartmentOutlined style={{ color: c.accentText }} />;
         case 'folder':
@@ -348,20 +364,22 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         }
 
         // Seed schema completion map in background scoped by (assetId, database)
-        try {
-          const scopeDb = activeDb || asset.dbName || '';
-          const scopeKey = `${asset.id}::${scopeDb}`;
-          const sc = await api.getWorkbenchSchema(asset.id, activeDb, force);
-          const nextMap = { ...(schemaMapByScopeRef.current[scopeKey] || {}) };
-          sc.tables.forEach((tb) => {
-            const cols = tb.columns.map((c) => c.name);
-            nextMap[`${tb.schema}.${tb.name}`] = cols;
-            nextMap[tb.name] = cols;
-          });
-          schemaMapByScopeRef.current[scopeKey] = nextMap;
-          onSchemaMapChange?.(asset.id, scopeDb, nextMap);
-        } catch {
-          // ignore optional completion error
+        if (!isMongoDriver(asset.driverKey)) {
+          try {
+            const scopeDb = activeDb || asset.dbName || '';
+            const scopeKey = `${asset.id}::${scopeDb}`;
+            const sc = await api.getWorkbenchSchema(asset.id, activeDb, force);
+            const nextMap = { ...(schemaMapByScopeRef.current[scopeKey] || {}) };
+            sc.tables.forEach((tb) => {
+              const cols = tb.columns.map((c) => c.name);
+              nextMap[`${tb.schema}.${tb.name}`] = cols;
+              nextMap[tb.name] = cols;
+            });
+            schemaMapByScopeRef.current[scopeKey] = nextMap;
+            onSchemaMapChange?.(asset.id, scopeDb, nextMap);
+          } catch {
+            // ignore optional completion error
+          }
         }
       } catch (err) {
         setExpandedKeys((prev) => prev.filter((k) => k !== connKey));
@@ -574,6 +592,18 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         });
       }
 
+      if (isNoSqlDriver(asset.driverKey)) {
+        items.push({
+          key: 'conn_open_nosql',
+          icon: <DatabaseOutlined />,
+          label: '打开 NoSQL / 文档浏览器',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenNoSql?.(asset);
+          }
+        });
+      }
+
       if (isInfraDriver(asset.driverKey)) {
         items.push({
           key: 'conn_open_infra',
@@ -653,6 +683,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   const buildObjectContextMenu = useCallback(
     (asset: AssetItem, node: CatalogNode): MenuProps['items'] => {
       const fullName = node.schema ? `${node.schema}.${node.table || node.name}` : node.table || node.name;
+      const isMongoAsset = isMongoDriver(asset.driverKey);
+      const isMongoCol = node.kind === 'mongoCollection';
       const isDataObj = node.kind === 'table' || node.kind === 'view' || node.kind === 'materialized_view';
       const isTable = node.kind === 'table';
       const isSourceObj =
@@ -664,6 +696,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         node.kind === 'sequence' ||
         node.kind === 'event';
       const isContainer =
+        (isMongoAsset && node.kind === 'database') ||
         node.kind === 'schema' ||
         node.kind === 'folder' ||
         node.kind === 'tables' ||
@@ -678,6 +711,69 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         node.kind === 'tablespaces';
 
       const items: MenuProps['items'] = [];
+
+      if (isMongoCol) {
+        const colName = node.table || node.name;
+        const dbName = node.database || asset.dbName;
+        items.push({
+          key: 'mongo_find_docs',
+          icon: <TableOutlined />,
+          label: '查看集合文档',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onNewQuery(
+              JSON.stringify({ find: colName, limit: 100 }, null, 2),
+              `${node.name} [文档]`,
+              asset.id,
+              dbName
+            );
+          }
+        });
+        items.push({
+          key: 'mongo_list_indexes',
+          icon: <NumberOutlined />,
+          label: '查看集合索引',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onNewQuery(
+              JSON.stringify({ listIndexes: colName }, null, 2),
+              `${node.name} [索引]`,
+              asset.id,
+              dbName
+            );
+          }
+        });
+        items.push({
+          key: 'mongo_gen_query',
+          icon: <CodeOutlined />,
+          label: '生成 MongoDB 查询',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onGenerateSelect(node, asset);
+          }
+        });
+        items.push({
+          key: 'mongo_open_nosql',
+          icon: <DatabaseOutlined />,
+          label: '打开 NoSQL / 文档浏览器',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenNoSql?.(asset);
+          }
+        });
+      }
+
+      if (isMongoAsset && node.kind === 'database') {
+        items.push({
+          key: 'mongo_db_open_nosql',
+          icon: <DatabaseOutlined />,
+          label: '打开 NoSQL / 文档浏览器',
+          onClick: () => {
+            onSelectAsset(asset.id);
+            actions.onOpenNoSql?.(asset);
+          }
+        });
+      }
 
       if (isDataObj) {
         items.push({
@@ -740,7 +836,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         label: '新建查询',
         onClick: () => {
           onSelectAsset(asset.id);
-          actions.onNewQuery(undefined, undefined, asset.id);
+          actions.onNewQuery(undefined, undefined, asset.id, node.database || asset.dbName);
         }
       });
 
@@ -760,14 +856,20 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         key: 'submit_ticket',
         icon: <SendOutlined />,
         label: '提交变更工单',
-        onClick: () =>
+        onClick: () => {
+          const defaultTicketPayload = isMongoCol
+            ? JSON.stringify({ insert: node.table || node.name, documents: [{}] }, null, 2)
+            : isDataObj
+            ? `-- 针对 ${fullName} 的变更 SQL\nALTER TABLE ${fullName} ;`
+            : `-- 变更 ${fullName}`;
           actions.onSubmitTicket(
-            isDataObj ? `-- 针对 ${fullName} 的变更 SQL\nALTER TABLE ${fullName} ...;` : `-- 变更 ${fullName}`,
+            defaultTicketPayload,
             `变更对象 ${fullName}`,
             asset.id,
             node.database || asset.dbName,
             node.schema
-          )
+          );
+        }
       });
 
       return items;
@@ -788,7 +890,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       'pg_catalog',
       'pg_toast',
       'mysql',
-      'performance_schema'
+      'performance_schema',
+      'config',
+      'local'
     ]);
     const hiddenPrefixes = (navPrefs.hiddenTablePrefixes || '')
       .split(/[,;\n]+/)
@@ -798,6 +902,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       'table',
       'view',
       'materialized_view',
+      'mongoCollection',
       'function',
       'procedure',
       'package',
@@ -888,7 +993,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           asset,
           rawNode: node,
           isLeaf,
-          icon: iconForNode(node.kind, node.folderKind),
+          icon: iconForNode(node.kind, node.folderKind, node.typeInfo),
           children: mappedChildren,
           title: (
             <Dropdown menu={{ items: buildObjectContextMenu(asset, node) }} trigger={['contextMenu']}>
@@ -1231,7 +1336,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 const raw = treeNode.rawNode;
                 const asset = treeNode.asset;
                 onSelectAsset(asset.id);
-                if (raw.kind === 'table' || raw.kind === 'view' || raw.kind === 'materialized_view') {
+                if (raw.kind === 'mongoCollection') {
+                  actions.onNewQuery(
+                    JSON.stringify({ find: raw.table || raw.name, limit: 100 }, null, 2),
+                    `${raw.name} [文档]`,
+                    asset.id,
+                    raw.database || asset.dbName
+                  );
+                } else if (raw.kind === 'table' || raw.kind === 'view' || raw.kind === 'materialized_view') {
                   actions.onOpenTableData(raw, asset);
                 } else if (
                   raw.kind === 'function' ||

@@ -370,7 +370,7 @@ export const WorkbenchPage: React.FC = () => {
   }, []);
 
   const handleNewQuery = useCallback(
-    (initialSql?: string, title?: string, targetAssetId?: string) => {
+    (initialSql?: string, title?: string, targetAssetId?: string, targetDatabase?: string) => {
       const resolvedAsset =
         (targetAssetId ? dbAssets.find((a) => a.id === targetAssetId) : null) || selectedAsset;
       const nextKey = `query-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -381,7 +381,8 @@ export const WorkbenchPage: React.FC = () => {
           kind: 'query',
           title: title || `查询 ${queryCount}`,
           assetId: resolvedAsset?.id || '',
-          database: resolvedAsset?.id === selectedAsset?.id ? selectedDb : resolvedAsset?.dbName,
+          database:
+            targetDatabase || (resolvedAsset?.id === selectedAsset?.id ? selectedDb : resolvedAsset?.dbName),
           sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
         };
         return [...prev, newTab];
@@ -695,10 +696,16 @@ export const WorkbenchPage: React.FC = () => {
           objects
         });
       },
-      onNewQuery: (sql, title, assetId) => handleNewQuery(sql, title, assetId),
+      onNewQuery: (sql, title, assetId, database) => handleNewQuery(sql, title, assetId, database),
       onGenerateSelect: (node, assetOverride) => {
+        const targetAsset = assetOverride || selectedAsset;
+        const isMongo =
+          node.kind === 'mongoCollection' || (targetAsset?.driverKey || '').toLowerCase().includes('mongo');
         const fullName = node.schema ? `${node.schema}.${node.table || node.name}` : node.table || node.name;
-        const stmt = `SELECT *\nFROM ${fullName}\nLIMIT 100;`;
+        const stmt = isMongo
+          ? JSON.stringify({ find: node.table || node.name, limit: 100 }, null, 2)
+          : `SELECT *\nFROM ${fullName}\nLIMIT 100;`;
+        const targetDb = node.database || assetOverride?.dbName;
         if (activeTab && activeTab.kind === 'query') {
           setTabs((prev) =>
             prev.map((tb) =>
@@ -706,7 +713,7 @@ export const WorkbenchPage: React.FC = () => {
                 ? {
                     ...tb,
                     assetId: assetOverride?.id || tb.assetId,
-                    database: node.database || tb.database,
+                    database: targetDb || tb.database,
                     sql: tb.sql?.trim() ? `${tb.sql.trimEnd()}\n\n${stmt}` : stmt
                   }
                 : tb
@@ -714,7 +721,12 @@ export const WorkbenchPage: React.FC = () => {
           );
           setActiveTabKey(activeTab.key);
         } else {
-          handleNewQuery(stmt, `SELECT ${node.name}`, assetOverride?.id);
+          handleNewQuery(
+            stmt,
+            isMongo ? `FIND ${node.name}` : `SELECT ${node.name}`,
+            assetOverride?.id,
+            targetDb
+          );
         }
       },
       onSubmitTicket: (sql, title, assetId, database, schema) => {
@@ -735,6 +747,9 @@ export const WorkbenchPage: React.FC = () => {
       onOpenRedis: (redisAsset: AssetItem) => {
         handleOpenRedis(redisAsset);
       },
+      onOpenNoSql: (nosqlAsset: AssetItem) => {
+        handleOpenNoSqlMq(nosqlAsset);
+      },
       onOpenInfra: (infraAsset: AssetItem) => {
         handleOpenInfra(infraAsset);
       },
@@ -754,6 +769,7 @@ export const WorkbenchPage: React.FC = () => {
       handleNewQuery,
       handleOpenSshOps,
       handleOpenRedis,
+      handleOpenNoSqlMq,
       handleOpenInfra,
       activeTab,
       navigate,
