@@ -397,6 +397,98 @@ int main() {
             "Matched UNION branch arity must not warn");
     }
 
+    // 20. Phase 25: Unified LintRuleRegistry, JSON profile config & inline suppression
+    {
+      const auto &reg = o::LintRuleRegistry::instance();
+      const auto rules = reg.allRules();
+      check(rules.size() >= 19, "LintRuleRegistry must register all built-in rules");
+      check(reg.findRule("lint.select_star") && reg.findRule("QSQL002") &&
+                reg.findRule("QSQL002")->id == "lint.select_star",
+            "Registry lookup must work by both rule ID and QSQL code");
+
+      // Severity override by QSQL code & rule ID
+      o::LintOptions sevOpts;
+      sevOpts.ruleSeverities["QSQL002"] = o::LintSeverity::Error;
+      sevOpts.ruleSeverities["lint.null_comparison"] = o::LintSeverity::Off;
+      const auto comp = c::compile(c::Dialect::PostgreSQL,
+                                   "SELECT * FROM users WHERE age = NULL", {}, &cat,
+                                   {"app", "public", c::Dialect::PostgreSQL});
+      const auto dSev = o::lintSql(c::Dialect::PostgreSQL,
+                                   "SELECT * FROM users WHERE age = NULL", *comp, &cat,
+                                   {"app", "public", c::Dialect::PostgreSQL}, sevOpts);
+      const auto *starSev = findRule(dSev, "lint.select_star");
+      check(starSev && starSev->severity == c::DiagnosticSeverity::Error,
+            "Severity override via QSQL002 must elevate lint.select_star to Error");
+      check(findRule(dSev, "lint.null_comparison") == nullptr,
+            "LintSeverity::Off must suppress lint.null_comparison");
+
+      // JSON config parsing
+      std::string jsonErr;
+      const auto parsed = o::LintOptions::parseJsonConfig(R"({
+        "enabled": true,
+        "maxDiagnostics": 16,
+        "respectInlineSuppressions": false,
+        "disabledRules": ["lint.order_by_ordinal"],
+        "rules": {
+          "QSQL002": "warning",
+          "lint.dml_without_where": "error"
+        }
+      })", &jsonErr);
+      check(parsed.has_value() && jsonErr.empty(), "Valid JSON lint config must parse cleanly");
+      check(parsed->maxDiagnostics == 16 && !parsed->respectInlineSuppressions &&
+                parsed->disabledRules.count("lint.order_by_ordinal") == 1 &&
+                parsed->ruleSeverities.at("QSQL002") == o::LintSeverity::Warning &&
+                parsed->ruleSeverities.at("lint.dml_without_where") == o::LintSeverity::Error,
+            "Parsed LintOptions fields must match JSON config");
+
+      std::string badErr;
+      check(!o::LintOptions::parseJsonConfig("{\"rules\": {\"QSQL002\": \"bogus\"}}", &badErr).has_value() &&
+                !badErr.empty(),
+            "Invalid severity in JSON lint config must fail with diagnostic message");
+
+      // Inline suppression (-- quesail-disable-next-line, -- quesail-disable-line, /* quesail-disable */ ... /* quesail-enable */)
+      const auto sNext = runLint(c::Dialect::PostgreSQL,
+                                 "-- quesail-disable-next-line QSQL002\nSELECT * FROM users");
+      check(findRule(sNext, "lint.select_star") == nullptr,
+            "quesail-disable-next-line by QSQL code must suppress rule");
+
+      const auto sSame = runLint(c::Dialect::PostgreSQL,
+                                 "SELECT * FROM users -- quesail-disable-line lint.select_star");
+      check(findRule(sSame, "lint.select_star") == nullptr,
+            "quesail-disable-line by rule ID must suppress rule");
+
+      const std::string blkSql =
+          "/* quesail-disable QSQL002 */\n"
+          "SELECT * FROM users;\n"
+          "/* quesail-enable QSQL002 */\n"
+          "SELECT * FROM orders;";
+      const auto dBlk = runLint(c::Dialect::PostgreSQL, blkSql);
+      check(dBlk.size() == 1 && dBlk.front().ruleId == "lint.select_star" &&
+                dBlk.front().range.begin > blkSql.find("orders") - 20,
+            "Block quesail-disable/enable must suppress only the enclosed SELECT *");
+
+      // respectInlineSuppressions = false bypasses suppression comments
+      const std::string lineSql = "SELECT * FROM users";
+      const auto dWithFix = runLint(c::Dialect::PostgreSQL, lineSql);
+      const auto *starDiag = findRule(dWithFix, "lint.select_star");
+      check(starDiag != nullptr, "SELECT * must emit lint.select_star");
+      const c::QuickFix *supFix = nullptr;
+      for (const auto &qf : starDiag->quickFixes) {
+        if (qf.id == "fix.suppress_lint_line") supFix = &qf;
+      }
+      check(supFix != nullptr, "Emitted lint diagnostic must offer fix.suppress_lint_line");
+      const std::string suppressedSql = applyEdits(lineSql, supFix->edits);
+      const auto dAfterFix = runLint(c::Dialect::PostgreSQL, suppressedSql);
+      check(findRule(dAfterFix, "lint.select_star") == nullptr,
+            "Applying fix.suppress_lint_line must silence lint.select_star");
+      const auto compSup = c::compile(c::Dialect::PostgreSQL, suppressedSql, {}, &cat,
+                                      {"app", "public", c::Dialect::PostgreSQL});
+      const auto dBypass = o::lintSql(c::Dialect::PostgreSQL, suppressedSql, *compSup, &cat,
+                                      {"app", "public", c::Dialect::PostgreSQL}, *parsed);
+      check(findRule(dBypass, "lint.select_star") != nullptr,
+            "respectInlineSuppressions = false must bypass inline suppression");
+    }
+
     std::cout << "PASS SQL static lint engine (all rules, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {

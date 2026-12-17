@@ -3467,6 +3467,13 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
       appendFixes(computed, false);
       if (diagnosticController_->staticLintEnabled() && comp->syntaxValid) {
         quesail::sql::optimizer::LintOptions lintOpts;
+        const QString cfgJson = diagnosticController_->lintRuleConfigJson();
+        if (!cfgJson.isEmpty()) {
+          if (const auto parsed =
+                  quesail::sql::optimizer::LintOptions::parseJsonConfig(cfgJson.toStdString())) {
+            lintOpts = *parsed;
+          }
+        }
         for (const QString &rule : diagnosticController_->disabledLintRules()) {
           const QString trimmed = rule.trimmed();
           if (!trimmed.isEmpty())
@@ -4000,6 +4007,7 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   completionController_->setKeywordCase(settings.formatting.keywordCase);
   diagnosticController_->setStaticLintEnabled(settings.sqlStaticLintEnabled);
   diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
+  diagnosticController_->setLintRuleConfigJson(settings.sqlLintRuleConfigJson);
   setInlayHintsEnabled(settings.sqlInlayHintsEnabled);
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,

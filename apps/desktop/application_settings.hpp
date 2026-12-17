@@ -128,6 +128,7 @@ struct ApplicationSettings {
     bool sqlStaticLintEnabled = true;
     bool sqlInlayHintsEnabled = true;
     QStringList sqlLintDisabledRules;
+    QString sqlLintRuleConfigJson;
     bool uppercaseKeywordsOnSpace = false;
     bool smartFullwidthPunctuation = true;
     bool autoCloseBracketsAndQuotes = true;

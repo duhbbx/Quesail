@@ -180,6 +180,7 @@ public:
   quesail::QuerySafetyPolicy safety;
   bool staticLint = true;
   QStringList disabledLintRules;
+  QString lintRuleConfigJson;
   std::shared_ptr<std::atomic_bool> cancel;
   SqlDocumentSnapshotPtr docSnapshot;
   void run() override {
@@ -197,7 +198,8 @@ public:
   }
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                                 versions, related, staticLint, disabledLintRules, docSnapshot);
+                                 versions, related, staticLint, disabledLintRules, docSnapshot,
+                                 lintRuleConfigJson);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -241,7 +243,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const QVector<quesail::MetadataSnapshotPtr> &related,
                               bool staticLint,
                               const QStringList &disabledLintRules,
-                              SqlDocumentSnapshotPtr docSnapshot) {
+                              SqlDocumentSnapshotPtr docSnapshot,
+                              const QString &lintRuleConfigJson) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -721,6 +724,12 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       if (!staticLint || options.shouldStop() || !comp.syntaxValid)
         return;
       quesail::sql::optimizer::LintOptions lintOpts;
+      if (!lintRuleConfigJson.trimmed().isEmpty()) {
+        if (const auto parsed =
+                quesail::sql::optimizer::LintOptions::parseJsonConfig(lintRuleConfigJson.toStdString())) {
+          lintOpts = *parsed;
+        }
+      }
       for (const QString &rule : disabledLintRules) {
         const QString trimmed = rule.trimmed();
         if (!trimmed.isEmpty())
@@ -1252,6 +1261,14 @@ void SqlDiagnosticController::setDisabledLintRules(const QStringList &rules) {
   waiting_ = false;
   invalidate();
 }
+void SqlDiagnosticController::setLintRuleConfigJson(const QString &json) {
+  const QString trimmed = json.trimmed();
+  if (lintRuleConfigJson_ == trimmed)
+    return;
+  lintRuleConfigJson_ = trimmed;
+  waiting_ = false;
+  invalidate();
+}
 void SqlDiagnosticController::setDocumentSnapshotProvider(
     std::function<SqlDocumentSnapshotPtr()> provider) {
   snapshotProvider_ = std::move(provider);
@@ -1296,6 +1313,7 @@ void SqlDiagnosticController::launch() {
   task->safety = safety_;
   task->staticLint = staticLintEnabled_;
   task->disabledLintRules = disabledLintRules_;
+  task->lintRuleConfigJson = lintRuleConfigJson_;
   connect(
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {

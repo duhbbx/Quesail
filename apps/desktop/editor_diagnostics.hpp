@@ -72,7 +72,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               const QVector<quesail::MetadataSnapshotPtr> &related = {},
                               bool staticLint = true,
                               const QStringList &disabledLintRules = {},
-                              SqlDocumentSnapshotPtr docSnapshot = {});
+                              SqlDocumentSnapshotPtr docSnapshot = {},
+                              const QString &lintRuleConfigJson = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -91,6 +92,8 @@ public:
   bool staticLintEnabled() const { return staticLintEnabled_; }
   void setDisabledLintRules(const QStringList &rules);
   QStringList disabledLintRules() const { return disabledLintRules_; }
+  void setLintRuleConfigJson(const QString &json);
+  QString lintRuleConfigJson() const { return lintRuleConfigJson_; }
   void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
 signals:
   void updated(const SqlCheckResult &);
@@ -114,5 +117,6 @@ private:
   bool suspended_ = false;
   bool staticLintEnabled_ = true;
   QStringList disabledLintRules_;
+  QString lintRuleConfigJson_;
   quesail::QuerySafetyPolicy safety_;
 };

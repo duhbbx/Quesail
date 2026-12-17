@@ -317,6 +317,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
             }
         }
     }
+    s.sqlLintRuleConfigJson = root.value("sqlLintRuleConfigJson").toString().trimmed();
     s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
     s.smartFullwidthPunctuation = flag("smartFullwidthPunctuation", true);
     s.autoCloseBracketsAndQuotes = flag("autoCloseBracketsAndQuotes", true);
@@ -608,6 +609,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"sqlStaticLintEnabled", s.sqlStaticLintEnabled},
                      {"sqlInlayHintsEnabled", s.sqlInlayHintsEnabled},
                      {"sqlLintDisabledRules", QJsonArray::fromStringList(s.sqlLintDisabledRules)},
+                     {"sqlLintRuleConfigJson", s.sqlLintRuleConfigJson},
                      {"uppercaseKeywordsOnSpace", s.uppercaseKeywordsOnSpace},
                      {"smartFullwidthPunctuation", s.smartFullwidthPunctuation},
                      {"autoCloseBracketsAndQuotes", s.autoCloseBracketsAndQuotes},
