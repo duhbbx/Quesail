@@ -1,5 +1,6 @@
 #pragma once
 #include "../parser.hpp"
+#include "family_mixins.hpp"
 
 namespace quesail::sql::compiler {
 class MySQLParser : public Parser {
@@ -33,6 +34,11 @@ protected:
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
   bool contextualIdentifier(std::string_view word) const { return word=="QUICK"; }
+};
+template <class Derived>
+class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {
+public:
+  using MySqlFamilyMixinBase<Derived, MySQLParser>::MySqlFamilyMixinBase;
 };
 // Common single-column index grammar, with dialect-specific USING and
 // properties. Plain MySQL and the other MySQL derivatives never enter it.
@@ -174,12 +180,15 @@ private:
   QualifiedName vSchemaObject();
   void vindexOptions(VitessVSchemaSyntax &);
 };
-class MySqlNdbParser final : public MySQLParser {
+class MySqlNdbParser final : public MySqlFamilyMixin<MySqlNdbParser> {
 public:
-  explicit MySqlNdbParser(Compilation &c) : MySQLParser(c) {
-    hooks_.ddl.alterDialectTableOption = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<MySqlNdbParser &>(p).alterDialectTableOption(a0); };
-    hooks_.stmt.finishDialectStatement = +[](Parser &p, Statement & a0) { static_cast<MySqlNdbParser &>(p).finishDialectStatement(a0); };
+  explicit MySqlNdbParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindAlterDialectTableOption();
+    bindFinishDialectStatement();
   }
+
+protected:
+  friend class MySqlFamilyMixinBase<MySqlNdbParser, MySQLParser>;
 
 private:
   MySqlNdbStorageSelection storageMedium(bool column);
@@ -189,11 +198,14 @@ private:
   bool alterDialectTableOption(DdlSyntax &);
   void finishDialectStatement(Statement &);
 };
-class GoldenDbParser final : public MySQLParser {
+class GoldenDbParser final : public MySqlFamilyMixin<GoldenDbParser> {
 public:
-  explicit GoldenDbParser(Compilation &c) : MySQLParser(c) {
-    hooks_.ddl.takeGlobalIndexPrefix = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<GoldenDbParser &>(p).takeGlobalIndexPrefix(a0); };
+  explicit GoldenDbParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindGlobalIndexPrefix();
   }
+
+protected:
+  friend class MySqlFamilyMixinBase<GoldenDbParser, MySQLParser>;
 
 private:
   bool takeGlobalIndexPrefix(DdlSyntax &);
@@ -215,9 +227,9 @@ private:
   Statement inspectionStatement();
   void queryTail(SelectStatement &) override;
 };
-class SingleStoreParser final : public MySQLParser {
+class SingleStoreParser final : public MySqlFamilyMixin<SingleStoreParser> {
 public:
-  explicit SingleStoreParser(Compilation &c) : MySQLParser(c) {
+  explicit SingleStoreParser(Compilation &c) : MySqlFamilyMixin(c) {
     caps_.allowsGlobalTemporaryTables = true;
   }
 
@@ -228,21 +240,22 @@ private:
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   BasicSingleStoreKey<NamePart> distributionKey(bool shard, std::size_t begin);
 };
-class TdSqlParser final : public MySQLParser {
+class TdSqlParser final : public MySqlFamilyMixin<TdSqlParser> {
 public:
-  using MySQLParser::MySQLParser;
+  using MySqlFamilyMixin::MySqlFamilyMixin;
 
 private:
   bool customTableOption(DdlSyntax &) override;
 };
-class PolarDbXParser final : public MySQLParser {
+class PolarDbXParser final : public MySqlFamilyMixin<PolarDbXParser> {
 public:
-  explicit PolarDbXParser(Compilation &c) : MySQLParser(c) {
-    hooks_.ddl.takeGlobalIndexPrefix = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<PolarDbXParser &>(p).takeGlobalIndexPrefix(a0); };
-    hooks_.ddl.customInlineIndexAhead = +[](const Parser &p, std::size_t a0) -> bool { return static_cast<const PolarDbXParser &>(p).customInlineIndexAhead(a0); };
-    hooks_.ddl.customInlineIndex = +[](Parser &p, const DdlSyntax & a0) -> BasicTableIndex<NamePart> { return static_cast<PolarDbXParser &>(p).customInlineIndex(a0); };
-    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax & a0) { static_cast<PolarDbXParser &>(p).customIndexTail(a0); };
+  explicit PolarDbXParser(Compilation &c) : MySqlFamilyMixin(c) {
+    bindGlobalIndexPrefix();
+    bindInlineIndexHooks();
   }
+
+protected:
+  friend class MySqlFamilyMixinBase<PolarDbXParser, MySQLParser>;
 
 private:
   void tableStorePrefix(DdlSyntax &) override;
@@ -339,6 +352,11 @@ private:
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   int precedence(std::string_view op) const;
+};
+template <class Derived>
+class PostgresFamilyMixin : public PostgresFamilyMixinBase<Derived, PostgreSQLParser> {
+public:
+  using PostgresFamilyMixinBase<Derived, PostgreSQLParser>::PostgresFamilyMixinBase;
 };
 class CouchbaseSqlParser final : public Parser {
 public:
@@ -661,9 +679,9 @@ private:
   void inlineFileSchema(DrillFileRead &, const DrillFileRead::Option &);
   bool customAliasBoundary() const override;
 };
-class AlloyDbParser final : public PostgreSQLParser {
+class AlloyDbParser final : public PostgresFamilyMixin<AlloyDbParser> {
 public:
-  using PostgreSQLParser::PostgreSQLParser;
+  using PostgresFamilyMixin::PostgresFamilyMixin;
 
 private:
   std::pair<std::string, int> binaryOperator() const override;
@@ -743,9 +761,9 @@ private:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   void validateDialectStatement(const Statement &) override;
 };
-class HologresParser final : public PostgreSQLParser {
+class HologresParser final : public PostgresFamilyMixin<HologresParser> {
 public:
-  using PostgreSQLParser::PostgreSQLParser;
+  using PostgresFamilyMixin::PostgresFamilyMixin;
 
 private:
   bool customTableOption(DdlSyntax &) override;
@@ -777,20 +795,23 @@ private:
   bool sessionStatementAhead() const;
   Statement sessionStatement();
 };
-class OpenTenBaseParser final : public PostgreSQLParser {
+class OpenTenBaseParser final : public PostgresFamilyMixin<OpenTenBaseParser> {
 public:
-  using PostgreSQLParser::PostgreSQLParser;
+  using PostgresFamilyMixin::PostgresFamilyMixin;
 
 private:
   bool customTableOption(DdlSyntax &) override;
 };
-class DoltgresParser final : public PostgreSQLParser {
+class DoltgresParser final : public PostgresFamilyMixin<DoltgresParser> {
 public:
-  explicit DoltgresParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const DoltgresParser &>(p).sessionStatementAhead(); };
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<DoltgresParser &>(p).tableRevision(a0, a1); };
-    hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<DoltgresParser &>(p).inspectionStatement(); };
+  explicit DoltgresParser(Compilation &c) : PostgresFamilyMixin(c) {
+    bindSessionStatementAhead();
+    bindTableRevision();
+    bindInspectionStatement();
   }
+
+protected:
+  friend class PostgresFamilyMixinBase<DoltgresParser, PostgreSQLParser>;
 
 private:
   bool sessionStatementAhead() const;
@@ -798,11 +819,14 @@ private:
   Statement inspectionStatement();
   DoltTableRevision revision();
 };
-class IvorySqlParser final : public PostgreSQLParser {
+class IvorySqlParser final : public PostgresFamilyMixin<IvorySqlParser> {
 public:
-  explicit IvorySqlParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<IvorySqlParser &>(p).sessionStatement(); };
+  explicit IvorySqlParser(Compilation &c) : PostgresFamilyMixin(c) {
+    bindSessionStatement();
   }
+
+protected:
+  friend class PostgresFamilyMixinBase<IvorySqlParser, PostgreSQLParser>;
 
 private:
   Statement sessionStatement();
@@ -839,11 +863,14 @@ public:
   using GreenplumFamilyParser::GreenplumFamilyParser;
 };
 
-class RisingWaveParser final : public PostgreSQLParser {
+class RisingWaveParser final : public PostgresFamilyMixin<RisingWaveParser> {
 public:
-  explicit RisingWaveParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.materializedViewQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<RisingWaveParser &>(p).materializedViewQueryTail(a0); };
+  explicit RisingWaveParser(Compilation &c) : PostgresFamilyMixin(c) {
+    bindMaterializedViewQueryTail();
   }
+
+protected:
+  friend class PostgresFamilyMixinBase<RisingWaveParser, PostgreSQLParser>;
 
 private:
   bool customTableElement(DdlSyntax &) override;
@@ -910,9 +937,9 @@ private:
   bool customTableElement(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
 };
-class HighGoMySqlParser final : public MySQLParser {
+class HighGoMySqlParser final : public MySqlFamilyMixin<HighGoMySqlParser> {
 public:
-  using MySQLParser::MySQLParser;
+  using MySqlFamilyMixin::MySqlFamilyMixin;
 
 private:
   std::optional<Statement> dialectStatement() override;

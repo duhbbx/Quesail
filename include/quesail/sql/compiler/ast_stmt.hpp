@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast_expr.hpp"
+#include "dialect_ext.hpp"
 
 namespace quesail::sql::compiler {
 
@@ -4506,6 +4507,27 @@ template <class Qualified, class Name> struct BasicNetezzaMaintenance {
   SourceRange origin;
 };
 
+QUESAIL_DECLARE_DIALECT_EXT(SynapseCompatibility, "synapse.compatibility", Dialect::SQLServer);
+QUESAIL_DECLARE_DIALECT_EXT(PinotQueryOptions, "pinot.options", Dialect::Pinot);
+template <>
+struct DialectExtTag<BasicNetezzaMaintenance<QualifiedName, NamePart>> {
+  static constexpr std::string_view key = "netezza.ast.maintenance";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::Netezza;
+};
+template <>
+struct DialectExtTag<BasicAthenaUnload<NamePart>> {
+  static constexpr std::string_view key = "athena.ast.unload";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::Trino;
+};
+template <>
+struct DialectExtTag<BasicFabricCopy<NamePart>> {
+  static constexpr std::string_view key = "fabric.ast.copy";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::SQLServer;
+};
+
 enum class KsqlTimeUnit { Millisecond, Second, Minute, Hour, Day };
 struct KsqlDuration {
   std::uint64_t value;
@@ -4713,11 +4735,9 @@ struct Statement {
   IndirectOptional<CurrentOfSyntax> currentOf;
   std::shared_ptr<const OracleMultiInsert> oracleMultiInsert;
   IndirectOptional<DruidIngestion> druidIngestion;
-  std::shared_ptr<const PinotQueryOptions> pinotOptions;
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
-  std::shared_ptr<const BasicFabricCopy<NamePart>> fabricCopy;
   std::shared_ptr<const BasicSqlServerBulkInsert<NamePart>> sqlServerBulkInsert;
   IndirectOptional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
@@ -4726,7 +4746,6 @@ struct Statement {
   std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const Db2iLabelSyntax> db2iLabel = {};
   IndirectOptional<BasicTrinoSession<QualifiedName>> trinoSession;
-  std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
   IndirectOptional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const OlapNamespace> olapNamespace = {};
@@ -4767,11 +4786,9 @@ struct Statement {
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
   IndirectOptional<BasicDrillCommand<QualifiedName>> drillCommand;
-  IndirectOptional<SynapseCompatibility> synapseCompatibility;
   IndirectOptional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
   IndirectOptional<SqlAnywhereSetting> sqlAnywhereSetting;
   IndirectOptional<BasicSqlAnywhereVariable<QualifiedName>> sqlAnywhereVariable;
-  IndirectOptional<BasicNetezzaMaintenance<QualifiedName, NamePart>> netezzaMaintenance;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -4887,6 +4904,40 @@ struct Statement {
   // A separate query tail over the first (derived) table's output.
   IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};
   bool recovered = false;
+  CopyableBox<DialectExtBag> dialectExts;
+
+  template <class T>
+  const std::decay_t<T> *ext() const noexcept {
+    return dialectExts ? dialectExts->get<T>() : nullptr;
+  }
+  template <class T>
+  const std::decay_t<T> *getExt() const noexcept {
+    return ext<T>();
+  }
+  template <class T>
+  std::decay_t<T> &extMut() {
+    return dialectExts.ensure().ensure<T>();
+  }
+  template <class T>
+  std::decay_t<T> &ensureExt() {
+    return extMut<T>();
+  }
+  template <class T>
+  void setExt(T value) {
+    dialectExts.ensure().set<T>(std::move(value));
+  }
+  template <class T, class... Args>
+  std::decay_t<T> &emplaceExt(Args &&...args) {
+    return dialectExts.ensure().emplace<T>(std::forward<Args>(args)...);
+  }
+  template <class T>
+  bool hasExt() const noexcept {
+    return dialectExts && dialectExts->has<T>();
+  }
+  template <class T>
+  bool eraseExt() noexcept {
+    return dialectExts && dialectExts->erase<T>();
+  }
 };
 
 using SelectStatement =

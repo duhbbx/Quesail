@@ -1450,7 +1450,7 @@ void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain>
 }
 
 void pinotOptionsJson(std::ostream &out, std::string_view name,
-                      const std::shared_ptr<const PinotQueryOptions> &options) {
+                      const PinotQueryOptions *options) {
   if (!options) return;
   out << ',' << json(name) << ":[";
   bool comma = false;

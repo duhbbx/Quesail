@@ -12,11 +12,11 @@ namespace quesail::sql::compiler {
 std::optional<Statement> AthenaParser::dialectStatement() {
   if (at("MSCK")) return repairTable();
   if (!eat("UNLOAD")) return {};
-  auto unload = std::make_shared<BasicAthenaUnload<NamePart>>();
-  unload->origin.begin = previous().range.begin;
-  expect("(");
   Statement statement;
   statement.kind = StatementKind::AthenaUnload;
+  auto *unload = &statement.emplaceExt<BasicAthenaUnload<NamePart>>();
+  unload->origin.begin = previous().range.begin;
+  expect("(");
   statement.source = storeQuery(select(true, true));
   expect(")");
   expect("TO");
@@ -27,7 +27,6 @@ std::optional<Statement> AthenaParser::dialectStatement() {
   expect("WITH");
   unload->properties = trinoProperties(true);
   unload->origin.end = previous().range.end;
-  statement.athenaUnload = std::move(unload);
   return statement;
 }
 
@@ -382,7 +381,7 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
 }
 
 void validateAthenaUnload(Compilation &c, const ModelStatement &query, const TableDefinition &output) {
-  const auto &unload = *query.athenaUnload;
+  const auto &unload = *query.ext<BasicAthenaUnload<std::string>>();
   const auto report = [&](SourceRange range, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
   };

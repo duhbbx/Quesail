@@ -4,6 +4,25 @@
 
 namespace quesail::sql::compiler {
 
+template <>
+struct DialectExtTag<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> {
+  static constexpr std::string_view key = "netezza.model.maintenance";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::Netezza;
+};
+template <>
+struct DialectExtTag<BasicAthenaUnload<std::string>> {
+  static constexpr std::string_view key = "athena.model.unload";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::Trino;
+};
+template <>
+struct DialectExtTag<BasicFabricCopy<std::string>> {
+  static constexpr std::string_view key = "fabric.model.copy";
+  static constexpr std::uint64_t hash = dialectExtHash(key);
+  static constexpr Dialect ownerDialect = Dialect::SQLServer;
+};
+
 struct ColumnBinding {
   std::size_t table = 0, column = 0;
   QueryId scope = 0;
@@ -173,6 +192,7 @@ struct ModelExpressionExt {
   CopyableBox<ClickHouseExprPayload> clickHouse;
   CopyableBox<DuckDbExprPayload> duckDb;
   CopyableBox<DialectMiscExprPayload> dialect;
+  CopyableBox<DialectExtBag> extBag;
 };
 struct ModelExpression {
   ExprKind kind = ExprKind::Null;
@@ -252,6 +272,31 @@ struct ModelExpression {
     return (ext && ext->dialect) ? *ext->dialect : empty;
   }
   DialectMiscExprPayload &dialectMut() { return ext.ensure().dialect.ensure(); }
+
+  template <class T>
+  const std::decay_t<T> *getExt() const noexcept {
+    return (ext && ext->extBag) ? ext->extBag->get<T>() : nullptr;
+  }
+  template <class T>
+  std::decay_t<T> &ensureExt() {
+    return ext.ensure().extBag.ensure().ensure<T>();
+  }
+  template <class T>
+  void setExt(T value) {
+    ext.ensure().extBag.ensure().set<T>(std::move(value));
+  }
+  template <class T, class... Args>
+  std::decay_t<T> &emplaceExt(Args &&...args) {
+    return ext.ensure().extBag.ensure().emplace<T>(std::forward<Args>(args)...);
+  }
+  template <class T>
+  bool hasExt() const noexcept {
+    return ext && ext->extBag && ext->extBag->has<T>();
+  }
+  template <class T>
+  bool eraseExt() noexcept {
+    return ext && ext->extBag && ext->extBag->erase<T>();
+  }
 
   std::size_t argumentCount() const {
     if (!ext) return operands.size();
@@ -556,13 +601,11 @@ struct ModelStatement {
   IndirectOptional<ModelCurrentOf> currentOf;
   std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
   IndirectOptional<DruidIngestion> druidIngestion;
-  std::shared_ptr<const PinotQueryOptions> pinotOptions;
   std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions;
   std::optional<bool> pinotMultiStage;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
-  std::shared_ptr<const BasicFabricCopy<std::string>> fabricCopy;
   std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert;
   IndirectOptional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
@@ -571,7 +614,6 @@ struct ModelStatement {
   std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
   IndirectOptional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
-  std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
   IndirectOptional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::shared_ptr<const OlapNamespace> olapNamespace = {};
@@ -612,11 +654,9 @@ struct ModelStatement {
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
   IndirectOptional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
-  IndirectOptional<SynapseCompatibility> synapseCompatibility;
   IndirectOptional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
   IndirectOptional<SqlAnywhereSetting> sqlAnywhereSetting;
   IndirectOptional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
-  IndirectOptional<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> netezzaMaintenance;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -763,6 +803,40 @@ struct ModelStatement {
   // Nested scalar output names belong to this query, not to the spelling
   // of a Subquery expression. Indexed only for native PostgreSQL.
   std::map<QueryId, std::string> postgresScalarLabels = {};
+  CopyableBox<DialectExtBag> dialectExts;
+
+  template <class T>
+  const std::decay_t<T> *ext() const noexcept {
+    return dialectExts ? dialectExts->get<T>() : nullptr;
+  }
+  template <class T>
+  const std::decay_t<T> *getExt() const noexcept {
+    return ext<T>();
+  }
+  template <class T>
+  std::decay_t<T> &extMut() {
+    return dialectExts.ensure().ensure<T>();
+  }
+  template <class T>
+  std::decay_t<T> &ensureExt() {
+    return extMut<T>();
+  }
+  template <class T>
+  void setExt(T value) {
+    dialectExts.ensure().set<T>(std::move(value));
+  }
+  template <class T, class... Args>
+  std::decay_t<T> &emplaceExt(Args &&...args) {
+    return dialectExts.ensure().emplace<T>(std::forward<Args>(args)...);
+  }
+  template <class T>
+  bool hasExt() const noexcept {
+    return dialectExts && dialectExts->has<T>();
+  }
+  template <class T>
+  bool eraseExt() noexcept {
+    return dialectExts && dialectExts->erase<T>();
+  }
   bool sqlServerAssignsFromSelect() const {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;

@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/conversion_matrix.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
 #include "conversion_internal.hpp"
 #include <algorithm>
 #include <cctype>
@@ -34,24 +35,23 @@ std::vector<std::size_t> identityOrder(std::size_t n) {
 }
 
 bool isMySqlFamilyTarget(Dialect d) {
-  return d == Dialect::MySQL || d == Dialect::MariaDB ||
-         d == Dialect::OceanBase || d == Dialect::TiDB;
+  return isDialectFamily(d, DialectFamily::MySql);
 }
 
 bool isOracleFamilyTarget(Dialect d) {
-  return d == Dialect::Oracle;
+  return isDialectFamily(d, DialectFamily::Oracle);
 }
 
 bool isPostgresFamilyTarget(Dialect d) {
-  return d == Dialect::PostgreSQL;
+  return isDialectFamily(d, DialectFamily::Postgres);
 }
 
 bool isSqliteTarget(Dialect d) {
-  return d == Dialect::SQLite;
+  return isDialectFamily(d, DialectFamily::Sqlite);
 }
 
 bool isSqlServerTarget(Dialect d) {
-  return d == Dialect::SQLServer;
+  return isDialectFamily(d, DialectFamily::SqlServer);
 }
 
 bool isClickHouseProfile(DialectProfile p) {

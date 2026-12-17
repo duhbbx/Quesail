@@ -39,8 +39,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     m.kind = s.kind;
-    m.synapseCompatibility = s.synapseCompatibility;
-    m.pinotOptions = s.pinotOptions;
+    if (const auto *compat = s.ext<SynapseCompatibility>())
+      m.setExt<SynapseCompatibility>(*compat);
+    if (const auto *pinotOpts = s.ext<PinotQueryOptions>())
+      m.setExt<PinotQueryOptions>(*pinotOpts);
     m.clickHouseSettings = s.clickHouseSettings;
     m.clickHouseOutput = s.clickHouseOutput;
     if (s.drillCommand) {
@@ -594,9 +596,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
     }
     m.ksqlQuery = s.ksqlQuery;
-    if (s.netezzaMaintenance) {
-      const auto &command = *s.netezzaMaintenance;
-      auto &out = m.netezzaMaintenance.emplace();
+    if (const auto *maintenance = s.ext<BasicNetezzaMaintenance<QualifiedName, NamePart>>()) {
+      const auto &command = *maintenance;
+      auto &out = m.emplaceExt<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>();
       out.table = qualified(c, command.table);
       for (const auto &column : command.columns) out.columns.push_back(identifier(c, column));
       out.groom = command.groom;
@@ -2116,12 +2118,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
       m.sqlServerBulkInsert = std::move(bulk);
     }
-    if (s.fabricCopy) {
-      const auto &source = *s.fabricCopy;
-      auto copy = std::make_shared<BasicFabricCopy<std::string>>();
-      copy->format = source.format;
-      copy->sources = source.sources;
-      copy->options = source.options;
+    if (const auto *fabricCopySrc = s.ext<BasicFabricCopy<NamePart>>()) {
+      const auto &source = *fabricCopySrc;
+      auto copy = BasicFabricCopy<std::string>{};
+      copy.format = source.format;
+      copy.sources = source.sources;
+      copy.options = source.options;
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto *identity = definition && definition->fabricWarehouse && definition->fabricWarehouse->identity
                                  ? &*definition->fabricWarehouse->identity : nullptr;
@@ -2133,7 +2135,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       for (const auto &mapping : source.columns) {
         checkStop(c);
         auto name = identifier(c, mapping.target);
-        if (std::any_of(copy->columns.begin(), copy->columns.end(), [&](const auto &column) {
+        if (std::any_of(copy.columns.begin(), copy.columns.end(), [&](const auto &column) {
               return columnEquals(column.target, name);
             }))
           c.report(DiagnosticCode::InvalidQueryShape, mapping.target.range, "Fabric COPY target column appears more than once");
@@ -2150,13 +2152,13 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         const auto value = ids.at(mapping.defaultValue);
         if (value)
           bind(m, value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
-        copy->columns.push_back({std::move(name), value, mapping.sourceField, mapping.origin});
+        copy.columns.push_back({std::move(name), value, mapping.sourceField, mapping.origin});
       }
-      if (identity && (copyIdentity ? !copy->columns.empty() && !mapsIdentity : copy->columns.empty() || mapsIdentity))
+      if (identity && (copyIdentity ? !copy.columns.empty() && !mapsIdentity : copy.columns.empty() || mapsIdentity))
         c.report(DiagnosticCode::InvalidQueryShape, s.range, copyIdentity
             ? "Fabric COPY with IDENTITY_INSERT ON must map the IDENTITY column in its column list"
             : "Fabric COPY with IDENTITY_INSERT OFF requires a column list that omits the IDENTITY column");
-      m.fabricCopy = std::move(copy);
+      m.setExt<BasicFabricCopy<std::string>>(std::move(copy));
     }
     if (s.copy) {
       const auto &syntax = *s.copy;
@@ -2335,19 +2337,19 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     if (s.kind == StatementKind::UnlockTables)
       m.transactionEffect = TransactionEffect::Dynamic;
-    if (s.athenaUnload) {
-      auto command = std::make_shared<BasicAthenaUnload<std::string>>();
-      const auto &syntax = *s.athenaUnload;
-      command->destination = syntax.destination;
-      command->destinationOrigin = syntax.destinationOrigin;
-      command->origin = syntax.origin;
+    if (const auto *unloadSyntax = s.ext<BasicAthenaUnload<NamePart>>()) {
+      auto command = BasicAthenaUnload<std::string>{};
+      const auto &syntax = *unloadSyntax;
+      command.destination = syntax.destination;
+      command.destinationOrigin = syntax.destinationOrigin;
+      command.origin = syntax.origin;
       for (const auto &property : syntax.properties) {
         checkStop(c);
         if (const auto range = trinoColumnOrQuery(c, property.value))
           c.report(DiagnosticCode::InvalidQueryShape, *range, "Athena UNLOAD properties cannot reference columns or subqueries");
-        command->properties.push_back({identifier(c, property.name), ids.at(property.value), property.origin});
+        command.properties.push_back({identifier(c, property.name), ids.at(property.value), property.origin});
       }
-      m.athenaUnload = std::move(command);
+      m.setExt<BasicAthenaUnload<std::string>>(std::move(command));
     }
     if (s.trinoSession) {
       const auto &syntax = *s.trinoSession;
@@ -3062,7 +3064,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     if (c.options.extension == SqlExtension::Athena && m.source && m.kind == StatementKind::Create &&
         m.ddl && m.ddl->object == ObjectKind::Table && m.ddl->trino)
       validateAthenaCtas(c, m, output(c.model.queries.at(m.source - 1)));
-    if (m.source && m.athenaUnload)
+    if (m.source && m.hasExt<BasicAthenaUnload<std::string>>())
       validateAthenaUnload(c, m, output(c.model.queries.at(m.source - 1)));
     if (m.ddl && m.ddl->yellowbrickLayout) {
       TableDefinition shape;

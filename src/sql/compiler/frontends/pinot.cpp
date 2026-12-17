@@ -53,7 +53,7 @@ std::optional<Statement> PinotParser::dialectStatement() {
   Statement result;
   if (eat("SET")) {
     result.kind = StatementKind::PinotSetOption;
-    result.pinotOptions = std::make_shared<const PinotQueryOptions>(PinotQueryOptions{queryOption(false)});
+    result.setExt<PinotQueryOptions>(PinotQueryOptions{queryOption(false)});
   } else if (eat("EXPLAIN")) {
     expect("PLAN");
     expect("FOR");
@@ -90,7 +90,7 @@ void PinotParser::queryTail(SelectStatement &query) {
     options.push_back(queryOption(true));
   } while (eat(","));
   expect(")");
-  query.pinotOptions = std::make_shared<const PinotQueryOptions>(std::move(options));
+  query.setExt<PinotQueryOptions>(std::move(options));
 }
 
 namespace {
@@ -136,7 +136,7 @@ std::optional<Diagnostic> singleStageError(const ModelStatement &query) {
 void validatePinotRequest(Compilation &c, QueryId id) {
   auto &root = c.model.queries.at(id - 1);
   if (root.kind == StatementKind::PinotSetOption) {
-    const auto &option = root.pinotOptions->front();
+    const auto &option = root.ext<PinotQueryOptions>()->front();
     if (const auto error = optionError(option, asciiUpper(option.name)))
       c.report(error->code, error->range, error->message);
     return;
@@ -150,8 +150,8 @@ void validatePinotRequest(Compilation &c, QueryId id) {
   const auto queryId = root.kind == StatementKind::Explain ? root.source : id;
   const auto &query = c.model.at(queryId - 1);
   std::map<std::string, const PinotQueryOption *> merged;
-  if (query.pinotOptions) {
-    for (const auto &option : *query.pinotOptions) merged[asciiUpper(option.name)] = &option;
+  if (const auto *queryOpts = query.ext<PinotQueryOptions>()) {
+    for (const auto &option : *queryOpts) merged[asciiUpper(option.name)] = &option;
   }
   if (root.context.pinotRequestOptions)
     for (const auto &option : *root.context.pinotRequestOptions) merged[asciiUpper(option.name)] = &option;
@@ -171,9 +171,11 @@ void validatePinotRequest(Compilation &c, QueryId id) {
   for (std::size_t i = id - 1; i < c.model.queries.size(); ++i) {
     checkStop(c);
     const auto &nested = c.model.at(i);
-    if (nested.id != queryId && nested.pinotOptions)
-      c.report(DiagnosticCode::InvalidQueryShape, nested.pinotOptions->front().origin,
-               "Apache Pinot OPTION must apply to the outer statement");
+    if (nested.id != queryId) {
+      if (const auto *nestedOpts = nested.ext<PinotQueryOptions>())
+        c.report(DiagnosticCode::InvalidQueryShape, nestedOpts->front().origin,
+                 "Apache Pinot OPTION must apply to the outer statement");
+    }
     if (nested.kind != StatementKind::Select || effective != false) continue;
     if (const auto error = singleStageError(nested)) {
       c.report(error->code, error->range, error->message);

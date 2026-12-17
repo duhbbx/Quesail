@@ -220,6 +220,6 @@ void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdv
 void fabricWarehouseSnapshotJson(std::ostream &out, const std::shared_ptr<const FabricWarehouseSnapshot> &snapshot);
 void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query);
 void pinotOptionsJson(std::ostream &out, std::string_view name,
-                      const std::shared_ptr<const PinotQueryOptions> &options);
+                      const PinotQueryOptions *options);
 
 } // namespace quesail::sql::compiler::dump_detail
