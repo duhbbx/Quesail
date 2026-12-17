@@ -589,9 +589,25 @@ protected:
   bool statementRecovered_ = false;
   bool recoveryBudgetRemaining() const;
   ExprId makeErrorExpr(SourceRange range);
+  void reportDiagnostic(DiagnosticCode code, SourceRange range, std::string message,
+                        std::string expected = {}) const;
+  bool expectRecoverable(std::string_view spelling);
+  bool atJoinBoundary() const;
   bool atSelectClauseBoundary() const;
   void syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen);
+  void syncToJoinOrClauseBoundary(bool stopAtComma);
   void syncInsideParens(bool stopAtComma);
+  std::optional<ExprId> recoverMissingExpression(std::size_t begin, bool stopAtComma,
+                                                 bool stopAtCloseParen);
+
+  bool recordingExpected_ = false;
+  std::size_t expectedTokenIndex_ = 0;
+  mutable std::unordered_set<std::string> seenExpectedKeywords_;
+  mutable std::unordered_set<std::string> seenExpectedSymbols_;
+  void recordExpectedSpelling(std::string_view spelling) const;
+  void recordExpectedIdentifier() const;
+  void recordExpectedExpression() const;
+  void recordExpectedTypeName() const;
   std::size_t projectionExpressionDepth_ = 0;
   std::size_t postgresSubstringInputDepth_ = 0;
   const Token &current() const;
@@ -615,7 +631,10 @@ protected:
   virtual bool nameToken() const;
   bool functionNameToken() const { return hooks_.expr.functionNameToken ? hooks_.expr.functionNameToken(*this) : nameToken(); }
   bool defaultFunctionNameToken() const { return nameToken(); }
-  bool typeNameToken() const { return hooks_.expr.typeNameToken ? hooks_.expr.typeNameToken(*this) : nameToken(); }
+  bool typeNameToken() const {
+    if (recordingExpected_ && cursor_ == expectedTokenIndex_) recordExpectedTypeName();
+    return hooks_.expr.typeNameToken ? hooks_.expr.typeNameToken(*this) : nameToken();
+  }
   bool defaultTypeNameToken() const { return nameToken(); }
   bool contextualIdentifier(std::string_view word) const { return hooks_.expr.contextualIdentifier ? hooks_.expr.contextualIdentifier(*this, word) : false; }
   bool bareProjectionAliasToken() const { return hooks_.expr.bareProjectionAliasToken ? hooks_.expr.bareProjectionAliasToken(*this) : nameToken(); }

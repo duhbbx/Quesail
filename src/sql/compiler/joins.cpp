@@ -456,13 +456,24 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     } else if (!mergeOwnsOn && eat("ON")) {
       if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
-      r.condition = expression();
-      requireScalar(r.condition);
-      if (postgresLateral && !genericPostgresFunction) {
-        const auto &on = context_.ast.expression(r.condition);
-        if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
-          fail("lateral joins with a nontrivial ON condition require dependent predicate lowering",
-               DiagnosticCode::UnsupportedSyntax);
+      const auto onBegin = previous().range.begin;
+      if (auto err = recoverMissingExpression(onBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
+        r.condition = *err;
+      } else {
+        try {
+          r.condition = expression();
+          requireScalar(r.condition);
+          if (postgresLateral && !genericPostgresFunction) {
+            const auto &on = context_.ast.expression(r.condition);
+            if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
+              fail("lateral joins with a nontrivial ON condition require dependent predicate lowering",
+                   DiagnosticCode::UnsupportedSyntax);
+          }
+        } catch (const ParseFailure &) {
+          if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+          r.condition = makeErrorExpr({onBegin, current().range.begin});
+          syncToJoinOrClauseBoundary(/*stopAtComma=*/true);
+        }
       }
     } else if (eat("USING")) {
       if (sparkLateral) fail("Spark LATERAL joins require ON in place of USING");
@@ -479,8 +490,16 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       } while (eat(","));
       expect(")");
     } else if (!sqlite && !apply && !natural && kind != JoinKind::Cross &&
-               !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner))
-      fail("expected ON or USING join condition");
+               !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner)) {
+      if (recoveryEnabled_ && recoveryBudgetRemaining() &&
+          (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {
+        reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
+                         "expected ON or USING join condition", "ON");
+        r.condition = makeErrorExpr(current().range);
+      } else {
+        fail("expected ON or USING join condition");
+      }
+    }
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
@@ -503,7 +522,15 @@ void Parser::fromClause(Statement &s) {
     Relation r;
     r.left = left;
     const auto firstRightTable = s.tables.size();
-    r.right = joinedTable(s, left, aliases);
+    try {
+      r.right = joinedTable(s, left, aliases);
+    } catch (const ParseFailure &) {
+      if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
+      statementRecovered_ = true;
+      syncToJoinOrClauseBoundary(/*stopAtComma=*/true);
+      if (!at(",")) break;
+      continue;
+    }
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};

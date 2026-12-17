@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model_ir.hpp"
+#include "expected_tokens.hpp"
 
 namespace quesail::sql::compiler {
 
@@ -40,6 +41,7 @@ struct Compilation {
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
   std::vector<UnreferencedOutput> unreferencedOutputs;
   bool syntaxValid = false;
+  ExpectedTokenSet expectedTokens;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message,
               std::string expected = {}, std::string found = {});

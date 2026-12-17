@@ -198,7 +198,8 @@ std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
     const NameResolutionContext &names,
     std::uint64_t catalogTag,
     const std::string &file) {
-  if (sql.size() > kMaxCacheableStatementBytes || maxEntries_ == 0) {
+  if (sql.size() > kMaxCacheableStatementBytes || maxEntries_ == 0 ||
+      options.expectedTokensCursor.has_value()) {
     auto compiled = compile(dialect, sql, options, catalog, names, file);
     {
       std::lock_guard<std::mutex> lock(mutex_);

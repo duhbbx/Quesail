@@ -5,6 +5,8 @@
 
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/trivia.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/lexical_rules.hpp"
@@ -11781,6 +11783,107 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
         opts);
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() <= 2);
+  }
+  // Phase 15A: Fine-grained JOIN / FROM / ORDER BY / GROUP BY / UPDATE SET / empty projection recovery
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = JOIN items i ON i.order_id = o.id WHERE u.active = true");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.tables.size() == 3);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT u.id FROM users u LEFT JOIN orders o WHERE u.id = 1");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.tables.size() == 2);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, b FROM users ORDER BY a +, b DESC");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.orderBy.size() == 2);
+    CHECK(c->ast.expression(rec.orderBy[0].expression).kind == ExprKind::Error);
+    CHECK(c->ast.expression(rec.orderBy[1].expression).kind == ExprKind::Name);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, b FROM users GROUP BY a +, b");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.groupBy.size() == 2);
+    CHECK(c->ast.expression(rec.groupBy[0]).kind == ExprKind::Error);
+    CHECK(c->ast.expression(rec.groupBy[1]).kind == ExprKind::Name);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "UPDATE users SET a = , b = 2 WHERE id = 1");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.assignments.size() == 2);
+    CHECK(rec.where != 0);
+  }
+  {
+    const auto c = compile(
+        Dialect::PostgreSQL,
+        "SELECT a, , b FROM users");
+    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
+    const auto &rec = c->recoveredStatements.front();
+    CHECK(rec.projections.size() == 3);
+    CHECK(c->ast.expression(rec.projections[1].expression).kind == ExprKind::Error);
+    CHECK(rec.tables.size() == 1);
+  }
+  // Phase 15B: expectedTokensAtCursor & IncrementalCompileCache probe bypass
+  {
+    const std::string qClause = "SELECT a FROM users ";
+    const auto expClause = expectedTokensAtCursor(Dialect::PostgreSQL, qClause, qClause.size());
+    CHECK(expClause.containsKeyword("WHERE"));
+    CHECK(expClause.containsKeyword("JOIN"));
+    CHECK(expClause.containsKeyword("ORDER"));
+    CHECK(expClause.containsKeyword("GROUP"));
+    CHECK(expClause.containsKeyword("LIMIT"));
+
+    const std::string qWhere = "SELECT a FROM users WHERE ";
+    const auto expWhere = expectedTokensAtCursor(Dialect::PostgreSQL, qWhere, qWhere.size());
+    CHECK(expWhere.expectsExpression && expWhere.expectsIdentifier);
+
+    const std::string qSelect = "SELECT ";
+    const auto expSelect = expectedTokensAtCursor(Dialect::PostgreSQL, qSelect, qSelect.size());
+    CHECK(expSelect.expectsExpression && expSelect.expectsIdentifier);
+    CHECK(expSelect.containsKeyword("DISTINCT"));
+
+    IncrementalCompileCache cache(16, 1024 * 1024);
+    LanguageOptions probeOpts;
+    probeOpts.expectedTokensCursor = qClause.size();
+    auto probed = cache.compileStatement(Dialect::PostgreSQL, qClause, probeOpts);
+    CHECK(probed && cache.stats().entries == 0);
+  }
+  // Phase 15C: TriviaIndex lightweight comment anchors
+  {
+    const std::string sql =
+        "/* header comment */\n\n"
+        "SELECT a /* inner */ FROM users; -- trailing select comment\n"
+        "-- trailing eof comment\n";
+    const auto c = compile(Dialect::PostgreSQL, sql);
+    CHECK(c->ok() && c->statements.size() == 1);
+    const auto trivia = buildTriviaIndex(*c);
+    CHECK(!trivia.empty() && trivia.commentCount() == 4);
+    const auto &stmt = c->statements.front();
+    const auto attached = trivia.triviaFor(stmt.range);
+    CHECK(attached.leading.size() == 1 && attached.leading.front().blockComment);
+    CHECK(attached.leading.front().blankLinesBefore == 0);
+    CHECK(attached.trailing.size() == 1 && attached.trailing.front().trailingOnSameLine);
+    CHECK(trivia.innerComments(stmt.range).size() == 1);
+    CHECK(trivia.eofComments().size() == 1);
   }
 }
 void malformedInputs() {
