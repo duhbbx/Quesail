@@ -204,6 +204,8 @@ int main(int argc, char **argv) {
                       "connections at startup"});
     parser.addOption(
         {"screenshot", "Save a screenshot of the workspace and exit", "path"});
+    parser.addOption(
+        {"screenshot-activate", "Expand and run/refresh the active tab before saving --screenshot"});
     parser.process(app);
     if (parser.isSet("verify-app-icon"))
         return applicationIcon.isNull() ||
@@ -379,7 +381,10 @@ int main(int argc, char **argv) {
     }
     if (parser.isSet("screenshot")) {
         const auto path = parser.value("screenshot");
-        QTimer::singleShot(250, &app, [&window, &app, path] {
+        const bool activate = parser.isSet("screenshot-activate") && parser.isSet("data-dir");
+        if (activate)
+            window.prepareDocumentationScreenshot();
+        QTimer::singleShot(activate ? 1400 : 250, &app, [&window, &app, path] {
             app.exit(window.grab().save(path) ? 0 : 2);
         });
     }

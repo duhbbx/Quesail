@@ -1,8 +1,73 @@
-# Quesail
+<div align="center">
 
-<img src="resources/branding/quesail.png" alt="Quesail app icon" width="112" height="112">
+<img src="docs/assets/readme-hero-en.png" alt="Quesail — Native Cross-Platform Database & Infrastructure Workbench" width="920" />
 
-[简体中文](README.zh-CN.md) · [Roadmap](ROADMAP.md) · [Build guide](BUILDING.md) · [UI conventions](docs/ui-conventions.md) · [Apache 2.0](LICENSE)
+<br /><br />
+
+<p>
+  <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/v/release/duhbbx/Quesail?style=for-the-badge&label=Release&labelColor=111827&color=14b8a6" alt="Release" /></a>
+  <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/downloads/duhbbx/Quesail/total?style=for-the-badge&label=Downloads&labelColor=111827&color=0284c7" alt="Downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/duhbbx/Quesail?style=for-the-badge&label=License&labelColor=111827&color=2563eb" alt="Apache 2.0" /></a>
+  <a href="https://github.com/duhbbx/Quesail/stargazers"><img src="https://img.shields.io/github/stars/duhbbx/Quesail?style=for-the-badge&label=Stars&labelColor=111827&color=f59e0b" alt="GitHub Stars" /></a>
+  <a href="https://github.com/duhbbx/Quesail/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/duhbbx/Quesail/build.yml?style=for-the-badge&label=CI&labelColor=111827&color=16a34a" alt="CI Status" /></a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/MySQL-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL" />
+  <img src="https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" />
+  <img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
+  <img src="https://img.shields.io/badge/Redis-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis" />
+  <img src="https://img.shields.io/badge/MongoDB-47A248?style=flat-square&logo=mongodb&logoColor=white" alt="MongoDB" />
+  <img src="https://img.shields.io/badge/DuckDB-FFF000?style=flat-square&logo=duckdb&logoColor=black" alt="DuckDB" />
+  <img src="https://img.shields.io/badge/ClickHouse-FFCC01?style=flat-square&logo=clickhouse&logoColor=black" alt="ClickHouse" />
+  <img src="https://img.shields.io/badge/SQL%20Server-CC2927?style=flat-square&logo=microsoftsqlserver&logoColor=white" alt="SQL Server" />
+  <img src="https://img.shields.io/badge/Oracle-F80000?style=flat-square&logo=oracle&logoColor=white" alt="Oracle" />
+  <img src="https://img.shields.io/badge/Elasticsearch-005571?style=flat-square&logo=elasticsearch&logoColor=white" alt="Elasticsearch" />
+  <br />
+  <img src="https://img.shields.io/badge/MariaDB-003545?style=flat-square&logo=mariadb&logoColor=white" alt="MariaDB" />
+  <img src="https://img.shields.io/badge/TiDB-E30C34?style=flat-square" alt="TiDB" />
+  <img src="https://img.shields.io/badge/OceanBase-0F62FE?style=flat-square" alt="OceanBase" />
+  <img src="https://img.shields.io/badge/Doris-0080FF?style=flat-square" alt="Apache Doris" />
+  <img src="https://img.shields.io/badge/StarRocks-5C52F6?style=flat-square" alt="StarRocks" />
+  <img src="https://img.shields.io/badge/DM%20(Dameng)-D92B2B?style=flat-square" alt="DM8" />
+  <img src="https://img.shields.io/badge/KingbaseES-1D4ED8?style=flat-square" alt="KingbaseES" />
+  <img src="https://img.shields.io/badge/openGauss-4F46E5?style=flat-square" alt="openGauss" />
+  <img src="https://img.shields.io/badge/GaussDB-9333EA?style=flat-square" alt="GaussDB" />
+  <img src="https://img.shields.io/badge/TDengine-0284C7?style=flat-square" alt="TDengine" />
+  <br />
+  <img src="https://img.shields.io/badge/CockroachDB-6933FF?style=flat-square&logo=cockroachlabs&logoColor=white" alt="CockroachDB" />
+  <img src="https://img.shields.io/badge/Snowflake-29B5E8?style=flat-square&logo=snowflake&logoColor=white" alt="Snowflake" />
+  <img src="https://img.shields.io/badge/InfluxDB-22ADF6?style=flat-square&logo=influxdb&logoColor=white" alt="InfluxDB" />
+  <img src="https://img.shields.io/badge/Neo4j-4581C3?style=flat-square&logo=neo4j&logoColor=white" alt="Neo4j" />
+  <img src="https://img.shields.io/badge/Apache%20Kafka-231F20?style=flat-square&logo=apachekafka&logoColor=white" alt="Kafka" />
+  <img src="https://img.shields.io/badge/SSH%20%2F%20SFTP-10B981?style=flat-square" alt="SSH/SFTP" />
+  <img src="https://img.shields.io/badge/S3%20%2F%20OSS-0EA5E9?style=flat-square" alt="Object Storage" />
+  <a href="#supported-connections--engines"><img src="https://img.shields.io/badge/130%2B%20more...-334155?style=flat-square" alt="130+ engines" /></a>
+</p>
+
+<p>
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+  &nbsp;·&nbsp;
+  <a href="#downloads-and-building"><strong>Download</strong></a> ·
+  <a href="docs/product-roadmap.md">Roadmap</a> ·
+  <a href="BUILDING.md">Build Guide</a> ·
+  <a href="https://github.com/duhbbx/Quesail/releases">Releases</a>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-light.png" alt="Quesail Light Theme — SQL Query & Result Grid" width="100%" /><br />
+      <sub><strong>Light Workspace</strong> · SQL Editor &amp; Live Query Results</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-dark.png" alt="Quesail Dark Theme — Data Browser & Inline Editing" width="100%" /><br />
+      <sub><strong>Dark Workspace</strong> · Table Data Browser &amp; Inline Editing</sub>
+    </td>
+  </tr>
+</table>
+
+</div>
 
 Quesail is a native, cross-platform database and infrastructure workbench built with C++20 and Qt Widgets (with an optional Qt 5.15 / C++17 build for legacy Windows 7/8). Manage relational, analytical, NoSQL, graph, vector, time-series, streaming, SSH, and object-storage connections in one desktop workspace, alongside a built-in AI assistant and local MCP server.
 

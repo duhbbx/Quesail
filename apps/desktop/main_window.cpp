@@ -2626,3 +2626,33 @@ bool MainWindow::event(QEvent *e) {
         reloadSharedConnectionsIfChanged();
     return QMainWindow::event(e);
 }
+
+void MainWindow::prepareDocumentationScreenshot() {
+    resize(1440, 900);
+    auto *active = dynamic_cast<WorkspacePane *>(tabs_ ? tabs_->currentWidget() : nullptr);
+    if (active && !active->profileId.isEmpty() && navigation_) {
+        const QString profileId = active->profileId;
+        if (auto *item = navigation_->connectionItem(profileId)) {
+            navigation_->openConnection(item);
+            QTimer::singleShot(450, this, [this, profileId] {
+                if (!navigation_)
+                    return;
+                auto *root = navigation_->connectionItem(profileId);
+                if (!root)
+                    return;
+                root->setExpanded(true);
+                for (int i = 0; i < root->childCount() && i < 2; ++i) {
+                    if (auto *child = root->child(i))
+                        child->setExpanded(true);
+                }
+            });
+        }
+    }
+    QTimer::singleShot(250, this, [this] {
+        auto *widget = tabs_ ? tabs_->currentWidget() : nullptr;
+        if (qobject_cast<QueryPane *>(widget))
+            runCurrent();
+        else if (auto *data = qobject_cast<DataPane *>(widget))
+            data->requestRefresh();
+    });
+}
