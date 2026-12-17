@@ -5470,6 +5470,19 @@ void UiTest::querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
     QCOMPARE(references.front().label, QString("active_filter"));
     QTest::keyClick(draftEditor, Qt::Key_Escape);
 
+    // Milestone 7B: SQL Signature Help popup (active param, Alt+Down overload switch, Esc dismiss).
+    draftEditor->setPlainText("SELECT ROUND(1.5, ");
+    draftEditor->moveCursor(QTextCursor::End);
+    draftEditor->showSignatureHelp();
+    QTRY_VERIFY(draftEditor->signatureHelpVisible());
+    QCOMPARE(draftEditor->signatureActiveParameter(), 1);
+    QVERIFY(draftEditor->signaturePopupText().contains("ROUND("));
+    QCOMPARE(draftEditor->signatureActiveOverload(), 0);
+    QTest::keyClick(draftEditor, Qt::Key_Down, Qt::AltModifier);
+    QCOMPARE(draftEditor->signatureActiveOverload(), 1);
+    QTest::keyClick(draftEditor, Qt::Key_Escape);
+    QVERIFY(!draftEditor->signatureHelpVisible());
+
     const QString unformatted = "select id from available_accounts where id=1;";
     const auto querySql = pane->editor->toPlainText();
     draftEditor->setPlainText(unformatted);

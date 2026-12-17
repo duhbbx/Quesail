@@ -166,6 +166,173 @@ bool isManualCompletionShortcut(const QKeyEvent *event) {
     return true;
   return false;
 }
+
+bool isManualSignatureShortcut(const QKeyEvent *event) {
+  if (event->key() != Qt::Key_Space) return false;
+  const auto modifiers = event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+  return modifiers == (Qt::ControlModifier | Qt::ShiftModifier)
+#ifdef Q_OS_MACOS
+      || modifiers == (Qt::MetaModifier | Qt::ShiftModifier)
+#endif
+      ;
+}
+
+class SqlSignaturePopup final : public QFrame {
+public:
+  explicit SqlSignaturePopup(QWidget *parent = nullptr) : QFrame(parent) {
+    setObjectName("sqlSignaturePopup");
+    setFrameShape(QFrame::NoFrame);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setFocusPolicy(Qt::NoFocus);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(4);
+
+    signatureLabel_ = new QLabel(this);
+    signatureLabel_->setObjectName("sqlSignatureHeader");
+    signatureLabel_->setTextFormat(Qt::RichText);
+    signatureLabel_->setWordWrap(true);
+    signatureLabel_->setProperty("i18nSkip", true);
+    layout->addWidget(signatureLabel_);
+
+    docLabel_ = new QLabel(this);
+    docLabel_->setObjectName("sqlSignatureDoc");
+    docLabel_->setTextFormat(Qt::PlainText);
+    docLabel_->setWordWrap(true);
+    docLabel_->setProperty("i18nSkip", true);
+    layout->addWidget(docLabel_);
+
+    applyTheme();
+  }
+
+  void setSqlFont(const QFont &font) {
+    sqlFont_ = font;
+    if (signatureLabel_) signatureLabel_->setFont(sqlFont_);
+  }
+
+  void applyTheme() {
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QString sig = c.textPrimary + QLatin1Char('|') + c.textMuted + QLatin1Char('|') + c.accent;
+    if (themeSig_ != sig) {
+      themeSig_ = sig;
+      setStyleSheet(QStringLiteral(
+          "QLabel#sqlSignatureHeader{background:transparent;border:0;color:%1;}"
+          "QLabel#sqlSignatureDoc{background:transparent;border:0;color:%2;font-size:11px;}")
+                        .arg(c.textPrimary, c.textMuted));
+    }
+    render();
+  }
+
+  void setHelp(const EditorSignatureHelp &help) {
+    help_ = help;
+    if (help_.signatures.isEmpty()) {
+      overloadIndex_ = 0;
+      return;
+    }
+    overloadIndex_ = qBound(0, help_.activeSignature, help_.signatures.size() - 1);
+    render();
+  }
+
+  void cycleOverload(int delta) {
+    if (help_.signatures.size() <= 1) return;
+    const int n = help_.signatures.size();
+    overloadIndex_ = ((overloadIndex_ + delta) % n + n) % n;
+    render();
+  }
+
+  int activeParameter() const { return help_.activeParameter; }
+  int activeOverload() const { return overloadIndex_; }
+  QString signatureText() const { return plainText_; }
+  bool hasSignatures() const { return !help_.signatures.isEmpty(); }
+
+protected:
+  void paintEvent(QPaintEvent *) override { quesail::ui::paintPopupSurface(*this); }
+
+private:
+  void render() {
+    if (help_.signatures.isEmpty()) {
+      plainText_.clear();
+      if (signatureLabel_) signatureLabel_->clear();
+      if (docLabel_) {
+        docLabel_->clear();
+        docLabel_->hide();
+      }
+      return;
+    }
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto &sig = help_.signatures.at(overloadIndex_);
+    QString html;
+    QString plain;
+    if (help_.signatures.size() > 1) {
+      const QString badge = QStringLiteral("[%1/%2] ").arg(overloadIndex_ + 1).arg(help_.signatures.size());
+      plain += badge;
+      html += QStringLiteral("<span style=\"color:%1;font-weight:600;\">%2</span>")
+                  .arg(c.textMuted, badge.toHtmlEscaped());
+    }
+    const int openParen = sig.label.indexOf(QLatin1Char('('));
+    if (openParen < 0 || sig.parameters.isEmpty()) {
+      plain += sig.label;
+      html += sig.label.toHtmlEscaped();
+    } else {
+      const QString head = sig.label.left(openParen + 1);
+      plain += head;
+      html += head.toHtmlEscaped();
+      for (int i = 0; i < sig.parameters.size(); ++i) {
+        if (i > 0) {
+          plain += QStringLiteral(", ");
+          html += QStringLiteral(", ");
+        }
+        const auto &p = sig.parameters.at(i);
+        QString paramStr;
+        if (p.variadic) paramStr += QStringLiteral("...");
+        if (p.optional) paramStr += QLatin1Char('[');
+        paramStr += p.label;
+        if (!p.type.isEmpty()) paramStr += QStringLiteral(": ") + p.type;
+        if (p.optional) paramStr += QLatin1Char(']');
+        plain += paramStr;
+        if (i == help_.activeParameter) {
+          html += QStringLiteral("<span style=\"color:%1;font-weight:700;text-decoration:underline;\">%2</span>")
+                      .arg(c.accent, paramStr.toHtmlEscaped());
+        } else {
+          html += paramStr.toHtmlEscaped();
+        }
+      }
+      plain += QLatin1Char(')');
+      html += QStringLiteral(")");
+      if (!sig.returnType.isEmpty()) {
+        const QString tail = QStringLiteral(" -> ") + sig.returnType;
+        plain += tail;
+        html += tail.toHtmlEscaped();
+      }
+    }
+    plainText_ = plain;
+    if (signatureLabel_) signatureLabel_->setText(html);
+
+    QString docText;
+    if (help_.activeParameter >= 0 && help_.activeParameter < sig.parameters.size()) {
+      const auto &activeP = sig.parameters.at(help_.activeParameter);
+      if (!activeP.documentation.isEmpty())
+        docText = activeP.label + QStringLiteral(": ") + activeP.documentation;
+    }
+    if (!sig.documentation.isEmpty()) {
+      if (!docText.isEmpty()) docText += QStringLiteral("\n");
+      docText += sig.documentation;
+    }
+    if (docLabel_) {
+      docLabel_->setText(docText);
+      docLabel_->setVisible(!docText.isEmpty());
+    }
+  }
+
+  EditorSignatureHelp help_;
+  int overloadIndex_ = 0;
+  QString plainText_, themeSig_;
+  QFont sqlFont_;
+  QLabel *signatureLabel_ = nullptr;
+  QLabel *docLabel_ = nullptr;
+};
 } // namespace
 
 QFont sqlTextFont(const QString &family, int size) {
@@ -892,7 +1059,8 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
-      completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)) {
+      completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)),
+      signaturePopup_(new SqlSignaturePopup(completionHost ? completionHost : this)) {
   highlighter_->setParent(this);
   setObjectName("sqlEditor");
   setSqlTextStyle(this);
@@ -928,6 +1096,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
     if (!largeDocument_)
       completionController_->invalidate();
+    if (signaturePopup_ && signaturePopup_->isVisible() && !isReadOnly() && !largeDocument_)
+      completionController_->requestSignatureHelp(true);
   });
   // A selection can change just the anchor, leaving both the document
   // revision and the caret unchanged. Tab now belongs to the selection.
@@ -943,6 +1113,23 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     if (completionList_) completionList_->hide();
   });
 
+  auto *sigPopup = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+  sigPopup->setSqlFont(font());
+  sigPopup->hide();
+  connect(completionController_, &SqlCompletionController::signatureHelpReady, this,
+          [this](quint64, const EditorSignatureHelp &help) {
+            auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+            if (!sig || isReadOnly() || largeDocument_ || !isVisible() || !hasFocus() ||
+                textCursor().hasSelection() || help.signatures.isEmpty()) {
+              dismissSignatureHelp();
+              return;
+            }
+            sig->setSqlFont(font());
+            sig->setHelp(help);
+            positionSignaturePopup();
+          });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
+  connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
   // The list is a child of the editor or its container. It can receive clicks without
   // opening a Qt::Popup, which grabs mouse events for the entire window.
   auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data());
@@ -1020,6 +1207,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
 }
 SqlEditor::~SqlEditor() {
   delete completionList_.data();
+  delete signaturePopup_.data();
 }
 
 bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
@@ -1071,6 +1259,79 @@ bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
 void SqlEditor::dismissCompletion() {
   completionController_->invalidate();
   if (completionList_) completionList_->hide();
+  dismissSignatureHelp();
+}
+
+void SqlEditor::showSignatureHelp() {
+  if (isReadOnly() || largeDocument_) return;
+  setFocus();
+  completionController_->requestSignatureHelp(true);
+}
+
+void SqlEditor::dismissSignatureHelp() {
+  if (completionController_) completionController_->invalidateSignatureHelp();
+  if (signaturePopup_) signaturePopup_->hide();
+}
+
+bool SqlEditor::signatureHelpVisible() const {
+  return signaturePopup_ && signaturePopup_->isVisible();
+}
+
+int SqlEditor::signatureActiveParameter() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->activeParameter();
+  return -1;
+}
+
+int SqlEditor::signatureActiveOverload() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->activeOverload();
+  return -1;
+}
+
+QString SqlEditor::signaturePopupText() const {
+  if (const auto *sig = static_cast<const SqlSignaturePopup *>(signaturePopup_.data()))
+    return sig->signatureText();
+  return {};
+}
+
+void SqlEditor::positionSignaturePopup() {
+  auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data());
+  if (!sig || !sig->hasSignatures()) return;
+  auto *host = sig->parentWidget();
+  const bool overlay = host != this;
+  const QRect viewportBounds(viewport()->mapTo(host, QPoint{}), viewport()->size());
+  auto area = viewportBounds;
+  if (overlay) {
+    area.setTop(host->rect().top());
+    area.setBottom(host->rect().bottom());
+  }
+  area.adjust(2, 2, -2, -2);
+  const auto caret = cursorRect().translated(viewportBounds.topLeft());
+  const auto caretBounds = viewportBounds.adjusted(-2, 0, 2, 0);
+  if (viewportBounds.height() < caret.height() || viewportBounds.width() <= 0 ||
+      !caretBounds.intersects(caret)) {
+    sig->hide();
+    return;
+  }
+  const int maxW = qBound(180, area.width(), 520);
+  sig->setMaximumWidth(maxW);
+  sig->adjustSize();
+  const QSize hint = sig->sizeHint();
+  const int w = qBound(160, hint.width(), maxW);
+  const int h = hint.height();
+  const int gap = 4;
+  const int above = caret.top() - gap - area.top();
+  const int below = area.bottom() - caret.bottom() - gap;
+  // Prefer placing above the caret line so completionList_ below never collides.
+  const bool placeAbove = (above >= h) || (completionVisible() && above >= 36) || above > below;
+  const int x = qBound(area.left(), caret.left(), qMax(area.left(), area.right() - w + 1));
+  int y = placeAbove ? qMax(area.top(), caret.top() - gap - h) : (caret.bottom() + gap + 1);
+  if (!placeAbove && y + h > area.bottom())
+    y = qMax(area.top(), area.bottom() - h + 1);
+  sig->setGeometry(x, y, w, h);
+  sig->show();
+  sig->raise();
 }
 
 void SqlEditor::setCompletionWaiting(bool waiting) {
@@ -1158,6 +1419,7 @@ void SqlEditor::showCompletionList() {
 void SqlEditor::resizeEvent(QResizeEvent *event) {
   SqlTextView::resizeEvent(event);
   if (completionList_ && completionList_->isVisible()) showCompletionList();
+  if (signaturePopup_ && signaturePopup_->isVisible()) positionSignaturePopup();
   if (completionLoading_ && completionLoading_->isVisible()) setCompletionWaiting(true);
 }
 
@@ -1401,6 +1663,20 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
       return;
     }
   }
+  if (isManualSignatureShortcut(event)) {
+    showSignatureHelp();
+    event->accept();
+    return;
+  }
+  if (signaturePopup_ && signaturePopup_->isVisible() &&
+      (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) == Qt::AltModifier &&
+      (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+    static_cast<SqlSignaturePopup *>(signaturePopup_.data())->cycleOverload(
+        event->key() == Qt::Key_Down ? 1 : -1);
+    positionSignaturePopup();
+    event->accept();
+    return;
+  }
   if (isManualCompletionShortcut(event)) {
     showCompletion();
     event->accept();
@@ -1617,8 +1893,12 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
         document()->characterAt(caret.position() - 2) == QLatin1Char('=');
     if (inserted == "(" || inserted == "," || namedArgument) {
       completionController_->request(SqlCompletionController::Activation::ColumnList);
+      if (inserted == "(" || inserted == ",")
+        completionController_->requestSignatureHelp(true);
       return;
     }
+    if (signaturePopup_ && signaturePopup_->isVisible())
+      completionController_->requestSignatureHelp(false);
     if (quesail::supportsSearchIndexManagement(diagnosticKind_) || quesail::isMongoFamily(diagnosticKind_)) {
       if (inserted == "\"" || (completionList_ && completionList_->isVisible())) {
         completionController_->request();
@@ -1659,7 +1939,7 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::ShortcutOverride && !isReadOnly() && !largeDocument_) {
     const auto *keyEvent = static_cast<QKeyEvent *>(event);
-    if (isManualCompletionShortcut(keyEvent)) {
+    if (isManualSignatureShortcut(keyEvent) || isManualCompletionShortcut(keyEvent)) {
       event->accept();
       return true;
     }
@@ -1934,6 +2214,8 @@ void SqlEditor::refreshTheme() {
     highlighter_->rehighlight();
   updateEditorSelections();
   refreshGutterTheme();
+  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data()))
+    sig->applyTheme();
 }
 // Only scan a small document when the caret actually touches a block
 // keyword. Quoted text, transaction openers and comments are filtered by
@@ -2474,6 +2756,8 @@ void SqlEditor::applyFontPointSize(int pt) {
   refreshSqlTextAppearance(*this);
   if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
     popup->setSqlFont(font());
+  if (auto *sig = static_cast<SqlSignaturePopup *>(signaturePopup_.data()))
+    sig->setSqlFont(font());
   updateMargins();
   viewport()->update();
 }

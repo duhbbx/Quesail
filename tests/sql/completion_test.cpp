@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/signature_help.hpp"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -10778,6 +10779,62 @@ int main() {
                                        [](const auto &it) { return it.label == "is_active"; });
       check(mruUser != emptyMru.items.end() && nonMru != emptyMru.items.end() && mruUser < nonMru,
             "MRU boost should promote recently used column when prefix is empty");
+    }
+    {
+      // Milestone 7B: Signature Help (nested calls, catalog overloads, variadic clamping, INSERT VALUES).
+      MemoryCatalog scCat;
+      scCat.tables.push_back({"app", "public", "users",
+                              {{"id", ValueType::Integer},
+                               {"username", ValueType::String},
+                               {"is_active", ValueType::Boolean}},
+                              true, true});
+      auto params1 = std::make_shared<std::vector<RoutineFormalParameter>>();
+      params1->push_back({"item_id", false, false, true, "INTEGER"});
+      RoutineDefinition r1{"app", "public", "calc_price", 1, 1, false, false, ValueType::Decimal,
+                           RoutineKind::Scalar, FunctionVolatility::Unknown, {}, {}, params1};
+      auto params2 = std::make_shared<std::vector<RoutineFormalParameter>>();
+      params2->push_back({"item_id", false, false, true, "INTEGER"});
+      params2->push_back({"coupon", false, false, true, "VARCHAR"});
+      RoutineDefinition r2{"app", "public", "calc_price", 2, 2, false, false, ValueType::Decimal,
+                           RoutineKind::Scalar, FunctionVolatility::Unknown, {}, {}, params2};
+      scCat.routines.push_back(r1);
+      scCat.routines.push_back(r2);
+
+      auto sigAt = [&](Dialect d, std::string sql) {
+        const auto pos = sql.find('|');
+        check(pos != std::string::npos, "missing signature test cursor");
+        sql.erase(pos, 1);
+        return sqlSignatureHelp(d, sql, pos, &scCat, {"app", "public", d});
+      };
+
+      const auto nested = sigAt(Dialect::PostgreSQL, "SELECT COALESCE(a, SUBSTR(b, |))");
+      check(!nested.signatures.empty() && nested.signatures.front().label.rfind("SUBSTR(", 0) == 0 &&
+                nested.activeParameter == 1,
+            "nested call should resolve innermost SUBSTR parameter 1");
+
+      const auto variadicClamp = sigAt(Dialect::PostgreSQL, "SELECT COALESCE(a, b, c, d, |)");
+      check(!variadicClamp.signatures.empty() && variadicClamp.activeParameter == 1,
+            "COALESCE variadic parameter index must clamp to variadic parameter");
+
+      const auto overload = sigAt(Dialect::PostgreSQL, "SELECT calc_price(42, |)");
+      check(overload.signatures.size() == 2 && overload.activeSignature == 1 && overload.activeParameter == 1,
+            "catalog routine overload should select 2-arg signature at parameter 1");
+
+      const auto insertExplicit = sigAt(Dialect::PostgreSQL,
+                                        "INSERT INTO users (id, username) VALUES (1, 'a'), (2, |)");
+      check(insertExplicit.signatures.size() == 1 &&
+                insertExplicit.signatures.front().parameters.size() == 2 &&
+                insertExplicit.signatures.front().parameters[1].label == "username" &&
+                insertExplicit.signatures.front().parameters[1].type == "STRING" &&
+                insertExplicit.activeParameter == 1,
+            "explicit INSERT VALUES should highlight 2nd column 'username'");
+
+      const auto insertImplicit = sigAt(Dialect::PostgreSQL, "INSERT INTO users VALUES (1, |)");
+      check(insertImplicit.signatures.size() == 1 &&
+                insertImplicit.signatures.front().parameters.size() == 3 &&
+                insertImplicit.signatures.front().parameters[1].label == "username" &&
+                insertImplicit.activeParameter == 1,
+            "implicit INSERT VALUES should list all table columns in order");
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

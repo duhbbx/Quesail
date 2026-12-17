@@ -50,6 +50,7 @@ class QLineEdit;
 class QCheckBox;
 class QLabel;
 class QHideEvent;
+class QFrame;
 class QTreeView;
 namespace quesail::ui { class DiagnosticCard; }
 
@@ -138,6 +139,12 @@ public:
 
     void showFind(bool replace=false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    void showSignatureHelp();
+    void dismissSignatureHelp();
+    bool signatureHelpVisible() const;
+    int signatureActiveParameter() const;
+    int signatureActiveOverload() const;
+    QString signaturePopupText() const;
     bool triggerDefinitionJump();
     bool findNext(bool backward=false);
     void replaceCurrent();
@@ -295,6 +302,9 @@ private:
     bool selectionUpdatePending_=false;
     quesail::ui::DiagnosticCard* diagnosticCard_;
     QPointer<QTreeView> completionList_;
+    QPointer<QFrame> signaturePopup_;
+    quint64 signatureRequestId_ = 0;
+    void positionSignaturePopup();
     SqlCompletionController* completionController_;
     int completionRevision_=0;
     bool acceptCompletion(const QModelIndex&);
