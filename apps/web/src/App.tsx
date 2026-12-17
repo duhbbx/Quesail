@@ -5,6 +5,7 @@ import { I18nProvider, useI18n } from './i18n';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { buildAntdThemeConfig } from './themes/tokens';
 import { MainLayout } from './layouts/MainLayout';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { LoginPage } from './pages/LoginPage';
 import { BootstrapPage } from './pages/BootstrapPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
@@ -34,6 +35,9 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         state={{ from }}
       />
     );
+  }
+  if (user.mustResetPw) {
+    return <ChangePasswordModal forced />;
   }
   return <>{children}</>;
 };

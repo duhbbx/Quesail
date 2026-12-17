@@ -143,14 +143,39 @@ func (e *Enforcer) CanAccessProject(ctx context.Context, p *Principal, projectID
 	return m, true, nil
 }
 
-// CanAccessAsset checks Layer 2 project/asset scope and optional database/table wildcard constraints.
-func (e *Enforcer) CanAccessAsset(ctx context.Context, p *Principal, asset db.Asset, database, table string) (bool, error) {
+// CanManageAllAssets reports whether principal has global asset-management privileges.
+func CanManageAllAssets(p *Principal) bool {
+	return p != nil && (p.IsSuperAdmin || p.HasCapability("assets:manage"))
+}
+
+// CanAccessAssetScope checks explicit user_asset_grant DB/Schema rules first, falling back to project membership.
+func (e *Enforcer) CanAccessAssetScope(ctx context.Context, p *Principal, asset db.Asset, database, schema, table string) (bool, error) {
+	if p == nil {
+		return false, nil
+	}
+	if CanManageAllAssets(p) {
+		return true, nil
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, asset.ID, true, time.Now().UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	if len(grants) > 0 {
+		for _, g := range grants {
+			if database != "" && g.DatabaseName != "*" && !matchWildcardList(database, []string{g.DatabaseName}) {
+				continue
+			}
+			if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
+				continue
+			}
+			return true, nil
+		}
+		return false, nil
+	}
+
 	m, ok, err := e.CanAccessProject(ctx, p, asset.ProjectID)
 	if err != nil || !ok {
 		return false, err
-	}
-	if p.IsSuperAdmin {
-		return true, nil
 	}
 	if database != "" && len(m.Scope.Databases) > 0 && !matchWildcardList(database, m.Scope.Databases) {
 		return false, nil
@@ -159,6 +184,99 @@ func (e *Enforcer) CanAccessAsset(ctx context.Context, p *Principal, asset db.As
 		return false, nil
 	}
 	return true, nil
+}
+
+// CanAccessAsset checks Layer 2 project/asset scope and optional database/table wildcard constraints.
+func (e *Enforcer) CanAccessAsset(ctx context.Context, p *Principal, asset db.Asset, database, table string) (bool, error) {
+	return e.CanAccessAssetScope(ctx, p, asset, database, "", table)
+}
+
+// CanWriteAssetScope checks whether explicit grants allow writing in the target database/schema.
+func (e *Enforcer) CanWriteAssetScope(ctx context.Context, p *Principal, asset db.Asset, database, schema string) (bool, error) {
+	if p == nil {
+		return false, nil
+	}
+	if CanManageAllAssets(p) {
+		return true, nil
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, asset.ID, true, time.Now().UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	if len(grants) == 0 {
+		return true, nil
+	}
+	for _, g := range grants {
+		if database != "" && g.DatabaseName != "*" && !matchWildcardList(database, []string{g.DatabaseName}) {
+			continue
+		}
+		if schema != "" && g.SchemaName != "*" && !matchWildcardList(schema, []string{g.SchemaName}) {
+			continue
+		}
+		if strings.EqualFold(g.AccessMode, "write") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RestrictedSchemasForDB reports whether explicit grants restrict schemas for a specific database on an asset.
+func (e *Enforcer) RestrictedSchemasForDB(ctx context.Context, p *Principal, asset db.Asset, database string) (bool, []string, error) {
+	if p == nil || CanManageAllAssets(p) {
+		return false, nil, nil
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, asset.ID, true, time.Now().UnixMilli())
+	if err != nil || len(grants) == 0 {
+		return false, nil, err
+	}
+	seen := make(map[string]struct{})
+	allowed := make([]string, 0)
+	for _, g := range grants {
+		if database != "" && g.DatabaseName != "*" && !matchWildcardList(database, []string{g.DatabaseName}) {
+			continue
+		}
+		if g.SchemaName == "*" {
+			return false, nil, nil
+		}
+		key := strings.ToLower(strings.TrimSpace(g.SchemaName))
+		if key != "" {
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				allowed = append(allowed, key)
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		return true, nil, nil
+	}
+	return true, allowed, nil
+}
+
+// AccessibleAssetIDsFromGrants returns all distinct asset IDs and summaries granted directly to the user.
+func (e *Enforcer) AccessibleAssetIDsFromGrants(ctx context.Context, p *Principal) ([]string, map[string][]db.AssetGrantScope, error) {
+	if p == nil {
+		return nil, nil, nil
+	}
+	grants, err := e.store.ListUserAssetGrants(ctx, p.User.ID, "", true, time.Now().UnixMilli())
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := make(map[string]struct{})
+	ids := make([]string, 0)
+	scopeMap := make(map[string][]db.AssetGrantScope)
+	for _, g := range grants {
+		if _, ok := seen[g.AssetID]; !ok {
+			seen[g.AssetID] = struct{}{}
+			ids = append(ids, g.AssetID)
+		}
+		scopeMap[g.AssetID] = append(scopeMap[g.AssetID], db.AssetGrantScope{
+			DatabaseName: g.DatabaseName,
+			SchemaName:   g.SchemaName,
+			AccessMode:   g.AccessMode,
+			ExpireMs:     g.ExpireMs,
+		})
+	}
+	return ids, scopeMap, nil
 }
 
 // AccessibleProjectIDs returns all active project IDs for the principal (nil means all for super_admin).
@@ -220,7 +338,7 @@ func (e *Enforcer) AuthenticateRequest(r *http.Request) (*Principal, error) {
 	return e.LoadPrincipal(r.Context(), claims.UserID)
 }
 
-// Middleware wraps an HTTP handler requiring valid authentication and optionally a required capability.
+// Middleware wraps an HTTP handler requiring valid authentication, forced password reset completion, and optional capability.
 func (e *Enforcer) Middleware(requiredCap string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, err := e.AuthenticateRequest(r)
@@ -228,8 +346,24 @@ func (e *Enforcer) Middleware(requiredCap string, next http.HandlerFunc) http.Ha
 			http.Error(w, `{"error":{"code":"unauthorized","message":"未登录或登录已过期"}}`, http.StatusUnauthorized)
 			return
 		}
+		if p.User.MustResetPw {
+			http.Error(w, `{"error":{"code":"password_change_required","message":"首次登录必须先修改初始密码后方可使用系统"}}`, http.StatusForbidden)
+			return
+		}
 		if requiredCap != "" && !p.HasCapability(requiredCap) {
 			http.Error(w, `{"error":{"code":"forbidden","message":"缺少执行该操作的权限"}}`, http.StatusForbidden)
+			return
+		}
+		next(w, r.WithContext(WithPrincipal(r.Context(), p)))
+	}
+}
+
+// MiddlewareAllowPasswordReset authenticates the request without blocking when MustResetPw is true.
+func (e *Enforcer) MiddlewareAllowPasswordReset(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, err := e.AuthenticateRequest(r)
+		if err != nil {
+			http.Error(w, `{"error":{"code":"unauthorized","message":"未登录或登录已过期"}}`, http.StatusUnauthorized)
 			return
 		}
 		next(w, r.WithContext(WithPrincipal(r.Context(), p)))

@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
+	"net/mail"
 	"strings"
 	"unicode"
 
@@ -65,10 +67,10 @@ func VerifyPassword(password, encoded string) (bool, error) {
 	return subtle.ConstantTimeCompare(actual, expectedHash) == 1, nil
 }
 
-// ValidatePasswordComplexity enforces baseline enterprise password strength.
+// ValidatePasswordComplexity enforces strong enterprise password strength (10+ chars, >= 3 of 4 classes).
 func ValidatePasswordComplexity(pw string) error {
-	if len(pw) < 8 {
-		return errors.New("密码长度不能少于 8 个字符")
+	if len(pw) < 10 {
+		return errors.New("密码长度不能少于 10 个字符")
 	}
 	var hasUpper, hasLower, hasDigit, hasSym bool
 	for _, r := range pw {
@@ -89,8 +91,78 @@ func ValidatePasswordComplexity(pw string) error {
 			classes++
 		}
 	}
-	if classes < 2 {
-		return errors.New("密码需至少包含大写字母、小写字母、数字、符号中的两类")
+	if classes < 3 {
+		return errors.New("密码需至少包含大写字母、小写字母、数字、特殊符号中的三类")
 	}
 	return nil
+}
+
+// GenerateComplexInitialPassword creates a cryptographically random password containing all 4 character classes.
+func GenerateComplexInitialPassword(length int) (string, error) {
+	if length < 16 {
+		length = 16
+	}
+	const (
+		upperSet  = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+		lowerSet  = "abcdefghijkmnopqrstuvwxyz"
+		digitSet  = "23456789"
+		symbolSet = "!@#$%^&*-_=+?"
+		allSet    = upperSet + lowerSet + digitSet + symbolSet
+	)
+	pickChar := func(charset string) (byte, error) {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		if err != nil {
+			return 0, err
+		}
+		return charset[n.Int64()], nil
+	}
+
+	buf := make([]byte, 0, length)
+	requiredSets := []string{upperSet, lowerSet, digitSet, symbolSet}
+	for _, set := range requiredSets {
+		for i := 0; i < 3; i++ {
+			ch, err := pickChar(set)
+			if err != nil {
+				return "", err
+			}
+			buf = append(buf, ch)
+		}
+	}
+	for len(buf) < length {
+		ch, err := pickChar(allSet)
+		if err != nil {
+			return "", err
+		}
+		buf = append(buf, ch)
+	}
+	// Cryptographic Fisher-Yates shuffle.
+	for i := len(buf) - 1; i > 0; i-- {
+		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", err
+		}
+		j := int(jBig.Int64())
+		buf[i], buf[j] = buf[j], buf[i]
+	}
+	return string(buf), nil
+}
+
+// ValidateEmail validates a required email address and returns its normalized lowercase value.
+func ValidateEmail(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("邮箱地址不能为空")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("邮箱地址格式无效")
+	}
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
+		return "", errors.New("邮箱地址格式无效")
+	}
+	parts := strings.Split(addr.Address, "@")
+	if len(parts) != 2 || parts[0] == "" || !strings.Contains(parts[1], ".") || strings.HasPrefix(parts[1], ".") || strings.HasSuffix(parts[1], ".") {
+		return "", errors.New("邮箱地址格式无效")
+	}
+	return strings.ToLower(trimmed), nil
 }

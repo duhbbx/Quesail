@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -53,7 +54,20 @@ type DriverCatalogItem struct {
 	Downloadable  bool   `json:"downloadable"`
 	MavenArtifact string `json:"mavenArtifact,omitempty"`
 	MavenURL      string `json:"mavenUrl,omitempty"`
+	DriverVersion string `json:"driverVersion,omitempty"`
 	Notes         string `json:"notes,omitempty"`
+}
+
+// AssetDriverInfo summarizes driver availability and version for an asset card/table row.
+type AssetDriverInfo struct {
+	DriverKey     string `json:"driverKey"`
+	DisplayName   string `json:"displayName"`
+	Interface     string `json:"interface"`     // Native | Protocol | JDBC | SSH
+	HasDriver     bool   `json:"hasDriver"`
+	Status        string `json:"status"`        // ready | missing_jar | missing_runtime | unsupported
+	DriverVersion string `json:"driverVersion"`
+	JarName       string `json:"jarName,omitempty"`
+	Message       string `json:"message,omitempty"`
 }
 
 type driverDef struct {
@@ -142,7 +156,61 @@ var driverDefs = []driverDef{
 	{key: "access", displayName: "Microsoft Access", displayNameEn: "Microsoft Access", tier: "managed_jdbc", iface: "JDBC", mavenRelPath: "io/github/spannm/ucanaccess/5.2.0/ucanaccess-5.2.0-uber.jar", sha256Hex: "3512cd32fa8b5cd96a37f2bedf1e240a79be26104422476b0f1b915a5dfc8b02", mavenArtifact: "io.github.spannm:ucanaccess:5.2.0", notes: "支持在线下载 UCanAccess Uber JDBC JAR"},
 }
 
-var safeDriverKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	safeDriverKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	jarVersionRe    = regexp.MustCompile(`[-_](\d+(?:\.\d+)+(?:[-_.][a-zA-Z0-9]+)*)\.jar$`)
+
+	runtimeCacheMu   sync.Mutex
+	runtimeCacheDir  string
+	runtimeCacheVal  RuntimeInfo
+	runtimeCacheAt   time.Time
+)
+
+func invalidateRuntimeCache() {
+	runtimeCacheMu.Lock()
+	runtimeCacheAt = time.Time{}
+	runtimeCacheMu.Unlock()
+}
+
+func getCachedRuntime(dir string) RuntimeInfo {
+	runtimeCacheMu.Lock()
+	if runtimeCacheDir == dir && !runtimeCacheAt.IsZero() && time.Since(runtimeCacheAt) < 30*time.Second {
+		cached := runtimeCacheVal
+		runtimeCacheMu.Unlock()
+		return cached
+	}
+	runtimeCacheMu.Unlock()
+
+	rt := InspectRuntime(dir)
+
+	runtimeCacheMu.Lock()
+	runtimeCacheDir = dir
+	runtimeCacheVal = rt
+	runtimeCacheAt = time.Now()
+	runtimeCacheMu.Unlock()
+	return rt
+}
+
+func extractVersionFromJarOrArtifact(jarName, mavenArtifact string) string {
+	if jarName != "" {
+		if m := jarVersionRe.FindStringSubmatch(jarName); len(m) == 2 && m[1] != "" {
+			return m[1]
+		}
+	}
+	if mavenArtifact != "" {
+		if parts := strings.Split(mavenArtifact, ":"); len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
+			return strings.TrimSpace(parts[2])
+		}
+		fields := strings.Fields(mavenArtifact)
+		if len(fields) > 0 {
+			last := fields[len(fields)-1]
+			if len(last) > 0 && last[0] >= '0' && last[0] <= '9' {
+				return last
+			}
+		}
+	}
+	return ""
+}
 
 // NormalizeDriverKey canonicalizes common driver key aliases to match C++ databaseKindKey.
 func NormalizeDriverKey(key string) string {
@@ -370,10 +438,32 @@ func buildDriverItem(def driverDef, dir string, rt RuntimeInfo) DriverCatalogIte
 		item.UpdatedMs = updatedMs
 	}
 
-	if def.iface != "JDBC" {
+	jarVer := extractVersionFromJarOrArtifact(jarName, def.mavenArtifact)
+	switch def.iface {
+	case "Native":
+		item.DriverVersion = "内置原生驱动"
 		item.Status = "ready"
 		return item
+	case "Protocol":
+		if item.Installed && jarVer != "" {
+			item.DriverVersion = "内置协议 / JDBC " + jarVer
+		} else {
+			item.DriverVersion = "内置协议驱动"
+		}
+		item.Status = "ready"
+		return item
+	default:
+		if item.Installed {
+			if jarVer != "" {
+				item.DriverVersion = jarVer
+			} else {
+				item.DriverVersion = jarName
+			}
+		} else {
+			item.DriverVersion = ""
+		}
 	}
+
 	if !rt.JavaAvailable || !rt.JdbcBridgeAvailable {
 		item.Status = "missing_runtime"
 		return item
@@ -384,6 +474,86 @@ func buildDriverItem(def driverDef, dir string, rt RuntimeInfo) DriverCatalogIte
 		item.Status = "missing_jar"
 	}
 	return item
+}
+
+// InspectDriverForAsset returns driver readiness and version info for a single asset.
+func InspectDriverForAsset(driversDir, assetKind, driverKey string) AssetDriverInfo {
+	return BuildAssetDriverMap(driversDir)(assetKind, driverKey)
+}
+
+// BuildAssetDriverMap returns a fast lookup closure sharing a single cached runtime/catalog scan.
+func BuildAssetDriverMap(driversDir string) func(assetKind, driverKey string) AssetDriverInfo {
+	dir := EffectiveDriversDir(driversDir)
+	rt := getCachedRuntime(dir)
+	byKey := make(map[string]DriverCatalogItem, len(driverDefs))
+	for _, def := range driverDefs {
+		byKey[def.key] = buildDriverItem(def, dir, rt)
+	}
+
+	return func(assetKind, driverKey string) AssetDriverInfo {
+		kind := strings.ToLower(strings.TrimSpace(assetKind))
+		norm := NormalizeDriverKey(driverKey)
+		if kind == "ssh" || norm == "ssh" {
+			return AssetDriverInfo{
+				DriverKey:     "ssh",
+				DisplayName:   "SSH / SFTP",
+				Interface:     "SSH",
+				HasDriver:     true,
+				Status:        "ready",
+				DriverVersion: "内置 SSH2",
+				Message:       "内置 SSH2 / SFTP 协议栈已就绪",
+			}
+		}
+		if item, ok := byKey[norm]; ok {
+			hasDriver := item.Status == "ready"
+			msg := item.Notes
+			ver := item.DriverVersion
+			switch item.Status {
+			case "ready":
+				if item.JarName != "" {
+					msg = fmt.Sprintf("驱动已就绪 (%s)", item.JarName)
+				} else {
+					msg = "内置驱动已就绪"
+				}
+			case "missing_runtime":
+				if !rt.JavaAvailable {
+					msg = "缺少 Java 17+ 运行时环境"
+				} else {
+					msg = "缺少 quesail-jdbc-bridge.jar 桥接组件"
+				}
+				if ver == "" {
+					ver = "未就绪"
+				}
+			case "missing_jar":
+				rec := extractVersionFromJarOrArtifact("", item.MavenArtifact)
+				if rec != "" {
+					msg = fmt.Sprintf("未安装 JDBC JAR（建议版本 %s）", rec)
+				} else {
+					msg = "未上传厂商 JDBC JAR"
+				}
+				ver = "未安装"
+			}
+			return AssetDriverInfo{
+				DriverKey:     norm,
+				DisplayName:   item.DisplayName,
+				Interface:     item.Interface,
+				HasDriver:     hasDriver,
+				Status:        item.Status,
+				DriverVersion: ver,
+				JarName:       item.JarName,
+				Message:       msg,
+			}
+		}
+		return AssetDriverInfo{
+			DriverKey:     norm,
+			DisplayName:   driverKey,
+			Interface:     "Unknown",
+			HasDriver:     false,
+			Status:        "unsupported",
+			DriverVersion: "未知",
+			Message:       "未在内置驱动目录中匹配该驱动类型",
+		}
+	}
 }
 
 // ListDrivers inspects the runtime and returns the full driver catalog with installation status.
@@ -504,6 +674,7 @@ func installJarWithSHA(driversDir, driverKey, origFileName, expectedSHA256 strin
 		}
 	}
 
+	invalidateRuntimeCache()
 	rt := InspectRuntime(dir)
 	return buildDriverItem(def, dir, rt), nil
 }
@@ -575,6 +746,7 @@ func DeleteJar(driversDir, driverKey string) (DriverCatalogItem, error) {
 			}
 		}
 	}
+	invalidateRuntimeCache()
 	rt := InspectRuntime(dir)
 	return buildDriverItem(def, dir, rt), nil
 }

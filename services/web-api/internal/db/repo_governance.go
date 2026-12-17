@@ -179,6 +179,51 @@ func (s *Store) ListAssets(ctx context.Context, projectIDs []string, envTier str
 	return out, nil
 }
 
+// ListAssetsByIDs returns assets matching the given IDs and hydrates HideEndpoint settings.
+func (s *Store) ListAssetsByIDs(ctx context.Context, ids []string, envTier string) ([]Asset, error) {
+	if len(ids) == 0 {
+		return []Asset{}, nil
+	}
+	ph := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+1)
+	for i, id := range ids {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	conds := []string{"id IN (" + strings.Join(ph, ",") + ")"}
+	if envTier != "" {
+		conds = append(conds, "env_tier = ?")
+		args = append(args, envTier)
+	}
+	q := "SELECT " + assetSelectCols + " FROM data_asset WHERE " + strings.Join(conds, " AND ") + " ORDER BY created_ms DESC"
+	rows, err := s.queryRows(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Asset, 0, len(ids))
+	outIDs := make([]string, 0, len(ids))
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+		outIDs = append(outIDs, a.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	priv, err := s.GetAssetPrivacyMap(ctx, outIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].HideEndpoint = priv[out[i].ID]
+	}
+	return out, nil
+}
+
 // UpdateAsset updates an asset's metadata and secret_blob.
 func (s *Store) UpdateAsset(ctx context.Context, a Asset) error {
 	a.UpdatedMs = time.Now().UnixMilli()
@@ -199,9 +244,10 @@ func (s *Store) UpdateAsset(ctx context.Context, a Asset) error {
 	return nil
 }
 
-// DeleteAsset removes an asset and its privacy record by ID.
+// DeleteAsset removes an asset, its grants, and its privacy record by ID.
 func (s *Store) DeleteAsset(ctx context.Context, id string) error {
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		_, _ = tx.ExecContext(ctx, s.dialect.Rebind("DELETE FROM user_asset_grant WHERE asset_id = ?"), id)
 		_, _ = tx.ExecContext(ctx, s.dialect.Rebind("DELETE FROM asset_privacy WHERE asset_id = ?"), id)
 		res, err := tx.ExecContext(ctx, s.dialect.Rebind("DELETE FROM data_asset WHERE id = ?"), id)
 		if err != nil {

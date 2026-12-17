@@ -183,7 +183,7 @@ func TestSuiteGroups1To5EndToEnd(t *testing.T) {
 		}
 	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", adminAuth.AccessToken, map[string]any{
-		"username": "dev1", "displayName": "Dev 1", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev1", "displayName": "Dev 1", "email": "dev1@suite.test", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dev1 (%d): %s", resp.StatusCode, string(raw))
@@ -692,7 +692,7 @@ func TestAssetPrivacyRBACAndAIConfigRBAC(t *testing.T) {
 		}
 	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", adminAuth.AccessToken, map[string]any{
-		"username": "dev1", "displayName": "Dev 1", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev1", "displayName": "Dev 1", "email": "dev1@priv.test", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dev1 (%d): %s", resp.StatusCode, string(raw))

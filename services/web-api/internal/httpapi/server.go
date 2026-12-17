@@ -48,9 +48,10 @@ type Server struct {
 	migHub       *migrationHub
 	events       *events.Hub
 	wsTickets    *auth.WSTicketStore
-	warmMu       sync.Mutex
-	warmInFlight map[string]time.Time
-	dataDir      string
+	warmMu         sync.Mutex
+	warmInFlight   map[string]time.Time
+	assetDiagCache sync.Map
+	dataDir        string
 	startedAt    time.Time
 	httpRequests atomic.Uint64
 	bgCtx        context.Context
@@ -140,7 +141,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
-	mux.HandleFunc("GET /api/v1/auth/me", s.rbac.Middleware("", s.handleMe))
+	mux.HandleFunc("POST /api/v1/auth/logout", s.rbac.MiddlewareAllowPasswordReset(s.handleLogout))
+	mux.HandleFunc("POST /api/v1/auth/change-password", s.rbac.MiddlewareAllowPasswordReset(s.handleChangePassword))
+	mux.HandleFunc("GET /api/v1/auth/me", s.rbac.MiddlewareAllowPasswordReset(s.handleMe))
 	mux.HandleFunc("POST /api/v1/auth/ws-ticket", s.rbac.Middleware("", s.handleIssueWSTicket))
 	mux.HandleFunc("GET /api/v1/events/stream", s.rbac.Middleware("", s.handleEventStreamSSE))
 	mux.HandleFunc("GET /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handleGetProviders))
@@ -150,10 +153,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.rbac.Middleware("", s.handleMFAVerify))
 	mux.HandleFunc("POST /api/v1/auth/mfa/disable", s.rbac.Middleware("", s.handleMFADisable))
 
-	// IAM: Users, Roles, Projects
+	// IAM: Users, Roles, Projects, Grants & Access Requests
 	mux.HandleFunc("GET /api/v1/users", s.rbac.Middleware("users:manage", s.handleListUsers))
 	mux.HandleFunc("POST /api/v1/users", s.rbac.Middleware("users:manage", s.handleCreateUser))
 	mux.HandleFunc("PATCH /api/v1/users/{userId}", s.rbac.Middleware("users:manage", s.handleUpdateUser))
+	mux.HandleFunc("GET /api/v1/users/{userId}/grants", s.rbac.Middleware("", s.handleListUserGrants))
+	mux.HandleFunc("POST /api/v1/users/{userId}/grants", s.rbac.Middleware("", s.handleCreateUserGrant))
+	mux.HandleFunc("DELETE /api/v1/users/{userId}/grants/{grantId}", s.rbac.Middleware("", s.handleDeleteUserGrant))
+	mux.HandleFunc("GET /api/v1/my-grants", s.rbac.Middleware("", s.handleListMyGrants))
+	mux.HandleFunc("GET /api/v1/access-requests", s.rbac.Middleware("", s.handleListAccessRequests))
+	mux.HandleFunc("GET /api/v1/access-requests/pending-count", s.rbac.Middleware("", s.handlePendingAccessRequestCount))
+	mux.HandleFunc("POST /api/v1/access-requests", s.rbac.Middleware("", s.handleCreateAccessRequest))
+	mux.HandleFunc("POST /api/v1/access-requests/{requestId}/cancel", s.rbac.Middleware("", s.handleCancelAccessRequest))
+	mux.HandleFunc("POST /api/v1/access-requests/{requestId}/review", s.rbac.Middleware("", s.handleReviewAccessRequest))
 	mux.HandleFunc("GET /api/v1/roles", s.rbac.Middleware("roles:manage", s.handleListRoles))
 	mux.HandleFunc("POST /api/v1/roles", s.rbac.Middleware("roles:manage", s.handleCreateRole))
 	mux.HandleFunc("PATCH /api/v1/roles/{roleId}", s.rbac.Middleware("roles:manage", s.handleUpdateRole))
@@ -170,8 +182,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/assets", s.rbac.Middleware("", s.handleListAssets))
 	mux.HandleFunc("POST /api/v1/assets", s.rbac.Middleware("assets:manage", s.handleCreateAsset))
 	mux.HandleFunc("POST /api/v1/assets/import-quesail", s.rbac.Middleware("assets:manage", s.handleImportQuesailConnections))
+	mux.HandleFunc("POST /api/v1/assets/batch-probe", s.rbac.Middleware("assets:manage", s.handleBatchProbeAssets))
 	mux.HandleFunc("PATCH /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleUpdateAsset))
 	mux.HandleFunc("DELETE /api/v1/assets/{assetId}", s.rbac.Middleware("assets:manage", s.handleDeleteAsset))
+	mux.HandleFunc("POST /api/v1/assets/{assetId}/probe", s.rbac.Middleware("", s.handleProbeAsset))
 	mux.HandleFunc("POST /api/v1/assets/{assetId}/test", s.rbac.Middleware("", s.handleTestAsset))
 
 	// Workbench
@@ -447,6 +461,39 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	p, _ := rbac.FromContext(r.Context())
+	var req struct {
+		OldPassword string `json:"oldPassword"`
+		NewPassword string `json:"newPassword"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
+		return
+	}
+	pair, err := s.auth.ChangePassword(r.Context(), p.User.ID, req.OldPassword, req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "change_password_failed", err.Error())
+		return
+	}
+	s.auth.SetRefreshCookie(w, pair.RefreshToken, s.cfg.CookieSecure)
+	_ = s.audit.Record(r.Context(), p.User.ID, p.User.Username, "", "", "login", "change_password", "medium", clientIP(r), nil)
+	writeJSON(w, http.StatusOK, pair)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.RefreshCookieName,
+		Value:    "",
+		Path:     "/api/v1/auth",
+		HttpOnly: true,
+		Secure:   s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleGetProviders(w http.ResponseWriter, r *http.Request) {

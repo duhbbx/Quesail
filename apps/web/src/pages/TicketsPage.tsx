@@ -11,6 +11,8 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
+  Radio,
   Select,
   Space,
   Spin,
@@ -41,6 +43,7 @@ import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
   CatalogNodeKind,
+  DBAccessRequest,
   ObjectSourceResponse,
   PolicyCheckResponse,
   RelatedTableImpact,
@@ -338,10 +341,11 @@ const TicketImpactCard: React.FC<TicketImpactCardProps> = ({
 export const TicketsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { assets, refreshPendingApprovalCount } = useApp();
+  const { assets, refreshPendingApprovalCount, setAccessRequestModalOpen } = useApp();
   const { t } = useI18n();
 
   const [tickets, setTickets] = useState<TicketItem[]>([]);
+  const [myAccessRequests, setMyAccessRequests] = useState<DBAccessRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterState, setFilterState] = useState<string>('');
   const [filterKind, setFilterKind] = useState<string>('');
@@ -387,8 +391,10 @@ export const TicketsPage: React.FC = () => {
   const [createTitle, setCreateTitle] = useState('');
   const [createSql, setCreateSql] = useState('');
   const [createReason, setCreateReason] = useState('');
+  const [createScopeDesc, setCreateScopeDesc] = useState('');
+  const [createPermMode, setCreatePermMode] = useState<'read' | 'write'>('read');
   const [createExportCap, setCreateExportCap] = useState(5000);
-  const [createExpireHours, setCreateExpireHours] = useState(24);
+  const [createExpireHours, setCreateExpireHours] = useState(168);
   const [policyPreview, setPolicyPreview] = useState<PolicyCheckResponse | null>(null);
   const [impactPreview, setImpactPreview] = useState<TicketImpactReport | null>(null);
   const [prechecking, setPrechecking] = useState(false);
@@ -421,6 +427,15 @@ export const TicketsPage: React.FC = () => {
     setSchedModalOpen(true);
   };
 
+  const loadMyAccessRequests = useCallback(async () => {
+    try {
+      const res = await api.listAccessRequests({ mine: true });
+      setMyAccessRequests(res.items);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadTickets = async () => {
     setLoading(true);
     try {
@@ -431,6 +446,7 @@ export const TicketsPage: React.FC = () => {
       });
       setTickets(res.items);
       void refreshPendingApprovalCount();
+      void loadMyAccessRequests();
     } finally {
       setLoading(false);
     }
@@ -440,6 +456,13 @@ export const TicketsPage: React.FC = () => {
     void loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterState, filterKind, pendingMe]);
+
+  useEffect(() => {
+    const unsub = realtimeEvents.on('access_request.updated', () => {
+      void loadMyAccessRequests();
+    });
+    return unsub;
+  }, [loadMyAccessRequests]);
 
   useEffect(() => {
     const st = location.state as
@@ -577,13 +600,39 @@ export const TicketsPage: React.FC = () => {
   };
 
   const handleCreateSubmit = async () => {
+    if (createKind === 'perm_grant') {
+      if (!createScopeDesc.trim() || !createReason.trim()) {
+        message.warning('请用文字说明申请访问的数据库 / Schema 范围以及业务用途');
+        return;
+      }
+      setPrechecking(true);
+      try {
+        const created = await api.createAccessRequest({
+          requestedScope: createScopeDesc.trim(),
+          accessMode: createPermMode,
+          expireHours: createExpireHours,
+          reason: createReason.trim()
+        });
+        message.success(`库权限申请 ${created.requestNo} 已提交，请等待管理员审批分配`);
+        setCreateOpen(false);
+        setCreateScopeDesc('');
+        setCreateReason('');
+        await loadMyAccessRequests();
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '提交库权限申请失败');
+      } finally {
+        setPrechecking(false);
+      }
+      return;
+    }
+
     if (!createTitle.trim() || !createAssetId) {
       message.warning('请填写工单标题与目标资产');
       return;
     }
     let finalPolicy = policyPreview;
     let finalImpact = impactPreview;
-    if (createKind !== 'perm_grant' && !finalPolicy) {
+    if (!finalPolicy) {
       setPrechecking(true);
       try {
         const [autoPolicy, autoImpact] = await Promise.all([
@@ -619,8 +668,6 @@ export const TicketsPage: React.FC = () => {
       sql: createSql,
       exportFormat: createKind === 'data_export' ? ('csv' as const) : undefined,
       exportRowCap: createKind === 'data_export' ? createExportCap : undefined,
-      expireHours: createKind === 'perm_grant' ? createExpireHours : undefined,
-      requestedCapabilities: createKind === 'perm_grant' ? ['canQuery', 'canExport'] : undefined,
       reason: createReason,
       impact: finalImpact || undefined
     };
@@ -955,11 +1002,95 @@ export const TicketsPage: React.FC = () => {
             </Checkbox>
           </Space>
 
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-            {t('tickets.create')}
-          </Button>
+          <Space size={8}>
+            <Button icon={<SafetyCertificateOutlined />} onClick={() => setAccessRequestModalOpen(true)}>
+              申请库权限
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              {t('tickets.create')}
+            </Button>
+          </Space>
         </div>
       </Card>
+
+      {myAccessRequests.length > 0 && (
+        <Card
+          size="small"
+          title={`我的库权限申请（${myAccessRequests.length}）`}
+          extra={
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadMyAccessRequests()}>
+              刷新
+            </Button>
+          }
+        >
+          <Table<DBAccessRequest>
+            rowKey="id"
+            size="small"
+            pagination={{ pageSize: 5 }}
+            scroll={{ x: 'max-content' }}
+            dataSource={myAccessRequests}
+            columns={[
+              { title: '申请单号', dataIndex: 'requestNo', width: 155, render: (v: string) => <span className="qs-mono">{v}</span> },
+              { title: '申请库 / Schema 说明', dataIndex: 'requestedScope', width: 260, ellipsis: true },
+              {
+                title: '权限',
+                dataIndex: 'accessMode',
+                width: 80,
+                render: (m: string) => (m === 'write' ? <Tag color="orange">读写</Tag> : <Tag color="green">只读</Tag>)
+              },
+              {
+                title: '状态',
+                dataIndex: 'reqState',
+                width: 95,
+                render: (st: string) => {
+                  if (st === 'pending') return <Tag color="processing">待审批</Tag>;
+                  if (st === 'approved') return <Tag color="success">已批准</Tag>;
+                  if (st === 'rejected') return <Tag color="error">已驳回</Tag>;
+                  return <Tag>已撤回</Tag>;
+                }
+              },
+              {
+                title: '管理员审批分配结果',
+                render: (_, r) => {
+                  if (r.reqState === 'approved' && Array.isArray(r.granted) && r.granted.length > 0) {
+                    return (
+                      <Space wrap size={4}>
+                        {r.granted.map((g) => (
+                          <Tag key={g.id} color="blue" style={{ margin: 0 }}>
+                            {g.assetName || g.assetId}: {g.databaseName}.{g.schemaName}
+                          </Tag>
+                        ))}
+                      </Space>
+                    );
+                  }
+                  return r.reviewRemark || <Typography.Text type="secondary">-</Typography.Text>;
+                }
+              },
+              {
+                title: '操作',
+                width: 90,
+                render: (_, r) =>
+                  r.reqState === 'pending' ? (
+                    <Popconfirm
+                      title="确认撤回该条库权限申请？"
+                      onConfirm={async () => {
+                        await api.cancelAccessRequest(r.id);
+                        message.success('已撤回申请');
+                        await loadMyAccessRequests();
+                      }}
+                    >
+                      <Button size="small">撤回</Button>
+                    </Popconfirm>
+                  ) : (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      —
+                    </Typography.Text>
+                  )
+              }
+            ]}
+          />
+        </Card>
+      )}
 
       <Card size="small">
         <Table
@@ -1365,75 +1496,78 @@ export const TicketsPage: React.FC = () => {
                 ]}
               />
             </Form.Item>
-            <Form.Item label="目标资产" style={{ width: 320 }}>
-              <Select
-                value={createAssetId}
-                onChange={(nextId) => {
-                  const nextAsset = assets.find((a) => a.id === nextId);
-                  setCreateAssetId(nextId);
-                  setCreateDatabase(nextAsset?.dbName || '');
-                  setCreateSchema('');
-                  setPolicyPreview(null);
-                  setImpactPreview(null);
-                }}
-                options={assets.map((a) => ({
-                  value: a.id,
-                  label: (
-                    <Space size={6}>
-                      <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
-                      <span>
-                        [{a.envTier.toUpperCase()}] {a.assetName} ({a.driverKey})
-                      </span>
-                    </Space>
-                  )
-                }))}
-              />
-            </Form.Item>
+            {createKind !== 'perm_grant' && (
+              <Form.Item label="目标资产" style={{ width: 320 }}>
+                <Select
+                  value={createAssetId}
+                  onChange={(nextId) => {
+                    const nextAsset = assets.find((a) => a.id === nextId);
+                    setCreateAssetId(nextId);
+                    setCreateDatabase(nextAsset?.dbName || '');
+                    setCreateSchema('');
+                    setPolicyPreview(null);
+                    setImpactPreview(null);
+                  }}
+                  options={assets.map((a) => ({
+                    value: a.id,
+                    label: (
+                      <Space size={6}>
+                        <DbDriverIcon driverKey={a.driverKey} assetKind={a.assetKind} size={14} />
+                        <span>
+                          [{a.envTier.toUpperCase()}] {a.assetName} ({a.driverKey})
+                        </span>
+                      </Space>
+                    )
+                  }))}
+                />
+              </Form.Item>
+            )}
           </Space>
 
           {createKind !== 'perm_grant' && (
-            <Space style={{ width: '100%' }} size={12} wrap>
-              <Form.Item label="目标数据库 (Database)" style={{ width: 250 }}>
-                <Select
-                  showSearch
-                  allowClear
-                  loading={schemaLoading}
-                  placeholder="选择或输入数据库"
-                  value={createDatabase || undefined}
-                  onSearch={setDbSearch}
-                  onChange={(val) => {
-                    setCreateDatabase(val || '');
-                    setCreateSchema('');
-                    setDbSearch('');
-                    setPolicyPreview(null);
-                    setImpactPreview(null);
-                  }}
-                  options={dbSelectOptions}
-                />
+            <>
+              <Space style={{ width: '100%' }} size={12} wrap>
+                <Form.Item label="目标数据库 (Database)" style={{ width: 250 }}>
+                  <Select
+                    showSearch
+                    allowClear
+                    loading={schemaLoading}
+                    placeholder="选择或输入数据库"
+                    value={createDatabase || undefined}
+                    onSearch={setDbSearch}
+                    onChange={(val) => {
+                      setCreateDatabase(val || '');
+                      setCreateSchema('');
+                      setDbSearch('');
+                      setPolicyPreview(null);
+                      setImpactPreview(null);
+                    }}
+                    options={dbSelectOptions}
+                  />
+                </Form.Item>
+                <Form.Item label="目标 Schema" style={{ width: 250 }}>
+                  <Select
+                    showSearch
+                    allowClear
+                    loading={schemaLoading}
+                    placeholder="选择或输入 Schema"
+                    value={createSchema || undefined}
+                    onSearch={setSchemaSearch}
+                    onChange={(val) => {
+                      setCreateSchema(val || '');
+                      setSchemaSearch('');
+                      setPolicyPreview(null);
+                      setImpactPreview(null);
+                    }}
+                    options={schemaSelectOptions}
+                  />
+                </Form.Item>
+              </Space>
+              <Form.Item label="工单标题" required>
+                <Input value={createTitle} onChange={(e) => setCreateTitle(e.target.value)} placeholder="简述变更目的" />
               </Form.Item>
-              <Form.Item label="目标 Schema" style={{ width: 250 }}>
-                <Select
-                  showSearch
-                  allowClear
-                  loading={schemaLoading}
-                  placeholder="选择或输入 Schema"
-                  value={createSchema || undefined}
-                  onSearch={setSchemaSearch}
-                  onChange={(val) => {
-                    setCreateSchema(val || '');
-                    setSchemaSearch('');
-                    setPolicyPreview(null);
-                    setImpactPreview(null);
-                  }}
-                  options={schemaSelectOptions}
-                />
-              </Form.Item>
-            </Space>
+            </>
           )}
-
-          <Form.Item label="工单标题" required>
-            <Input value={createTitle} onChange={(e) => setCreateTitle(e.target.value)} placeholder="简述变更目的" />
-          </Form.Item>
 
           {createKind !== 'perm_grant' ? (
             <>
@@ -1496,9 +1630,43 @@ export const TicketsPage: React.FC = () => {
               )}
             </>
           ) : (
-            <Form.Item label="临时授权有效期（小时，支持 1h–720h 自动回收）">
-              <InputNumber min={1} max={720} value={createExpireHours} onChange={(v) => setCreateExpireHours(v || 24)} />
-            </Form.Item>
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              <Alert
+                type="info"
+                showIcon
+                message="只需用文字说明需要访问的数据库或 Schema，无需选择连接"
+                description="普通用户无法查看平台完整连接列表；管理员审批通过后会为您分配具体的连接、库或 Schema 范围。"
+              />
+              <Form.Item label="申请访问的数据库 / Schema 说明" required>
+                <Input.TextArea
+                  rows={3}
+                  value={createScopeDesc}
+                  onChange={(e) => setCreateScopeDesc(e.target.value)}
+                  placeholder="例如：生产订单库 orders_prod（public schema）只读查询"
+                />
+              </Form.Item>
+              <Space wrap size={16}>
+                <Form.Item label="申请权限级别">
+                  <Radio.Group value={createPermMode} onChange={(e) => setCreatePermMode(e.target.value)}>
+                    <Radio value="read">只读查询 (Read)</Radio>
+                    <Radio value="write">读写变更 (Write)</Radio>
+                  </Radio.Group>
+                </Form.Item>
+                <Form.Item label="临时授权有效期" style={{ width: 200 }}>
+                  <Select
+                    value={createExpireHours}
+                    onChange={(v) => setCreateExpireHours(v)}
+                    options={[
+                      { value: 0, label: '长期有效（永久）' },
+                      { value: 24, label: '24 小时' },
+                      { value: 72, label: '72 小时' },
+                      { value: 168, label: '7 天 (168h)' },
+                      { value: 720, label: '30 天 (720h)' }
+                    ]}
+                  />
+                </Form.Item>
+              </Space>
+            </Space>
           )}
 
           <Form.Item label="变更说明 / 业务依据">

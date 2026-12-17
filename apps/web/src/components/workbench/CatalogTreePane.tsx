@@ -18,6 +18,7 @@ import {
   NumberOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   ScheduleOutlined,
   SearchOutlined,
   SendOutlined,
@@ -177,7 +178,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   onSchemaMapChange,
   onCatalogObjectsChange
 }) => {
-  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen, hasCapability } = useApp();
+  const { themeSpec, refreshAssets, refreshProjects, setImportModalOpen, setAccessRequestModalOpen, hasCapability } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [catalogByAsset, setCatalogByAsset] = useState<Record<string, CatalogNode[]>>({});
@@ -854,6 +855,12 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         const isActiveAsset = selectedAsset?.id === asset.id;
         const isLoading = Boolean(loadingAssetIds[asset.id]);
         const isSsh = asset.assetKind === 'ssh';
+        const scopeHint =
+          asset.grantedScopes && asset.grantedScopes.length > 0
+            ? ` · 已授权: ${asset.grantedScopes
+                .map((sc) => `${sc.databaseName}.${sc.schemaName}(${sc.accessMode === 'write' ? '读写' : '只读'})`)
+                .join(', ')}`
+            : '';
 
         connNodes.push({
           key: connKey,
@@ -868,7 +875,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           children: isSsh ? undefined : childTree,
           title: (
             <Dropdown menu={{ items: buildConnectionContextMenu(asset) }} trigger={['contextMenu']}>
-              <div className="qs-tree-node-wrap" title={`${asset.assetName} · ${asset.driverKey} · ${endpoint}`}>
+              <div className="qs-tree-node-wrap" title={`${asset.assetName} · ${asset.driverKey} · ${endpoint}${scopeHint}`}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', flex: 1 }}>
                   <Tag
                     title={asset.driverKey}
@@ -1023,10 +1030,26 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
         {assets.length === 0 ? (
           <div style={{ padding: 24, textAlign: 'center' }}>
-            <Empty description="暂无连接资产" image={Empty.PRESENTED_IMAGE_SIMPLE}>
-              {canManageAssets && (
+            <Empty
+              description={
+                canManageAssets
+                  ? '暂无连接资产'
+                  : '暂无已分配的连接，请联系管理员分配或提交库权限申请'
+              }
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            >
+              {canManageAssets ? (
                 <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
                   导入本地 Quesail 连接
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<SafetyCertificateOutlined />}
+                  onClick={() => setAccessRequestModalOpen(true)}
+                >
+                  申请数据库权限
                 </Button>
               )}
             </Empty>
@@ -1157,13 +1180,22 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             onClick={() => setExpandedKeys([])}
           />
         </Tooltip>
-        {canManageAssets && (
+        {canManageAssets ? (
           <Tooltip title="导入本地 Quesail 连接">
             <Button
               size="small"
               type="text"
               icon={<ImportOutlined />}
               onClick={() => setImportModalOpen(true)}
+            />
+          </Tooltip>
+        ) : (
+          <Tooltip title="申请数据库 / Schema 权限">
+            <Button
+              size="small"
+              type="text"
+              icon={<SafetyCertificateOutlined />}
+              onClick={() => setAccessRequestModalOpen(true)}
             />
           </Tooltip>
         )}

@@ -366,7 +366,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
             {
               title: '状态',
               dataIndex: 'status',
-              width: 120,
+              width: 110,
               render: (st: string) => {
                 if (st === 'ready') {
                   return <Tag color="success">已就绪</Tag>;
@@ -376,6 +376,19 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
                 }
                 return <Tag color="warning">缺少 JAR</Tag>;
               }
+            },
+            {
+              title: '驱动版本',
+              dataIndex: 'driverVersion',
+              width: 145,
+              render: (ver: string | undefined) =>
+                ver ? (
+                  <Typography.Text className="qs-mono" style={{ fontSize: 12 }}>
+                    {ver}
+                  </Typography.Text>
+                ) : (
+                  <Tag color="warning">未安装</Tag>
+                )
             },
             {
               title: '已安装驱动文件',

@@ -3,6 +3,7 @@ import type {
   AiChatRequest,
   AiChatResponse,
   AiConfigResponse,
+  AssetDiagnosticResult,
   AssetItem,
   AuditLogItem,
   AuthUser,
@@ -11,6 +12,7 @@ import type {
   CompleteSqlResponse,
   ConvertSqlResponse,
   CreateMigrationPayload,
+  DBAccessRequest,
   DbMonitorSnapshot,
   DependenciesResponse,
   DesktopSyncBundle,
@@ -76,6 +78,7 @@ import type {
   TicketItem,
   TicketPayload,
   TicketScheduleInfo,
+  UserAssetGrant,
   UserItem,
   WarmMetadataResponse,
   WorkflowTemplate,
@@ -647,6 +650,37 @@ export const api = {
     return normalizeAuthUser(raw);
   },
 
+  changePassword: async (payload: {
+    oldPassword: string;
+    newPassword: string;
+  }): Promise<{ accessToken: string; user: AuthUser }> => {
+    const raw = await request<RawRecord>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    const accessToken = String(raw.accessToken || '');
+    if (accessToken) {
+      setAccessToken(accessToken);
+    }
+    let user = normalizeAuthUser(raw.user ?? raw);
+    if (accessToken && (!raw.user?.permissions || user.mustResetPw)) {
+      try {
+        user = await api.me();
+      } catch {
+        // fallback to normalized response
+      }
+    }
+    return { accessToken, user };
+  },
+
+  logout: async (): Promise<void> => {
+    try {
+      await request<void>('/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore logout error on expired token
+    }
+  },
+
   // Users & Roles & Projects
   listUsers: async (q?: string): Promise<{ items: UserItem[] }> => {
     const raw = await request<{ items?: RawRecord[] | null }>(
@@ -659,8 +693,8 @@ export const api = {
   },
 
   createUser: async (
-    payload: Partial<UserItem> & { password?: string; roleIds?: string[] }
-  ): Promise<UserItem> => {
+    payload: Partial<UserItem> & { password?: string; roleIds?: string[]; mustResetPw?: boolean }
+  ): Promise<{ user: UserItem; initialPassword?: string }> => {
     const requestedRoleIds = Array.isArray(payload.roleIds)
       ? payload.roleIds
       : Array.isArray(payload.roles)
@@ -670,7 +704,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ...payload, roleIds: requestedRoleIds })
     });
-    return normalizeUserItem((raw.user ?? raw) as RawRecord);
+    return {
+      user: normalizeUserItem((raw.user ?? raw) as RawRecord),
+      initialPassword: raw.initialPassword ? String(raw.initialPassword) : undefined
+    };
   },
 
   updateUser: async (
@@ -763,8 +800,102 @@ export const api = {
 
   deleteAsset: (assetId: string) => request<void>(`/assets/${assetId}`, { method: 'DELETE' }),
 
+  probeAsset: (assetId: string) =>
+    request<AssetDiagnosticResult>(`/assets/${encodeURIComponent(assetId)}/probe`, { method: 'POST' }),
+
+  batchProbeAssets: (payload?: { assetIds?: string[]; includeConnTest?: boolean }) =>
+    request<{ items: Record<string, AssetDiagnosticResult> }>('/assets/batch-probe', {
+      method: 'POST',
+      body: JSON.stringify(payload || {})
+    }),
+
   testAsset: (assetId: string) =>
-    request<{ ok: boolean; latencyMs: number; message: string }>(`/assets/${assetId}/test`, { method: 'POST' }),
+    request<AssetDiagnosticResult>(`/assets/${encodeURIComponent(assetId)}/test`, { method: 'POST' }),
+
+  // User DB/Schema Grants & Access Requests
+  listUserGrants: async (userId: string): Promise<{ items: UserAssetGrant[] }> =>
+    ensureItems(await request<{ items?: UserAssetGrant[] | null }>(`/users/${encodeURIComponent(userId)}/grants`, { method: 'GET' })),
+
+  createUserGrant: async (
+    userId: string,
+    payload: {
+      assetId: string;
+      databaseName?: string;
+      schemaName?: string;
+      accessMode?: 'read' | 'write';
+      expireHours?: number;
+      remark?: string;
+    }
+  ): Promise<UserAssetGrant> => {
+    const raw = await request<RawRecord>(`/users/${encodeURIComponent(userId)}/grants`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return (raw.grant ?? raw) as UserAssetGrant;
+  },
+
+  deleteUserGrant: (userId: string, grantId: string) =>
+    request<void>(`/users/${encodeURIComponent(userId)}/grants/${encodeURIComponent(grantId)}`, {
+      method: 'DELETE'
+    }),
+
+  listMyGrants: async (): Promise<{ items: UserAssetGrant[] }> =>
+    ensureItems(await request<{ items?: UserAssetGrant[] | null }>('/my-grants', { method: 'GET' })),
+
+  listAccessRequests: async (params?: { state?: string; mine?: boolean }): Promise<{ items: DBAccessRequest[] }> => {
+    const qs = new URLSearchParams();
+    if (params?.state) qs.set('state', params.state);
+    if (params?.mine) qs.set('mine', 'true');
+    const qStr = qs.toString();
+    return ensureItems(
+      await request<{ items?: DBAccessRequest[] | null }>(`/access-requests${qStr ? `?${qStr}` : ''}`, {
+        method: 'GET'
+      })
+    );
+  },
+
+  createAccessRequest: async (payload: {
+    requestedScope: string;
+    accessMode?: 'read' | 'write';
+    expireHours?: number;
+    reason: string;
+  }): Promise<DBAccessRequest> => {
+    const raw = await request<RawRecord>('/access-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return (raw.request ?? raw) as DBAccessRequest;
+  },
+
+  cancelAccessRequest: async (requestId: string): Promise<DBAccessRequest> => {
+    const raw = await request<RawRecord>(`/access-requests/${encodeURIComponent(requestId)}/cancel`, {
+      method: 'POST'
+    });
+    return (raw.request ?? raw) as DBAccessRequest;
+  },
+
+  reviewAccessRequest: async (
+    requestId: string,
+    payload: {
+      decision: 'approve' | 'reject';
+      remark?: string;
+      grants?: Array<{
+        assetId: string;
+        databaseName?: string;
+        schemaName?: string;
+        accessMode?: 'read' | 'write';
+        expireHours?: number;
+        remark?: string;
+      }>;
+    }
+  ): Promise<{ request: DBAccessRequest; grants: UserAssetGrant[] }> =>
+    request(`/access-requests/${encodeURIComponent(requestId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  getPendingAccessRequestCount: () =>
+    request<{ count: number }>('/access-requests/pending-count', { method: 'GET' }),
 
   importQuesailConnections: (payload: QuesailImportPayload): Promise<QuesailImportResult> =>
     request<QuesailImportResult>('/assets/import-quesail', {
@@ -799,7 +930,7 @@ export const api = {
 
   runWorkbenchQuery: async (
     assetId: string,
-    payload: { requestId?: string; database?: string; sql: string; maxRows?: number }
+    payload: { requestId?: string; database?: string; schema?: string; sql: string; maxRows?: number }
   ): Promise<QueryResultResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/query`, {
       method: 'POST',

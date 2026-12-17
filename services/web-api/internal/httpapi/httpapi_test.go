@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,7 +180,7 @@ func TestEndToEndHTTPWorkflowWorkbenchAndGovernance(t *testing.T) {
 		}
 	}
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", loginOut.AccessToken, map[string]any{
-		"username": "dev1", "displayName": "Dev 1", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev1", "displayName": "Dev 1", "email": "dev1@fin.test", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dev user (%d): %s", resp.StatusCode, string(raw))
@@ -469,7 +470,7 @@ func TestWorkbenchEndpointsAndGuards(t *testing.T) {
 		}
 	}
 	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
-		"username": "dev2", "displayName": "Dev 2", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev2", "displayName": "Dev 2", "email": "dev2@core.test", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	var devUser struct {
 		User db.User `json:"user"`
@@ -740,7 +741,7 @@ func TestImportQuesailConnections(t *testing.T) {
 		}
 	}
 	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
-		"username": "dev_imp", "displayName": "Dev Imp", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev_imp", "displayName": "Dev Imp", "email": "devimp@example.com", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dev user failed: %d", resp.StatusCode)
@@ -1120,7 +1121,7 @@ func TestWorkbenchMetadataWarmCompleteAndSemanticDiagnose(t *testing.T) {
 		}
 	}
 	_, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
-		"username": "devmeta", "displayName": "Dev Meta", "password": "DevMeta#123456", "roleIds": []string{devRoleID},
+		"username": "devmeta", "displayName": "Dev Meta", "email": "devmeta@example.com", "password": "DevMeta#123456", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	var devUser struct {
 		User db.User `json:"user"`
@@ -1334,7 +1335,7 @@ func TestPendingTicketCountAndFilter(t *testing.T) {
 	}
 
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
-		"username": "dba_approver", "displayName": "DBA Approver", "password": "DbaPass123!", "roleIds": []string{dbaRoleID},
+		"username": "dba_approver", "displayName": "DBA Approver", "email": "dba@example.com", "password": "DbaPass123!", "mustResetPw": false, "roleIds": []string{dbaRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dba user failed (%d): %s", resp.StatusCode, string(raw))
@@ -1345,7 +1346,7 @@ func TestPendingTicketCountAndFilter(t *testing.T) {
 	_ = json.Unmarshal(raw, &dbaCreated)
 
 	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
-		"username": "dev_requester", "displayName": "Dev Requester", "password": "DevPass123!", "roleIds": []string{devRoleID},
+		"username": "dev_requester", "displayName": "Dev Requester", "email": "devreq@example.com", "password": "DevPass123!", "mustResetPw": false, "roleIds": []string{devRoleID},
 	})
 	if resp.StatusCode != 201 {
 		t.Fatalf("create dev user failed (%d): %s", resp.StatusCode, string(raw))
@@ -1876,5 +1877,432 @@ func TestRealtimeEventsStreamWSTicketAndSQLLSP(t *testing.T) {
 	}
 	if hoverMsg.Type != "hover.res" || hoverMsg.ReqID != "h1" {
 		t.Fatalf("unexpected hover response: %+v", hoverMsg)
+	}
+}
+
+func TestUserEmailRequiredComplexPasswordAndForceReset(t *testing.T) {
+	ts, st, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	devRole, _ := st.GetRoleByCode(context.Background(), "developer")
+
+	// Missing email -> 400
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "noemail", "displayName": "No Email", "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when email missing, got %d", resp.StatusCode)
+	}
+
+	// Invalid email -> 400
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "bademail", "displayName": "Bad Email", "email": "not-an-email", "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for invalid email, got %d", resp.StatusCode)
+	}
+
+	// Weak password -> 400
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "weakpw", "displayName": "Weak PW", "email": "weak@quesail.io", "password": "password1", "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for weak password, got %d", resp.StatusCode)
+	}
+
+	// Create local user omitting password -> server generates complex >=16-char password and enforces mustResetPw=true.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "alice", "displayName": "Alice", "email": "Alice@Quesail.IO", "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create user failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var created struct {
+		User            db.User `json:"user"`
+		InitialPassword string  `json:"initialPassword"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	if created.User.Email != "alice@quesail.io" || !created.User.MustResetPw || len(created.InitialPassword) < 16 {
+		t.Fatalf("unexpected created user payload: %+v", created)
+	}
+
+	// Login with generated initial password.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "alice", "password": created.InitialPassword,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("alice login failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var aliceTok struct {
+		AccessToken string  `json:"accessToken"`
+		User        db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &aliceTok)
+	if !aliceTok.User.MustResetPw {
+		t.Fatalf("expected login user.MustResetPw=true")
+	}
+
+	// Business endpoints blocked with 403 password_change_required while auth/me remains 200.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", aliceTok.AccessToken, nil)
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), "password_change_required") {
+		t.Fatalf("expected 403 password_change_required on /assets, got %d: %s", resp.StatusCode, string(raw))
+	}
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/events/stream", aliceTok.AccessToken, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 password_change_required on /events/stream, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/auth/me", aliceTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on /auth/me during forced reset, got %d", resp.StatusCode)
+	}
+
+	// Change password -> returns fresh token & clears MustResetPw.
+	const newPw = "AliceNew!Str0ng2026"
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/change-password", aliceTok.AccessToken, map[string]any{
+		"oldPassword": created.InitialPassword,
+		"newPassword": newPw,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("change-password failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var changed struct {
+		AccessToken string  `json:"accessToken"`
+		User        db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &changed)
+	if changed.User.MustResetPw || changed.AccessToken == "" {
+		t.Fatalf("expected MustResetPw=false and rotated token, got %+v", changed)
+	}
+
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", changed.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on /assets after password change, got %d: %s", resp.StatusCode, string(raw))
+	}
+}
+
+func TestUserDBSchemaGrantsIsolationAndAccessRequestFlow(t *testing.T) {
+	mockW := &worker.MockClient{
+		SchemaFn: func(_ context.Context, p worker.SchemaParams) (worker.SchemaResult, error) {
+			return worker.SchemaResult{
+				Databases: []string{"orders_prod", "analytics_dw"},
+				Schemas:   []string{"public", "finance"},
+				Tables: []worker.SchemaTable{
+					{Schema: "public", Name: "orders", Kind: "table"},
+					{Schema: "finance", Name: "ledger", Kind: "table"},
+				},
+			}, nil
+		},
+		CatalogFn: func(_ context.Context, p worker.CatalogParams) (worker.CatalogResult, error) {
+			return worker.CatalogResult{
+				Nodes: []worker.CatalogNode{
+					{Key: "db:orders_prod", Kind: "database", Name: "orders_prod", Database: "orders_prod"},
+					{Key: "db:analytics_dw", Kind: "database", Name: "analytics_dw", Database: "analytics_dw"},
+					{Key: "sch:public", Kind: "schema", Name: "public", Database: "orders_prod", Schema: "public"},
+					{Key: "sch:finance", Kind: "schema", Name: "finance", Database: "orders_prod", Schema: "finance"},
+				},
+			}, nil
+		},
+		QueryFn: func(_ context.Context, p worker.QueryParams) (worker.QueryResult, error) {
+			return worker.QueryResult{Columns: []string{"ok"}, ColumnTypes: []string{"int4"}, Rows: [][]any{{1}}}, nil
+		},
+	}
+	ts, st, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	devRole, _ := st.GetRoleByCode(context.Background(), "developer")
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/users", boot.AccessToken, map[string]any{
+		"username": "bob", "displayName": "Bob Dev", "email": "bob@quesail.io", "password": "BobStrong!2026", "mustResetPw": false, "roleIds": []string{devRole.ID},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create bob failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]any{
+		"mode": "local", "username": "bob", "password": "BobStrong!2026",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login bob failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var bobTok struct {
+		AccessToken string `json:"accessToken"`
+		User        db.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &bobTok)
+
+	// Admin creates project & 2 assets (bob is NOT a project member).
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "core", "projName": "Core",
+	})
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "pg-primary", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "dev", "host": "127.0.0.1", "port": 5432, "dbName": "orders_prod",
+		"readOnly": false,
+	})
+	var asset1Out struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &asset1Out)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "mysql-secret", "assetKind": "database",
+		"driverKey": "mysql", "envTier": "prod", "host": "127.0.0.1", "port": 3306, "dbName": "secret_db",
+	})
+	var asset2Out struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &asset2Out)
+
+	// Initially bob sees ZERO assets.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", bobTok.AccessToken, nil)
+	var listOut struct {
+		Items []db.Asset `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &listOut)
+	if len(listOut.Items) != 0 {
+		t.Fatalf("expected 0 assets for unassigned user bob, got %d", len(listOut.Items))
+	}
+
+	// Bob submits free-text DB access request without selecting any connection/assetId.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/access-requests", bobTok.AccessToken, map[string]any{
+		"requestedScope": "orders_prod 库 public schema",
+		"accessMode":     "read",
+		"expireHours":    168,
+		"reason":         "排查订单报表",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create access request failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var reqCreated struct {
+		Request db.DBAccessRequest `json:"request"`
+	}
+	_ = json.Unmarshal(raw, &reqCreated)
+
+	// Admin sees pending count = 1.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/access-requests/pending-count", boot.AccessToken, nil)
+	var pCount struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(raw, &pCount)
+	if pCount.Count != 1 {
+		t.Fatalf("expected pending access request count 1, got %d", pCount.Count)
+	}
+
+	// Admin approves & assigns asset1 -> database=orders_prod, schema=public, read-only.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/access-requests/"+reqCreated.Request.ID+"/review", boot.AccessToken, map[string]any{
+		"decision": "approve",
+		"remark":   "同意授予只读权限",
+		"grants": []map[string]any{{
+			"assetId":      asset1Out.Asset.ID,
+			"databaseName": "orders_prod",
+			"schemaName":   "public",
+			"accessMode":   "read",
+		}},
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("review approve failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var reviewed struct {
+		Grants []db.UserAssetGrant `json:"grants"`
+	}
+	_ = json.Unmarshal(raw, &reviewed)
+	if len(reviewed.Grants) != 1 {
+		t.Fatalf("expected 1 created grant, got %d", len(reviewed.Grants))
+	}
+
+	// Bob now sees ONLY asset1 (not asset2), and cannot delete asset or revoke grant.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", bobTok.AccessToken, nil)
+	_ = json.Unmarshal(raw, &listOut)
+	if len(listOut.Items) != 1 || listOut.Items[0].ID != asset1Out.Asset.ID {
+		t.Fatalf("expected only asset1 visible to bob, got %+v", listOut.Items)
+	}
+	resp, _ = doJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/assets/"+asset1Out.Asset.ID, bobTok.AccessToken, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 when non-admin deletes asset, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/users/"+bobTok.User.ID+"/grants/"+reviewed.Grants[0].ID, bobTok.AccessToken, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 when non-admin deletes grant, got %d", resp.StatusCode)
+	}
+
+	// Schema & Catalog responses filter out analytics_dw and finance schema.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/schema?database=orders_prod", bobTok.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("schema failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var schRes worker.SchemaResult
+	_ = json.Unmarshal(raw, &schRes)
+	if len(schRes.Databases) != 1 || schRes.Databases[0] != "orders_prod" || len(schRes.Schemas) != 1 || schRes.Schemas[0] != "public" || len(schRes.Tables) != 1 {
+		t.Fatalf("expected filtered databases/schemas/tables, got %+v", schRes)
+	}
+
+	// Accessing analytics_dw or finance schema is forbidden.
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/schema?database=analytics_dw", bobTok.AccessToken, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on unauthorized database analytics_dw, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/query", bobTok.AccessToken, map[string]any{
+		"database": "orders_prod", "schema": "finance", "sql": "SELECT * FROM finance.ledger;",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 on unauthorized schema finance, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/query", bobTok.AccessToken, map[string]any{
+		"database": "orders_prod", "schema": "public", "sql": "SELECT * FROM finance.ledger;",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 when SQL references unauthorized schema finance, got %d", resp.StatusCode)
+	}
+	// Querying granted orders_prod / public succeeds.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/query", bobTok.AccessToken, map[string]any{
+		"database": "orders_prod", "schema": "public", "sql": "SELECT * FROM public.orders;",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on granted DB/Schema query, got %d: %s", resp.StatusCode, string(raw))
+	}
+	// Catalog filters out unauthorized analytics_dw and finance schema.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/catalog", bobTok.AccessToken, map[string]any{
+		"database": "orders_prod",
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("catalog failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var catOut worker.CatalogResult
+	_ = json.Unmarshal(raw, &catOut)
+	if len(catOut.Nodes) != 2 {
+		t.Fatalf("expected 2 filtered catalog nodes (orders_prod + public), got %+v", catOut.Nodes)
+	}
+	// Writing on a read-only grant is forbidden.
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workbench/"+asset1Out.Asset.ID+"/query", bobTok.AccessToken, map[string]any{
+		"database": "orders_prod", "schema": "public", "sql": "DELETE FROM public.orders WHERE id = 1;",
+	})
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 when writing under read-only grant, got %d", resp.StatusCode)
+	}
+}
+
+func TestAssetDiagnosticsDriverVersionDNSPingAndTest(t *testing.T) {
+	ts, _, _ := setupTestServer(t)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "email": "admin@quesail.io", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "diag", "projName": "Diag",
+	})
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	// Listen on an ephemeral local TCP port so TCP ping succeeds deterministically.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	tcpPort := ln.Addr().(*net.TCPAddr).Port
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "local-pg", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "dev", "host": "localhost", "port": tcpPort, "dbName": "app",
+	})
+	var pgAsset struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &pgAsset)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "local-dm", "assetKind": "database",
+		"driverKey": "dameng", "envTier": "test", "host": "nonexistent.invalid", "port": 5236, "dbName": "DAMENG",
+	})
+	var dmAsset struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &dmAsset)
+
+	// GET /assets includes driverInfo with driverVersion.
+	resp, raw = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/assets", boot.AccessToken, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"driverInfo"`) || !strings.Contains(string(raw), `"driverVersion"`) {
+		t.Fatalf("expected driverInfo with driverVersion in /assets, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// Probe PG asset -> driver ready, DNS ok, TCP Ping ok.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/"+pgAsset.Asset.ID+"/probe", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("probe pg failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var pgDiag AssetDiagnosticResult
+	_ = json.Unmarshal(raw, &pgDiag)
+	if !pgDiag.Driver.HasDriver || pgDiag.DNSStatus != "ok" || !pgDiag.PingOK {
+		t.Fatalf("expected pg probe driver+dns+ping ok, got %+v", pgDiag)
+	}
+
+	// Probe Dameng asset (no jar uploaded, bad DNS) -> hasDriver=false, dnsStatus=failed, pingOk=false.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/"+dmAsset.Asset.ID+"/probe", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("probe dm failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var dmDiag AssetDiagnosticResult
+	_ = json.Unmarshal(raw, &dmDiag)
+	if dmDiag.Driver.HasDriver || dmDiag.DNSStatus != "failed" || dmDiag.PingOK {
+		t.Fatalf("expected dm probe to report missing driver + failed DNS + failed ping, got %+v", dmDiag)
+	}
+
+	// Batch probe -> returns map for both assets.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets/batch-probe", boot.AccessToken, map[string]any{})
+	if resp.StatusCode != 200 {
+		t.Fatalf("batch-probe failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var batchOut struct {
+		Items map[string]AssetDiagnosticResult `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &batchOut)
+	if len(batchOut.Items) != 2 {
+		t.Fatalf("expected 2 batch probe items, got %d", len(batchOut.Items))
 	}
 }

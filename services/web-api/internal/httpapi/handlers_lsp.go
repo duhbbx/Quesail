@@ -97,7 +97,7 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 
 	var assetMu sync.Mutex
 	assetCache := make(map[string]cachedAssetProfile)
-	resolveAsset := func(ctx context.Context, assetID, database string) (db.Asset, worker.Profile, string, bool) {
+	resolveAsset := func(ctx context.Context, assetID, database, schema string) (db.Asset, worker.Profile, string, bool) {
 		if strings.TrimSpace(assetID) == "" {
 			return db.Asset{}, worker.Profile{}, "缺少数据源标识", false
 		}
@@ -125,7 +125,7 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		targetDB := firstString(database, cached.asset.DBName)
-		allowed, err := s.rbac.CanAccessAsset(ctx, p, cached.asset, targetDB, "")
+		allowed, err := s.rbac.CanAccessAssetScope(ctx, p, cached.asset, targetDB, schema, "")
 		if err != nil || !allowed {
 			return db.Asset{}, worker.Profile{}, "无权访问目标数据库", false
 		}
@@ -193,7 +193,7 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 		tabMu.Unlock()
 		defer dCancel()
 
-		asset, prof, errMsg, okAsset := resolveAsset(dCtx, assetID, database)
+		asset, prof, errMsg, okAsset := resolveAsset(dCtx, assetID, database, schema)
 		if !okAsset {
 			if dCtx.Err() == nil && errMsg != "" {
 				sendJSON(lspServerMsg{Type: "error", TabID: tabID, Version: version, Error: errMsg})
@@ -337,7 +337,7 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 				defer wg.Done()
 				defer cancel()
 
-				asset, prof, errMsg, okAsset := resolveAsset(ctx, m.AssetID, m.Database)
+				asset, prof, errMsg, okAsset := resolveAsset(ctx, m.AssetID, m.Database, m.Schema)
 				if !okAsset {
 					sendJSON(lspServerMsg{
 						Type:    "completion.res",
@@ -373,15 +373,17 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 					}
 					return
 				}
-				if !p.IsSuperAdmin && len(res.Items) > 0 {
+				if !rbac.CanManageAllAssets(p) && len(res.Items) > 0 {
 					filtered := make([]worker.CompletionItem, 0, len(res.Items))
 					for _, item := range res.Items {
 						if item.Kind == "table" || item.Kind == "view" || item.Kind == "materializedView" {
 							objName := item.Label
+							objSchema := m.Schema
 							if idx := strings.LastIndex(objName, "."); idx >= 0 && idx+1 < len(objName) {
+								objSchema = firstString(objName[:idx], objSchema)
 								objName = objName[idx+1:]
 							}
-							allowed, _ := s.rbac.CanAccessAsset(ctx, p, asset, targetDB, objName)
+							allowed, _ := s.rbac.CanAccessAssetScope(ctx, p, asset, targetDB, objSchema, objName)
 							if !allowed {
 								continue
 							}
@@ -409,7 +411,7 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 				hCtx, hCancel := context.WithTimeout(connCtx, 8*time.Second)
 				defer hCancel()
 
-				asset, prof, errMsg, okAsset := resolveAsset(hCtx, m.AssetID, m.Database)
+				asset, prof, errMsg, okAsset := resolveAsset(hCtx, m.AssetID, m.Database, m.Schema)
 				if !okAsset {
 					sendJSON(lspServerMsg{
 						Type:    "hover.res",
@@ -445,8 +447,8 @@ func (s *Server) handleWorkbenchLSP(w http.ResponseWriter, r *http.Request) {
 					}
 					return
 				}
-				if !p.IsSuperAdmin && res.Found && res.TableName != "" {
-					allowed, _ := s.rbac.CanAccessAsset(hCtx, p, asset, targetDB, res.TableName)
+				if !rbac.CanManageAllAssets(p) && res.Found && res.TableName != "" {
+					allowed, _ := s.rbac.CanAccessAssetScope(hCtx, p, asset, targetDB, m.Schema, res.TableName)
 					if !allowed {
 						res = worker.SymbolInfoResult{Found: false, Name: res.Name, From: res.From, To: res.To}
 					}

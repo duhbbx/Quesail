@@ -135,6 +135,17 @@ func (s *Server) handleEventStreamSSE(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if canReviewAccessRequests(p) && s.store != nil {
+		if cnt, err := s.store.CountPendingDBAccessRequests(r.Context()); err == nil {
+			writeSSEPayload(w, flusher, events.Event{
+				ID:          fmt.Sprintf("%d-dar", time.Now().UnixMilli()),
+				Type:        "access_request.pending_count",
+				TimestampMs: time.Now().UnixMilli(),
+				Payload:     map[string]any{"count": cnt},
+			})
+		}
+	}
+
 	pingTicker := time.NewTicker(25 * time.Second)
 	defer pingTicker.Stop()
 

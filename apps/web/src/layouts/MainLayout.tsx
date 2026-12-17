@@ -32,11 +32,13 @@ import {
   FileTextOutlined,
   GlobalOutlined,
   ImportOutlined,
+  KeyOutlined,
   LinkOutlined,
   LogoutOutlined,
   PlusOutlined,
   RadarChartOutlined,
   RobotOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
   SettingOutlined,
   SwapOutlined,
@@ -48,6 +50,8 @@ import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
 import { EnvBadge } from '../components/EnvBadge';
+import { ChangePasswordModal } from '../components/ChangePasswordModal';
+import { RequestAccessModal } from '../components/RequestAccessModal';
 import { ImportQuesailModal } from '../components/workbench/ImportQuesailModal';
 
 const { Content } = Layout;
@@ -64,8 +68,12 @@ export const MainLayout: React.FC = () => {
     assets,
     activeAsset,
     setImportModalOpen,
+    setAccessRequestModalOpen,
+    changePasswordModalOpen,
+    setChangePasswordModalOpen,
     triggerNewQuery,
     pendingApprovalCount,
+    pendingAccessRequestCount,
     hasCapability,
     logout
   } = useApp();
@@ -262,21 +270,28 @@ export const MainLayout: React.FC = () => {
             label: '导入本地 Quesail 连接',
             onClick: () => setImportModalOpen(true)
           },
-          { type: 'divider' as const }
+          { type: 'divider' as const },
+          {
+            key: 'manage-conn',
+            icon: <SettingOutlined />,
+            label: '管理连接',
+            onClick: () => navigate('/admin', { state: { tab: 'assets' } })
+          },
+          {
+            key: 'drivers-runtime',
+            icon: <ApiOutlined />,
+            label: '驱动与运行时',
+            onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
+          }
         ]
-      : []),
-    {
-      key: 'manage-conn',
-      icon: <SettingOutlined />,
-      label: '管理连接',
-      onClick: () => navigate('/admin', { state: { tab: 'assets' } })
-    },
-    {
-      key: 'drivers-runtime',
-      icon: <ApiOutlined />,
-      label: '驱动与运行时',
-      onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
-    }
+      : [
+          {
+            key: 'request-access',
+            icon: <SafetyCertificateOutlined />,
+            label: '申请数据库权限',
+            onClick: () => setAccessRequestModalOpen(true)
+          }
+        ])
   ];
 
   const isSqlite = health?.sqliteSingleNodeWarning || health?.dbDriver === 'sqlite';
@@ -347,7 +362,16 @@ export const MainLayout: React.FC = () => {
 
           {navItems.map((item) => {
             const active = selectedKey === item.key;
-            const pendingCount = item.key === '/tickets' ? pendingApprovalCount : 0;
+            const pendingCount =
+              item.key === '/tickets'
+                ? pendingApprovalCount
+                : item.key === '/admin'
+                ? pendingAccessRequestCount
+                : 0;
+            const tooltipTitle =
+              item.key === '/admin'
+                ? `您有 ${pendingCount} 条待处理的库权限申请`
+                : `您有 ${pendingCount} 条待审批工单`;
             const btn = (
               <button
                 key={item.key}
@@ -375,7 +399,7 @@ export const MainLayout: React.FC = () => {
               return btn;
             }
             return (
-              <Tooltip key={item.key} title={`您有 ${pendingCount} 条待审批工单`}>
+              <Tooltip key={item.key} title={tooltipTitle}>
                 <Badge
                   count={pendingCount}
                   size="small"
@@ -423,6 +447,13 @@ export const MainLayout: React.FC = () => {
           <Dropdown
             menu={{
               items: [
+                {
+                  key: 'change-password',
+                  icon: <KeyOutlined />,
+                  label: '修改密码',
+                  onClick: () => setChangePasswordModalOpen(true)
+                },
+                { type: 'divider' },
                 {
                   key: 'logout',
                   icon: <LogoutOutlined />,
@@ -538,6 +569,11 @@ export const MainLayout: React.FC = () => {
       </footer>
 
       {canManageAssets && <ImportQuesailModal />}
+      <RequestAccessModal />
+      <ChangePasswordModal
+        open={changePasswordModalOpen}
+        onClose={() => setChangePasswordModalOpen(false)}
+      />
     </Layout>
   );
 };

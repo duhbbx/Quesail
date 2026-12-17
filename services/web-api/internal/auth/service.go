@@ -109,6 +109,14 @@ func (s *Service) BootstrapSuperAdmin(ctx context.Context, username, displayName
 	if displayName == "" {
 		displayName = username
 	}
+	normEmail := strings.TrimSpace(email)
+	if normEmail != "" {
+		var err error
+		normEmail, err = ValidateEmail(normEmail)
+		if err != nil {
+			return db.User{}, err
+		}
+	}
 	if err := ValidatePasswordComplexity(password); err != nil {
 		return db.User{}, err
 	}
@@ -116,11 +124,50 @@ func (s *Service) BootstrapSuperAdmin(ctx context.Context, username, displayName
 	if err != nil {
 		return db.User{}, err
 	}
-	u, err := s.store.BootstrapSuperAdmin(ctx, username, displayName, strings.TrimSpace(email), pwHash)
+	u, err := s.store.BootstrapSuperAdmin(ctx, username, displayName, normEmail, pwHash)
 	if errors.Is(err, db.ErrConflict) {
 		return db.User{}, ErrAlreadyBootstrapped
 	}
 	return u, err
+}
+
+// ChangePassword verifies oldPassword, validates complexity of newPassword, clears MustResetPw, and rotates tokens.
+func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) (TokenPair, error) {
+	u, err := s.store.GetUserByID(ctx, userID)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	if !u.IsActive {
+		return TokenPair{}, ErrAccountDisabled
+	}
+	if u.AuthSource != "" && u.AuthSource != "local" && u.PwHash == "" {
+		return TokenPair{}, errors.New("外部身份源账号不支持在本地修改密码")
+	}
+	if u.PwHash == "" {
+		return TokenPair{}, errors.New("当前账号未配置本地密码")
+	}
+	ok, err := VerifyPassword(oldPassword, u.PwHash)
+	if err != nil || !ok {
+		return TokenPair{}, errors.New("当前密码不正确")
+	}
+	if newPassword == oldPassword {
+		return TokenPair{}, errors.New("新密码不能与当前密码相同")
+	}
+	if err := ValidatePasswordComplexity(newPassword); err != nil {
+		return TokenPair{}, err
+	}
+	h, err := HashPassword(newPassword)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	u.PwHash = h
+	u.MustResetPw = false
+	u.FailAttempts = 0
+	u.LockedUntilMs = 0
+	if err := s.store.UpdateUser(ctx, u, nil, false); err != nil {
+		return TokenPair{}, err
+	}
+	return s.issueTokenPair(u)
 }
 
 // Login authenticates local, LDAP, or OIDC users and issues access + refresh tokens.

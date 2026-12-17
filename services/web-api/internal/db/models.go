@@ -106,11 +106,61 @@ type Asset struct {
 	ReadOnly      bool   `json:"readOnly"`
 	RecEnabled    int    `json:"recEnabled"` // -1 inherit env, 0 off, 1 on
 	NetworkZoneID string `json:"networkZoneId,omitempty"`
-	JumpProfileID  string `json:"jumpProfileId,omitempty"`
-	HideEndpoint   bool   `json:"hideEndpoint"`
-	EndpointHidden bool   `json:"endpointHidden,omitempty"`
-	CreatedMs      int64  `json:"createdMs"`
-	UpdatedMs      int64  `json:"updatedMs"`
+	JumpProfileID  string            `json:"jumpProfileId,omitempty"`
+	HideEndpoint   bool              `json:"hideEndpoint"`
+	EndpointHidden bool              `json:"endpointHidden,omitempty"`
+	GrantedScopes  []AssetGrantScope `json:"grantedScopes,omitempty"`
+	DriverInfo     any               `json:"driverInfo,omitempty"`
+	LastDiag       any               `json:"lastDiag,omitempty"`
+	CreatedMs      int64             `json:"createdMs"`
+	UpdatedMs      int64             `json:"updatedMs"`
+}
+
+// AssetGrantScope summarizes an effective DB/Schema grant attached to an Asset listing.
+type AssetGrantScope struct {
+	DatabaseName string `json:"databaseName"`
+	SchemaName   string `json:"schemaName"`
+	AccessMode   string `json:"accessMode"`
+	ExpireMs     int64  `json:"expireMs"`
+}
+
+// UserAssetGrant represents a fine-grained user access grant bound to an Asset + Database + Schema.
+type UserAssetGrant struct {
+	ID           string `json:"id"`
+	UserID       string `json:"userId"`
+	AssetID      string `json:"assetId"`
+	AssetName    string `json:"assetName,omitempty"`
+	DriverKey    string `json:"driverKey,omitempty"`
+	EnvTier      string `json:"envTier,omitempty"`
+	DatabaseName string `json:"databaseName"` // "*" or specific DB
+	SchemaName   string `json:"schemaName"`   // "*" or specific schema
+	AccessMode   string `json:"accessMode"`   // read | write
+	ExpireMs     int64  `json:"expireMs"`     // 0 = permanent
+	GrantedBy    string `json:"grantedBy"`
+	Remark       string `json:"remark,omitempty"`
+	CreatedMs    int64  `json:"createdMs"`
+	UpdatedMs    int64  `json:"updatedMs"`
+}
+
+// DBAccessRequest represents a free-text user request for database/schema access (reviewed and granted by admin).
+type DBAccessRequest struct {
+	ID             string          `json:"id"`
+	RequestNo      string          `json:"requestNo"`
+	ApplicantID    string          `json:"applicantId"`
+	ApplicantName  string          `json:"applicantName"`
+	ApplicantEmail string          `json:"applicantEmail,omitempty"`
+	RequestedScope string          `json:"requestedScope"`
+	AccessMode     string          `json:"accessMode"`  // read | write
+	ExpireHours    int             `json:"expireHours"` // 0 = permanent
+	Reason         string          `json:"reason"`
+	ReqState       string          `json:"reqState"` // pending | approved | rejected | cancelled
+	ReviewerID     string          `json:"reviewerId,omitempty"`
+	ReviewerName   string          `json:"reviewerName,omitempty"`
+	ReviewRemark   string          `json:"reviewRemark,omitempty"`
+	GrantedJSON    json.RawMessage `json:"granted,omitempty"`
+	CreatedMs      int64           `json:"createdMs"`
+	UpdatedMs      int64           `json:"updatedMs"`
+	DecidedMs      int64           `json:"decidedMs"`
 }
 
 // EnvPolicy represents env_policy.

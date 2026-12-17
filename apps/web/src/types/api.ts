@@ -112,6 +112,83 @@ export interface ProjectItem {
   createdMs: number;
 }
 
+export interface AssetDriverInfo {
+  driverKey: string;
+  displayName: string;
+  interface: 'Native' | 'Protocol' | 'JDBC' | 'SSH' | string;
+  hasDriver: boolean;
+  status: 'ready' | 'missing_jar' | 'missing_runtime' | 'unsupported' | string;
+  driverVersion: string;
+  jarName?: string;
+  message?: string;
+}
+
+export interface AssetGrantScope {
+  databaseName: string;
+  schemaName: string;
+  accessMode: 'read' | 'write' | string;
+  expireMs: number;
+}
+
+export interface AssetDiagnosticResult {
+  assetId: string;
+  checkedAtMs: number;
+  driver: AssetDriverInfo;
+  dnsStatus: 'ok' | 'ip_literal' | 'local' | 'failed' | string;
+  dnsResolved?: string[];
+  dnsLatencyMs?: number;
+  dnsError?: string;
+  pingOk: boolean;
+  pingMethod: 'tcp' | 'local' | 'skipped' | string;
+  pingLatencyMs?: number;
+  pingError?: string;
+  connTested: boolean;
+  connOk: boolean;
+  connLatencyMs?: number;
+  connMessage?: string;
+  serverVersion?: string;
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+}
+
+export interface UserAssetGrant {
+  id: string;
+  userId: string;
+  assetId: string;
+  assetName?: string;
+  driverKey?: string;
+  envTier?: string;
+  databaseName: string;
+  schemaName: string;
+  accessMode: 'read' | 'write' | string;
+  expireMs: number;
+  grantedBy: string;
+  remark?: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface DBAccessRequest {
+  id: string;
+  requestNo: string;
+  applicantId: string;
+  applicantName: string;
+  applicantEmail?: string;
+  requestedScope: string;
+  accessMode: 'read' | 'write' | string;
+  expireHours: number;
+  reason: string;
+  reqState: 'pending' | 'approved' | 'rejected' | 'cancelled' | string;
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewRemark?: string;
+  granted?: UserAssetGrant[];
+  createdMs: number;
+  updatedMs: number;
+  decidedMs: number;
+}
+
 export interface AssetItem {
   id: string;
   projectId: string;
@@ -128,6 +205,9 @@ export interface AssetItem {
   recEnabled: -1 | 0 | 1;
   hideEndpoint?: boolean;
   endpointHidden?: boolean;
+  grantedScopes?: AssetGrantScope[];
+  driverInfo?: AssetDriverInfo;
+  lastDiag?: AssetDiagnosticResult;
   createdMs: number;
   updatedMs: number;
 }
@@ -1265,6 +1345,7 @@ export interface DriverCatalogItem {
   downloadable: boolean;
   mavenArtifact?: string;
   mavenUrl?: string;
+  driverVersion?: string;
   notes?: string;
 }
 

@@ -106,4 +106,56 @@ func TestArgon2idAndAuthFlow(t *testing.T) {
 	if len(rolesBob) != 1 || rolesBob[0].RoleCode != "auditor" {
 		t.Fatalf("expected mapped auditor role, got %+v", rolesBob)
 	}
+
+	// Verify strong password complexity & generator & email validation.
+	for _, weak := range []string{"short1!", "onlylowercaseletters", "123456789012", "Abcd1234"} {
+		if err := ValidatePasswordComplexity(weak); err == nil {
+			t.Fatalf("expected weak password %q to be rejected", weak)
+		}
+	}
+	genPw, err := GenerateComplexInitialPassword(16)
+	if err != nil {
+		t.Fatalf("GenerateComplexInitialPassword: %v", err)
+	}
+	if len(genPw) != 16 {
+		t.Fatalf("expected length 16, got %d", len(genPw))
+	}
+	if err := ValidatePasswordComplexity(genPw); err != nil {
+		t.Fatalf("expected generated password %q to pass complexity: %v", genPw, err)
+	}
+	if norm, err := ValidateEmail("  User@Example.COM "); err != nil || norm != "user@example.com" {
+		t.Fatalf("expected normalized email, got %q err=%v", norm, err)
+	}
+	if _, err := ValidateEmail("invalid-email"); err == nil {
+		t.Fatalf("expected invalid-email to be rejected")
+	}
+
+	// Create local user with MustResetPw=true and verify ChangePassword flow.
+	devRole, _ := st.GetRoleByCode(ctx, "developer")
+	pwHash, _ := HashPassword(genPw)
+	newUser, err := st.CreateUser(ctx, db.User{
+		Username:    "mustchange_user",
+		DisplayName: "Must Change",
+		Email:       "mustchange@example.com",
+		PwHash:      pwHash,
+		AuthSource:  "local",
+		IsActive:    true,
+		MustResetPw: true,
+	}, []string{devRole.ID})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := svc.ChangePassword(ctx, newUser.ID, "WrongOld123!", "NewStr0ng!Pass"); err == nil {
+		t.Fatalf("expected wrong old password to fail")
+	}
+	if _, err := svc.ChangePassword(ctx, newUser.ID, genPw, genPw); err == nil {
+		t.Fatalf("expected same new password to fail")
+	}
+	changedPair, err := svc.ChangePassword(ctx, newUser.ID, genPw, "NewStr0ng!Pass2026")
+	if err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if changedPair.User.MustResetPw {
+		t.Fatalf("expected MustResetPw=false after ChangePassword")
+	}
 }

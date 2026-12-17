@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Card, Form, Input, Space, Typography, message } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { api, setAccessToken } from '../api/client';
+import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 
@@ -80,13 +81,30 @@ export const BootstrapPage: React.FC = () => {
             <Form.Item name="displayName" label={t('auth.displayName')} rules={[{ required: true }]}>
               <Input />
             </Form.Item>
-            <Form.Item name="email" label={t('auth.email')}>
-              <Input type="email" />
+            <Form.Item
+              name="email"
+              label={t('auth.email')}
+              rules={[
+                { required: true, message: '请输入管理员邮箱地址' },
+                { type: 'email', message: '请输入有效邮箱地址' }
+              ]}
+            >
+              <Input type="email" placeholder="admin@company.com" />
             </Form.Item>
             <Form.Item
               name="password"
               label={t('auth.password')}
-              rules={[{ required: true, min: 8, message: '密码至少 8 位' }]}
+              extra="密码至少 10 位，需包含大写字母、小写字母、数字、特殊符号中的至少三类"
+              rules={[
+                { required: true, message: '请输入管理员密码' },
+                {
+                  validator: async (_, value: string | undefined) => {
+                    if (!value) return;
+                    const err = validateStrongPassword(value);
+                    if (err) throw new Error(err);
+                  }
+                }
+              ]}
             >
               <Input.Password />
             </Form.Item>

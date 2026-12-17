@@ -387,6 +387,43 @@ func CoreTables() []TableSpec {
 				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
 			},
 		},
+		{
+			Name: "user_asset_grant",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "user_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "asset_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "database_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "schema_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "access_mode", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "expire_ms", Type: "BIGINT", NotNull: true},
+				{Name: "granted_by", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "remark", Type: "VARCHAR(512)"},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
+		{
+			Name: "db_access_request",
+			Columns: []ColumnSpec{
+				{Name: "id", Type: "VARCHAR(36)", NotNull: true, PrimaryKey: true},
+				{Name: "request_no", Type: "VARCHAR(32)", NotNull: true, Unique: true},
+				{Name: "applicant_id", Type: "VARCHAR(36)", NotNull: true},
+				{Name: "applicant_name", Type: "VARCHAR(128)", NotNull: true},
+				{Name: "requested_scope", Type: "VARCHAR(512)", NotNull: true},
+				{Name: "access_mode", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "expire_hours", Type: "INTEGER", NotNull: true},
+				{Name: "reason", Type: "CLOB_TEXT", NotNull: true},
+				{Name: "req_state", Type: "VARCHAR(24)", NotNull: true},
+				{Name: "reviewer_id", Type: "VARCHAR(36)"},
+				{Name: "reviewer_name", Type: "VARCHAR(128)"},
+				{Name: "review_remark", Type: "VARCHAR(512)"},
+				{Name: "granted_json", Type: "CLOB_TEXT"},
+				{Name: "created_ms", Type: "BIGINT", NotNull: true},
+				{Name: "updated_ms", Type: "BIGINT", NotNull: true},
+				{Name: "decided_ms", Type: "BIGINT", NotNull: true},
+			},
+		},
 	}
 }
 
@@ -414,6 +451,11 @@ func CoreIndexes() []IndexSpec {
 		{Name: "idx_exp_user", Table: "export_job", Columns: []string{"created_by"}},
 		{Name: "idx_ssql_asset", Table: "scheduled_sql_job", Columns: []string{"asset_id"}},
 		{Name: "idx_tsch_state", Table: "ticket_schedule", Columns: []string{"sched_state", "scheduled_ms"}},
+		{Name: "idx_uag_user", Table: "user_asset_grant", Columns: []string{"user_id"}},
+		{Name: "idx_uag_asset", Table: "user_asset_grant", Columns: []string{"asset_id"}},
+		{Name: "idx_uag_ua", Table: "user_asset_grant", Columns: []string{"user_id", "asset_id"}},
+		{Name: "idx_dar_applicant", Table: "db_access_request", Columns: []string{"applicant_id"}},
+		{Name: "idx_dar_state", Table: "db_access_request", Columns: []string{"req_state"}},
 	}
 }
 

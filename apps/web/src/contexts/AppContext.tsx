@@ -36,9 +36,15 @@ interface AppContextValue {
   refreshEnvPolicies: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
+  pendingAccessRequestCount: number;
+  refreshPendingAccessRequestCount: () => Promise<void>;
   realtimeStatus: RealtimeStatus;
   importModalOpen: boolean;
   setImportModalOpen: (open: boolean) => void;
+  accessRequestModalOpen: boolean;
+  setAccessRequestModalOpen: (open: boolean) => void;
+  changePasswordModalOpen: boolean;
+  setChangePasswordModalOpen: (open: boolean) => void;
   triggerNewQuery: () => void;
   hasCapability: (cap: string) => boolean;
   logout: () => void;
@@ -57,8 +63,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+  const [pendingAccessRequestCount, setPendingAccessRequestCount] = useState(0);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [accessRequestModalOpen, setAccessRequestModalOpen] = useState(false);
+  const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false);
 
   const [themeId, setThemeIdState] = useState<QuesailThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as QuesailThemeId | null;
@@ -109,13 +118,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshPendingApprovalCount = useCallback(async () => {
-    if (!getAccessToken()) {
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
       setPendingApprovalCount(0);
       return;
     }
     try {
       const res = await api.getPendingApprovalCount();
       setPendingApprovalCount(Number(res?.count || 0));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshPendingAccessRequestCount = useCallback(async () => {
+    if (!getAccessToken() || userRef.current?.mustResetPw) {
+      setPendingAccessRequestCount(0);
+      return;
+    }
+    try {
+      const res = await api.getPendingAccessRequestCount();
+      setPendingAccessRequestCount(Number(res?.count || 0));
     } catch {
       // ignore
     }
@@ -140,7 +162,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const me = await api.me();
           if (active) {
             setUser(me);
-            await Promise.all([refreshAssets(), refreshProjects(), refreshEnvPolicies(), refreshPendingApprovalCount()]);
+            if (!me.mustResetPw) {
+              await Promise.all([
+                refreshAssets(),
+                refreshProjects(),
+                refreshEnvPolicies(),
+                refreshPendingApprovalCount(),
+                refreshPendingAccessRequestCount()
+              ]);
+            }
           }
         } catch {
           setAccessToken(null);
@@ -151,19 +181,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount]);
+  }, [refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
 
   useEffect(() => {
-    if (user) {
+    if (user && !user.mustResetPw) {
       void refreshAssets();
       void refreshProjects();
       void refreshEnvPolicies();
       void refreshPendingApprovalCount();
+      void refreshPendingAccessRequestCount();
     }
-  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount]);
+  }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount, refreshPendingAccessRequestCount]);
 
   useEffect(() => {
-    if (!user) {
+    if (!user || user.mustResetPw) {
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       return;
@@ -175,10 +206,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingApprovalCount(payload.count);
       }
     });
+    const unsubAccessPending = realtimeEvents.on<{ count?: number }>('access_request.pending_count', (payload) => {
+      if (payload && typeof payload.count === 'number') {
+        setPendingAccessRequestCount(payload.count);
+      }
+    });
+    const unsubGrantsUpdated = realtimeEvents.on('grants.updated', () => {
+      void refreshAssets();
+      message.info({
+        key: 'quesail-grants-updated',
+        content: '管理员已更新您的数据库访问权限，连接列表已刷新',
+        duration: 4
+      });
+    });
     const unsubRevoked = realtimeEvents.on('auth.revoked', () => {
       setAccessToken(null);
       setUser(null);
       setPendingApprovalCount(0);
+      setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       message.warning({
@@ -194,9 +239,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubStatus();
       unsubPending();
+      unsubAccessPending();
+      unsubGrantsUpdated();
       unsubRevoked();
     };
-  }, [user]);
+  }, [user, refreshAssets]);
 
   useEffect(() => {
     const onAuthExpired = () => {
@@ -204,6 +251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAccessToken(null);
       setUser(null);
       setPendingApprovalCount(0);
+      setPendingAccessRequestCount(0);
       realtimeEvents.stop();
       sqlLspClient.disconnect();
       if (wasSignedIn) {
@@ -224,9 +272,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logout = useCallback(() => {
+    void api.logout();
     setAccessToken(null);
     setUser(null);
+    setAssets([]);
+    setProjects([]);
     setPendingApprovalCount(0);
+    setPendingAccessRequestCount(0);
+    setAccessRequestModalOpen(false);
+    setChangePasswordModalOpen(false);
     realtimeEvents.stop();
     sqlLspClient.disconnect();
   }, []);
@@ -256,9 +310,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshEnvPolicies,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      pendingAccessRequestCount,
+      refreshPendingAccessRequestCount,
       realtimeStatus,
       importModalOpen,
       setImportModalOpen,
+      accessRequestModalOpen,
+      setAccessRequestModalOpen,
+      changePasswordModalOpen,
+      setChangePasswordModalOpen,
       triggerNewQuery,
       hasCapability,
       logout
@@ -280,8 +340,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshEnvPolicies,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      pendingAccessRequestCount,
+      refreshPendingAccessRequestCount,
       realtimeStatus,
       importModalOpen,
+      accessRequestModalOpen,
+      changePasswordModalOpen,
       triggerNewQuery,
       hasCapability,
       logout

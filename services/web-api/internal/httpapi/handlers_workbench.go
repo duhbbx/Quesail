@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -38,16 +40,37 @@ func (s *Server) handleWorkbenchSchema(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "worker_schema_failed", err.Error())
 		return
 	}
-	// Filter tables against Layer 2 member table wildcards for non-superadmin users.
-	if !p.IsSuperAdmin && len(schemaRes.Tables) > 0 {
-		filtered := make([]worker.SchemaTable, 0, len(schemaRes.Tables))
-		for _, tbl := range schemaRes.Tables {
-			okTbl, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, firstString(database, asset.DBName), tbl.Name)
-			if okTbl {
-				filtered = append(filtered, tbl)
+	// Filter databases, schemas, and tables against fine-grained RBAC grants.
+	if !rbac.CanManageAllAssets(p) {
+		targetDB := firstString(database, asset.DBName)
+		if len(schemaRes.Databases) > 0 {
+			filteredDBs := make([]string, 0, len(schemaRes.Databases))
+			for _, dbItem := range schemaRes.Databases {
+				if okDB, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, dbItem, "", ""); okDB {
+					filteredDBs = append(filteredDBs, dbItem)
+				}
 			}
+			schemaRes.Databases = filteredDBs
 		}
-		schemaRes.Tables = filtered
+		if len(schemaRes.Schemas) > 0 {
+			filteredSchemas := make([]string, 0, len(schemaRes.Schemas))
+			for _, schItem := range schemaRes.Schemas {
+				if okSch, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, targetDB, schItem, ""); okSch {
+					filteredSchemas = append(filteredSchemas, schItem)
+				}
+			}
+			schemaRes.Schemas = filteredSchemas
+		}
+		if len(schemaRes.Tables) > 0 {
+			filtered := make([]worker.SchemaTable, 0, len(schemaRes.Tables))
+			for _, tbl := range schemaRes.Tables {
+				okTbl, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, targetDB, tbl.Schema, tbl.Name)
+				if okTbl {
+					filtered = append(filtered, tbl)
+				}
+			}
+			schemaRes.Tables = filtered
+		}
 	}
 	writeJSON(w, http.StatusOK, schemaRes)
 }
@@ -65,10 +88,17 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	dbName := req.Database
-	if dbName == "" && req.Node != nil {
-		dbName = req.Node.Database
+	schemaName := ""
+	if req.Node != nil {
+		if dbName == "" {
+			dbName = req.Node.Database
+		}
+		schemaName = req.Node.Schema
+		if schemaName == "" && req.Node.Kind == "schema" {
+			schemaName = req.Node.Name
+		}
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), dbName, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), dbName, schemaName, "")
 	if !ok {
 		return
 	}
@@ -92,14 +122,25 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "worker_catalog_failed", err.Error())
 		return
 	}
-	if !p.IsSuperAdmin && len(catRes.Nodes) > 0 {
+	if !rbac.CanManageAllAssets(p) && len(catRes.Nodes) > 0 {
 		filtered := make([]worker.CatalogNode, 0, len(catRes.Nodes))
 		for _, node := range catRes.Nodes {
-			if node.Kind == "table" || node.Kind == "view" || node.Kind == "materializedView" {
-				nodeDB := firstString(node.Database, firstString(dbName, asset.DBName))
+			nodeDB := firstString(node.Database, firstString(dbName, asset.DBName))
+			switch node.Kind {
+			case "database":
+				dbCandidate := firstString(node.Database, node.Name)
+				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, dbCandidate, "", ""); !allowed {
+					continue
+				}
+			case "schema":
+				schCandidate := firstString(node.Schema, node.Name)
+				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, nodeDB, schCandidate, ""); !allowed {
+					continue
+				}
+			case "table", "view", "materializedView", "materialized_view", "function", "procedure", "package", "trigger", "sequence", "event":
 				nodeObj := firstString(node.Object, node.Name)
-				allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, nodeDB, nodeObj)
-				if !allowed {
+				nodeSch := firstString(node.Schema, schemaName)
+				if allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, nodeDB, nodeSch, nodeObj); !allowed {
 					continue
 				}
 			}
@@ -127,7 +168,7 @@ func (s *Server) handleWorkbenchTableDetail(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "missing_table", "表名不能为空")
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, req.Table)
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, req.Table)
 	if !ok {
 		return
 	}
@@ -202,7 +243,7 @@ func (s *Server) handleWorkbenchObjectSource(w http.ResponseWriter, r *http.Requ
 	if req.Node.Kind == "table" || req.Node.Kind == "view" || req.Node.Kind == "materializedView" {
 		tableCheck = firstString(req.Node.Object, req.Node.Name)
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), dbName, tableCheck)
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), dbName, req.Node.Schema, tableCheck)
 	if !ok {
 		return
 	}
@@ -249,7 +290,7 @@ func (s *Server) handleWorkbenchTableData(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "missing_table", "表名不能为空")
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, req.Table)
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, req.Table)
 	if !ok {
 		return
 	}
@@ -320,7 +361,7 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "missing_table", "表名不能为空")
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, req.Table)
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, req.Table)
 	if !ok {
 		return
 	}
@@ -328,6 +369,11 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 	if !req.PreviewOnly {
 		if asset.ReadOnly || envPol.RequireTicket {
 			writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
+			return
+		}
+		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), p, asset, firstString(req.Database, asset.DBName), req.Schema)
+		if !canWriteScope {
+			writeError(w, http.StatusForbidden, "grant_read_only", "当前数据库或 Schema 仅授予只读权限，禁止直接修改数据")
 			return
 		}
 		if !p.HasCapability("query:write_direct") {
@@ -393,7 +439,7 @@ func (s *Server) handleWorkbenchExplain(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "empty_sql", "SQL 语句不能为空")
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
 		return
 	}
@@ -514,7 +560,7 @@ func (s *Server) handleWorkbenchDiagnoseSQL(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
 		return
 	}
@@ -561,7 +607,7 @@ func (s *Server) handleWorkbenchCompleteSQL(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
 		return
 	}
@@ -591,15 +637,17 @@ func (s *Server) handleWorkbenchCompleteSQL(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadGateway, "worker_complete_sql_failed", err.Error())
 		return
 	}
-	if !p.IsSuperAdmin && len(res.Items) > 0 {
+	if !rbac.CanManageAllAssets(p) && len(res.Items) > 0 {
 		filtered := make([]worker.CompletionItem, 0, len(res.Items))
 		for _, item := range res.Items {
 			if item.Kind == "table" || item.Kind == "view" || item.Kind == "materializedView" {
 				objName := item.Label
+				objSchema := req.Schema
 				if idx := strings.LastIndex(objName, "."); idx >= 0 && idx+1 < len(objName) {
+					objSchema = firstString(objName[:idx], objSchema)
 					objName = objName[idx+1:]
 				}
-				allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, targetDB, objName)
+				allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, targetDB, objSchema, objName)
 				if !allowed {
 					continue
 				}
@@ -625,7 +673,7 @@ func (s *Server) handleWorkbenchWarmMetadata(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
 		return
 	}
@@ -653,14 +701,16 @@ func (s *Server) handleWorkbenchWarmMetadata(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadGateway, "worker_warm_metadata_failed", err.Error())
 		return
 	}
-	if !p.IsSuperAdmin && len(res.Tables) > 0 {
+	if !rbac.CanManageAllAssets(p) && len(res.Tables) > 0 {
 		filtered := make(map[string][]string, len(res.Tables))
 		for k, cols := range res.Tables {
 			objName := k
+			objSchema := req.Schema
 			if idx := strings.LastIndex(objName, "."); idx >= 0 && idx+1 < len(objName) {
+				objSchema = firstString(objName[:idx], objSchema)
 				objName = objName[idx+1:]
 			}
-			allowed, _ := s.rbac.CanAccessAsset(r.Context(), p, asset, targetDB, objName)
+			allowed, _ := s.rbac.CanAccessAssetScope(r.Context(), p, asset, targetDB, objSchema, objName)
 			if allowed {
 				filtered[k] = cols
 			}
@@ -800,11 +850,51 @@ func (s *Server) handleWorkbenchHistory(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+var (
+	sqlUseDBRe        = regexp.MustCompile(`(?i)\bUSE\s+[` + "`\"" + `]?([a-zA-Z0-9_$-]+)[` + "`\"" + `]?\b`)
+	sqlQualifiedRefRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INTO|UPDATE|TABLE|TRUNCATE)\s+[` + "`\"" + `]?([a-zA-Z0-9_$-]+)[` + "`\"" + `]?\s*\.\s*[` + "`\"" + `]?[a-zA-Z0-9_$-]+[` + "`\"" + `]?`)
+)
+
+func (s *Server) checkSQLGrantBoundaries(ctx context.Context, p *rbac.Principal, asset db.Asset, targetDB, sqlText string) string {
+	if p == nil || rbac.CanManageAllAssets(p) {
+		return ""
+	}
+	for _, m := range sqlUseDBRe.FindAllStringSubmatch(sqlText, -1) {
+		if len(m) >= 2 && m[1] != "" {
+			if ok, _ := s.rbac.CanAccessAssetScope(ctx, p, asset, m[1], "", ""); !ok {
+				return fmt.Sprintf("无权切换到未授权数据库 %s", m[1])
+			}
+		}
+	}
+	restricted, allowedSchemas, err := s.rbac.RestrictedSchemasForDB(ctx, p, asset, targetDB)
+	if err != nil || !restricted {
+		return ""
+	}
+	allowedSet := make(map[string]struct{}, len(allowedSchemas))
+	for _, sch := range allowedSchemas {
+		allowedSet[strings.ToLower(sch)] = struct{}{}
+	}
+	for _, m := range sqlQualifiedRefRe.FindAllStringSubmatch(sqlText, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		sch := strings.ToLower(strings.TrimSpace(m[1]))
+		if sch == "" {
+			continue
+		}
+		if _, ok := allowedSet[sch]; !ok {
+			return fmt.Sprintf("无权访问未授权的 Schema: %s", m[1])
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	var req struct {
 		RequestID string `json:"requestId"`
 		Database  string `json:"database"`
+		Schema    string `json:"schema"`
 		SQL       string `json:"sql"`
 		MaxRows   int    `json:"maxRows"`
 	}
@@ -816,8 +906,13 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "empty_sql", "SQL 语句不能为空")
 		return
 	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
+	asset, ok := s.loadAuthorizedAssetScope(w, r, r.PathValue("assetId"), req.Database, req.Schema, "")
 	if !ok {
+		return
+	}
+	targetDB := firstString(req.Database, asset.DBName)
+	if errMsg := s.checkSQLGrantBoundaries(r.Context(), p, asset, targetDB, req.SQL); errMsg != "" {
+		writeError(w, http.StatusForbidden, "asset_forbidden", errMsg)
 		return
 	}
 	envPol, _ := s.store.GetEnvPolicy(r.Context(), asset.EnvTier)
@@ -826,6 +921,11 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	if isWrite {
 		if asset.ReadOnly || envPol.RequireTicket {
 			writeError(w, http.StatusForbidden, "ticket_required", "当前环境或数据源配置要求写操作通过审批工单执行")
+			return
+		}
+		canWriteScope, _ := s.rbac.CanWriteAssetScope(r.Context(), p, asset, targetDB, req.Schema)
+		if !canWriteScope {
+			writeError(w, http.StatusForbidden, "grant_read_only", "当前数据库或 Schema 仅授予只读权限，禁止直接写入")
 			return
 		}
 		if !p.HasCapability("query:write_direct") {

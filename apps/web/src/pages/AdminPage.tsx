@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Badge,
   Button,
   Card,
   Checkbox,
@@ -18,6 +19,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message
 } from 'antd';
@@ -25,6 +27,8 @@ import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
   BellOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
   CloudDownloadOutlined,
   CodeOutlined,
   CopyOutlined,
@@ -34,7 +38,9 @@ import {
   EditOutlined,
   FolderOutlined,
   ImportOutlined,
+  KeyOutlined,
   PlusOutlined,
+  RadarChartOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SafetyOutlined,
@@ -48,6 +54,7 @@ import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
+  AssetDiagnosticResult,
   AssetItem,
   DesktopSyncBundle,
   EnvPolicyItem,
@@ -62,8 +69,35 @@ import type {
 } from '../types/api';
 import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
+import { UserGrantsDrawer } from '../components/admin/UserGrantsDrawer';
+import { AccessRequestsPanel } from '../components/admin/AccessRequestsPanel';
+import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
+
+function generateStrongInitialPassword(length = 16): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*-_=+?';
+  const all = upper + lower + digits + symbols;
+  const chars: string[] = [];
+  const randBytes = new Uint32Array(length * 2);
+  crypto.getRandomValues(randBytes);
+  let idx = 0;
+  const pick = (set: string) => set[randBytes[idx++ % randBytes.length] % set.length];
+  [upper, lower, digits, symbols].forEach((set) => {
+    for (let i = 0; i < 3; i++) chars.push(pick(set));
+  });
+  while (chars.length < length) chars.push(pick(all));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randBytes[(idx++ + i) % randBytes.length] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
 
 const ALL_MENUS = [
   { label: 'SQL 工作台', value: 'workbench' },
@@ -85,6 +119,8 @@ export const AdminPage: React.FC = () => {
     refreshAssets,
     refreshProjects,
     refreshEnvPolicies,
+    pendingAccessRequestCount,
+    refreshPendingAccessRequestCount,
     setImportModalOpen,
     hasCapability
   } = useApp();
@@ -100,12 +136,17 @@ export const AdminPage: React.FC = () => {
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
   const [sshRules, setSshRules] = useState<SshCmdRule[]>([]);
 
-  // Modals
+  // Modals & Drawers
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserItem | null>(null);
+  const [grantDrawerUser, setGrantDrawerUser] = useState<UserItem | null>(null);
   const [userSaving, setUserSaving] = useState(false);
   const [userForm] = Form.useForm();
   const userAuthSource = Form.useWatch('authSource', userForm);
+  const [diagByAsset, setDiagByAsset] = useState<Record<string, AssetDiagnosticResult>>({});
+  const [probingAssetIds, setProbingAssetIds] = useState<Record<string, boolean>>({});
+  const [testingAssetIds, setTestingAssetIds] = useState<Record<string, boolean>>({});
+  const [batchProbing, setBatchProbing] = useState(false);
   const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
   const [projModalOpen, setProjModalOpen] = useState(false);
   const [projForm] = Form.useForm();
@@ -148,6 +189,15 @@ export const AdminPage: React.FC = () => {
     setRoles(r.items);
     setProjects(p.items);
     setAssets(a.items);
+    setDiagByAsset((prev) => {
+      const next = { ...prev };
+      a.items.forEach((it) => {
+        if (it.lastDiag) {
+          next[it.id] = it.lastDiag;
+        }
+      });
+      return next;
+    });
     setEnvPolicies(ep.items);
     setSshRules(sr.items);
     setChannels(chRes.items);
@@ -249,12 +299,9 @@ export const AdminPage: React.FC = () => {
   };
 
   const validatePasswordRule = (val: string) => {
-    if (val.length < 8) {
-      return Promise.reject(new Error('密码长度不能少于 8 个字符'));
-    }
-    const classes = [/[A-Z]/.test(val), /[a-z]/.test(val), /\d/.test(val), /[^A-Za-z0-9]/.test(val)].filter(Boolean).length;
-    if (classes < 2) {
-      return Promise.reject(new Error('密码需至少包含大写字母、小写字母、数字、符号中的两类'));
+    const err = validateStrongPassword(val);
+    if (err) {
+      return Promise.reject(new Error(err));
     }
     return Promise.resolve();
   };
@@ -264,6 +311,8 @@ export const AdminPage: React.FC = () => {
     userForm.resetFields();
     userForm.setFieldsValue({
       authSource: 'local',
+      mustResetPw: true,
+      password: generateStrongInitialPassword(16),
       roleIds: []
     });
     setUserModalOpen(true);
@@ -284,6 +333,7 @@ export const AdminPage: React.FC = () => {
       email: u.email || '',
       authSource: u.authSource || 'local',
       isActive: u.isActive,
+      mustResetPw: u.mustResetPw,
       roleIds: matchedRoleIds,
       resetPassword: ''
     });
@@ -355,6 +405,18 @@ export const AdminPage: React.FC = () => {
         label: '组织与权限',
         children: [
           { key: 'users', icon: <UserOutlined />, label: t('admin.tabUsers') },
+          {
+            key: 'access-requests',
+            icon: <SafetyCertificateOutlined />,
+            label: (
+              <Space size={6}>
+                <span>库权限申请</span>
+                {pendingAccessRequestCount > 0 && (
+                  <Badge count={pendingAccessRequestCount} size="small" />
+                )}
+              </Space>
+            )
+          },
           { key: 'roles', icon: <TeamOutlined />, label: t('admin.tabRoles') },
           { key: 'projects', icon: <FolderOutlined />, label: t('admin.tabProjects') }
         ]
@@ -389,8 +451,57 @@ export const AdminPage: React.FC = () => {
         ]
       }
     ],
-    [t]
+    [t, pendingAccessRequestCount]
   );
+
+  const handleProbeSingleAsset = async (asset: AssetItem) => {
+    setProbingAssetIds((prev) => ({ ...prev, [asset.id]: true }));
+    try {
+      const diag = await api.probeAsset(asset.id);
+      setDiagByAsset((prev) => ({ ...prev, [asset.id]: diag }));
+      if (diag.ok) {
+        message.success(`${asset.assetName}: ${diag.message}`);
+      } else {
+        message.warning(`${asset.assetName}: ${diag.message}`);
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '网络探测失败');
+    } finally {
+      setProbingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
+    }
+  };
+
+  const handleTestSingleAsset = async (asset: AssetItem) => {
+    setTestingAssetIds((prev) => ({ ...prev, [asset.id]: true }));
+    try {
+      const diag = await api.testAsset(asset.id);
+      setDiagByAsset((prev) => ({ ...prev, [asset.id]: diag }));
+      if (diag.ok) {
+        message.success(`${asset.assetName}: ${diag.message}${diag.latencyMs ? ` (${diag.latencyMs}ms)` : ''}`);
+      } else {
+        message.warning(`${asset.assetName}: ${diag.message}`);
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '连接测试失败');
+    } finally {
+      setTestingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
+    }
+  };
+
+  const handleBatchProbe = async () => {
+    setBatchProbing(true);
+    try {
+      const res = await api.batchProbeAssets({ includeConnTest: false });
+      setDiagByAsset((prev) => ({ ...prev, ...res.items }));
+      const total = Object.keys(res.items).length;
+      const okCount = Object.values(res.items).filter((x) => x.pingOk && x.driver?.hasDriver).length;
+      message.success(`批量探测完成：共 ${total} 个资产，其中 ${okCount} 个驱动就绪且网络可达`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '批量探测失败');
+    } finally {
+      setBatchProbing(false);
+    }
+  };
 
   const renderActiveSection = () => {
     switch (activeTab) {
@@ -413,7 +524,31 @@ export const AdminPage: React.FC = () => {
               columns={[
                 { title: '用户名', dataIndex: 'username' },
                 { title: '显示名称', dataIndex: 'displayName' },
+                {
+                  title: '邮箱',
+                  dataIndex: 'email',
+                  render: (email?: string) =>
+                    email ? (
+                      <span className="qs-mono" style={{ fontSize: 12 }}>
+                        {email}
+                      </span>
+                    ) : (
+                      <Tag color="warning">未配置</Tag>
+                    )
+                },
                 { title: '认证源', dataIndex: 'authSource', render: (s: string) => <Tag>{s.toUpperCase()}</Tag> },
+                {
+                  title: '密码状态',
+                  dataIndex: 'mustResetPw',
+                  render: (must: boolean) =>
+                    must ? (
+                      <Tag color="warning" icon={<KeyOutlined />}>
+                        首次登录需改密
+                      </Tag>
+                    ) : (
+                      <Tag color="success">正常</Tag>
+                    )
+                },
                 {
                   title: '角色',
                   dataIndex: 'roleNames',
@@ -460,14 +595,30 @@ export const AdminPage: React.FC = () => {
                 {
                   title: t('common.actions'),
                   render: (_, u) => (
-                    <Button size="small" icon={<EditOutlined />} onClick={() => openEditUserModal(u)}>
-                      编辑与授权
-                    </Button>
+                    <Space size={6}>
+                      <Button size="small" icon={<EditOutlined />} onClick={() => openEditUserModal(u)}>
+                        编辑与授权
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<SafetyCertificateOutlined />}
+                        onClick={() => setGrantDrawerUser(u)}
+                      >
+                        分配库权限
+                      </Button>
+                    </Space>
                   )
                 }
               ]}
             />
           </Card>
+        );
+      case 'access-requests':
+        return (
+          <AccessRequestsPanel
+            assets={assets}
+            onPendingCountChange={() => void refreshPendingAccessRequestCount()}
+          />
         );
       case 'roles':
         return (
@@ -551,16 +702,28 @@ export const AdminPage: React.FC = () => {
             size="small"
             title={t('admin.tabAssets')}
             extra={
-              canManageAssets ? (
-                <Space size={8}>
+              <Space size={8}>
+                {canManageAssets && (
+                  <Button
+                    size="small"
+                    icon={<RadarChartOutlined />}
+                    loading={batchProbing}
+                    onClick={() => void handleBatchProbe()}
+                  >
+                    批量探测 (DNS / Ping)
+                  </Button>
+                )}
+                {canManageAssets && (
                   <Button size="small" icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
                     导入 Quesail 连接
                   </Button>
+                )}
+                {canManageAssets && (
                   <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreateAssetModal}>
                     新增资产
                   </Button>
-                </Space>
-              ) : null
+                )}
+              </Space>
             }
           >
             {!canManageAssets && (
@@ -594,15 +757,129 @@ export const AdminPage: React.FC = () => {
                   )
                 },
                 { title: '类别 / 驱动', render: (_, a) => `${a.assetKind} / ${a.driverKey}` },
+                {
+                  title: '驱动与版本',
+                  render: (_, a) => {
+                    const drv = diagByAsset[a.id]?.driver || a.driverInfo;
+                    if (!drv) {
+                      return <Typography.Text type="secondary">-</Typography.Text>;
+                    }
+                    return (
+                      <Tooltip title={drv.message || drv.jarName || ''}>
+                        <Space size={4}>
+                          <Tag
+                            color={drv.hasDriver ? 'success' : 'error'}
+                            style={{ margin: 0, cursor: drv.hasDriver ? 'default' : 'pointer' }}
+                            onClick={() => {
+                              if (!drv.hasDriver) {
+                                setDriverFilterKey(drv.driverKey || a.driverKey);
+                                handleSelectSection('drivers');
+                              }
+                            }}
+                          >
+                            {drv.hasDriver ? '有驱动' : '缺驱动'}
+                          </Tag>
+                          <span className="qs-mono" style={{ fontSize: 11.5 }}>
+                            {drv.driverVersion || '—'}
+                          </span>
+                        </Space>
+                      </Tooltip>
+                    );
+                  }
+                },
                 { title: '环境分级', dataIndex: 'envTier', render: (e) => <EnvBadge env={e} /> },
                 {
-                  title: '地址',
-                  render: (_, a) =>
-                    a.endpointHidden || !a.host ? (
-                      <Typography.Text type="secondary">地址已隐藏</Typography.Text>
+                  title: '主机地址 & DNS',
+                  render: (_, a) => {
+                    const diag = diagByAsset[a.id];
+                    const hostStr =
+                      a.endpointHidden || !a.host ? (
+                        <Typography.Text type="secondary">地址已隐藏</Typography.Text>
+                      ) : (
+                        <span className="qs-mono">{a.port > 0 ? `${a.host}:${a.port}` : a.host}</span>
+                      );
+                    const dnsTag = !diag ? null : diag.dnsStatus === 'local' ? (
+                      <Tag style={{ margin: 0 }}>本地</Tag>
+                    ) : diag.dnsStatus === 'ip_literal' ? (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        IP 直连
+                      </Tag>
+                    ) : diag.dnsStatus === 'ok' ? (
+                      <Tooltip
+                        title={
+                          diag.dnsResolved?.length
+                            ? `解析结果: ${diag.dnsResolved.join(', ')}`
+                            : 'DNS 解析成功'
+                        }
+                      >
+                        <Tag color="success" style={{ margin: 0 }}>
+                          DNS {diag.dnsLatencyMs ?? 0}ms
+                        </Tag>
+                      </Tooltip>
                     ) : (
-                      <span className="qs-mono">{a.port > 0 ? `${a.host}:${a.port}` : a.host}</span>
-                    )
+                      <Tooltip title={diag.dnsError || 'DNS 解析失败'}>
+                        <Tag color="error" style={{ margin: 0 }}>
+                          DNS 失败
+                        </Tag>
+                      </Tooltip>
+                    );
+                    return (
+                      <Space size={6}>
+                        {hostStr}
+                        {dnsTag}
+                      </Space>
+                    );
+                  }
+                },
+                {
+                  title: 'Ping 连通性',
+                  render: (_, a) => {
+                    const diag = diagByAsset[a.id];
+                    if (!diag) {
+                      return <Tag style={{ margin: 0 }}>未探测</Tag>;
+                    }
+                    if (diag.pingOk) {
+                      return (
+                        <Tooltip title={diag.pingMethod === 'local' ? '本地引擎无需网络 Ping' : `TCP 握手耗时 ${diag.pingLatencyMs ?? 0}ms`}>
+                          <Tag color="success" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>
+                            {diag.pingMethod === 'local' ? '本地可达' : `通 · ${diag.pingLatencyMs ?? 0}ms`}
+                          </Tag>
+                        </Tooltip>
+                      );
+                    }
+                    return (
+                      <Tooltip title={diag.pingError || '端口不可达'}>
+                        <Tag color="error" icon={<CloseCircleOutlined />} style={{ margin: 0 }}>
+                          不通
+                        </Tag>
+                      </Tooltip>
+                    );
+                  }
+                },
+                {
+                  title: '连接测试',
+                  render: (_, a) => {
+                    const diag = diagByAsset[a.id];
+                    if (!diag || !diag.connTested) {
+                      return <Tag style={{ margin: 0 }}>未测试</Tag>;
+                    }
+                    if (diag.connOk) {
+                      return (
+                        <Tooltip title={diag.serverVersion ? `${diag.connMessage} · ${diag.serverVersion}` : diag.connMessage}>
+                          <Tag color="success" style={{ margin: 0 }}>
+                            成功 · {diag.connLatencyMs ?? diag.latencyMs ?? 0}ms
+                          </Tag>
+                        </Tooltip>
+                      );
+                    }
+                    return (
+                      <Tooltip title={diag.connMessage || '连接失败'}>
+                        <Tag color="error" style={{ margin: 0 }}>
+                          失败
+                        </Tag>
+                      </Tooltip>
+                    );
+                  }
                 },
                 {
                   title: 'SSH 录屏开关',
@@ -632,7 +909,23 @@ export const AdminPage: React.FC = () => {
                 {
                   title: t('common.actions'),
                   render: (_, a) => (
-                    <Space>
+                    <Space size={6}>
+                      <Button
+                        size="small"
+                        icon={<RadarChartOutlined />}
+                        loading={Boolean(probingAssetIds[a.id])}
+                        onClick={() => void handleProbeSingleAsset(a)}
+                      >
+                        探测
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<ApiOutlined />}
+                        loading={Boolean(testingAssetIds[a.id])}
+                        onClick={() => void handleTestSingleAsset(a)}
+                      >
+                        测试连接
+                      </Button>
                       {canManageAssets && (
                         <Button
                           size="small"
@@ -642,20 +935,6 @@ export const AdminPage: React.FC = () => {
                           {t('common.edit')}
                         </Button>
                       )}
-                      <Button
-                        size="small"
-                        icon={<ApiOutlined />}
-                        onClick={async () => {
-                          const res = await api.testAsset(a.id);
-                          if (res.ok) {
-                            message.success(`${a.assetName}: ${res.message}${res.latencyMs ? ` (${res.latencyMs}ms)` : ''}`);
-                          } else {
-                            message.warning(`${a.assetName}: ${res.message}`);
-                          }
-                        }}
-                      >
-                        {t('common.test')}
-                      </Button>
                       {canManageAssets && (
                         <Popconfirm
                           title="确认删除该资产？"
@@ -1440,10 +1719,11 @@ export const AdminPage: React.FC = () => {
           let vals: {
             username: string;
             displayName: string;
-            email?: string;
+            email: string;
             authSource?: 'local' | 'ldap' | 'oidc';
             password?: string;
             resetPassword?: string;
+            mustResetPw?: boolean;
             isActive?: boolean;
             roleIds?: string[];
           };
@@ -1457,23 +1737,54 @@ export const AdminPage: React.FC = () => {
             if (editingUser) {
               await api.updateUser(editingUser.id, {
                 displayName: vals.displayName.trim(),
-                email: vals.email ? vals.email.trim() : '',
+                email: vals.email.trim(),
                 isActive: vals.isActive,
+                mustResetPw: vals.mustResetPw,
                 roleIds: vals.roleIds || [],
                 replaceRoles: true,
                 ...(vals.resetPassword ? { resetPassword: vals.resetPassword } : {})
               });
               message.success(`已更新用户 ${editingUser.username} 的信息与角色`);
             } else {
-              await api.createUser({
+              const res = await api.createUser({
                 username: vals.username.trim(),
                 displayName: vals.displayName.trim(),
-                email: vals.email ? vals.email.trim() : undefined,
+                email: vals.email.trim(),
                 authSource: vals.authSource || 'local',
                 password: vals.password,
+                mustResetPw: vals.mustResetPw ?? true,
                 roleIds: vals.roleIds || []
               });
-              message.success(`用户 ${vals.username.trim()} 已创建`);
+              const shownPw = res.initialPassword || vals.password || '';
+              if ((vals.authSource || 'local') === 'local' && shownPw) {
+                Modal.success({
+                  title: `用户 ${res.user.username} 已创建`,
+                  content: (
+                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                      <Typography.Text>
+                        已启用首次登录强制修改密码，请将以下高强度初始密码安全传达给用户：
+                      </Typography.Text>
+                      <Space>
+                        <Typography.Text code className="qs-mono">
+                          {shownPw}
+                        </Typography.Text>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={async () => {
+                            await navigator.clipboard?.writeText(shownPw);
+                            message.success('已复制初始密码');
+                          }}
+                        >
+                          复制
+                        </Button>
+                      </Space>
+                    </Space>
+                  )
+                });
+              } else {
+                message.success(`用户 ${vals.username.trim()} 已创建`);
+              }
             }
             userForm.resetFields();
             setUserModalOpen(false);
@@ -1486,7 +1797,11 @@ export const AdminPage: React.FC = () => {
           }
         }}
       >
-        <Form form={userForm} layout="vertical" initialValues={{ authSource: 'local', roleIds: [] }}>
+        <Form
+          form={userForm}
+          layout="vertical"
+          initialValues={{ authSource: 'local', mustResetPw: true, roleIds: [] }}
+        >
           <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
             <Input disabled={Boolean(editingUser)} placeholder="例如：zhangsan" />
           </Form.Item>
@@ -1496,9 +1811,12 @@ export const AdminPage: React.FC = () => {
           <Form.Item
             name="email"
             label="邮箱"
-            rules={[{ type: 'email', message: '请输入有效邮箱地址' }]}
+            rules={[
+              { required: true, message: '请输入邮箱地址' },
+              { type: 'email', message: '请输入有效邮箱地址' }
+            ]}
           >
-            <Input placeholder="user@company.com（可选）" />
+            <Input placeholder="user@company.com" />
           </Form.Item>
           <Form.Item name="authSource" label="认证方式">
             <Select
@@ -1522,33 +1840,71 @@ export const AdminPage: React.FC = () => {
             />
           </Form.Item>
           {!editingUser ? (
-            <Form.Item
-              name="password"
-              label="初始密码"
-              extra="本地账号密码至少 8 位，需包含大写字母、小写字母、数字、符号中的至少两类"
-              rules={[
-                {
-                  validator: async (_, value: string | undefined) => {
-                    const source = userAuthSource || 'local';
-                    if (source !== 'local') return;
-                    if (!value) {
-                      throw new Error('请输入初始密码');
+            <>
+              <Form.Item
+                name="password"
+                label="初始密码"
+                extra="至少 10 位，需包含大写字母、小写字母、数字、特殊符号中的至少三类"
+                rules={[
+                  {
+                    validator: async (_, value: string | undefined) => {
+                      const source = userAuthSource || 'local';
+                      if (source !== 'local') return;
+                      if (!value) {
+                        throw new Error('请输入初始密码');
+                      }
+                      await validatePasswordRule(value);
                     }
-                    await validatePasswordRule(value);
                   }
-                }
-              ]}
-            >
-              <Input.Password placeholder="例如：QaPass123!" />
-            </Form.Item>
+                ]}
+              >
+                <Input.Password
+                  placeholder="自动生成 16 位高强度初始密码"
+                  addonAfter={
+                    <Space size={4}>
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={() => {
+                          userForm.setFieldValue('password', generateStrongInitialPassword(16));
+                        }}
+                      >
+                        重新生成
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={async () => {
+                          const pw = String(userForm.getFieldValue('password') || '');
+                          if (!pw) return;
+                          await navigator.clipboard?.writeText(pw);
+                          message.success('已复制初始密码');
+                        }}
+                      >
+                        复制
+                      </Button>
+                    </Space>
+                  }
+                />
+              </Form.Item>
+              <Form.Item name="mustResetPw" label="首次登录强制修改密码" valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </>
           ) : (
             <>
               <Form.Item name="isActive" label="账号启用状态" valuePropName="checked">
                 <Switch />
               </Form.Item>
+              <Form.Item name="mustResetPw" label="下次登录强制修改密码" valuePropName="checked">
+                <Switch />
+              </Form.Item>
               <Form.Item
                 name="resetPassword"
                 label="重置密码（可选）"
+                extra="重置密码后默认要求用户下次登录先修改密码"
                 rules={[
                   {
                     validator: async (_, value: string | undefined) => {
@@ -1637,14 +1993,34 @@ export const AdminPage: React.FC = () => {
             <Form.Item name="assetKind" label="类别" style={{ width: 150 }}>
               <Select options={[{ value: 'database', label: 'Database' }, { value: 'ssh', label: 'SSH Host' }]} />
             </Form.Item>
-            <Form.Item name="driverKey" label="驱动类型" style={{ width: 150 }}>
+            <Form.Item name="driverKey" label="驱动类型" style={{ width: 170 }}>
               <Select
+                showSearch
                 options={[
                   { value: 'postgresql', label: 'PostgreSQL' },
                   { value: 'mysql', label: 'MySQL' },
+                  { value: 'mariadb', label: 'MariaDB' },
                   { value: 'oracle', label: 'Oracle' },
+                  { value: 'sqlserver', label: 'SQL Server' },
                   { value: 'sqlite', label: 'SQLite' },
-                  { value: 'ssh', label: 'SSH' }
+                  { value: 'dameng', label: '达梦 DM8' },
+                  { value: 'kingbase', label: '人大金仓 KingbaseES' },
+                  { value: 'gaussdb', label: '华为 GaussDB' },
+                  { value: 'opengauss', label: 'openGauss' },
+                  { value: 'vastbase', label: '海量 Vastbase' },
+                  { value: 'highgo', label: '瀚高 HighGo' },
+                  { value: 'oceanbase', label: 'OceanBase (MySQL)' },
+                  { value: 'oceanbase-oracle', label: 'OceanBase (Oracle)' },
+                  { value: 'tidb', label: 'TiDB' },
+                  { value: 'doris', label: 'Apache Doris' },
+                  { value: 'starrocks', label: 'StarRocks' },
+                  { value: 'clickhouse', label: 'ClickHouse' },
+                  { value: 'duckdb', label: 'DuckDB' },
+                  { value: 'db2', label: 'IBM Db2' },
+                  { value: 'redis', label: 'Redis' },
+                  { value: 'mongodb', label: 'MongoDB' },
+                  { value: 'elasticsearch', label: 'Elasticsearch' },
+                  { value: 'ssh', label: 'SSH Host' }
                 ]}
               />
             </Form.Item>
@@ -1792,6 +2168,12 @@ export const AdminPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <UserGrantsDrawer
+        user={grantDrawerUser}
+        assets={assets}
+        onClose={() => setGrantDrawerUser(null)}
+      />
     </div>
   );
 };

@@ -22,6 +22,7 @@ const (
 	migrationV2ID = "0002_workbench_ext_v2"
 	migrationV3ID = "0003_platform_suite_v3"
 	migrationV4ID = "0004_asset_privacy_v4"
+	migrationV5ID = "0005_user_db_grants_v5"
 )
 
 // Store encapsulates the metadata database connection pool, dialect, and SQLite write lock.
@@ -202,7 +203,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
-	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID} {
+	for _, verID := range []string{migrationV2ID, migrationV3ID, migrationV4ID, migrationV5ID} {
 		var countV int
 		if err := s.queryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version_id = ?", verID).Scan(&countV); err != nil {
 			return fmt.Errorf("check migration %s: %w", verID, err)

@@ -11,8 +11,8 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/auth"
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/drivers"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
-	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +38,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		Email       string   `json:"email"`
 		Password    string   `json:"password"`
 		AuthSource  string   `json:"authSource"`
-		MustResetPw bool     `json:"mustResetPw"`
+		MustResetPw *bool    `json:"mustResetPw"`
 		RoleIDs     []string `json:"roleIds"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -49,30 +49,55 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_username", "用户名不能为空")
 		return
 	}
+	normEmail, err := auth.ValidateEmail(req.Email)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_email", err.Error())
+		return
+	}
 	if req.DisplayName == "" {
 		req.DisplayName = req.Username
 	}
+	source := strings.ToLower(strings.TrimSpace(req.AuthSource))
+	if source == "" {
+		source = "local"
+	}
+
 	var pwHash string
-	if req.AuthSource == "" || req.AuthSource == "local" {
-		if err := auth.ValidatePasswordComplexity(req.Password); err != nil {
+	var generatedPw string
+	if source == "local" {
+		rawPw := req.Password
+		if strings.TrimSpace(rawPw) == "" {
+			var err error
+			generatedPw, err = auth.GenerateComplexInitialPassword(16)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "gen_password_failed", err.Error())
+				return
+			}
+			rawPw = generatedPw
+		} else if err := auth.ValidatePasswordComplexity(rawPw); err != nil {
 			writeError(w, http.StatusBadRequest, "weak_password", err.Error())
 			return
 		}
 		var err error
-		pwHash, err = auth.HashPassword(req.Password)
+		pwHash, err = auth.HashPassword(rawPw)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "hash_failed", err.Error())
 			return
 		}
 	}
+	mustReset := source == "local"
+	if req.MustResetPw != nil {
+		mustReset = *req.MustResetPw
+	}
+
 	u, err := s.store.CreateUser(r.Context(), db.User{
 		Username:    strings.TrimSpace(req.Username),
 		DisplayName: req.DisplayName,
-		Email:       strings.TrimSpace(req.Email),
+		Email:       normEmail,
 		PwHash:      pwHash,
-		AuthSource:  req.AuthSource,
+		AuthSource:  source,
 		IsActive:    true,
-		MustResetPw: req.MustResetPw,
+		MustResetPw: mustReset,
 	}, req.RoleIDs)
 	if errors.Is(err, db.ErrConflict) {
 		writeError(w, http.StatusConflict, "user_exists", "用户名已存在")
@@ -86,7 +111,11 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	one := []db.User{u}
 	_ = s.store.PopulateUsersRoles(r.Context(), one)
 	u = one[0]
-	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+	resp := map[string]any{"user": u}
+	if generatedPw != "" {
+		resp["initialPassword"] = generatedPw
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +149,12 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		u.DisplayName = *req.DisplayName
 	}
 	if req.Email != nil {
-		u.Email = *req.Email
+		normEmail, err := auth.ValidateEmail(*req.Email)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_email", err.Error())
+			return
+		}
+		u.Email = normEmail
 	}
 	if req.IsActive != nil {
 		u.IsActive = *req.IsActive
@@ -143,6 +177,9 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.PwHash = h
+		if req.MustResetPw == nil {
+			u.MustResetPw = true
+		}
 	}
 	replaceFlag := req.ReplaceRoles || req.RoleIDs != nil
 	if err := s.store.UpdateUser(r.Context(), u, req.RoleIDs, replaceFlag); err != nil {
@@ -332,7 +369,7 @@ func (s *Server) handleSaveSSHRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func sanitizeAssetForPrincipal(a db.Asset, p *rbac.Principal) db.Asset {
-	if a.HideEndpoint && (p == nil || (!p.IsSuperAdmin && !p.HasCapability("assets:manage"))) {
+	if a.HideEndpoint && !rbac.CanManageAllAssets(p) {
 		a.Host = ""
 		a.Port = 0
 		a.Username = ""
@@ -344,22 +381,74 @@ func sanitizeAssetForPrincipal(a db.Asset, p *rbac.Principal) db.Asset {
 
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
-	projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
-		return
+	envTier := r.URL.Query().Get("envTier")
+
+	var items []db.Asset
+	var scopeMap map[string][]db.AssetGrantScope
+	if rbac.CanManageAllAssets(p) {
+		all, err := s.store.ListAssets(r.Context(), nil, envTier)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		items = all
+	} else {
+		projIDs, err := s.rbac.AccessibleProjectIDs(r.Context(), p)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		grantAssetIDs, gScopes, err := s.rbac.AccessibleAssetIDsFromGrants(r.Context(), p)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+			return
+		}
+		scopeMap = gScopes
+
+		seen := make(map[string]struct{})
+		if len(projIDs) > 0 {
+			projAssets, err := s.store.ListAssets(r.Context(), projIDs, envTier)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+				return
+			}
+			for _, a := range projAssets {
+				if _, ok := seen[a.ID]; !ok {
+					seen[a.ID] = struct{}{}
+					items = append(items, a)
+				}
+			}
+		}
+		if len(grantAssetIDs) > 0 {
+			grantAssets, err := s.store.ListAssetsByIDs(r.Context(), grantAssetIDs, envTier)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
+				return
+			}
+			for _, a := range grantAssets {
+				if _, ok := seen[a.ID]; !ok {
+					seen[a.ID] = struct{}{}
+					items = append(items, a)
+				}
+			}
+		}
 	}
-	if !p.IsSuperAdmin && len(projIDs) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []db.Asset{}})
-		return
-	}
-	items, err := s.store.ListAssets(r.Context(), projIDs, r.URL.Query().Get("envTier"))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
-		return
-	}
+
+	driverLookup := drivers.BuildAssetDriverMap(s.cfg.DriversDir)
 	for i := range items {
+		if scopeMap != nil {
+			if scopes, ok := scopeMap[items[i].ID]; ok {
+				items[i].GrantedScopes = scopes
+			}
+		}
 		items[i] = sanitizeAssetForPrincipal(items[i], p)
+		items[i].DriverInfo = driverLookup(items[i].AssetKind, items[i].DriverKey)
+		if cachedDiag, ok := s.assetDiagCache.Load(items[i].ID); ok {
+			items[i].LastDiag = cachedDiag
+		}
+	}
+	if items == nil {
+		items = []db.Asset{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -559,42 +648,7 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleTestAsset(w http.ResponseWriter, r *http.Request) {
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), "", "")
-	if !ok {
-		return
-	}
-	if asset.AssetKind == "ssh" || asset.DriverKey == "ssh" {
-		client, err := s.ssh.DialSSH(asset)
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
-			return
-		}
-		_ = client.Close()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "SSH 连通性验证成功"})
-		return
-	}
-
-	prof, err := s.inspection.BuildWorkerProfile(asset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
-		return
-	}
-	p, _ := rbac.FromContext(r.Context())
-	_, err = s.worker.Schema(r.Context(), worker.SchemaParams{
-		RequestID:    db.NewUUIDv7(),
-		TenantUserID: p.User.ID,
-		Profile:      prof,
-		Database:     asset.DBName,
-	})
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "数据库连通性验证成功"})
-}
-
-func (s *Server) loadAuthorizedAsset(w http.ResponseWriter, r *http.Request, assetID, database, table string) (db.Asset, bool) {
+func (s *Server) loadAuthorizedAssetScope(w http.ResponseWriter, r *http.Request, assetID, database, schema, table string) (db.Asset, bool) {
 	p, _ := rbac.FromContext(r.Context())
 	asset, err := s.store.GetAssetByID(r.Context(), assetID)
 	if errors.Is(err, db.ErrNotFound) {
@@ -605,7 +659,7 @@ func (s *Server) loadAuthorizedAsset(w http.ResponseWriter, r *http.Request, ass
 		writeError(w, http.StatusInternalServerError, "query_failed", err.Error())
 		return db.Asset{}, false
 	}
-	allowed, err := s.rbac.CanAccessAsset(r.Context(), p, asset, database, table)
+	allowed, err := s.rbac.CanAccessAssetScope(r.Context(), p, asset, database, schema, table)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "rbac_error", err.Error())
 		return db.Asset{}, false
@@ -615,6 +669,10 @@ func (s *Server) loadAuthorizedAsset(w http.ResponseWriter, r *http.Request, ass
 		return db.Asset{}, false
 	}
 	return asset, true
+}
+
+func (s *Server) loadAuthorizedAsset(w http.ResponseWriter, r *http.Request, assetID, database, table string) (db.Asset, bool) {
+	return s.loadAuthorizedAssetScope(w, r, assetID, database, "", table)
 }
 
 func firstString(a, b string) string {
