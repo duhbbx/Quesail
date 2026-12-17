@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Checkbox,
@@ -43,8 +42,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
   defaultSourceAssetId,
   onOpenInQuery
 }) => {
-  const navigate = useNavigate();
-  const { themeSpec } = useApp();
+  const { themeSpec, openTicketModal } = useApp();
   const c = themeSpec.colors;
 
   const [jobName, setJobName] = useState('');
@@ -343,13 +341,11 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
                           icon={<SendOutlined />}
                           disabled={!activeJob.generatedSql}
                           onClick={() =>
-                            navigate('/tickets', {
-                              state: {
-                                prefillSql: activeJob.generatedSql,
-                                assetId: activeJob.targetAssetId,
-                                kind: 'sql_change',
-                                title: `跨库迁移脚本: ${activeJob.jobName}`
-                              }
+                            openTicketModal({
+                              sql: activeJob.generatedSql || '',
+                              assetId: activeJob.targetAssetId,
+                              kind: 'sql_change',
+                              title: `跨库迁移脚本: ${activeJob.jobName}`
                             })
                           }
                         >

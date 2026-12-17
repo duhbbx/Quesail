@@ -260,7 +260,8 @@ interface SshOpsTabViewProps {
 
 export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) => {
   const navigate = useNavigate();
-  const { assets, activeAssetId, envPolicies, themeSpec } = useApp();
+  const { assets, activeAssetId, envPolicies, themeSpec, hasCapability } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
   const { t } = useI18n();
 
   const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
@@ -473,16 +474,22 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
     return (
       <div className="qs-flat-pane" style={{ padding: 24, justifyContent: 'center', alignItems: 'center' }}>
         <Empty
-          description="暂无 SSH 主机资产，请先在资产管理中添加 SSH 连接"
+          description={
+            canManageAssets
+              ? '暂无 SSH 主机资产，请先在资产管理中添加 SSH 连接'
+              : '暂无已分配的 SSH 主机资产，请联系平台管理员分配权限'
+          }
           children={
-            <Button
-              type="primary"
-              size="small"
-              icon={<SettingOutlined />}
-              onClick={() => navigate('/admin', { state: { tab: 'assets', openCreateAsset: true } })}
-            >
-              前往新增 SSH 资产
-            </Button>
+            canManageAssets ? (
+              <Button
+                type="primary"
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => navigate('/admin', { state: { tab: 'assets', openCreateAsset: true } })}
+              >
+                前往新增 SSH 资产
+              </Button>
+            ) : undefined
           }
         />
       </div>

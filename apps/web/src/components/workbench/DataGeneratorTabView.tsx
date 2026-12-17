@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Button, Empty, Input, InputNumber, Select, Space, Table, Tabs, Tag, message } from 'antd';
 import {
   CodeOutlined,
@@ -133,8 +132,7 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
   dbAssets,
   onOpenInQuery
 }) => {
-  const navigate = useNavigate();
-  const { themeSpec } = useApp();
+  const { themeSpec, openTicketModal } = useApp();
   const c = themeSpec.colors;
 
   const [selectedAssetId, setSelectedAssetId] = useState<string>(asset?.id || dbAssets[0]?.id || '');
@@ -301,13 +299,12 @@ export const DataGeneratorTabView: React.FC<DataGeneratorTabViewProps> = ({
             icon={<SendOutlined />}
             disabled={!generatedSql}
             onClick={() =>
-              navigate('/tickets', {
-                state: {
-                  prefillSql: generatedSql,
-                  assetId: targetAsset?.id,
-                  kind: 'sql_change',
-                  title: `批量写入测试数据: ${activeTable?.table || ''}`
-                }
+              openTicketModal({
+                sql: generatedSql,
+                assetId: targetAsset?.id,
+                database: targetAsset?.dbName,
+                kind: 'sql_change',
+                title: `批量写入测试数据: ${activeTable?.table || ''}`
               })
             }
           >

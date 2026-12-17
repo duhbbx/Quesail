@@ -469,6 +469,7 @@ export const TicketsPage: React.FC = () => {
   useEffect(() => {
     const st = location.state as
       | {
+          openTicketId?: string;
           prefillSql?: string;
           rollbackSql?: string;
           assetId?: string;
@@ -478,6 +479,19 @@ export const TicketsPage: React.FC = () => {
           title?: string;
         }
       | null;
+    if (st?.openTicketId) {
+      const targetId = st.openTicketId;
+      navigate('.', { replace: true, state: null });
+      void api
+        .getTicket(targetId)
+        .then((tk) => {
+          setDetailTicket(tk);
+        })
+        .catch(() => {
+          // ignore missing ticket detail
+        });
+      return;
+    }
     if (st?.prefillSql || st?.kind) {
       const targetAssetId = st.assetId || assets[0]?.id || '';
       const targetAsset = assets.find((a) => a.id === targetAssetId);

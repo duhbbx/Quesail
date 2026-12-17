@@ -310,7 +310,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenDedicatedWorkbench
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec, preferences, hasCapability } = useApp();
+  const { envPolicies, themeSpec, preferences, hasCapability, canAccessAdmin, openTicketModal } = useApp();
   const canManageAssets = hasCapability('assets:manage');
   const { t } = useI18n();
   const engineProfile = useMemo(() => resolveEngineProfile(asset), [asset]);
@@ -732,8 +732,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             onEditAsset: canManageAssets
               ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
               : undefined,
-            onOpenDrivers: (drvKey) =>
-              navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            onOpenDrivers: canAccessAdmin
+              ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+              : undefined
           });
           setResult({
             columns: [],
@@ -902,8 +903,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onEditAsset: canManageAssets
           ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
           : undefined,
-        onOpenDrivers: (drvKey) =>
-          navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+        onOpenDrivers: canAccessAdmin
+          ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          : undefined
       });
     }
   };
@@ -989,14 +991,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         content: `当前环境 (${asset?.envTier}) 直接导出上限为 ${policy.exportRowCap} 行，建议转为「数据导出工单」审批下载。`,
         okText: '转导出工单',
         onOk: () =>
-          navigate('/tickets', {
-            state: {
-              prefillSql: sql,
-              assetId: asset?.id,
-              prefillDatabase: database || asset?.dbName,
-              prefillSchema: schema || schemas[0],
-              kind: 'data_export'
-            }
+          openTicketModal({
+            sql,
+            assetId: asset?.id,
+            database: database || asset?.dbName,
+            schema: schema || schemas[0],
+            kind: 'data_export'
           })
       });
       return;
@@ -1599,14 +1599,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             size="small"
             icon={<SendOutlined />}
             onClick={() =>
-              navigate('/tickets', {
-                state: {
-                  prefillSql: sql,
-                  assetId: asset?.id,
-                  prefillDatabase: database || asset?.dbName,
-                  prefillSchema: schema || schemas[0],
-                  kind: 'sql_change'
-                }
+              openTicketModal({
+                sql,
+                assetId: asset?.id,
+                database: database || asset?.dbName,
+                schema: schema || schemas[0],
+                kind: 'sql_change'
               })
             }
           >
@@ -2045,15 +2043,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
             type="primary"
             onClick={() => {
               setPolicyModalOpen(false);
-              navigate('/tickets', {
-                state: {
-                  prefillSql: sql,
-                  rollbackSql: policyReport?.rollbackPlan?.rollbackSql,
-                  assetId: asset?.id,
-                  prefillDatabase: database || asset?.dbName,
-                  prefillSchema: schema || schemas[0],
-                  kind: 'sql_change'
-                }
+              openTicketModal({
+                sql,
+                rollbackSql: policyReport?.rollbackPlan?.rollbackSql,
+                assetId: asset?.id,
+                database: database || asset?.dbName,
+                schema: schema || schemas[0],
+                kind: 'sql_change'
               });
             }}
           >

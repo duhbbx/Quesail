@@ -53,7 +53,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   table
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, hasCapability } = useApp();
+  const { envPolicies, hasCapability, canAccessAdmin, openTicketModal } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [loading, setLoading] = useState(false);
@@ -81,7 +81,9 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
         onEditAsset: canManageAssets
           ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
           : undefined,
-        onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+        onOpenDrivers: canAccessAdmin
+          ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          : undefined
       });
     } finally {
       setLoading(false);
@@ -201,13 +203,13 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
         sql = `-- 表结构变更: ${schema}.${table}`;
       }
     }
-    navigate('/tickets', {
-      state: {
-        prefillSql: sql || `-- 表结构变更: ${schema}.${table}`,
-        assetId: asset?.id,
-        kind: 'sql_change',
-        title: `表结构设计变更: ${schema}.${table}`
-      }
+    openTicketModal({
+      sql: sql || `-- 表结构变更: ${schema}.${table}`,
+      assetId: asset?.id,
+      database: database || asset?.dbName,
+      schema,
+      kind: 'sql_change',
+      title: `表结构设计变更: ${schema}.${table}`
     });
   };
 

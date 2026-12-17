@@ -13,6 +13,7 @@ import {
   Menu,
   Modal,
   Popconfirm,
+  Result,
   Segmented,
   Select,
   Space,
@@ -126,7 +127,8 @@ export const AdminPage: React.FC = () => {
     pendingAccessRequestCount,
     refreshPendingAccessRequestCount,
     setImportModalOpen,
-    hasCapability
+    hasCapability,
+    canAccessAdmin
   } = useApp();
   const { t } = useI18n();
   const canManageAssets = hasCapability('assets:manage');
@@ -254,8 +256,9 @@ export const AdminPage: React.FC = () => {
   }, [metricsText]);
 
   useEffect(() => {
+    if (!canAccessAdmin) return;
     void loadAll();
-  }, []);
+  }, [canAccessAdmin]);
 
   // Keep AdminPage lists synced when assets/projects change via ImportQuesailModal
   useEffect(() => {
@@ -392,6 +395,7 @@ export const AdminPage: React.FC = () => {
 
   // Support navigation state from QuickEntryBar or CatalogTreePane
   useEffect(() => {
+    if (!canAccessAdmin) return;
     const state = location.state as {
       tab?: string;
       driverKey?: string;
@@ -1597,6 +1601,31 @@ export const AdminPage: React.FC = () => {
         return null;
     }
   };
+
+  if (!canAccessAdmin) {
+    return (
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24
+        }}
+      >
+        <Result
+          status="403"
+          title="无权访问后台管理"
+          subTitle="您当前角色没有后台管理权限，如需开通请联系平台管理员。"
+          extra={
+            <Button type="primary" onClick={() => navigate('/', { replace: true })}>
+              返回工作台
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div

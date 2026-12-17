@@ -201,7 +201,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   onSchemaMapChange,
   onCatalogObjectsChange
 }) => {
-  const { themeSpec, preferences, refreshAssets, refreshProjects, setImportModalOpen, setAccessRequestModalOpen, hasCapability } = useApp();
+  const { themeSpec, preferences, refreshAssets, refreshProjects, setImportModalOpen, setAccessRequestModalOpen, hasCapability, canAccessAdmin } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [catalogByAsset, setCatalogByAsset] = useState<Record<string, CatalogNode[]>>({});
@@ -404,14 +404,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           onEditAsset: canManageAssets
             ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
             : undefined,
-          onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          onOpenDrivers: canAccessAdmin
+            ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            : undefined
         });
       } finally {
         inFlightLoadRef.current.delete(connKey);
         setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
       }
     },
-    [canManageAssets, catalogByAsset, navigate, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
+    [canAccessAdmin, canManageAssets, catalogByAsset, navigate, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
   );
 
   const handleLoadData = async (treeNode: EventDataNode<CatalogTreeDataNode>) => {
@@ -464,7 +466,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             onEditAsset: canManageAssets
               ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
               : undefined,
-            onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            onOpenDrivers: canAccessAdmin
+              ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+              : undefined
           });
         }
       } finally {
@@ -505,11 +509,13 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           onEditAsset: canManageAssets
             ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
             : undefined,
-          onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          onOpenDrivers: canAccessAdmin
+            ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            : undefined
         });
       }
     },
-    []
+    [canAccessAdmin, canManageAssets, navigate]
   );
 
   const handleOpenObjectsList = useCallback(
@@ -691,7 +697,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                 onEditAsset: canManageAssets
                   ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
                   : undefined,
-                onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+                onOpenDrivers: canAccessAdmin
+                  ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+                  : undefined
               });
             }
           } catch (err) {
@@ -704,7 +712,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               onEditAsset: canManageAssets
                 ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
                 : undefined,
-              onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+              onOpenDrivers: canAccessAdmin
+                ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+                : undefined
             });
           }
         }
@@ -712,7 +722,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
 
       return items;
     },
-    [actions, canManageAssets, loadConnectionCatalog, navigate, onSelectAsset]
+    [actions, canAccessAdmin, canManageAssets, loadConnectionCatalog, navigate, onSelectAsset]
   );
 
   const buildObjectContextMenu = useCallback(

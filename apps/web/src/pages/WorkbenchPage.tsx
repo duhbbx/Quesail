@@ -214,7 +214,7 @@ function tabIcon(kind: WorkspaceTabKind): React.ReactNode {
 export const WorkbenchPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { assets, projects, activeAssetId, setActiveAssetId } = useApp();
+  const { assets, projects, activeAssetId, setActiveAssetId, openTicketModal } = useApp();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
   const sshAssets = useMemo(() => assets.filter((a) => a.assetKind === 'ssh'), [assets]);
@@ -835,15 +835,13 @@ export const WorkbenchPage: React.FC = () => {
         }
       },
       onSubmitTicket: (sql, title, assetId, database, schema) => {
-        navigate('/tickets', {
-          state: {
-            prefillSql: sql,
-            assetId: assetId || selectedAsset?.id,
-            prefillDatabase: database || selectedDb || selectedAsset?.dbName,
-            prefillSchema: schema,
-            kind: 'sql_change',
-            title
-          }
+        openTicketModal({
+          sql,
+          assetId: assetId || selectedAsset?.id,
+          database: database || selectedDb || selectedAsset?.dbName,
+          schema,
+          kind: 'sql_change',
+          title
         });
       },
       onOpenSshOps: (sshAsset: AssetItem) => {
@@ -882,6 +880,7 @@ export const WorkbenchPage: React.FC = () => {
       handleOpenInfra,
       activeTab,
       navigate,
+      openTicketModal,
       setActiveAssetId
     ]
   );

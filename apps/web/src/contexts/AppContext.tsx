@@ -13,7 +13,8 @@ import type {
   EnvPolicyItem,
   HealthResponse,
   PlatformPreferences,
-  ProjectItem
+  ProjectItem,
+  TicketKind
 } from '../types/api';
 import {
   QUESAIL_THEMES,
@@ -23,6 +24,28 @@ import {
 } from '../themes/tokens';
 
 const THEME_STORAGE_KEY = 'quesail_web_theme';
+
+const ADMIN_CAPABILITIES = [
+  'users:manage',
+  'roles:manage',
+  'projects:manage',
+  'assets:manage',
+  'policies:manage',
+  'ssh_rules:manage',
+  'settings:manage',
+  'ai:configure'
+];
+
+export interface TicketModalPrefill {
+  kind?: TicketKind;
+  assetId?: string;
+  database?: string;
+  schema?: string;
+  title?: string;
+  sql?: string;
+  rollbackSql?: string;
+  reason?: string;
+}
 
 export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
   general: {
@@ -151,8 +174,13 @@ interface AppContextValue {
   setAccessRequestModalOpen: (open: boolean) => void;
   changePasswordModalOpen: boolean;
   setChangePasswordModalOpen: (open: boolean) => void;
+  ticketModalPrefill: TicketModalPrefill | null;
+  openTicketModal: (prefill: TicketModalPrefill) => void;
+  closeTicketModal: () => void;
   triggerNewQuery: () => void;
   hasCapability: (cap: string) => boolean;
+  canAccessAdmin: boolean;
+  canAccessMenu: (menuId: string) => boolean;
   logout: () => void;
 }
 
@@ -175,6 +203,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [accessRequestModalOpen, setAccessRequestModalOpen] = useState(false);
   const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false);
+  const [ticketModalPrefill, setTicketModalPrefill] = useState<TicketModalPrefill | null>(null);
+
+  const openTicketModal = useCallback((prefill: TicketModalPrefill) => {
+    setTicketModalPrefill(prefill);
+  }, []);
+
+  const closeTicketModal = useCallback(() => {
+    setTicketModalPrefill(null);
+  }, []);
 
   const [themeId, setThemeIdState] = useState<QuesailThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as QuesailThemeId | null;
@@ -402,6 +439,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
+  const canAccessAdmin = useMemo(
+    () =>
+      Boolean(
+        user &&
+          (user.isSuperAdmin ||
+            user.roles?.includes('super_admin') ||
+            user.permissions?.menus?.includes('admin') ||
+            ADMIN_CAPABILITIES.some((cap) => hasCapability(cap)))
+      ),
+    [user, hasCapability]
+  );
+
+  const canAccessMenu = useCallback(
+    (menuId: string): boolean => {
+      if (!user) return false;
+      if (user.isSuperAdmin || user.roles?.includes('super_admin')) return true;
+      if (menuId === 'admin') return canAccessAdmin;
+      const menus = user.permissions?.menus || [];
+      if (menuId === 'ops') {
+        return menus.some((m) => m === 'ops' || m === 'ssh' || m === 'sftp' || m === 'server_ops');
+      }
+      return menus.includes(menuId);
+    },
+    [user, canAccessAdmin]
+  );
+
   const logout = useCallback(() => {
     void api.logout();
     setAccessToken(null);
@@ -412,6 +475,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingAccessRequestCount(0);
     setAccessRequestModalOpen(false);
     setChangePasswordModalOpen(false);
+    setTicketModalPrefill(null);
     realtimeEvents.stop();
     sqlLspClient.disconnect();
   }, []);
@@ -453,8 +517,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAccessRequestModalOpen,
       changePasswordModalOpen,
       setChangePasswordModalOpen,
+      ticketModalPrefill,
+      openTicketModal,
+      closeTicketModal,
       triggerNewQuery,
       hasCapability,
+      canAccessAdmin,
+      canAccessMenu,
       logout
     }),
     [
@@ -482,8 +551,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       importModalOpen,
       accessRequestModalOpen,
       changePasswordModalOpen,
+      ticketModalPrefill,
+      openTicketModal,
+      closeTicketModal,
       triggerNewQuery,
       hasCapability,
+      canAccessAdmin,
+      canAccessMenu,
       logout
     ]
   );

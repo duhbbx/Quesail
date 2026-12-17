@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Empty, Segmented, Select, Space, Table, Tag, Typography, message } from 'antd';
 import {
   CodeOutlined,
@@ -150,8 +149,7 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
   defaultSourceAssetId,
   onOpenInQuery
 }) => {
-  const navigate = useNavigate();
-  const { themeSpec } = useApp();
+  const { themeSpec, openTicketModal } = useApp();
   const c = themeSpec.colors;
 
   const [sourceAssetId, setSourceAssetId] = useState<string>(defaultSourceAssetId || dbAssets[0]?.id || '');
@@ -305,13 +303,12 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
             icon={<SendOutlined />}
             disabled={diffs.length === 0}
             onClick={() =>
-              navigate('/tickets', {
-                state: {
-                  prefillSql: fullSyncScript,
-                  assetId: targetAsset?.id,
-                  kind: 'sql_change',
-                  title: `结构同步: ${sourceAsset?.assetName || ''} -> ${targetAsset?.assetName || ''}`
-                }
+              openTicketModal({
+                sql: fullSyncScript,
+                assetId: targetAsset?.id,
+                database: targetAsset?.dbName,
+                kind: 'sql_change',
+                title: `结构同步: ${sourceAsset?.assetName || ''} -> ${targetAsset?.assetName || ''}`
               })
             }
           >

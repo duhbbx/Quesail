@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { ConfigProvider, Spin } from 'antd';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Button, ConfigProvider, Result, Spin } from 'antd';
 import { I18nProvider, useI18n } from './i18n';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { buildAntdThemeConfig } from './themes/tokens';
@@ -42,6 +42,47 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return <>{children}</>;
 };
 
+const RequireRouteAccess: React.FC<{
+  menuId?: string;
+  requireAdmin?: boolean;
+  children: React.ReactNode;
+}> = ({ menuId, requireAdmin, children }) => {
+  const { user, canAccessAdmin, canAccessMenu } = useApp();
+  const navigate = useNavigate();
+  const allowed = Boolean(
+    user && (requireAdmin ? canAccessAdmin : menuId ? canAccessMenu(menuId) : true)
+  );
+  if (!allowed) {
+    return (
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24
+        }}
+      >
+        <Result
+          status="403"
+          title="无权访问该页面"
+          subTitle={
+            requireAdmin
+              ? '您当前角色没有后台管理权限，如需开通请联系平台管理员。'
+              : '您当前角色未被授予该功能模块的访问权限。'
+          }
+          extra={
+            <Button type="primary" onClick={() => navigate('/', { replace: true })}>
+              返回工作台
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+  return <>{children}</>;
+};
+
 const ThemedRouter: React.FC = () => {
   const { themeSpec } = useApp();
   const { antdLocale } = useI18n();
@@ -63,11 +104,46 @@ const ThemedRouter: React.FC = () => {
           >
             <Route index element={<WorkbenchPage />} />
             <Route path="tickets" element={<TicketsPage />} />
-            <Route path="workflows" element={<WorkflowsPage />} />
-            <Route path="diagnostics" element={<DiagnosticsPage />} />
-            <Route path="ops" element={<OpsPage />} />
-            <Route path="audit" element={<AuditPage />} />
-            <Route path="admin/*" element={<AdminPage />} />
+            <Route
+              path="workflows"
+              element={
+                <RequireRouteAccess menuId="workflows">
+                  <WorkflowsPage />
+                </RequireRouteAccess>
+              }
+            />
+            <Route
+              path="diagnostics"
+              element={
+                <RequireRouteAccess menuId="diagnostics">
+                  <DiagnosticsPage />
+                </RequireRouteAccess>
+              }
+            />
+            <Route
+              path="ops"
+              element={
+                <RequireRouteAccess menuId="ops">
+                  <OpsPage />
+                </RequireRouteAccess>
+              }
+            />
+            <Route
+              path="audit"
+              element={
+                <RequireRouteAccess menuId="audit">
+                  <AuditPage />
+                </RequireRouteAccess>
+              }
+            />
+            <Route
+              path="admin/*"
+              element={
+                <RequireRouteAccess requireAdmin>
+                  <AdminPage />
+                </RequireRouteAccess>
+              }
+            />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

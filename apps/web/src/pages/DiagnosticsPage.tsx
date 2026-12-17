@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -53,8 +52,7 @@ const CATEGORY_LABEL: Record<InspectionFinding['category'], string> = {
 };
 
 export const DiagnosticsPage: React.FC = () => {
-  const navigate = useNavigate();
-  const { assets, activeAssetId, setActiveAssetId, themeSpec } = useApp();
+  const { assets, activeAssetId, setActiveAssetId, themeSpec, openTicketModal } = useApp();
   const { t } = useI18n();
 
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
@@ -407,13 +405,12 @@ export const DiagnosticsPage: React.FC = () => {
                                 size="small"
                                 type="primary"
                                 onClick={() =>
-                                  navigate('/tickets', {
-                                    state: {
-                                      kind: 'sql_change',
-                                      assetId: selectedAsset?.id,
-                                      title: '慢 SQL 索引优化工单',
-                                      prefillSql: row.suggestedIndexSql
-                                    }
+                                  openTicketModal({
+                                    kind: 'sql_change',
+                                    assetId: selectedAsset?.id,
+                                    database: selectedAsset?.dbName,
+                                    title: '慢 SQL 索引优化工单',
+                                    sql: row.suggestedIndexSql
                                   })
                                 }
                               >
@@ -696,13 +693,12 @@ export const DiagnosticsPage: React.FC = () => {
                   onClick={() => {
                     const sql = selectedSlow.suggestedIndexSql!;
                     setSelectedSlow(null);
-                    navigate('/tickets', {
-                      state: {
-                        kind: 'sql_change',
-                        assetId: selectedAsset?.id,
-                        title: '慢 SQL 索引优化变更工单',
-                        prefillSql: sql
-                      }
+                    openTicketModal({
+                      kind: 'sql_change',
+                      assetId: selectedAsset?.id,
+                      database: selectedAsset?.dbName,
+                      title: '慢 SQL 索引优化变更工单',
+                      sql
                     });
                   }}
                 >
@@ -762,13 +758,12 @@ export const DiagnosticsPage: React.FC = () => {
               onClick={() => {
                 const idxSql = aiDiagSlow.suggestedIndexSql!;
                 setAiDiagSlow(null);
-                navigate('/tickets', {
-                  state: {
-                    kind: 'sql_change',
-                    assetId: selectedAsset?.id,
-                    title: 'AI 索引诊断建索引工单',
-                    prefillSql: idxSql
-                  }
+                openTicketModal({
+                  kind: 'sql_change',
+                  assetId: selectedAsset?.id,
+                  database: selectedAsset?.dbName,
+                  title: 'AI 索引诊断建索引工单',
+                  sql: idxSql
                 });
               }}
             >

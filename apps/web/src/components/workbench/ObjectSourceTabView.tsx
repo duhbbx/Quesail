@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Space, Spin, Tag, Typography, message } from 'antd';
 import {
   BugOutlined,
@@ -115,8 +114,7 @@ function combinePackageSource(spec: string, body: string): string {
 }
 
 export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset, node, onGotoSymbol }) => {
-  const navigate = useNavigate();
-  const { envPolicies, themeSpec } = useApp();
+  const { envPolicies, themeSpec, openTicketModal } = useApp();
 
   const [loading, setLoading] = useState(false);
   const [sourceInfo, setSourceInfo] = useState<ObjectSourceResponse | null>(null);
@@ -396,13 +394,13 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
             type={canDirectApply ? 'default' : 'primary'}
             icon={<SendOutlined />}
             onClick={() =>
-              navigate('/tickets', {
-                state: {
-                  prefillSql: sql,
-                  assetId: asset?.id,
-                  kind: 'sql_change',
-                  title: `对象源码变更: ${node.schema ? `${node.schema}.${node.name}` : node.name}`
-                }
+              openTicketModal({
+                sql,
+                assetId: asset?.id,
+                database: node.database || asset?.dbName,
+                schema: node.schema,
+                kind: 'sql_change',
+                title: `对象源码变更: ${node.schema ? `${node.schema}.${node.name}` : node.name}`
               })
             }
           >

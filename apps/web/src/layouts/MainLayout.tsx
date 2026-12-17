@@ -53,6 +53,7 @@ import { resolveEngineProfile } from '../utils/engineProfiles';
 import { EnvBadge } from '../components/EnvBadge';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
 import { RequestAccessModal } from '../components/RequestAccessModal';
+import { SubmitTicketModal } from '../components/SubmitTicketModal';
 import { ImportQuesailModal } from '../components/workbench/ImportQuesailModal';
 
 const { Content } = Layout;
@@ -76,21 +77,13 @@ export const MainLayout: React.FC = () => {
     pendingApprovalCount,
     pendingAccessRequestCount,
     hasCapability,
+    canAccessAdmin,
+    canAccessMenu,
     logout
   } = useApp();
   const { lang, setLang, t } = useI18n();
   const canManageAssets = hasCapability('assets:manage');
   const activeEngineProfile = useMemo(() => resolveEngineProfile(activeAsset), [activeAsset]);
-
-  const allowedMenus = user?.permissions?.menus || [
-    'workbench',
-    'tickets',
-    'workflows',
-    'diagnostics',
-    'ops',
-    'audit',
-    'admin'
-  ];
 
   const navItems = useMemo(() => {
     const all = [
@@ -102,8 +95,8 @@ export const MainLayout: React.FC = () => {
       { key: '/audit', menuId: 'audit', icon: <AuditOutlined style={{ fontSize: 15 }} />, label: '审计' },
       { key: '/admin', menuId: 'admin', icon: <SettingOutlined style={{ fontSize: 15 }} />, label: '后台管理' }
     ];
-    return all.filter((item) => allowedMenus.includes(item.menuId) || user?.roles.includes('super_admin'));
-  }, [allowedMenus, user]);
+    return all.filter((item) => canAccessMenu(item.menuId));
+  }, [canAccessMenu]);
 
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/admin')) return '/admin';
@@ -248,13 +241,17 @@ export const MainLayout: React.FC = () => {
       label: '命令面板 (⌘K)',
       onClick: handleCommandPaletteClick
     },
-    { type: 'divider' },
-    {
-      key: 'drivers',
-      icon: <ApiOutlined />,
-      label: '驱动与运行时',
-      onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
-    }
+    ...(canAccessAdmin
+      ? [
+          { type: 'divider' as const },
+          {
+            key: 'drivers',
+            icon: <ApiOutlined />,
+            label: '驱动与运行时',
+            onClick: () => navigate('/admin', { state: { tab: 'drivers' } })
+          }
+        ]
+      : [])
   ];
 
   const connectionMenuItems: MenuProps['items'] = [
@@ -576,6 +573,7 @@ export const MainLayout: React.FC = () => {
 
       {canManageAssets && <ImportQuesailModal />}
       <RequestAccessModal />
+      <SubmitTicketModal />
       <ChangePasswordModal
         open={changePasswordModalOpen}
         onClose={() => setChangePasswordModalOpen(false)}

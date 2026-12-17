@@ -84,7 +84,7 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   onOpenRelatedTable
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec, hasCapability } = useApp();
+  const { envPolicies, themeSpec, hasCapability, canAccessAdmin, openTicketModal } = useApp();
   const canManageAssets = hasCapability('assets:manage');
 
   const [loading, setLoading] = useState(false);
@@ -153,7 +153,9 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         onEditAsset: canManageAssets
           ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
           : undefined,
-        onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+        onOpenDrivers: canAccessAdmin
+          ? (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          : undefined
       });
     } finally {
       setLoading(false);
@@ -578,13 +580,13 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
           okText: '一键转变更工单',
           cancelText: '关闭',
           onOk: () =>
-            navigate('/tickets', {
-              state: {
-                prefillSql: sqlText,
-                assetId: asset.id,
-                kind: 'sql_change',
-                title: `表数据变更: ${schema}.${table}`
-              }
+            openTicketModal({
+              sql: sqlText,
+              assetId: asset.id,
+              database: database || asset.dbName,
+              schema,
+              kind: 'sql_change',
+              title: `表数据变更: ${schema}.${table}`
             })
         });
         return;
@@ -1105,13 +1107,13 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
             type="primary"
             onClick={() => {
               setPreviewSqlModal((prev) => ({ ...prev, open: false }));
-              navigate('/tickets', {
-                state: {
-                  prefillSql: previewSqlModal.sql,
-                  assetId: asset?.id,
-                  kind: 'sql_change',
-                  title: `表数据变更: ${schema}.${table}`
-                }
+              openTicketModal({
+                sql: previewSqlModal.sql,
+                assetId: asset?.id,
+                database: database || asset?.dbName,
+                schema,
+                kind: 'sql_change',
+                title: `表数据变更: ${schema}.${table}`
               });
             }}
           >
