@@ -78,7 +78,7 @@ function(quesail_setup_bundled_windows_mariadb)
     set(CLIENT_PLUGIN_AUTH_GSSAPI_CLIENT "OFF" CACHE STRING "" FORCE)
     set(CLIENT_PLUGIN_REMOTE_IO "OFF" CACHE STRING "" FORCE)
     set(CLIENT_PLUGIN_ZSTD "OFF" CACHE STRING "" FORCE)
-    set(CLIENT_PLUGIN_PVIO_SHMEM "OFF" CACHE STRING "" FORCE)
+    set(CLIENT_PLUGIN_PVIO_SHMEM "STATIC" CACHE STRING "" FORCE)
     FetchContent_Declare(quesail_mariadb
         URL https://codeload.github.com/mariadb-corporation/mariadb-connector-c/tar.gz/refs/tags/v3.4.12
         URL_HASH SHA256=afcd5365edf3e50cf008bc83ad75e16f414229636560d963d5bbbe08a6bf5a65
