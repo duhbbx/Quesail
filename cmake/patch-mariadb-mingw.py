@@ -60,10 +60,35 @@ typedef struct _SCH_CREDENTIALS {
 """
 
 
+def patch_libmariadb_cmake(src_root: Path) -> None:
+    cmake_file = src_root / "libmariadb" / "CMakeLists.txt"
+    if not cmake_file.is_file():
+        return
+    text = cmake_file.read_text(encoding="utf-8")
+    updated = text
+    old_libs = "SET(SYSTEM_LIBS ${SYSTEM_LIBS} ${LIBMARIADB_PLUGIN_LIBS} ${ZSTD_LIBRARY} ${ZLIB_LIBRARIES})"
+    new_libs = (
+        "SET(SYSTEM_LIBS ${SYSTEM_LIBS} ${LIBMARIADB_PLUGIN_LIBS})\n"
+        "IF(ZSTD_FOUND AND ZSTD_LIBRARY)\n"
+        "  SET(SYSTEM_LIBS ${SYSTEM_LIBS} ${ZSTD_LIBRARY})\n"
+        "ENDIF()\n"
+        "IF(WITH_EXTERNAL_ZLIB AND ZLIB_FOUND AND ZLIB_LIBRARIES)\n"
+        "  SET(SYSTEM_LIBS ${SYSTEM_LIBS} ${ZLIB_LIBRARIES})\n"
+        "ENDIF()"
+    )
+    if old_libs in updated:
+        updated = updated.replace(old_libs, new_libs, 1)
+    updated = updated.replace("${CMAKE_SOURCE_DIR}/external/zlib", "${CC_SOURCE_DIR}/external/zlib")
+    if updated != text:
+        cmake_file.write_text(updated, encoding="utf-8")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("Usage: patch-mariadb-mingw.py <mariadb-connector-c-source-dir>")
-    header = Path(sys.argv[1]) / "libmariadb" / "secure" / "ma_schannel.h"
+    src_root = Path(sys.argv[1])
+    patch_libmariadb_cmake(src_root)
+    header = src_root / "libmariadb" / "secure" / "ma_schannel.h"
     if not header.is_file():
         return 0
     text = header.read_text(encoding="utf-8")
