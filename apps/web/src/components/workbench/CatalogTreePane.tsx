@@ -156,8 +156,29 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
   const [loadingAssetIds, setLoadingAssetIds] = useState<Record<string, boolean>>({});
   const [loadedKeys, setLoadedKeys] = useState<string[]>([]);
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
+  const [selectedNodeKey, setSelectedNodeKey] = useState<React.Key | null>(
+    selectedAsset ? `conn:${selectedAsset.id}` : null
+  );
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [treeSearch, setTreeSearch] = useState('');
+
+  useEffect(() => {
+    const activeId = selectedAsset?.id;
+    if (!activeId) {
+      setSelectedNodeKey((prev) => {
+        const s = prev ? String(prev) : '';
+        return s.startsWith('conn:') || s.startsWith('cat:') ? null : prev;
+      });
+      return;
+    }
+    setSelectedNodeKey((prev) => {
+      const s = prev ? String(prev) : '';
+      if (s === `conn:${activeId}` || s.startsWith(`cat:${activeId}::`)) {
+        return prev;
+      }
+      return `conn:${activeId}`;
+    });
+  }, [selectedAsset?.id]);
 
   const schemaMapByScopeRef = useRef<Record<string, Record<string, string[]>>>({});
   const groupsInitializedRef = useRef(false);
@@ -672,8 +693,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             </Tooltip>
           ) : null;
 
+        const nodeKey = catNodeKey(asset.id, node.id);
+        const isNodeSelected = selectedNodeKey === nodeKey;
+
         out.push({
-          key: catNodeKey(asset.id, node.id),
+          key: nodeKey,
           nodeType: 'catalog',
           asset,
           rawNode: node,
@@ -688,7 +712,8 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                     className={node.kind === 'column' || node.kind === 'index' ? 'qs-mono' : undefined}
                     style={{
                       fontSize: node.kind === 'column' ? 12 : 12.5,
-                      fontWeight: node.kind === 'database' || node.kind === 'schema' ? 600 : 400
+                      fontWeight: isNodeSelected || node.kind === 'database' || node.kind === 'schema' ? 600 : 400,
+                      color: isNodeSelected ? themeSpec.colors.accentText : undefined
                     }}
                   >
                     {node.name}
@@ -754,12 +779,14 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           continue;
         }
 
-        const isSelected = selectedAsset?.id === asset.id;
+        const connKey = `conn:${asset.id}`;
+        const isConnSelected = selectedNodeKey === connKey;
+        const isActiveAsset = selectedAsset?.id === asset.id;
         const isLoading = Boolean(loadingAssetIds[asset.id]);
         const isSsh = asset.assetKind === 'ssh';
 
         connNodes.push({
-          key: `conn:${asset.id}`,
+          key: connKey,
           nodeType: 'connection',
           asset,
           isLeaf: isSsh,
@@ -790,8 +817,12 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
                   <span
                     style={{
                       fontSize: 12.5,
-                      fontWeight: isSelected ? 600 : 500,
-                      color: isSelected ? themeSpec.colors.accent : themeSpec.colors.textPrimary,
+                      fontWeight: isConnSelected || isActiveAsset ? 600 : 500,
+                      color: isConnSelected
+                        ? themeSpec.colors.accentText
+                        : isActiveAsset
+                        ? themeSpec.colors.accent
+                        : themeSpec.colors.textPrimary,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap'
@@ -811,15 +842,24 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         continue;
       }
 
+      const groupKey = `group:${grp.id}`;
+      const isGroupSelected = selectedNodeKey === groupKey;
+
       result.push({
-        key: `group:${grp.id}`,
+        key: groupKey,
         nodeType: 'group',
         isLeaf: connNodes.length === 0,
         icon: <FolderOutlined style={{ color: themeSpec.colors.accent }} />,
         children: connNodes,
         title: (
           <div className="qs-tree-node-wrap">
-            <span style={{ fontWeight: 600, fontSize: 12.5, color: themeSpec.colors.textPrimary }}>
+            <span
+              style={{
+                fontWeight: 600,
+                fontSize: 12.5,
+                color: isGroupSelected ? themeSpec.colors.accentText : themeSpec.colors.textPrimary
+              }}
+            >
               {grp.name} ({grp.items.length})
             </span>
           </div>
@@ -833,6 +873,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     groupedSections,
     catalogByAsset,
     selectedAsset?.id,
+    selectedNodeKey,
     loadingAssetIds,
     themeSpec,
     iconForNode,
@@ -918,19 +959,26 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             treeData={treeData}
             loadedKeys={loadedKeys}
             expandedKeys={expandedKeys}
-            selectedKeys={selectedAsset ? [`conn:${selectedAsset.id}`] : []}
+            selectedKeys={selectedNodeKey ? [selectedNodeKey] : []}
             onExpand={(keys) => setExpandedKeys(keys)}
             loadData={handleLoadData}
             onSelect={(_, info) => {
               const node = info.node as unknown as CatalogTreeDataNode;
+              setSelectedNodeKey(node.key);
               if (node.asset) {
                 onSelectAsset(node.asset.id);
               }
               if (node.rawNode?.kind === 'database') {
                 onSelectDb(node.rawNode.database || node.rawNode.name);
+              } else if (node.rawNode?.database && node.rawNode.database !== selectedDb) {
+                onSelectDb(node.rawNode.database);
               }
             }}
+            onRightClick={({ node }) => {
+              setSelectedNodeKey(node.key);
+            }}
             onDoubleClick={(_, treeNode) => {
+              setSelectedNodeKey(treeNode.key);
               if (treeNode.nodeType === 'group') {
                 const k = String(treeNode.key);
                 setExpandedKeys((prev) =>
