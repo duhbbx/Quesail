@@ -5503,6 +5503,43 @@ void UiTest::querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
     draftEditor->undo();
     QCOMPARE(draftEditor->toPlainText(), starSql);
 
+    // Milestone 8: Optimizer static SQL lint engine + RexSimplify Quick-Fix + toggle.
+    {
+        draftEditor->setStaticLintEnabled(true);
+        QVERIFY(draftEditor->staticLintEnabled());
+        const auto lintCancel = std::make_shared<std::atomic_bool>(false);
+        const auto warnCheck = checkEditorSql(
+            "DELETE FROM available_accounts", draftEditor->databaseKind(), {}, {}, lintCancel,
+            nullptr, false, draftEditor->serverVersions(), {}, true);
+        const bool hasDmlWarn = std::any_of(warnCheck.diagnostics.cbegin(), warnCheck.diagnostics.cend(),
+            [](const SqlEditorDiagnostic &d) {
+                return d.ruleId == QLatin1String("lint.dml_without_where") &&
+                       d.severity == quesail::sql::compiler::DiagnosticSeverity::Warning &&
+                       d.warning && !d.error;
+            });
+        QVERIFY(hasDmlWarn);
+        const auto suppressed = checkEditorSql(
+            "DELETE FROM available_accounts", draftEditor->databaseKind(), {}, {}, lintCancel,
+            nullptr, false, draftEditor->serverVersions(), {}, false);
+        const bool anyLint = std::any_of(suppressed.diagnostics.cbegin(), suppressed.diagnostics.cend(),
+            [](const SqlEditorDiagnostic &d) { return d.ruleId.startsWith(QLatin1String("lint.")); });
+        QVERIFY(!anyLint);
+
+        const QString nullSql = "SELECT id FROM available_accounts WHERE id = NULL";
+        draftEditor->setPlainText(nullSql);
+        auto nullCur = draftEditor->textCursor();
+        nullCur.setPosition(nullSql.indexOf("= NULL") + 2);
+        draftEditor->setTextCursor(nullCur);
+        QVERIFY(draftEditor->triggerQuickFix());
+        QCOMPARE(draftEditor->toPlainText(), QString("SELECT id FROM available_accounts WHERE id IS NULL"));
+        draftEditor->undo();
+        QCOMPARE(draftEditor->toPlainText(), nullSql);
+
+        draftEditor->setStaticLintEnabled(false);
+        QVERIFY(!draftEditor->staticLintEnabled());
+        draftEditor->setStaticLintEnabled(true);
+    }
+
     const QString unformatted = "select id from available_accounts where id=1;";
     const auto querySql = pane->editor->toPlainText();
     draftEditor->setPlainText(unformatted);
@@ -6240,7 +6277,8 @@ void UiTest::scriptDdlDeclarationsParticipateInEditorChecks() {
   }));
   server.postgresMajor = 18;
   checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, server);
-  QVERIFY(checked.diagnostics.isEmpty());
+  QVERIFY(std::none_of(checked.diagnostics.cbegin(), checked.diagnostics.cend(),
+                       [](const auto &d) { return d.ruleId.isEmpty(); }));
   const QString oracle = "CREATE TABLE IF NOT EXISTS sample_table (id NUMBER);";
   server = compilerServerVersions(DatabaseKind::Oracle, DatabaseVersion::Auto, DatabaseVersion::Oracle19, "19.27.0");
   checked = checkEditorSql(oracle, DatabaseKind::Oracle, {}, {}, token, {}, false, server);

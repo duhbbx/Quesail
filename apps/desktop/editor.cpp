@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
@@ -1427,17 +1428,31 @@ void SqlEditor::resizeEvent(QResizeEvent *event) {
 }
 
 QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, int top) {
-  const auto ed = quesail::activeThemeSpec().editor;
-  bool problem = false, note = false, safety = false;
+  const auto spec = quesail::activeThemeSpec();
+  const auto &c = spec.colors;
+  const auto &ed = spec.editor;
+  bool problem = false, warn = false, safety = false, info = false, hint = false;
   for (const auto &mark : diagnostics_)
     if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
-      problem |= mark.error || mark.metadata;
-      note |= !mark.error && !mark.metadata;
+      const bool sevErr = mark.error || mark.metadata ||
+          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error;
+      const bool sevWarn = !sevErr &&
+          (mark.warning || mark.safety ||
+           mark.severity == quesail::sql::compiler::DiagnosticSeverity::Warning);
+      const bool sevHint = !sevErr && !sevWarn &&
+          mark.severity == quesail::sql::compiler::DiagnosticSeverity::Hint;
+      const bool sevInfo = !sevErr && !sevWarn && !sevHint;
+      problem |= sevErr;
+      warn |= sevWarn;
+      info |= sevInfo;
+      hint |= sevHint;
       safety |= mark.safety;
     }
   const auto center = top + fontMetrics().height() / 2.0;
-  if (problem || note) {
-    const QColor color(problem ? ed.gutterErrorMarker : ed.gutterWarningMarker);
+  if (problem || warn || info || hint) {
+    const QColor color(problem ? ed.gutterErrorMarker
+                               : warn ? ed.gutterWarningMarker
+                                      : info ? c.accent : c.textMuted);
     painter.setPen(color);
     painter.setBrush(color);
     if (safety && !problem) {
@@ -1463,7 +1478,10 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
     }
     return QColor(ed.gutterMarker);
   }
-  return QColor(problem ? ed.gutterErrorMarker : note ? ed.warningUnderline : ed.gutterMarker);
+  return QColor(problem ? ed.gutterErrorMarker
+                        : warn ? ed.warningUnderline
+                               : info ? c.accent
+                                      : hint ? c.textMuted : ed.gutterMarker);
 }
 
 void SqlEditor::markerClicked(const QTextBlock &block, Qt::KeyboardModifiers modifiers) {
@@ -1484,7 +1502,9 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
   SqlTextView::paintEvent(event);
-  const auto ed = quesail::activeThemeSpec().editor;
+  const auto spec = quesail::activeThemeSpec();
+  const auto &c = spec.colors;
+  const auto &ed = spec.editor;
   if(debugLine_>0 && !debugError_.isEmpty()){
     auto block=document()->findBlockByNumber(debugLine_-1);
     if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor(ed.errorBg));hint.setPen(QColor(ed.errorText));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
@@ -1506,12 +1526,21 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       if (mark.end <= block.position() ||
           mark.begin >= block.position() + block.length())
         continue;
-      const bool severe = mark.error || mark.metadata;
-      const bool thinWave = severe || mark.warning;
-      QPen underline(QColor(severe ? ed.errorUnderline : ed.warningUnderline),
-                     thinWave ? 1.3 : 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-      if (!severe)
+      using Sev = quesail::sql::compiler::DiagnosticSeverity;
+      const bool severe = mark.error || mark.metadata || mark.severity == Sev::Error;
+      const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
+      const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
+      const bool infoOnly = !severe && !warn && !hintOnly;
+      const bool thinWave = severe || warn || infoOnly;
+      const QColor uColor(severe ? ed.errorUnderline
+                                 : warn ? ed.warningUnderline
+                                        : infoOnly ? c.accent : c.textMuted);
+      QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
+                     hintOnly ? Qt::DotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      if (warn)
         underline.setDashPattern({2.0, 0.8});
+      else if (infoOnly)
+        underline.setDashPattern({2.0, 1.0});
       painter.setPen(underline);
       for (int i = 0; i < block.layout()->lineCount(); ++i) {
         const auto line = block.layout()->lineAt(i);
@@ -1529,15 +1558,19 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
                                      : qMin(line.height() - 2.3, line.ascent() + 2.3);
         const auto y = geometry.top() + line.y() + offset;
-        QPainterPath wave;
-        wave.moveTo(left, y);
-        int direction = 1;
-        for (qreal x = left; x < right; x += 4) {
-          const auto next = qMin(x + 4, right);
-          wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
-          direction = -direction;
+        if (hintOnly) {
+          painter.drawLine(QPointF(left, y), QPointF(right, y));
+        } else {
+          QPainterPath wave;
+          wave.moveTo(left, y);
+          int direction = 1;
+          for (qreal x = left; x < right; x += 4) {
+            const auto next = qMin(x + 4, right);
+            wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
+            direction = -direction;
+          }
+          painter.drawPath(wave);
         }
-        painter.drawPath(wave);
       }
     }
   }
@@ -2175,6 +2208,12 @@ void SqlEditor::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
   diagnosticController_->setQuerySafetyPolicy(policy);
 }
+void SqlEditor::setStaticLintEnabled(bool enabled) {
+  diagnosticController_->setStaticLintEnabled(enabled);
+}
+bool SqlEditor::staticLintEnabled() const {
+  return diagnosticController_->staticLintEnabled();
+}
 void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
   if (liveSafetyMarks_.isEmpty() && marks.isEmpty()) return;
   liveSafetyMarks_ = std::move(marks);
@@ -2357,13 +2396,19 @@ void SqlEditor::updateEditorSelections() {
     mark.cursor = QTextCursor(document());
     mark.cursor.setPosition(b);
     mark.cursor.setPosition(e, QTextCursor::KeepAnchor);
+    using Sev = quesail::sql::compiler::DiagnosticSeverity;
+    const bool isLintAdvisory = !diagnostic.ruleId.isEmpty() &&
+        !diagnostic.error && !diagnostic.warning && !diagnostic.metadata && !diagnostic.safety;
     // paintEvent owns these waves so Qt does not draw a second underline.
-    if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning) {
+    if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning && !isLintAdvisory) {
       mark.format.setUnderlineStyle(diagnostic.safety ? QTextCharFormat::WaveUnderline
                                                       : QTextCharFormat::DotLine);
       mark.format.setUnderlineColor(QColor(ed.warningUnderline));
     }
-    mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata ? ed.errorBg : ed.warningBg));
+    if (diagnostic.error || diagnostic.metadata)
+      mark.format.setBackground(QColor(ed.errorBg));
+    else if (diagnostic.warning || diagnostic.safety || diagnostic.severity == Sev::Warning || !isLintAdvisory)
+      mark.format.setBackground(QColor(ed.warningBg));
     selections << mark;
   }
   if(debugLine_>0){auto block=document()->findBlockByNumber(debugLine_-1);if(block.isValid()){QTextEdit::ExtraSelection execution;execution.cursor=QTextCursor(block);execution.format.setProperty(QTextFormat::FullWidthSelection,true);execution.format.setBackground(QColor(ed.debugLineBg));selections<<execution;}}
@@ -2598,6 +2643,34 @@ LocalSymbolResolution resolveLocalSymbol(const QString &sourceText,
   if (!comp) return out;
   out.info = quesail::sql::compiler::inspectSqlSymbol(
       profile.dialect, bytes.toStdString(), *comp, metadata ? &cat : nullptr, ctx, byteOffset);
+  if (out.info.kind == quesail::sql::compiler::SqlSymbolKind::Column && comp->syntaxValid &&
+      !comp->model.queries.empty()) {
+    std::optional<std::string> lineage;
+    for (const auto &q : comp->model.queries) {
+      for (std::size_t p = 0; p < q.projections.size(); ++p) {
+        const auto &proj = q.projections[p];
+        const bool byOffset = proj.expression < q.expressions.size() &&
+            q.expressions[proj.expression].origin.begin <= byteOffset &&
+            byteOffset <= q.expressions[proj.expression].origin.end;
+        const bool byName = !proj.alias.empty() && proj.alias == out.info.name;
+        const bool byExprName = !byName && proj.expression < q.expressions.size() &&
+            !q.expressions[proj.expression].name.empty() &&
+            q.expressions[proj.expression].name.back() == out.info.name;
+        if (byOffset || byName || byExprName) {
+          lineage = quesail::sql::optimizer::formatColumnLineage(q, p, comp->model);
+          if (lineage && !lineage->empty())
+            break;
+        }
+      }
+      if (lineage && !lineage->empty())
+        break;
+    }
+    if (lineage && !lineage->empty()) {
+      if (!out.info.documentation.empty())
+        out.info.documentation += '\n';
+      out.info.documentation += "Lineage: " + *lineage;
+    }
+  }
   if (out.info.definitionRange.end > out.info.definitionRange.begin &&
       out.info.definitionRange.end <= std::size_t(bytes.size())) {
     out.defBegin = QString::fromUtf8(bytes.constData(), int(out.info.definitionRange.begin)).size();
@@ -2644,18 +2717,33 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
             profile.dialect, bytes.toStdString(), lang, compilerMetadata_ ? &cat : nullptr, ctx)) {
       const auto computed = quesail::sql::compiler::computeSqlQuickFixes(
           profile.dialect, bytes.toStdString(), *comp, compilerMetadata_ ? &cat : nullptr, ctx, bytePos);
-      for (const auto &f : computed) {
-        SqlQuickFix mapped;
-        mapped.id = QString::fromStdString(f.id);
-        mapped.title = QString::fromStdString(f.title);
-        mapped.isPreferred = f.isPreferred;
-        for (const auto &e : f.edits) {
-          if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
-          const int b = QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
-          const int en = QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
-          mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
+      auto appendFixes = [&](const std::vector<quesail::sql::compiler::QuickFix> &fixes, bool checkCursorRange) {
+        for (const auto &f : fixes) {
+          SqlQuickFix mapped;
+          mapped.id = QString::fromStdString(f.id);
+          mapped.title = QString::fromStdString(f.title);
+          mapped.isPreferred = f.isPreferred;
+          bool overlapsPos = !checkCursorRange;
+          for (const auto &e : f.edits) {
+            if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
+            if (e.range.begin <= bytePos && bytePos <= e.range.end)
+              overlapsPos = true;
+            const int b = QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
+            const int en = QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+            mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
+          }
+          if (overlapsPos)
+            pushUnique(mapped);
         }
-        pushUnique(mapped);
+      };
+      appendFixes(computed, false);
+      if (diagnosticController_->staticLintEnabled() && comp->syntaxValid) {
+        for (const auto &ld : quesail::sql::optimizer::lintSql(
+                 profile.dialect, bytes.toStdString(), *comp,
+                 compilerMetadata_ ? &cat : nullptr, ctx)) {
+          if (ld.range.begin <= bytePos && bytePos <= ld.range.end)
+            appendFixes(ld.quickFixes, false);
+        }
       }
     }
   }
@@ -2846,10 +2934,11 @@ bool SqlEditor::viewportEvent(QEvent *event) {
     const auto text = inLineBounds ? diagnosticAtPosition(pos) : QString{};
     QToolTip::hideText();
     if (!text.isEmpty() && !completionList_->isVisible()) {
-      QStringList messages;bool error=false,metadata=false,safety=false,warning=false;
+      QStringList messages;bool error=false,metadata=false,safety=false,warning=false,lintAdvisory=false;
       QVector<QPair<QString, std::function<void()>>> fixActions;
       for(const auto &mark:diagnostics_)if(mark.begin<=pos && pos<mark.end) {
         error|=mark.error;metadata|=mark.metadata;safety|=mark.safety;warning|=mark.warning;
+        lintAdvisory|=!mark.ruleId.isEmpty();
         if(!messages.contains(mark.message))messages<<mark.message;
         for (const auto &f : mark.quickFixes) {
           if (fixActions.size() < 3)
@@ -2860,7 +2949,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       const auto title=metadata?quesail::trText(QStringLiteral("对象与元数据检查")):error?quesail::trText(QStringLiteral("SQL 语法与语义错误")):safety?quesail::trText(QStringLiteral("写入风险")):warning?quesail::trText(QStringLiteral("SQL 警告")):quesail::trText(QStringLiteral("SQL 检查说明"));
       const auto footer=quesail::trText(QString("第 %1 行 · 第 %2 列%3")).arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
         .arg(metadata ? quesail::trText(QStringLiteral(" · 依据本地目录快照")) : error || safety ? quesail::trText(QStringLiteral(" · 执行前检查"))
-                      : warning ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
+                      : (warning || lintAdvisory) ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()), fixActions);
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {

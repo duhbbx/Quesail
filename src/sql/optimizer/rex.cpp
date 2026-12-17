@@ -1530,27 +1530,46 @@ RexId RexArena::simplify(RexId id, const RexSimplifyContext &ctx, std::size_t de
       }
     }
 
-    // Pass 4: Merge `col = c1 OR col = c2 ...` -> `col IN (c1, c2, ...)`.
+    // Pass 4: Merge `col = c1 OR col = c2 ...` (and existing `col IN (...)`) -> `col IN (c1, c2, ...)`.
     if (!sawNull && terms.size() >= 2) {
+      auto extractColSimpleLiterals = [&](RexId tid, RexId &colOut, std::vector<RexId> &valsOut) -> bool {
+        const auto &tn = get(tid);
+        if (tn.kind == RexKind::Binary && tn.text == "=" && tn.args.size() == 2 &&
+            get(tn.args[0]).kind == RexKind::InputRef && isSimpleLiteral(get(tn.args[1]))) {
+          colOut = tn.args[0];
+          valsOut.push_back(tn.args[1]);
+          return true;
+        }
+        if (tn.kind == RexKind::InList && tn.args.size() >= 2 &&
+            get(tn.args[0]).kind == RexKind::InputRef) {
+          for (std::size_t k = 1; k < tn.args.size(); ++k) {
+            if (!isSimpleLiteral(get(tn.args[k])))
+              return false;
+          }
+          colOut = tn.args[0];
+          valsOut.insert(valsOut.end(), tn.args.begin() + 1, tn.args.end());
+          return true;
+        }
+        return false;
+      };
       std::vector<bool> merged(terms.size(), false);
       std::vector<RexId> rebuiltTerms;
       bool didMerge = false;
       for (std::size_t i = 0; i < terms.size(); ++i) {
         if (merged[i])
           continue;
-        const auto &ti = get(terms[i]);
-        if (ti.kind == RexKind::Binary && ti.text == "=" && ti.args.size() == 2 &&
-            get(ti.args[0]).kind == RexKind::InputRef && isSimpleLiteral(get(ti.args[1]))) {
-          const RexId targetCol = ti.args[0];
-          std::vector<RexId> values = {ti.args[1]};
+        RexId targetCol = 0;
+        std::vector<RexId> values;
+        if (extractColSimpleLiterals(terms[i], targetCol, values)) {
           std::vector<std::size_t> groupIdx = {i};
           for (std::size_t j = i + 1; j < terms.size(); ++j) {
             if (merged[j])
               continue;
-            const auto &tj = get(terms[j]);
-            if (tj.kind == RexKind::Binary && tj.text == "=" && tj.args.size() == 2 &&
-                structurallyEqual(tj.args[0], targetCol) && isSimpleLiteral(get(tj.args[1]))) {
-              values.push_back(tj.args[1]);
+            RexId otherCol = 0;
+            std::vector<RexId> otherVals;
+            if (extractColSimpleLiterals(terms[j], otherCol, otherVals) &&
+                structurallyEqual(otherCol, targetCol)) {
+              values.insert(values.end(), otherVals.begin(), otherVals.end());
               groupIdx.push_back(j);
             }
           }

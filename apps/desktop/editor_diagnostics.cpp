@@ -6,6 +6,7 @@
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/alias_references.hpp"
@@ -99,6 +100,8 @@ bool unknownQualifier(const Diagnostic &d) {
 }
 QString message(const Diagnostic &d) {
   const auto detail = QString::fromStdString(d.message).left(512);
+  if (!d.ruleId.empty())
+    return detail;
   switch (d.code) {
   case DiagnosticCode::ExpectedToken:
     if (detail.startsWith("疑似中文"))
@@ -174,6 +177,7 @@ public:
   quesail::MetadataSnapshotPtr snapshot;
   QVector<quesail::MetadataSnapshotPtr> related;
   quesail::QuerySafetyPolicy safety;
+  bool staticLint = true;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
     try {
@@ -190,7 +194,7 @@ public:
   }
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
-                                 versions, related);
+                                 versions, related, staticLint);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1) <=
@@ -231,7 +235,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const std::shared_ptr<std::atomic_bool> &cancel,
                               quesail::MetadataSnapshotPtr snapshot,
                               bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions,
-                              const QVector<quesail::MetadataSnapshotPtr> &related) {
+                              const QVector<quesail::MetadataSnapshotPtr> &related,
+                              bool staticLint) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -685,6 +690,43 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     }
     std::vector<bool> catalogMarks(c->diagnostics.size(), false);
     std::vector<bool> recoveredMarks(c->diagnostics.size(), false);
+    auto collectLint = [&](const quesail::sql::compiler::Compilation &comp,
+                           const std::string &compSql,
+                           std::size_t spanBegin,
+                           const quesail::MetadataCatalog *cat) {
+      if (!staticLint || options.shouldStop() || !comp.syntaxValid)
+        return;
+      const quesail::sql::optimizer::LintOptions lintOpts;
+      for (auto &ld : quesail::sql::optimizer::lintSql(
+               comp.dialect, compSql, comp, cat,
+               {database.toStdString(), schema.toStdString()}, lintOpts)) {
+        if (options.shouldStop() || c->diagnostics.size() >= options.limits.diagnostics)
+          break;
+        for (const auto &f : ld.quickFixes)
+          rawFixes.emplace_back(spanBegin, f);
+        ld.range.begin += spanBegin;
+        ld.range.end += spanBegin;
+        for (auto &f : ld.quickFixes) {
+          for (auto &ed : f.edits) {
+            ed.range.begin += spanBegin;
+            ed.range.end += spanBegin;
+          }
+        }
+        const bool duplicate = std::any_of(
+            c->diagnostics.begin(), c->diagnostics.end(),
+            [&](const auto &old) {
+              return old.ruleId == ld.ruleId &&
+                     old.range.begin == ld.range.begin &&
+                     old.range.end == ld.range.end &&
+                     old.message == ld.message;
+            });
+        if (!duplicate) {
+          c->diagnostics.push_back(std::move(ld));
+          catalogMarks.push_back(false);
+          recoveredMarks.push_back(false);
+        }
+      }
+    };
     if (usesScriptContext() && usableCatalog)
       for (std::size_t i = 0; i < c->diagnostics.size(); ++i) {
         const auto &d = c->diagnostics[i];
@@ -700,6 +742,10 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     if (!usesScriptContext() && !usableCatalog) {
       collectUnused(*c, 0);
       if (c->ok()) collectAliases(c->model, 0);
+      if (c && c->syntaxValid) {
+        collectFixes(*c, source, 0, nullptr);
+        collectLint(*c, source, 0, nullptr);
+      }
     }
     if (!usesScriptContext() && usableCatalog) {
       const auto compilerKind = dialect;
@@ -756,6 +802,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         if (!dml || !lex.diagnostics.empty())
           unknownContext = true;
       }
+      bool lintRan = false;
       if (safe) {
         if (c && c->syntaxValid)
           collectFixes(*c, source, 0, nullptr);
@@ -790,6 +837,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           if (!recovered) {
             collectUnused(*checked, span.begin);
             collectFixes(*checked, spanSql, span.begin, &catalog);
+            collectLint(*checked, spanSql, span.begin, &catalog);
+            lintRan = true;
             if (checked->ok()) {
               collectLinks(checked->model, span.begin, catalog);
               collectAliases(checked->model, span.begin);
@@ -849,6 +898,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           }
         }
       }
+      if (!lintRan && c && c->syntaxValid)
+        collectLint(*c, source, 0, nullptr);
     }
     // One linear UTF-8 -> UTF-16 boundary map, never a prefix scan for every
     // mark.
@@ -907,12 +958,15 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       mark.begin =
           offsets[int(std::min<std::size_t>(d.range.begin, bytes.size()))];
       mark.end = offsets[int(std::min<std::size_t>(d.range.end, bytes.size()))];
-      mark.warning = isScriptColumnConflict(d);
-      mark.error = !mark.warning && d.code != DiagnosticCode::UnsupportedSyntax &&
-                   d.code != DiagnosticCode::CursorRuntime &&
-                   d.code != DiagnosticCode::PreparedRuntime &&
-                   d.code != DiagnosticCode::DynamicSqlRuntime;
-      mark.metadata = catalogMarks[index] && !unknownQualifier(d);
+      const bool isLint = !d.ruleId.empty();
+      mark.warning = isLint ? (d.severity == DiagnosticSeverity::Warning)
+                            : isScriptColumnConflict(d);
+      mark.error = isLint ? (d.severity == DiagnosticSeverity::Error)
+                          : (!mark.warning && d.code != DiagnosticCode::UnsupportedSyntax &&
+                             d.code != DiagnosticCode::CursorRuntime &&
+                             d.code != DiagnosticCode::PreparedRuntime &&
+                             d.code != DiagnosticCode::DynamicSqlRuntime);
+      mark.metadata = !isLint && catalogMarks[index] && !unknownQualifier(d);
       if (mark.metadata)
         mark.error = false;
       mark.severity = d.severity;
@@ -988,12 +1042,18 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         const bool overlaps = std::any_of(candidate.edits.cbegin(), candidate.edits.cend(), [&](const auto &e) {
           return (e.begin <= mark.end && mark.begin <= e.end);
         });
-        if (overlaps) mark.quickFixes.push_back(candidate);
+        const bool exists = std::any_of(mark.quickFixes.cbegin(), mark.quickFixes.cend(), [&](const auto &q) {
+          return q.id == candidate.id && q.title == candidate.title;
+        });
+        if (overlaps && !exists) mark.quickFixes.push_back(candidate);
       }
       out.diagnostics << mark;
       if (mark.metadata)
         ++metadataIssues;
-      else if (mark.error)
+      else if (isLint) {
+        if (mark.error)
+          ++errors;
+      } else if (mark.error)
         ++errors;
       else if (mark.warning)
         ++scriptWarnings;
@@ -1115,6 +1175,13 @@ void SqlDiagnosticController::setQuerySafetyPolicy(const quesail::QuerySafetyPol
   waiting_ = false;
   invalidate();
 }
+void SqlDiagnosticController::setStaticLintEnabled(bool enabled) {
+  if (staticLintEnabled_ == enabled)
+    return;
+  staticLintEnabled_ = enabled;
+  waiting_ = false;
+  invalidate();
+}
 void SqlDiagnosticController::invalidate() {
   ++revision_;
   if (cancel_)
@@ -1152,6 +1219,7 @@ void SqlDiagnosticController::launch() {
   task->snapshot = snapshot_;
   task->related = related_;
   task->safety = safety_;
+  task->staticLint = staticLintEnabled_;
   connect(
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {

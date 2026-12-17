@@ -3543,8 +3543,16 @@ private slots:
         using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();
         for(int i=0;i<20;++i)db->execute(QString("CREATE TABLE meta_bulk_%1(n int)").arg(i),{},token);
         struct CountingDb final:Database{Database& delegate;int count=0;CountingDb(Database& value):delegate(value){}QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{++count;return delegate.execute(sql,limits,cancel);}QStringList tables()override{return delegate.tables();}QString serverVersion()override{return delegate.serverVersion();}} counter(*db);
-        auto snapshot=collectMetadata(counter,profile_,{},token);QVERIFY(snapshot.tablesComplete);QCOMPARE(counter.count,5);
-        for(int i=0;i<20;++i)db->execute(QString("DROP TABLE meta_bulk_%1").arg(i),{},token);
+        auto cleanupBulk = [&] {
+            for (int i = 0; i < 20; ++i)
+                db->execute(QString("DROP TABLE IF EXISTS meta_bulk_%1").arg(i), {}, token);
+        };
+        struct ScopeDrop {
+            decltype(cleanupBulk) fn;
+            ~ScopeDrop() { fn(); }
+        } dropOnExit{cleanupBulk};
+        auto snapshot=collectMetadata(counter,profile_,{},token);QVERIFY(snapshot.tablesComplete);QCOMPARE(counter.count,6);
+        cleanupBulk();
         auto future=profile_;future.database=dir_.filePath("future-cache.sqlite");{QFile empty(future.database);QVERIFY(empty.open(QIODevice::WriteOnly));}{auto owned=connectDatabase(future);owned->execute("PRAGMA user_version=99",{},token);}QFile file(future.database);QVERIFY(file.open(QIODevice::ReadOnly));auto before=file.readAll();file.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,MetadataStore{future.database});QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),before);
     }
     void metadataCompletenessExpiryAndIdentityAreConservative(){

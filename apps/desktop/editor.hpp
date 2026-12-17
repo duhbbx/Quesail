@@ -189,6 +189,8 @@ public:
     void setEmacsKeybindingsEnabled(bool enabled);
     bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
+    void setStaticLintEnabled(bool enabled);
+    bool staticLintEnabled() const;
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;

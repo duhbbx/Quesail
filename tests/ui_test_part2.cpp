@@ -164,9 +164,11 @@ void UiTest::calciteEditorSyntaxAndCompletionFollowAnalysisContext() {
     editor.setPlainText("SELECT * FROM (VALUES (1,2,3)) s(id,q1,q2) "
                         "UNPIVOT INCLUDE NULLS (total FOR label IN (q1,q2)) u");
     QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("未发现问题"),3000);
-    QVERIFY(editor.diagnostics().isEmpty());
+    QVERIFY(std::none_of(editor.diagnostics().cbegin(), editor.diagnostics().cend(),
+                         [](const auto &d) { return d.ruleId.isEmpty(); }));
     editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
-    QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(editor.diagnostics().cbegin(), editor.diagnostics().cend(),
+                                         [](const auto &d) { return d.ruleId.isEmpty(); }), 3000);
     editor.setDiagnosticContext(quesail::DatabaseKind::OceanBaseOracle);
     editor.setPlainText("SELECT rownu");
     editor.moveCursor(QTextCursor::End);
