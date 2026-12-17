@@ -547,6 +547,180 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
                  {{e.origin, replacement}}});
       }
     }
+
+    // 4c. Qualify unqualified column references in the active statement scope
+    for (const auto &stmt : compilation.model.queries) {
+      if (stmt.tables.empty() || !hasRangeOverlap(stmt.origin, cursor)) continue;
+      auto tableQualifier = [&](std::size_t idx) -> std::string {
+        if (idx >= stmt.tables.size() || stmt.tables[idx].pseudo) return {};
+        const auto &t = stmt.tables[idx];
+        if (!t.alias.empty()) return t.alias;
+        if (!t.name.empty()) return t.name.back();
+        return {};
+      };
+
+      std::vector<TextEdit> edits;
+      std::set<std::size_t> seenPos;
+      for (const auto &e : stmt.expressions) {
+        if (e.kind != ExprKind::Name || e.name.size() != 1 || e.outputColumn.has_value())
+          continue;
+        if (e.origin.end <= e.origin.begin || e.origin.end > source.size()) continue;
+        if (!seenPos.insert(e.origin.begin).second) continue;
+
+        std::optional<std::size_t> targetTbl;
+        if (e.binding && e.binding->scope == stmt.id && e.binding->table < stmt.tables.size()) {
+          targetTbl = e.binding->table;
+        } else if (stmt.tables.size() == 1 && !stmt.tables[0].pseudo) {
+          targetTbl = 0;
+        } else {
+          std::optional<std::size_t> uniqueMatch;
+          bool ambiguous = false;
+          for (std::size_t ti = 0; ti < stmt.tables.size(); ++ti) {
+            const auto &def = stmt.tables[ti].definition;
+            if (!def) continue;
+            for (const auto &col : def->columns) {
+              if (asciiSame(col.name, e.name.front())) {
+                if (!uniqueMatch) uniqueMatch = ti;
+                else if (*uniqueMatch != ti) {
+                  ambiguous = true;
+                  break;
+                }
+              }
+            }
+            if (ambiguous) break;
+          }
+          if (!ambiguous && uniqueMatch) targetTbl = uniqueMatch;
+        }
+        if (!targetTbl) continue;
+        const std::string q = tableQualifier(*targetTbl);
+        if (q.empty()) continue;
+        edits.push_back({{e.origin.begin, e.origin.begin}, formatIdent(dialect, q) + "."});
+      }
+      if (!edits.empty()) {
+        std::sort(edits.begin(), edits.end(), [](const TextEdit &a, const TextEdit &b) {
+          return a.range.begin < b.range.begin;
+        });
+        pushFix({"fix.qualify_columns",
+                 "Qualify unqualified column references",
+                 false,
+                 std::move(edits)});
+      }
+    }
+
+    // 4d. Convert comma join in FROM to explicit INNER JOIN ... ON ...
+    for (const auto &stmt : compilation.model.queries) {
+      if (stmt.tables.size() != 2 || stmt.relations.size() != 2 || !stmt.relations[1].comma ||
+          stmt.where == 0 || !hasRangeOverlap(stmt.origin, cursor)) {
+        continue;
+      }
+      auto tableRange = [&](const ModelTable &t) -> SourceRange {
+        SourceRange r = t.sourceNameOrigin;
+        if (t.aliasOrigin.end > t.aliasOrigin.begin) {
+          r.end = std::max(r.end, t.aliasOrigin.end);
+        }
+        return r;
+      };
+      const SourceRange t0 = tableRange(stmt.tables[0]);
+      const SourceRange t1 = tableRange(stmt.tables[1]);
+      if (t0.end <= t0.begin || t1.end <= t1.begin || t1.begin <= t0.end) continue;
+
+      std::optional<SourceRange> commaRange;
+      for (const auto &tk : compilation.tokens) {
+        if (tk.kind == TokenKind::Symbol && tk.value == "," &&
+            tk.range.begin >= t0.end && tk.range.end <= t1.begin) {
+          commaRange = tk.range;
+          break;
+        }
+      }
+      if (!commaRange) continue;
+
+      // Collect top-level AND conjuncts from WHERE
+      std::vector<ExprId> conjuncts;
+      std::function<void(ExprId)> collectAnd = [&](ExprId id) {
+        if (id == 0 || id >= stmt.expressions.size()) return;
+        const auto &e = stmt.expressions[id];
+        if (e.kind == ExprKind::Binary && asciiSame(e.value, "AND") && e.operands.size() == 2) {
+          collectAnd(e.operands[0]);
+          collectAnd(e.operands[1]);
+          return;
+        }
+        conjuncts.push_back(id);
+      };
+      collectAnd(stmt.where);
+
+      auto tableRefIndex = [&](ExprId id) -> std::optional<std::size_t> {
+        if (id == 0 || id >= stmt.expressions.size()) return std::nullopt;
+        const auto &e = stmt.expressions[id];
+        if (e.kind != ExprKind::Name) return std::nullopt;
+        if (e.binding && e.binding->scope == stmt.id && e.binding->table < 2) {
+          return e.binding->table;
+        }
+        if (e.name.size() >= 2) {
+          const std::string &qual = e.name[e.name.size() - 2];
+          for (std::size_t ti = 0; ti < 2; ++ti) {
+            const std::string tAlias = stmt.tables[ti].alias;
+            const std::string tName =
+                stmt.tables[ti].name.empty() ? std::string{} : stmt.tables[ti].name.back();
+            if ((!tAlias.empty() && asciiSame(qual, tAlias)) ||
+                (!tName.empty() && asciiSame(qual, tName))) {
+              return ti;
+            }
+          }
+        }
+        return std::nullopt;
+      };
+
+      std::optional<std::size_t> joinCondIdx;
+      for (std::size_t ci = 0; ci < conjuncts.size(); ++ci) {
+        const auto &ce = stmt.expressions[conjuncts[ci]];
+        if (ce.kind != ExprKind::Binary || ce.value != "=" || ce.operands.size() != 2) continue;
+        const auto lhsT = tableRefIndex(ce.operands[0]);
+        const auto rhsT = tableRefIndex(ce.operands[1]);
+        if (lhsT && rhsT && *lhsT != *rhsT) {
+          joinCondIdx = ci;
+          break;
+        }
+      }
+      if (!joinCondIdx) continue;
+
+      const SourceRange condOrigin = stmt.expressions[conjuncts[*joinCondIdx]].origin;
+      const std::string condSql = sliceRange(source, condOrigin);
+      if (condSql.empty()) continue;
+
+      std::optional<SourceRange> removeRange;
+      if (conjuncts.size() == 1) {
+        for (const auto &tk : compilation.tokens) {
+          if (tk.kind == TokenKind::Word && asciiSame(tk.value, "WHERE") &&
+              tk.range.begin >= t1.end && tk.range.end <= condOrigin.begin) {
+            std::size_t delBegin = tk.range.begin;
+            if (delBegin > t1.end && source[delBegin - 1] == ' ') --delBegin;
+            removeRange = SourceRange{delBegin, condOrigin.end};
+            break;
+          }
+        }
+      } else if (*joinCondIdx == 0) {
+        const SourceRange nextOrigin = stmt.expressions[conjuncts[1]].origin;
+        if (nextOrigin.begin > condOrigin.end) {
+          removeRange = SourceRange{condOrigin.begin, nextOrigin.begin};
+        }
+      } else {
+        const SourceRange prevOrigin = stmt.expressions[conjuncts[*joinCondIdx - 1]].origin;
+        if (condOrigin.begin > prevOrigin.end) {
+          removeRange = SourceRange{prevOrigin.end, condOrigin.end};
+        }
+      }
+      if (!removeRange || removeRange->begin < t1.end) continue;
+
+      std::vector<TextEdit> edits;
+      const bool needTrailingSpace = commaRange->end < t1.begin && source[commaRange->end] != ' ';
+      edits.push_back({*commaRange, needTrailingSpace ? " INNER JOIN " : " INNER JOIN"});
+      edits.push_back({{t1.end, t1.end}, " ON " + condSql});
+      edits.push_back({*removeRange, ""});
+      pushFix({"fix.comma_join_to_inner_join",
+               "Convert comma join to explicit INNER JOIN",
+               false,
+               std::move(edits)});
+    }
   }
 
   return fixes;

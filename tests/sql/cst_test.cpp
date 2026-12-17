@@ -1,5 +1,8 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -159,12 +162,160 @@ void testLocalErrorRecoveryPreservesSubsequentStatements() {
   }
 }
 
+std::string applyEditsDescending(std::string source, std::vector<compiler::TextEdit> edits) {
+  std::sort(edits.begin(), edits.end(), [](const auto &a, const auto &b) {
+    if (a.range.begin != b.range.begin) return a.range.begin > b.range.begin;
+    return a.range.end > b.range.end;
+  });
+  for (const auto &e : edits) {
+    source.replace(e.range.begin, e.range.end - e.range.begin, e.replacement);
+  }
+  return source;
+}
+
+void testCstRangeFormatting() {
+  const std::string stmt1 = "select   1   as   keep_me_untouched;\n\n";
+  const std::string stmt2 = "select id,name from users where active=1 order by id;";
+  const std::string stmt3 = "\n\n  select   2  as  also_untouched;";
+  const std::string full = stmt1 + stmt2 + stmt3;
+
+  const std::size_t selBegin = stmt1.size() + 5;
+  const std::size_t selEnd = stmt1.size() + 18;
+  const auto res = compiler::formatSqlRange(Dialect::PostgreSQL, full, {selBegin, selEnd});
+  assert(res.ok());
+  assert(res.sql.rfind(stmt1, 0) == 0);
+  assert(res.sql.size() > stmt1.size() + stmt3.size());
+  assert(res.sql.compare(res.sql.size() - stmt3.size(), stmt3.size(), stmt3) == 0);
+  // Target middle statement should have canonical formatting applied.
+  assert(res.sql.find("FROM users") != std::string::npos);
+  assert(res.sql.find("keep_me_untouched") != std::string::npos);
+  assert(res.sql.find("also_untouched") != std::string::npos);
+}
+
+void testCstFoldingBreadcrumbsAndSelection() {
+  const std::string sql =
+      "WITH active_users AS (\n"
+      "  SELECT id, org_id\n"
+      "  FROM users\n"
+      "  WHERE active = 1\n"
+      ")\n"
+      "SELECT u.id\n"
+      "FROM active_users u\n"
+      "INNER JOIN orgs o ON u.org_id = o.id\n"
+      "WHERE o.enabled = 1;\n";
+
+  const auto parsed = parseSqlCst(Dialect::PostgreSQL, sql);
+  const auto red = parsed.redRoot();
+  const auto folds = computeCstFoldRegions(*red, sql);
+  bool hasWith = false, hasCte = false, hasSubquery = false, hasStmt = false;
+  for (const auto &f : folds) {
+    assert(f.range.begin < f.range.end && f.range.end <= sql.size());
+    if (f.kind == SyntaxKind::WithClause) hasWith = true;
+    if (f.kind == SyntaxKind::CteDefinition) hasCte = true;
+    if (f.kind == SyntaxKind::SubqueryExpression) hasSubquery = true;
+    if (f.kind == SyntaxKind::Statement) hasStmt = true;
+  }
+  assert(hasWith && hasCte && hasSubquery && hasStmt);
+
+  const std::size_t off = sql.find("active = 1");
+  assert(off != std::string::npos);
+  const auto crumbs = computeCstBreadcrumbs(*red, off, sql);
+  assert(crumbs.size() >= 4);
+  assert(crumbs.front().kind == SyntaxKind::Statement);
+  assert(crumbs.back().kind == SyntaxKind::WhereClause);
+
+  const auto chain = computeCstSelectionChain(*red, {off, off + 6});
+  assert(chain.size() >= 3);
+  for (std::size_t i = 1; i < chain.size(); ++i) {
+    assert(chain[i].begin <= chain[i - 1].begin);
+    assert(chain[i].end >= chain[i - 1].end);
+    assert((chain[i].end - chain[i].begin) > (chain[i - 1].end - chain[i - 1].begin));
+  }
+}
+
+void testMultiStepSemanticRefactorings() {
+  // Setup small catalog for unambiguous column resolution
+  compiler::MemoryCatalog catalog;
+  compiler::TableDefinition usersDef;
+  usersDef.name = "users";
+  usersDef.columns.push_back({"id", compiler::ValueType::Integer});
+  usersDef.columns.push_back({"email", compiler::ValueType::String});
+  usersDef.columns.push_back({"org_id", compiler::ValueType::Integer});
+  catalog.tables.push_back(usersDef);
+
+  compiler::TableDefinition orgsDef;
+  orgsDef.name = "orgs";
+  orgsDef.columns.push_back({"id", compiler::ValueType::Integer});
+  orgsDef.columns.push_back({"title", compiler::ValueType::String});
+  catalog.tables.push_back(orgsDef);
+
+  // 1. fix.qualify_columns
+  {
+    const std::string sql =
+        "SELECT email, title FROM users u JOIN orgs o ON u.org_id = o.id WHERE org_id > 0";
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    assert(comp != nullptr);
+    const auto fixes = compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog, {}, 10);
+    bool found = false;
+    for (const auto &f : fixes) {
+      if (f.id == "fix.qualify_columns") {
+        found = true;
+        const std::string rewritten = applyEditsDescending(sql, f.edits);
+        assert(rewritten ==
+               "SELECT u.email, o.title FROM users u JOIN orgs o ON u.org_id = o.id WHERE u.org_id > 0");
+      }
+    }
+    assert(found);
+  }
+
+  // 2a. fix.comma_join_to_inner_join (sole WHERE predicate)
+  {
+    const std::string sql = "SELECT u.id, o.title FROM users u, orgs o WHERE u.org_id = o.id";
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    const auto fixes = compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog, {}, 25);
+    bool found = false;
+    for (const auto &f : fixes) {
+      if (f.id == "fix.comma_join_to_inner_join") {
+        found = true;
+        const std::string rewritten = applyEditsDescending(sql, f.edits);
+        assert(rewritten == "SELECT u.id, o.title FROM users u INNER JOIN orgs o ON u.org_id = o.id");
+        const auto recompiled = compiler::compile(Dialect::PostgreSQL, rewritten, {}, &catalog);
+        assert(recompiled && recompiled->ok());
+      }
+    }
+    assert(found);
+  }
+
+  // 2b. fix.comma_join_to_inner_join (conjunctive WHERE predicate)
+  {
+    const std::string sql =
+        "SELECT u.id FROM users u, orgs o WHERE u.org_id = o.id AND o.id > 5";
+    const auto comp = compiler::compile(Dialect::PostgreSQL, sql, {}, &catalog);
+    const auto fixes = compiler::computeSqlQuickFixes(Dialect::PostgreSQL, sql, *comp, &catalog, {}, 20);
+    bool found = false;
+    for (const auto &f : fixes) {
+      if (f.id == "fix.comma_join_to_inner_join") {
+        found = true;
+        const std::string rewritten = applyEditsDescending(sql, f.edits);
+        assert(rewritten ==
+               "SELECT u.id FROM users u INNER JOIN orgs o ON u.org_id = o.id WHERE o.id > 5");
+        const auto recompiled = compiler::compile(Dialect::PostgreSQL, rewritten, {}, &catalog);
+        assert(recompiled && recompiled->ok());
+      }
+    }
+    assert(found);
+  }
+}
+
 } // namespace
 
 int main() {
   testLosslessRoundTripAcrossDialects();
   testStructureClausesAndRedNavigation();
   testLocalErrorRecoveryPreservesSubsequentStatements();
-  std::cout << "quesail-sql-cst-tests (Phase 28) passed\n";
+  testCstRangeFormatting();
+  testCstFoldingBreadcrumbsAndSelection();
+  testMultiStepSemanticRefactorings();
+  std::cout << "quesail-sql-cst-tests (Phases 28-29) passed\n";
   return 0;
 }

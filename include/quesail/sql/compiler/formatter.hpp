@@ -53,4 +53,7 @@ struct FormatResult {
 FormatResult formatSql(Dialect, std::string source,
                        const FormatStyle &style = {},
                        FormatOptions options = {});
+FormatResult formatSqlRange(Dialect, std::string source, SourceRange range,
+                            const FormatStyle &style = {},
+                            FormatOptions options = {});
 } // namespace quesail::sql::compiler

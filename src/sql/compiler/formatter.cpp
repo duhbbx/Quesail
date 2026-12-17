@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include "db2_registers.hpp"
 #include "firebird_session.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
@@ -2754,5 +2755,65 @@ FormatResult runFormat(Dialect dialect, std::string source,
 FormatResult formatSql(Dialect dialect, std::string source,
                        const FormatStyle &style, FormatOptions options) {
   return runFormat(dialect, std::move(source), style, std::move(options), 0);
+}
+
+FormatResult formatSqlRange(Dialect dialect, std::string source, SourceRange range,
+                            const FormatStyle &style, FormatOptions options) {
+  const std::size_t n = source.size();
+  const std::size_t selBegin = std::min(range.begin, n);
+  const std::size_t selEnd = std::max(selBegin, std::min(range.end, n));
+  if (selBegin >= selEnd) {
+    FormatResult unchanged;
+    unchanged.sql = std::move(source);
+    unchanged.syntaxSupported = true;
+    return unchanged;
+  }
+
+  const auto cst = cst::parseSqlCst(dialect, source, options.language);
+  const auto root = cst.redRoot();
+  std::optional<std::size_t> targetBegin;
+  std::optional<std::size_t> targetEnd;
+  if (root) {
+    for (const auto &child : root->children()) {
+      if (child->kind() != cst::SyntaxKind::Statement) continue;
+      const SourceRange full = child->fullRange();
+      const SourceRange text = child->textRange();
+      if (full.end <= selBegin || full.begin >= selEnd) continue;
+      if (text.end <= text.begin) continue;
+      targetBegin = targetBegin ? std::min(*targetBegin, text.begin) : text.begin;
+      targetEnd = targetEnd ? std::max(*targetEnd, text.end) : text.end;
+    }
+  }
+
+  if (!targetBegin || !targetEnd || *targetBegin >= *targetEnd) {
+    FormatResult unchanged;
+    unchanged.sql = std::move(source);
+    unchanged.syntaxSupported = true;
+    return unchanged;
+  }
+
+  const std::size_t b = *targetBegin;
+  const std::size_t e = *targetEnd;
+  FormatResult sub = formatSql(dialect, source.substr(b, e - b), style, std::move(options));
+  if (!sub.ok()) {
+    for (auto &d : sub.diagnostics) {
+      d.range.begin += b;
+      d.range.end += b;
+    }
+    return sub;
+  }
+
+  FormatResult out;
+  out.sql.reserve(b + sub.sql.size() + (n - e));
+  out.sql.append(source, 0, b);
+  out.sql.append(sub.sql);
+  out.sql.append(source, e, n - e);
+  out.syntaxSupported = sub.syntaxSupported;
+  out.mapping.reserve(sub.mapping.size());
+  for (const auto &m : sub.mapping) {
+    out.mapping.push_back(
+        {{m.before.begin + b, m.before.end + b}, {m.after.begin + b, m.after.end + b}});
+  }
+  return out;
 }
 } // namespace quesail::sql::compiler
