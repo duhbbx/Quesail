@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -83,5 +85,90 @@ func TestUDSClientFramingAndRPCErrors(t *testing.T) {
 	var rpcErr *RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeReadOnlyViolation {
 		t.Fatalf("expected ErrCodeReadOnlyViolation, got %v", err)
+	}
+	_ = client.Close()
+}
+
+func TestUDSClientMultiplexConcurrentCalls(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "qwmux-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "w.sock")
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("Listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var accepts atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				var writeMu sync.Mutex
+				for {
+					raw, err := ReadFrame(c)
+					if err != nil {
+						return
+					}
+					var req rpcRequest
+					_ = json.Unmarshal(raw, &req)
+					go func(id uint64) {
+						// Delay even IDs longer to verify out-of-order response matching.
+						if id%2 == 0 {
+							time.Sleep(15 * time.Millisecond)
+						}
+						resp := rpcResponse{
+							JSONRPC: "2.0",
+							ID:      id,
+							Result:  json.RawMessage(`{"status":"ok","version":"0.61.0-mux","fastWorkers":8,"queryWorkers":32}`),
+						}
+						out, _ := json.Marshal(resp)
+						writeMu.Lock()
+						_ = WriteFrame(c, out)
+						writeMu.Unlock()
+					}(req.ID)
+				}
+			}(conn)
+		}
+	}()
+
+	client := NewUDSClient(sock)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := client.Ping(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if res.Version != "0.61.0-mux" {
+				errs <- errors.New("unexpected ping version: " + res.Version)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent mux call failed: %v", err)
+	}
+	if got := accepts.Load(); got != 1 {
+		t.Fatalf("expected 1 persistent UDS connection for 20 concurrent fast-lane calls, got %d", got)
 	}
 }

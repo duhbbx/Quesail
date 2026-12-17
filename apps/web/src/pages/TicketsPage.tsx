@@ -36,6 +36,7 @@ import {
   WarningOutlined
 } from '@ant-design/icons';
 import { api } from '../api/client';
+import { realtimeEvents } from '../api/realtime';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
 import type {
@@ -676,19 +677,33 @@ export const TicketsPage: React.FC = () => {
     void refreshPendingApprovalCount();
   };
 
+  const detailTicketIdRef = useRef<string | undefined>(undefined);
+  detailTicketIdRef.current = detailTicket?.id;
+
+  useEffect(() => {
+    const unsubUpdated = realtimeEvents.on('ticket.updated', () => {
+      void loadTickets();
+    });
+    const unsubExecLog = realtimeEvents.on<{
+      ticketId?: string;
+      event?: string;
+      data?: unknown;
+    }>('ticket.exec_log', (payload) => {
+      if (!payload?.ticketId || payload.ticketId !== detailTicketIdRef.current) return;
+      const detailText =
+        typeof payload.data === 'string' ? payload.data : JSON.stringify(payload.data || {});
+      setSseLogs((prev) => [...prev, `[${payload.event || 'exec'}] ${detailText}`]);
+    });
+    return () => {
+      unsubUpdated();
+      unsubExecLog();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleExecute = async () => {
     if (!detailTicket) return;
     setSseLogs([`[${new Date().toLocaleTimeString()}] 开始通过 C++ Worker 独立短连接执行工单 ${detailTicket.ticketNo}`]);
-
-    try {
-      const es = new EventSource(`/api/v1/tickets/${detailTicket.id}/events`);
-      es.onmessage = (ev) => {
-        setSseLogs((prev) => [...prev, ev.data]);
-      };
-      es.onerror = () => es.close();
-    } catch {
-      // EventSource unsupported or failed
-    }
 
     const updated = await api.executeTicket(detailTicket.id);
     setSseLogs((prev) => [

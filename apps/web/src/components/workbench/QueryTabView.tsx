@@ -57,6 +57,7 @@ import {
 } from '@ant-design/icons';
 import { Statistic } from 'antd';
 import { api } from '../../api/client';
+import { sqlLspClient } from '../../api/sqlLspClient';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type {
@@ -409,33 +410,92 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     }
   }, [asset, database, metadataStatus?.ready, metadataStatus?.loading, metadataStatus?.failed, onRefreshMetadata]);
 
-  // Debounced live C++ SQL diagnostics (with catalog metadata awareness)
+  const docVersionRef = useRef(0);
+
+  // Receive pushed diagnostics from SQL LSP WebSocket when connected
   useEffect(() => {
-    if (!asset) return;
-    if (!sql.trim()) {
+    return sqlLspClient.onDiagnostics(tabKey, (ev) => {
+      if (ev.version !== docVersionRef.current) return;
+      setDiagnostics(ev.diagnostics || []);
+      setDiagMetaInfo({
+        fresh: Boolean(ev.metadataFresh),
+        objectCount: Number(ev.catalogObjectCount || 0)
+      });
+    });
+  }, [tabKey]);
+
+  // Notify LSP server when tab unmounts
+  useEffect(() => {
+    return () => {
+      sqlLspClient.closeDoc(tabKey);
+    };
+  }, [tabKey]);
+
+  // Live C++ SQL diagnostics via SQL LSP WebSocket (or AbortController + docVersion guarded HTTP fallback)
+  useEffect(() => {
+    const version = ++docVersionRef.current;
+    if (!asset) {
       setDiagnostics([]);
       setDiagMetaInfo({ fresh: false, objectCount: 0 });
       return;
     }
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.diagnoseSql(asset.id, {
-          driver: asset.driverKey,
+    if (!sql.trim()) {
+      setDiagnostics([]);
+      setDiagMetaInfo({ fresh: false, objectCount: 0 });
+      if (sqlLspClient.isConnected()) {
+        sqlLspClient.syncDoc({
+          tabId: tabKey,
+          assetId: asset.id,
           database,
           schema: schema || undefined,
+          version,
           sql
         });
-        setDiagnostics(res.diagnostics || []);
-        setDiagMetaInfo({
-          fresh: Boolean(res.metadataFresh),
-          objectCount: Number(res.catalogObjectCount || 0)
-        });
+      }
+      return;
+    }
+
+    if (sqlLspClient.isConnected()) {
+      sqlLspClient.syncDoc({
+        tabId: tabKey,
+        assetId: asset.id,
+        database,
+        schema: schema || undefined,
+        version,
+        sql
+      });
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.diagnoseSql(
+          asset.id,
+          {
+            driver: asset.driverKey,
+            database,
+            schema: schema || undefined,
+            sql
+          },
+          ctrl.signal
+        );
+        if (!ctrl.signal.aborted && docVersionRef.current === version) {
+          setDiagnostics(res.diagnostics || []);
+          setDiagMetaInfo({
+            fresh: Boolean(res.metadataFresh),
+            objectCount: Number(res.catalogObjectCount || 0)
+          });
+        }
       } catch {
-        // silent for background lint
+        // silent for background lint / cancellation
       }
     }, 450);
-    return () => window.clearTimeout(timer);
-  }, [asset, database, schema, sql, metadataStatus?.ready, metadataStatus?.objectCount]);
+    return () => {
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [asset, database, metadataStatus?.objectCount, metadataStatus?.ready, schema, sql, tabKey]);
 
   const handleRequestCompletions = useCallback(
     async ({
@@ -450,7 +510,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       signal?: AbortSignal;
     }) => {
       if (!asset) return null;
-      return api.completeSql(
+      return sqlLspClient.requestCompletion(
+        tabKey,
         asset.id,
         {
           driver: asset.driverKey,
@@ -459,12 +520,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           sql: docSql,
           cursor,
           maxItems: 128,
-          automatic: !explicit
+          automatic: !explicit,
+          version: docVersionRef.current
         },
         signal
       );
     },
-    [asset, database, schema]
+    [asset, database, schema, tabKey]
   );
 
   const jumpEditorTo = useCallback((line: number) => {
@@ -595,15 +657,16 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const handleLookupSymbol = useCallback(
     async ({ sql: docSql, cursor }: { sql: string; cursor: number }) => {
       if (!asset) return null;
-      return api.lookupSymbol(asset.id, {
+      return sqlLspClient.requestHover(tabKey, asset.id, {
         driver: asset.driverKey,
         database,
         schema: schema || undefined,
         sql: docSql,
-        cursor
+        cursor,
+        version: docVersionRef.current
       });
     },
-    [asset, database, schema]
+    [asset, database, schema, tabKey]
   );
 
   const executeSqlDirectly = useCallback(

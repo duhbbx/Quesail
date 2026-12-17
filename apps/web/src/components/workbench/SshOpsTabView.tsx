@@ -139,28 +139,35 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
     };
 
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(buildSshWsUrl(assetId));
-      wsRef.current = ws;
-      ws.onopen = () => {
-        ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-      };
-      ws.onmessage = (ev) => {
-        writeHighlighted(typeof ev.data === 'string' ? ev.data : '');
-      };
-      ws.onerror = () => {
-        writeHighlighted('\r\nERROR WebSocket SSH 控制面连接失败，请确认当前资产配置、网络连通性与后端服务状态。\r\n');
-      };
-      ws.onclose = (ev) => {
-        if (ev.code !== 1000 && ev.code !== 1005) {
-          writeHighlighted(`\r\nWARN  SSH 会话连接已关闭 (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''})。\r\n`);
+    let disposed = false;
+    void (async () => {
+      try {
+        const { ticket } = await api.issueWsTicket();
+        if (disposed) return;
+        ws = new WebSocket(buildSshWsUrl(assetId, ticket));
+        wsRef.current = ws;
+        ws.onopen = () => {
+          ws?.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        };
+        ws.onmessage = (ev) => {
+          writeHighlighted(typeof ev.data === 'string' ? ev.data : '');
+        };
+        ws.onerror = () => {
+          writeHighlighted('\r\nERROR WebSocket SSH 控制面连接失败，请确认当前资产配置、网络连通性与后端服务状态。\r\n');
+        };
+        ws.onclose = (ev) => {
+          if (ev.code !== 1000 && ev.code !== 1005) {
+            writeHighlighted(`\r\nWARN  SSH 会话连接已关闭 (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''})。\r\n`);
+          }
+        };
+      } catch (err) {
+        if (!disposed) {
+          writeHighlighted(
+            `\r\nERROR WebSocket 初始化失败: ${err instanceof Error ? err.message : '未知错误'}\r\n`
+          );
         }
-      };
-    } catch (err) {
-      writeHighlighted(
-        `\r\nERROR WebSocket 初始化失败: ${err instanceof Error ? err.message : '未知错误'}\r\n`
-      );
-    }
+      }
+    })();
 
     term.onData((data) => {
       if (term.buffer.active.type === 'alternate') {
@@ -199,6 +206,7 @@ const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
     window.addEventListener('resize', safeFit);
 
     return () => {
+      disposed = true;
       window.clearTimeout(fitTimer);
       cancelAnimationFrame(rafId);
       ro.disconnect();

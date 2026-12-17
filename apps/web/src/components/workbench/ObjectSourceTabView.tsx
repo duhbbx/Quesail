@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Space, Spin, Tag, Typography, message } from 'antd';
 import {
@@ -12,6 +12,7 @@ import {
   SplitCellsOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
+import { sqlLspClient } from '../../api/sqlLspClient';
 import { useApp } from '../../contexts/AppContext';
 import type {
   AssetItem,
@@ -158,25 +159,77 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
     void loadSource();
   }, [loadSource]);
 
+  const lspTabId = `obj:${asset?.id || ''}:${node.id}`;
+  const docVersionRef = useRef(0);
+
   useEffect(() => {
+    return sqlLspClient.onDiagnostics(lspTabId, (ev) => {
+      if (ev.version === docVersionRef.current) {
+        setDiagnostics(ev.diagnostics || []);
+      }
+    });
+  }, [lspTabId]);
+
+  useEffect(() => {
+    return () => {
+      sqlLspClient.closeDoc(lspTabId);
+    };
+  }, [lspTabId]);
+
+  useEffect(() => {
+    const version = ++docVersionRef.current;
     if (!asset || !sql.trim()) {
       setDiagnostics([]);
-      return;
-    }
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.diagnoseSql(asset.id, {
-          driver: asset.driverKey,
+      if (asset && sqlLspClient.isConnected()) {
+        sqlLspClient.syncDoc({
+          tabId: lspTabId,
+          assetId: asset.id,
           database: node.database || asset.dbName,
+          schema: node.schema,
+          version,
           sql
         });
-        setDiagnostics(res.diagnostics || []);
+      }
+      return;
+    }
+
+    if (sqlLspClient.isConnected()) {
+      sqlLspClient.syncDoc({
+        tabId: lspTabId,
+        assetId: asset.id,
+        database: node.database || asset.dbName,
+        schema: node.schema,
+        version,
+        sql
+      });
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.diagnoseSql(
+          asset.id,
+          {
+            driver: asset.driverKey,
+            database: node.database || asset.dbName,
+            schema: node.schema,
+            sql
+          },
+          ctrl.signal
+        );
+        if (!ctrl.signal.aborted && docVersionRef.current === version) {
+          setDiagnostics(res.diagnostics || []);
+        }
       } catch {
-        // ignore background lint error
+        // ignore background lint error / cancellation
       }
     }, 450);
-    return () => window.clearTimeout(timer);
-  }, [asset, node.database, sql]);
+    return () => {
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [asset, lspTabId, node.database, node.schema, sql]);
 
   const activePolicy = useMemo(
     () => envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier)),
@@ -195,7 +248,8 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
   const handleRequestCompletions = useCallback(
     async ({ sql: docSql, cursor, explicit, signal }: CompletionRequest) => {
       if (!asset) return null;
-      return api.completeSql(
+      return sqlLspClient.requestCompletion(
+        lspTabId,
         asset.id,
         {
           driver: asset.driverKey,
@@ -204,26 +258,28 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
           sql: docSql,
           cursor,
           maxItems: 64,
-          automatic: !explicit
+          automatic: !explicit,
+          version: docVersionRef.current
         },
         signal
       );
     },
-    [asset, node.database, node.schema]
+    [asset, lspTabId, node.database, node.schema]
   );
 
   const handleLookupSymbol = useCallback(
     async ({ sql: docSql, cursor }: { sql: string; cursor: number }) => {
       if (!asset) return null;
-      return api.lookupSymbol(asset.id, {
+      return sqlLspClient.requestHover(lspTabId, asset.id, {
         driver: asset.driverKey,
         database: node.database || asset.dbName,
         schema: node.schema,
         sql: docSql,
-        cursor
+        cursor,
+        version: docVersionRef.current
       });
     },
-    [asset, node.database, node.schema]
+    [asset, lspTabId, node.database, node.schema]
   );
 
   const handleFormat = async () => {

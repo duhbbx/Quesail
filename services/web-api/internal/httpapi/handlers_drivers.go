@@ -47,6 +47,13 @@ func (s *Server) handleUploadDriverJar(w http.ResponseWriter, r *http.Request) {
 		"sizeBytes": item.JarSizeBytes,
 	})
 	rt := drivers.InspectRuntime(s.cfg.DriversDir)
+	if s.events != nil {
+		s.events.Broadcast("driver.updated", map[string]any{
+			"driverKey": item.DriverKey,
+			"installed": item.Installed,
+			"jarName":   item.JarName,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime": rt,
 		"driver":  item,
@@ -76,6 +83,13 @@ func (s *Server) handleDownloadDriverJar(w http.ResponseWriter, r *http.Request)
 		"mirrorUrl": req.MirrorURL,
 	})
 	rt := drivers.InspectRuntime(s.cfg.DriversDir)
+	if s.events != nil {
+		s.events.Broadcast("driver.updated", map[string]any{
+			"driverKey": item.DriverKey,
+			"installed": item.Installed,
+			"jarName":   item.JarName,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime": rt,
 		"driver":  item,
@@ -94,6 +108,12 @@ func (s *Server) handleDeleteDriverJar(w http.ResponseWriter, r *http.Request) {
 		"driverKey": item.DriverKey,
 	})
 	rt := drivers.InspectRuntime(s.cfg.DriversDir)
+	if s.events != nil {
+		s.events.Broadcast("driver.updated", map[string]any{
+			"driverKey": item.DriverKey,
+			"installed": item.Installed,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"runtime": rt,
 		"driver":  item,

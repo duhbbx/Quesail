@@ -21,6 +21,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/config"
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
+	"github.com/quesail/quesail/services/web-api/internal/events"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
 	"github.com/quesail/quesail/services/web-api/internal/recording"
@@ -45,6 +46,8 @@ type Server struct {
 	audit      *audit.Service
 	spa          http.Handler
 	migHub       *migrationHub
+	events       *events.Hub
+	wsTickets    *auth.WSTicketStore
 	warmMu       sync.Mutex
 	warmInFlight map[string]time.Time
 	dataDir      string
@@ -87,6 +90,8 @@ func NewServer(d Deps) *Server {
 		audit:      d.Audit,
 		spa:          ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
 		migHub:       newMigrationHub(),
+		events:       events.NewHub(),
+		wsTickets:    auth.NewWSTicketStore(),
 		warmInFlight: make(map[string]time.Time),
 		dataDir:      d.DataDir,
 		startedAt:    time.Now(),
@@ -100,6 +105,20 @@ func NewServer(d Deps) *Server {
 		if srv.ticket != nil {
 			srv.ticket.SetDriversDir(d.Config.DriversDir)
 		}
+	}
+	if srv.rbac != nil && srv.wsTickets != nil {
+		srv.rbac.SetTicketRedeemer(srv.wsTickets.Redeem)
+	}
+	if srv.ticket != nil && srv.ticket.Broker != nil {
+		srv.ticket.Broker.SetOnPublish(func(ticketID, eventName string, data json.RawMessage) {
+			if srv.events != nil {
+				srv.events.Broadcast("ticket.exec_log", map[string]any{
+					"ticketId": ticketID,
+					"event":    eventName,
+					"data":     json.RawMessage(data),
+				})
+			}
+		})
 	}
 	srv.startTicketScheduler()
 	return srv
@@ -122,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("GET /api/v1/auth/me", s.rbac.Middleware("", s.handleMe))
+	mux.HandleFunc("POST /api/v1/auth/ws-ticket", s.rbac.Middleware("", s.handleIssueWSTicket))
+	mux.HandleFunc("GET /api/v1/events/stream", s.rbac.Middleware("", s.handleEventStreamSSE))
 	mux.HandleFunc("GET /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handleGetProviders))
 	mux.HandleFunc("PUT /api/v1/auth/providers", s.rbac.Middleware("settings:manage", s.handlePutProviders))
 	mux.HandleFunc("GET /api/v1/auth/mfa/status", s.rbac.Middleware("", s.handleMFAStatus))
@@ -168,6 +189,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/workbench/{assetId}/history", s.rbac.Middleware("query:read", s.handleWorkbenchHistory))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/exports", s.rbac.Middleware("export:direct", s.handleCreateExport))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
+	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/{action}", s.rbac.Middleware("query:read", s.handleWorkbenchPostAction))
 
 	// Multi-Modal (Redis / ES / Nacos / Consul / NoSQL & MQ) & AI Copilot & Background Migrations

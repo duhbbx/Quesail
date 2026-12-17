@@ -701,6 +701,12 @@ func (s *Server) handleWorkbenchInvalidateMetadata(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadGateway, "worker_invalidate_metadata_failed", err.Error())
 		return
 	}
+	if s.events != nil {
+		s.events.Broadcast("metadata.invalidated", map[string]any{
+			"assetId":  asset.ID,
+			"database": targetDB,
+		})
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

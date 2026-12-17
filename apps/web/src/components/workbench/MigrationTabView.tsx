@@ -23,7 +23,8 @@ import {
   SendOutlined,
   SwapRightOutlined
 } from '@ant-design/icons';
-import { api, buildMigrationEventsUrl } from '../../api/client';
+import { api } from '../../api/client';
+import { realtimeEvents } from '../../api/realtime';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, MigrationJobItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
@@ -107,25 +108,15 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
     [jobs, selectedJobId]
   );
 
-  // Subscribe to SSE updates while active job is running
+  // Subscribe to unified EventHub SSE updates while active job is running
   useEffect(() => {
     if (!activeJob || activeJob.jobState === 'completed' || activeJob.jobState === 'failed') {
       return;
     }
-    const es = new EventSource(buildMigrationEventsUrl(activeJob.id));
-    const onEvent = (ev: MessageEvent) => {
-      try {
-        const updated = JSON.parse(ev.data) as MigrationJobItem;
-        setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
-      } catch {
-        // ignore parse errors
-      }
-    };
-    es.addEventListener('progress', onEvent as EventListener);
-    es.addEventListener('done', onEvent as EventListener);
-    return () => {
-      es.close();
-    };
+    return realtimeEvents.on<MigrationJobItem>('migration.progress', (updated) => {
+      if (!updated?.id) return;
+      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+    });
   }, [activeJob?.id, activeJob?.jobState]);
 
   const handleStart = async () => {

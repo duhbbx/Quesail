@@ -255,6 +255,7 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "submit_failed", err.Error())
 		return
 	}
+	s.pushTicketEvents(tkt, "created")
 	writeJSON(w, http.StatusCreated, map[string]any{"ticket": tkt})
 }
 
@@ -287,6 +288,7 @@ func (s *Server) handleApproveTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "approve_failed", err.Error())
 		return
 	}
+	s.pushTicketEvents(updated, "approved")
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": updated})
 }
 
@@ -301,6 +303,7 @@ func (s *Server) handleExecuteTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "execute_failed", err.Error())
 		return
 	}
+	s.pushTicketEvents(executed, "executed")
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": executed})
 }
 
@@ -357,6 +360,7 @@ func (s *Server) handleRollbackTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "rollback_failed", err.Error())
 		return
 	}
+	s.pushTicketEvents(rbTkt, "rollback_created")
 	writeJSON(w, http.StatusCreated, map[string]any{"ticket": rbTkt})
 }
 

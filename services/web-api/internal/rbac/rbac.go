@@ -56,8 +56,14 @@ func WithPrincipal(ctx context.Context, p *Principal) context.Context {
 
 // Enforcer evaluates 4-layer RBAC against the metadata store.
 type Enforcer struct {
-	store *db.Store
-	auth  *auth.Service
+	store          *db.Store
+	auth           *auth.Service
+	ticketRedeemer func(string) (string, bool)
+}
+
+// SetTicketRedeemer configures single-use WebSocket ticket verification on AuthenticateRequest.
+func (e *Enforcer) SetTicketRedeemer(fn func(string) (string, bool)) {
+	e.ticketRedeemer = fn
 }
 
 // NewEnforcer constructs an RBAC Enforcer.
@@ -185,12 +191,21 @@ func matchWildcardList(target string, patterns []string) bool {
 	return false
 }
 
-// AuthenticateRequest extracts Bearer token (or ?access_token= for SSE/WebSocket), verifies JWT, and loads Principal.
+// AuthenticateRequest extracts Bearer token or single-use ?ticket= (with legacy ?access_token= fallback),
+// verifies credentials, and loads Principal.
 func (e *Enforcer) AuthenticateRequest(r *http.Request) (*Principal, error) {
 	token := ""
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
 		token = strings.TrimSpace(authHdr[7:])
+	}
+	if token == "" && e.ticketRedeemer != nil {
+		if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+			if userID, ok := e.ticketRedeemer(ticket); ok && userID != "" {
+				return e.LoadPrincipal(r.Context(), userID)
+			}
+			return nil, auth.ErrInvalidToken
+		}
 	}
 	if token == "" {
 		token = strings.TrimSpace(r.URL.Query().Get("access_token"))

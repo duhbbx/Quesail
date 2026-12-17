@@ -153,6 +153,9 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	one := []db.User{u}
 	_ = s.store.PopulateUsersRoles(r.Context(), one)
 	u = one[0]
+	if !u.IsActive && s.events != nil {
+		s.events.PublishToUser(u.ID, "auth.revoked", map[string]any{"reason": "account_disabled"})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 

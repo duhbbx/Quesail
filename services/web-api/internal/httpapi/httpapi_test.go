@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/quesail/quesail/services/web-api/internal/audit"
 	"github.com/quesail/quesail/services/web-api/internal/auth"
 	"github.com/quesail/quesail/services/web-api/internal/config"
@@ -1654,5 +1656,225 @@ func TestDriverManagementUploadListDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(uploaded.Driver.JarPath); !os.IsNotExist(err) {
 		t.Fatalf("expected jar to be removed from disk, got err=%v", err)
+	}
+}
+
+func TestRealtimeEventsStreamWSTicketAndSQLLSP(t *testing.T) {
+	mockW := &worker.MockClient{
+		DiagnoseSQLFn: func(_ context.Context, p worker.DiagnoseSQLParams) (worker.DiagnoseSQLResult, error) {
+			return worker.DiagnoseSQLResult{
+				Diagnostics: []worker.SQLDiagnostic{
+					{Severity: "warning", Line: 1, Column: 1, EndLine: 1, EndColumn: 7, Message: "避免 SELECT *", Code: "QS101"},
+				},
+				MetadataFresh:      true,
+				CatalogObjectCount: 1,
+			}, nil
+		},
+		CompleteSQLFn: func(_ context.Context, p worker.CompleteSQLParams) (worker.CompleteSQLResult, error) {
+			return worker.CompleteSQLResult{
+				Items:         []worker.CompletionItem{{Label: "orders", Kind: "table", Detail: "public.orders"}},
+				MetadataFresh: true,
+			}, nil
+		},
+		SymbolInfoFn: func(_ context.Context, p worker.SymbolInfoParams) (worker.SymbolInfoResult, error) {
+			return worker.SymbolInfoResult{
+				Found:     true,
+				Kind:      "table",
+				Name:      "orders",
+				Schema:    "public",
+				TableName: "orders",
+				Comment:   "Orders table",
+			}, nil
+		},
+	}
+	ts, _, _ := setupTestServerWithMock(t, mockW)
+	client := ts.Client()
+
+	resp, raw := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/bootstrap", "", map[string]any{
+		"username": "admin", "displayName": "Super Admin", "password": "AdminPass123!",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("bootstrap failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var boot struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(raw, &boot)
+
+	// 1. Issue single-use WS ticket -> valid once, rejected on replay.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/ws-ticket", boot.AccessToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("issue ws-ticket failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var tktOut struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.Unmarshal(raw, &tktOut)
+	if tktOut.Ticket == "" {
+		t.Fatalf("expected non-empty ws ticket, got %s", string(raw))
+	}
+
+	// Create project & asset for LSP test.
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/projects", boot.AccessToken, map[string]any{
+		"projCode": "rt", "projName": "Realtime",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var projOut struct {
+		Project db.Project `json:"project"`
+	}
+	_ = json.Unmarshal(raw, &projOut)
+
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/assets", boot.AccessToken, map[string]any{
+		"projectId": projOut.Project.ID, "assetName": "rt-pg", "assetKind": "database",
+		"driverKey": "postgresql", "envTier": "test", "host": "127.0.0.1", "port": 5432, "dbName": "rt",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create asset failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var assetOut struct {
+		Asset db.Asset `json:"asset"`
+	}
+	_ = json.Unmarshal(raw, &assetOut)
+
+	// 2. Connect SSE /api/v1/events/stream and verify connected + initial count + live push on ticket creation.
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events/stream", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+boot.AccessToken)
+	sseResp, err := client.Do(sseReq)
+	if err != nil || sseResp.StatusCode != 200 {
+		t.Fatalf("open SSE stream failed: resp=%v err=%v", sseResp, err)
+	}
+	defer sseResp.Body.Close()
+
+	evCh := make(chan string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				evCh <- strings.TrimPrefix(line, "event: ")
+			}
+		}
+	}()
+
+	waitEvent := func(want string) {
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case got := <-evCh:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE event %q", want)
+			}
+		}
+	}
+	waitEvent("connected")
+	waitEvent("ticket.pending_count")
+
+	// Create workflow + ticket -> should push ticket.updated on SSE stream without polling.
+	g := workflow.Graph{
+		Nodes: []workflow.Node{
+			{ID: "s", Type: workflow.NodeStart},
+			{ID: "a", Type: workflow.NodeApproval, Data: workflow.NodeData{Mode: workflow.ApprovalSingle, AssigneeRoles: []string{"dba"}}},
+			{ID: "e", Type: workflow.NodeEnd},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "s", Target: "a"},
+			{ID: "e2", Source: "a", Target: "e"},
+		},
+	}
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows", boot.AccessToken, map[string]any{
+		"tplName": "RT Flow", "isEnabled": true, "graph": g,
+	})
+	var wf struct {
+		Template db.WorkflowTemplate `json:"template"`
+	}
+	_ = json.Unmarshal(raw, &wf)
+	_, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/workflows/"+wf.Template.ID+"/publish", boot.AccessToken, map[string]any{})
+	resp, raw = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tickets", boot.AccessToken, map[string]any{
+		"ticketKind": "sql_change", "projectId": projOut.Project.ID, "assetId": assetOut.Asset.ID,
+		"title": "SSE Push Check", "workflowTplId": wf.Template.ID,
+		"payload": map[string]any{"sql": "SELECT 1;"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create ticket failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	waitEvent("ticket.updated")
+	waitEvent("ticket.pending_count")
+
+	// 3. Connect SQL LSP WebSocket using one-time ?ticket=...
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/workbench/lsp?ticket=" + tktOut.Ticket
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("LSP WS dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	// Replay of same ticket must fail with 401.
+	_, replayResp, replayErr := websocket.DefaultDialer.Dial(wsURL, nil)
+	if replayErr == nil || (replayResp != nil && replayResp.StatusCode != http.StatusUnauthorized) {
+		t.Fatalf("expected 401 on ws-ticket replay, resp=%v err=%v", replayResp, replayErr)
+	}
+
+	// Send doc.open -> expect pushed doc.diagnostics.
+	_ = wsConn.WriteJSON(map[string]any{
+		"type":     "doc.open",
+		"tabId":    "tab-1",
+		"assetId":  assetOut.Asset.ID,
+		"database": "rt",
+		"version":  1,
+		"sql":      "SELECT * FROM orders;",
+	})
+	_ = wsConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var diagMsg lspServerMsg
+	if err := wsConn.ReadJSON(&diagMsg); err != nil {
+		t.Fatalf("read doc.diagnostics failed: %v", err)
+	}
+	if diagMsg.Type != "doc.diagnostics" || diagMsg.TabID != "tab-1" || diagMsg.Version != 1 {
+		t.Fatalf("unexpected diagnostics message: %+v", diagMsg)
+	}
+
+	// Send completion.req -> expect completion.res.
+	_ = wsConn.WriteJSON(map[string]any{
+		"type":     "completion.req",
+		"reqId":    "c1",
+		"tabId":    "tab-1",
+		"assetId":  assetOut.Asset.ID,
+		"database": "rt",
+		"version":  1,
+		"sql":      "SELECT * FROM ",
+		"cursor":   14,
+	})
+	var compMsg lspServerMsg
+	if err := wsConn.ReadJSON(&compMsg); err != nil {
+		t.Fatalf("read completion.res failed: %v", err)
+	}
+	if compMsg.Type != "completion.res" || compMsg.ReqID != "c1" {
+		t.Fatalf("unexpected completion response: %+v", compMsg)
+	}
+
+	// Send hover.req -> expect hover.res.
+	_ = wsConn.WriteJSON(map[string]any{
+		"type":     "hover.req",
+		"reqId":    "h1",
+		"tabId":    "tab-1",
+		"assetId":  assetOut.Asset.ID,
+		"database": "rt",
+		"version":  1,
+		"sql":      "SELECT * FROM orders;",
+		"cursor":   16,
+		"symbol":   "orders",
+	})
+	var hoverMsg lspServerMsg
+	if err := wsConn.ReadJSON(&hoverMsg); err != nil {
+		t.Fatalf("read hover.res failed: %v", err)
+	}
+	if hoverMsg.Type != "hover.res" || hoverMsg.ReqID != "h1" {
+		t.Fatalf("unexpected hover response: %+v", hoverMsg)
 	}
 }

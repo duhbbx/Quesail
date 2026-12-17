@@ -232,6 +232,9 @@ func (s *Server) runMigrationJob(job db.MigrationJob, srcAsset, tgtAsset db.Asse
 		if s.migHub != nil {
 			s.migHub.publish(job)
 		}
+		if s.events != nil {
+			s.events.Broadcast("migration.progress", job)
+		}
 	}
 
 	srcProf, err := s.inspection.BuildWorkerProfile(srcAsset)

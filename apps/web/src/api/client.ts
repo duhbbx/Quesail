@@ -112,12 +112,16 @@ export function isAuthExpiredError(err: unknown): boolean {
 
 let lastAuthExpiredEventMs = 0;
 
-function notifyAuthExpired(reason?: string): void {
+export function notifyAuthExpired(reason?: string): void {
   setAccessToken(null);
   const now = Date.now();
   if (now - lastAuthExpiredEventMs < 2000) return;
   lastAuthExpiredEventMs = now;
   window.dispatchEvent(new CustomEvent('quesail:auth-expired', { detail: { message: reason } }));
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  return rotateRefreshToken();
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -1096,11 +1100,13 @@ export const api = {
 
   diagnoseSql: async (
     assetId: string,
-    payload: { driver?: string; database?: string; schema?: string; sql: string }
+    payload: { driver?: string; database?: string; schema?: string; sql: string },
+    signal?: AbortSignal
   ): Promise<DiagnoseSqlResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/diagnose-sql`, {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal
     });
     const list = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
     return {
@@ -1810,6 +1816,9 @@ export const api = {
 
   getDesktopSyncBundle: () => request<DesktopSyncBundle>('/sync/desktop-bundle', { method: 'GET' }),
 
+  issueWsTicket: () =>
+    request<{ ticket: string; expiresInSec: number }>('/auth/ws-ticket', { method: 'POST' }),
+
   listDrivers: () => request<DriverListResponse>('/drivers', { method: 'GET' }),
 
   uploadDriverJar: async (driverKey: string, file: File): Promise<{ runtime: DriverRuntimeInfo; driver: DriverCatalogItem }> => {
@@ -1853,13 +1862,7 @@ export const api = {
   }
 };
 
-export function buildMigrationEventsUrl(jobId: string): string {
-  const token = getAccessToken() || '';
-  return `/api/v1/migrations/${encodeURIComponent(jobId)}/events?token=${encodeURIComponent(token)}`;
-}
-
-export function buildSshWsUrl(assetId: string): string {
+export function buildSshWsUrl(assetId: string, ticket: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const token = getAccessToken() || '';
-  return `${proto}//${window.location.host}/api/v1/ssh/${encodeURIComponent(assetId)}/terminal?token=${encodeURIComponent(token)}`;
+  return `${proto}//${window.location.host}/api/v1/ssh/${encodeURIComponent(assetId)}/terminal?ticket=${encodeURIComponent(ticket)}`;
 }

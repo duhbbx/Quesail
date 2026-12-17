@@ -5,6 +5,8 @@ import {
   getAccessToken,
   setAccessToken
 } from '../api/client';
+import { realtimeEvents, type RealtimeStatus } from '../api/realtime';
+import { sqlLspClient } from '../api/sqlLspClient';
 import type { AssetItem, AuthUser, EnvPolicyItem, HealthResponse, ProjectItem } from '../types/api';
 import {
   QUESAIL_THEMES,
@@ -34,6 +36,7 @@ interface AppContextValue {
   refreshEnvPolicies: () => Promise<void>;
   pendingApprovalCount: number;
   refreshPendingApprovalCount: () => Promise<void>;
+  realtimeStatus: RealtimeStatus;
   importModalOpen: boolean;
   setImportModalOpen: (open: boolean) => void;
   triggerNewQuery: () => void;
@@ -54,6 +57,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [envPolicies, setEnvPolicies] = useState<EnvPolicyItem[]>([]);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   const [themeId, setThemeIdState] = useState<QuesailThemeId>(() => {
@@ -159,19 +163,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user, refreshAssets, refreshProjects, refreshEnvPolicies, refreshPendingApprovalCount]);
 
   useEffect(() => {
-    if (!user) return;
-    const onFocus = () => {
-      void refreshPendingApprovalCount();
-    };
-    window.addEventListener('focus', onFocus);
-    const timer = window.setInterval(() => {
-      void refreshPendingApprovalCount();
-    }, 30_000);
+    if (!user) {
+      realtimeEvents.stop();
+      sqlLspClient.disconnect();
+      return;
+    }
+
+    const unsubStatus = realtimeEvents.onStatus((st) => setRealtimeStatus(st));
+    const unsubPending = realtimeEvents.on<{ count?: number }>('ticket.pending_count', (payload) => {
+      if (payload && typeof payload.count === 'number') {
+        setPendingApprovalCount(payload.count);
+      }
+    });
+    const unsubRevoked = realtimeEvents.on('auth.revoked', () => {
+      setAccessToken(null);
+      setUser(null);
+      setPendingApprovalCount(0);
+      realtimeEvents.stop();
+      sqlLspClient.disconnect();
+      message.warning({
+        key: 'quesail-auth-expired',
+        content: '当前账号登录已失效或已被停用，请重新登录',
+        duration: 4
+      });
+    });
+
+    realtimeEvents.start();
+    sqlLspClient.connect();
+
     return () => {
-      window.removeEventListener('focus', onFocus);
-      window.clearInterval(timer);
+      unsubStatus();
+      unsubPending();
+      unsubRevoked();
     };
-  }, [user, refreshPendingApprovalCount]);
+  }, [user]);
 
   useEffect(() => {
     const onAuthExpired = () => {
@@ -179,6 +204,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAccessToken(null);
       setUser(null);
       setPendingApprovalCount(0);
+      realtimeEvents.stop();
+      sqlLspClient.disconnect();
       if (wasSignedIn) {
         message.warning({
           key: 'quesail-auth-expired',
@@ -200,6 +227,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAccessToken(null);
     setUser(null);
     setPendingApprovalCount(0);
+    realtimeEvents.stop();
+    sqlLspClient.disconnect();
   }, []);
 
   const activeAsset = useMemo(
@@ -227,6 +256,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshEnvPolicies,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      realtimeStatus,
       importModalOpen,
       setImportModalOpen,
       triggerNewQuery,
@@ -250,6 +280,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshEnvPolicies,
       pendingApprovalCount,
       refreshPendingApprovalCount,
+      realtimeStatus,
       importModalOpen,
       triggerNewQuery,
       hasCapability,

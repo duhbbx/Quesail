@@ -13,9 +13,17 @@ type ProgressEvent struct {
 
 // SSEBroker manages live per-ticket execution event subscribers and recent history replay.
 type SSEBroker struct {
-	mu      sync.RWMutex
-	subs    map[string]map[chan ProgressEvent]struct{}
-	history map[string][]ProgressEvent
+	mu        sync.RWMutex
+	subs      map[string]map[chan ProgressEvent]struct{}
+	history   map[string][]ProgressEvent
+	onPublish func(ticketID, eventName string, data json.RawMessage)
+}
+
+// SetOnPublish registers an optional hook invoked whenever an event is published.
+func (b *SSEBroker) SetOnPublish(fn func(ticketID, eventName string, data json.RawMessage)) {
+	b.mu.Lock()
+	b.onPublish = fn
+	b.mu.Unlock()
 }
 
 // NewSSEBroker constructs an SSEBroker.
@@ -32,7 +40,6 @@ func (b *SSEBroker) Publish(ticketID, eventName string, payload any) {
 	ev := ProgressEvent{Event: eventName, Data: raw}
 
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	hist := b.history[ticketID]
 	if len(hist) < 200 {
 		b.history[ticketID] = append(hist, ev)
@@ -42,6 +49,11 @@ func (b *SSEBroker) Publish(ticketID, eventName string, payload any) {
 		case ch <- ev:
 		default:
 		}
+	}
+	hook := b.onPublish
+	b.mu.Unlock()
+	if hook != nil {
+		hook(ticketID, eventName, raw)
 	}
 }
 

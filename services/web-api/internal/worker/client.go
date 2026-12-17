@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -26,22 +27,258 @@ type rpcResponse struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
+type rpcCallOutcome struct {
+	resp rpcResponse
+	err  error
+}
+
+type udsMuxLane struct {
+	name        string
+	socketPath  string
+	dialTimeout time.Duration
+	seq         *atomic.Uint64
+
+	writeMu sync.Mutex
+	dialMu  sync.Mutex
+	mu      sync.Mutex
+	conn    net.Conn
+	pending map[uint64]chan rpcCallOutcome
+	closed  bool
+}
+
+func newUDSMuxLane(name, socketPath string, dialTimeout time.Duration, seq *atomic.Uint64) *udsMuxLane {
+	return &udsMuxLane{
+		name:        name,
+		socketPath:  socketPath,
+		dialTimeout: dialTimeout,
+		seq:         seq,
+		pending:     make(map[uint64]chan rpcCallOutcome),
+	}
+}
+
+func (l *udsMuxLane) ensureConn(ctx context.Context) (net.Conn, bool, error) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil, false, errors.New("worker client closed")
+	}
+	if l.conn != nil {
+		c := l.conn
+		l.mu.Unlock()
+		return c, false, nil
+	}
+	l.mu.Unlock()
+
+	l.dialMu.Lock()
+	defer l.dialMu.Unlock()
+
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil, false, errors.New("worker client closed")
+	}
+	if l.conn != nil {
+		c := l.conn
+		l.mu.Unlock()
+		return c, false, nil
+	}
+	l.mu.Unlock()
+
+	dialer := net.Dialer{Timeout: l.dialTimeout}
+	newConn, err := dialer.DialContext(ctx, "unix", l.socketPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("dial worker socket %s: %w", l.socketPath, err)
+	}
+
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		_ = newConn.Close()
+		return nil, false, errors.New("worker client closed")
+	}
+	if l.conn != nil {
+		existing := l.conn
+		l.mu.Unlock()
+		_ = newConn.Close()
+		return existing, false, nil
+	}
+	l.conn = newConn
+	l.mu.Unlock()
+
+	go l.readLoop(newConn)
+	return newConn, true, nil
+}
+
+func (l *udsMuxLane) dropConn(c net.Conn, failErr error) {
+	l.mu.Lock()
+	matched := l.conn == c
+	if matched {
+		l.conn = nil
+	}
+	var waiters []chan rpcCallOutcome
+	if matched && len(l.pending) > 0 {
+		waiters = make([]chan rpcCallOutcome, 0, len(l.pending))
+		for id, ch := range l.pending {
+			waiters = append(waiters, ch)
+			delete(l.pending, id)
+		}
+	}
+	l.mu.Unlock()
+
+	_ = c.Close()
+	for _, ch := range waiters {
+		select {
+		case ch <- rpcCallOutcome{err: failErr}:
+		default:
+		}
+	}
+}
+
+func (l *udsMuxLane) readLoop(c net.Conn) {
+	for {
+		rawResp, err := ReadFrame(c)
+		if err != nil {
+			l.dropConn(c, err)
+			return
+		}
+		var resp rpcResponse
+		if uErr := json.Unmarshal(rawResp, &resp); uErr != nil {
+			l.dropConn(c, fmt.Errorf("decode worker response: %w", uErr))
+			return
+		}
+		l.mu.Lock()
+		ch, ok := l.pending[resp.ID]
+		if ok {
+			delete(l.pending, resp.ID)
+		}
+		l.mu.Unlock()
+		if ok {
+			select {
+			case ch <- rpcCallOutcome{resp: resp}:
+			default:
+			}
+		}
+	}
+}
+
+func (l *udsMuxLane) close() error {
+	l.mu.Lock()
+	l.closed = true
+	c := l.conn
+	l.conn = nil
+	waiters := make([]chan rpcCallOutcome, 0, len(l.pending))
+	for id, ch := range l.pending {
+		waiters = append(waiters, ch)
+		delete(l.pending, id)
+	}
+	l.mu.Unlock()
+
+	var err error
+	if c != nil {
+		err = c.Close()
+	}
+	closeErr := errors.New("worker client closed")
+	for _, ch := range waiters {
+		select {
+		case ch <- rpcCallOutcome{err: closeErr}:
+		default:
+		}
+	}
+	return err
+}
+
+func (l *udsMuxLane) roundTripOnce(ctx context.Context, method string, params any) (rpcResponse, bool, error) {
+	conn, isFresh, err := l.ensureConn(ctx)
+	if err != nil {
+		return rpcResponse{}, isFresh, err
+	}
+
+	reqID := l.seq.Add(1)
+	if params == nil {
+		params = struct{}{}
+	}
+	rawReq, err := json.Marshal(rpcRequest{
+		JSONRPC: "2.0",
+		ID:      reqID,
+		Method:  method,
+		Params:  params,
+	})
+	if err != nil {
+		return rpcResponse{}, isFresh, err
+	}
+
+	respCh := make(chan rpcCallOutcome, 1)
+	l.mu.Lock()
+	if l.closed || l.conn != conn {
+		l.mu.Unlock()
+		return rpcResponse{}, false, errors.New("stale worker lane connection")
+	}
+	l.pending[reqID] = respCh
+	l.mu.Unlock()
+
+	l.writeMu.Lock()
+	writeErr := WriteFrame(conn, rawReq)
+	l.writeMu.Unlock()
+	if writeErr != nil {
+		l.mu.Lock()
+		delete(l.pending, reqID)
+		l.mu.Unlock()
+		l.dropConn(conn, writeErr)
+		return rpcResponse{}, isFresh, writeErr
+	}
+
+	select {
+	case outcome := <-respCh:
+		if outcome.err != nil {
+			return rpcResponse{}, isFresh, outcome.err
+		}
+		return outcome.resp, isFresh, nil
+	case <-ctx.Done():
+		l.mu.Lock()
+		delete(l.pending, reqID)
+		l.mu.Unlock()
+		return rpcResponse{}, isFresh, ctx.Err()
+	}
+}
+
 // UDSClient communicates with C++ quesail-worker over a Unix Domain Socket using
-// 4-byte big-endian uint32 length-prefixed JSON-RPC 2.0 frames.
+// persistent multiplexed connections (separated into Fast-lane and Query-lane)
+// with 4-byte big-endian uint32 length-prefixed JSON-RPC 2.0 frames.
 type UDSClient struct {
 	socketPath  string
 	dialTimeout time.Duration
 	callTimeout time.Duration
 	seq         atomic.Uint64
+	fastLane    *udsMuxLane
+	queryLane   *udsMuxLane
 }
 
 // NewUDSClient constructs a worker client targeting the given Unix Domain Socket path.
 func NewUDSClient(socketPath string) *UDSClient {
-	return &UDSClient{
+	c := &UDSClient{
 		socketPath:  socketPath,
 		dialTimeout: 3 * time.Second,
 		callTimeout: 60 * time.Second,
 	}
+	c.fastLane = newUDSMuxLane("fast", socketPath, c.dialTimeout, &c.seq)
+	c.queryLane = newUDSMuxLane("query", socketPath, c.dialTimeout, &c.seq)
+	return c
+}
+
+// Close closes the underlying persistent UDS lane connections.
+func (c *UDSClient) Close() error {
+	var firstErr error
+	if c.fastLane != nil {
+		if err := c.fastLane.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if c.queryLane != nil {
+		if err := c.queryLane.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // WriteFrame writes a 4-byte big-endian length-prefixed frame to w.
@@ -75,62 +312,66 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 	return buf, nil
 }
 
+func isFastLaneMethod(method string) bool {
+	switch method {
+	case "worker.ping",
+		"worker.table_ddl_preview",
+		"worker.diagnose_sql",
+		"worker.complete_sql",
+		"worker.symbol_info",
+		"worker.optimize_sql",
+		"worker.convert_sql",
+		"worker.policy_check",
+		"worker.rollback_plan",
+		"worker.format_sql",
+		"worker.server_ops_parse",
+		"worker.cancel":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *UDSClient) laneForMethod(method string) *udsMuxLane {
+	if isFastLaneMethod(method) {
+		return c.fastLane
+	}
+	return c.queryLane
+}
+
 func (c *UDSClient) call(ctx context.Context, method string, params any, out any, cancellableReqID string) error {
 	if c.socketPath == "" {
 		return errors.New("worker socket path not configured")
 	}
-	dialer := net.Dialer{Timeout: c.dialTimeout}
-	conn, err := dialer.DialContext(ctx, "unix", c.socketPath)
-	if err != nil {
-		return fmt.Errorf("dial worker socket %s: %w", c.socketPath, err)
-	}
-	defer conn.Close()
-
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(c.callTimeout))
+	callCtx := ctx
+	var cancelTimeout context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		callCtx, cancelTimeout = context.WithTimeout(ctx, c.callTimeout)
+		defer cancelTimeout()
 	}
 
-	// Propagate context cancellation via worker.cancel and close socket cleanly.
-	done := make(chan struct{})
-	defer close(done)
-	if cancellableReqID != "" {
+	if cancellableReqID != "" && method != "worker.cancel" {
+		done := make(chan struct{})
+		defer close(done)
 		go func() {
 			select {
-			case <-ctx.Done():
+			case <-callCtx.Done():
 				cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				_, _ = c.Cancel(cancelCtx, cancellableReqID)
-				_ = conn.Close()
 			case <-done:
 			}
 		}()
 	}
 
-	reqID := c.seq.Add(1)
-	if params == nil {
-		params = struct{}{}
+	lane := c.laneForMethod(method)
+	resp, isFresh, err := lane.roundTripOnce(callCtx, method, params)
+	// Transparently redial once if an already-open idle socket hit EOF/write failure before completing.
+	if err != nil && !isFresh && callCtx.Err() == nil {
+		resp, _, err = lane.roundTripOnce(callCtx, method, params)
 	}
-	rawReq, err := json.Marshal(rpcRequest{
-		JSONRPC: "2.0",
-		ID:      reqID,
-		Method:  method,
-		Params:  params,
-	})
 	if err != nil {
 		return err
-	}
-	if err := WriteFrame(conn, rawReq); err != nil {
-		return err
-	}
-	rawResp, err := ReadFrame(conn)
-	if err != nil {
-		return err
-	}
-	var resp rpcResponse
-	if err := json.Unmarshal(rawResp, &resp); err != nil {
-		return fmt.Errorf("decode worker response: %w", err)
 	}
 	if resp.Error != nil {
 		return resp.Error

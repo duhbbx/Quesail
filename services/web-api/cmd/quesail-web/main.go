@@ -60,6 +60,7 @@ func main() {
 	}
 
 	workerClient := worker.NewUDSClient(cfg.WorkerSocket)
+	defer workerClient.Close()
 	workerSup := worker.NewSupervisor(cfg.WorkerBin, cfg.WorkerSocket, workerClient)
 	workerSup.Start(rootCtx)
 	defer workerSup.Stop()
