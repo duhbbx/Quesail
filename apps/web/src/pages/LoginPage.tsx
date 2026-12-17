@@ -10,14 +10,14 @@ import {
   Segmented,
   Select,
   Space,
-  Typography,
-  message
+  Typography
 } from 'antd';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { api, setAccessToken } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n, type AppLanguage } from '../i18n';
 import { QUESAIL_THEMES, type QuesailThemeId } from '../themes/tokens';
+import { showErrorModal } from '../components/ErrorDialog';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
@@ -41,7 +41,7 @@ export const LoginPage: React.FC = () => {
       const target = from && !from.startsWith('/login') && !from.startsWith('/bootstrap') ? from : '/';
       navigate(target, { replace: true });
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '登录失败');
+      showErrorModal({ key: 'login-failed', title: '登录失败', error: err });
     } finally {
       setLoading(false);
     }

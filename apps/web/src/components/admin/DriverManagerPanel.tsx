@@ -27,6 +27,7 @@ import { api, isAuthExpiredError } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { DriverCatalogItem, DriverRuntimeInfo } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
+import { showErrorModal } from '../ErrorDialog';
 
 export interface DriverManagerPanelProps {
   initialDriverKey?: string;
@@ -78,7 +79,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
       setDrivers(Array.isArray(res.drivers) ? res.drivers : []);
     } catch (err) {
       if (!isAuthExpiredError(err)) {
-        message.error(err instanceof Error ? err.message : '加载驱动目录失败');
+        showErrorModal({ key: 'drivers-list-load', title: '加载驱动目录失败', error: err });
       }
     } finally {
       setLoading(false);
@@ -123,7 +124,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
     if (!file || !targetKey) return;
 
     if (!file.name.toLowerCase().endsWith('.jar')) {
-      message.error('请选择扩展名为 .jar 的官方 JDBC 驱动文件');
+      showErrorModal({ key: 'driver-invalid-jar', title: '驱动文件格式无效', error: '请选择扩展名为 .jar 的官方 JDBC 驱动文件' });
       return;
     }
 
@@ -135,7 +136,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
       message.success(`已为 ${res.driver.displayName} 安装驱动 ${res.driver.jarName}`);
     } catch (err) {
       if (!isAuthExpiredError(err)) {
-        message.error(err instanceof Error ? err.message : '上传驱动 JAR 失败');
+        showErrorModal({ key: `driver-upload:${targetKey}`, title: '上传驱动 JAR 失败', error: err });
       }
     } finally {
       setBusyKey(null);
@@ -155,7 +156,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
       message.success(`已下载并安装 ${res.driver.displayName} 驱动 (${res.driver.jarName})`);
     } catch (err) {
       if (!isAuthExpiredError(err)) {
-        message.error(err instanceof Error ? err.message : '在线下载驱动失败');
+        showErrorModal({ key: `driver-download:${row.driverKey}`, title: `在线下载 ${row.displayName} 驱动失败`, error: err });
       }
     } finally {
       setBusyKey(null);
@@ -172,7 +173,7 @@ export const DriverManagerPanel: React.FC<DriverManagerPanelProps> = ({ initialD
       message.success(`已移除 ${row.displayName} 本地驱动 JAR`);
     } catch (err) {
       if (!isAuthExpiredError(err)) {
-        message.error(err instanceof Error ? err.message : '移除驱动失败');
+        showErrorModal({ key: `driver-delete:${row.driverKey}`, title: `移除 ${row.displayName} 驱动失败`, error: err });
       }
     } finally {
       setBusyKey(null);

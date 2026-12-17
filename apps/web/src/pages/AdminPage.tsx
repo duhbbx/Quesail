@@ -71,6 +71,7 @@ import { CodeMirrorEditor } from '../components/CodeMirrorEditor';
 import { DriverManagerPanel } from '../components/admin/DriverManagerPanel';
 import { UserGrantsDrawer } from '../components/admin/UserGrantsDrawer';
 import { AccessRequestsPanel } from '../components/admin/AccessRequestsPanel';
+import { showErrorModal } from '../components/ErrorDialog';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
@@ -210,7 +211,7 @@ export const AdminPage: React.FC = () => {
       const bundle = await api.getDesktopSyncBundle();
       setSyncBundle(bundle);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '拉取桌面端同步包失败');
+      showErrorModal({ key: 'admin-desktop-sync', title: '拉取桌面端同步包失败', error: err });
     } finally {
       setSyncLoading(false);
     }
@@ -222,7 +223,7 @@ export const AdminPage: React.FC = () => {
       const txt = await api.getPrometheusMetrics();
       setMetricsText(txt);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '获取运行指标失败');
+      showErrorModal({ key: 'admin-metrics', title: '获取运行指标失败', error: err });
     } finally {
       setMetricsLoading(false);
     }
@@ -462,10 +463,28 @@ export const AdminPage: React.FC = () => {
       if (diag.ok) {
         message.success(`${asset.assetName}: ${diag.message}`);
       } else {
-        message.warning(`${asset.assetName}: ${diag.message}`);
+        showErrorModal({
+          key: `admin-probe:${asset.id}`,
+          title: `${asset.assetName} 网络探测未通过`,
+          error: diag.message || '网络探测未通过',
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets ? openEditAssetModal : undefined,
+          onOpenDrivers: (drvKey) => {
+            setDriverFilterKey(drvKey || asset.driverKey);
+            handleSelectSection('drivers');
+          }
+        });
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '网络探测失败');
+      showErrorModal({
+        key: `admin-probe:${asset.id}`,
+        title: `${asset.assetName} 网络探测失败`,
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets ? openEditAssetModal : undefined
+      });
     } finally {
       setProbingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
     }
@@ -479,10 +498,32 @@ export const AdminPage: React.FC = () => {
       if (diag.ok) {
         message.success(`${asset.assetName}: ${diag.message}${diag.latencyMs ? ` (${diag.latencyMs}ms)` : ''}`);
       } else {
-        message.warning(`${asset.assetName}: ${diag.message}`);
+        showErrorModal({
+          key: `admin-test:${asset.id}`,
+          title: `${asset.assetName} 连接测试未通过`,
+          error: diag.message || '连接测试未通过',
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets ? openEditAssetModal : undefined,
+          onOpenDrivers: (drvKey) => {
+            setDriverFilterKey(drvKey || asset.driverKey);
+            handleSelectSection('drivers');
+          }
+        });
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '连接测试失败');
+      showErrorModal({
+        key: `admin-test:${asset.id}`,
+        title: `${asset.assetName} 连接测试失败`,
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets ? openEditAssetModal : undefined,
+        onOpenDrivers: (drvKey) => {
+          setDriverFilterKey(drvKey || asset.driverKey);
+          handleSelectSection('drivers');
+        }
+      });
     } finally {
       setTestingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
     }
@@ -497,7 +538,7 @@ export const AdminPage: React.FC = () => {
       const okCount = Object.values(res.items).filter((x) => x.pingOk && x.driver?.hasDriver).length;
       message.success(`批量探测完成：共 ${total} 个资产，其中 ${okCount} 个驱动就绪且网络可达`);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '批量探测失败');
+      showErrorModal({ key: 'admin-batch-probe', title: '批量资产探测失败', error: err });
     } finally {
       setBatchProbing(false);
     }
@@ -586,7 +627,7 @@ export const AdminPage: React.FC = () => {
                           message.success(`已${checked ? '启用' : '停用'}用户 ${u.username}`);
                           await loadAll();
                         } catch (err) {
-                          message.error(err instanceof Error ? err.message : '更新用户状态失败');
+                          showErrorModal({ key: `admin-user-status:${u.id}`, title: '更新用户状态失败', error: err });
                         }
                       }}
                     />
@@ -753,6 +794,21 @@ export const AdminPage: React.FC = () => {
                           地址保密
                         </Tag>
                       )}
+                      {a.assetKind === 'database' &&
+                        a.hasSecret === false &&
+                        !['sqlite', 'duckdb'].includes((a.driverKey || '').toLowerCase()) && (
+                          <Tooltip title="该连接尚未保存密码（可能自桌面端导入），请点击右侧「编辑」补充密码">
+                            <Tag
+                              color="warning"
+                              style={{ margin: 0, cursor: canManageAssets ? 'pointer' : 'default' }}
+                              onClick={() => {
+                                if (canManageAssets) openEditAssetModal(a);
+                              }}
+                            >
+                              未设密码
+                            </Tag>
+                          </Tooltip>
+                        )}
                     </Space>
                   )
                 },
@@ -1172,9 +1228,9 @@ export const AdminPage: React.FC = () => {
                           try {
                             const res = await api.testNotificationChannel(ch.id);
                             if (res.ok) message.success(res.message);
-                            else message.warning(res.message);
+                            else showErrorModal({ key: `admin-channel-test:${ch.id}`, title: '测试通知发送未通过', error: res.message || '测试发送失败' });
                           } catch (err) {
-                            message.error(err instanceof Error ? err.message : '测试发送失败');
+                            showErrorModal({ key: `admin-channel-test:${ch.id}`, title: '测试通知发送失败', error: err });
                           }
                         }}
                       >
@@ -1243,7 +1299,7 @@ export const AdminPage: React.FC = () => {
                           setMfaRecoveryCodes([]);
                           message.success('已生成新的 TOTP 密钥，请在验证器 App 中绑定并输入验证码');
                         } catch (err) {
-                          message.error(err instanceof Error ? err.message : '初始化 MFA 失败');
+                          showErrorModal({ key: 'admin-mfa-setup', title: '初始化 MFA 失败', error: err });
                         } finally {
                           setMfaLoading(false);
                         }
@@ -1296,10 +1352,10 @@ export const AdminPage: React.FC = () => {
                                   const st = await api.getMfaStatus();
                                   setMfaStatus(st);
                                 } else {
-                                  message.error('验证码校验未通过');
+                                  showErrorModal({ key: 'admin-mfa-verify', title: 'MFA 验证码校验未通过', error: '验证码校验未通过，请核对手机验证器时间与当前 6 位数字' });
                                 }
                               } catch (err) {
-                                message.error(err instanceof Error ? err.message : 'MFA 校验失败');
+                                showErrorModal({ key: 'admin-mfa-verify', title: 'MFA 校验失败', error: err });
                               } finally {
                                 setMfaLoading(false);
                               }
@@ -1334,7 +1390,7 @@ export const AdminPage: React.FC = () => {
                         setMfaStatus(st);
                         message.success('已停用 MFA 二次验证');
                       } catch (err) {
-                        message.error(err instanceof Error ? err.message : '停用 MFA 失败');
+                        showErrorModal({ key: 'admin-mfa-disable', title: '停用 MFA 失败', error: err });
                       } finally {
                         setMfaLoading(false);
                       }
@@ -1791,7 +1847,7 @@ export const AdminPage: React.FC = () => {
             setEditingUser(null);
             await loadAll();
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '保存用户失败');
+            showErrorModal({ key: 'admin-save-user', title: '保存用户失败', error: err });
           } finally {
             setUserSaving(false);
           }

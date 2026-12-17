@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net"
@@ -2304,5 +2305,26 @@ func TestAssetDiagnosticsDriverVersionDNSPingAndTest(t *testing.T) {
 	_ = json.Unmarshal(raw, &batchOut)
 	if len(batchOut.Items) != 2 {
 		t.Fatalf("expected 2 batch probe items, got %d", len(batchOut.Items))
+	}
+}
+
+func TestEnrichWorkerErrorDamengAndMissingSecret(t *testing.T) {
+	dmNoSecret := db.Asset{DriverKey: "dameng", HasSecret: false}
+	dmErr := errors.New("worker rpc error -32001: 无法打开 JDBC 连接（DMException，代码 -2501）")
+	gotNoSecret := enrichWorkerError(dmNoSecret, dmErr)
+	if !strings.Contains(gotNoSecret, "尚未保存数据库密码") || !strings.Contains(gotNoSecret, "-2501") {
+		t.Fatalf("expected missing password guidance for DM8 -2501, got %q", gotNoSecret)
+	}
+
+	dmWithSecret := db.Asset{DriverKey: "dameng", HasSecret: true}
+	gotWithSecret := enrichWorkerError(dmWithSecret, dmErr)
+	if !strings.Contains(gotWithSecret, "DMException -2501") || !strings.Contains(gotWithSecret, "用户名或密码错误") {
+		t.Fatalf("expected DM8 -2501 credential guidance, got %q", gotWithSecret)
+	}
+
+	sqliteNoSecret := db.Asset{DriverKey: "sqlite", HasSecret: false}
+	gotSQLite := enrichWorkerError(sqliteNoSecret, errors.New("authentication failed"))
+	if strings.Contains(gotSQLite, "尚未保存数据库密码") {
+		t.Fatalf("did not expect password hint for local sqlite file asset, got %q", gotSQLite)
 	}
 }

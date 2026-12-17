@@ -205,7 +205,7 @@ func (s *Service) BuildWorkerProfile(asset db.Asset) (worker.Profile, error) {
 	var sec crypto.SecretBlob
 	if asset.SecretBlob != "" {
 		if err := s.vault.DecryptJSON(asset.SecretBlob, &sec); err != nil {
-			return worker.Profile{}, fmt.Errorf("decrypt asset credentials: %w", err)
+			return worker.Profile{}, fmt.Errorf("无法解密该连接的加密凭据（主密钥已变更），请在资产管理中点击「编辑」重新填写并保存密码: %w", err)
 		}
 	}
 	s.mu.Lock()

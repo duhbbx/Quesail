@@ -11,8 +11,7 @@ import {
   Statistic,
   Table,
   Tag,
-  Typography,
-  message
+  Typography
 } from 'antd';
 import {
   ClusterOutlined,
@@ -26,6 +25,7 @@ import type { AssetItem, NoSqlInspectResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
+import { showErrorModal } from '../ErrorDialog';
 
 interface NoSqlMqBrowserTabViewProps {
   initialAssetId?: string;
@@ -127,7 +127,7 @@ export const NoSqlMqBrowserTabView: React.FC<NoSqlMqBrowserTabViewProps> = ({
         });
         setInspectResult(res);
       } catch (err) {
-        message.error(err instanceof Error ? err.message : '检视目标对象失败');
+        showErrorModal({ key: `nosql-inspect:${assetId}`, title: '检视 NoSQL / MQ 目标对象失败', error: err });
       } finally {
         setLoadingInspect(false);
       }
@@ -149,7 +149,12 @@ export const NoSqlMqBrowserTabView: React.FC<NoSqlMqBrowserTabViewProps> = ({
         await inspectTarget(targetAsset.id, firstTarget, '', limit);
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '连接 NoSQL / MQ 资产失败');
+      showErrorModal({
+        key: `nosql-overview:${targetAsset.id}`,
+        title: `${targetAsset.assetName} 连接 NoSQL / MQ 资产失败`,
+        error: err,
+        asset: targetAsset
+      });
       setOverview(null);
     } finally {
       setLoadingOverview(false);

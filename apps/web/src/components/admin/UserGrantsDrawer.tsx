@@ -21,6 +21,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, EnvTier, UserAssetGrant, UserItem } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
+import { showErrorModal } from '../ErrorDialog';
 
 interface UserGrantsDrawerProps {
   user: UserItem | null;
@@ -55,7 +56,7 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
       const res = await api.listUserGrants(user.id);
       setGrants(res.items);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载用户数据库授权失败');
+      showErrorModal({ key: `user-grants-load:${user.id}`, title: '加载用户数据库授权失败', error: err });
     } finally {
       setLoading(false);
     }
@@ -149,7 +150,7 @@ export const UserGrantsDrawer: React.FC<UserGrantsDrawerProps> = ({ user, assets
       form.setFieldsValue({ remark: '' });
       await loadGrants();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '分配权限失败');
+      showErrorModal({ key: `user-grant-save:${user.id}`, title: '分配数据库 / Schema 权限失败', error: err });
     } finally {
       setSaving(false);
     }

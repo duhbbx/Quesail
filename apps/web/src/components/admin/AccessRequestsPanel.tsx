@@ -20,6 +20,8 @@ import { realtimeEvents } from '../../api/realtime';
 import type { AssetItem, DBAccessRequest } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
+import { showErrorModal } from '../ErrorDialog';
+
 
 interface GrantRowDraft {
   key: string;
@@ -52,7 +54,7 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
       const res = await api.listAccessRequests({ state: stateFilter || undefined });
       setItems(res.items);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载库权限申请列表失败');
+      showErrorModal({ key: 'access-requests-load', title: '加载库权限申请列表失败', error: err });
     } finally {
       setLoading(false);
     }
@@ -138,7 +140,7 @@ export const AccessRequestsPanel: React.FC<AccessRequestsPanelProps> = ({ assets
       await loadRequests();
       onPendingCountChange?.();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '审批操作失败');
+      showErrorModal({ key: `access-request-review:${reviewTarget.id}`, title: '库权限审批操作失败', error: err });
     } finally {
       setSubmitting(false);
     }

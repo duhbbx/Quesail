@@ -82,6 +82,7 @@ import { ResultChartView } from './ResultChartView';
 import { saveQueryItem } from './queryLibraryStore';
 import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
+import { showErrorModal } from '../ErrorDialog';
 
 interface QueryTabViewProps {
   tabKey: string;
@@ -305,7 +306,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   onOpenDataTasks
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec } = useApp();
+  const { envPolicies, themeSpec, hasCapability } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
   const { t } = useI18n();
 
   const [selectedSql, setSelectedSql] = useState('');
@@ -697,7 +699,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       } catch (err) {
         if (!cancelledRef.current) {
           const msg = err instanceof Error ? err.message : '查询执行失败';
-          message.error(msg);
+          showErrorModal({
+            key: `query-exec:${asset.id}:${tabKey}`,
+            title: `${asset.assetName} 查询执行失败`,
+            error: err,
+            asset,
+            canManageAssets,
+            onEditAsset: canManageAssets
+              ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+              : undefined,
+            onOpenDrivers: (drvKey) =>
+              navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+          });
           setResult({
             columns: [],
             columnTypes: [],
@@ -716,7 +729,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, database, maxRows, onRefreshMetadata]
+    [asset, canManageAssets, database, maxRows, navigate, onRefreshMetadata, tabKey]
   );
 
   const handleRun = useCallback(
@@ -856,7 +869,18 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       setExplainResult(res);
       setActiveBottomTab('explain');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'EXPLAIN 分析失败');
+      showErrorModal({
+        key: `query-explain:${asset.id}`,
+        title: 'EXPLAIN 执行计划分析失败',
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined,
+        onOpenDrivers: (drvKey) =>
+          navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+      });
     }
   };
 
@@ -869,7 +893,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       setPolicyReport(rep);
       setPolicyModalOpen(true);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '策略预检失败');
+      showErrorModal({ key: `query-policy:${asset.id}`, title: 'SQL 策略预检失败', error: err, asset });
     }
   };
 
@@ -890,7 +914,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       });
       setOptimizeResult(res);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'C++ 优化建议生成失败');
+      showErrorModal({ key: `query-optimize:${asset.id}`, title: 'SQL 优化建议生成失败', error: err, asset });
     } finally {
       setOptimizing(false);
     }
@@ -922,7 +946,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       });
       setConvertResult(res);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'SQL 方言转换失败');
+      showErrorModal({ key: `query-convert:${asset.id}`, title: 'SQL 方言转换失败', error: err, asset });
     } finally {
       setConverting(false);
     }
@@ -2324,7 +2348,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                   );
                   message.success('已触发脱敏文件下载');
                 } catch (err) {
-                  message.error(err instanceof Error ? err.message : '下载失败');
+                  showErrorModal({ key: `query-export-dl:${maskedExportResult.id}`, title: '下载脱敏导出文件失败', error: err });
                 }
               }}
             >
@@ -2362,7 +2386,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
                   setMaskedExportResult(job);
                   message.success(`脱敏导出任务 ${job.id} 已创建 (${job.status})`);
                 } catch (err) {
-                  message.error(err instanceof Error ? err.message : '创建异步导出任务失败');
+                  showErrorModal({ key: `query-export-create:${asset.id}`, title: '创建异步脱敏导出任务失败', error: err, asset });
                 } finally {
                   setCreatingExport(false);
                 }

@@ -3,6 +3,7 @@ import { Alert, Button, Card, Form, Input, Modal, Space, Typography, message } f
 import { CheckCircleOutlined, CloseCircleOutlined, LockOutlined, LogoutOutlined, SafetyOutlined } from '@ant-design/icons';
 import { api, setAccessToken } from '../api/client';
 import { useApp } from '../contexts/AppContext';
+import { showErrorModal } from './ErrorDialog';
 
 export function validateStrongPassword(pw: string): string | null {
   if (pw.length < 10) {
@@ -68,7 +69,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       message.success('密码修改成功');
       onClose?.();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '修改密码失败');
+      showErrorModal({ key: 'change-password', title: '修改登录密码失败', error: err });
     } finally {
       setSaving(false);
     }

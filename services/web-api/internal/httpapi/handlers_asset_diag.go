@@ -252,9 +252,14 @@ func (s *Server) runAssetDiagnostics(ctx context.Context, asset db.Asset, p *rba
 			res.ConnLatencyMs = time.Since(connStart).Milliseconds()
 			if err != nil {
 				res.ConnOK = false
-				res.ConnMessage = err.Error()
 				if hideEndpoint {
-					res.ConnMessage = "数据库连接验证失败（详情已受隐私保护）"
+					if !asset.HasSecret && !isLocalFileAsset(asset) {
+						res.ConnMessage = "该连接尚未保存数据库密码，请联系管理员在资产管理中补充密码"
+					} else {
+						res.ConnMessage = "数据库连接验证失败（详情已受隐私保护）"
+					}
+				} else {
+					res.ConnMessage = enrichWorkerError(asset, err)
 				}
 			} else {
 				res.ConnOK = true

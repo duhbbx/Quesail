@@ -60,6 +60,7 @@ import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { EnvBadge } from '../EnvBadge';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { highlightSshChunk } from './sshHighlighter';
+import { showErrorModal } from '../ErrorDialog';
 
 interface SshSubTabState {
   key: string;
@@ -358,7 +359,7 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
       const res = await api.listActiveSshSessions();
       setActiveSessions(res.items);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载在线 SSH 会话失败');
+      showErrorModal({ key: 'ssh-active-sessions', title: '加载在线 SSH 会话失败', error: err });
     } finally {
       setSessionsLoading(false);
     }
@@ -378,7 +379,7 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
       });
       setBatchResults(res.results || []);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '批量分发执行失败');
+      showErrorModal({ key: 'ssh-batch-exec', title: '批量分发 SSH 命令失败', error: err });
     } finally {
       setBatchRunning(false);
     }
@@ -390,7 +391,7 @@ export const SshOpsTabView: React.FC<SshOpsTabViewProps> = ({ initialAssetId }) 
       const snap = await api.watchSshSession(sess.id);
       setWatchModal({ open: true, session: sess, data: snap, loading: false });
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '获取会话旁观快照失败');
+      showErrorModal({ key: `ssh-watch:${sess.id}`, title: '获取 SSH 会话旁观快照失败', error: err });
       setWatchModal({ open: true, session: sess, data: null, loading: false });
     }
   };

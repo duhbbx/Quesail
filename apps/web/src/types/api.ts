@@ -205,6 +205,7 @@ export interface AssetItem {
   recEnabled: -1 | 0 | 1;
   hideEndpoint?: boolean;
   endpointHidden?: boolean;
+  hasSecret?: boolean;
   grantedScopes?: AssetGrantScope[];
   driverInfo?: AssetDriverInfo;
   lastDiag?: AssetDiagnosticResult;

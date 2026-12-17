@@ -12,6 +12,7 @@ import type { AssetItem, TableColumnDef, TableDetailResponse } from '../../types
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { showErrorModal } from '../ErrorDialog';
 
 type DiffKind = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -198,7 +199,7 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
       setSelectedKey(firstNonIdentical?.key || '');
       message.success(`对比完成：共 ${computed.length} 张表`);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '结构对比失败');
+      showErrorModal({ key: 'schema-compare', title: '数据库结构对比失败', error: err });
     } finally {
       setComparing(false);
     }

@@ -38,6 +38,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, CatalogNodeKind, ProjectItem } from '../../types/api';
 import { DbDriverIcon } from '../DbDriverIcon';
 import { EnvBadge } from '../EnvBadge';
+import { showErrorModal } from '../ErrorDialog';
 
 export interface CatalogTreeActions {
   onOpenTableData: (node: CatalogNode, asset?: AssetItem) => void;
@@ -349,38 +350,23 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       } catch (err) {
         setExpandedKeys((prev) => prev.filter((k) => k !== connKey));
         if (isAuthExpiredError(err)) return;
-        const msg = err instanceof Error ? err.message : `加载 ${asset.assetName} 目录失败`;
-        const toastKey = `catalog-err:${asset.id}`;
-        const needsDriverSetup =
-          msg.includes('JDBC JAR') || msg.includes('JDBC 连接组件') || msg.includes('Java 运行时');
-        message.error({
-          key: toastKey,
-          duration: needsDriverSetup ? 6 : 4,
-          content: needsDriverSetup ? (
-            <Space size={8}>
-              <span>{msg}</span>
-              <Button
-                type="link"
-                size="small"
-                style={{ padding: 0, height: 'auto' }}
-                onClick={() => {
-                  message.destroy(toastKey);
-                  navigate('/admin', { state: { tab: 'drivers', driverKey: asset.driverKey } });
-                }}
-              >
-                打开驱动与运行时
-              </Button>
-            </Space>
-          ) : (
-            msg
-          )
+        showErrorModal({
+          key: `catalog-err:${asset.id}`,
+          title: `连接或加载 ${asset.assetName} 目录失败`,
+          error: err,
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets
+            ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+            : undefined,
+          onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
         });
       } finally {
         inFlightLoadRef.current.delete(connKey);
         setLoadingAssetIds((prev) => ({ ...prev, [asset.id]: false }));
       }
     },
-    [catalogByAsset, navigate, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
+    [canManageAssets, catalogByAsset, navigate, onSchemaMapChange, onSelectDb, selectedAsset?.id, selectedDb]
   );
 
   const handleLoadData = async (treeNode: EventDataNode<CatalogTreeDataNode>) => {
@@ -421,9 +407,16 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
       } catch (err) {
         setExpandedKeys((prev) => prev.filter((itemKey) => itemKey !== k));
         if (!isAuthExpiredError(err)) {
-          message.error({
+          showErrorModal({
             key: `catalog-node-err:${asset.id}`,
-            content: err instanceof Error ? err.message : '加载子节点失败'
+            title: `加载 ${asset.assetName} 子节点失败`,
+            error: err,
+            asset,
+            canManageAssets,
+            onEditAsset: canManageAssets
+              ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+              : undefined,
+            onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
           });
         }
       } finally {
@@ -455,7 +448,17 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
         await navigator.clipboard?.writeText(src.ddl || src.sourceSql);
         message.success(`已复制 ${node.name} DDL`);
       } catch (err) {
-        message.error(err instanceof Error ? err.message : '获取 DDL 失败');
+        showErrorModal({
+          key: `catalog-ddl-err:${asset.id}:${node.name}`,
+          title: `获取 ${node.name} DDL 失败`,
+          error: err,
+          asset,
+          canManageAssets,
+          onEditAsset: canManageAssets
+            ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+            : undefined,
+          onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+        });
       }
     },
     []
@@ -584,17 +587,37 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             if (res.ok) {
               message.success(`${asset.assetName}: ${res.message}${res.latencyMs ? ` (${res.latencyMs}ms)` : ''}`);
             } else {
-              message.warning(`${asset.assetName}: ${res.message}`);
+              showErrorModal({
+                key: `catalog-conn-test:${asset.id}`,
+                title: `${asset.assetName} 连通性测试未通过`,
+                error: res.message || '连通性测试失败',
+                asset,
+                canManageAssets,
+                onEditAsset: canManageAssets
+                  ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+                  : undefined,
+                onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+              });
             }
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '连通性测试失败');
+            showErrorModal({
+              key: `catalog-conn-test:${asset.id}`,
+              title: `${asset.assetName} 连通性测试失败`,
+              error: err,
+              asset,
+              canManageAssets,
+              onEditAsset: canManageAssets
+                ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+                : undefined,
+              onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+            });
           }
         }
       });
 
       return items;
     },
-    [actions, canManageAssets, loadConnectionCatalog, onSelectAsset]
+    [actions, canManageAssets, loadConnectionCatalog, navigate, onSelectAsset]
   );
 
   const buildObjectContextMenu = useCallback(

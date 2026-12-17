@@ -37,6 +37,7 @@ import type {
   TablePartitionDef
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { showErrorModal } from '../ErrorDialog';
 
 interface TableDesignTabViewProps {
   asset: AssetItem | null;
@@ -52,7 +53,8 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   table
 }) => {
   const navigate = useNavigate();
-  const { envPolicies } = useApp();
+  const { envPolicies, hasCapability } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
 
   const [loading, setLoading] = useState(false);
   const [original, setOriginal] = useState<TableDetailResponse | null>(null);
@@ -70,7 +72,17 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       setOriginal(JSON.parse(JSON.stringify(res)) as TableDetailResponse);
       setDraft(JSON.parse(JSON.stringify(res)) as TableDetailResponse);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载表结构失败');
+      showErrorModal({
+        key: `table-design-load:${asset.id}:${schema}:${table}`,
+        title: `加载表 ${table} 结构失败`,
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined,
+        onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+      });
     } finally {
       setLoading(false);
     }
@@ -94,7 +106,12 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       });
       setDdlPreview(res);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '生成 DDL 预览失败');
+      showErrorModal({
+        key: `table-design-preview:${asset.id}:${table}`,
+        title: '生成 DDL 预览失败',
+        error: err,
+        asset
+      });
     } finally {
       setPreviewLoading(false);
     }
@@ -152,7 +169,16 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
       message.success('DDL 已直接应用到目标库');
       await loadDetail();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '应用 DDL 失败');
+      showErrorModal({
+        key: `table-design-apply:${asset.id}:${table}`,
+        title: '应用表结构 DDL 失败',
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined
+      });
     } finally {
       setApplying(false);
     }

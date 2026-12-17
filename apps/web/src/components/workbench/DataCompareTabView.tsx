@@ -8,6 +8,7 @@ import type { AssetItem, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { showErrorModal } from '../ErrorDialog';
 
 type RowDiffStatus = 'only_source' | 'only_target' | 'modified' | 'identical';
 
@@ -207,7 +208,7 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
       setSelectedRowId(firstDiff?.rowId || '');
       message.success(`数据行级对比完成：共扫描 ${diffs.length} 个主键记录`);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '数据对比失败');
+      showErrorModal({ key: 'data-compare', title: '数据行级对比失败', error: err });
     } finally {
       setComparing(false);
     }

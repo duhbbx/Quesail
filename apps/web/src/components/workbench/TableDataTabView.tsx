@@ -52,6 +52,7 @@ import type {
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { CellInspectorDrawer } from './CellInspectorDrawer';
 import type { InspectedCellPayload } from './workbenchTypes';
+import { showErrorModal } from '../ErrorDialog';
 
 interface TableDataTabViewProps {
   asset: AssetItem | null;
@@ -83,7 +84,8 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
   onOpenRelatedTable
 }) => {
   const navigate = useNavigate();
-  const { envPolicies, themeSpec } = useApp();
+  const { envPolicies, themeSpec, hasCapability } = useApp();
+  const canManageAssets = hasCapability('assets:manage');
 
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<TableDataResponse | null>(null);
@@ -142,7 +144,17 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       setSelectedRowKeys(new Set());
       setEditingCell(null);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载表数据失败');
+      showErrorModal({
+        key: `table-data-load:${asset.id}:${schema}:${table}`,
+        title: `加载表 ${table} 数据失败`,
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined,
+        onOpenDrivers: (drvKey) => navigate('/admin', { state: { tab: 'drivers', driverKey: drvKey || asset.driverKey } })
+      });
     } finally {
       setLoading(false);
     }
@@ -522,7 +534,16 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         title: `变更 SQL 预览 (${changes.length} 项变更)`
       });
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '生成 SQL 预览失败');
+      showErrorModal({
+        key: `table-data-preview:${asset.id}:${table}`,
+        title: '生成表数据变更 SQL 预览失败',
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined
+      });
     }
   };
 
@@ -572,7 +593,16 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
       message.success(`已成功提交 ${res.affectedRows} 项变更 (${res.elapsedMs} ms)`);
       await loadData();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '提交变更失败');
+      showErrorModal({
+        key: `table-data-commit:${asset.id}:${table}`,
+        title: '提交表数据变更失败',
+        error: err,
+        asset,
+        canManageAssets,
+        onEditAsset: canManageAssets
+          ? (targetAsset) => navigate('/admin', { state: { tab: 'assets', editAssetId: targetAsset.id } })
+          : undefined
+      });
     } finally {
       setCommitting(false);
     }

@@ -3,6 +3,7 @@ import { Alert, Form, Input, Modal, Radio, Select, Space, message } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
+import { showErrorModal } from './ErrorDialog';
 
 interface RequestAccessModalProps {
   open?: boolean;
@@ -55,7 +56,7 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({
       close();
       onSubmitted?.();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '提交库权限申请失败');
+      showErrorModal({ key: 'access-request-submit', title: '提交库权限申请失败', error: err });
     } finally {
       setSubmitting(false);
     }

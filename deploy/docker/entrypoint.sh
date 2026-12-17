@@ -17,6 +17,18 @@ if [ -z "${QUESAIL_JWT_SECRET:-}" ]; then
   export QUESAIL_JWT_SECRET
 fi
 
+if [ -z "${QUESAIL_MASTER_KEY:-}" ] && [ -z "${QUESAIL_MASTER_KEY_FILE:-}" ]; then
+  MASTER_KEY_FILE="${DATA_DIR}/.master_key"
+  if [ -s "$MASTER_KEY_FILE" ]; then
+    QUESAIL_MASTER_KEY="$(cat "$MASTER_KEY_FILE")"
+  else
+    QUESAIL_MASTER_KEY="$(od -An -tx1 -N 32 /dev/urandom | tr -d ' \n')"
+    printf '%s' "$QUESAIL_MASTER_KEY" > "$MASTER_KEY_FILE"
+    chmod 0600 "$MASTER_KEY_FILE"
+  fi
+  export QUESAIL_MASTER_KEY
+fi
+
 SOCKET_PATH="${QUESAIL_WORKER_SOCKET:-/run/quesail/worker.sock}"
 SOCKET_DIR="$(dirname "$SOCKET_PATH")"
 mkdir -p "$SOCKET_DIR"

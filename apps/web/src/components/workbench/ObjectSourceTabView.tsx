@@ -23,6 +23,7 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor, formatSqlQuick, type CompletionRequest } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
+import { showErrorModal } from '../ErrorDialog';
 
 interface ObjectSourceTabViewProps {
   asset: AssetItem | null;
@@ -149,7 +150,12 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
       setOriginalSql(loadedSql);
       setSql(loadedSql);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载对象源码失败');
+      showErrorModal({
+        key: `obj-source-load:${asset.id}:${node.name}`,
+        title: `加载对象 ${node.name} 源码失败`,
+        error: err,
+        asset
+      });
     } finally {
       setLoading(false);
     }
@@ -303,7 +309,12 @@ export const ObjectSourceTabView: React.FC<ObjectSourceTabViewProps> = ({ asset,
       message.success(`${node.name} 源码已直接编译/应用`);
       await loadSource();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '应用对象源码失败');
+      showErrorModal({
+        key: `obj-source-apply:${asset.id}:${node.name}`,
+        title: `应用对象 ${node.name} 源码失败`,
+        error: err,
+        asset
+      });
     } finally {
       setApplying(false);
     }

@@ -4,6 +4,7 @@ import { FileAddOutlined, ImportOutlined, SafetyOutlined } from '@ant-design/ico
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { QuesailImportConnectionInput, QuesailImportGroupInput } from '../../types/api';
+import { showErrorModal } from '../ErrorDialog';
 
 interface ParsedPreview {
   groups: QuesailImportGroupInput[];
@@ -83,14 +84,14 @@ export const ImportQuesailModal: React.FC = () => {
     e.target.value = '';
     if (!file) return;
     if (file.size > 4 * 1024 * 1024) {
-      message.error('文件过大，请选择小于 4MB 的 connections.json');
+      showErrorModal({ key: 'import-file-too-large', title: '文件超出大小限制', error: '文件过大，请选择小于 4MB 的 connections.json' });
       return;
     }
     try {
       const text = await file.text();
       setRawJson(text);
     } catch {
-      message.error('读取本地文件失败');
+      showErrorModal({ key: 'import-read-failed', title: '读取本地文件失败', error: '无法读取所选文件内容，请确认文件可读后重试' });
     }
   };
 
@@ -120,7 +121,7 @@ export const ImportQuesailModal: React.FC = () => {
       setRawJson('');
       setImportModalOpen(false);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '导入 Quesail 连接失败');
+      showErrorModal({ key: 'import-quesail-submit', title: '导入 Quesail 连接失败', error: err });
     } finally {
       setImporting(false);
     }

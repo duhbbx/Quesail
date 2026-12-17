@@ -30,6 +30,7 @@ import type { AssetItem, MigrationJobItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { showErrorModal } from '../ErrorDialog';
 
 interface MigrationTabViewProps {
   dbAssets: AssetItem[];
@@ -145,7 +146,12 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
       setSelectedJobId(created.id);
       message.success(`后台迁移任务已创建：${created.jobName}`);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '启动迁移任务失败');
+      showErrorModal({
+        key: 'migration-create',
+        title: '启动数据迁移任务失败',
+        error: err,
+        asset: srcAsset
+      });
     } finally {
       setSubmitting(false);
     }

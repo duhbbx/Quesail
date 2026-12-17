@@ -16,6 +16,41 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
+func enrichWorkerError(asset db.Asset, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	isAuthErr := strings.Contains(msg, "-2501") ||
+		strings.Contains(msg, "无效的用户名或密码") ||
+		strings.Contains(msg, "ORA-01017") ||
+		strings.Contains(lower, "access denied for user") ||
+		strings.Contains(lower, "password authentication failed") ||
+		strings.Contains(lower, "login failed for user") ||
+		strings.Contains(lower, "invalid username/password") ||
+		strings.Contains(lower, "authentication failed")
+
+	if !asset.HasSecret && !isLocalFileAsset(asset) && isAuthErr {
+		return fmt.Sprintf("该连接尚未保存数据库密码（可能由桌面端导入或未填写密码），请在「资产管理 → 编辑连接」中填写密码后重试。原始错误: %s", msg)
+	}
+	if strings.Contains(msg, "-2501") || strings.Contains(msg, "无效的用户名或密码") {
+		return fmt.Sprintf("达梦数据库认证失败（DMException -2501：用户名或密码错误），请检查连接用户名/密码是否正确，或确认账户状态。原始错误: %s", msg)
+	}
+	if strings.Contains(msg, "-2502") {
+		return fmt.Sprintf("达梦数据库账户已被锁定或状态异常（DMException -2502），请使用管理员账户解锁后再试。原始错误: %s", msg)
+	}
+	if strings.Contains(msg, "ORA-01017") {
+		return fmt.Sprintf("Oracle 用户名或密码无效（ORA-01017），请核对凭据与目标服务名。原始错误: %s", msg)
+	}
+	if strings.Contains(lower, "access denied for user") ||
+		strings.Contains(lower, "password authentication failed") ||
+		strings.Contains(lower, "login failed for user") {
+		return fmt.Sprintf("数据库用户名或密码验证失败，请核对连接凭据及白名单权限。原始错误: %s", msg)
+	}
+	return msg
+}
+
 func (s *Server) handleWorkbenchSchema(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	database := r.URL.Query().Get("database")
@@ -37,7 +72,7 @@ func (s *Server) handleWorkbenchSchema(w http.ResponseWriter, r *http.Request) {
 		ForceRefresh: forceRefresh,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_schema_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_schema_failed", enrichWorkerError(asset, err))
 		return
 	}
 	// Filter databases, schemas, and tables against fine-grained RBAC grants.
@@ -119,7 +154,7 @@ func (s *Server) handleWorkbenchCatalog(w http.ResponseWriter, r *http.Request) 
 		ForceRefresh: req.ForceRefresh,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_catalog_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_catalog_failed", enrichWorkerError(asset, err))
 		return
 	}
 	if !rbac.CanManageAllAssets(p) && len(catRes.Nodes) > 0 {
@@ -187,7 +222,7 @@ func (s *Server) handleWorkbenchTableDetail(w http.ResponseWriter, r *http.Reque
 		Kind:         req.Kind,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_table_detail_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_table_detail_failed", enrichWorkerError(asset, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -221,7 +256,7 @@ func (s *Server) handleWorkbenchTableDDLPreview(w http.ResponseWriter, r *http.R
 		After:   req.After,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_ddl_preview_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_ddl_preview_failed", enrichWorkerError(asset, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -262,7 +297,7 @@ func (s *Server) handleWorkbenchObjectSource(w http.ResponseWriter, r *http.Requ
 		Node:         req.Node,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_object_source_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_object_source_failed", enrichWorkerError(asset, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -322,7 +357,7 @@ func (s *Server) handleWorkbenchTableData(w http.ResponseWriter, r *http.Request
 		Order:            req.Order,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_table_data_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_table_data_failed", enrichWorkerError(asset, err))
 		return
 	}
 
@@ -405,7 +440,7 @@ func (s *Server) handleWorkbenchTableDataCommit(w http.ResponseWriter, r *http.R
 		Changes:      req.Changes,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_data_commit_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_data_commit_failed", enrichWorkerError(asset, err))
 		return
 	}
 	if !req.PreviewOnly {
@@ -459,7 +494,7 @@ func (s *Server) handleWorkbenchExplain(w http.ResponseWriter, r *http.Request) 
 		Analyze:      req.Analyze,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_explain_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_explain_failed", enrichWorkerError(asset, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -964,7 +999,7 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		Limits:       worker.QueryLimits{MaxRows: maxRows, MaxBytes: 4 * 1024 * 1024, MaxCellBytes: 65536},
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_query_failed", err.Error())
+		writeError(w, http.StatusBadGateway, "worker_query_failed", enrichWorkerError(asset, err))
 		return
 	}
 	if isWrite && isDDLStatement(req.SQL) {

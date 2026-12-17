@@ -58,6 +58,7 @@ import { DbDriverIcon } from '../components/DbDriverIcon';
 import { EnvBadge } from '../components/EnvBadge';
 import { CodeMirrorEditor, formatSqlQuick } from '../components/CodeMirrorEditor';
 import { WorkflowGraphCanvas, type RuntimeNodeStatus } from '../components/WorkflowGraphCanvas';
+import { showErrorModal } from '../components/ErrorDialog';
 
 async function copySqlText(text: string, label = 'SQL'): Promise<void> {
   if (!text) {
@@ -593,7 +594,7 @@ export const TicketsPage: React.FC = () => {
       setPolicyPreview(policyRes);
       setImpactPreview(impactRes);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '策略预检失败');
+      showErrorModal({ key: 'ticket-policy-precheck', title: '工单 SQL 策略预检失败', error: err });
     } finally {
       setPrechecking(false);
     }
@@ -619,7 +620,7 @@ export const TicketsPage: React.FC = () => {
         setCreateReason('');
         await loadMyAccessRequests();
       } catch (err) {
-        message.error(err instanceof Error ? err.message : '提交库权限申请失败');
+        showErrorModal({ key: 'ticket-access-request', title: '提交库权限申请失败', error: err });
       } finally {
         setPrechecking(false);
       }
@@ -655,7 +656,14 @@ export const TicketsPage: React.FC = () => {
         setPolicyPreview(autoPolicy);
         if (autoImpact) setImpactPreview(autoImpact);
         if (!autoPolicy.allowed) {
-          message.error('SQL 策略预检阻断，请先修正高危语句');
+          showErrorModal({
+            key: 'ticket-policy-block',
+            title: 'SQL 策略预检阻断',
+            error:
+              [autoPolicy.summary || '', ...(autoPolicy.violations || []).map((v) => v.reason)]
+                .filter(Boolean)
+                .join('\n') || 'SQL 策略预检阻断，请先修正高危语句后再提交'
+          });
           return;
         }
       } finally {
@@ -708,7 +716,7 @@ export const TicketsPage: React.FC = () => {
       setTickets((prev) => prev.map((x) => (x.id === updatedTicket.id ? { ...x, ...updatedTicket } : x)));
       message.success('已实时重算影响面与关联表依赖');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '实时重算影响面失败');
+      showErrorModal({ key: 'ticket-impact-refresh', title: '实时重算影响面失败', error: err });
     } finally {
       setRefreshingImpact(false);
     }
@@ -1732,7 +1740,7 @@ export const TicketsPage: React.FC = () => {
             }
             await loadTickets();
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '预约执行窗口失败');
+            showErrorModal({ key: 'ticket-schedule-exec', title: '预约工单执行窗口失败', error: err });
           } finally {
             setSavingSched(false);
           }

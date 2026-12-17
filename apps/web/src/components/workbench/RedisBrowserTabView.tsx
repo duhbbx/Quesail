@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Empty, Input, Select, Space, Table, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Empty, Input, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { CodeOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -8,6 +8,7 @@ import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
 import { SplitPane } from './SplitPane';
+import { showErrorModal } from '../ErrorDialog';
 
 interface RedisBrowserTabViewProps {
   initialAssetId?: string;
@@ -57,7 +58,12 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({ initia
         setKeyDetail(null);
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '读取 Redis 键列表失败');
+      showErrorModal({
+        key: `redis-keys:${targetAsset.id}`,
+        title: `${targetAsset.assetName} 读取 Redis 键列表失败`,
+        error: err,
+        asset: targetAsset
+      });
       setKeys([]);
     } finally {
       setLoadingKeys(false);
@@ -77,7 +83,14 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({ initia
         if (active) setKeyDetail(res);
       })
       .catch((err) => {
-        if (active) message.error(err instanceof Error ? err.message : '读取键值失败');
+        if (active) {
+          showErrorModal({
+            key: `redis-val:${targetAsset.id}`,
+            title: `${targetAsset.assetName} 读取键值失败`,
+            error: err,
+            asset: targetAsset
+          });
+        }
       });
     return () => {
       active = false;
@@ -105,7 +118,12 @@ export const RedisBrowserTabView: React.FC<RedisBrowserTabViewProps> = ({ initia
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '执行失败';
       setCmdHistory((prev) => [{ cmd, reply: '', ms: 0, err: errMsg }, ...prev.slice(0, 29)]);
-      message.error(errMsg);
+      showErrorModal({
+        key: `redis-cli:${targetAsset.id}`,
+        title: `${targetAsset.assetName} Redis 命令执行失败`,
+        error: errMsg,
+        asset: targetAsset
+      });
     }
   };
 

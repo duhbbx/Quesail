@@ -24,6 +24,7 @@ import {
   saveQueryItem,
   type SavedQueryItem
 } from './queryLibraryStore';
+import { showErrorModal } from '../ErrorDialog';
 
 interface QueryLibraryEntry extends SavedQueryItem {
   visibility?: 'private' | 'team';
@@ -224,7 +225,7 @@ export const QueryLibraryTabView: React.FC<QueryLibraryTabViewProps> = ({ dbAsse
             await refreshFromServerAndLocal();
             message.success(`已导入 ${count} 条保存查询`);
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '导入失败');
+            showErrorModal({ key: 'query-lib-import', title: '导入保存查询 JSON 失败', error: err });
           }
         }}
       />

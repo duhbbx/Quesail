@@ -10,6 +10,7 @@ import {
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { QueryHistoryItem } from '../../types/api';
+import { showErrorModal } from '../ErrorDialog';
 
 interface SqlHistoryDrawerProps {
   open: boolean;
@@ -38,7 +39,7 @@ export const SqlHistoryDrawer: React.FC<SqlHistoryDrawerProps> = ({
       const res = await api.listQueryHistory(assetId);
       setItems(res.items || []);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载 SQL 历史失败');
+      showErrorModal({ key: `sql-history:${assetId}`, title: '加载 SQL 执行历史失败', error: err });
     } finally {
       setLoading(false);
     }

@@ -27,6 +27,7 @@ import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode, TableDetailResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { showErrorModal } from '../ErrorDialog';
 
 interface ErEntityData extends Record<string, unknown> {
   detail: TableDetailResponse;
@@ -278,7 +279,12 @@ export const ErDiagramTabView: React.FC<ErDiagramTabViewProps> = ({
       setDetails(loaded);
       setPositions(computeAutoLayout(loaded, [], layoutMode));
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载 ER 图元信息失败');
+      showErrorModal({
+        key: `er-diagram:${targetAsset.id}`,
+        title: `${targetAsset.assetName} 加载 ER 图元信息失败`,
+        error: err,
+        asset: targetAsset
+      });
     } finally {
       setLoading(false);
     }

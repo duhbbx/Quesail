@@ -29,6 +29,7 @@ import {
 import { api } from '../api/client';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
+import { showErrorModal } from '../components/ErrorDialog';
 import type {
   WorkflowGraphEdge,
   WorkflowGraphNode,
@@ -182,7 +183,11 @@ export const WorkflowsPage: React.FC = () => {
     if (res.valid) {
       message.success('DAG 校验通过（无环、全连通、条件分支含兜底出口）');
     } else {
-      message.error(`DAG 校验失败：发现 ${res.errors.length} 项错误`);
+      showErrorModal({
+        key: 'wf-dag-validate',
+        title: `DAG 校验失败（发现 ${res.errors.length} 项错误）`,
+        error: res.errors.join('\n') || 'DAG 结构校验未通过'
+      });
     }
   };
 
@@ -195,7 +200,11 @@ export const WorkflowsPage: React.FC = () => {
     const val = await api.validateWorkflow(currentWf.id, { nodes, edges });
     setValidation(val);
     if (!val.valid) {
-      message.error('请先修复 DAG 校验错误再发布版本');
+      showErrorModal({
+        key: 'wf-dag-publish-invalid',
+        title: '无法发布版本：DAG 校验未通过',
+        error: val.errors.join('\n') || '请先修复 DAG 校验错误再发布版本'
+      });
       return;
     }
     await api.saveWorkflowDraft({ ...currentWf, draftGraph: { nodes, edges } });

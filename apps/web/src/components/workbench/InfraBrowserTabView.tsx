@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Empty, Input, Select, Space, Statistic, Table, Tabs, message } from 'antd';
+import { Alert, Button, Card, Empty, Input, Select, Space, Statistic, Table, Tabs } from 'antd';
 import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
@@ -7,6 +7,7 @@ import type { AssetItem, InfraInspectResponse } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
 import { ProdWatermarkGuard } from '../ProdWatermarkGuard';
+import { showErrorModal } from '../ErrorDialog';
 
 interface InfraBrowserTabViewProps {
   initialAssetId?: string;
@@ -58,7 +59,12 @@ export const InfraBrowserTabView: React.FC<InfraBrowserTabViewProps> = ({ initia
       const res = await api.infraInspect(targetAsset.id, { action: 'overview' });
       setData(res);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '连接或读取基础设施组件失败');
+      showErrorModal({
+        key: `infra-overview:${targetAsset.id}`,
+        title: `${targetAsset.assetName} 读取基础设施组件失败`,
+        error: err,
+        asset: targetAsset
+      });
       setData(null);
     } finally {
       setLoading(false);
@@ -76,7 +82,12 @@ export const InfraBrowserTabView: React.FC<InfraBrowserTabViewProps> = ({ initia
       const res = await api.infraInspect(targetAsset.id, { action: 'search', index: esIndex, query: esQuery });
       setDetailText(res.raw || '');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'ES 查询执行失败');
+      showErrorModal({
+        key: `infra-es-search:${targetAsset.id}`,
+        title: `${targetAsset.assetName} ES 查询执行失败`,
+        error: err,
+        asset: targetAsset
+      });
     } finally {
       setLoading(false);
     }

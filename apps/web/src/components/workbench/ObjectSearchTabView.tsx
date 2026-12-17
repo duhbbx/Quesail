@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Empty, Input, Segmented, Select, Space, Table, Tag, message } from 'antd';
+import { Button, Empty, Input, Segmented, Select, Space, Table, Tag } from 'antd';
 import { CodeOutlined, ReloadOutlined, SearchOutlined, TableOutlined, ToolOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, CatalogNode } from '../../types/api';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
+import { showErrorModal } from '../ErrorDialog';
 
 type SearchScope = 'all' | 'table' | 'column' | 'object';
 
@@ -117,7 +118,12 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
       }
       setEntries(list);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '构建对象检索索引失败');
+      showErrorModal({
+        key: `obj-search-index:${targetAsset.id}`,
+        title: `${targetAsset.assetName} 构建对象检索索引失败`,
+        error: err,
+        asset: targetAsset
+      });
     } finally {
       setLoading(false);
     }

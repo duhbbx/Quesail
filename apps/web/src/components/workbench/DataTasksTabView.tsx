@@ -39,6 +39,7 @@ import type {
 } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { EnvBadge } from '../EnvBadge';
+import { showErrorModal } from '../ErrorDialog';
 
 interface DataTasksTabViewProps {
   dbAssets: AssetItem[];
@@ -96,7 +97,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
       const res = await api.listExports();
       setExportJobs(res.items);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载脱敏导出列表失败');
+      showErrorModal({ key: 'data-tasks-exports', title: '加载脱敏导出列表失败', error: err });
     } finally {
       setExportsLoading(false);
     }
@@ -112,7 +113,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
       setSchedTasks(tasksRes.items);
       setChannels(chRes.items);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载定时 SQL 任务失败');
+      showErrorModal({ key: 'data-tasks-scheduled', title: '加载定时 SQL 任务失败', error: err });
     } finally {
       setSchedLoading(false);
     }
@@ -127,7 +128,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
       setDepData(res);
       setFocusedNodeId(res.nodes[0]?.id || null);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载对象依赖血缘失败');
+      showErrorModal({ key: `data-tasks-deps:${targetId}`, title: '加载对象依赖血缘失败', error: err });
     } finally {
       setDepLoading(false);
     }
@@ -292,7 +293,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                                 );
                                 message.success('文件下载已开始');
                               } catch (err) {
-                                message.error(err instanceof Error ? err.message : '下载失败');
+                                showErrorModal({ key: `data-tasks-dl:${job.id}`, title: '下载脱敏导出文件失败', error: err });
                               }
                             }}
                           >
@@ -422,7 +423,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
                                 message.success(res.message || `任务 "${r.name}" 已触发执行`);
                                 await loadScheduled();
                               } catch (err) {
-                                message.error(err instanceof Error ? err.message : '触发执行失败');
+                                showErrorModal({ key: `data-tasks-run:${r.id}`, title: `触发任务 "${r.name}" 执行失败`, error: err });
                               }
                             }}
                           >
@@ -675,7 +676,7 @@ export const DataTasksTabView: React.FC<DataTasksTabViewProps> = ({
             setExportModalOpen(false);
             await loadExports();
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '创建导出任务失败');
+            showErrorModal({ key: `data-tasks-create-export:${exportAssetId}`, title: '创建导出任务失败', error: err });
           } finally {
             setCreatingExport(false);
           }

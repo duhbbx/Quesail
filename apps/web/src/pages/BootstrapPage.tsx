@@ -6,6 +6,7 @@ import { api, setAccessToken } from '../api/client';
 import { validateStrongPassword } from '../components/ChangePasswordModal';
 import { useApp } from '../contexts/AppContext';
 import { useI18n } from '../i18n';
+import { showErrorModal } from '../components/ErrorDialog';
 
 export const BootstrapPage: React.FC = () => {
   const navigate = useNavigate();
@@ -37,7 +38,7 @@ export const BootstrapPage: React.FC = () => {
       message.success('超级管理员创建成功');
       navigate('/');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '初始化失败');
+      showErrorModal({ key: 'bootstrap-failed', title: '平台初始化失败', error: err });
     } finally {
       setLoading(false);
     }

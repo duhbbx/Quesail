@@ -14,6 +14,7 @@ import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AiChatRequest, AssetItem } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
+import { showErrorModal } from '../ErrorDialog';
 
 interface ChatMsg {
   id: string;
@@ -120,7 +121,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       ]);
       setProviderName(res.provider);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : 'AI 请求失败');
+      showErrorModal({ key: 'ai-chat-request', title: 'AI SQL 助手请求失败', error: err, asset });
     } finally {
       setLoading(false);
     }
@@ -140,7 +141,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       setShowConfig(false);
       message.success('AI 模型配置已加密保存（仅服务端 Vault 保存 API Key）');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存配置失败');
+      showErrorModal({ key: 'ai-save-config', title: '保存 AI 模型配置失败', error: err });
     }
   };
 
