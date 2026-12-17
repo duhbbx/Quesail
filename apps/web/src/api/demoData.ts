@@ -15,6 +15,7 @@ import type {
   ProjectItem,
   QueryHistoryItem,
   QueryResultResponse,
+  QueryResultSet,
   RoleItem,
   SchemaResponse,
   ServerOpsKind,
@@ -2111,6 +2112,546 @@ export function commitDemoTableData(
     committed: true,
     affectedRows: payload.changes.length,
     elapsedMs: 14
+  };
+}
+
+type DemoCell = string | number | boolean | null;
+
+function splitDemoSqlStatements(sqlText: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sqlText.length; i++) {
+    const ch = sqlText[i];
+    const nxt = sqlText[i + 1] || '';
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && nxt === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && !inBacktick) {
+      if (ch === '-' && nxt === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && nxt === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        const piece = sqlText.slice(start, i).trim();
+        if (piece) out.push(piece);
+        start = i + 1;
+        continue;
+      }
+    }
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+    } else if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+    }
+  }
+  const tail = sqlText.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function stripLeadingDemoComments(stmt: string): string {
+  let s = stmt.trimStart();
+  while (s.length > 0) {
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl >= 0 ? s.slice(nl + 1).trimStart() : '';
+    } else if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      s = end >= 0 ? s.slice(end + 2).trimStart() : '';
+    } else {
+      break;
+    }
+  }
+  return s.trim();
+}
+
+function splitTopLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const nxt = text[i + 1] || '';
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) continue;
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function parseSqlLiteralValue(rawToken: string): DemoCell {
+  const s = rawToken.trim();
+  if (!s || /^NULL$/i.test(s)) return null;
+  if (/^TRUE$/i.test(s)) return true;
+  if (/^FALSE$/i.test(s)) return false;
+  if (/^-?\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n;
+  }
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function findMatchingParenIndex(s: string, openIdx: number): number {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  for (let i = openIdx; i < s.length; i++) {
+    const ch = s[i];
+    const nxt = s[i + 1] || '';
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) continue;
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function extractTopLevelTupleBodies(valuesTail: string): string[] {
+  const bodies: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  for (let i = 0; i < valuesTail.length; i++) {
+    const ch = valuesTail[i];
+    const nxt = valuesTail[i + 1] || '';
+    if (ch === "'" && !inDouble && !inBacktick) {
+      if (inSingle && nxt === "'") i++;
+      else inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && !inBacktick) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '`' && !inSingle && !inDouble) {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inSingle || inDouble || inBacktick) continue;
+    if (/^(ON|RETURNING)\b/i.test(valuesTail.slice(i)) && (i === 0 || !/[\w$]/.test(valuesTail[i - 1]))) {
+      break;
+    }
+    if (ch === '(') {
+      const closeIdx = findMatchingParenIndex(valuesTail, i);
+      if (closeIdx > i) {
+        bodies.push(valuesTail.slice(i + 1, closeIdx));
+        i = closeIdx;
+      }
+    }
+  }
+  return bodies;
+}
+
+function resolveDemoTableKey(rawName: string): string {
+  const clean = rawName.replace(/["`[\]]/g, '').trim();
+  const keys = Object.keys(DEMO_TABLE_DATA_ROWS);
+  const exact = keys.find((k) => k.toLowerCase() === clean.toLowerCase());
+  if (exact) return exact;
+  const bare = clean.includes('.') ? clean.split('.').pop() || clean : clean;
+  const pubMatch = keys.find((k) => k.toLowerCase() === `public.${bare.toLowerCase()}`);
+  if (pubMatch) return pubMatch;
+  const bareMatch = keys.find((k) => (k.split('.').pop() || k).toLowerCase() === bare.toLowerCase());
+  if (bareMatch) return bareMatch;
+  return clean.includes('.') ? clean : `public.${clean}`;
+}
+
+function filterDemoRows(
+  rows: DemoCell[][],
+  columns: string[],
+  whereClause?: string
+): DemoCell[][] {
+  if (!whereClause || !whereClause.trim()) return rows;
+  const w = whereClause.trim();
+  const inMatch = /^([a-zA-Z0-9_."`]+)\s+IN\s*\(([^)]+)\)/i.exec(w);
+  if (inMatch) {
+    const colName = inMatch[1].replace(/["`]/g, '').split('.').pop() || '';
+    const ci = columns.findIndex((c) => c.toLowerCase() === colName.toLowerCase());
+    if (ci >= 0) {
+      const vals = new Set(splitTopLevelCommas(inMatch[2]).map((v) => String(parseSqlLiteralValue(v))));
+      return rows.filter((r) => vals.has(String(r[ci] ?? '')));
+    }
+  }
+  const cmpMatch = /^([a-zA-Z0-9_."`]+)\s*(=|!=|<>|>=|<=|>|<)\s*(.+)$/i.exec(w);
+  if (cmpMatch) {
+    const colName = cmpMatch[1].replace(/["`]/g, '').split('.').pop() || '';
+    const op = cmpMatch[2];
+    const rhs = parseSqlLiteralValue(cmpMatch[3]);
+    const ci = columns.findIndex((c) => c.toLowerCase() === colName.toLowerCase());
+    if (ci >= 0) {
+      return rows.filter((r) => {
+        const lhs = r[ci];
+        const lNum = Number(lhs);
+        const rNum = Number(rhs);
+        const bothNum = lhs !== null && rhs !== null && !Number.isNaN(lNum) && !Number.isNaN(rNum);
+        switch (op) {
+          case '=':
+            return String(lhs ?? '').toLowerCase() === String(rhs ?? '').toLowerCase();
+          case '!=':
+          case '<>':
+            return String(lhs ?? '').toLowerCase() !== String(rhs ?? '').toLowerCase();
+          case '>':
+            return bothNum ? lNum > rNum : String(lhs ?? '') > String(rhs ?? '');
+          case '<':
+            return bothNum ? lNum < rNum : String(lhs ?? '') < String(rhs ?? '');
+          case '>=':
+            return bothNum ? lNum >= rNum : String(lhs ?? '') >= String(rhs ?? '');
+          case '<=':
+            return bothNum ? lNum <= rNum : String(lhs ?? '') <= String(rhs ?? '');
+          default:
+            return true;
+        }
+      });
+    }
+  }
+  return rows;
+}
+
+export function executeDemoSql(sqlText: string): {
+  result: QueryResultResponse;
+  statementLogs: Array<{
+    statementIndex: number;
+    sqlPreview: string;
+    affectedRows: number;
+    elapsedMs: number;
+    status: 'succeeded' | 'failed';
+    message: string;
+  }>;
+} {
+  const stmts = splitDemoSqlStatements(sqlText)
+    .map(stripLeadingDemoComments)
+    .filter(Boolean);
+  const execStmts = stmts.length > 0 ? stmts : [stripLeadingDemoComments(sqlText)].filter(Boolean);
+  const resultSets: QueryResultSet[] = [];
+  const messages: string[] = [];
+  const statementLogs: Array<{
+    statementIndex: number;
+    sqlPreview: string;
+    affectedRows: number;
+    elapsedMs: number;
+    status: 'succeeded' | 'failed';
+    message: string;
+  }> = [];
+
+  for (let idx = 0; idx < execStmts.length; idx++) {
+    const stmt = execStmts[idx];
+    const preview = stmt.replace(/\s+/g, ' ').slice(0, 140);
+    const firstWord = /^([a-zA-Z]+)/.exec(stmt)?.[1]?.toUpperCase() || '';
+
+    if (firstWord === 'INSERT' || firstWord === 'REPLACE') {
+      const m = /^(?:INSERT|REPLACE)(?:\s+LOW_PRIORITY|\s+DELAYED|\s+HIGH_PRIORITY|\s+IGNORE)?(?:\s+INTO)?\s+([a-zA-Z0-9_."`]+)/i.exec(stmt);
+      const rawTable = m?.[1] || 'public.orders';
+      const tableKey = resolveDemoTableKey(rawTable);
+      let afterTbl = m ? m[0].length : 0;
+      while (afterTbl < stmt.length && /\s/.test(stmt[afterTbl])) afterTbl++;
+      let insertCols: string[] | null = null;
+      if (stmt[afterTbl] === '(') {
+        const endCols = findMatchingParenIndex(stmt, afterTbl);
+        if (endCols > afterTbl) {
+          insertCols = splitTopLevelCommas(stmt.slice(afterTbl + 1, endCols)).map((c) =>
+            c.replace(/["`[\]]/g, '').trim()
+          );
+          afterTbl = endCols + 1;
+        }
+      }
+      const valMatch = /\b(?:VALUES|VALUE)\b/i.exec(stmt.slice(afterTbl));
+      let insertedCount = 0;
+      if (valMatch) {
+        const valTail = stmt.slice(afterTbl + valMatch.index + valMatch[0].length);
+        const tuples = extractTopLevelTupleBodies(valTail);
+        let store = DEMO_TABLE_DATA_ROWS[tableKey];
+        if (!store) {
+          const cols = insertCols && insertCols.length > 0 ? [...insertCols] : ['id'];
+          store = {
+            columns: cols,
+            columnTypes: cols.map(() => 'VARCHAR'),
+            pk: [cols[0]],
+            rows: []
+          };
+          DEMO_TABLE_DATA_ROWS[tableKey] = store;
+        }
+        const effectiveCols = insertCols && insertCols.length > 0 ? insertCols : store.columns;
+        for (const colName of effectiveCols) {
+          const exists = store.columns.some((c) => c.toLowerCase() === colName.toLowerCase());
+          if (!exists) {
+            store.columns.push(colName);
+            store.columnTypes.push('VARCHAR');
+            store.rows.forEach((r) => r.push(null));
+          }
+        }
+        for (const tupleBody of tuples) {
+          const rawVals = splitTopLevelCommas(tupleBody).map(parseSqlLiteralValue);
+          const row = new Array<DemoCell>(store.columns.length).fill(null);
+          effectiveCols.forEach((colName, cIdx) => {
+            const targetIdx = store.columns.findIndex((c) => c.toLowerCase() === colName.toLowerCase());
+            if (targetIdx >= 0 && cIdx < rawVals.length) {
+              row[targetIdx] = rawVals[cIdx];
+            }
+          });
+          store.rows.push(row);
+          insertedCount++;
+        }
+      } else {
+        insertedCount = 1;
+      }
+      const msg = `INSERT 执行成功，影响 ${insertedCount} 行`;
+      messages.push(msg);
+      resultSets.push({
+        title: `结果 ${idx + 1}`,
+        columns: [],
+        columnTypes: [],
+        rows: [],
+        affectedRows: insertedCount,
+        elapsedMs: 14,
+        sqlPreview: preview
+      });
+      statementLogs.push({
+        statementIndex: idx,
+        sqlPreview: preview,
+        affectedRows: insertedCount,
+        elapsedMs: 14,
+        status: 'succeeded',
+        message: msg
+      });
+      continue;
+    }
+
+    if (firstWord === 'UPDATE') {
+      const m = /^UPDATE(?:\s+LOW_PRIORITY|\s+IGNORE)?\s+([a-zA-Z0-9_."`]+)\s+SET\s+([\s\S]+?)(?:\s+WHERE\s+([\s\S]+))?$/i.exec(stmt);
+      const tableKey = resolveDemoTableKey(m?.[1] || 'public.orders');
+      const store = DEMO_TABLE_DATA_ROWS[tableKey];
+      let updatedCount = 0;
+      if (store && m?.[2]) {
+        const matched = new Set(filterDemoRows(store.rows, store.columns, m[3]));
+        const assignments = splitTopLevelCommas(m[2]).map((a) => {
+          const eqIdx = a.indexOf('=');
+          if (eqIdx < 0) return null;
+          return {
+            col: a.slice(0, eqIdx).replace(/["`[\]]/g, '').trim(),
+            val: parseSqlLiteralValue(a.slice(eqIdx + 1))
+          };
+        });
+        for (const r of store.rows) {
+          if (!matched.has(r)) continue;
+          for (const asg of assignments) {
+            if (!asg) continue;
+            const ci = store.columns.findIndex((c) => c.toLowerCase() === asg.col.toLowerCase());
+            if (ci >= 0) r[ci] = asg.val;
+          }
+          updatedCount++;
+        }
+      }
+      const msg = `UPDATE 执行成功，影响 ${updatedCount} 行`;
+      messages.push(msg);
+      resultSets.push({
+        title: `结果 ${idx + 1}`,
+        columns: [],
+        columnTypes: [],
+        rows: [],
+        affectedRows: updatedCount,
+        elapsedMs: 15,
+        sqlPreview: preview
+      });
+      statementLogs.push({
+        statementIndex: idx,
+        sqlPreview: preview,
+        affectedRows: updatedCount,
+        elapsedMs: 15,
+        status: 'succeeded',
+        message: msg
+      });
+      continue;
+    }
+
+    if (firstWord === 'DELETE') {
+      const m = /^DELETE\s+FROM\s+([a-zA-Z0-9_."`]+)(?:\s+WHERE\s+([\s\S]+))?$/i.exec(stmt);
+      const tableKey = resolveDemoTableKey(m?.[1] || 'public.orders');
+      const store = DEMO_TABLE_DATA_ROWS[tableKey];
+      let deletedCount = 0;
+      if (store) {
+        const toDelete = new Set(filterDemoRows(store.rows, store.columns, m?.[2]));
+        const before = store.rows.length;
+        store.rows = store.rows.filter((r) => !toDelete.has(r));
+        deletedCount = before - store.rows.length;
+      }
+      const msg = `DELETE 执行成功，影响 ${deletedCount} 行`;
+      messages.push(msg);
+      resultSets.push({
+        title: `结果 ${idx + 1}`,
+        columns: [],
+        columnTypes: [],
+        rows: [],
+        affectedRows: deletedCount,
+        elapsedMs: 12,
+        sqlPreview: preview
+      });
+      statementLogs.push({
+        statementIndex: idx,
+        sqlPreview: preview,
+        affectedRows: deletedCount,
+        elapsedMs: 12,
+        status: 'succeeded',
+        message: msg
+      });
+      continue;
+    }
+
+    // SELECT / WITH / READ queries against live in-memory store
+    const fromMatch = /\bFROM\s+([a-zA-Z0-9_."`]+)/i.exec(stmt);
+    const tableKey = resolveDemoTableKey(fromMatch?.[1] || 'public.orders');
+    const store = DEMO_TABLE_DATA_ROWS[tableKey] || DEMO_TABLE_DATA_ROWS['public.orders'];
+    const whereMatch = /\bWHERE\s+([\s\S]+?)(?:\s+GROUP\s+BY|\s+ORDER\s+BY|\s+LIMIT|\s*$)/i.exec(stmt);
+    const orderMatch = /\bORDER\s+BY\s+([a-zA-Z0-9_."`]+)(?:\s+(ASC|DESC))?/i.exec(stmt);
+    const limitMatch = /\bLIMIT\s+(\d+)/i.exec(stmt);
+
+    let outRows = filterDemoRows([...store.rows], store.columns, whereMatch?.[1]).map((r) => [...r]);
+    if (orderMatch) {
+      const oCol = orderMatch[1].replace(/["`]/g, '').split('.').pop() || '';
+      const oi = store.columns.findIndex((c) => c.toLowerCase() === oCol.toLowerCase());
+      if (oi >= 0) {
+        const dir = (orderMatch[2] || 'ASC').toUpperCase() === 'DESC' ? -1 : 1;
+        outRows.sort((a, b) => {
+          const av = a[oi];
+          const bv = b[oi];
+          if (av === bv) return 0;
+          if (av === null) return -dir;
+          if (bv === null) return dir;
+          return String(av).localeCompare(String(bv), undefined, { numeric: true }) * dir;
+        });
+      }
+    }
+    if (limitMatch) {
+      const lim = Math.max(0, Number(limitMatch[1]));
+      outRows = outRows.slice(0, lim);
+    }
+
+    const selectHeadMatch = /^SELECT\s+([\s\S]+?)\s+FROM\b/i.exec(stmt);
+    let cols = [...store.columns];
+    let colTypes = [...store.columnTypes];
+    if (/^SELECT\s+COUNT\s*\(\s*\*\s*\)/i.test(stmt) && !/\bGROUP\s+BY\b/i.test(stmt)) {
+      cols = ['count'];
+      colTypes = ['INT8'];
+      outRows = [[outRows.length]];
+    } else if (selectHeadMatch && selectHeadMatch[1].trim() !== '*') {
+      const reqCols = splitTopLevelCommas(selectHeadMatch[1]).map((expr) => {
+        const asMatch = /\bAS\s+([a-zA-Z0-9_"`]+)$/i.exec(expr);
+        const colIdent = expr.split(/\s+/)[0].replace(/["`]/g, '').split('.').pop() || '';
+        return {
+          idx: store.columns.findIndex((c) => c.toLowerCase() === colIdent.toLowerCase()),
+          label: (asMatch ? asMatch[1] : colIdent || expr).replace(/["`]/g, '')
+        };
+      });
+      if (reqCols.every((c) => c.idx >= 0)) {
+        cols = reqCols.map((c) => c.label);
+        colTypes = reqCols.map((c) => store.columnTypes[c.idx] || 'VARCHAR');
+        outRows = outRows.map((r) => reqCols.map((c) => r[c.idx] ?? null));
+      }
+    }
+
+    resultSets.push({
+      title: `结果 ${idx + 1}`,
+      columns: cols,
+      columnTypes: colTypes,
+      rows: outRows,
+      affectedRows: outRows.length,
+      elapsedMs: 14,
+      sqlPreview: preview
+    });
+    statementLogs.push({
+      statementIndex: idx,
+      sqlPreview: preview,
+      affectedRows: outRows.length,
+      elapsedMs: 14,
+      status: 'succeeded',
+      message: `返回 ${outRows.length} 行`
+    });
+  }
+
+  const primary = resultSets[0] || {
+    title: '结果 1',
+    columns: [],
+    columnTypes: [],
+    rows: [],
+    affectedRows: 0,
+    elapsedMs: 10
+  };
+
+  return {
+    result: {
+      columns: primary.columns,
+      columnTypes: primary.columnTypes,
+      rows: primary.rows,
+      affectedRows: primary.affectedRows ?? primary.rows.length,
+      elapsedMs: primary.elapsedMs ?? 14,
+      truncated: false,
+      cellTruncated: false,
+      messages: messages.length > 0 ? messages : undefined,
+      resultSets: resultSets.length > 1 ? resultSets : undefined
+    },
+    statementLogs
   };
 }
 

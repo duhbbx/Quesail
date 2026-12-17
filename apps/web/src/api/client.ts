@@ -104,6 +104,7 @@ import {
   DEMO_WORKFLOWS,
   commitDemoTableData,
   diagnoseDemoSql,
+  executeDemoSql,
   formatDemoSql,
   getDemoExplainSql,
   getDemoObjectSource,
@@ -1414,29 +1415,30 @@ export const api = {
       `/workbench/${assetId}/query`,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
-        const stmts = payload.sql
-          .split(';')
-          .map((s) => s.trim())
-          .filter((s) => s && !s.startsWith('--'));
-        const res = clone(DEMO_QUERY_RESULT);
-        if (stmts.length > 1) {
-          res.resultSets = stmts.map((st, idx) => ({
-            title: `结果 ${idx + 1}`,
-            columns: idx === 0 ? res.columns : ['status', 'total_count', 'sum_amount_cents'],
-            columnTypes: idx === 0 ? res.columnTypes : ['VARCHAR', 'INT8', 'INT8'],
-            rows:
-              idx === 0
-                ? res.rows
-                : [
-                    ['PAID', 1, 29900],
-                    ['PENDING', 1, 8500],
-                    ['REFUNDED', 1, 15900]
-                  ],
-            affectedRows: 3,
-            elapsedMs: 12 + idx * 5,
-            sqlPreview: st.slice(0, 80)
-          }));
+        const asset = previewStore.assets.find((a) => a.id === assetId);
+        const pol = previewStore.envPolicies.find(
+          (p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier)
+        );
+        const stripped = payload.sql
+          .replace(/--[^\n]*/g, ' ')
+          .replace(/\/\*[\s\S]*?\*\//g, ' ')
+          .trimStart();
+        const isWrite = /^(INSERT|REPLACE|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|RENAME)\b/i.test(stripped);
+        if (isWrite && (asset?.readOnly || asset?.envTier === 'prod' || pol?.requireTicket)) {
+          throw new ApiError(
+            403,
+            '当前环境或数据源配置要求写操作通过变更工单审批执行（当前为离线预览模式；若需写入真实数据库，请点击左下角切换实连）'
+          );
         }
+        const { result } = executeDemoSql(payload.sql);
+        const res: QueryResultResponse = {
+          ...result,
+          maskedCount: asset?.envTier === 'prod' ? 6 : 0,
+          appliedEnvPolicy:
+            asset?.envTier === 'prod'
+              ? 'prod (read-only + dynamic PII masking)'
+              : asset?.envTier || 'dev'
+        };
         previewStore.queryHistory.unshift({
           id: `hist-${Date.now()}`,
           assetId,
@@ -2343,19 +2345,11 @@ export const api = {
   executeTicket: async (ticketId: string): Promise<TicketItem> => {
     const raw = await request<RawRecord>(`/tickets/${ticketId}/execute`, { method: 'POST' }, () => {
       const t = previewStore.tickets.find((x) => x.id === ticketId)!;
+      const sqlText = t.payload?.sql ?? t.payloadJson?.sql ?? '';
+      const { statementLogs } = executeDemoSql(sqlText);
       t.ticketState = 'succeeded';
       t.curNodeId = 'n-end';
-      const sqlText = t.payload?.sql ?? t.payloadJson?.sql ?? '';
-      t.execLogJson = [
-        {
-          statementIndex: 0,
-          sqlPreview: sqlText.slice(0, 100),
-          affectedRows: 1,
-          elapsedMs: 42,
-          status: 'succeeded',
-          message: '独立短连接执行完成并释放事务'
-        }
-      ];
+      t.execLogJson = statementLogs;
       t.updatedMs = Date.now();
       return clone(t) as unknown as RawRecord;
     });
