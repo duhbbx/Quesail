@@ -9,7 +9,25 @@ from tempfile import TemporaryDirectory
 
 
 def checked_output(*args):
-    return subprocess.check_output(args, text=True).strip()
+    return subprocess.check_output(args, text=True)
+
+
+def expected_verify_drivers(build_dir):
+    cache_path = Path(build_dir) / "CMakeCache.txt"
+    tokens = ["sqlite:native", "jdbc"]
+    if cache_path.is_file():
+        cache_text = cache_path.read_text(encoding="utf-8", errors="ignore")
+        def cache_on(name):
+            return bool(re.search(rf"^{re.escape(name)}:(?:BOOL|INTERNAL)=(?:ON|TRUE|1)$", cache_text, re.MULTILINE))
+        if cache_on("QUESAIL_SSH_ENABLED"):
+            tokens.append("ssh")
+        if cache_on("QUESAIL_MYSQL_ENABLED"):
+            tokens.append("mysql:native")
+        if cache_on("QUESAIL_POSTGRES_ENABLED"):
+            tokens.append("postgresql:native")
+        if cache_on("QUESAIL_WITH_ORACLE"):
+            tokens.append("oracle:native")
+    return ",".join(tokens).strip()
 
 
 def strip_binary(path: Path) -> None:
@@ -104,7 +122,11 @@ def portable(build_dir, package_dir, label):
                 f'exec "$root/bin/{binary}" "$@"\n'
             )
             launcher.chmod(0o755)
-            subprocess.run([launcher, "--version"], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True)
+            offscreen_env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+            subprocess.run([launcher, "--version"], env=offscreen_env, check=True)
+            if binary == "quesail":
+                subprocess.run([launcher, "--verify-app-icon"], env=offscreen_env, check=True)
+                subprocess.run([launcher, "--verify-drivers", expected_verify_drivers(build_dir)], env=offscreen_env, check=True)
         subprocess.run(
             ["tar", "-czf", package_dir / f"Quesail-{label}-Portable.tar.gz", "-C", work, "Quesail"],
             env=dict(os.environ, GZIP="-9"),

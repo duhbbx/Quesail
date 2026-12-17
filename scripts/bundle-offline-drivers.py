@@ -55,6 +55,7 @@ LICENSE_CATALOG: dict[str, tuple[str, str]] = {
     "firebird": ("oss", "LGPL-2.1"),
     "ignite3": ("oss", "Apache-2.0"),
     "iotdb": ("oss", "Apache-2.0"),
+    "postgresql": ("oss", "BSD-2-Clause"),
     "h2-legacy": ("oss", "MPL-2.0 / EPL-1.0"),
     "hsqldb": ("oss", "BSD-3-Clause"),
     "derby": ("oss", "Apache-2.0"),

@@ -30,6 +30,7 @@ enum class DriverPackage {
     Spanner,
     Oracle,
     SqlServer,
+    PostgreSql,
     // Extended Maven Central JDBC packages (Tier 2)
     OceanBaseOracle,
     Firebird,

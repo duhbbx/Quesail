@@ -7,10 +7,14 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_types.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/memory_diagnostics.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include "quesail/version.hpp"
 #include "startup_timing.hpp"
 #include "ui_i18n_filter.hpp"
@@ -30,6 +34,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QTranslator>
+#include <cstdio>
 #include <exception>
 #include <typeinfo>
 #ifdef QUESAIL_EMBEDDED_AGENT_CLI
@@ -191,6 +196,8 @@ int main(int argc, char **argv) {
 
     parser.addOption(
         {"verify-app-icon", "Validate the embedded application icon and exit"});
+    parser.addOption(
+        {"verify-drivers", "Verify required drivers are available and exit", "list"});
     parser.addOption({"data-dir", "Local workspace directory", "path"});
     parser.addOption({"no-auto-connect",
                       "Restore the workspace without opening database "
@@ -203,6 +210,50 @@ int main(int argc, char **argv) {
                        applicationIcon.pixmap(32, 32).isNull()
                    ? 2
                    : 0;
+    if (parser.isSet("verify-drivers")) {
+        const QStringList tokens =
+            parser.value("verify-drivers").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        if (tokens.isEmpty()) {
+            std::fprintf(stderr, "--verify-drivers requires at least one driver token\n");
+            return 2;
+        }
+        const auto available = quesail::availableDrivers();
+        bool ok = true;
+        for (const QString& rawToken : tokens) {
+            const QString token = rawToken.trimmed().toLower();
+            if (token == QLatin1String("ssh")) {
+                const bool ready = quesail::sshAvailable();
+                std::printf("driver[ssh]=%s\n", ready ? "OK" : "MISSING");
+                ok = ok && ready;
+                continue;
+            }
+            if (token == QLatin1String("jdbc")) {
+                const bool ready = quesail::jdbcBridgeSupported();
+                std::printf("driver[jdbc]=%s\n", ready ? "OK" : "MISSING");
+                ok = ok && ready;
+                continue;
+            }
+            const bool requireNative = token.endsWith(QLatin1String(":native"));
+            QString key = requireNative ? token.left(token.size() - 7).trimmed() : token;
+            if (key == QLatin1String("postgresql")) key = QStringLiteral("postgres");
+            const auto kind = quesail::databaseKindFromKey(key);
+            if (kind == quesail::DatabaseKind::Unknown) {
+                std::fprintf(stderr, "Unknown driver key in --verify-drivers: %s\n",
+                             qPrintable(token));
+                ok = false;
+                continue;
+            }
+            const bool ready =
+                requireNative
+                    ? quesail::hasNativeDriverCompiled(kind)
+                    : (available.contains(kind) ||
+                       (quesail::jdbcBridgeSupported() &&
+                        quesail::managedPackageForDriver(kind).has_value()));
+            std::printf("driver[%s]=%s\n", qPrintable(token), ready ? "OK" : "MISSING");
+            ok = ok && ready;
+        }
+        return ok ? 0 : 2;
+    }
 
     const auto data = parser.isSet("data-dir")
                           ? parser.value("data-dir")

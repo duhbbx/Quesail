@@ -1242,10 +1242,142 @@ QVector<DatabaseKind> availableDrivers() {
                                 DatabaseKind::Firebird, DatabaseKind::Ignite3, DatabaseKind::IoTDb}) {
             if (!out.contains(kind)) out << kind;
         }
+#ifndef QUESAIL_HAS_POSTGRES
+        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::PolarDbPostgres,
+                                DatabaseKind::CockroachDb, DatabaseKind::YugabyteDb}) {
+            if (!out.contains(kind)) out << kind;
+        }
+#endif
     }
 #endif
     for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
     return out;
+}
+
+namespace {
+bool isPostgresWireKind(DatabaseKind kind) {
+    if (usesNativePostgres(kind)) return true;
+    const auto* wire = nativeWireProfile(kind);
+    return wire && wire->protocol == DatabaseKind::PostgreSQL;
+}
+} // namespace
+
+bool hasNativeDriverCompiled(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::SQLite:
+    case DatabaseKind::RabbitMq:
+    case DatabaseKind::Etcd:
+    case DatabaseKind::EtcdV2:
+    case DatabaseKind::Databend:
+    case DatabaseKind::CnosDb:
+    case DatabaseKind::BigQuery:
+    case DatabaseKind::Mqtt:
+    case DatabaseKind::ClickHouse:
+    case DatabaseKind::Tdengine:
+    case DatabaseKind::Nats:
+        return true;
+    case DatabaseKind::RocketMq:
+#ifdef QUESAIL_HAS_ROCKETMQ
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Kafka:
+#ifdef QUESAIL_HAS_KAFKA
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::ZooKeeper:
+#ifdef QUESAIL_HAS_ZOOKEEPER
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Cassandra:
+    case DatabaseKind::ScyllaDb:
+#ifdef QUESAIL_HAS_CASSANDRA
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::DuckDb:
+#ifdef QUESAIL_HAS_DUCKDB
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::MongoDb:
+    case DatabaseKind::DocumentDb:
+#ifdef QUESAIL_HAS_MONGODB
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::IoTDb:
+#ifdef QUESAIL_HAS_IOTDB
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Ignite3:
+#ifdef QUESAIL_HAS_IGNITE3
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Firebird:
+#ifdef QUESAIL_HAS_FIREBIRD
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Redis:
+    case DatabaseKind::Valkey:
+#ifdef QUESAIL_HAS_REDIS
+        return redisDriverAvailable();
+#else
+        return false;
+#endif
+    case DatabaseKind::SQLServer:
+#ifdef QUESAIL_HAS_SQLSERVER
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::Oracle:
+#ifdef QUESAIL_HAS_ORACLE
+        return true;
+#else
+        return false;
+#endif
+    case DatabaseKind::OceanBaseOracle:
+#ifdef QUESAIL_HAS_OCEANBASE_ORACLE
+        return oceanBaseOracleClientAvailable();
+#else
+        return false;
+#endif
+    default:
+        break;
+    }
+    if (httpServiceInfo(kind) != nullptr) return true;
+    if (isPostgresWireKind(kind)) {
+#ifdef QUESAIL_HAS_POSTGRES
+        return true;
+#else
+        return false;
+#endif
+    }
+    const auto* wire = nativeWireProfile(kind);
+    if (quesail::isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
+        (wire && wire->protocol == DatabaseKind::MySQL)) {
+#ifdef QUESAIL_HAS_MYSQL
+        return true;
+#else
+        return false;
+#endif
+    }
+    return false;
 }
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
@@ -1492,7 +1624,8 @@ QVector<DriverInfo> driverRegistry() {
 #endif
         }
         if (driver.id == DatabaseKind::OceanBaseOracle || driver.id == DatabaseKind::Firebird ||
-            driver.id == DatabaseKind::Ignite3 || driver.id == DatabaseKind::IoTDb) {
+            driver.id == DatabaseKind::Ignite3 || driver.id == DatabaseKind::IoTDb ||
+            isPostgresWireKind(driver.id)) {
 #ifdef QUESAIL_HAS_JDBC
             bool hasNative = false;
             if (driver.id == DatabaseKind::OceanBaseOracle) {
@@ -1509,6 +1642,10 @@ QVector<DriverInfo> driverRegistry() {
 # endif
             } else if (driver.id == DatabaseKind::IoTDb) {
 # ifdef QUESAIL_HAS_IOTDB
+                hasNative = true;
+# endif
+            } else if (isPostgresWireKind(driver.id)) {
+# ifdef QUESAIL_HAS_POSTGRES
                 hasNative = true;
 # endif
             }
@@ -1627,9 +1764,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #endif
     }
 #ifdef QUESAIL_HAS_POSTGRES
-    if (usesNativePostgres(p.driver)) return std::make_unique<PostgresDatabase>(p);
-    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::PostgreSQL)
-        return std::make_unique<PostgresDatabase>(p);
+    if (isPostgresWireKind(p.driver)) return std::make_unique<PostgresDatabase>(p);
+#elif defined(QUESAIL_HAS_JDBC)
+    if (isPostgresWireKind(p.driver)) return connectPostgresJdbc(p, isolatedProcess);
 #endif
 #ifdef QUESAIL_HAS_MYSQL
     if (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
@@ -2579,6 +2716,13 @@ bool usesDualModeJdbcFallback(DatabaseKind kind) {
     }
     if (kind == DatabaseKind::IoTDb) {
 #ifdef QUESAIL_HAS_IOTDB
+        return false;
+#else
+        return true;
+#endif
+    }
+    if (isPostgresWireKind(kind)) {
+#ifdef QUESAIL_HAS_POSTGRES
         return false;
 #else
         return true;

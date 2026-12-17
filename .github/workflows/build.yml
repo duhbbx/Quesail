@@ -131,7 +131,6 @@ jobs:
               macos_matrix = [
                   {"edition": "Arm", "runner": "macos-15", "architectures": "arm64"},
                   {"edition": "Intel", "runner": "macos-15-intel", "architectures": "x86_64"},
-                  {"edition": "Universal", "runner": "macos-15", "architectures": "arm64;x86_64"},
               ]
               windows_matrix = [
                   {
@@ -364,6 +363,36 @@ jobs:
           path: dist/debug-symbols/*
           if-no-files-found: ignore
 
+  macos-universal:
+    needs: [changes, macos]
+    if: needs.changes.outputs.code_changed == 'true' && needs.changes.outputs.mode == 'full' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
+    name: macOS Universal
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Quesail-macOS-Arm
+          path: artifacts/arm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Quesail-macOS-Intel
+          path: artifacts/intel
+      - name: Merge Arm and Intel app bundles into Universal binary
+        run: |
+          chmod +x scripts/merge-macos-universal.sh
+          ./scripts/merge-macos-universal.sh artifacts/arm artifacts/intel dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Quesail-macOS-Universal
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.pkg
+            dist/*.pkg.sha256
+          if-no-files-found: error
+
   windows:
     needs: [changes]
     if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
@@ -376,7 +405,9 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore sccache
+        id: sccache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.sccache
           key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
@@ -448,6 +479,7 @@ jobs:
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
               "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
               "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
+              -DQUESAIL_ENABLE_PCH=OFF `
               -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF `
               @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -467,7 +499,7 @@ jobs:
           if (-not (Test-Path 'build/libmariadb.dll')) { throw 'Expected bundled build/libmariadb.dll for legacy Windows' }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$($env:EDITION)-x64/quesail.exe"
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$($env:EDITION)-x64/quesail.exe" --verify-drivers "sqlite:native,ssh,mysql:native,sqlserver:native,postgresql,jdbc"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $cliOut = & "dist/Quesail-Win$($env:EDITION)-x64/quesail-cli.exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -510,7 +542,7 @@ jobs:
           try {
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc /bigobj" `
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
-              -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
+              -DBUILD_TESTING=OFF -DQUESAIL_ENABLE_PCH=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED', 'QUESAIL_POSTGRES_ENABLED')) {
               if (-not (Select-String -Path build/CMakeCache.txt -Pattern "^${flag}:INTERNAL=(TRUE|1|ON)$")) {
@@ -574,7 +606,7 @@ jobs:
           if (-not (Test-Path "$stage/libmariadb.dll")) { throw 'Expected libmariadb.dll in Windows stage' }
           if (-not (Test-Path "$stage/libpq.dll")) { throw 'Expected libpq.dll in Windows stage' }
           Copy-Item LICENSE,NOTICE $stage
-          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe"
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$stage/quesail.exe" --verify-drivers "sqlite:native,ssh,mysql:native,postgresql:native,sqlserver:native,oracle:native,jdbc"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $cliOut = & "$stage/quesail-cli.exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -613,7 +645,12 @@ jobs:
             if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
             $setup = Start-Process $output -ArgumentList '/S', "/D=$testDir" -Wait -PassThru
             if ($setup.ExitCode -or -not (Test-Path "$testDir/application/quesail.exe")) { throw "Installer smoke test failed for Win$ed" }
-            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe"
+            $verifyDrivers = if ('${{ matrix.legacy }}' -eq 'true') {
+              'sqlite:native,ssh,mysql:native,sqlserver:native,postgresql,jdbc'
+            } else {
+              'sqlite:native,ssh,mysql:native,postgresql:native,sqlserver:native,oracle:native,jdbc'
+            }
+            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe" --verify-drivers $verifyDrivers
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $uninstall = Start-Process "$testDir/Uninstall.exe" /S -Wait -PassThru
             if ($uninstall.ExitCode -or (Test-Path "$testDir/application/quesail.exe")) { throw "Uninstaller smoke test failed for Win$ed" }
@@ -640,6 +677,12 @@ jobs:
           name: DebugSymbols-Win${{ matrix.edition }}-x64
           path: dist/debug-symbols/*
           if-no-files-found: ignore
+      - name: Save sccache
+        if: always() && steps.sccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.sccache
+          key: sccache-win-${{ matrix.cache_key }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
 
   linux:
     needs: [changes]
@@ -716,6 +759,8 @@ jobs:
             if [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               dnf -y "${repo_args[@]}" install /src/dist/"$EDITION"/*.rpm
               QT_QPA_PLATFORM=offscreen /usr/bin/quesail --version
+              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-app-icon
+              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-drivers sqlite:native,ssh,mysql:native,postgresql:native,oracle:native,jdbc
               /usr/bin/quesail-cli --version
             fi
           '
